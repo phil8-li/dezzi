@@ -242,7 +242,9 @@ export async function createStartScreen({
 
   // Imported only when asked for: it brings the MCP server and the config
   // defaults with it, which no other caller of this screen needs.
-  const mcpHub = mcp ? (await import("./mcp-hub.mjs")).createMcpHub({ ...mcp, isLocalRequest, log }) : null
+  const mcpHub = mcp
+    ? (await import("./mcp-hub.mjs")).createMcpHub({ ...mcp, isLocalRequest, log, startScreenUrl: () => ownUrl() })
+    : null
 
   /**
    * The hub's routes answer only an editor this screen started. The token
@@ -255,6 +257,14 @@ export async function createStartScreen({
       throw badRequest("Only an editor this start screen started can use its MCP endpoint.", 403)
     }
     return mcpHub
+  }
+
+  /**
+   * This screen's own address once it is listening, else null. On `localhost`
+   * for a browser, like the editors it starts: the name is same-site with them.
+   */
+  function ownUrl() {
+    return server.listening ? `http://localhost:${server.address().port}` : null
   }
 
   let closed = false

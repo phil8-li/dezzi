@@ -251,6 +251,17 @@ export interface AnnotationSettings {
    */
   blockPageInteractions: boolean
   /**
+   * Where Send to agent puts a send: the chat the agent is in, or a new one.
+   *
+   * Null until the designer picks, and null is a real answer: the right
+   * default depends on where the editor is. In an agent's panel the chat is
+   * beside the canvas, so a send belongs in it. In a window of its own a send
+   * reaches an agent parked in `wait_for_change`, and has always asked it for
+   * a new session so the chat that is waiting stays a waiter. `sendTarget` in
+   * `handover.ts` reads the two apart; a pick here overrides both.
+   */
+  sendTarget: SendTarget | null
+  /**
    * WHAT a click annotates: the app under the editor, or the editor itself.
    *
    * `"app"` is every note this lane was built for, and the default.
@@ -283,6 +294,15 @@ export interface AnnotationSettings {
 /** Which product a note is about. See `AnnotationSettings.scope`. */
 type AnnotationScope = "app" | "editor"
 
+/** Where a send goes: the chat the agent is in, or one it starts for it. */
+export type SendTarget = "current" | "new"
+
+/** The two targets, in the order the setting offers them. */
+export const SEND_TARGETS: ReadonlyArray<{ id: SendTarget; label: string }> = [
+  { id: "current", label: "Current chat" },
+  { id: "new", label: "New chat" },
+]
+
 export const DEFAULT_SETTINGS: AnnotationSettings = {
   outputDetail: "standard",
   // The app, always, and now the only value any session starts on: no control
@@ -294,6 +314,8 @@ export const DEFAULT_SETTINGS: AnnotationSettings = {
   hideUntilRestart: false,
   clearOnCopy: false,
   blockPageInteractions: true,
+  // Unpicked: see `AnnotationSettings.sendTarget`.
+  sendTarget: null,
 }
 
 /** The four detail levels, in the order the setting offers them. */

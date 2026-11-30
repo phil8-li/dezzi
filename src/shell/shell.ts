@@ -10,7 +10,7 @@
 import { config } from "../core/config"
 import { shellCss } from "../core/css"
 import { CHROME_ATTR, el } from "../core/dom"
-import { focusControl, installFocusModality } from "../core/focus"
+import { focusControl, installChromeFocusShield, installFocusModality } from "../core/focus"
 import type { EditorSlots } from "../core/context"
 import { keepChromeOnTop } from "../core/top-layer"
 import {
@@ -392,6 +392,7 @@ export function mountShell(): Shell {
   // window-capture listener, and it has to read a modality that is already this
   // gesture's rather than the last one's.
   const releaseFocusModality = installFocusModality()
+  installChromeFocusShield()
   const releaseChromeFocus = restoreChromeFocus()
   const releaseFieldText = holdTextInFields()
   const releaseScrolling = markScrolling()

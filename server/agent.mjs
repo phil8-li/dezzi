@@ -119,6 +119,13 @@ async function writeHandoff(config, prompt, request) {
   await fs.writeFile(file, body, "utf8")
   const handoffPath = path.relative(config.projectRoot, file)
 
+  // A send the agent's panel carries into the chat itself (server/mcp-app.mjs)
+  // owes the record and nothing more. Queueing it as well would hand an agent
+  // parked in `wait_for_change` the work the chat was just given.
+  if (request?.via === "chat") {
+    return { ok: true, message: "The brief is saved to the handoff file.", handoffPath, changeId: null, outcome: "recorded" }
+  }
+
   // The queue is in-memory and the push is the optional half of the handoff: a
   // failure there must not cost the designer the brief already written to disk.
   // Whichever process serves MCP holds the queue — this editor, or the start

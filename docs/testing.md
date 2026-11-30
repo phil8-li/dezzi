@@ -71,3 +71,17 @@ launcher's `endpoint.json`.
 tools link it rather than install it. They are not part of `npm test`. To know
 when the editor is ready on a page, wait for
 `window.__designlayer.boot === "attached"` (or the `designlayer:boot` event).
+
+`tools/mcp-app-e2e.mjs` checks the editor as an MCP App. It stands up a folder
+of plain HTML, an editor under a `HOME` of its own, and a stand-in agent host
+that reads the `ui://` resource and renders it in a sandboxed frame under the
+policy the resource asks for. Fifteen scenarios cover the panel, a panel as
+narrow as a real side panel (620px), a send to the current chat and to a new
+one, a panel that may not post, the agent's `select` and `page`, a chat-message
+card, a blocked frame, a sandbox with no origin, and a page with a forged
+ticket. `--hub` serves MCP from a start screen, which is the usual shape.
+`--sdk <node_modules>` swaps the stand-in's bridge for the official
+`@modelcontextprotocol/ext-apps` `AppBridge`, when that folder holds the
+package; it is not a dependency. `test/mcp-app-cases.mjs` and
+`test/agent-host-cases.mjs` cover the same protocol in jsdom, inside
+`npm test`.

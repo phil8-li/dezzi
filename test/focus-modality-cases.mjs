@@ -124,6 +124,17 @@ await check("a click-time focus asks for no ring", () => {
   assert.equal(lastFocusOptions.focusVisible, false, "a pointer gesture still asked for the ring")
 })
 
+await check("text fields keep their focus border on pointer clicks", () => {
+  point()
+  const field = window.document.createElement("textarea")
+  field.setAttribute("data-designlayer", "")
+  window.document.body.append(field)
+  focusControl(field, { preventScroll: true })
+  assert.equal(lastFocusOptions.focusVisible, undefined, "a pointer click suppressed :focus-visible on a textarea")
+  assert.equal(lastFocusOptions.preventScroll, true)
+  field.remove()
+})
+
 await check("a key-time focus asks for the ring", () => {
   press("Tab")
   assert.equal(modality(), "keyboard")

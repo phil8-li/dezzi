@@ -16,7 +16,9 @@ repository, phil8-li/design-layer-landing-page.
 A visual editor that proxies a running React or Angular dev server, injects an
 editor overlay, and turns each edit into a plain-language note. It serves MCP so
 a coding agent receives the notes and makes the changes in the host app's
-source. DesignLayer itself writes only a lint fix and a saved control default.
+source. It is also an MCP App: an agent that shows MCP apps opens the editor in
+a panel beside its chat. DesignLayer itself writes only a lint fix and a saved
+control default.
 
 ## Commands
 
@@ -52,7 +54,7 @@ browser tab before you say it works.
 | `build.mjs` | bundles `src/` to `dist/designlayer.js`, `dist/toaster.js`, `dist/tokens.mjs` |
 | `designlayer.config.example.mjs` | every config key, commented |
 | `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1` |
-| `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue in `handoff.mjs`), the `/agent` handoff, library readers, source lookups for React and Angular |
+| `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue in `handoff.mjs`), the MCP App (`mcp-app.mjs`, its panel document in `mcp-app-view.mjs`), the `/agent` handoff, library readers, source lookups for React and Angular |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
 | `tools/` | generators (`build-icons`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |

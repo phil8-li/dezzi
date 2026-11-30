@@ -1,0 +1,822 @@
+/**
+ * The editor inside a coding agent's panel: the bridge, the send, the report.
+ *
+ * `mcp-app-cases.mjs` pins the document an agent renders. This is the page
+ * inside its frame. Four claims:
+ *
+ *  1. The editor talks to the frame around it only after that frame has shown
+ *     a ticket the editor's own server vouches for. Any page can frame an
+ *     editor; a refused or unchecked one hears nothing and is obeyed in
+ *     nothing.
+ *  2. With a panel, Send to agent goes into the chat, in the chat the agent is
+ *     in or in a new one, and says truthfully where it landed. Without one, it
+ *     goes to the queue exactly as before, with the same choice.
+ *  3. What is selected reaches the agent both ways: to the panel as context,
+ *     and to the editor's server for `get_selection`, panel or not.
+ *  4. What the agent asks for is carried out, except where it would cost the
+ *     designer work they have not sent.
+ *
+ * Usage: node designlayer/test/agent-host-cases.mjs
+ */
+
+import assert from "node:assert/strict"
+import { JSDOM, VirtualConsole } from "jsdom"
+
+import { PACKAGE_DIR as PACKAGE } from "./host.mjs"
+import { HOST_MESSAGES } from "../server/mcp-app-view.mjs"
+
+let passed = 0
+let failed = 0
+
+async function check(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`  FAIL ${name}\n       ${error.message}`)
+  }
+}
+
+const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/* ---------- a page, framed by a stand-in panel ---------- */
+
+// jsdom says "not implemented" for a navigation; that line is how a case
+// knows the page tried to leave.
+const navigations = []
+const virtualConsole = new VirtualConsole()
+virtualConsole.on("jsdomError", (error) => {
+  if (/navigation/i.test(error.message)) navigations.push(error.message)
+})
+
+const dom = new JSDOM(
+  `<!doctype html><html><head><title>Pricing</title></head><body>
+    <main id="app"><section class="hero"><h1 id="title">Plans</h1><button class="cta">Start trial</button></section></main>
+    <aside id="chrome" data-designlayer><button id="panel-button">Layers</button></aside>
+  </body></html>`,
+  { pretendToBeVisual: true, url: "http://localhost:3458/pricing?plan=pro", virtualConsole }
+)
+const { window } = dom
+window.document.elementsFromPoint = () => []
+window.Element.prototype.getBoundingClientRect = function box() {
+  return { x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 40, width: 100, height: 40 }
+}
+window.Element.prototype.scrollIntoView = function scrollIntoView() {
+  scrolled.push(this)
+}
+const scrolled = []
+globalThis.DOMMatrixReadOnly = class {
+  constructor() {
+    this.m41 = 0
+    this.m42 = 0
+  }
+}
+for (const key of [
+  "window", "document", "navigator", "Node", "Element", "HTMLElement", "SVGElement", "SVGSVGElement", "Event",
+  "CustomEvent", "MouseEvent", "KeyboardEvent", "PointerEvent", "MessageEvent", "Blob", "requestAnimationFrame",
+  "cancelAnimationFrame", "getComputedStyle",
+]) {
+  Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+}
+/** What a send put on the clipboard. */
+const copied = []
+Object.defineProperty(window.navigator, "clipboard", {
+  value: {
+    writeText: (value) => {
+      copied.push(value)
+      return Promise.resolve()
+    },
+  },
+  configurable: true,
+})
+window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
+globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
+
+/** What the panel stand-in was posted, and at which origin it was aimed. */
+const toPanel = []
+const panel = {
+  postMessage(message, origin) {
+    toPanel.push({ message, origin })
+  },
+}
+const PANEL_ORIGIN = "https://view.sandbox.example"
+
+function frame(parent) {
+  // The window's own `parent` reads this; see jsdom's Window.
+  window._parent = parent ?? window
+}
+
+function deliver(data, { source = panel, origin = PANEL_ORIGIN } = {}) {
+  const event = new window.MessageEvent("message", { data, origin })
+  Object.defineProperty(event, "source", { value: source })
+  window.dispatchEvent(event)
+}
+
+/* ---------- the editor's server, as far as these cases reach it ---------- */
+
+/** What `/host/attach` answers: a status, or "down" for no answer at all. */
+let attach = 200
+/** What `/host/state` answers. */
+let stateStatus = 200
+let agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+let mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
+const requests = []
+const beacons = []
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input)
+  const body = typeof init.body === "string" ? JSON.parse(init.body) : null
+  requests.push({ url, method: init.method ?? "GET", body })
+  const reply = (status, payload) => ({ ok: status >= 200 && status < 300, status, json: async () => payload })
+  if (url.endsWith("/host/attach")) {
+    if (attach === "down") throw new Error("connection refused")
+    return reply(attach, attach === 200 ? { ok: true } : { ok: false, message: "refused" })
+  }
+  if (url.endsWith("/host/state")) return reply(stateStatus, { ok: stateStatus === 200 })
+  if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? { ok: true, message: "saved", outcome: "recorded" } : agentReply)
+  if (url.endsWith("/mcp/status")) return reply(200, mcpStatus)
+  throw new Error(`no route for ${url} in this harness`)
+}
+Object.defineProperty(window.navigator, "sendBeacon", {
+  value: (url, blob) => {
+    beacons.push({ url: String(url), blob })
+    return true
+  },
+  configurable: true,
+})
+
+const { build } = await import("esbuild")
+const bundled = await build({
+  stdin: {
+    contents: `
+      export * as host from "./src/shell/agent-host"
+      export { createContext } from "./src/core/context"
+      export { getState, setState } from "./src/core/store"
+      export { annotationsTab } from "./src/panels/inspector/tab-annotations"
+      export { addAnnotation, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
+      export { buildAnnotationBrief, buildSelectionBrief } from "./src/annotations/output"
+      export { chatPrompt, handOver, hasUnsent, resetSendForTest, sendState, sendTarget, sessionPrompt } from "./src/annotations/handover"
+      export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
+      export { resetHistory } from "./src/core/history"
+    `,
+    resolveDir: PACKAGE,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  logLevel: "silent",
+})
+const ui = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`)
+
+const toasts = []
+function makeBridge() {
+  return {
+    store: { setActiveTool() {} },
+    elementInfo(element) {
+      return { tagName: element.tagName.toLowerCase(), componentName: "Hero", filePath: "/work/pricing/src/Hero.tsx", lineNumber: 12, columnNumber: 4, stack: [] }
+    },
+    async elementSourceAsync() {
+      return { tagName: "div", componentName: "Hero", filePath: "/work/pricing/src/Hero.tsx", lineNumber: 12, columnNumber: 4, stack: [] }
+    },
+    async discoverFile() {
+      return null
+    },
+    send() {},
+    subscribe: () => () => {},
+    toast(message, kind, action) {
+      toasts.push([message, kind, action])
+    },
+  }
+}
+window.__DESIGNLAYER_BRIDGE__ = makeBridge()
+
+let context = null
+let stopLane = null
+
+/** A fresh page: nothing frames it, nothing reported, nothing on the list. */
+function reset({ framed = true } = {}) {
+  stopLane?.()
+  stopLane = null
+  ui.host.resetAgentHostForTest()
+  ui.resetSendForTest()
+  ui.resetJournalForTest()
+  ui.resetAnnotationsForTest()
+  ui.resetHistory()
+  window.localStorage.clear()
+  ui.setState({ selection: [], interactive: false, annotating: false })
+  toPanel.length = 0
+  requests.length = 0
+  beacons.length = 0
+  toasts.length = 0
+  copied.length = 0
+  navigations.length = 0
+  scrolled.length = 0
+  attach = 200
+  stateStatus = 200
+  agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+  mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
+  frame(framed ? panel : null)
+  context = ui.createContext(makeBridge(), { overlay: null, toolbar: null, left: null, right: null })
+  return context
+}
+
+const posted = (type) => toPanel.filter((entry) => entry.message.type === type)
+const HELLO = { type: HOST_MESSAGES.hello, version: 1, ticket: "v1.9999999999.nonce.mac", host: "test-host", can: { message: true, context: true }, view: "panel" }
+
+/** The same panel in an agent that gave it no way to post: Antigravity before the conversation starts. */
+const HELLO_NO_CHAT = { ...HELLO, can: { message: false, context: true } }
+
+/** A panel says hello, and the editor's server vouches for its ticket. */
+async function attachPanel(hello = HELLO, from = {}) {
+  ui.host.listenForAgentHost()
+  deliver(hello, from)
+  await settle()
+}
+
+const note = (comment = "Make the heading larger") => {
+  const element = window.document.getElementById("title")
+  ui.addAnnotation(
+    { comment, kind: "element", rect: { x: 0, y: 0, width: 10, height: 10 }, target: null, selectedText: "" },
+    element
+  )
+}
+
+// ------------------------------------------------------------------ the words
+
+console.log("\nThe words both sides spell")
+
+await check("the editor and the panel document name every message the same", () => {
+  const editor = {
+    probe: ui.host.HOST_PROBE,
+    hello: ui.host.HOST_HELLO,
+    ready: ui.host.HOST_READY,
+    refused: ui.host.HOST_REFUSED,
+    unsupported: ui.host.HOST_UNSUPPORTED,
+    send: ui.host.HOST_SEND,
+    sendResult: ui.host.HOST_SEND_RESULT,
+    context: ui.host.HOST_CONTEXT,
+    command: ui.host.HOST_COMMAND,
+  }
+  assert.deepEqual(editor, { ...HOST_MESSAGES })
+})
+
+// ----------------------------------------------------------------- the bridge
+
+console.log("\nThe bridge")
+
+await check("a page nothing frames listens for no panel", async () => {
+  reset({ framed: false })
+  ui.host.listenForAgentHost()
+  deliver(HELLO, { source: window })
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "none")
+  assert.equal(toPanel.length, 0)
+  assert.equal(requests.length, 0, "the server was asked about a panel that is not there")
+})
+
+await check("a framed page says it has loaded, and says nothing else", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  assert.deepEqual(toPanel, [{ message: { type: HOST_MESSAGES.probe }, origin: "*" }])
+  assert.equal(ui.host.canSendToChat(), false)
+})
+
+await check("a hello opens the bridge only once the server vouches for its ticket", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  deliver(HELLO)
+  assert.equal(ui.host.hostBridge().kind, "checking", "the frame was trusted before the server answered")
+  assert.equal(posted(HOST_MESSAGES.ready).length, 0)
+  await settle()
+  const asked = requests.filter((request) => request.url.endsWith("/host/attach"))
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].method, "POST")
+  assert.deepEqual(asked[0].body, { ticket: HELLO.ticket })
+  assert.deepEqual(ui.host.hostBridge(), { kind: "attached", host: "test-host", can: { message: true, context: true }, view: "panel" })
+  assert.deepEqual(posted(HOST_MESSAGES.ready), [
+    { message: { type: HOST_MESSAGES.ready, version: 1, app: "pricing", page: "/pricing?plan=pro" }, origin: PANEL_ORIGIN },
+  ])
+  assert.equal(ui.host.canSendToChat(), true)
+})
+
+await check("a panel on an origin with no name is answered, since there is nothing to aim at", async () => {
+  reset()
+  await attachPanel(HELLO, { origin: "null" })
+  assert.equal(posted(HOST_MESSAGES.ready)[0].origin, "*")
+})
+
+await check("the panel repeats its hello; the server is asked once", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  deliver(HELLO)
+  deliver(HELLO)
+  await settle()
+  deliver(HELLO)
+  await settle()
+  assert.equal(requests.filter((request) => request.url.endsWith("/host/attach")).length, 1)
+  assert.equal(posted(HOST_MESSAGES.ready).length, 2, "a hello that came after the answer was left unanswered")
+})
+
+await check("a ticket the server refuses keeps the bridge shut, and the frame is told only that", async () => {
+  for (const status of [403, 404]) {
+    reset()
+    attach = status
+    await attachPanel()
+    assert.equal(ui.host.hostBridge().kind, "refused", `a ${status} opened the bridge`)
+    assert.equal(ui.host.canSendToChat(), false)
+    assert.deepEqual(posted(HOST_MESSAGES.refused), [{ message: { type: HOST_MESSAGES.refused }, origin: "*" }])
+    assert.equal(posted(HOST_MESSAGES.ready).length, 0)
+    assert.deepEqual(await ui.host.sendToChat("the brief", "current"), { ok: false, reason: "unsupported" })
+    assert.equal(posted(HOST_MESSAGES.send).length, 0, "a refused frame was handed the brief")
+  }
+})
+
+await check("a server that could not be asked is not a refusal: the next hello asks again", async () => {
+  reset()
+  attach = "down"
+  await attachPanel()
+  assert.equal(ui.host.hostBridge().kind, "none")
+  attach = 200
+  deliver(HELLO)
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "attached")
+})
+
+await check("a hello from any window but the frame around the page is not one", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  deliver(HELLO, { source: { postMessage() {} } })
+  deliver({ ...HELLO, ticket: "" })
+  deliver({ type: HOST_MESSAGES.hello })
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "none")
+  assert.equal(requests.length, 0)
+})
+
+await check("a new panel document, with another ticket, is checked afresh", async () => {
+  reset()
+  await attachPanel()
+  attach = 403
+  deliver({ ...HELLO, ticket: "v1.9999999999.other.mac" })
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "refused", "the first ticket's welcome was extended to the second")
+})
+
+await check("a press in a framed editor takes the keyboard with it", async () => {
+  // The canvas cancels the press, and with it the browser's own move of focus
+  // into the frame: the keys would go on reaching the agent's chat box.
+  reset()
+  ui.host.listenForAgentHost()
+  const focus = window.focus
+  const hasFocus = window.document.hasFocus
+  let focused = 0
+  window.focus = () => {
+    focused += 1
+  }
+  try {
+    window.document.hasFocus = () => false
+    window.dispatchEvent(new window.Event("pointerdown"))
+    assert.equal(focused, 1, "a press inside the frame left the keyboard outside it")
+    window.document.hasFocus = () => true
+    window.dispatchEvent(new window.Event("pointerdown"))
+    assert.equal(focused, 1, "a frame that already has the keyboard asked for it again")
+  } finally {
+    window.focus = focus
+    window.document.hasFocus = hasFocus
+  }
+
+  // A tab has the keyboard already, and nothing to take it from.
+  reset({ framed: false })
+  ui.host.listenForAgentHost()
+  window.focus = () => {
+    focused += 1
+  }
+  try {
+    window.document.hasFocus = () => false
+    window.dispatchEvent(new window.Event("pointerdown"))
+    assert.equal(focused, 1)
+  } finally {
+    window.focus = focus
+    window.document.hasFocus = hasFocus
+  }
+})
+
+await check("a frame with no origin of its own is told the editor cannot run there", async () => {
+  reset()
+  const original = Object.getOwnPropertyDescriptor(window, "origin")
+  Object.defineProperty(window, "origin", { value: "null", configurable: true })
+  try {
+    ui.host.listenForAgentHost()
+    assert.deepEqual(toPanel, [{ message: { type: HOST_MESSAGES.unsupported, reason: "opaque-origin" }, origin: "*" }])
+    deliver(HELLO)
+    await settle()
+    assert.equal(ui.host.hostBridge().kind, "none", "it listened anyway")
+  } finally {
+    if (original) Object.defineProperty(window, "origin", original)
+    else delete window.origin
+  }
+})
+
+// ------------------------------------------------------------------ the send
+
+console.log("\nSend to agent, beside a chat")
+
+await check("unpicked, a send goes to the chat beside the editor, and to a new session without one", async () => {
+  reset()
+  assert.equal(ui.sendTarget(), "new", "in a window of its own a send has always started a new session")
+  await attachPanel()
+  assert.equal(ui.sendTarget(), "current")
+  ui.updateSettings({ sendTarget: "new" })
+  assert.equal(ui.sendTarget(), "new", "the designer's pick was overridden by where the editor is")
+  reset()
+  ui.updateSettings({ sendTarget: "current" })
+  assert.equal(ui.sendTarget(), "current")
+  ui.updateSettings({ sendTarget: "somewhere" })
+  assert.equal(ui.sendTarget(), "new", "a stored value that is no target was taken as one")
+})
+
+await check("with a panel, the brief goes into the chat as the designer's message", async () => {
+  reset()
+  await attachPanel()
+  note()
+  const brief = ui.buildAnnotationBrief()
+  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await settle()
+  const [request] = posted(HOST_MESSAGES.send)
+  assert.equal(request.origin, PANEL_ORIGIN, "the brief was aimed at any origin")
+  assert.equal(request.message.target, "current")
+  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}`)
+  assert.equal(ui.sendState().kind, "sending")
+  deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
+  const result = await sending
+  assert.equal(result.ok, true)
+  assert.equal(result.outcome, "delivered")
+  assert.deepEqual(toasts, [["Sent to the current chat.", undefined]])
+  assert.equal(ui.sendState().kind, "sent")
+
+  // The durable copy, and nothing queued: the chat already has the work.
+  const filed = requests.filter((entry) => entry.url.endsWith("/agent"))
+  assert.equal(filed.length, 1)
+  assert.equal(filed[0].body.via, "chat", "a waiting agent would be handed what the chat was given")
+  assert.equal(filed[0].body.brief, brief)
+  assert.equal(filed[0].body.sessionPrompt, undefined)
+})
+
+await check("what the chat took is stamped sent, so the button has nothing new to offer", () => {
+  // Carried over from the case above. The tab disables Send to agent on this.
+  assert.equal(ui.hasUnsent(), false, "the same work would go out again as if it were new")
+  note("And the button, too")
+  assert.equal(ui.hasUnsent(), true)
+})
+
+await check("a send for a new chat says where it actually landed", async () => {
+  for (const [landed, conversationId, expected] of [
+    ["new", "conv-7", "Sent to a new chat."],
+    ["current", null, "Sent to the current chat. This agent can’t start a new one from the panel."],
+  ]) {
+    reset()
+    await attachPanel()
+    ui.updateSettings({ sendTarget: "new" })
+    note()
+    const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+    await settle()
+    const [request] = posted(HOST_MESSAGES.send)
+    assert.equal(request.message.target, "new")
+    assert.doesNotMatch(request.message.text, /^\/goal/, "a slash command for one harness was put in another's chat")
+    deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: landed, conversationId })
+    await sending
+    assert.deepEqual(toasts.at(-1), [expected, undefined])
+  }
+})
+
+await check("a chat that does not take the message leaves the list unsent, and is not sent to the queue instead", async () => {
+  for (const [reason, expected, asked] of [
+    ["refused", /didn’t take the message, so nothing was sent/],
+    ["timeout", /didn’t answer. Check the chat/],
+    ["gesture", /needs a click in this panel/],
+    // An agent can refuse a new chat and take the current one, so the other
+    // target is named: Antigravity starts one only from a project.
+    ["refused", /didn’t start a new chat, so nothing was sent\. Choose Current chat under Send to/, "new"],
+  ]) {
+    reset()
+    await attachPanel()
+    if (asked) ui.updateSettings({ sendTarget: asked })
+    note()
+    const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+    await settle()
+    const [request] = posted(HOST_MESSAGES.send)
+    deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: false, reason })
+    const result = await sending
+    assert.equal(result.ok, false)
+    assert.equal(result.outcome, null)
+    assert.match(toasts.at(-1)[0], expected)
+    assert.equal(toasts.at(-1)[1], "error")
+    assert.equal(ui.sendState().kind, "failed")
+    assert.equal(
+      requests.filter((entry) => entry.url.endsWith("/agent") && entry.body.via !== "chat").length,
+      0,
+      "the chat may have it after all, and an agent would then do the work twice"
+    )
+    // Still unsent, so the button comes back for another try.
+    const retry = ui.handOver({ apiBase: "/__designlayer", toast: () => {} })
+    await settle()
+    assert.equal(posted(HOST_MESSAGES.send).length, 2)
+    deliver({ type: HOST_MESSAGES.sendResult, id: posted(HOST_MESSAGES.send)[1].message.id, ok: true, target: "current" })
+    await retry
+  }
+})
+
+await check("a result for a send that is not out is ignored", async () => {
+  reset()
+  await attachPanel()
+  deliver({ type: HOST_MESSAGES.sendResult, id: "send-999", ok: true, target: "current" })
+  await settle()
+  assert.equal(ui.sendState().kind, "idle")
+})
+
+console.log("\nSend to agent, with no chat beside it")
+
+await check("without a panel the send goes to the queue: a new session by default, as it always has", async () => {
+  reset({ framed: false })
+  note()
+  const brief = ui.buildAnnotationBrief()
+  await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
+  assert.equal(filed.body.via, undefined)
+  assert.equal(filed.body.sessionPrompt, `/goal get those done: ${brief}`)
+  assert.equal(toPanel.length, 0)
+  assert.match(toasts.at(-1)[0], /^Queued for your coding agent\./)
+})
+
+await check("in a panel that may not post, the send is queued and the designer is told to paste it", async () => {
+  reset()
+  await attachPanel(HELLO_NO_CHAT)
+  assert.equal(ui.sendTarget(), "new", "a chat that takes no message is not one to send to")
+  note()
+  const brief = ui.buildAnnotationBrief()
+  const result = await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  assert.equal(posted(HOST_MESSAGES.send).length, 0, "a panel that cannot post was asked to")
+  const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
+  assert.equal(filed.body.via, undefined, "the send was only filed, so an agent that is waiting would never get it")
+  assert.equal(result.outcome, "queued")
+  // What the panel would have posted, for the chat beside it: no slash
+  // command, which means something in one agent and nothing in the rest.
+  assert.deepEqual(copied, [`Make these changes from DesignLayer:\n\n${brief}`])
+  assert.deepEqual(toasts, [
+    ["This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat.", "info"],
+  ])
+
+  // An agent that WAS waiting has it, and the server's own words say so.
+  reset()
+  await attachPanel(HELLO_NO_CHAT)
+  agentReply = { ok: true, message: "Delivered to your coding agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
+  note()
+  await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  assert.match(toasts.at(-1)[0], /^Delivered to your coding agent — it was waiting\. Also copied to the clipboard\.$/)
+})
+
+await check("picked for the current chat, the queue is sent no session prompt: that is how it says do it here", async () => {
+  reset({ framed: false })
+  ui.updateSettings({ sendTarget: "current" })
+  note()
+  // Read before the send: afterwards the note says it was sent before.
+  const brief = ui.buildAnnotationBrief()
+  await ui.handOver({ apiBase: "/__designlayer", toast: () => {} })
+  const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
+  assert.equal(filed.body.sessionPrompt, undefined)
+  assert.equal(filed.body.brief, brief)
+})
+
+// ---------------------------------------------------------------- the report
+
+console.log("\nWhat is selected")
+
+await check("the selection is said in the brief's own words", () => {
+  reset()
+  const button = window.document.querySelector(".cta")
+  const said = ui.buildSelectionBrief([button])
+  // Plain words that name the element: an agent's window shows the start of
+  // this line as the label of the context it attaches.
+  assert.match(said, /^Selected in DesignLayer: button/, "the first line is not a label a designer could read")
+  assert.match(said, /\*\*Page:\*\* \/pricing\?plan=pro/)
+  assert.match(said, /\*\*App:\*\* pricing/)
+  assert.match(said, /\*\*URL:\*\* http:\/\/localhost:3000\/pricing\?plan=pro/, "the app's own address, not the editor's port")
+  assert.match(said, /### 1\. /)
+  assert.match(said, /\*\*Source:\*\* src\/Hero\.tsx:12:4/, "the absolute path was not cut to the project")
+  assert.match(said, /\*\*React:\*\* <Hero>/)
+  assert.match(said, /\*\*Classes:\*\* .*cta/)
+  assert.equal(ui.buildSelectionBrief([]), "")
+  const many = Array.from({ length: 7 }, () => button)
+  assert.match(ui.buildSelectionBrief(many), /^Selected in DesignLayer: 7 elements\n/)
+  assert.match(ui.buildSelectionBrief(many), /2 more elements selected\.$/)
+})
+
+await check("the page tells its server what is selected, panel or not", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  const first = requests.filter((entry) => entry.url.endsWith("/host/state"))
+  assert.equal(first.length, 1, "a page that just opened did not say so")
+  assert.equal(first[0].body.selected, 0)
+  assert.equal(first[0].body.selection, "")
+  assert.equal(first[0].body.url, "http://localhost:3000/pricing?plan=pro")
+  assert.equal(first[0].body.title, "Pricing")
+  assert.equal(first[0].body.host, null)
+
+  context.select(window.document.querySelector(".cta"))
+  context.select(window.document.getElementById("title"))
+  await settle(260)
+  const reports = requests.filter((entry) => entry.url.endsWith("/host/state"))
+  assert.equal(reports.length, 2, "two selections in a row were two reports")
+  assert.equal(reports[1].body.selected, 1)
+  assert.match(reports[1].body.selection, /Selected in DesignLayer/)
+
+  // The same selection again says nothing new.
+  context.select(window.document.getElementById("title"))
+  await settle(260)
+  assert.equal(requests.filter((entry) => entry.url.endsWith("/host/state")).length, 2)
+})
+
+await check("with a panel, the selection is also its context, and clearing it clears that", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  context.select(window.document.querySelector(".cta"))
+  await settle(260)
+  const contexts = posted(HOST_MESSAGES.context)
+  assert.match(contexts.at(-1).message.text, /Selected in DesignLayer/)
+  assert.equal(contexts.at(-1).origin, PANEL_ORIGIN)
+  assert.equal(requests.filter((entry) => entry.url.endsWith("/host/state")).at(-1).body.host, "test-host")
+  context.select(null)
+  await settle(260)
+  assert.equal(posted(HOST_MESSAGES.context).at(-1).message.text, "")
+})
+
+await check("a panel that cannot take context is sent none", async () => {
+  reset()
+  await attachPanel({ ...HELLO, can: { message: true, context: false } })
+  stopLane = ui.host.installAgentHost(context)
+  context.select(window.document.querySelector(".cta"))
+  await settle(260)
+  assert.equal(posted(HOST_MESSAGES.context).length, 0)
+})
+
+await check("an editor server from before the route is asked once, then left alone", async () => {
+  reset({ framed: false })
+  stateStatus = 404
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  context.select(window.document.querySelector(".cta"))
+  await settle(260)
+  assert.equal(requests.filter((entry) => entry.url.endsWith("/host/state")).length, 1)
+  window.dispatchEvent(new window.Event("pagehide"))
+  assert.equal(beacons.length, 0)
+})
+
+await check("a page that leaves says so, so its selection is not reported after it", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  window.dispatchEvent(new window.Event("pagehide"))
+  assert.equal(beacons.length, 1)
+  assert.match(beacons[0].url, /\/host\/state$/)
+  assert.equal(beacons[0].blob.type, "application/json", "a beacon of any other type is refused by the routes")
+})
+
+// --------------------------------------------------------------- the commands
+
+console.log("\nWhat the agent asks for")
+
+const command = (payload) => deliver({ type: HOST_MESSAGES.command, command: payload })
+
+await check("a selector the agent names is selected, in the mode that shows it", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  ui.setState({ interactive: true })
+  command({ kind: "select", selector: ".cta" })
+  const button = window.document.querySelector(".cta")
+  assert.equal(ui.getState().selection[0]?.element, button)
+  assert.equal(ui.getState().interactive, false, "the agent pointed at something in a mode that draws no selection")
+  assert.equal(ui.getState().inspectorTab, "design")
+  assert.deepEqual(scrolled, [button])
+})
+
+await check("a selector that is not on the page, is not one, or names the editor's own chrome is said, not obeyed", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  for (const selector of [".missing", "][", "#panel-button"]) {
+    toasts.length = 0
+    command({ kind: "select", selector })
+    assert.equal(ui.getState().selection.length, 0, `${selector} selected something`)
+    assert.match(toasts[0][0], /Your agent asked to select .* which is not on this page/)
+  }
+})
+
+await check("a command is taken only from an admitted panel, and only in a shape that is one", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  stopLane = ui.host.installAgentHost(context)
+  command({ kind: "select", selector: ".cta" })
+  assert.equal(ui.getState().selection.length, 0, "a frame that showed no ticket moved the selection")
+  await attachPanel()
+  for (const payload of [null, {}, { kind: "select" }, { kind: "select", selector: 7 }, { kind: "eval", code: "1" }]) command(payload)
+  for (const path of ["//evil.example/x", "https://evil.example", "javascript:alert(1)", "pricing"]) command({ kind: "navigate", path })
+  assert.equal(ui.getState().selection.length, 0)
+  assert.equal(navigations.length, 0, "a path that leaves the app was followed")
+})
+
+await check("a page the agent asks for is opened, unless that would lose unsent edits", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  ui.recordEdit({
+    element: window.document.getElementById("title"),
+    property: "color",
+    from: "black",
+    to: "red",
+    selector: "#title",
+  })
+  assert.equal(ui.edits().length, 1)
+  command({ kind: "navigate", path: "/checkout" })
+  assert.equal(navigations.length, 0, "the agent's request discarded the designer's edit")
+  assert.equal(toasts.at(-1)[0].title, "Your agent asked to open /checkout")
+  assert.match(toasts.at(-1)[0].description, /Send or discard your unsent edits first/)
+
+  ui.resetJournalForTest()
+  command({ kind: "navigate", path: "/checkout" })
+  assert.equal(navigations.length, 1)
+})
+
+await check("a command that arrives before the editor has mounted is run when it has", async () => {
+  reset()
+  await attachPanel()
+  command({ kind: "select", selector: ".cta" })
+  assert.equal(ui.getState().selection.length, 0)
+  stopLane = ui.host.installAgentHost(context)
+  assert.equal(ui.getState().selection[0]?.element, window.document.querySelector(".cta"))
+})
+
+// ----------------------------------------------------------- the Changes tab
+
+console.log("\nThe Changes tab")
+
+// Settings only: the MCP section above it has a row drawn the same way.
+const settingRows = (tab) =>
+  Array.from(tab.node.querySelectorAll(".de-ann-settings-body .de-ann-setting")).map(
+    (row) => row.querySelector(".de-ann-setting-label").textContent
+  )
+
+await check("Send to is a setting with the two targets, after Brief detail", () => {
+  reset({ framed: false })
+  const tab = ui.annotationsTab(context)
+  tab.update()
+  assert.deepEqual(settingRows(tab).slice(0, 2), ["Brief detail", "Send to"])
+  const menu = tab.node.querySelector(".de-ann-send-to select")
+  assert.equal(menu.getAttribute("aria-label"), "Send to")
+  assert.deepEqual(Array.from(menu.options).map((option) => [option.value, option.textContent]), [
+    ["current", "Current chat"],
+    ["new", "New chat"],
+  ])
+  assert.equal(menu.value, "new", "outside a panel the default is the one a send has always had")
+  const label = tab.node.querySelector(".de-ann-send-to .de-ann-setting-label")
+  assert.equal(menu.getAttribute("aria-description"), label.getAttribute("data-de-tip"), "the menu does not describe itself")
+  menu.value = "current"
+  menu.dispatchEvent(new window.Event("change"))
+  assert.equal(ui.annotationSettings().sendTarget, "current")
+})
+
+await check("beside a chat the menu shows the current chat, and the button is there with no agent on the queue", async () => {
+  reset()
+  const tab = ui.annotationsTab(context)
+  note()
+  tab.update()
+  await settle()
+  const button = tab.node.querySelector(".de-button--primary")
+  assert.equal(button.hidden, true, "with no agent anywhere there is nobody to send to")
+  await attachPanel()
+  assert.equal(button.hidden, false, "the chat beside the editor is an agent to send to")
+  assert.equal(button.disabled, false)
+  assert.equal(button.textContent, "Send to agent")
+  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "current")
+})
+
+await check("in a panel that may not post, the button is still there and the menu shows a new chat", async () => {
+  reset()
+  const tab = ui.annotationsTab(context)
+  note()
+  tab.update()
+  await settle()
+  const button = tab.node.querySelector(".de-button--primary")
+  await attachPanel(HELLO_NO_CHAT)
+  assert.equal(button.hidden, false, "an agent's own panel is an agent to send to, chat or no chat")
+  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "new")
+})
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed > 0 ? 1 : 0)

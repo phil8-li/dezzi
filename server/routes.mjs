@@ -21,10 +21,12 @@ import { isLocalRequest } from "../runtime/loopback.mjs"
 import { mergeEntries as mergeStorageEntries, readEntries as readStorageEntries } from "../runtime/app-storage.mjs"
 import { createAgent } from "./agent.mjs"
 import { createAngularSource } from "./angular-source.mjs"
+import { verifyTicket } from "./app-ticket.mjs"
 import { createAppSwitcher } from "./apps.mjs"
 import { createComponentUsage } from "./component-usage.mjs"
 import { createControlDefaults, refusingControlDefaults } from "./control-defaults.mjs"
 import { createDesignLint } from "./design-lint.mjs"
+import { createHostState } from "./host-state.mjs"
 import { contentTypeRefusal, readBody, sendJson } from "./http-json.mjs"
 import { createIconSet } from "./icon-set.mjs"
 import { createAuthStore } from "./library-auth.mjs"
@@ -386,7 +388,7 @@ function angularRoutes({ angular, framework }, rest, req, res, url) {
 }
 
 async function route(deps, req, res, url) {
-  const { store, defaults, agent, icons, variants, pages, usage, apps, prefix, mcpPort } = deps
+  const { store, defaults, agent, icons, variants, pages, usage, apps, prefix, mcpPort, host } = deps
   const { pathname, searchParams } = url
   const rest = pathname.slice(prefix.length)
 
@@ -573,6 +575,38 @@ async function route(deps, req, res, url) {
     return
   }
 
+  /*
+   * The agent's panel around this page (server/mcp-app.mjs).
+   *
+   * A coding agent that shows MCP apps renders the editor in a frame of its
+   * own, and the page inside then hands that frame the designer's brief and
+   * what they have selected. Any page on the web can frame an editor too, so
+   * the page asks here first: the frame shows a ticket, and only one this
+   * machine's DesignLayer minted opens the bridge (server/app-ticket.mjs).
+   * The page never judges the ticket itself; it cannot hold the secret.
+   */
+  if (rest === "/host/attach" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    if (!verifyTicket(body.ticket)) {
+      throw badRequest("That panel’s ticket is not one this DesignLayer issued.", 403)
+    }
+    sendJson(res, 200, { ok: true })
+    return
+  }
+
+  // What the page says is selected, for `get_selection`. Written by the page,
+  // read by whichever process serves MCP. See server/host-state.mjs.
+  if (rest === "/host/state" && req.method === "GET") {
+    sendJson(res, 200, { state: host.read() })
+    return
+  }
+
+  if (rest === "/host/state" && req.method === "POST") {
+    host.write(await readJsonBody(req))
+    sendJson(res, 200, { ok: true })
+    return
+  }
+
   throw badRequest(`No designlayer route for ${req.method} ${pathname}`, 404)
 }
 
@@ -652,6 +686,9 @@ export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}
     framework,
     prefix,
     mcpPort: config.ports?.mcp ?? null,
+    // Per route table, not per process: two suites building routes for two
+    // projects must not read each other's selection.
+    host: overrides.host ?? createHostState(),
   }
 
   return {

@@ -1368,7 +1368,7 @@ function pin(target, x = 30, y = 30) {
   fire(target, "pointerup", { clientX: x, clientY: y })
 }
 
-const composer = () => layer.querySelector(".de-ann-composer")
+const composer = () => window.document.querySelector(".de-ann-composer")
 const write = (comment) => {
   const box = composer()
   assert.ok(box, "no composer opened, so there was nothing to type into")
@@ -2627,7 +2627,7 @@ check("each setting's hint opens on hover of its label, with no help dot", () =>
   const pane = sections().at(-1)
   assert.equal(pane.querySelector(".de-ann-help"), null, "a help dot is still drawn")
   const rows = Array.from(pane.querySelectorAll(".de-ann-setting"))
-  assert.equal(rows.length, 4, "expected four settings")
+  assert.equal(rows.length, 5, "expected five settings")
   for (const row of rows) {
     const label = row.querySelector(".de-ann-setting-label")
     // The detail row's control is a menu, described the same way a switch is.
@@ -2951,6 +2951,153 @@ await checkAsync("the lane never becomes its own subject", async () => {
   assert.equal(composer(), null, "the annotation layer annotated itself")
   assert.deepEqual(editor.annotations(), [], "a note was pinned to the lane's own chrome")
   ownSurface.remove()
+
+  // The composer is mounted via `mountChrome` outside `layer`, so it has its
+  // own guard against annotating itself in editor scope.
+  window.__stack = [slots.right]
+  pin(slots.right)
+  const opened = composer()
+  assert.ok(opened, "editor scope did not open a composer on the panel")
+  const textarea = opened.querySelector("textarea")
+  window.__stack = [textarea]
+  pin(textarea)
+  assert.equal(composer(), opened, "clicking the composer in editor scope replaced it with a note on itself")
+  Array.from(opened.querySelectorAll("button"))
+    .find((b) => b.textContent === "Cancel")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+})
+
+/*
+ * The composer must stay clickable and typeable when the app has modals,
+ * popovers, focus traps, or unblocked page clicks, and never hide behind the
+ * toolbar or side panels.
+ */
+await checkAsync("the composer mounts outside the overlay layer and stays focusable against modal traps and outside-click handlers", async () => {
+  reset()
+  editor.updateSettings({ scope: "app", blockPageInteractions: true })
+  enterAnnotating(true)
+  await settle()
+
+  // 1. Mounted as a fixed chrome root outside `.de-ann-layer` (so `.de-toolbar`
+  //    and `.de-rail` cannot cover it and `inert` on `.de-root` cannot freeze it).
+  const composerRule = /\.de-ann-composer \{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.match(composerRule, /position: fixed/, "the composer must be fixed when mounted as a chrome root")
+  const composerZ = Number(/z-index: (\d+)/.exec(composerRule)?.[1] ?? 0)
+  assert.ok(composerZ > 2147483250, `composer z-index (${composerZ}) must clear .de-root and menus`)
+
+  // 2. A focus-trapped app modal listening on `document` capture for `focusin`
+  //    and `focusout` cannot yank focus out of the composer field.
+  const modalInput = window.document.createElement("input")
+  window.document.body.append(modalInput)
+  modalInput.focus()
+  let trapFired = 0
+  let focusOutFired = 0
+  const onTrap = (event) => {
+    if (event.target !== modalInput) {
+      trapFired += 1
+      modalInput.focus()
+    }
+  }
+  const onOut = () => {
+    focusOutFired += 1
+  }
+  window.document.addEventListener("focusin", onTrap, true)
+  window.document.addEventListener("focusout", onOut, true)
+
+  // 3. An app popup outside-click listener on `window` / `document` never sees
+  //    clicks inside the composer, and clicking card padding keeps focus in
+  //    the textarea instead of blurring to `<body>`.
+  let appHeardPress = 0
+  let appHeardClick = 0
+  const onAppPress = () => {
+    appHeardPress += 1
+  }
+  const onAppClick = () => {
+    appHeardClick += 1
+  }
+  window.addEventListener("pointerdown", onAppPress, true)
+  window.document.addEventListener("mousedown", onAppPress, true)
+  window.document.addEventListener("click", onAppClick)
+
+  try {
+    window.__stack = [saveButton]
+    pin(saveButton)
+    const box = composer()
+    assert.ok(box, "no composer opened")
+    assert.equal(box.parentElement, window.document.body, "composer was still mounted inside .de-overlay-layer")
+    const field = box.querySelector("textarea")
+    assert.equal(window.document.activeElement, field, "a modal focus trap stole focus from the composer")
+    assert.equal(trapFired, 0, "the modal focusin trap saw the composer focus")
+    assert.equal(focusOutFired, 0, "the modal focusout listener saw focus move into the composer")
+
+    // Clicking the textarea never leaks to the app's outside-click handlers.
+    appHeardPress = 0
+    appHeardClick = 0
+    field.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }))
+    field.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+    field.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))
+    assert.equal(appHeardPress, 0, "clicking the composer field leaked pointerdown/mousedown to the app")
+    assert.equal(appHeardClick, 0, "clicking the composer field leaked click to the app")
+
+    // Clicking the card padding keeps focus in the textarea rather than blurring.
+    modalInput.focus()
+    const md = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })
+    box.dispatchEvent(md)
+    assert.equal(md.defaultPrevented, true, "mousedown on composer padding did not prevent blur")
+    assert.equal(window.document.activeElement, field, "clicking composer padding did not focus the textarea")
+    assert.equal(appHeardPress, 0, "clicking composer padding leaked to the app")
+
+    // Cancel still works and does not leak its click to the app.
+    Array.from(box.querySelectorAll("button"))
+      .find((b) => b.textContent === "Cancel")
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+    assert.equal(composer(), null, "Cancel did not close the composer")
+    assert.equal(appHeardClick, 0, "clicking Cancel leaked to the app")
+  } finally {
+    window.document.removeEventListener("focusin", onTrap, true)
+    window.document.removeEventListener("focusout", onOut, true)
+    window.removeEventListener("pointerdown", onAppPress, true)
+    window.document.removeEventListener("mousedown", onAppPress, true)
+    window.document.removeEventListener("click", onAppClick)
+    modalInput.remove()
+  }
+
+  // 4. With `blockPageInteractions: false`, a trailing click that focuses an
+  //    app control right after `pointerup` cannot leave the composer unfocused.
+  editor.updateSettings({ blockPageInteractions: false })
+  const appField = window.document.createElement("input")
+  window.document.body.append(appField)
+  const stealOnClick = () => appField.focus()
+  saveButton.addEventListener("click", stealOnClick)
+  try {
+    window.__stack = [saveButton]
+    pin(saveButton)
+    const box = composer()
+    assert.ok(box, "composer did not open with blockPageInteractions off")
+    const field = box.querySelector("textarea")
+    saveButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+    await Promise.resolve()
+    assert.equal(window.document.activeElement, field, "trailing click stole focus from the composer")
+    Array.from(box.querySelectorAll("button"))
+      .find((b) => b.textContent === "Cancel")
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  } finally {
+    saveButton.removeEventListener("click", stealOnClick)
+    appField.remove()
+    editor.updateSettings({ blockPageInteractions: true })
+  }
+
+  // 5. Hiding the editor closes a composer even when reopened outside annotation mode.
+  note(saveButton, "Reopened note")
+  await settle()
+  editor.setState({ annotating: false })
+  const marker = window.document.querySelector(".de-ann-marker")
+  assert.ok(marker, "no pin painted to reopen the note from")
+  marker.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  assert.ok(composer(), "clicking the pin did not reopen the composer")
+  editor.setState({ chromeHidden: true })
+  assert.equal(composer(), null, "hiding the editor left a reopened composer on screen")
+  editor.setState({ chromeHidden: false })
 })
 
 await checkAsync("the scope does not survive a restart", async () => {

@@ -30,20 +30,32 @@
  *
  * `sendState()` is the one reader and `moveSend()` the one writer. The token
  * is what makes a stale completion harmless.
+ *
+ * ## Two ways to the agent, one send
+ *
+ * In a browser tab or the Mac app, a send goes to the queue and an agent
+ * parked in `wait_for_change` picks it up. In an agent's own panel
+ * (`shell/agent-host.ts`) the chat is beside the canvas, and the send goes
+ * into it as a message. The machine above is the same for both: the chat
+ * taking the message is `delivered`, and the chat refusing it, or saying
+ * nothing, is `failed`, with nothing stamped sent. A send the chat did not
+ * take is not handed to the queue behind the designer's back: the chat may
+ * have it after all, and an agent would then do the work twice.
  */
 
 import { appDisplayName } from "../core/app-name"
 import { isProjectSourcePath } from "../core/bridge"
 import { COPY_REFUSED, copyText } from "../core/clipboard"
 import type { ToastMessage } from "../core/toast"
-import { requestAgent } from "../ai/transport"
-import type { AgentOutcome } from "../core/types"
+import { recordChatSend, requestAgent } from "../ai/transport"
+import type { AgentOutcome, AgentRequest } from "../core/types"
 import { plural } from "../core/format"
+import { canSendToChat, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
 import { removeNotesStep } from "./actions"
 import { edits, markEditsSent, removeEdit } from "./journal"
 import { buildAnnotationBrief, outboxId, outboxItems } from "./output"
 import { annotationSettings, annotationsAt, markNotesSent, notesPageKey } from "./store"
-import type { OutboxItem } from "./types"
+import type { OutboxItem, SendTarget } from "./types"
 
 type Toast = (message: ToastMessage, kind?: "info" | "error") => void
 
@@ -59,6 +71,69 @@ const SESSION_PROMPT_PREFIX = "/goal get those done: "
 /** The new session's first message: the prefix, then the brief verbatim. */
 export function sessionPrompt(brief: string): string {
   return `${SESSION_PROMPT_PREFIX}${brief}`
+}
+
+/**
+ * What a send says in the agent's chat: one line of ask, then the brief.
+ *
+ * It is posted as the designer's own message, where they will read it back,
+ * so it is a sentence they could have typed and not a command for one agent:
+ * `/goal` means something in one harness and is noise in the rest.
+ */
+export function chatPrompt(brief: string): string {
+  return `Make these changes from DesignLayer:\n\n${brief}`
+}
+
+/**
+ * Where the next send goes: the chat the agent is in, or a new one.
+ *
+ * The designer's pick when there is one. Unpicked, it follows where the editor
+ * is: beside a chat, into that chat; in a window of its own, a new session,
+ * which is what a send to a waiting agent has always asked for.
+ */
+export function sendTarget(): SendTarget {
+  const picked = annotationSettings().sendTarget
+  if (picked === "current" || picked === "new") return picked
+  return canSendToChat() ? "current" : "new"
+}
+
+/**
+ * What the designer is told when the chat did not take a send.
+ *
+ * A refused new chat names the other target, because an agent can refuse the
+ * one and take the other: Antigravity starts a chat only from a conversation
+ * that is in a project, and posts in the current one from any.
+ */
+function chatRefusal(result: Extract<ChatSend, { ok: false }>, asked: SendTarget): string {
+  if (result.reason === "timeout") return "The agent didn’t answer. Check the chat for your message before you send again."
+  if (result.reason === "gesture") return "The chat needs a click in this panel first. Click the canvas, then send again."
+  if (asked === "new") {
+    return "The agent didn’t start a new chat, so nothing was sent. Choose Current chat under Send to, or copy the brief and paste it into the chat."
+  }
+  return "The agent didn’t take the message, so nothing was sent. Copy the brief and paste it into the chat."
+}
+
+/** What the designer is told when the chat took it, by where it was asked to go and where it went. */
+function chatReceipt(asked: SendTarget, landed: SendTarget): string {
+  if (landed === "new") return "Sent to a new chat."
+  // An agent with no way to start a chat from its panel puts the message in
+  // the one it is in, which is still a delivery and has to be called what it is.
+  return asked === "new" ? "Sent to the current chat. This agent can’t start a new one from the panel." : "Sent to the current chat."
+}
+
+/**
+ * What the designer is told in an agent's panel that could not post the send.
+ *
+ * The chat is beside the canvas and the panel may not write in it: in
+ * Antigravity that is a panel opened before the conversation has started. The
+ * queue has the send, but no agent in such a window is waiting on the queue,
+ * so "queued" alone leaves the designer watching a chat where nothing
+ * happens. What they can do is paste, so that is what this says.
+ */
+function unpostedReceipt(copied: boolean): string {
+  return copied
+    ? "This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat."
+    : "This panel can’t post in your agent’s chat. Press Copy, then paste the brief into the chat."
 }
 
 /** "3 notes and 2 edits", with whichever half is zero left out. */
@@ -209,7 +284,31 @@ interface HandoverResult {
   stale: boolean
 }
 
-/** Send the whole session to the agent, and put the same prompt on the clipboard. */
+/**
+ * Stamps what a send carried, and clears it when the setting asks.
+ *
+ * Only what still reads as it did in the brief: a note rewritten or an edit
+ * nudged while the send was out is a request the agent has not seen, so it
+ * stays unsent and stays on the list. Notes are re-read from the page the
+ * brief was built on, not the page on screen now; edits live in one journal
+ * for the whole document.
+ */
+function stampSent(words: Map<string, string>, page: string, at: string, changeId: string | null): void {
+  const current: OutboxItem[] = [
+    ...annotationsAt(page).map((note): OutboxItem => ({ type: "note", at: 0, note })),
+    ...edits().map((edit): OutboxItem => ({ type: "edit", at: 0, edit })),
+  ]
+  const carried = current.filter((item) => words.get(outboxId(item)) === itemWords(item))
+  const carriedIds = carried.map(outboxId)
+  markNotesSent(carriedIds, at, changeId, page)
+  markEditsSent(carriedIds, at, changeId)
+  clearIfAsked(carried, page)
+}
+
+/**
+ * Send the whole session to the agent: into its chat from its own panel, else
+ * to the queue with the same prompt on the clipboard.
+ */
 export async function handOver(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> {
   const { apiBase, toast } = options
   const nothing: HandoverResult = { sent: false, ok: true, outcome: null, changeId: null, itemIds: [], stale: false }
@@ -227,42 +326,86 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   // What each item said when the brief was built. An edit record is mutated
   // in place by a collapse, so its words are copied now, not read later.
   const words = new Map(items.map((item) => [outboxId(item), itemWords(item)]))
+  // Read once, at the press: the setting and the panel can both change while
+  // the send is out, and a send goes where it was aimed.
+  const target = sendTarget()
+  const throughChat = canSendToChat()
   tokens += 1
   const token = tokens
   moveSend({ kind: "sending", token, itemIds })
 
-  /*
-   * A send also puts the session prompt on the clipboard, so the designer can
-   * paste it into a new chat in any agent when the queue has nobody reading it.
-   * The copy runs HERE, before the first await, because both clipboard routes
-   * need the click's transient activation.
-   */
-  const copy = copyText(sessionPrompt(brief))
-
-  const response = await requestAgent(apiBase, {
+  const request: AgentRequest = {
     // The outbox IS the request; this line is the subject, not the ask.
     prompt: `${outboxSummary(items)} from DesignLayer`,
     brief,
-    sessionPrompt: sessionPrompt(brief),
     origin: "prompts",
     files: filesInOutbox(items),
     selection: null,
     ancestry: [],
     url: window.location.href,
     app: appDisplayName(),
-  })
+  }
+  const superseded = (): boolean => {
+    const now = sendState()
+    return now.kind !== "sending" || now.token !== token
+  }
+
+  if (throughChat) {
+    // The durable copy, beside the message and not ahead of it: the chat
+    // does not wait on a file.
+    recordChatSend(apiBase, request)
+    const sent = await sendToChat(chatPrompt(brief), target)
+    const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId: null, itemIds, stale: false }
+    if (superseded()) return { ...result, stale: true }
+    if (!sent.ok) {
+      const reason = chatRefusal(sent, target)
+      toast(reason, "error")
+      moveSend({ kind: "failed", reason })
+      return result
+    }
+    toast(chatReceipt(target, sent.target))
+    const at = new Date().toISOString()
+    stampSent(words, page, at, null)
+    moveSend({ kind: "sent", at, outcome: "delivered", changeId: null })
+    return result
+  }
+
+  /*
+   * A send to the queue also puts the prompt on the clipboard, so the designer
+   * can paste it into a chat in any agent when the queue has nobody reading it.
+   * The copy runs HERE, before the first await, because both clipboard routes
+   * need the click's transient activation.
+   *
+   * A new session opens with the session prompt, so that is what is copied
+   * and what the waiting agent forwards. A send for the current chat carries
+   * no session prompt at all: that absence is how the queue says "do it here".
+   *
+   * In an agent's panel that cannot post, the paste goes into the chat beside
+   * it, so what is copied is what the panel would have posted there.
+   */
+  const newSession = target === "new"
+  const unposted = inAgentPanel()
+  const copy = copyText(unposted ? chatPrompt(brief) : newSession ? sessionPrompt(brief) : brief)
+
+  const response = await requestAgent(apiBase, newSession ? { ...request, sessionPrompt: sessionPrompt(brief) } : request)
   const copied = await copy
   const outcome = response.ok ? (response.outcome ?? "queued") : null
   const changeId = response.changeId ?? null
   const result: HandoverResult = { sent: true, ok: response.ok, outcome, changeId, itemIds, stale: false }
-  const now = sendState()
-  if (now.kind !== "sending" || now.token !== token) return { ...result, stale: true }
+  if (superseded()) return { ...result, stale: true }
 
   // The server's own words, whatever they are. A manufactured "Sent!" over a
   // route that answered with a refusal is the one thing this must never do.
   // The clipboard line is ours, and is only said when the copy landed.
+  //
+  // One outcome is said in the panel's words: queued, with the chat beside
+  // the canvas and nobody waiting on the queue. See `unpostedReceipt`.
   toast(
-    copied ? `${response.message.replace(/\.?\s*$/, ".")} Also copied to the clipboard.` : response.message,
+    unposted && outcome === "queued"
+      ? unpostedReceipt(copied)
+      : copied
+        ? `${response.message.replace(/\.?\s*$/, ".")} Also copied to the clipboard.`
+        : response.message,
     response.ok ? "info" : "error"
   )
   if (!outcome) {
@@ -272,22 +415,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   const at = new Date().toISOString()
   // Undelivered reached nobody: nothing is stamped "sent" and nothing is
   // cleared, so the list is still there to send once an agent attaches.
-  if (outcome !== "undelivered") {
-    // Only what still reads as it did in the brief: a note rewritten or an
-    // edit nudged while the send was in flight is a request the agent has not
-    // seen, so it stays unsent and stays on the list.
-    // Notes are re-read from the page the brief was built on, not the page on
-    // screen now; edits live in one journal for the whole document.
-    const current: OutboxItem[] = [
-      ...annotationsAt(page).map((note): OutboxItem => ({ type: "note", at: 0, note })),
-      ...edits().map((edit): OutboxItem => ({ type: "edit", at: 0, edit })),
-    ]
-    const carried = current.filter((item) => words.get(outboxId(item)) === itemWords(item))
-    const carriedIds = carried.map(outboxId)
-    markNotesSent(carriedIds, at, changeId, page)
-    markEditsSent(carriedIds, at, changeId)
-    clearIfAsked(carried, page)
-  }
+  if (outcome !== "undelivered") stampSent(words, page, at, changeId)
   moveSend({ kind: "sent", at, outcome, changeId })
   return result
 }

@@ -33,6 +33,8 @@ import { installToolbar } from "./shell/toolbar"
 import { installShortcuts } from "./shell/shortcuts"
 import { installWayBack } from "./shell/way-back"
 import { followDeskName } from "./shell/desk"
+import { installAgentHost, listenForAgentHost } from "./shell/agent-host"
+import { installChromeFocusShield } from "./core/focus"
 import { installTooltips } from "./core/tooltip"
 import { installCanvas } from "./canvas"
 import { installAnnotations } from "./annotations/canvas"
@@ -79,6 +81,12 @@ if (!IN_BOARD_FRAME) installWayBack()
 // The Mac app sends the tab's name when the frame says what it shows, which can
 // be before `boot` has drawn anything, so this listens from here too.
 if (!IN_BOARD_FRAME) followDeskName()
+// A coding agent's panel says hello as soon as its frame has loaded, which is
+// well before the app under the editor has rendered. See `shell/agent-host.ts`.
+if (!IN_BOARD_FRAME) listenForAgentHost()
+// Ahead of the app's own window/document focus traps, so an open modal or
+// popover cannot yank focus back out of the note composer or chrome fields.
+if (!IN_BOARD_FRAME) installChromeFocusShield()
 
 /*
  * No toaster is mounted here, though one used to be, at module scope, so the
@@ -280,6 +288,10 @@ async function attach(
   // state they share lets exactly one of them paint at a time. Mounted eagerly
   // and cheaply — the layer draws nothing until an audit has actually run.
   installLintMarkers(context)
+  // The agent's side of the editor: what is selected, said to an agent that
+  // asks, and the agent's own requests carried out. After the annotation lane,
+  // whose journal it reads before it lets an agent move the page.
+  installAgentHost(context)
   /*
    * The board of every page, after the lanes it stands down and before the
    * keyboard.

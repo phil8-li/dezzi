@@ -51,9 +51,11 @@ import path from "node:path"
 
 import { DEFAULT_CONFIG } from "../config.mjs"
 import { writeFileAtomic } from "./state-dir.mjs"
+import { createEditorDirectory } from "../server/editor-directory.mjs"
 import { createHandoffQueue } from "../server/handoff.mjs"
 import { httpError as refusal } from "./http-error.mjs"
 import { closeEndpoint, openEndpoint } from "../server/mcp.mjs"
+import { createMcpApp } from "../server/mcp-app.mjs"
 
 /** Long enough for an editor to let the port go; see `openEndpoint`. */
 const MOVE_RETRY_MS = 1500
@@ -68,10 +70,18 @@ export function createMcpHub({
   file = mcpSettingsFile(),
   isLocalRequest,
   log = console.log,
+  /**
+   * Where this start screen is, once it is listening. The agent's panel shows
+   * the screen when no app is open yet, so the designer can choose one there
+   * (server/mcp-app.mjs).
+   */
+  startScreenUrl = () => null,
 } = {}) {
   /** What an editor this start screen spawned shows to use the routes below. */
   const token = randomBytes(24).toString("hex")
   const queue = createHandoffQueue()
+  /** The editor as an MCP App, over every editor on this machine. */
+  const app = createMcpApp({ directory: createEditorDirectory({ startScreenUrl }) })
   /** The bound endpoint, or null. Written only by `host` and `letGo`. */
   let server = null
   /** The bind in flight, so two callers never open two servers. */
@@ -112,7 +122,7 @@ export function createMcpHub({
     const promise = (async () => {
       let bound
       try {
-        bound = await openEndpoint({ queue, isLocalRequest, port, retryMs })
+        bound = await openEndpoint({ queue, isLocalRequest, port, retryMs, app })
       } catch (error) {
         reason = error?.code === "EADDRINUSE" ? `Another program is using port ${port}.` : error.message
         throw refusal(reason, 409)

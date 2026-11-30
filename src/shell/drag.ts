@@ -53,6 +53,9 @@
  *   resting | nudged --pointermove past DRAG_SLACK---------> placed
  *   placed   --place | resize | insets change--------------> placed (re-clamped, written back)
  *
+ * `place` runs on a window resize, when a caller asks (an inset moved), and,
+ * for a surface with an anchor, whenever the surface's own box changes.
+ *
  * A cancel ends no click, so it must not leave `suppressClick` standing: the
  * next Enter or Space on the focused disc fires a click with no pointerdown in
  * front of it, and a stale flag would swallow it. A lost capture (the element
@@ -522,15 +525,21 @@ export function installDrag(options: DragOptions): Drag {
    * anything is drawn. A surface with no anchor (the disc, which can start out
    * with no box for an observer to report) and a DOM without observers place
    * at once.
+   *
+   * EVERY box the surface reports is placed, not only the first.
+   *
+   * The bar is mounted empty and filled a moment later, so the first box it
+   * reports can be zero wide. A clamp that ran on that one alone had nothing
+   * to move, and the pill then grew to its real width underneath the inspector
+   * with nobody left to notice. It was a race, lost on most loads of a window
+   * narrower than the bar plus twice a panel's width, and a coding agent's
+   * side panel is such a window. The bounds depend on the surface's size, so
+   * a new size is a new answer, at boot and when the bar gains a control.
    */
-  let firstLayout: ResizeObserver | null = null
+  let layout: ResizeObserver | null = null
   if (options.anchor && typeof ResizeObserver === "function") {
-    firstLayout = new ResizeObserver(() => {
-      firstLayout?.disconnect()
-      firstLayout = null
-      place()
-    })
-    firstLayout.observe(element)
+    layout = new ResizeObserver(() => place())
+    layout.observe(element)
   } else {
     place()
   }
@@ -543,7 +552,8 @@ export function installDrag(options: DragOptions): Drag {
       return true
     },
     destroy() {
-      firstLayout?.disconnect()
+      layout?.disconnect()
+      layout = null
       window.removeEventListener("resize", onResize)
       element.removeEventListener("pointerdown", onPointerDown)
       element.removeEventListener("pointermove", onPointerMove)

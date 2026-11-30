@@ -201,7 +201,11 @@ const state: EditorState = {
   scope: null,
   hovered: null,
   locked: new Set<Element>(),
-  layersOpen: true,
+  // The editor opens with the inspector alone. The left panel is one press
+  // away (its toolbar button, or the key), and until it is asked for the
+  // canvas keeps its room: an agent's side panel is a narrow place to edit in,
+  // and the app is what a session opens to look at. Source: Phil, 2026-11-24.
+  layersOpen: false,
   inspectorOpen: true,
   // Design, the same tab `installInspector` has always landed on. Named here
   // rather than left empty so the panel has an answer before it first paints.

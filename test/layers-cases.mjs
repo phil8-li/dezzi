@@ -189,6 +189,9 @@ const context = createContext(bridge, {
   left: slot(),
   right: slot(),
 })
+// The tree paints only while the left panel is open, and the editor opens
+// without it (DESIGN.md, "Panels"), so the suite opens it as a designer would.
+setState({ layersOpen: true })
 installLayersPanel(context)
 
 const $ = (name) => window.document.getElementById(name)
@@ -743,10 +746,12 @@ await (async () => {
   const boot = await load(`
     export { createContext } from "./src/core/context"
     export { installLayersPanel } from "./src/panels/layers"
-    export { getState } from "./src/core/store"
+    export { getState, setState } from "./src/core/store"
     // boot graph
   `)
   const left = slot()
+  // A second bundle is a second store, closed like the first was.
+  boot.setState({ layersOpen: true })
   boot.installLayersPanel(boot.createContext(bridge, { overlay: slot(), toolbar: slot(), left, right: slot() }))
   for (let turn = 0; turn < 4; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
   globalThis.fetch = originalFetch

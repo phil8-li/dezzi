@@ -112,6 +112,10 @@ const editor = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
 
+// The panels a session opens with, read before anything here has touched the
+// store: every case below sets the two flags it needs.
+const openedWith = { left: editor.getState().layersOpen, inspector: editor.getState().inspectorOpen }
+
 const slot = () => {
   const node = window.document.createElement("div")
   node.setAttribute("data-designlayer", "")
@@ -588,6 +592,20 @@ const TOGGLES = [
   ["Show or hide left panel", "layersOpen"],
   ["Show or hide inspector", "inspectorOpen"],
 ]
+
+/*
+ * THE EDITOR OPENS WITH THE INSPECTOR ALONE (DESIGN.md, "Panels").
+ *
+ * The left panel waits to be asked for, in a browser tab, the Mac app and a
+ * coding agent's panel alike, and its toggle has to say so: a button lit for a
+ * panel that is not there is a control that takes two presses to do anything.
+ */
+check("the editor opens with the inspector alone, and the two toggles say so", () => {
+  assert.deepEqual(openedWith, { left: false, inspector: true })
+  editor.setState({ layersOpen: openedWith.left, inspectorOpen: openedWith.inspector })
+  assert.equal(byLabel("Show or hide left panel").getAttribute("aria-pressed"), "false")
+  assert.equal(byLabel("Show or hide inspector").getAttribute("aria-pressed"), "true")
+})
 
 /*
  * ON FILLS THE MARK. Off hollows it.
@@ -2676,6 +2694,94 @@ await moves("a resting bar ignores a panel toggle, and yields only when covered"
   drag.destroy()
   surface.remove()
   Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true })
+})
+
+/*
+ * THE BAR IS PLACED EACH TIME ITS OWN BOX CHANGES, NOT ONLY THE FIRST TIME.
+ *
+ * The bar is mounted empty and filled a moment later, so the first box the
+ * browser reports for it can be zero wide. The clamp used to run on that first
+ * report alone: it found nothing to move, the pill then grew to 328px under
+ * the inspector, and nothing was left to notice. It showed as a race in any
+ * window under about 860px, and a coding agent's side panel is 620: in
+ * Antigravity the bar's last three controls sat behind the inspector.
+ *
+ * jsdom has no ResizeObserver, so this case brings one it delivers by hand.
+ */
+await moves("a bar that was empty at its first layout is clamped once it has its width", async () => {
+  const observers = []
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback
+      this.live = false
+      observers.push(this)
+    }
+    observe() {
+      this.live = true
+    }
+    unobserve() {
+      this.live = false
+    }
+    disconnect() {
+      this.live = false
+    }
+  }
+  const deliver = () => {
+    for (const observer of observers) if (observer.live) observer.callback([])
+  }
+  const surface = window.document.createElement("div")
+  window.document.body.append(surface)
+  try {
+    let width = 0
+    const height = 40
+    Object.defineProperty(window, "innerWidth", { value: 620, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: 901, configurable: true })
+    // An agent's side panel: 620 wide, the inspector alone at its share, 236.
+    area(0, 236)
+
+    const painted = []
+    let rested = 0
+    const drag = editor.installDrag({
+      element: surface,
+      dragging: "de-toolbar--dragging",
+      slack: 10,
+      inset: 12,
+      sides: ["--de-bar-left", "--de-bar-right"],
+      size: () => ({ width, height }),
+      anchor: () => ({
+        x: (window.innerWidth - width) / 2,
+        y: window.innerHeight - height - 12,
+      }),
+      paint: (box) => painted.push(box),
+      rest: () => {
+        rested += 1
+      },
+    })
+    assert.equal(rested + painted.length, 0, "the bar was measured before its first layout")
+
+    // Its first box: in the document, and still empty. Nothing to clamp.
+    deliver()
+    await frame()
+    assert.deepEqual(painted, [], "an empty bar was given a position")
+    assert.equal(rested, 1)
+
+    // Filled. Centred on the window it would run 146..474, and the canvas
+    // ends at 384: the last legal box is 44..372.
+    width = 328
+    deliver()
+    await frame()
+    assert.equal(painted.length, 1, "the bar grew to its width under the inspector and stayed there")
+    assert.equal(painted.at(-1).x, 44, "the bar did not stop at the inspector's edge")
+
+    drag.destroy()
+    assert.ok(observers.every((observer) => !observer.live), "a destroyed bar is still being observed")
+  } finally {
+    surface.remove()
+    delete globalThis.ResizeObserver
+    Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: 828, configurable: true })
+    area(0, 0)
+  }
 })
 
 /*

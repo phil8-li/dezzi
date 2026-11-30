@@ -148,20 +148,18 @@ const KNOB = 12
 const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${t.color.accentHalo}`
 
 /**
- * The overlay's rung, and the composer's stated one above it.
+ * The overlay's rung, and the composer's own rung above `.de-root`.
  *
- * Written relative rather than as two literals so they cannot drift. The
- * composer has to beat the markers it is anchored to whether it is mounted
- * inside the layer or beside it, and a second literal is how that stops being
- * true after someone renumbers one of them.
- *
- * The band is the one `options.ts` uses for a fixed surface that is NOT inside
- * `.de-root`'s stacking context — annotation chrome outlives a chrome-hidden
- * editor, so it cannot borrow the 1/2/3 ordering base.ts gives `.de-root`'s
- * own children.
+ * The pins live inside `.de-overlay-layer`, which `css/base.ts` pins below the
+ * toolbar and side panels. The composer is mounted as its own chrome root via
+ * `mountChrome` so neither the bottom toolbar nor the side panels can cover it,
+ * and so an app modal that marks `.de-root` `inert` cannot freeze the note box.
+ * `COMPOSER_Z` clears `.de-root` (2147483000), `.de-token-popover` (2147483200)
+ * and `.de-app-menu` (2147483250), while staying under tooltips (2147483500)
+ * and toasts (2147483646).
  */
 const LAYER_Z = 2147483100
-const COMPOSER_Z = LAYER_Z + 1
+const COMPOSER_Z = 2147483260
 
 export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-layer { position: fixed; inset: 0; pointer-events: none; z-index: ${LAYER_Z}; }
@@ -335,7 +333,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * through to the app.
  */
 .de-ann-composer {
-  position: absolute;
+  position: fixed;
   z-index: ${COMPOSER_Z};
   display: flex; flex-direction: column; gap: ${t.space.sm}px;
   padding: ${COMPOSER.padding};
@@ -529,8 +527,12 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * trailing edge where the switches below it sit. A fixed basis rather than
  * \`flex: 1\`, so the menu is as wide as its longest level and the label keeps
  * the rest; it shrinks before the label clips.
+ *
+ * "Send to" is the second setting with a menu, and takes the same box, so the
+ * two menus end on one edge and are one width.
  */
-.de-ann-detail > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
+.de-ann-detail > .de-select-shell,
+.de-ann-send-to > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
 
 /*
  * THE LIST, with nothing around it.

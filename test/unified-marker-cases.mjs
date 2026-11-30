@@ -204,7 +204,7 @@ function noteOn(element, comment) {
     )
   fire("pointerdown")
   fire("pointerup")
-  const box = layer.querySelector(".de-ann-composer")
+  const box = window.document.querySelector(".de-ann-composer")
   assert.ok(box, "no composer opened for the note")
   box.querySelector("textarea").value = comment
   Array.from(box.querySelectorAll("button"))
@@ -343,7 +343,7 @@ await check("clicking an edit pin selects its element and opens no composer", as
   const selection = editor.getState().selection
   assert.equal(selection.length, 1, "the click selected nothing")
   assert.equal(selection[0].element, lede, "the click selected the wrong element")
-  assert.equal(layer.querySelector(".de-ann-composer"), null, "an edit pin opened a composer")
+  assert.equal(window.document.querySelector(".de-ann-composer"), null, "an edit pin opened a composer")
   assert.equal(reached, false, "the click went through the pin to the page")
 })
 
@@ -353,7 +353,7 @@ await check("clicking a note pin still reopens its composer", async () => {
   await settle()
   const [pin] = pins()
   pin.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
-  const box = layer.querySelector(".de-ann-composer")
+  const box = window.document.querySelector(".de-ann-composer")
   assert.ok(box, "a note pin no longer reopens its composer")
   assert.equal(box.querySelector("textarea").value, "Reopen me")
   box.querySelector("textarea").value = "Rewritten"

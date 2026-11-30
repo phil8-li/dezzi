@@ -1,10 +1,10 @@
 # DesignLayer
 
-> A visual editor for a running React or Angular dev server. It proxies the app, lets a designer select and edit elements like Figma layers, writes each edit down as a plain-language note with detailed instructions, and serves MCP so a coding agent can receive the notes and make the changes in code.
+> A visual editor for a running React or Angular dev server. It proxies the app, lets a designer select and edit elements like Figma layers, writes each edit down as a plain-language note with detailed instructions, and serves MCP so a coding agent can receive the notes and make the changes in code. It is also an MCP App: an agent that shows MCP apps opens the editor in a panel beside its chat.
 
 ## For agents using DesignLayer
 
-- [Agent handoff (MCP)](docs/agent-handoff.md): client config, the wait_for_change / resolve_change loop, tool reference
+- [Agent handoff (MCP)](docs/agent-handoff.md): client config, the wait_for_change / resolve_change loop, the editor in an agent's panel (MCP App: open_design_layer, get_selection), tool reference
 - [Using DesignLayer](docs/using.md): install, start screen, CLI flags, shortcuts
 - [Configuration](docs/configuration.md): designlayer.config.mjs, Tailwind, design-system manifests, icons, companions
 

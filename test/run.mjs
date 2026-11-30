@@ -69,11 +69,13 @@ const EXCLUDED = {
 // mkdtemp folders, and HOME (when touched) is a temp folder. Left out on
 // purpose: bundle-freshness (rebuilds and stubs dist/), start-screen (binds
 // 3455, scans machine ports, real HOME), ui-change (writes test/.fixtures),
-// icon-set and options (fixed folders under test/), cli, dev-flow, mcp-hub,
-// multi-editor, zero-config (free-port races, real HOME), updater (git and
-// builds in clones), desk (fixed sleeps against timers), the host-pinned
-// token, picker and responsive suites, and library-signin-live (real Chrome).
+// icon-set and options (fixed folders under test/), cli, dev-flow, mcp-app,
+// mcp-hub, multi-editor, zero-config (free-port races, real HOME), updater
+// (git and builds in clones), desk (fixed sleeps against timers), the
+// host-pinned token, picker and responsive suites, and library-signin-live
+// (real Chrome).
 const PARALLEL_SAFE = new Set([
+  "test/agent-host-cases",
   "test/angular-cases", "test/annotation-cases", "test/app-chooser-cases",
   "test/app-storage-cases", "test/app-viewport-cases",
   "test/appearance-typography-cases",

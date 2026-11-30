@@ -34,6 +34,7 @@ import {
 import { appDisplayName } from "../core/app-name"
 import { config } from "../core/config"
 import { nthOfType } from "../core/element-target"
+import { plural } from "../core/format"
 import { getState } from "../core/store"
 import {
   accessibilitySummary,
@@ -945,6 +946,89 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
   if (item.instructions.length) lines.push("**Instructions:**", ...item.instructions.map((line) => `- ${line}`))
   lines.push("")
   return lines
+}
+
+/** How many selected elements `buildSelectionBrief` describes one by one. */
+const MAX_DESCRIBED_SELECTION = 5
+
+/**
+ * The few facts the selection brief prints, and none of the rest.
+ *
+ * `describeElement` reads computed styles, neighbours and accessibility for a
+ * note that is filed once. This runs on every change of selection, so it
+ * gathers only the lines it writes; the shape is the target's so the same
+ * printers serve both.
+ */
+function selectionTarget(element: Element): AnnotationTarget {
+  const { filePath, lineNumber, columnNumber } = sourceOf(element)
+  const tagName = element.tagName.toLowerCase()
+  return {
+    tagName,
+    componentName: componentNameOf(element),
+    className: classAttribute(element),
+    id: element.getAttribute("id"),
+    selector: "",
+    text: "",
+    filePath,
+    lineNumber,
+    columnNumber,
+    ancestry: [],
+    computed: {},
+    components: componentStack(element),
+    name: attempt(() => elementName(element)) || tagName,
+    path: attempt(() => locationPath(element)),
+  }
+}
+
+/**
+ * What is selected, in the brief's own words, for an agent that asks.
+ *
+ * A designer says "make this bigger" in the agent's chat, and "this" is on the
+ * canvas. The agent reads it two ways (`shell/agent-host.ts`): as context a
+ * panel attaches to the designer's next message, and from `get_selection`.
+ * Both get this text, so an element is named here exactly as a note about it
+ * would name it — the same heading, location, source and component lines — and
+ * an agent that has read one brief can read the other.
+ *
+ * No computed styles and no neighbours: this says which element, not
+ * everything about it. An agent that needs more opens the file the source
+ * line names. Empty when nothing is selected.
+ *
+ * The first line is plain words and names the element, where a brief opens
+ * with a heading. An agent's window shows the start of this text as the label
+ * of what it attaches to the designer's next message (Antigravity's pill is
+ * the first 25 characters), and "## Selected in…" is a label nobody wrote.
+ */
+export function buildSelectionBrief(elements: Element[]): string {
+  if (!elements.length) return ""
+  const targets = elements.slice(0, MAX_DESCRIBED_SELECTION).map((element) => selectionTarget(element))
+  const what = elements.length === 1 ? targetName(targets[0]) : plural(elements.length, "element")
+  const lines: string[] = [
+    `Selected in DesignLayer: ${what}`,
+    `**Page:** ${pageLabel()}`,
+    `**App:** ${appLabel()}`,
+    `**URL:** ${pageUrl()}`,
+    "",
+  ]
+  targets.forEach((target, index) => {
+    const element = elements[index]
+    lines.push(`### ${index + 1}. ${targetName(target)}`, `**Location:** ${stringFact(target.path) || cssPath(element)}`)
+    const source = sourceOfTarget(target)
+    if (source) lines.push(`**Source:** ${source}`)
+    const components = componentsLine(target)
+    if (components) lines.push(components)
+    const classes = target.className ? classSummary(target.className) : ""
+    if (classes) lines.push(`**Classes:** ${classes}`)
+    lines.push("")
+  })
+  const more = elements.length - MAX_DESCRIBED_SELECTION
+  if (more > 0) lines.push(`${plural(more, "more element")} selected.`)
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+}
+
+/** The app's own address for the page on screen, as the brief's URL line prints it. */
+export function pageAddress(): string {
+  return pageUrl()
 }
 
 /**

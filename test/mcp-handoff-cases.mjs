@@ -560,10 +560,13 @@ await check("a notification gets 202 and no body", async () => {
   assert.equal(response.body, null)
 })
 
-await check("tools/list names all four tools", async () => {
+await check("tools/list names the four that work the queue, then the two that open the editor", async () => {
   const response = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" })
-  const names = response.body.result.tools.map((tool) => tool.name).sort()
-  assert.deepEqual(names, ["get_change", "list_changes", "resolve_change", "wait_for_change"])
+  const names = response.body.result.tools.map((tool) => tool.name)
+  // The queue's four first and in this order: an agent told to connect reads
+  // down the list, and `wait_for_change` is the one it has to find. The other
+  // two are the editor as an MCP App (`test/mcp-app-cases.mjs`).
+  assert.deepEqual(names, ["wait_for_change", "list_changes", "get_change", "resolve_change", "open_design_layer", "get_selection"])
   const wait = response.body.result.tools.find((tool) => tool.name === "wait_for_change")
   assert.match(
     wait.description,
@@ -713,10 +716,11 @@ await check("an unknown method is -32601", async () => {
   assert.equal(response.body.error.code, -32601)
 })
 
-await check("resources/list and prompts/list answer empty instead of erroring", async () => {
+await check("resources/list names the one resource, and prompts/list answers empty instead of erroring", async () => {
   const resources = await rpc({ jsonrpc: "2.0", id: 10, method: "resources/list" })
   const prompts = await rpc({ jsonrpc: "2.0", id: 11, method: "prompts/list" })
-  assert.deepEqual(resources.body.result.resources, [])
+  // The panel document; its cases are in `test/mcp-app-cases.mjs`.
+  assert.deepEqual(resources.body.result.resources.map((resource) => resource.uri), ["ui://designlayer/editor.html"])
   assert.deepEqual(prompts.body.result.prompts, [])
 })
 
@@ -955,11 +959,13 @@ await check("the tool texts use the queue's words and promise nothing the editor
   assert.match(byName.list_changes.description, /restart/)
 })
 
-await check("an unknown tool names the four that exist", async () => {
+await check("an unknown tool names the ones that exist", async () => {
   const response = await callTool("frobnicate_change")
   assert.equal(response.body.result.isError, true)
   assert.equal(response.payload.code, "unknown_tool")
-  assert.match(response.payload.next, /wait_for_change/)
+  for (const name of ["wait_for_change", "list_changes", "get_change", "resolve_change", "open_design_layer", "get_selection"]) {
+    assert.ok(response.payload.next.includes(name), `${name} is not offered`)
+  }
 })
 
 server.close()

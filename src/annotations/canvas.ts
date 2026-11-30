@@ -17,7 +17,9 @@
  */
 
 import { clamp, el, isCanvasElement, isChrome } from "../core/dom"
+import { installChromeFocusShield } from "../core/focus"
 import { tokens } from "../core/tokens"
+import { mountChrome } from "../core/top-layer"
 import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
 import { editorOwnsInput, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
@@ -154,6 +156,7 @@ interface Gesture {
 
 
 export function installAnnotations(context: EditorContext): void {
+  installChromeFocusShield()
   const layer = el("div", { class: "de-ann-layer" })
   context.slots.overlay.append(layer)
 
@@ -245,7 +248,7 @@ export function installAnnotations(context: EditorContext): void {
    */
   const targetable = (node: EventTarget | null): node is Element => {
     if (!(node instanceof Element)) return false
-    if (layer.contains(node)) return false
+    if (layer.contains(node) || composer?.contains(node)) return false
     return annotationSettings().scope === "editor" ? isChrome(node) : isCanvasElement(node)
   }
 
@@ -427,7 +430,14 @@ export function installAnnotations(context: EditorContext): void {
       text.style.height = `${content + text.offsetHeight - text.clientHeight}px`
     }
 
+    let holdOpen: (() => void) | null = null
+    const releaseHold = (): void => {
+      holdOpen?.()
+      holdOpen = null
+    }
+
     const close = (): void => {
+      releaseHold()
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
       if (composer) playExit(composer)
@@ -495,16 +505,55 @@ export function installAnnotations(context: EditorContext): void {
       ]
     )
 
+    // Keep clicks and releases inside the card from bubbling to app
+    // outside-click handlers on `document` or `window` (which dismiss the
+    // popover being annotated and return focus to its trigger).
+    card.addEventListener("click", (event) => Event.prototype.stopPropagation.call(event))
+    card.addEventListener("mouseup", (event) => Event.prototype.stopPropagation.call(event))
+
     composer = card
-    layer.append(card)
+    // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
+    // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
+    // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`
+    // is open.
+    mountChrome(card)
+    if (card.inert) card.inert = false
     // Sized before it is placed, so a note being re-opened for editing is
     // measured at the height its text needs rather than at the empty one.
     grow()
     const position = place(card, anchor)
     window.addEventListener("keydown", onKey, true)
     dismiss = close
-    text.focus()
+    // Inside the Mac app's cross-origin iframe, take frame focus before moving
+    // the caret into the field so typing lands in the composer on the first key.
+    if (window.parent !== window && !document.hasFocus()) window.focus()
+    text.focus({ preventScroll: true })
     position()
+
+    // `pointerup` opens this card before the same gesture's `mouseup`/`click`
+    // fires. With page clicks unblocked, clicking a `<label>` or button can
+    // steal focus back on that trailing `click`; reclaim it once, and stand
+    // down as soon as the user presses a key or starts another pointer gesture.
+    const reclaimFocus = (): void => {
+      if (composer !== card || card.contains(document.activeElement)) return
+      if (window.parent !== window && !document.hasFocus()) window.focus()
+      text.focus({ preventScroll: true })
+    }
+    const onTrailingClick = (): void => {
+      queueMicrotask(reclaimFocus)
+      releaseHold()
+    }
+    const holdTimer = setTimeout(releaseHold, 120)
+    ;(holdTimer as unknown as { unref?: () => void }).unref?.()
+    window.addEventListener("click", onTrailingClick, true)
+    window.addEventListener("pointerdown", releaseHold, true)
+    window.addEventListener("keydown", releaseHold, true)
+    holdOpen = () => {
+      clearTimeout(holdTimer)
+      window.removeEventListener("click", onTrailingClick, true)
+      window.removeEventListener("pointerdown", releaseHold, true)
+      window.removeEventListener("keydown", releaseHold, true)
+    }
   }
 
   /**
@@ -1076,6 +1125,7 @@ export function installAnnotations(context: EditorContext): void {
    * what puts them back, still in the mode, when it is opened again.
    */
   const syncSurfaces = (): void => {
+    if (!editorOwnsInput()) dismiss()
     const wanted = annotating() && editorOwnsInput()
     if (wanted === showing) return
     if (wanted) enter()
@@ -1234,6 +1284,31 @@ export function installAnnotations(context: EditorContext): void {
 
   // ---------- wiring ----------
 
+  /**
+   * Keeps presses inside the open composer out of app outside-click listeners
+   * on `window` or `document` (which dismiss the popover being annotated and
+   * return focus to its trigger), and steers clicks on the card's padding or
+   * actions strip back into the note field instead of blurring it to `<body>`.
+   *
+   * Uses `Event.prototype` directly because `shell.ts`'s `declaw` neutralizes
+   * the instance methods on chrome events.
+   */
+  const shieldComposerPointer = (event: Event): void => {
+    if (!composer) return
+    const target = event.target
+    if (!(target instanceof Node) || !composer.contains(target)) return
+    if (window.parent !== window && !document.hasFocus()) window.focus()
+    const field = composer.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")
+    const onButton = target instanceof Element && target.closest("button") !== null
+    if (field && target !== field && !onButton) {
+      if (event.type === "mousedown") Event.prototype.preventDefault.call(event)
+      field.focus({ preventScroll: true })
+    }
+    Event.prototype.stopImmediatePropagation.call(event)
+  }
+  window.addEventListener("pointerdown", shieldComposerPointer, true)
+  window.addEventListener("mousedown", shieldComposerPointer, true)
+
   window.addEventListener("pointerdown", onPointerDown, true)
   window.addEventListener("pointermove", onPointerMove, true)
   window.addEventListener("pointerup", onPointerUp, true)
@@ -1365,11 +1440,14 @@ export function installAnnotations(context: EditorContext): void {
   })
 
   function teardown(): void {
+    dismiss()
     unsubscribe()
     stopNotes()
     stopEdits()
     stopSettings()
     stopLayer()
+    window.removeEventListener("pointerdown", shieldComposerPointer, true)
+    window.removeEventListener("mousedown", shieldComposerPointer, true)
     window.removeEventListener(HOVER_EVENT, onPanelHover)
     window.removeEventListener(EDIT_EVENT, onPanelEdit)
     window.removeEventListener("scroll", wake, true)
