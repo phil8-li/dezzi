@@ -21,7 +21,7 @@ below.
 | [motion-utils](https://github.com/motiondivision/motion) | 14.7.0 | MIT | bundled into `dist/designlayer.js` |
 | [react](https://github.com/react/react) | 19.3.1 | MIT | bundled into `dist/toaster.js` |
 | [react-dom](https://github.com/react/react) | 19.3.1 | MIT | bundled into `dist/toaster.js` |
-| [react-rewrite-cli](https://github.com/donghaxkim/react-rewrite) | 0.1.1 | MIT | installed from npm and pinned exactly: the dev proxy, source mapping and write-back engine. `runtime/vendor-patch.mjs` quotes short fragments of its bundle to patch the installed copy in memory |
+| [react-rewrite-cli](https://github.com/donghaxkim/react-rewrite) | 0.1.1 | MIT | installed from npm and pinned exactly: the dev proxy, the page engine and source mapping (its write-back engine stays installed but is never called). `runtime/vendor-patch.mjs` quotes short fragments of its bundle to patch the installed copy in memory |
 | [scheduler](https://github.com/react/react) | 0.28.0 | MIT | bundled into `dist/toaster.js` |
 | [sonner](https://github.com/emilkowalski/sonner) | 2.0.8 | MIT | bundled into `dist/toaster.js`; `src/core/css/sonner-css.ts` (the toast stylesheet, verbatim) |
 | [Lucide](https://lucide.dev) | 1.46.0 | ISC | `src/core/icons.ts` (path data of the glyphs kept from the pre-Phosphor set, frozen in `tools/icons/legacy-glyphs.json`) |

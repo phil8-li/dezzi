@@ -47,7 +47,7 @@ const VENDORED = {
   sonner: "`src/core/css/sonner-css.ts` (the toast stylesheet, verbatim)",
   "@phosphor-icons/core": "`src/core/icons.ts` (icon path data, from its SVG assets)",
   "react-rewrite-cli":
-    "installed from npm and pinned exactly: the dev proxy, source mapping and write-back engine. `runtime/vendor-patch.mjs` quotes short fragments of its bundle to patch the installed copy in memory",
+    "installed from npm and pinned exactly: the dev proxy, the page engine and source mapping (its write-back engine stays installed but is never called). `runtime/vendor-patch.mjs` quotes short fragments of its bundle to patch the installed copy in memory",
 }
 
 /**

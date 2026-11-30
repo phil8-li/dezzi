@@ -117,19 +117,12 @@ const config = {
     // Leave the array empty if you have none.
     trustedSelectors: ["[data-my-dev-toolbar]"],
 
-    // A dev panel the editor should sit beside instead of overlapping. The
-    // two CSS variables are the contract: your stylesheet reads them to make
-    // room. Drop this block entirely if you have no such panel.
+    // A dev panel of yours that should move aside for the editor's right-hand
+    // panel. The editor writes its inset (a negative px value) to this CSS
+    // variable; your stylesheet reads it to make room. Drop this block
+    // entirely if you have no such panel.
     dockedPanel: {
-      selector: "[data-my-dev-panel]",
-      fallbackSelector: "",
-      chromeSelectors: ["[data-my-dev-panel]"],
       offsetVar: "--designlayer-dev-panel-offset",
-      widthVar: "--designlayer-dev-panel-width",
-      minWidth: 260,
-      maxWidth: 380,
-      gap: 12,
-      edgeGap: 8,
     },
   },
 

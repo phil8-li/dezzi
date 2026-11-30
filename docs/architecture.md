@@ -157,8 +157,10 @@ it. React and Sonner, which only draw toasts, are a module of their own,
 `dist/toaster.js`, loaded at idle after the first input or with the first
 toast, never while the app is waiting to render. A launch on an untouched tree
 skips the bundle freshness compile, because the last build left a stamp of what
-it was built from. The vendor's source-write engine (jscodeshift) loads only on
-first use, which the editor no longer asks for.
+it was built from. The vendor's source-write engine (jscodeshift) never loads:
+the launcher refuses the vendor's write verbs and answers its one read
+(`getSiblings`) with `@babel/parser`. It stays installed as a dependency of
+`react-rewrite-cli` until that package goes.
 
 `node tools/perf.mjs` measures every flow — launch, boot, hover, select, the
 panels, Send to agent, toasts, canvas view, the start screen and the server routes — in a real
@@ -211,9 +213,8 @@ runtime/bundle-stamp.mjs    what the last build compiled from, so a launch can s
 runtime/board-frame.mjs     keeps the editor out of canvas-view frames, and lets them load
 runtime/open-browser.mjs    opens the editor URL, not the one the vendor would open
 runtime/proxy-retry.mjs     retries a proxied GET or HEAD whose upstream connection failed
-runtime/vendor-patch.mjs    the 31 exact-once splices against react-rewrite-cli 0.1.1
-runtime/vendor-server-patch.mjs one fix to the vendor's server-side batch writer
-runtime/vendor-lazy.mjs     keeps jscodeshift out of the launch, loads it on first use
+runtime/vendor-patch.mjs    the 23 exact-once splices against react-rewrite-cli 0.1.1
+runtime/vendor-lazy.mjs     keeps jscodeshift out of the launch (nothing calls it)
 runtime/favicon.svg         the start screen's icon
 server/routes.mjs           loopback-guarded HTTP routes (incl. GET /changes and POST /source/locate)
 server/source-locate.mjs    where a React element is written: owner chain + classes + text against the project's JSX
@@ -346,11 +347,11 @@ desktop/mac/package.mjs     builds Design-Layer-for-Mac.zip
 desktop/mac/make-icons.mjs  renders the app icons from icons/app-icon.svg
 test/run.mjs                the runner npm test calls
 test/host.mjs               where this package is, and where a host app is
-test/ui-change-cases.mjs    the vendor engine's write protocol, against a live editor
+test/ui-change-cases.mjs    CSS-to-Tailwind translation, and a live editor's route and socket guards
 ```
 
-`runtime/` owns the vendor patches (`vendor-patch.mjs`,
-`vendor-server-patch.mjs`, `vendor-lazy.mjs`, `launcher.mjs`). Everything the
+`runtime/` owns the vendor patches (`vendor-patch.mjs`, `vendor-lazy.mjs`,
+`launcher.mjs`). Everything the
 patches need about your app arrives as resolved config. The editor also talks
 to the vendor through its bridge and its overlay markup (`src/core/bridge.ts`,
 `src/core/dom.ts`, `src/shell/vendor-chrome.ts`, `src/board/`), so replacing the
