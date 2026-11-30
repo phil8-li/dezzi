@@ -48,6 +48,9 @@
  *                clear of the inspector on every load, and the inspector's
  *                three tabs fit its 236px whole (at a count of 12 only Design
  *                system may give way, to an ellipsis).
+ *   light-host   the same panel in a light agent: the chrome opens light with
+ *                no press, follows the host's switch, and once the designer
+ *                presses the theme button that choice wins, over a reload too.
  *   late-host    a host that starts listening after the view has loaded: the
  *                view asks again and the panel still comes up.
  *   select       the agent calls open_design_layer with a selector: the element
@@ -88,7 +91,7 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".harness", "mcp-app-e2e")
 const SCENARIOS = [
-  "panel", "narrow", "late-host", "select", "context", "send-current", "send-new", "no-chat", "navigate", "inline", "policy", "blocked",
+  "panel", "narrow", "light-host", "late-host", "select", "context", "send-current", "send-new", "no-chat", "navigate", "inline", "policy", "blocked",
   "opaque", "hostile", "tab",
 ]
 const APP_URI = "ui://designlayer/editor.html"
@@ -552,11 +555,14 @@ async function startHost() {
         ? `<script src="/sdk.js"></script><script>(${sdkHostScript.toString()})(${JSON.stringify(options)})</script>`
         : `<script>(${hostScript.toString()})(${JSON.stringify(options)})</script>`
       pages.set(id, `<!doctype html>
-<html><head><meta charset="utf-8"><title>mcp-app-e2e host</title>
+<html class="${options.context?.theme === "light" ? "light" : ""}"><head><meta charset="utf-8"><title>mcp-app-e2e host</title>
 <style>
   html, body { height: 100%; margin: 0; background: #0b0b0c; color: #ddd; font: 13px system-ui; }
   body { display: grid; grid-template-columns: 360px 1fr; }
   #chat { padding: 16px; border-right: 1px solid #222; overflow: auto; }
+  /* The host in the theme it tells the view, so a picture shows the pair. */
+  html.light, html.light body { background: #fff; color: #222; }
+  html.light #chat { border-right-color: #ddd; }
   #pane { min-width: 0; min-height: 0; overflow: auto; }
   #panel { display: block; width: 100%; height: ${height}; border: 0; }
 </style></head>
@@ -970,6 +976,77 @@ async function main() {
       }
     }
     return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads and in all ${frames} painted frames; the three tabs whole at a ${Math.round(PANE * 0.38)}px inspector`
+  })
+
+  await run("light-host", async (page) => {
+    // Journey (c): a light agent's panel opened with a dark inspector and
+    // toolbar until the designer pressed the theme button.
+    const PANE = 620
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 360 + PANE, height: 900 })
+    await open(page, { options: { context: { theme: "light" } } })
+    let { view, inner } = await framesOf(page, editor)
+    await booted(inner)
+    await bridgeOpen(view)
+    const themeOf = (frame) => frame.evaluate(() => document.documentElement.getAttribute("data-de-theme"))
+    const button = (frame) => frame.locator('[data-designlayer] .de-toolbar button[aria-label^="Switch to"]')
+    await until(() => themeOf(inner), (theme) => theme === "light", "the editor stayed dark in a light host")
+    const offered = await button(inner).getAttribute("aria-label")
+    if (offered !== "Switch to dark mode") throw new Fail(`in light, the theme button offers "${offered}"`)
+    const stored = await inner.evaluate(() => [localStorage.getItem("designlayer:theme"), localStorage.getItem("designlayer:theme:panel")])
+    if (stored.some((value) => value !== null)) throw new Fail(`following the host stored a choice (${stored.join(", ")})`)
+    await sleep(700)
+    await snap(page, "light-host-load-1")
+    // Journey (c), item 4, in the same panel: Escape twice after a selection
+    // clears it and leaves the editor up, where the second press used to hide it.
+    await inner.locator("#lede").click()
+    await until(() => inner.evaluate(() => document.querySelector(".de-announcer")?.textContent ?? ""), (text) => /selected/i.test(text), "a click on the canvas selected nothing")
+    for (let press = 0; press < 2; press += 1) {
+      await page.keyboard.press("Escape")
+      await sleep(300)
+    }
+    const hiddenNow = await inner.evaluate(() => document.documentElement.classList.contains("designlayer-chrome-hidden"))
+    if (hiddenNow) throw new Fail("a second Escape hid the editor")
+    await snap(page, "light-host-escape-twice")
+    // The inspector at its 260px default, in a panel wide enough to give it that.
+    await page.setViewportSize({ width: 360 + 1000, height: 900 })
+    await until(
+      () => inner.evaluate(() => Math.round(document.querySelector(".de-panel--right")?.getBoundingClientRect().width ?? 0)),
+      (width) => width === 260,
+      "the inspector did not settle at 260px in a wide panel"
+    )
+    await sleep(400)
+    await snap(page, "light-host-inspector-260")
+    await page.setViewportSize({ width: 360 + PANE, height: 900 })
+    // The host's own switch, both ways.
+    await page.evaluate(() => window.__host.contextChanged({ theme: "dark" }))
+    await until(() => themeOf(inner), (theme) => theme === "dark", "the editor did not follow the host to dark")
+    await page.evaluate(() => window.__host.contextChanged({ theme: "light" }))
+    await until(() => themeOf(inner), (theme) => theme === "light", "the editor did not follow the host back to light")
+    // A press is a choice: it wins over the host, and over a reload.
+    await button(inner).click()
+    await until(() => themeOf(inner), (theme) => theme === "dark", "the theme button did not switch to dark")
+    await page.evaluate(() => window.__host.contextChanged({ theme: "light" }))
+    await sleep(500)
+    if ((await themeOf(inner)) !== "dark") throw new Fail("the host's theme overrode the designer's choice")
+    // The panel keeps its own choice; a browser tab's stays its own (round 6 review M3).
+    const kept = await inner.evaluate(() => [localStorage.getItem("designlayer:theme:panel"), localStorage.getItem("designlayer:theme")])
+    if (kept[0] !== "dark" || kept[1] !== null) throw new Fail(`a press in the panel was kept as ${kept.join(" / ")}, not for the panel alone`)
+    await inner.evaluate(() => {
+      window.__before = true
+      window.location.reload()
+    })
+    ;({ view, inner } = await framesOf(page, editor))
+    await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
+      throw new Fail("the editor did not boot after the reload")
+    })
+    await bridgeOpen(view)
+    await sleep(700)
+    if ((await themeOf(inner)) !== "dark") throw new Fail("after a reload the host's theme beat the designer's stored choice")
+    await page.setViewportSize({ width: 360 + 1000, height: 900 })
+    await sleep(600)
+    await snap(page, "light-host-chosen-dark-260")
+    return "light with no press, followed the host both ways, and a press of the theme button won over the host and a reload"
   })
 
   await run("late-host", async (page) => {

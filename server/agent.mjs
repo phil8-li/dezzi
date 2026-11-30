@@ -277,8 +277,17 @@ async function writeHandoff(config, prompt, request) {
  * clipboard."). When the start screen is the one not answering, it says that
  * rather than blaming a missing agent that may be attached and waiting.
  *
- * The "new session" half is said only for a send that asks for one; a bare
+ * The "new chat" half is said only for a send that asks for one; a bare
  * POST carries no session prompt.
+ *
+ * Each sentence is true for every target the send could have gone to (round 6
+ * review m1). "Queued" means nobody was waiting: whichever agent asks next
+ * takes the brief, which may be a chat that does not exist yet, so it names
+ * no chat. "Delivered" from a panel that cannot post may have reached a
+ * terminal agent, not the chat beside the panel, so it names the agent only.
+ * The designer's words are "agent" and "chat", never "session", and not the
+ * tool's name. "Checks for new notes", not "asks for changes", which read as the
+ * agent asking the designer (round 6 re-review N6).
  */
 function handoffMessage({ outcome, cause, newSession }) {
   if (outcome === "undelivered") {
@@ -288,12 +297,12 @@ function handoffMessage({ outcome, cause, newSession }) {
   }
   if (outcome === "delivered") {
     return newSession
-      ? "Delivered to your coding agent — it was waiting and is starting a new session for this."
-      : "Delivered to your coding agent — it was waiting."
+      ? "Delivered to your agent — it was waiting and is starting a new chat for this."
+      : "Delivered to your agent — it was waiting."
   }
   return newSession
-    ? "Queued for your coding agent. It starts a new session for this the next time the agent calls wait_for_change."
-    : "Queued for your coding agent. It picks this up the next time it calls wait_for_change."
+    ? "Queued for a new chat. Your agent starts it the next time it checks for new notes."
+    : "Queued. Your agent picks this up the next time it checks for new notes."
 }
 
 /** The app's name as the editor sent it, on one line and at most 80 characters, or null. */

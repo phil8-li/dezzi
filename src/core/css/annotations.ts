@@ -170,6 +170,9 @@ const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${t.color.accentHalo}
 const LAYER_Z = 2147483100
 const COMPOSER_Z = 2147483260
 
+/** The pin's 1px outer edge in the fixed canvas-ring white: the disc shows on its own indigo. */
+const PIN_EDGE = `0 0 0 1px ${t.color.focusHalo}`
+
 export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-layer { position: fixed; inset: 0; pointer-events: none; z-index: ${LAYER_Z}; }
 
@@ -187,6 +190,11 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * than as a ring drawn on top of it. The outer \`0 2px 6px\` cast is what lifts it
  * off the page.
  *
+ * Round 6 adds one 1px edge OUTSIDE it, in the fixed canvas-ring white
+ * (\`focusHalo\`): over an element in the pin's own indigo the disc vanished and
+ * only its numeral showed. A shadow, not a border, so the disc keeps its 22px
+ * box; on a white page the edge melts into the page.
+ *
  * The layer is \`pointer-events: none\` so the app underneath stays usable, so
  * the marker has to switch them back on for itself. It is the only thing in
  * here that takes a pointer.
@@ -199,7 +207,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   border: none; border-radius: 50%;
   background: ${t.color.accentSurface};
   color: ${t.color.onAccent};
-  box-shadow: ${t.shadow.marker};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker};
   /* The caption rung at the strong weight: the pin's numeral is a label read at
      a glance, and it keeps one width as the count grows (tabular figures). */
   font-family: inherit; font-size: ${t.type.caption}; font-weight: ${t.type.weightSection};
@@ -303,7 +311,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
      ring's inner tone is the dark one. */
   outline: 2px solid ${t.color.focusCore};
   outline-offset: 2px;
-  box-shadow: ${t.shadow.marker}, 0 0 0 6px ${t.color.focusHalo};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker}, 0 0 0 6px ${t.color.focusHalo};
 }
 
 /*
@@ -330,7 +338,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-marker--active {
   z-index: 1;
   transform: scale(${ACTIVE_SCALE});
-  box-shadow: ${t.shadow.marker}, 0 0 0 2px ${t.color.bg}, 0 0 0 4px ${t.color.text};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker}, 0 0 0 2px ${t.color.bg}, 0 0 0 4px ${t.color.text};
 }
 
 /*
@@ -353,10 +361,22 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  */
 .de-ann-marker[data-de-pin="working"]::after {
   content: "";
-  position: absolute; inset: -4px;
+  position: absolute; inset: -5px;
   border-radius: 50%;
-  border: 2px solid transparent;
-  border-top-color: ${t.color.accentSurface};
+  /*
+   * The arc is 2px of the pin's indigo, 2px off the disc, with ONE 1px edge
+   * of the fixed canvas-ring white (\`focusHalo\`) along its outer side only:
+   * over an indigo element (journey c's box) the indigo alone vanished, and
+   * the white edge is what shows there. Two rings of one gradient cut to a
+   * quarter by a conic mask, so the edge is exactly 1px everywhere; four
+   * stacked drop shadows thickened its corners and made the arc read as a
+   * hollow white tube. Static paint on the element that turns: the frame
+   * cost is the transform's alone. On a white page the edge melts and the
+   * indigo arc is the mark.
+   */
+  background: radial-gradient(circle closest-side, transparent 12.5px, ${t.color.accentSurface} 13px 14.5px, ${t.color.focusHalo} 15px 15.5px, transparent 16px);
+  -webkit-mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
+  mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
   animation: de-ann-pin-turn calc(${t.duration.reveal} * 5) linear infinite;
   pointer-events: none;
 }

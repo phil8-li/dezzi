@@ -150,6 +150,27 @@ await check("in flight, a hot update that gives the preview's value drops the pr
   assert.equal(view().word, "Done")
 })
 
+await check("landed, then its run stopped: the row says Done, the card says it was before the stop, the tooltip keeps the fact (round 6, journey a item 4; review m3)", () => {
+  reset()
+  const card = mount('<div class="card">Pro</div>')
+  writer.applyStyles(selectionOf(card), [{ property: "width", value: "120px" }], "Width")
+  sendAs("chg-1", "working")
+  ui.probeAll(1000)
+  code().textContent = ".card { width: 120px; }"
+  ui.probeAll(1500)
+  ui.setChangeStateForTest({
+    id: "chg-1",
+    state: "rejected",
+    summary: "Stopped.",
+    run: { id: "run_1", agentId: "cloudcode", agentName: "CloudCode", state: "stopped", message: "Stopped.", activity: null, startedAt: 1, endedAt: 2, permissions: [], files: ["src/App.jsx"], undo: "ready", undoReason: null },
+  })
+  const row = view()
+  assert.equal(row.word, "Done", "the page shows the edit, so the row is Done")
+  // The card says "Changed 1 file before it stopped."; the row does not say it again.
+  assert.equal(row.detail, null, "the row repeats the card's fact")
+  assert.equal(row.sentence, "Done. CloudCode made this change before it stopped.")
+})
+
 await check("done and exact: Done, preview dropped", () => {
   reset()
   const card = mount('<div class="card">Pro</div>')

@@ -3087,7 +3087,9 @@ await check("every listed app carries its prototype key, and an archived one lea
     // Running, never edited: archiving it is the first thing anyone did to it.
     const archived = await post("/api/prototypes/archive", { key: `${dir}|3101` })
     assert.equal(archived.status, 200)
-    assert.deepEqual(archived.body, { ok: true, key: `${dir}|3101`, name: path.basename(dir), stopped: false, editor: null })
+    // Still answering on its port, so the answer says so, as the archived row
+    // does: a tab's menu toasts it (desk), having no row to show it in.
+    assert.deepEqual(archived.body, { ok: true, key: `${dir}|3101`, name: path.basename(dir), stopped: false, editor: null, running: true })
 
     const after = await get()
     assert.deepEqual(after.apps, [], "an archived app is still on the running list")
@@ -3148,6 +3150,7 @@ await check("archiving an app whose editor this screen started stops it, and the
 
     const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3105) })
     assert.equal(archived.body.stopped, true)
+    assert.equal(archived.body.running, false, "an app whose editor and dev server this screen stops was said to run on")
     assert.deepEqual(archived.body.editor, { url: "http://127.0.0.1:3105/pricing", projectRoot: dir })
     assert.deepEqual(await screen.nextStop(), { id: choice.id })
     assert.deepEqual((await json(`${screen.url}/api/status`)).body.editors, [])
@@ -3159,6 +3162,38 @@ await check("archiving an app whose editor this screen started stops it, and the
     assert.equal(again.appPort, 3105)
     assert.equal(again.devScript, "dev", "the undo started the app without the script it was started with")
     assert.equal(findPrototype(prototypeKey(dir, 3105)).archivedAt, null)
+  })
+})
+
+/*
+ * Round 6 review S1: the archive cleared the scan it had and ran a whole new
+ * one before it answered, so one slow dev server held the answer for seconds,
+ * past the desk's wait, and the tab said "Could not archive" for an archive
+ * that happened. A slow scan now leaves `running` unknown (null); a fresh one
+ * still answers it at once.
+ */
+await check("an archive answers within a second behind a slow scan, saying running is unknown; a fresh scan still says it", async () => {
+  const dir = reactProject()
+  let slowScan = true
+  const rows = () => new Promise((resolve) => setTimeout(() => resolve([listed(dir, 3109)]), slowScan ? 2000 : 0))
+  await withListedScreen(rows, async ({ get, post }) => {
+    rememberPrototype({ projectRoot: dir, appPort: 3109, usedAt: 1000 })
+    const started = Date.now()
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3109` })
+    const took = Date.now() - started
+    assert.equal(archived.status, 200)
+    assert.ok(took < 1500, `the archive waited ${took} ms for the scan`)
+    assert.equal(archived.body.running, null, "a scan that had not answered was taken as an answer")
+    // Restored, then archived again right after a list: that scan answers.
+    assert.equal((await post("/api/prototypes/restore", { key: `${dir}|3109` })).status, 200)
+    slowScan = false
+    await new Promise((resolve) => setTimeout(resolve, 2100))
+    await get()
+    slowScan = true
+    const again = Date.now()
+    const second = await post("/api/prototypes/archive", { key: `${dir}|3109` })
+    assert.ok(Date.now() - again < 500, "an archive with a fresh scan at hand waited for a new one")
+    assert.equal(second.body.running, true)
   })
 })
 
@@ -3190,6 +3225,8 @@ await check("an editor started in a terminal is remembered; archived, it runs on
 
     const archived = await post("/api/prototypes/archive", { key: `${dir}|3107` })
     assert.equal(archived.body.stopped, false, "an editor this screen did not start was reported stopped")
+    // Journey b: a tab's menu has no archived row to say it in, so the answer does.
+    assert.equal(archived.body.running, true, "the archive's answer does not say the app runs on")
     const away = await get()
     assert.deepEqual(away.apps, [])
     assert.equal(away.archived[0].running, true, "the archived row does not say it still runs (O5)")
@@ -3655,6 +3692,163 @@ await check("Home's lists follow an archive done in the desk, and a Home tab com
     assert.equal($("row-menu").hidden, false)
   } finally {
     dom.window.close()
+  }
+})
+
+/*
+ * Journey b: in the Mac app the desk draws its own toasts at the same foot of
+ * the window, and the desk's drew over Home's, 35 px apart. The newer one
+ * replaces the older: Home tells the desk when it shows one, and drops its
+ * own when the desk says it shows one.
+ */
+await check("in the Mac app, Home and the desk show one toast between them: the newer replaces the older", async () => {
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => ({ ok: true, key: body.key, name: "host app", stopped: false, editor: null, running: false }),
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    $("apps").children[0].querySelector(".app-more").click()
+    ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
+    const told = sent.filter((entry) => entry.message.type === "designlayer-desk:toast")
+    assert.equal(told.length, 1, "the desk was not told Home shows a toast")
+    assert.equal(told[0].target, DESK)
+    // When it showed, so the desk can tell which of two is newer (round 6 review S2).
+    const { shownAt } = told[0].message
+    assert.ok(Number.isFinite(shownAt), "Home's message does not say when its toast showed")
+    assert.equal(told[0].message.action, true, "Home did not say its toast carries an Undo")
+    const said = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin }))
+    said({ shownAt: shownAt + 50 }, "http://localhost:9999")
+    assert.ok($("toast").firstChild, "a message from another origin dropped Home's toast")
+    // The desk's toast showed before Home's, and its message crossed Home's:
+    // Home's is the newer one and stays, and Home answers once so the desk
+    // drops its own (review S2: crossing messages dropped both).
+    said({ shownAt: shownAt - 50, action: true })
+    assert.ok($("toast").firstChild, "an older desk toast dropped Home's newer one")
+    const replies = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.reply === true)
+    assert.equal(replies.length, 1, "Home did not answer for the toast it kept")
+    assert.equal(replies[0].message.shownAt, shownAt)
+    // An answer is never answered: no loop.
+    said({ shownAt: shownAt - 40, action: true, reply: true })
+    assert.equal(sent.filter((entry) => entry.message.reply === true).length, 1, "Home answered an answer")
+    // A newer desk toast with nothing to press does not take the Undo's place (m4).
+    said({ shownAt: shownAt + 30, action: false })
+    assert.ok($("toast").firstChild, "a newer plain desk toast dropped Home's Undo")
+    said({ shownAt: shownAt + 50, action: true })
+    assert.equal($("toast").children.length, 0, "Home's toast stayed under the desk's newer one")
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * Round 6 re-review N1: Home set its hold for the desk's Undo on every message
+ * with an action, before it knew whose toast stayed, and an Undo that lost
+ * quietly never said "gone". So the desk's Undo, then a newer Undo on Home,
+ * then Home's Undo pressed: "Restored …" waited behind a toast already gone.
+ */
+await check("in the Mac app, a hold for the desk's Undo never outlives it: Restored shows at once, and a plain toast after crossing Undos", async () => {
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => ({ ok: true, key: body.key, name: "host app", stopped: false, editor: null, running: false }),
+    "/api/prototypes/restore": (_url, body) => ({ ok: true, key: body.key, name: "host app" }),
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    const said = (data) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin: DESK }))
+    const text = () => $("toast").querySelector(".toast-text")?.textContent
+    const archiveFirst = async () => {
+      $("apps").children[0].querySelector(".app-more").click()
+      ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    // 1. The desk's Undo is up (it archived a tab), and Home has no toast.
+    said({ shownAt: Date.now(), action: true })
+    // Within its six seconds, Home archives an app: Home's newer Undo stays.
+    await archiveFirst()
+    assert.equal(text(), "Archived host app.")
+    // Pressing Home's Undo shows what it did at once, not behind a hold.
+    $("toast").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(text(), "Restored host app.", "Restored waited behind the desk's Undo that Home's newer Undo replaced")
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    // 2. Crossing Undos: Home's shows, then the desk's older one arrives.
+    // Home's stays, and a plain toast after it shows. This frame's monotonic
+    // clock lags the wall clock, as one does after the Mac slept (N7).
+    Object.defineProperty(window.performance, "timeOrigin", { value: 1, configurable: true })
+    window.performance.now = () => 1
+    await archiveFirst()
+    const mine = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.action === true).at(-1).message.shownAt
+    // Stamped with the wall clock every frame shares (re-review N7).
+    assert.ok(Math.abs(mine - Date.now()) < 5000, "Home's stamp is not the wall clock")
+    said({ shownAt: mine - 30, action: true })
+    assert.equal(text(), "Archived host app.", "an older desk Undo dropped Home's")
+    $("toast").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(text(), "Restored host app.", "a plain toast waited after crossing Undos")
+    // 3. An Undo that loses quietly to the desk's newer one still says "gone".
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await archiveFirst()
+    const gone = () => sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.gone === true).length
+    const before = gone()
+    said({ shownAt: Date.now() + 1000, action: true })
+    assert.equal($("toast").children.length, 0)
+    assert.equal(gone(), before + 1, "an Undo that lost quietly did not say gone")
+    // 4. A page that unloads with its Undo up says "gone".
+    said({ gone: true })
+    await archiveFirst()
+    const unloading = gone()
+    window.dispatchEvent(new window.Event("pagehide"))
+    assert.equal(gone(), unloading + 1, "a page that unloaded with its Undo up did not say gone")
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * Journey b: the start screen was dark whatever the Mac was set to
+ * (`color-scheme: dark` and nothing else), so a light system got the dark
+ * screen. It follows the system now, with the chrome's own light column, and
+ * its words are measured on their grounds in both themes.
+ */
+await check("the start screen follows the Mac's light or dark appearance, and its words clear 4.5:1 in both", async () => {
+  const { themeDeclarations } = await import("../dist/tokens.mjs")
+  const { parseColor, ratio, over, themeBlock } = await import("../tools/contrast.mjs")
+  assert.match(startScreenPage(), /<meta name="color-scheme" content="light dark">/)
+  const css = startScreenStyle()
+  assert.match(css, /:root \{\s*color-scheme: light dark;/)
+  const at = css.indexOf("@media (prefers-color-scheme: light)")
+  assert.notEqual(at, -1, "the start screen has no light theme")
+  const block = css.slice(at, css.indexOf("}", at))
+  assert.match(block, /color-scheme: light;/)
+  for (const line of themeDeclarations("light", "").split("\n")) assert.ok(block.includes(line), `the light theme lacks ${line}`)
+  const aliases = themeBlock(css.replace(/\/\*[\s\S]*?\*\//g, ""), ":root")
+  const lightRoles = new Map(themeDeclarations("light", "").split("\n").map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(": ") + 2, -1)]))
+  for (const [name, theme] of [["dark", aliases], ["light", new Map([...aliases, ...lightRoles])]]) {
+    const c = (value) => {
+      const parsed = parseColor(value, theme)
+      assert.ok(parsed, `${name}: cannot resolve ${value}`)
+      return parsed
+    }
+    const page = c("var(--bg-sunken)")
+    const fill = (value) => over(c(value), page)
+    const pairs = [
+      ["var(--text)", "var(--bg-sunken)"], ["var(--text)", "var(--bg)"], ["var(--text-muted)", "var(--bg)"],
+      ["var(--text-dim)", "var(--bg)"], ["var(--text-dim)", "var(--field)"], ["var(--text-muted)", "var(--row-selected)"],
+      ["var(--text)", "var(--bg-raised)"], ["var(--accent-text)", "var(--bg-raised)"], ["var(--accent-text)", "var(--bg-raised-hover)"],
+      ["var(--on-accent)", "var(--accent-surface)"], ["var(--on-accent)", "var(--accent-surface-hover)"],
+    ]
+    for (const [ink, ground] of pairs) {
+      const under = fill(ground)
+      const measured = ratio(over(c(ink), under), under)
+      assert.ok(measured >= 4.5, `${name}: ${ink} on ${ground} is ${measured}:1`)
+    }
   }
 })
 

@@ -103,6 +103,13 @@ const MAX_BODY_BYTES = 16 * 1024
 const MAX_BRIEF_BYTES = 1024 * 1024
 /** How long one app scan answers repeat asks. See `scanApps`. */
 const SCAN_REUSE_MS = 3000
+/*
+ * How long an archive waits to say whether the app still runs. A warm scan is
+ * ~50ms; one with a dev server compiling takes seconds, and the archive is
+ * done by then, so the answer says "unknown" (null) and Home's archived row
+ * says it on its next list (round 6 review S1).
+ */
+const ARCHIVE_RUNNING_MS = 800
 /** How many editors that ended are remembered, for a tab still polling one. */
 const MAX_ENDED = 50
 /** A moment for the page's next poll to see "updated" before the restart. */
@@ -260,6 +267,8 @@ export async function createStartScreen({
    * of their own, so they do not depend on what runs on the machine.
    */
   scan = scanLocalApps,
+  /* How long an archive waits for the scan that says whether the app runs on; tests shorten it. */
+  archiveRunningMs = ARCHIVE_RUNNING_MS,
 } = {}) {
   if (!isLoopbackHost(host)) throw new Error(`The start screen is loopback-only and cannot bind ${host}`)
 
@@ -409,18 +418,23 @@ export async function createStartScreen({
    * record, and is never signalled. Never throws.
    */
   function stopOrphanedDevServers(projectRoot, appPort) {
+    let stopped = false
     try {
       // Read first: the read moves a dead editor's record to the orphans.
       readRegistry()
       const root = realFolder(projectRoot)
       for (const orphan of listOrphanDevServers()) {
         if (orphan.appPort !== appPort || realFolder(orphan.projectRoot) !== root) continue
-        if (stopOrphanDevServer(orphan)) log(`[designlayer] stopped the dev server DesignLayer started for ${appName({ projectRoot })} (its editor had died)`)
+        if (stopOrphanDevServer(orphan)) {
+          stopped = true
+          log(`[designlayer] stopped the dev server DesignLayer started for ${appName({ projectRoot })} (its editor had died)`)
+        }
         forgetOrphanDevServer(orphan.pgid)
       }
     } catch (error) {
       log(`[designlayer] could not check for a dev server left running (${error.message})`)
     }
+    return stopped
   }
 
   // The editor address a browser is sent to: on localhost, with its page.
@@ -643,6 +657,17 @@ export async function createStartScreen({
    */
   const stoppingOwn = (key) =>
     [...records.values()].some((record) => record.state === "stopping" && record.devScript && prototypeKey(record.projectRoot, record.appPort) === key)
+
+  /** Whether the app a key names answers on its port now and is not going with an editor of this screen. */
+  async function answersNow(key) {
+    if (stoppingOwn(key)) return false
+    const registry = readRegistry()
+    const apps = await scanApps().catch(() => [])
+    return apps.some((raw) => {
+      const app = projectFromEditor(raw, registry)
+      return Boolean(app.projectRoot) && prototypeKey(app.projectRoot, app.port) === key
+    })
+  }
 
   /*
    * The prototype a key names: remembered, or a running app on the last list
@@ -941,6 +966,7 @@ export async function createStartScreen({
       const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
       const live = liveFor(key)
       let editor = null
+      let stoppedOrphan = false
       if (live) {
         editor = { url: live.appUrl + (live.path ?? ""), projectRoot: live.projectRoot }
         transition(live.id, "stop", { reason: `The editor for ${appName(live)} was stopped because the app was archived.` })
@@ -948,10 +974,34 @@ export async function createStartScreen({
         stops.push({ id: live.id })
       } else {
         log(`[designlayer] archived ${name}`)
-        stopOrphanedDevServers(record.projectRoot, record.appPort)
-        lastScan = null
+        stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort)
+        // A scan from before the stop would still list the server just stopped.
+        if (stoppedOrphan) lastScan = null
       }
-      sendJson(res, 200, { ok: true, key, name, stopped: Boolean(live), editor })
+      /*
+       * `running`: the app still answers on its port, kept up by an editor or
+       * dev server this screen cannot stop (a terminal). The archived row says
+       * "Still running" by the same rule (GET /api/apps); a tab's menu has no
+       * row to say it in, so its toast reads this. A dev server just stopped
+       * here may answer for a moment longer, and is not one left running.
+       *
+       * The archive is done before this is asked, so the answer does not wait
+       * for a slow scan: a scan under SCAN_REUSE_MS old answers at once, and a
+       * new one gets `archiveRunningMs`, after which `running` is null
+       * (unknown) and the scan finishes for the next list (round 6 review S1:
+       * a full scan behind a slow dev server outlasted the desk's 3 s wait,
+       * and the tab said "Could not archive" for an archive that happened).
+       */
+      let timer = null
+      const running = stoppedOrphan
+        ? false
+        : await Promise.race([
+            answersNow(key),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(null), archiveRunningMs)
+            }),
+          ]).finally(() => clearTimeout(timer))
+      sendJson(res, 200, { ok: true, key, name, stopped: Boolean(live), editor, running })
     },
     /*
      * Back on the lists. With `reopen`, the editor an archive stopped starts

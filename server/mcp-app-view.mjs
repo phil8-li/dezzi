@@ -216,8 +216,12 @@ function designLayerView(boot) {
     } else if (method === "ui/notifications/tool-cancelled") {
       stopAwaiting()
     } else if (method === "ui/notifications/host-context-changed") {
+      var themeBefore = hostTheme()
       mergeContext(params)
       plan()
+      // The editor hears the host's theme in each hello, so a new one is
+      // said with one more; an editor still unanswered hears it in the next.
+      if (hostTheme() !== themeBefore) hello()
     }
     // tool-input-partial, and anything a later revision adds, is not needed.
   }
@@ -247,6 +251,12 @@ function designLayerView(boot) {
         if (name.indexOf("--") === 0 && typeof variables[name] === "string") root.style.setProperty(name, variables[name])
       })
     }
+  }
+
+  /** The host's theme, when it said one the editor knows. */
+  function hostTheme() {
+    var theme = state.context.theme
+    return theme === "light" || theme === "dark" ? theme : null
   }
 
   /** Whether the host gave this view a place to work in, as against a slot in the chat. */
@@ -532,6 +542,8 @@ function designLayerView(boot) {
           host: state.hostInfo && typeof state.hostInfo.name === "string" ? state.hostInfo.name : null,
           can: { message: state.can.message, context: state.can.context },
           view: panelLike() ? "panel" : "inline",
+          // The chrome follows it until the designer picks a theme.
+          theme: hostTheme(),
         },
         // Named, never "*": the ticket goes to the editor's origin or nowhere.
         current.origin

@@ -108,8 +108,8 @@ something, or raise the record in the same change with the reason in its `why`
 1. No new runtime dependency.
 2. No new long-lived process. A child that dies with its owner is allowed.
 3. No new tab, panel or toolbar button (DESIGN.md, Design tab).
-4. No new MCP tool without merging one. The cap is 6 to 8 tools; the record
-   says why today's count is over it.
+4. No new MCP tool without merging one. The cap is 11 tools, today's count
+   (raised from 6 to 8 on Nov 29 2026; the record says why).
 5. No new route path without a caller in the editor, the start screen, the
    desk or DesignLayer's own MCP endpoint.
 6. The editor script grows at most 4% gzip per phase.

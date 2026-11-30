@@ -95,9 +95,12 @@ export function appKey(value) {
 /**
  * One JSON request to the start screen. Resolves { status, body } (body null
  * when it is not JSON), or null when nothing answered within `timeoutMs`: a
- * start screen that hangs must not hang the window's ask.
+ * start screen that hangs must not hang the window's ask. With
+ * `reportTimeout`, a timeout resolves { timedOut: true } instead, so a caller
+ * can tell a screen that took the ask and went quiet from one that refused
+ * the connection (round 6 re-review N5); other failures still resolve null.
  */
-export function callJson(url, { method = "GET", body, timeoutMs }) {
+export function callJson(url, { method = "GET", body, timeoutMs, reportTimeout = false }) {
   return new Promise((resolve) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
     const headers = payload ? { "content-type": "application/json", "content-length": String(payload.byteLength) } : {}
@@ -113,7 +116,10 @@ export function callJson(url, { method = "GET", body, timeoutMs }) {
       })
       res.on("error", () => resolve(null))
     })
-    req.on("timeout", () => req.destroy())
+    req.on("timeout", () => {
+      if (reportTimeout) resolve({ timedOut: true })
+      req.destroy()
+    })
     req.on("error", () => resolve(null))
     req.end(payload)
   })

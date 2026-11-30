@@ -440,7 +440,7 @@ const UNDELIVERED = "No agent is attached over MCP, so nothing was edited. The b
 const comments = () => ui.annotations().map((note) => note.comment)
 
 await check("a queued send stamps every item, and the button then has nothing new to send", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-1" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-1" }))
   try {
     reset()
     pin("First")
@@ -472,7 +472,7 @@ await check("a queued send stamps every item, and the button then has nothing ne
 })
 
 await check("the button is disabled while a send is out, and a second press posts nothing", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your coding agent — it was waiting.", outcome: "delivered", changeId: "chg-2" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your agent — it was waiting.", outcome: "delivered", changeId: "chg-2" }))
   try {
     reset()
     pin("Once")
@@ -498,7 +498,7 @@ await check("the button is disabled while a send is out, and a second press post
 })
 
 await check("Clear on send removes only the items the brief carried", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-3" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-3" }))
   try {
     reset()
     ui.updateSettings({ clearOnCopy: true })
@@ -531,7 +531,7 @@ await check("Clear on send removes only the items the brief carried", async () =
  * went out again as new work on the next send.
  */
 await check("a route change while a send is out still stamps and clears the page that was sent", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your coding agent — it was waiting.", outcome: "delivered", changeId: "chg-route" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your agent — it was waiting.", outcome: "delivered", changeId: "chg-route" }))
   const stored = (pathname) => JSON.parse(window.localStorage.getItem(`designlayer.annotations.app:${pathname}`) ?? "[]")
   try {
     reset()
@@ -596,7 +596,7 @@ await check("an undelivered send clears nothing, stamps nothing, and adds only t
 })
 
 await check("a reply from a server without outcome reads as queued", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent." }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes." }))
   try {
     reset()
     pin("Older server")
@@ -631,7 +631,7 @@ await check("a refused send fails, keeps the list, and the button comes back", a
 })
 
 await check("a completion for a send that was superseded is ignored", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-5" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-5" }))
   try {
     reset()
     ui.updateSettings({ clearOnCopy: true })

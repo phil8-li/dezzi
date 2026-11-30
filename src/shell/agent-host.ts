@@ -64,6 +64,7 @@ import type { EditorContext } from "../core/context"
 import { isChrome } from "../core/dom"
 import { toSelectable } from "../core/resolve"
 import { getState } from "../core/store"
+import type { ThemeName } from "../core/tokens"
 
 /*
  * The `type` of every message between this editor and the panel around it.
@@ -144,10 +145,34 @@ export function onHostBridgeChange(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+/** The theme the agent's window is in, as its panel last said it. */
+let offeredTheme: ThemeName | null = null
+
+/**
+ * The agent's own theme, once its panel is admitted; null in a browser tab, in
+ * a panel whose host did not say, and before the ticket checks out.
+ *
+ * The chrome follows it only while the designer has not chosen a theme
+ * (`shell/toolbar.ts`): a light agent window around a dark inspector reads as
+ * two products, and the host's theme is a fact about the window the editor
+ * sits in, which the OS preference is not.
+ */
+export function hostTheme(): ThemeName | null {
+  return bridge.kind === "attached" ? offeredTheme : null
+}
+
+function readTheme(value: unknown): ThemeName | null {
+  return value === "light" || value === "dark" ? value : null
+}
+
 function move(next: HostBridge): void {
   bridge = next
   // A panel that just attached has heard nothing yet, whatever the last one heard.
   if (next.kind === "attached") lastContext = ""
+  tellListeners()
+}
+
+function tellListeners(): void {
   for (const listener of [...listeners]) {
     try {
       listener()
@@ -228,9 +253,15 @@ function answerHello(): void {
 async function onHello(origin: string, data: Record<string, unknown>): Promise<void> {
   const ticket = typeof data.ticket === "string" ? data.ticket : ""
   if (!ticket) return
+  // Every hello says the host's theme as it is now, and the panel says hello
+  // again when the host's theme changes, so a later one may carry a new one.
+  const theme = readTheme(data.theme)
+  const themeMoved = theme !== offeredTheme
+  offeredTheme = theme
   // The panel repeats its hello until it is answered, so most arrive after
   // the first has already been judged.
   if (ticket === judgedTicket) {
+    if (themeMoved && bridge.kind === "attached") tellListeners()
     answerHello()
     return
   }
@@ -690,6 +721,7 @@ export function resetAgentHostForTest(): void {
   panelOrigin = "*"
   judgedTicket = null
   checkingTicket = null
+  offeredTheme = null
   for (const entry of sends.values()) clearTimeout(entry.timer)
   sends.clear()
   runCommand = null

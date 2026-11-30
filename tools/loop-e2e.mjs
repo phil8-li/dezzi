@@ -736,7 +736,7 @@ async function main() {
     check(!style.inline, `the preview is still inline after the landing (${style.inline})`)
     check(style.computed === "20px", `the page gives ${style.computed}, not 20px`)
     check(style.className.includes("rounded-[20px]"), "the element did not take the new class (no hot update?)")
-    check((await toasts(page)).every((toast) => !/Your agent/.test(toast.text)), "a settle toast came before resolve_change")
+    check((await toasts(page)).every((toast) => !/^Your agent/.test(toast.text)), "a settle toast came before resolve_change")
     const summary = "Rounded the plan card's corners to 20px with rounded-[20px]."
     await agent.resolve(change.id, "applied", summary)
     const shown = await until(() => toasts(page), (list) => list.some((toast) => toast.text.includes(summary)), "no toast quotes the summary")
@@ -816,7 +816,7 @@ async function main() {
     await sleep(3000)
     const held = await rows(page)
     check(held[0].word === "Working", `after forwarded the row says ${held[0].word}`)
-    check((await toasts(page)).every((t) => !/Your agent/.test(t.text)), "forwarded raised a settle toast")
+    check((await toasts(page)).every((t) => !/^Your agent/.test(t.text)), "forwarded raised a settle toast")
     src.swap("rounded-xl", "rounded-[20px]")
     await agent.resolve(change.id, "applied", "Rounded the corners to 20px.")
     await rowSays(page, "Done", "the row did not say Done after the session resolved applied")

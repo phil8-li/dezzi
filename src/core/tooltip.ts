@@ -806,10 +806,9 @@ export function installTooltips(): () => void {
     if (anchorFor(event.target) === anchored) hideTip()
   }
   /*
-   * An Escape that closes an open card is spent, and is marked so: the shell's
-   * last-resort Escape (`shell/shortcuts.ts`, which skips a `defaultPrevented`
-   * press) would otherwise collapse the editor on the same press. Close, then
-   * deselect, then collapse — one step per press.
+   * An Escape that closes an open card is spent, and is marked so, so no
+   * other Escape handler (a deselect, a close) also acts on the same press:
+   * close, then deselect, one step per press. Escape never hides the editor.
    */
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return

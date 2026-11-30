@@ -1288,11 +1288,10 @@ export function installBoard(context: EditorContext): Board {
     /*
      * Escape is taken in EVERY phase the board is up, not only once it is open.
      *
-     * Unanswered, Escape falls through to the shell's last-resort handler, which
-     * collapses the whole editor — so an Escape pressed during the half second
-     * the page is still shrinking used to fold the panels away instead of
-     * cancelling the board. Mid-opening it now closes the board as soon as it
-     * lands; mid-closing it is simply already happening.
+     * Unanswered, Escape falls through to the canvas's deselect, so an Escape
+     * pressed during the half second the page is still shrinking would act on
+     * the page instead of cancelling the board. Mid-opening it now closes the
+     * board as soon as it lands; mid-closing it is simply already happening.
      */
     if (event.key === "Escape") {
       if (!keyIsOurs(event, OWNS_ESCAPE)) return

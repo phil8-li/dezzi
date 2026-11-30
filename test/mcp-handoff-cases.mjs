@@ -656,7 +656,7 @@ await check("the reply names its outcome, and each outcome its own words", async
     assert.equal(queued.outcome, "queued")
     assert.equal(
       queued.message,
-      "Queued for your coding agent. It starts a new session for this the next time the agent calls wait_for_change."
+      "Queued for a new chat. Your agent starts it the next time it checks for new notes."
     )
     assert.ok(queued.changeId)
 
@@ -665,12 +665,33 @@ await check("the reply names its outcome, and each outcome its own words", async
     const parked = shared.wait({ timeoutMs: 5000, batchMs: 0 })
     const delivered = await send({ sessionPrompt: "/goal get those done: ### a.tsx" })
     assert.equal(delivered.outcome, "delivered")
-    assert.equal(delivered.message, "Delivered to your coding agent — it was waiting and is starting a new session for this.")
+    assert.equal(delivered.message, "Delivered to your agent — it was waiting and is starting a new chat for this.")
     assert.equal((await parked)[0]?.id, delivered.changeId)
 
     // A bare POST asks for no session, so it is not told one is starting.
+    // Nobody waits now (the parked agent took its change), so it queues. It
+    // names no chat: whichever agent asks next takes it, and that may be a
+    // chat that does not exist yet (round 6 review m1).
     const bare = await send()
-    assert.doesNotMatch(bare.message, /new session/)
+    assert.doesNotMatch(bare.message, /new (session|chat)/)
+    assert.doesNotMatch(bare.message, /current chat/, "a queued send named a chat nobody may be in")
+    assert.equal(bare.outcome, "queued")
+    assert.equal(
+      bare.message,
+      "Queued. Your agent picks this up the next time it checks for new notes."
+    )
+
+    // And with an agent parked, the same plain send says it reached that chat.
+    for (const entry of shared.pending()) shared.resolve(entry.id)
+    const parkedAgain = shared.wait({ timeoutMs: 5000, batchMs: 0 })
+    const bareDelivered = await send()
+    assert.equal(bareDelivered.outcome, "delivered")
+    assert.equal(bareDelivered.message, "Delivered to your agent — it was waiting.")
+    assert.equal((await parkedAgain)[0]?.id, bareDelivered.changeId)
+    // The designer's words: agent and chat, never session, and no tool name.
+    for (const reply of [queued, delivered, bare, bareDelivered]) {
+      assert.doesNotMatch(reply.message, /session|wait_for_change|coding agent/, `"${reply.message}" uses words a designer does not`)
+    }
   } finally {
     shared.markEndpointStopped()
     shared.clear()
@@ -1954,7 +1975,7 @@ function note(comment, target) {
 const posted = []
 let reply = {
   ok: true,
-  message: "Delivered to your coding agent — it was waiting and is starting a new session for this.",
+  message: "Delivered to your agent — it was waiting and is starting a new chat for this.",
 }
 globalThis.fetch = async (url, init) => {
   if (String(url).endsWith("/mcp/status")) {
@@ -2111,7 +2132,7 @@ await check("Send to agent also puts the session prompt on the clipboard, in the
   posted.length = 0
   toasts.length = 0
   copied = null
-  reply = { ok: true, message: "Queued for your coding agent." }
+  reply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes." }
   sendButton().dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
   // Before any settle: a copy after an await has lost the click's activation.
   assert.equal(copied, expected, "the send did not copy synchronously inside the click")
@@ -2133,7 +2154,7 @@ await check("a refused clipboard does not claim a copy, and the send still goes"
   try {
     posted.length = 0
     toasts.length = 0
-    reply = { ok: true, message: "Queued for your coding agent." }
+    reply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes." }
     sendButton().dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
     await settle()
     await settle()
@@ -2161,7 +2182,7 @@ await check("the route's own message is what the designer is told", async () => 
   toasts.length = 0
   reply = {
     ok: true,
-    message: "Queued for your coding agent. It starts a new session for this the next time the agent calls wait_for_change.",
+    message: "Queued for a new chat. Your agent starts it the next time it checks for new notes.",
   }
   sendButton().dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
   await settle()

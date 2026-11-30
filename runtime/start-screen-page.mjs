@@ -1089,9 +1089,12 @@ async function refreshSoon(force) {
 }
 window.addEventListener("message", (event) => {
   const data = event.data
-  if (!data || data.type !== "designlayer-desk:apps") return
+  if (!data || (data.type !== "designlayer-desk:apps" && data.type !== "designlayer-desk:toast")) return
   if (!IN_DESK || event.origin !== deskOrigin()) return
-  refreshSoon(true)
+  // The desk showed a toast of its own, or answers for the one it shows: one
+  // of the two stays (deskToast).
+  if (data.type === "designlayer-desk:toast") deskToast(data)
+  else refreshSoon(true)
 })
 window.addEventListener("focus", () => refreshSoon(false))
 document.addEventListener("visibilitychange", () => {
@@ -1109,8 +1112,78 @@ let toastTimer = 0
 let toastLeft = TOAST_MS
 let toastSince = 0
 let toastHeld = { pointer: false, focus: false }
+/*
+ * One toast in the Mac app's window between this page and the desk. Each
+ * tells the other when it shows one, with when it showed (shownAt) and
+ * whether it has an action, and one of the two stays: the one with an action
+ * when only one has it, so a newer plain toast never drops an Undo (round 6
+ * review m4), else the newer, by each side's stamp (review S2: two messages
+ * that crossed dropped both). The plain one an Undo beat waits, and shows
+ * when the Undo goes ("gone"). The winner answers once (reply), so the loser
+ * goes on both sides even when the messages crossed.
+ *
+ * The hold for the desk's Undo (deskActionUntil) is set only while that Undo
+ * is the toast on screen, an Undo that goes always says "gone", even one a
+ * newer toast replaced or one on a page that unloads, and the hold lasts one
+ * toast plus a margin: a hold that outlived its toast swallowed every toast
+ * after it, "Restored …" included (round 6 re-review N1). Stamps use the wall
+ * clock every frame shares; a frame's monotonic clock stops in sleep (N7).
+ */
+let toastHasAction = false
+let toastShownAt = 0
+let toastMessage = null
+let deskActionUntil = 0
+let waitingToast = null
+const ACTION_HOLD_MAX = 15000
+const clock = () => Date.now()
+
+function tellDeskToast(fact) {
+  const desk = deskOrigin()
+  if (desk) window.parent.postMessage({ type: "designlayer-desk:toast", ...fact }, desk)
+}
+
+function deskToast(data) {
+  if (data.gone) {
+    deskActionUntil = 0
+    showWaitingToast()
+    return
+  }
+  const theirs = { shownAt: Number.isFinite(data.shownAt) ? data.shownAt : Infinity, action: data.action === true }
+  const hold = theirs.action ? Date.now() + ACTION_HOLD_MAX : 0
+  if (!el.toast.firstChild) {
+    deskActionUntil = hold
+    return
+  }
+  const mine = { shownAt: toastShownAt, action: toastHasAction }
+  // A tie goes to the desk, as the desk counts it.
+  const deskWins = theirs.action !== mine.action ? theirs.action : theirs.shownAt >= mine.shownAt
+  if (deskWins) {
+    deskActionUntil = hold
+    if (theirs.action && !mine.action) waitingToast = toastMessage
+    dismissToast(true)
+  } else {
+    // Mine stays and the desk's goes, so nothing of the desk's holds the place.
+    deskActionUntil = 0
+    if (!data.reply) tellDeskToast({ ...mine, reply: true })
+  }
+}
+
+function showWaitingToast() {
+  if (waitingToast === null || toastHasAction || Date.now() < deskActionUntil) return
+  const message = waitingToast
+  waitingToast = null
+  showToast(message)
+}
 
 function showToast(message, action = null) {
+  if (!action && ((toastHasAction && el.toast.firstChild) || Date.now() < deskActionUntil)) {
+    waitingToast = message
+    return
+  }
+  // A new Undo is newer than the desk's, so the desk's goes and holds nothing;
+  // a newer one of the desk's says so after this (re-review N1).
+  if (action) deskActionUntil = 0
+  waitingToast = null
   clearTimeout(toastTimer)
   const box = document.createElement("div")
   box.className = "toast"
@@ -1126,6 +1199,9 @@ function showToast(message, action = null) {
     undo.setAttribute("aria-label", action.label + " archiving " + action.name)
     undo.addEventListener("click", async () => {
       undo.disabled = true
+      // The Undo is spent: what it says next takes the place at once.
+      toastHasAction = false
+      tellDeskToast({ gone: true })
       await action.run()
     })
     box.append(undo)
@@ -1141,8 +1217,14 @@ function showToast(message, action = null) {
   document.body.classList.add("has-toast")
   toastHeld = { pointer: false, focus: false }
   toastLeft = TOAST_MS
+  toastHasAction = Boolean(action)
+  toastShownAt = clock()
+  toastMessage = action ? null : message
   runToast()
   if (hadFocus) el.url.focus()
+  // In the Mac app the desk draws its toasts at the same foot of the window,
+  // and two at once overlapped: the newer one replaces the older, both ways.
+  tellDeskToast({ shownAt: toastShownAt, action: Boolean(action) })
 }
 
 function runToast() {
@@ -1162,14 +1244,25 @@ function holdToast(why, on) {
   } else if (!holding && held) runToast()
 }
 
-function dismissToast() {
+// quiet: the desk's toast took the place. The desk still hears "gone" for an
+// Undo, so a hold it set for it never outlives it.
+function dismissToast(quiet = false) {
   clearTimeout(toastTimer)
   if (!el.toast.firstChild) return
   const hadFocus = el.toast.contains(document.activeElement)
+  const hadAction = toastHasAction
+  toastHasAction = false
   el.toast.replaceChildren()
   document.body.classList.remove("has-toast")
   if (hadFocus) el.url.focus()
+  if (hadAction) tellDeskToast({ gone: true })
+  if (!quiet) showWaitingToast()
 }
+
+// A page that unloads with its Undo up takes the Undo with it.
+window.addEventListener("pagehide", () => {
+  if (toastHasAction && el.toast.firstChild) tellDeskToast({ gone: true })
+})
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !menuFor && el.toast.firstChild) dismissToast()
@@ -2057,7 +2150,7 @@ export function startScreenPage() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <title>Open an app · designlayer</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <style>${startScreenStyle()}</style>

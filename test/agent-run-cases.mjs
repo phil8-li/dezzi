@@ -86,7 +86,7 @@ const bundled = await build({
       export { createWriter } from "./src/core/writer"
       export { createContext } from "./src/core/context"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
-      export { elapsed, stepTitleParts } from "./src/panels/inspector/run-card"
+      export { elapsed, stepTitleParts, withoutQuestion } from "./src/panels/inspector/run-card"
       export { annotationsCss } from "./src/core/css/annotations"
       export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, outboxItems } from "./src/annotations/output"
@@ -1124,7 +1124,9 @@ await check("the field shows after a question and sends: the card and the rows s
   assert.equal(rows()[0].querySelector(".de-ann-state").dataset.deState, "asking", "the row wears Working's busy sweep while it waits on the designer")
   assert.equal(cssInk('.de-ann-state[data-de-state="asking"]'), cssInk(".de-run-question"), "the row's Asking is not in full ink, as the card head says it (wave 4 UI review, minor 4)")
   assert.equal(card().querySelector(".de-run-question").textContent, QUESTION)
-  assert.equal(card().querySelector(".de-run-line").textContent, "Changed a.tsx", "the second line still says what changed")
+  // Round 6 (journey a item 5): the question follows "Asking" at once; what
+  // the run changed is in the log, never a line between the two.
+  assert.equal(card().querySelector(".de-run-line").hidden, true, "a second line stands between Asking and the question")
   assert.equal(card().querySelector(".de-run-undo").hidden, false, "Undo stays in its slot")
   assert.equal(card().querySelector('[role="status"]').textContent, `CloudCode is asking: ${QUESTION}`)
   assert.equal(replyInput().getAttribute("aria-label"), `Answer CloudCode: ${QUESTION}`)
@@ -1177,6 +1179,28 @@ await check("the whole question shows at 260px: no line clamp, no hover-only tit
   assert.equal(question.textContent, long, "the question was cut")
   assert.equal(question.hasAttribute("title") && question.title !== "", false, "the full question lives in a hover title, which keyboard and touch cannot reach")
   assert.doesNotMatch(cssRule(".de-run-question"), /line-clamp|overflow:\s*hidden/, "the question is clamped")
+})
+
+await check("with the log open the question shows once, in order: Asking, the question, the field, then the log (round 6, journey a item 5)", async () => {
+  await reset()
+  logReply = { status: 200, body: { run: { id: "run_1", state: "done", text: `I can round the box.\n\nQuestion: ${QUESTION}\n`, steps: [] } } }
+  await asking()
+  press(card().querySelector(".de-run-toggle"))
+  await wait(40)
+  tab.update()
+  await wait(40)
+  const visible = (node) => {
+    for (let at = node; at && at !== card().parentElement; at = at.parentElement) if (at.hidden) return false
+    return true
+  }
+  const said = [...card().querySelectorAll(".de-run-line, .de-run-question, .de-run-words, .de-run-log-empty")]
+    .filter((node) => visible(node) && node.textContent.trim())
+    .map((node) => node.textContent)
+  assert.equal(said.filter((text) => text.includes(QUESTION)).length, 1, `the question shows ${said.filter((text) => text.includes(QUESTION)).length} times: ${JSON.stringify(said)}`)
+  assert.deepEqual(said, [QUESTION, "I can round the box."], "the card does not read Asking, the question, then the log")
+  assert.equal(ui.withoutQuestion(`Done.\n- **Question:** ${QUESTION}`), "Done.", "the server's list-mark form stays in the log")
+  assert.equal(ui.withoutQuestion(`Question: is this one?\nNo, I went on.`), "Question: is this one?\nNo, I went on.", "an earlier Question: line was cut")
+  logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "Raised the padding.", steps: [{ id: "c1", title: "Edit src/a.tsx", kind: "edit", status: "completed", paths: [] }] } } }
 })
 
 await check("a permission makes the rows say Asking too, as the card does (wave 4 UI review, minor 4)", async () => {

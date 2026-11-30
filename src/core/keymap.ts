@@ -784,34 +784,6 @@ export function historyAction(event: KeyboardEvent): "undo" | "redo" | null {
 }
 
 /**
- * Escape's last meaning: stand the editor down to the disc.
- *
- * Escape is not a chord this table can own, because it is already the canvas's
- * deselect and every overlay's close. It is one key with an ESCALATING meaning
- * — close what is open, then clear what is selected, then collapse — and the
- * order is the whole feature: a key that collapsed the editor while a note
- * editor was up, or while something was selected, would be a key nobody could
- * use to deselect. So this answers only the question "is this press a candidate
- * for the last step", and the caller in `shell/shortcuts.ts` is what makes it
- * last: it listens on the BUBBLE phase, after every capture listener in the
- * editor has had the key, and stands down if any of them took it.
- *
- * Two gates of its own, and they are the same two the table's rows get:
- *
- *   - **A collapsed editor does not answer it.** Escape belongs to the page
- *     once the editor is a disc, exactly like the bare letters — and unlike ⌘.
- *     it is a key a prototype reasonably owns, so there is no `everywhere`
- *     exception here and never should be.
- *   - **Text entry is never ours.** Escape in a field reverts the field, which
- *     is `panels/inspector/field.ts`'s business and not a reason to collapse.
- */
-export function isCollapseFallback(event: KeyboardEvent, chromeHidden: boolean): boolean {
-  if (chromeHidden) return false
-  if (isTextEntryEvent(event)) return false
-  return event.key === "Escape"
-}
-
-/**
  * Both delete keys, which is what every editor on this platform accepts.
  *
  * Backspace is the one people actually press on a Mac keyboard, where the key
