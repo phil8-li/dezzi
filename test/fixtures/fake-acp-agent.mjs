@@ -33,6 +33,20 @@
  *                                      says it is in "default"
  *                      revert-mode     session/set_mode is answered, and in the same write the
  *                                      session says it is in the mode it was in, and stays in it
+ *                      new-fails       from the second call on, session/new answers -32603; 100 ms
+ *                                      later the session made before it says "LATE-OLD ", and a
+ *                                      message that names no session says "LATE-UNNAMED "
+ *                                      (with ignore-term it is still alive to say it)
+ *                      mode-shuffle    (with modes) before session/new is answered, the new session
+ *                                      says "default", seven other sessions say "default", the new
+ *                                      session switches itself to "accept-edits", and an eighth
+ *                                      other session says "default"; the answer says "default"
+ *                      early-auto-unnamed  (with modes) as early-auto, but the update names no session
+ *                      early-unnamed   in the answer's write, a message "EARLY-UNNAMED " that names
+ *                                      no session
+ *                      early-split     (with modes) in the answer's write, the new session says
+ *                                      "default", then an update that names no session says
+ *                                      "accept-edits"; the session is in "accept-edits"
  *   FAKE_ACP_LOG     a file; every method received is appended, one JSON line each
  *   FAKE_ACP_PATH_FILE  a file; the agent writes the PATH it was started with there
  *   FAKE_ACP_VERSION the version initialize reports (default 0.0.1)
@@ -333,6 +347,14 @@ async function handle(message) {
         return
       }
       const before = sessionSeq > 0 ? `fake_sess_${sessionSeq}` : null
+      if (flags.has("new-fails") && before) {
+        send({ id: message.id, error: { code: -32603, message: "Session could not open" } })
+        setTimeout(() => {
+          say(before, "LATE-OLD ")
+          send({ method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE-UNNAMED " } } } })
+        }, 100)
+        return
+      }
       const sessionId = `fake_sess_${++sessionSeq}`
       const startMode = flags.has("modes-auto") ? "accept-edits" : "default"
       sessions.set(sessionId, { cwd: message.params.cwd, cancelled: false, mode: startMode, mcpServers: message.params.mcpServers ?? [] })
@@ -351,6 +373,22 @@ async function handle(message) {
       let early = null
       if (flags.has("late-flood") && before) for (let i = 0; i < 250; i += 1) say(before, "LATE-OLD ")
       if (flags.has("late-modes")) for (const id of sessions.keys()) if (id !== sessionId) update(id, { sessionUpdate: "current_mode_update", currentModeId: "default" })
+      if (flags.has("mode-shuffle")) {
+        const named = (id, modeId) => update(id, { sessionUpdate: "current_mode_update", currentModeId: modeId })
+        named(sessionId, "default")
+        for (let n = 1; n <= 7; n += 1) named(`ghost_${n}`, "default")
+        sessions.get(sessionId).mode = "accept-edits"
+        named(sessionId, "accept-edits")
+        named("ghost_8", "default")
+      }
+      if (flags.has("early-split")) {
+        sessions.get(sessionId).mode = "accept-edits"
+        const line = (body) => `${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`
+        const mode = (modeId) => ({ sessionUpdate: "current_mode_update", currentModeId: modeId })
+        process.stdout.write(line({ id: message.id, result }) + line({ method: "session/update", params: { sessionId, update: mode("default") } }) + line({ method: "session/update", params: { update: mode("accept-edits") } }))
+        return
+      }
+      let unnamed = false
       if (flags.has("late-updates")) {
         if (before) say(before, "LATE-OLD ")
         early = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "EARLY-NEW " } }
@@ -359,10 +397,17 @@ async function handle(message) {
         early = { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" }
       } else if (flags.has("early-default")) {
         early = { sessionUpdate: "current_mode_update", currentModeId: "default" }
+      } else if (flags.has("early-auto-unnamed")) {
+        sessions.get(sessionId).mode = "accept-edits"
+        early = { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" }
+        unnamed = true
+      } else if (flags.has("early-unnamed")) {
+        early = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "EARLY-UNNAMED " } }
+        unnamed = true
       }
       if (early) {
         const line = (body) => `${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`
-        process.stdout.write(line({ id: message.id, result }) + line({ method: "session/update", params: { sessionId, update: early } }))
+        process.stdout.write(line({ id: message.id, result }) + line({ method: "session/update", params: unnamed ? { update: early } : { sessionId, update: early } }))
         return
       }
       send({ id: message.id, result })
