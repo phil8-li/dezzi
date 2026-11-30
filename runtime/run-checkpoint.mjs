@@ -265,19 +265,38 @@ async function clearIndexBits(root, env, left) {
  * rejected: git-crypt and `git lfs install --local` live there, and a
  * snapshot taken without their filter mixes raw and cleaned blobs, so Undo
  * would write ciphertext or a pointer file over the designer's bytes. Filters
- * from the user's global or system config (their own git-lfs) still run.
+ * from the user's global or system config (their own git-lfs) still run, and
+ * so does a repository key that only repeats one of them with the same
+ * command (`git lfs install --local`, or a Git GUI, writes the user's own
+ * filter.lfs lines into .git/config): such a key runs nothing the user's
+ * config would not have run anyway. Git reads the last value of a key, so the
+ * repository's last value must equal the user's last value for that key.
  */
 async function repoFilters(root, left) {
-  const listed = await git(["config", "--show-scope", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"], { cwd: root, timeoutMs: left() })
+  const listed = await git(["config", "--show-scope", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"], { cwd: root, timeoutMs: left() })
   if (listed.timedOut) return { ok: false, timedOut: true }
   // Exit 1: no such key anywhere.
   if (!listed.ok && listed.code === 1) return { ok: true }
   if (!listed.ok) return { ok: false, reason: "Git could not list the project's filters, so this run cannot be undone." }
-  const own = String(listed.stdout)
-    .split("\n")
-    .filter((line) => /^(local|worktree)\t/.test(line))
-  if (own.length === 0) return { ok: true }
-  return { ok: false, reason: "The project's git config sets a filter command, which DesignLayer does not run, so this run cannot be undone." }
+  // -z: `scope NUL key LF value NUL` per entry, in the order git reads them.
+  const fields = String(listed.stdout).split("\0")
+  const own = new Map()
+  const user = new Map()
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const scope = fields[i]
+    const entry = fields[i + 1]
+    const cut = entry.indexOf("\n")
+    const key = cut === -1 ? entry : entry.slice(0, cut)
+    const value = cut === -1 ? null : entry.slice(cut + 1)
+    if (scope === "local" || scope === "worktree") own.set(key, value)
+    else if (scope === "global" || scope === "system") user.set(key, value)
+  }
+  for (const [key, value] of own) {
+    if (value === null || !user.has(key) || user.get(key) !== value) {
+      return { ok: false, reason: "The project's git config sets a filter command, which DesignLayer does not run, so this run cannot be undone." }
+    }
+  }
+  return { ok: true }
 }
 
 /**

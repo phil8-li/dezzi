@@ -396,6 +396,7 @@ export function createAcpClient({
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           pending.delete(id)
+          endTurn(entry)
           resolve({ ok: false, reason: "timeout", message: `No answer to ${method} within ${Math.round(timeoutMs / 1000)} s.${detail()}` })
         }, timeoutMs)
       }
@@ -423,6 +424,18 @@ export function createAcpClient({
   function promptOpen(sessionId) {
     for (const entry of pending.values()) if (entry.method === "session/prompt" && entry.sessionId === sessionId) return true
     return false
+  }
+
+  /*
+   * A settled prompt ends its turn: a permission asked inside it and still
+   * waiting on `onPermission` is answered "cancelled" now, so the answer that
+   * comes back later finds nothing open and is never sent.
+   */
+  function endTurn(entry) {
+    if (entry.method !== "session/prompt" || promptOpen(entry.sessionId)) return
+    for (const [id, open] of permissions) {
+      if (open.sessionId === entry.sessionId) answerPermission(id, { outcome: "cancelled" })
+    }
   }
 
   async function handleRequest(message) {
@@ -476,6 +489,7 @@ export function createAcpClient({
       if (!entry) return
       pending.delete(message.id)
       clearTimeout(entry.timer)
+      endTurn(entry)
       if (message.error) {
         const code = Number(message.error.code)
         const words = String(message.error.message ?? "error")

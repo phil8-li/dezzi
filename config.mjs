@@ -657,14 +657,14 @@ function hostAppName(projectRoot) {
  * page gets a hash of it instead. A hash and not a counter, because two
  * editors for one folder, on two app ports or in two browsers, must name the
  * same project without asking each other. Null when there is no folder to name.
- * The native call answers the case on disk, so `/x/MyApp` and `/x/myapp` file
- * notes in one project, not two.
+ * The same case-preserving real folder as `realRoot` (runtime/state-dir.mjs);
+ * see the known limit there.
  */
 export function projectId(projectRoot) {
   if (typeof projectRoot !== "string" || !projectRoot) return null
   let real
   try {
-    real = fs.realpathSync.native(projectRoot)
+    real = fs.realpathSync(projectRoot)
   } catch {
     real = path.resolve(projectRoot)
   }

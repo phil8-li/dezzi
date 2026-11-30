@@ -851,6 +851,51 @@ await check("a filter from the user's own global git config still runs, so Undo 
   }
 })
 
+await check("a repository filter that repeats the user's own global command keeps Undo; any other repository value is refused (review m2)", async () => {
+  const globalConfig = path.join(process.env.HOME, ".gitconfig")
+  const saved = fs.existsSync(globalConfig) ? fs.readFileSync(globalConfig) : null
+  const sentinel = path.join(tmp, "lfs-filter-ran")
+  const hook = path.join(tmp, "lfs-filter-hook.sh")
+  fs.writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(sentinel)}\ncat\n`)
+  fs.chmodSync(hook, 0o755)
+  fs.appendFileSync(globalConfig, `[filter "lfs"]\n\tclean = cat\n\tsmudge = cat\n\trequired = true\n`)
+  try {
+    const root = repo()
+    fs.writeFileSync(path.join(root, ".gitattributes"), "*.ts filter=lfs\n")
+    // What `git lfs install --local` does on a machine that already ran it globally.
+    git(root, "config", "filter.lfs.clean", "cat")
+    git(root, "config", "filter.lfs.smudge", "cat")
+    const before = await takeSnapshot(root)
+    assert.equal(before.available, true, before.reason)
+    fs.writeFileSync(path.join(root, "src", "app.ts"), "export const word = 'changed by the agent'\n")
+    const id = runId()
+    const done = await finishCheckpoint({ runId: id, before })
+    assert.equal(done.available, true, done.reason)
+    assert.equal((await undoRun(id, { projectRoot: root })).ok, true)
+    assert.equal(read(root, "src/app.ts"), "export const word = 'hello'\n")
+
+    // A different command for a key the user also sets.
+    git(root, "config", "filter.lfs.clean", hook)
+    const changed = await takeSnapshot(root)
+    assert.equal(changed.available, false)
+    assert.match(changed.reason, /filter command/)
+    // A key the user does not set at all.
+    git(root, "config", "filter.lfs.clean", "cat")
+    git(root, "config", "filter.lfs.process", hook)
+    const added = await takeSnapshot(root)
+    assert.equal(added.available, false)
+    // The same value first, then another: git reads the last one.
+    git(root, "config", "--unset", "filter.lfs.process")
+    git(root, "config", "--add", "filter.lfs.smudge", hook)
+    const last = await takeSnapshot(root)
+    assert.equal(last.available, false)
+    assert.equal(fs.existsSync(sentinel), false, "a repository filter command ran")
+  } finally {
+    if (saved === null) fs.rmSync(globalConfig, { force: true })
+    else fs.writeFileSync(globalConfig, saved)
+  }
+})
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exitCode = failed ? 1 : 0
