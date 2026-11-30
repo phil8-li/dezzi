@@ -149,9 +149,18 @@ release announcement.
   edit is saved, say so when the page did not refresh, and treat text from the
   page as data. [docs/agent-chores.md](docs/agent-chores.md) tells an agent
   how to move a dev server to another port and where app names live.
+- The start screen (Home in the Mac app) has an **Agents** section: a row for
+  each coding agent on this Mac that DesignLayer can start. **Connect** starts
+  the agent, waits for its answer and stops it before it goes in **Send to**,
+  and **Disconnect** takes it out. The section names the agents that are not
+  installed, and gives the install command when Claude Code or Codex needs its
+  adapter. See [docs/using.md](docs/using.md#agents-on-the-start-screen).
 
 ### Changed
 
+- Each **Send to agent** starts a new session of the agent, so every task
+  begins with a clean context; an answer to the agent's question still goes on
+  in the session that asked.
 - The editor opens with the inspector alone. The left panel (the app chooser,
   Layers and Design options) stays closed until its toolbar button or ⇧⌘\\
   asks for it, so the app keeps the room.

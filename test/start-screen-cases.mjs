@@ -1085,6 +1085,7 @@ console.log("\nPicking a row")
  * to be coaxed into producing: an app whose source folder nobody can work out.
  */
 const CLIENT = /<script type="module">([\s\S]*)<\/script>/.exec(startScreenPage())[1]
+const STATUS = Symbol("status")
 
 /*
  * `routes` answers a path from a function of the URL and the parsed request
@@ -1121,6 +1122,8 @@ async function mountPage(apps, projects, folders = {}, routes = {}, before = () 
               : url.pathname === "/api/app-folder"
                 ? { project: folders[new URL(url.searchParams.get("url")).port] ?? null }
                 : null
+    // A route answers another status with `{ [STATUS]: 502, body }`.
+    if (body && body[STATUS]) return { ok: body[STATUS] < 400, status: body[STATUS], json: async () => body.body }
     return { ok: body !== null, status: body === null ? 404 : 200, json: async () => body }
   }
   dom.window.eval(CLIENT)
@@ -3849,6 +3852,749 @@ await check("the start screen follows the Mac's light or dark appearance, and it
       const measured = ratio(over(c(ink), under), under)
       assert.ok(measured >= 4.5, `${name}: ${ink} on ${ground} is ${measured}:1`)
     }
+  }
+})
+
+// ── Agents (GET and POST /api/agents, CONTRACT.md of the local-agents build) ──
+
+console.log("\nAgents: the page")
+
+/** Every state of the contract's table, in catalog order; two missing, for the line's order. */
+const AGENT_ROWS = [
+  { id: "cloudcode", name: "CloudCode", state: "connected", command: "cloudcode", version: "1.4.2", needs: null },
+  { id: "jetski", name: "JetSki", state: "off", command: "jetski", version: null, needs: null },
+  { id: "agy", name: "Antigravity", state: "missing", command: "agy", version: null, needs: null },
+  { id: "gemini", name: "Gemini CLI", state: "missing", command: "gemini", version: null, needs: null },
+  {
+    id: "claude", name: "Claude Code", state: "adapter", command: "claude-agent-acp", version: null,
+    needs: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp" },
+  },
+]
+
+/*
+ * The two routes, canned. A GET answers the rows; a POST goes to `answer`,
+ * which by default connects or disconnects as the server would. Every POST
+ * body lands in `posts`.
+ */
+function agentRoutes(rows = AGENT_ROWS, answer = null) {
+  const server = { rows: rows.map((row) => ({ ...row })), posts: [], answer }
+  server.route = async (_url, sent) => {
+    if (!sent) return { agents: server.rows.map((row) => ({ ...row })) }
+    server.posts.push(sent)
+    if (server.answer) return server.answer(sent)
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = sent.connected ? "connected" : "off"
+    return { ok: true, agent: { ...row } }
+  }
+  return server
+}
+const mountAgents = (server, before = () => {}) =>
+  mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/agents": server ? server.route : () => null }, before)
+const openAgents = (window) => window.sessionStorage.setItem("designlayer.start.agents-open", "1")
+const agentParts = (dom) => {
+  const $ = (id) => dom.window.document.getElementById(id)
+  const row = (id) => $("agents").querySelector(`[data-id="${id}"]`)
+  return {
+    $,
+    row,
+    word: (id) => row(id).querySelector(".agent-state").textContent,
+    button: (id) => row(id).querySelector("button"),
+  }
+}
+const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
+/** A promise and its resolve, for an answer the case lets out when it chooses. */
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+await check("Agents is not on the screen with no agents, on a 404 from an older server, or with no answer", async () => {
+  for (const route of [() => ({ agents: [] }), () => null, () => { throw new Error("offline") }]) {
+    const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/agents": route })
+    try {
+      const { $ } = agentParts(dom)
+      assert.ok(dom.requests.some((request) => request.path === "/api/agents"), "the page never asked for the agents")
+      assert.equal($("agents-section").hidden, true)
+      // And says nothing about it: no error line anywhere on the screen.
+      assert.equal($("agents-error").hidden, true)
+      assert.ok([...dom.window.document.querySelectorAll('[role="alert"]')].every((node) => node.hidden), "a missing agents route raised an error")
+    } finally {
+      dom.window.close()
+    }
+  }
+})
+
+await check("Agents arrives closed after the form, its count the connected agents, and opens for the session", async () => {
+  const dom = await mountAgents(agentRoutes())
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-section").hidden, false)
+    assert.equal($("agents-section").closest("form"), null, "the agents are inside the form's lists")
+    assert.equal($("form").nextElementSibling, $("agents-section"), "Agents does not stand right after the form")
+    assert.equal($("agents-toggle").className, "disclosure", "not the Archived apps control")
+    assert.equal($("agents-toggle").getAttribute("aria-expanded"), "false")
+    assert.equal($("agents-body").hidden, true)
+    // One agent of five is connected: the count says so, in words.
+    assert.equal($("agents-count").textContent, "1 connected")
+    const asked = dom.requests.filter((request) => request.path === "/api/agents").length
+    $("agents-toggle").click()
+    assert.equal($("agents-body").hidden, false)
+    assert.equal($("agents-toggle").getAttribute("aria-expanded"), "true")
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "1")
+    await settle()
+    assert.equal(dom.requests.filter((request) => request.path === "/api/agents").length, asked + 1, "opening did not read the list again")
+    $("agents-toggle").click()
+    assert.equal($("agents-body").hidden, true)
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "0")
+  } finally {
+    dom.window.close()
+  }
+  const again = await mountAgents(agentRoutes(), openAgents)
+  try {
+    assert.equal(again.window.document.getElementById("agents-body").hidden, false, "opened in this session, it arrived closed")
+  } finally {
+    again.window.close()
+  }
+})
+
+await check("rows are only for agents with an action: Connected with Disconnect, Not connected with Connect", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    // Two of the five agents can be acted on; the other three have no row.
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode", "jetski"], "not the actionable agents in the server's order")
+    assert.deepEqual([...$("agents").children].map((item) => item.querySelector(".agent-name").textContent), ["CloudCode", "JetSki"])
+    assert.equal(word("cloudcode"), "Connected")
+    assert.equal(button("cloudcode").textContent, "Disconnect")
+    assert.equal(word("jetski"), "Not connected")
+    assert.equal(button("jetski").textContent, "Connect")
+    for (const item of $("agents").children) {
+      // Name, word, and the one button every row has.
+      assert.deepEqual([...item.children].map((part) => part.className), ["agent-name", "agent-state", "row-action"])
+      assert.equal(item.querySelector("svg, img, .badge, .chip"), null, "a state drew more than a word")
+    }
+    assert.equal($("agents").hidden, false)
+    // The version, quietly, on the word; none without one.
+    assert.equal(row("cloudcode").querySelector(".agent-state").title, "CloudCode 1.4.2")
+    assert.equal(row("jetski").querySelector(".agent-state").hasAttribute("title"), false)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Connect says Checking…, takes one press, then patches the row and keeps focus on its button", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "connected"
+    row.version = "0.9.0"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    const connect = button("jetski")
+    connect.focus()
+    connect.click()
+    await settle()
+    assert.equal(word("jetski"), "Checking…")
+    assert.equal(row("jetski").getAttribute("aria-busy"), "true")
+    assert.equal(connect.getAttribute("aria-disabled"), "true")
+    assert.equal(connect.disabled, false, "a checking button left the Tab order")
+    assert.equal(connect.textContent, "Connect")
+    assert.equal(dom.window.document.activeElement, connect)
+    connect.click()
+    connect.click()
+    await settle()
+    assert.equal(server.posts.length, 1, "a second press sent a second connect")
+    assert.deepEqual(server.posts[0], { id: "jetski", connected: true })
+    gate.resolve()
+    await settle()
+    assert.equal(word("jetski"), "Connected")
+    assert.equal(row("jetski").hasAttribute("aria-busy"), false)
+    assert.equal(button("jetski"), connect, "the button was replaced, not patched")
+    assert.equal(connect.textContent, "Disconnect")
+    assert.equal(connect.getAttribute("aria-label"), "Disconnect JetSki")
+    assert.equal(connect.hasAttribute("aria-disabled"), false)
+    assert.equal(dom.window.document.activeElement, connect, "focus left the button")
+    assert.equal(row("jetski").querySelector(".agent-state").title, "JetSki 0.9.0")
+    assert.equal($("agents-count").textContent, "2 connected")
+    assert.equal($("agents-error").hidden, true)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a failed Connect shows the server's sentence in the section's one error line and puts the row back", async () => {
+  let failWith = "JetSki did not answer in 15 seconds."
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    if (sent.id === "cloudcode") return { ok: true, agent: { ...server.rows[0], state: "off" } }
+    if (failWith === null) throw new Error("offline")
+    return { [STATUS]: 502, body: { error: failWith, agent: { ...server.rows[1] } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    button("jetski").focus()
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").getAttribute("role"), "alert")
+    assert.equal($("agents-error").className, "error")
+    assert.equal($("agents-error").textContent, "JetSki did not answer in 15 seconds.")
+    assert.equal($("agents-error").hidden, false)
+    assert.equal(word("jetski"), "Not connected")
+    assert.equal(button("jetski").textContent, "Connect")
+    assert.equal(button("jetski").hasAttribute("aria-disabled"), false)
+    assert.equal(dom.window.document.activeElement, button("jetski"))
+    assert.equal(dom.window.document.querySelectorAll("#agents-section .error").length, 1, "more than one error line")
+    // The next failure replaces the line rather than adding one.
+    failWith = "JetSki is not an ACP agent."
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "JetSki is not an ACP agent.")
+    // A network failure says what the page says everywhere else for it.
+    failWith = null
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Lost contact with the editor. Check the terminal it is running in, then reload this page.")
+    assert.equal(word("jetski"), "Not connected")
+    // A press on another row clears it.
+    button("cloudcode").click()
+    assert.equal($("agents-error").hidden, true)
+    assert.equal($("agents-error").textContent, "")
+    // A success leaves it clear.
+    await settle()
+    assert.equal($("agents-error").hidden, true)
+    assert.equal(word("cloudcode"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Disconnect patches the row in place, with no confirmation", async () => {
+  const server = agentRoutes()
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    const disconnect = button("cloudcode")
+    disconnect.focus()
+    disconnect.click()
+    await settle()
+    assert.deepEqual(server.posts, [{ id: "cloudcode", connected: false }])
+    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(button("cloudcode"), disconnect)
+    assert.equal(disconnect.textContent, "Connect")
+    assert.equal(disconnect.getAttribute("aria-label"), "Connect CloudCode")
+    assert.equal(dom.window.document.activeElement, disconnect)
+    assert.equal($("agents-count").textContent, "0 connected")
+    assert.equal(dom.window.document.querySelector('[role="dialog"]:not([hidden])'), null)
+    assert.equal($("toast").textContent, "", "a disconnect toasted")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("under the list: the adapter's command, then one line for every agent not installed, then the help", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $ } = agentParts(dom)
+    const notes = [...$("agents-notes").children]
+    assert.equal($("agents-notes").hidden, false)
+    assert.deepEqual(notes.map((note) => note.textContent), [
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Antigravity, Gemini CLI.",
+    ])
+    assert.equal(notes[0].querySelector("code").textContent, "npm install -g @agentclientprotocol/claude-agent-acp")
+    assert.equal(notes[1].querySelector("code"), null, "the missing line is not plain text")
+    assert.ok(notes.every((note) => note.classList.contains("note")))
+    // Order in the body: list, error line, notes, help.
+    assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes", "agents-help"])
+    assert.equal($("agents-help").textContent, "DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.")
+  } finally {
+    dom.window.close()
+  }
+  // Every agent installed and usable: no notes at all.
+  const none = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 2)), openAgents)
+  try {
+    assert.equal(none.window.document.getElementById("agents-notes").hidden, true)
+    assert.equal(none.window.document.getElementById("agents-notes").children.length, 0)
+  } finally {
+    none.window.close()
+  }
+  // Missing agents only, no adapter: the one line alone, still in order.
+  const missingOnly = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 4)), openAgents)
+  try {
+    assert.deepEqual([...missingOnly.window.document.getElementById("agents-notes").children].map((note) => note.textContent), [
+      "Not installed on this Mac: Antigravity, Gemini CLI.",
+    ])
+  } finally {
+    missingOnly.window.close()
+  }
+})
+
+await check("with nothing to act on, the list draws nothing and the notes and help still show", async () => {
+  const dom = await mountAgents(agentRoutes(AGENT_ROWS.slice(2)), openAgents)
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-section").hidden, false, "a server that listed agents drew no section")
+    assert.equal($("agents").children.length, 0)
+    assert.equal($("agents").hidden, true, "an empty list still draws its box")
+    assert.equal($("agents-count").textContent, "0 connected")
+    assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Antigravity, Gemini CLI.",
+    ])
+    assert.equal($("agents-help").hidden, false)
+    // The style hides a [hidden] list outright, so it leaves no gap in the column.
+    assert.match(startScreenStyle(), /\[hidden\] \{ display: none !important; \}/)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a row whose answer says the agent is gone leaves the list, the notes follow, and focus goes to the Agents control", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "missing"
+    return { [STATUS]: 409, body: { error: `${row.name} is not installed on this Mac.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    button("jetski").focus()
+    button("jetski").click()
+    await settle()
+    assert.equal(row("jetski"), null, "a row with no action stayed")
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode"])
+    assert.equal(dom.window.document.activeElement, $("agents-toggle"), "focus fell to the page")
+    assert.equal($("agents-error").textContent, "JetSki is not installed on this Mac.")
+    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: JetSki, Antigravity, Gemini CLI.")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a refresh that finds a missing agent connected adds its row and shortens the line, without moving focus", async () => {
+  const server = agentRoutes()
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    button("cloudcode").focus()
+    server.rows[2].state = "connected"
+    // Past the lists' one-ask-per-1.5 s gap, then back to the front.
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    window.dispatchEvent(new window.Event("focus"))
+    await settle(60)
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode", "jetski", "agy"])
+    assert.equal(word("agy"), "Connected")
+    assert.equal(button("agy").textContent, "Disconnect")
+    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: Gemini CLI.")
+    assert.equal($("agents-count").textContent, "2 connected")
+    assert.equal(window.document.activeElement, button("cloudcode"), "a refresh moved focus")
+    assert.equal($("agents-body").hidden, false)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("assistive technology hears the disclosure, each button with its agent, and nothing else in a row is a Tab stop", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $, button } = agentParts(dom)
+    const toggle = $("agents-toggle")
+    assert.equal(toggle.tagName, "BUTTON")
+    assert.equal(toggle.getAttribute("aria-controls"), "agents-body")
+    assert.ok($("agents-body").contains($("agents")))
+    assert.equal($("agents").getAttribute("aria-label"), "Agents")
+    assert.equal(button("cloudcode").getAttribute("aria-label"), "Disconnect CloudCode")
+    assert.equal(button("jetski").getAttribute("aria-label"), "Connect JetSki")
+    // Tab order through the section: the disclosure, then each row button in order.
+    const stops = [...$("agents-section").querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
+      .filter((node) => node.getAttribute("tabindex") !== "-1" && !node.disabled)
+    assert.deepEqual(stops, [toggle, button("cloudcode"), button("jetski")])
+    // The state word is text in the row, not a name tucked into an attribute.
+    assert.equal($("agents").children[0].querySelector(".agent-state").getAttribute("aria-hidden"), null)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a refresh on focus patches rows in place, keeps focus and the open section, and leaves a checking row alone", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "connected"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    const connect = button("jetski")
+    const cloudItem = $("agents").children[0]
+    connect.focus()
+    connect.click()
+    await settle()
+    assert.equal(word("jetski"), "Checking…")
+    // Meanwhile CloudCode was disconnected elsewhere, and the server already
+    // reports JetSki connected; the window comes back to the front.
+    server.rows[0].state = "off"
+    server.rows[1].state = "connected"
+    const asked = () => dom.requests.filter((request) => request.path === "/api/agents").length
+    const before = asked()
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    window.dispatchEvent(new window.Event("focus"))
+    await settle(60)
+    assert.equal(asked(), before + 1, "a focus did not read the agents again")
+    assert.equal($("agents").children[0], cloudItem, "a refresh rebuilt the rows")
+    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(button("cloudcode").textContent, "Connect")
+    assert.equal(word("jetski"), "Checking…", "a refresh interrupted a row that is checking")
+    assert.equal(connect.getAttribute("aria-disabled"), "true")
+    assert.equal(window.document.activeElement, connect, "a refresh moved focus")
+    assert.equal($("agents-body").hidden, false, "a refresh closed the section")
+    gate.resolve()
+    await settle()
+    assert.equal(word("jetski"), "Connected")
+    assert.equal(window.document.activeElement, connect)
+  } finally {
+    dom.window.close()
+  }
+})
+
+/** Past the lists' one-ask-per-1.5 s gap, then back to the front: one more read of the agents. */
+async function refocus(window) {
+  await new Promise((resolve) => setTimeout(resolve, 1600))
+  window.dispatchEvent(new window.Event("focus"))
+  await settle(60)
+}
+
+await check("the count says what it counts, in sight: Agents 1 connected, and 0 connected when none", async () => {
+  const dom = await mountAgents(agentRoutes())
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-toggle").textContent.trim(), "Agents 1 connected", "no space, or the words are not in the control")
+    assert.equal($("agents-toggle").querySelector(".sr-only"), null, "a hidden word stayed in the control")
+    assert.equal($("agents-count").className, "disclosure-count")
+  } finally {
+    dom.window.close()
+  }
+  const none = await mountAgents(agentRoutes(AGENT_ROWS.slice(1)))
+  try {
+    assert.equal(none.window.document.getElementById("agents-toggle").textContent.trim(), "Agents 0 connected")
+  } finally {
+    none.window.close()
+  }
+})
+
+await check("a screen reader hears the check: each button is described by its state word, and one status node says start and success", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    if (sent.connected) await gate.promise
+    row.state = sent.connected ? "connected" : "off"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    const status = $("agents-status")
+    assert.equal(status.getAttribute("role"), "status")
+    assert.ok(status.classList.contains("sr-only"))
+    assert.ok($("agents-section").contains(status))
+    assert.equal(status.textContent, "", "the status node did not start empty")
+    for (const id of ["cloudcode", "jetski"]) {
+      assert.equal(row(id).querySelector(".agent-state").id, `agent-state-${id}`)
+      assert.equal(button(id).getAttribute("aria-describedby"), `agent-state-${id}`)
+    }
+    button("jetski").click()
+    await settle()
+    assert.equal(status.textContent, "Checking JetSki…")
+    assert.equal(dom.window.document.getElementById(button("jetski").getAttribute("aria-describedby")).textContent, "Checking…")
+    assert.equal(row("jetski").getAttribute("aria-busy"), "true")
+    gate.resolve()
+    await settle()
+    assert.equal(status.textContent, "JetSki connected.")
+    assert.equal(status.childNodes.length, 1, "the status node was added to, not replaced")
+    button("cloudcode").click()
+    await settle()
+    assert.equal(status.textContent, "CloudCode disconnected.")
+  } finally {
+    dom.window.close()
+  }
+  // A failure is said by the alert, so the status node is quiet.
+  const failing = await mountAgents(agentRoutes(AGENT_ROWS, (sent) => ({ [STATUS]: 502, body: { error: "JetSki did not answer in 15 seconds.", agent: { ...AGENT_ROWS[1] } } })), openAgents)
+  try {
+    const { $, button } = agentParts(failing)
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-status").textContent, "")
+    assert.equal($("agents-error").textContent, "JetSki did not answer in 15 seconds.")
+  } finally {
+    failing.window.close()
+  }
+})
+
+await check("the error line goes when the section closes, even after the last row left on a 409", async () => {
+  const server = agentRoutes([AGENT_ROWS[1], AGENT_ROWS[2]], (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "missing"
+    return { [STATUS]: 409, body: { error: `${row.name} is not installed on this Mac.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, button } = agentParts(dom)
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents").children.length, 0, "the last row stayed")
+    assert.equal($("agents-error").textContent, "JetSki is not installed on this Mac.")
+    // A read that changes nothing about JetSki leaves the line.
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false, "a read with JetSki still missing cleared the line")
+    $("agents-toggle").click()
+    assert.equal($("agents-error").hidden, true, "closing the section left the line")
+    assert.equal($("agents-error").textContent, "")
+    $("agents-toggle").click()
+    await settle()
+    assert.equal($("agents-error").hidden, true, "the line came back on opening")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("the error line goes when a read shows its agent in another state, or not listed, and stays while nothing changed", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    return { [STATUS]: 502, body: { error: `${row.name} did not answer in 15 seconds.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    button("jetski").focus()
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "JetSki did not answer in 15 seconds.")
+    // Another agent changed; JetSki did not: the line stays.
+    server.rows[0].state = "off"
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false, "a read that changed nothing about JetSki cleared the line")
+    // JetSki fixed in a terminal: the refresh shows it Connected, and the red line goes.
+    server.rows[1].state = "connected"
+    await refocus(window)
+    assert.equal(word("jetski"), "Connected")
+    assert.equal($("agents-error").hidden, true, "Connected drew under a line that says it failed")
+    assert.equal(window.document.activeElement, button("jetski"))
+    // An agent that is no longer listed takes its line with it.
+    server.rows[1].state = "off"
+    await refocus(window)
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").hidden, false)
+    server.rows.splice(1, 1)
+    await refocus(window)
+    assert.equal($("agents-error").hidden, true, "the line outlived its agent")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("the lost-contact line goes when a read of the list answers again", async () => {
+  let down = false
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => {
+    if (down) throw new TypeError("Failed to fetch")
+    return route(url, sent)
+  }
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    down = true
+    button("jetski").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Lost contact with the editor. Check the terminal it is running in, then reload this page.")
+    // Still down: a read with no answer leaves the line and the rows.
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false)
+    down = false
+    await refocus(window)
+    assert.equal($("agents-error").hidden, true, "contact came back and the line stayed")
+    assert.equal(word("jetski"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a GET that lands after a press's answer, or after a newer GET, is dropped", async () => {
+  const gates = []
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => {
+    if (sent || !gates.length) return route(url, sent)
+    // The snapshot is the server's state when asked, answered when let out.
+    const answer = await route(url, sent)
+    await gates.shift().promise
+    return answer
+  }
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    // A slow read asked with JetSki off; then Connect answers Connected.
+    const slow = deferred()
+    gates.push(slow)
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    button("jetski").click()
+    await settle()
+    assert.equal(word("jetski"), "Connected")
+    slow.resolve()
+    await settle()
+    assert.equal(word("jetski"), "Connected", "a read asked before the press undid its answer")
+    // A slow read asked with CloudCode connected, then a newer one after it disconnected elsewhere.
+    const older = deferred()
+    gates.push(older)
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    server.rows[0].state = "off"
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    assert.equal(word("cloudcode"), "Not connected")
+    older.resolve()
+    await settle()
+    assert.equal(word("cloudcode"), "Not connected", "an older read landed over a newer one")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a failed read after a good one keeps the rows, the section and its count, and says nothing", async () => {
+  let failing = false
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => (failing ? null : route(url, sent))
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $ } = agentParts(dom)
+    failing = true
+    await refocus(window)
+    assert.ok(dom.requests.filter((request) => request.path === "/api/agents").length >= 2)
+    assert.equal($("agents-section").hidden, false)
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode", "jetski"])
+    assert.equal($("agents-count").textContent, "1 connected")
+    assert.equal($("agents-error").hidden, true)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Agents is hidden on the Continue editing card and back with Open another app", async () => {
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/agents": agentRoutes().route,
+    "/api/status": () => statusOf([SHOP]),
+  })
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("current").hidden, false, "the card is not up")
+    assert.equal($("agents-section").hidden, true, "the agents stood beside the card")
+    $("current-change").click()
+    await settle()
+    assert.equal($("form").hidden, false)
+    assert.equal($("agents-section").hidden, false, "Open another app did not bring the agents back")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a Disconnect still out keeps Connected, never Checking…, and takes no second press", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "off"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    const disconnect = button("cloudcode")
+    disconnect.click()
+    await settle()
+    assert.equal(word("cloudcode"), "Connected")
+    assert.equal(row("cloudcode").hasAttribute("aria-busy"), false)
+    assert.equal(disconnect.getAttribute("aria-disabled"), "true")
+    assert.equal($("agents-status").textContent, "")
+    disconnect.click()
+    gate.resolve()
+    await settle()
+    assert.equal(server.posts.length, 1, "a second press sent a second disconnect")
+    assert.equal(word("cloudcode"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a 409 that says the agent needs its adapter takes the row away and shows its install note", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "adapter"
+    row.needs = { cli: "jetski", package: "@example/jetski-acp" }
+    return { [STATUS]: 409, body: { error: `${row.name} needs its adapter. Install it with: npm install -g @example/jetski-acp`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    button("jetski").focus()
+    button("jetski").click()
+    await settle()
+    assert.equal(row("jetski"), null)
+    assert.equal(dom.window.document.activeElement, $("agents-toggle"))
+    assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
+      "JetSki needs its adapter: npm install -g @example/jetski-acp",
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Antigravity, Gemini CLI.",
+    ])
+    assert.equal($("agents-error").textContent, "JetSki needs its adapter. Install it with: npm install -g @example/jetski-acp")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Agents shows only on the chooser, never over the wait, and is back with the chooser", async () => {
+  const server = agentRoutes()
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/agents": server.route,
+    "/api/start": () => ({ ok: true, id: "e9", existing: false, replaced: null, url: null }),
+    "/api/status": () => ({ ready: false, editing: null, stopped: null, editors: [] }),
+  })
+  try {
+    const { $ } = agentParts(dom)
+    const face = () => dom.window.document.querySelector("main").dataset.face
+    // The first paint is the chooser before any face is set.
+    assert.equal($("form").hidden, false)
+    assert.equal($("agents-section").hidden, false)
+    await pressStart(dom, 100)
+    assert.equal(face(), "waiting")
+    assert.equal($("agents-section").hidden, true, "the agents stayed up over the wait")
+    $("waiting-back").click()
+    await settle()
+    assert.equal(face(), "chooser")
+    assert.equal($("agents-section").hidden, false)
+    // The served script parses as the browser receives it (no backslash lost).
+    assert.doesNotThrow(() => new Function(CLIENT))
+    assert.ok(CLIENT.includes("Checking…"))
+  } finally {
+    dom.window.close()
   }
 })
 

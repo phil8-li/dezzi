@@ -97,6 +97,8 @@ const PARALLEL_SAFE = new Set([
   "test/agent-service-cases",
   "test/agent-control-cases",
   "test/agent-hub-cases",
+  // A temp HOME, a start screen and its hub on port 0, its own MCP setting file.
+  "test/agent-connections-cases",
   "test/passes-cases", "test/pins-cases", "test/host-state-cases", "test/desk-origin-cases", "test/state-dir-cases", "test/dev-server-cases", "test/send-command-cases", "test/reload-cases",
   "test/tailwind-class-cases",
   "test/angular-cases", "test/annotation-cases", "test/app-chooser-cases",

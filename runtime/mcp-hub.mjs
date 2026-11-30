@@ -28,6 +28,12 @@
  * calls it leaves none behind). `changes` answers `run` beside each change a
  * run owns.
  *
+ * The same service answers the start screen page's Agents section, through
+ * two page routes that need no token (`agentConnections`, `connectAgent`):
+ * which agents may be started, and Connect (a check, then the record) or
+ * Disconnect. The page names an agent by catalog id only; nothing it sends is
+ * run or used as a path.
+ *
  * The setting lives here, in one small file outside any project: it belongs to
  * the machine's start screen, not to an app, and it has to be read before any
  * editor exists.
@@ -72,6 +78,7 @@ import { nativeRoot } from "./run-checkpoint.mjs"
 const UNKNOWN_ROOT = "No editor runs for that project folder, so the start screen will not act on it."
 const OTHER_ROOT = "This editor's token is for another project folder, so the start screen will not act on that one."
 const SHARED_STAY = "Another project's editor or changes use this MCP address, so it stays on."
+const AGENT_BODY = "Send { id, connected } to connect or disconnect an agent."
 
 /*
  * A token minted for an editor that has not published itself to the registry
@@ -113,6 +120,8 @@ export function createMcpHub({
   agents = null,
   agentRuns = {},
   agentEnv = process.env,
+  /** For tests: the connected-agents record (runtime/agent-connections.mjs); by default the state folder's. */
+  agentConnectionsFile = null,
   /**
    * The start screen's own app operations (list, archive, restore), which
    * the chore tools call (`server/mcp-app.mjs`). The screen builds them; a
@@ -175,6 +184,7 @@ export function createMcpHub({
     env: agentEnv,
     agents,
     runs: agentRuns,
+    connectionsFile: agentConnectionsFile,
     log,
   })
 
@@ -615,6 +625,25 @@ export function createMcpHub({
         default:
           return [404, { error: "No such agent route." }]
       }
+    },
+
+    /** `GET /api/agents` of the start screen page: a row per catalog agent (runtime/agent-connections.mjs). */
+    async agentConnections() {
+      return { agents: await service.connections().catch(() => []) }
+    },
+
+    /**
+     * `POST /api/agents` of the start screen page, `{ id, connected }` and
+     * nothing else. Answers `[status, body]`: 200 `{ ok, agent }`, else
+     * `{ error }` and, once the id is known, the agent's row.
+     */
+    async connectAgent(body) {
+      const valid =
+        body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).every((key) => key === "id" || key === "connected") && typeof body.id === "string" && typeof body.connected === "boolean"
+      if (!valid) return [400, { error: AGENT_BODY }]
+      const answer = body.connected ? await service.connect(body.id) : await service.disconnect(body.id)
+      if (answer.ok) return [200, { ok: true, agent: answer.agent }]
+      return [answer.status ?? 500, answer.agent ? { error: answer.message, agent: answer.agent } : { error: answer.message }]
     },
 
     /** For tests: the agent service this hub holds. */

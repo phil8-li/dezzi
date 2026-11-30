@@ -65,7 +65,7 @@ check("the table names every agent the brief lists, each with its ACP arguments"
 check("an executable on PATH is installed, with its absolute path; nothing is run", () => {
   const rows = detectAgents({ env: { PATH: [bin, other].join(path.delimiter) } })
   const cloudcode = rows.find((row) => row.id === "cloudcode")
-  assert.deepEqual(cloudcode, { id: "cloudcode", name: "CloudCode", command: "cloudcode", args: ["acp"], installed: true, path: path.join(bin, "cloudcode") })
+  assert.deepEqual(cloudcode, { id: "cloudcode", name: "CloudCode", command: "cloudcode", args: ["acp"], installed: true, path: path.join(bin, "cloudcode"), adapter: null })
   assert.equal(rows.find((row) => row.id === "codex").path, path.join(other, "codex-acp"))
   assert.equal(rows.find((row) => row.id === "cursor").installed, true)
   assert.equal(rows.find((row) => row.id === "gemini").installed, false)
@@ -97,6 +97,38 @@ check("a PATH entry with a node_modules segment is skipped: npx puts <project>/n
   assert.equal(resolveOnPath("cloudcode", { env }), path.join(bin, "cloudcode"), "the project's shim is passed over for the real install")
   assert.equal(findAgent("cursor", { env }).installed, false, "Cursor's generic `agent` name is not found in node_modules")
   assert.equal(resolveOnPath("agent", { env: { PATH: "/usr/bin" }, extraDirs: [shims] }), null, "extraDirs follow the same rule")
+})
+
+check("an adapter row names the person's own CLI and the adapter's npm package; cliFound is resolved, never run", () => {
+  const byId = Object.fromEntries(KNOWN_AGENTS.filter((agent) => agent.cli).map((agent) => [agent.id, [agent.cli, agent.package]]))
+  assert.deepEqual(byId, { claude: ["claude", "@agentclientprotocol/claude-agent-acp"], codex: ["codex", "@agentclientprotocol/codex-acp"] })
+  const cli = path.join(tmp, "cli")
+  fs.mkdirSync(cli)
+  tool(cli, "claude")
+  const rows = detectAgents({ env: { PATH: [bin, other, cli].join(path.delimiter) } })
+  const claude = rows.find((row) => row.id === "claude")
+  assert.equal(claude.installed, false, "the adapter itself is not there")
+  assert.deepEqual(claude.adapter, { cli: "claude", package: "@agentclientprotocol/claude-agent-acp", cliFound: true })
+  const codex = rows.find((row) => row.id === "codex")
+  assert.equal(codex.installed, true)
+  assert.deepEqual(codex.adapter, { cli: "codex", package: "@agentclientprotocol/codex-acp", cliFound: false })
+  assert.ok(rows.filter((row) => !["claude", "codex"].includes(row.id)).every((row) => row.adapter === null))
+  assert.equal(fs.existsSync(sentinel), false, "finding the CLI ran it")
+})
+
+check("the adapter's CLI follows the command's rules: no relative entry, no node_modules segment (security F4)", () => {
+  const shims = path.join(tmp, "cli-project", "node_modules", ".bin")
+  fs.mkdirSync(shims, { recursive: true })
+  tool(shims, "claude")
+  assert.equal(findAgent("claude", { env: { PATH: shims } }).adapter.cliFound, false)
+  assert.equal(findAgent("claude", { env: { PATH: "/usr/bin" }, extraDirs: [shims] }).adapter.cliFound, false)
+  const previous = process.cwd()
+  process.chdir(shims)
+  try {
+    assert.equal(findAgent("claude", { env: { PATH: `${path.delimiter}.` } }).adapter.cliFound, false)
+  } finally {
+    process.chdir(previous)
+  }
 })
 
 check("extraDirs are searched after PATH", () => {

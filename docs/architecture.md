@@ -206,7 +206,8 @@ runtime/mac-desk.mjs        where DesignLayer.app's desk is, when this Mac has o
 runtime/mcp-hub.mjs         the start screen's MCP endpoint, for "Stay on between apps", and the agent runs of its editors
 runtime/acp-client.mjs      an Agent Client Protocol (v1) client over stdio: starts an agent, prompts it, cancels, answers its permission requests
 runtime/agent-catalog.mjs   which agents this machine can start in ACP mode, and the exact command for each
-runtime/agent-runs.mjs      the run registry: one live run per project, stop, policies, warm sessions, undo
+runtime/agent-connections.mjs   which agents the designer lets DesignLayer start (agents.json), and the start screen's Agents rows
+runtime/agent-runs.mjs      the run registry: one live run per project, stop, policies, warm agents with a new session per run, undo
 runtime/run-checkpoint.mjs  what a run changed (a tree through a throwaway git index) and the way back
 runtime/agent-service.mjs   one object over the run registry and a change queue: starts a run for a send, settles its change, the run views
 runtime/updater.mjs         checks GitHub for a newer main, updates this copy, restarts it

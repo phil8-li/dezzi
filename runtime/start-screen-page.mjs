@@ -46,6 +46,9 @@ const el = {
   recentSection: $("recent-section"), recent: $("recent"), recentAll: $("recent-all"),
   archivedSection: $("archived-section"), archivedToggle: $("archived-toggle"),
   archivedCount: $("archived-count"), archived: $("archived"),
+  agentsSection: $("agents-section"), agentsToggle: $("agents-toggle"), agentsCount: $("agents-count"),
+  agentsBody: $("agents-body"), agents: $("agents"), agentsError: $("agents-error"), agentsNotes: $("agents-notes"),
+  agentsStatus: $("agents-status"),
   menu: $("row-menu"), toast: $("toast"),
 }
 
@@ -133,6 +136,7 @@ function setFace(next) {
   el.current.hidden = next !== "card"
   el.waiting.hidden = next !== "waiting" && next !== "lost"
   el.progress.classList.toggle("progress--stalled", next === "lost")
+  paintAgentsSection()
 }
 
 /*
@@ -577,6 +581,234 @@ el.recentAll.addEventListener("click", () => {
   if (next) next.querySelector(".app").focus()
   else if (first) first.querySelector(".app").focus()
 })
+
+/*
+ * AGENTS: the local CLI agents DesignLayer may start for Send to agent
+ * (runtime/agent-catalog.mjs), from GET /api/agents. A disclosure built as
+ * Archived apps is: closed on arrival, open or closed for the session, its
+ * count the connected agents so a closed section still says something. It is
+ * not a list of apps, so it stands after the form. The server answered no
+ * agent, a 404 from an older server, or no answer: no section, and no error.
+ *
+ * A row is only for an agent the designer can act on: a name, one state word
+ * and its button, Connect or Disconnect. An agent that is not installed, or
+ * needs its adapter, never changes from here, so it has no row: those facts
+ * are lines under the list (\`paintAgentsSection\`). A press is one POST; the
+ * row is patched in place from the answer, so focus stays on the button. A
+ * connect can take 15 s: the row says Checking… meanwhile, and its button
+ * keeps focus and its Tab stop but takes no second press (aria-disabled and a
+ * guard, never disabled). Each button is described by its row's state word,
+ * so focus on a checking row says Checking…; the section's status node says
+ * a check start and a success (a failure is said by the error line).
+ *
+ * A failed press puts the server's sentence in the section's one error line,
+ * which remembers what it is about (\`agentsErrorAbout\`) and goes when that is
+ * gone: at the next press, when the section closes, when a read shows that
+ * agent in another state or not at all, and, for lost contact, when a read
+ * answers again.
+ */
+const AGENT_WORDS = { connected: "Connected", off: "Not connected" }
+const AGENT_ACTIONS = { connected: "Disconnect", off: "Connect" }
+const AGENTS_OPEN = "designlayer.start.agents-open"
+// Every agent the server listed, in its order; written by setAgents and by a press's answer.
+let agents = []
+// Has GET /api/agents ever answered with a list: until then a failure hides the section.
+let agentsLoaded = false
+// Ids whose POST is out, and of those the connects (the rows that say Checking…).
+const agentBusy = new Set()
+const agentChecking = new Set()
+// What the error line is about: null, { lost: true }, or { id, state } (the
+// agent's state when the line was written).
+let agentsErrorAbout = null
+// Which GET is the latest. A press's answer takes the next number too, so a
+// list asked for before the answer cannot land after it and undo it.
+let agentsAsk = 0
+
+function agentsOpen() {
+  try {
+    return sessionStorage.getItem(AGENTS_OPEN) === "1"
+  } catch {
+    return false
+  }
+}
+function showAgents(open) {
+  el.agentsBody.hidden = !open
+  el.agentsToggle.setAttribute("aria-expanded", String(open))
+}
+function setAgentsError(message, about) {
+  show(el.agentsError, message)
+  agentsErrorAbout = message === "" ? null : about
+}
+/** Said once by the status node: its text is replaced, never added to. */
+function sayAgents(message) {
+  el.agentsStatus.textContent = message
+}
+el.agentsToggle.addEventListener("click", () => {
+  const open = el.agentsBody.hidden
+  // Closed, the section's failure is over: nothing under it is on screen.
+  if (!open) setAgentsError("", null)
+  try {
+    sessionStorage.setItem(AGENTS_OPEN, open ? "1" : "0")
+  } catch {
+    /* a closed section next time is all this costs */
+  }
+  showAgents(open)
+  if (open) refreshAgents()
+})
+
+/** The section's own parts besides the rows: shown or not, the count, the notes. */
+function paintAgentsSection() {
+  el.agentsSection.hidden = face !== "chooser" || agents.length === 0
+  el.agents.hidden = el.agents.children.length === 0
+  const connected = agents.filter((agent) => agent.state === "connected").length
+  el.agentsCount.textContent = connected + " connected"
+  // An agent whose adapter is missing says how to install it, as text that
+  // can be selected and copied: the command is the whole answer.
+  const notes = agents.filter((agent) => agent.state === "adapter" && agent.needs && agent.needs.package).map((agent) => {
+    const note = document.createElement("p")
+    note.className = "note agent-note"
+    const command = document.createElement("code")
+    command.textContent = "npm install -g " + agent.needs.package
+    note.append(agent.name + " needs its adapter: ", command)
+    return note
+  })
+  // The agents not on this Mac, together in one line.
+  const missing = agents.filter((agent) => agent.state === "missing").map((agent) => agent.name)
+  if (missing.length) {
+    const line = document.createElement("p")
+    line.className = "note"
+    line.textContent = "Not installed on this Mac: " + missing.join(", ") + "."
+    notes.push(line)
+  }
+  el.agentsNotes.replaceChildren(...notes)
+  el.agentsNotes.hidden = notes.length === 0
+}
+
+function agentRow(agent) {
+  const item = document.createElement("li")
+  item.className = "agent-item"
+  item.dataset.id = agent.id
+  const name = document.createElement("span")
+  name.className = "agent-name"
+  const word = document.createElement("span")
+  word.className = "agent-state"
+  word.id = "agent-state-" + agent.id
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = "row-action"
+  button.setAttribute("aria-describedby", word.id)
+  button.addEventListener("click", () => pressAgent(item.dataset.id))
+  item.append(name, word, button)
+  paintAgentRow(item, agent)
+  return item
+}
+
+function paintAgentRow(item, agent) {
+  const checking = agentChecking.has(agent.id)
+  if (checking) item.setAttribute("aria-busy", "true")
+  else item.removeAttribute("aria-busy")
+  item.querySelector(".agent-name").textContent = agent.name
+  const word = item.querySelector(".agent-state")
+  word.textContent = checking ? "Checking…" : AGENT_WORDS[agent.state]
+  // The version is a quiet fact, there for whoever hovers the word.
+  if (agent.version && !checking) word.title = agent.name + " " + agent.version
+  else word.removeAttribute("title")
+  const button = item.querySelector("button")
+  button.textContent = AGENT_ACTIONS[agent.state]
+  button.setAttribute("aria-label", AGENT_ACTIONS[agent.state] + " " + agent.name)
+  if (agentBusy.has(agent.id)) button.setAttribute("aria-disabled", "true")
+  else button.removeAttribute("aria-disabled")
+}
+
+const agentItem = (id) => [...el.agents.children].find((item) => item.dataset.id === id) ?? null
+
+/*
+ * The one writer of the rows. The same rows in the same order are patched
+ * where they are, so a refresh moves no focus and closes nothing; otherwise
+ * they are drawn again and focus goes back to the button it was on. A row
+ * whose button had focus and that is gone hands focus to the section's
+ * control rather than to the page.
+ */
+function drawAgentRows() {
+  const rows = agents.filter((agent) => AGENT_ACTIONS[agent.state])
+  const items = [...el.agents.children]
+  const same = items.length === rows.length && rows.every((agent, index) => items[index].dataset.id === agent.id)
+  if (same) rows.forEach((agent, index) => paintAgentRow(items[index], agent))
+  else {
+    const focused = el.agents.contains(document.activeElement) ? document.activeElement.closest(".agent-item") : null
+    el.agents.replaceChildren(...rows.map(agentRow))
+    if (focused) {
+      const again = agentItem(focused.dataset.id)
+      if (again) again.querySelector("button").focus()
+      else el.agentsToggle.focus()
+    }
+  }
+  paintAgentsSection()
+}
+
+/** A row whose press is out keeps what it shows; the press's answer patches it. */
+function setAgents(list) {
+  const fresh = list.filter((agent) => agent && typeof agent.id === "string" && typeof agent.name === "string")
+  agents = fresh.map((agent) => (agentBusy.has(agent.id) ? agents.find((old) => old.id === agent.id) ?? agent : agent))
+  drawAgentRows()
+}
+
+/** The list again, from the server. Read at boot, on opening, and with the lists' refresh. */
+async function refreshAgents() {
+  const ask = ++agentsAsk
+  const response = await fetch("/api/agents", { cache: "no-store" }).catch(() => null)
+  const data = response && response.ok ? await response.json().catch(() => null) : null
+  if (ask !== agentsAsk) return
+  // A failed read after a good one keeps the rows on screen: a refresh never
+  // takes the section away from someone using it.
+  if (!data || !Array.isArray(data.agents)) return
+  const first = !agentsLoaded
+  agentsLoaded = true
+  // The error line goes once the read shows its cause is gone.
+  const about = agentsErrorAbout
+  if (about) {
+    const now = about.lost ? null : data.agents.find((agent) => agent && agent.id === about.id)
+    if (about.lost || !now || now.state !== about.state) setAgentsError("", null)
+  }
+  setAgents(data.agents)
+  if (first) showAgents(agentsOpen())
+}
+
+async function pressAgent(id) {
+  const before = agents.find((agent) => agent.id === id)
+  if (!before || agentBusy.has(id) || !AGENT_ACTIONS[before.state]) return
+  const connected = before.state !== "connected"
+  // A new press starts over: the last failure is about another moment.
+  setAgentsError("", null)
+  agentBusy.add(id)
+  if (connected) {
+    agentChecking.add(id)
+    sayAgents("Checking " + before.name + "…")
+  } else sayAgents("")
+  const item = agentItem(id)
+  if (item) paintAgentRow(item, before)
+  const response = await fetch("/api/agents", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, connected }),
+  }).catch(() => null)
+  const data = response ? await response.json().catch(() => null) : null
+  agentBusy.delete(id)
+  agentChecking.delete(id)
+  agentsAsk += 1
+  // The server's row wins, whatever the status; with none, what it was. A row
+  // that says the agent is gone (a 409 after an uninstall) leaves the list.
+  const row = data && data.agent && data.agent.id === id ? data.agent : before
+  agents = agents.map((agent) => (agent.id === id ? row : agent))
+  drawAgentRows()
+  // A failure is said by the error line (role="alert"), so the status node is quiet.
+  if (response && response.ok) sayAgents(row.name + (connected ? " connected." : " disconnected."))
+  else sayAgents("")
+  if (!response) setAgentsError(LOST_CONTACT, { lost: true })
+  else if (!response.ok) {
+    setAgentsError((data && data.error) || "Something went wrong (HTTP " + response.status + "). Reload this page and try again.", { id, state: row.state })
+  }
+}
 
 /*
  * A RADIO, NOT A TOGGLE, and the distinction is what the row actually does.
@@ -1084,6 +1316,8 @@ async function refreshSoon(force) {
   const now = Date.now()
   if (!force && now - refreshedAt < REFRESH_GAP_MS) return
   refreshedAt = now
+  // An agent installed or connected elsewhere shows up on the same occasions.
+  refreshAgents()
   // A dropped answer is no refresh: the next focus asks again.
   if (!(await refreshLists(listBusy))) refreshedAt = 0
 }
@@ -2142,6 +2376,7 @@ update.apply.addEventListener("click", async () => {
 
 pollUpdate()
 boot()
+refreshAgents()
 `
 
 export function startScreenPage() {
@@ -2294,6 +2529,24 @@ export function startScreenPage() {
       <p class="error" id="submit-error" role="alert" hidden></p>
     </div>
   </form>
+
+  <!--
+    The local CLI agents DesignLayer may start for Send to agent; see
+    \`refreshAgents\`. Not an app, so outside the form's lists, and closed on
+    arrival as Archived apps is. Hidden until the server answers with agents.
+  -->
+  <div class="section" id="agents-section" hidden>
+    <button type="button" class="disclosure" id="agents-toggle" aria-expanded="false" aria-controls="agents-body">
+      <span class="disclosure-caret" aria-hidden="true"></span>Agents <span class="disclosure-count" id="agents-count"></span>
+    </button>
+    <p class="sr-only" id="agents-status" role="status"></p>
+    <div class="agents-body" id="agents-body" hidden>
+      <ul class="agents" id="agents" aria-label="Agents"></ul>
+      <p class="error" id="agents-error" role="alert" hidden></p>
+      <div class="agents-notes" id="agents-notes" hidden></div>
+      <p class="note" id="agents-help">DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.</p>
+    </div>
+  </div>
 
   <div class="waiting" id="waiting" hidden>
     <!--

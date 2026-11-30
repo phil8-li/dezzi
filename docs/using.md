@@ -592,6 +592,11 @@ until you pick another.
 DesignLayer starts that agent's own program in your project folder. The agent
 uses its own sign-in. DesignLayer puts nothing on the clipboard for this send.
 
+Each send starts a new session of the agent, so the agent begins every task
+with a clean context: nothing from an earlier send carries over. The agent's
+program stays open between sends, so the next one starts fast. When you answer
+the agent's question (below), the answer goes on in the session that asked.
+
 A card under the list shows the run: the agent's name, a word for its state
 (**Queued**, **Starting**, **Working**, **Asking**, **Done**, **Stopped** or
 **Undone**), the time while it works, and what it does now. Press the card's
@@ -633,3 +638,37 @@ lines, or click them, to read every line whole.
 The tab repaints as edits land, so an edit made while it is open appears in it.
 Only while it is the tab being looked at — a hidden pane is read when you
 switch to it, which keeps it off the hot path of a drag.
+
+### Agents on the start screen
+
+The **Agents** section of the start screen (**Home** in the Mac app) lists the
+coding agents on this Mac that DesignLayer can start. Each one has a row with
+one word:
+
+- **Connected**: the agent is in the **Send to** menu. An installed agent is
+  connected until you disconnect it, so a send needs no setup.
+- **Not connected**: you disconnected it. Press **Connect** to put it back.
+
+**Connect** checks the agent first: DesignLayer starts its program, waits up
+to 15 seconds for it to answer, and stops it. The check opens no chat and
+sends nothing to a model. If the agent does not answer, a line under the list
+says why, and the agent stays as it was. To check a connected agent, press
+**Disconnect**, then **Connect**.
+
+**Disconnect** only takes the agent out of the **Send to** menu. It does not
+uninstall the agent, sign you out of it, or stop a run that is already going.
+DesignLayer keeps your choice in `~/.local/state/designlayer/agents.json`.
+
+Under the rows, one line names the agents DesignLayer can start that are not
+installed: CloudCode, JetSki, Antigravity, Gemini CLI, Cursor, Claude Code and
+Codex are the whole list. Claude Code and Codex connect through an adapter
+program. When your Mac has the `claude` or `codex` CLI and not its adapter, the
+section says so and gives the command:
+
+```sh
+npm install -g @agentclientprotocol/claude-agent-acp   # Claude Code
+npm install -g @agentclientprotocol/codex-acp          # Codex
+```
+
+After you install an agent or an adapter, it shows as a **Connected** row the
+next time the start screen comes to the front.

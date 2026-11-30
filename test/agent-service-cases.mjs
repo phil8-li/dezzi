@@ -64,12 +64,12 @@ function repo() {
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8")
 const AGENTS = [{ id: "cloudcode", name: "CloudCode", command: process.execPath, args: [FAKE] }]
 
-function service({ mode = "", script = null, scriptFile = null, log = null, queue = createHandoffQueue(), endpoint = () => null, agents = AGENTS, runs = {} } = {}) {
+function service({ mode = "", script = null, scriptFile = null, log = null, queue = createHandoffQueue(), endpoint = () => null, agents = AGENTS, runs = {}, connectionsFile = null } = {}) {
   const env = { ...process.env, FAKE_ACP_MODE: mode }
   if (script) env.FAKE_ACP_SCRIPT = JSON.stringify({ steps: script })
   if (log) env.FAKE_ACP_LOG = log
   if (scriptFile) env.FAKE_ACP_SCRIPT_FILE = scriptFile
-  const made = createAgentService({ queue, endpoint, env, agents, askShell: async () => null, runs: { stopGraceMs: 1_000, killGraceMs: 500, ...runs } })
+  const made = createAgentService({ queue, endpoint, env, agents, connectionsFile, askShell: async () => null, runs: { stopGraceMs: 1_000, killGraceMs: 500, ...runs } })
   return { service: made, queue }
 }
 
@@ -691,7 +691,8 @@ await check("the login shell starts in the person's home, not the project folder
     await loginShellPath({ SHELL: shell, HOME: home, DESIGNLAYER_AGENT_HOME: tmp, PATH: "/usr/bin:/bin" })
     assert.equal(fs.realpathSync(fs.readFileSync(out, "utf8").trim()), tmp, "DESIGNLAYER_AGENT_HOME wins")
     resetLoginShellPath()
-    assert.equal(await loginShellPath({ SHELL: hung, HOME: home, PATH: "/usr/bin:/bin" }, { timeoutMs: 300 }), null)
+    // Two seconds, not 300 ms: on a loaded Mac the shell was killed before it had written its pid.
+    assert.equal(await loginShellPath({ SHELL: hung, HOME: home, PATH: "/usr/bin:/bin" }, { timeoutMs: 2_000 }), null)
     const pid = Number(fs.readFileSync(out + ".pid", "utf8"))
     await until(() => {
       try {
@@ -1283,6 +1284,300 @@ await check("a cold follow-up of a brief near the cap keeps the latest answer an
       open = open ? null : mark
     }
     assert.equal(open, null, "the rules sit inside an open fence")
+  } finally {
+    await svc.close()
+  }
+})
+
+// ── A new session for each task, and connected agents ────────────────────
+
+await check("each send starts a new agent session on the warm process: two sends, two session/new, two session ids", async () => {
+  const root = repo()
+  const log = path.join(tmp, "new-session.log")
+  const scriptFile = path.join(tmp, "new-session.json")
+  writeScript(scriptFile, { say: "First task done." })
+  const { service: svc } = service({ scriptFile, log })
+  try {
+    const first = await send(svc, root)
+    await settledChange(svc, first.changeId, root)
+    writeScript(scriptFile, { say: "Second task done." })
+    const second = await send(svc, root)
+    await settledChange(svc, second.changeId, root)
+    const one = svc.registry.get(first.runId)
+    const two = svc.registry.get(second.runId)
+    assert.equal(sessionsOpened(log), 2, "the second task went on in the first task's session")
+    assert.notEqual(two.sessionId, one.sessionId)
+    assert.equal(two.agentPid, one.agentPid, "the agent process stays warm; only the session is new")
+    const asks = prompts(log)
+    assert.deepEqual(asks.map((ask) => ask.sessionId), [one.sessionId, two.sessionId])
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("an answer to the agent's question still goes on in the session that asked; the next send gets a new one", async () => {
+  const root = repo()
+  const log = path.join(tmp, "new-session-reply.log")
+  const scriptFile = path.join(tmp, "new-session-reply.json")
+  writeScript(scriptFile, { say: "Question: Which blue?" })
+  const { service: svc } = service({ scriptFile, log })
+  try {
+    const started = await send(svc, root)
+    await askingChange(svc, started.changeId, root)
+    writeScript(scriptFile, { say: "Used the brand blue." })
+    const replied = await svc.reply(started.runId, root, "The brand one.")
+    assert.equal(replied.ok, true, replied.message)
+    await settledChange(svc, started.changeId, root)
+    assert.equal(svc.registry.get(replied.runId).resumed, true)
+    assert.equal(svc.registry.get(replied.runId).sessionId, svc.registry.get(started.runId).sessionId)
+    assert.equal(sessionsOpened(log), 1, "the reply opened a session")
+    const next = await send(svc, root)
+    await settledChange(svc, next.changeId, root)
+    assert.equal(sessionsOpened(log), 2)
+    assert.notEqual(svc.registry.get(next.runId).sessionId, svc.registry.get(started.runId).sessionId)
+  } finally {
+    await svc.close()
+  }
+})
+
+const CONNECT_AGENTS = [
+  ...AGENTS,
+  { id: "jetski", name: "JetSki", command: process.execPath, args: [FAKE] },
+  { id: "claude", name: "Claude Code", command: "claude-agent-acp", installed: false, adapter: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp", cliFound: true } },
+  { id: "codex", name: "Codex", command: "codex-acp", installed: false, adapter: { cli: "codex", package: "@agentclientprotocol/codex-acp", cliFound: false } },
+  { id: "tester", name: "Tester", command: process.execPath, args: [FAKE] },
+]
+const recordOf = (file) => JSON.parse(fs.readFileSync(file, "utf8"))
+
+await check("a disconnected agent leaves agents() and start() refuses it before any change is registered", async () => {
+  const file = path.join(tmp, "connections-off", "agents.json")
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(file, JSON.stringify({ version: 1, disconnected: ["jetski"] }))
+  const { service: svc, queue } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
+  try {
+    assert.deepEqual(await svc.agents(), [{ id: "cloudcode", name: "CloudCode" }, { id: "jetski", name: "JetSki" }, { id: "tester", name: "Tester" }].filter((agent) => agent.id !== "jetski"))
+    const refused = await send(svc, repo(), { agentId: "jetski" })
+    assert.deepEqual(refused, { ok: false, message: "JetSki is not connected. Connect it on the start screen." })
+    assert.equal(queue.list("all").length, 0, "a change was registered for an agent that is not connected")
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("connections(): a row per catalog agent in catalog order, then a test table's, in the four states", async () => {
+  const file = path.join(tmp, "connections-rows", "agents.json")
+  const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
+  try {
+    assert.equal((await svc.disconnect("jetski")).ok, true)
+    const rows = await svc.connections()
+    assert.deepEqual(rows.map((row) => [row.id, row.state]), [["cloudcode", "connected"], ["jetski", "off"], ["agy", "missing"], ["gemini", "missing"], ["cursor", "missing"], ["claude", "adapter"], ["codex", "missing"], ["tester", "connected"]])
+    assert.deepEqual(rows.find((row) => row.id === "claude"), { id: "claude", name: "Claude Code", state: "adapter", command: "claude-agent-acp", version: null, needs: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp" } })
+    assert.deepEqual(rows.find((row) => row.id === "agy"), { id: "agy", name: "Antigravity", state: "missing", command: "agy", version: null, needs: null })
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("connect checks the agent first: a pass writes the record and shows the version; Disconnect writes at once", async () => {
+  const file = path.join(tmp, "connections-connect", "agents.json")
+  const log = path.join(tmp, "connections-connect.log")
+  const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file, log })
+  try {
+    const off = await svc.disconnect("cloudcode")
+    assert.deepEqual(off, { ok: true, agent: { id: "cloudcode", name: "CloudCode", state: "off", command: process.execPath, version: null, needs: null } })
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: ["cloudcode"] })
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, "the record is private")
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700, "its folder is private")
+    assert.equal(fs.existsSync(log), false, "Disconnect started the agent")
+    const on = await svc.connect("cloudcode")
+    assert.equal(on.ok, true, on.message)
+    assert.deepEqual(on.agent, { id: "cloudcode", name: "CloudCode", state: "connected", command: process.execPath, version: "0.0.1", needs: null })
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: [] })
+    const methods = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).method)
+    assert.deepEqual(methods, ["initialize"], "Connect opened a session or sent a prompt")
+    const again = await svc.connect("cloudcode")
+    assert.equal(again.ok, true, "a connected agent is checked again")
+    assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 2, "the second Connect ran no check")
+    assert.deepEqual(svc.pids(), [], "the check left its agent running")
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("connect refuses: 400 for an id outside the catalog, 409 for missing or needing its adapter; nothing is written", async () => {
+  const file = path.join(tmp, "connections-refuse", "agents.json")
+  const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
+  try {
+    assert.deepEqual(await svc.connect("tester"), { ok: false, status: 400, message: "DesignLayer does not know that agent." })
+    assert.deepEqual(await svc.disconnect("../../bin/sh"), { ok: false, status: 400, message: "DesignLayer does not know that agent." })
+    const adapter = await svc.connect("claude")
+    assert.equal(adapter.status, 409)
+    assert.equal(adapter.message, "Claude Code needs its adapter. Install it with: npm install -g @agentclientprotocol/claude-agent-acp")
+    assert.equal(adapter.agent.state, "adapter")
+    const missing = await svc.connect("codex")
+    assert.deepEqual({ status: missing.status, message: missing.message, state: missing.agent.state }, { status: 409, message: "Codex is not installed on this Mac.", state: "missing" })
+    assert.equal(fs.existsSync(file), false)
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("a failed check (502) leaves the record as it was: off stays off, connected stays connected", async () => {
+  const file = path.join(tmp, "connections-fail", "agents.json")
+  const { service: svc } = service({ mode: "silent", agents: CONNECT_AGENTS, connectionsFile: file, runs: { probeTimeoutMs: 1_000 } })
+  try {
+    await svc.disconnect("jetski")
+    const off = await svc.connect("jetski")
+    assert.deepEqual({ ok: off.ok, status: off.status, message: off.message, state: off.agent.state }, { ok: false, status: 502, message: "JetSki did not answer in 1 second.", state: "off" })
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: ["jetski"] })
+    const on = await svc.connect("cloudcode")
+    assert.equal(on.status, 502)
+    assert.equal(on.agent.state, "connected")
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: ["jetski"] })
+    assert.deepEqual(svc.pids(), [])
+  } finally {
+    await svc.close()
+  }
+})
+
+// ── Round 2: the later intent wins, a closing service, rows read again ───
+
+/** A table row whose fake agent reads its mode from a file at every start, so a case can change it. */
+function switchable(id, name, { mode = "", env = "" } = {}) {
+  const modeFile = path.join(tmp, `mode-${id}-${Math.random().toString(36).slice(2)}`)
+  const script = `${modeFile}.sh`
+  fs.writeFileSync(modeFile, mode)
+  fs.writeFileSync(script, `#!/bin/sh\n${env}FAKE_ACP_MODE=$(cat ${JSON.stringify(modeFile)}) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)}\n`)
+  fs.chmodSync(script, 0o755)
+  return { row: { id, name, command: script, args: [] }, set: (next) => fs.writeFileSync(modeFile, next) }
+}
+const untilProbing = (svc) => until(() => svc.pids().length > 0, "the check to start its agent")
+
+await check("a Disconnect made while a Connect's check runs stands: the check passes and writes nothing", async () => {
+  const file = path.join(tmp, "intent", "agents.json")
+  const slow = path.join(tmp, "slow-jetski.sh")
+  fs.writeFileSync(slow, `#!/bin/sh\nsleep 1\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)}\n`)
+  fs.chmodSync(slow, 0o755)
+  const { service: svc } = service({ agents: [{ id: "jetski", name: "JetSki", command: slow, args: [] }], connectionsFile: file })
+  try {
+    const connecting = svc.connect("jetski")
+    await untilProbing(svc)
+    const off = await svc.disconnect("jetski")
+    assert.equal(off.agent.state, "off")
+    const late = await connecting
+    assert.deepEqual({ ok: late.ok, state: late.agent.state }, { ok: true, state: "off" }, "the earlier Connect wrote over the later Disconnect")
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: ["jetski"] })
+    assert.deepEqual(await svc.agents(), [])
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("a service closed before its registry exists: connect and disconnect answer 503 and write nothing; rows still detect", async () => {
+  const file = path.join(tmp, "closed-early", "agents.json")
+  const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
+  await svc.close()
+  assert.deepEqual(await svc.connect("cloudcode"), { ok: false, status: 503, message: "DesignLayer is closing, so the agent was not checked." })
+  assert.deepEqual(await svc.disconnect("cloudcode"), { ok: false, status: 503, message: "DesignLayer is closing, so nothing was changed." })
+  assert.equal(fs.existsSync(file), false)
+  const rows = await svc.connections()
+  assert.equal(rows.find((row) => row.id === "cloudcode").state, "connected", "a closed service called an installed agent missing")
+  assert.equal(rows.find((row) => row.id === "claude").state, "adapter")
+})
+
+await check("a close while the registry is made answers 503, not a thrown error", async () => {
+  let release
+  const shell = new Promise((resolve) => (release = resolve))
+  const svc = createAgentService({ queue: createHandoffQueue(), env: { ...process.env, PATH: "/usr/bin:/bin" }, agents: AGENTS, askShell: () => shell, connectionsFile: path.join(tmp, "closed-mid", "agents.json") })
+  const connecting = svc.connect("cloudcode")
+  await svc.close()
+  release(null)
+  assert.deepEqual(await connecting, { ok: false, status: 503, message: "DesignLayer is closing, so the agent was not checked." })
+})
+
+await check("a close during the check answers 503, keeps the version shown, and the closed service's rows come from its registry", async () => {
+  const file = path.join(tmp, "closed-check", "agents.json")
+  const agent = switchable("cloudcode", "CloudCode")
+  const { service: svc } = service({ agents: [agent.row], connectionsFile: file, runs: { probeTimeoutMs: 15_000 } })
+  const first = await svc.connect("cloudcode")
+  assert.equal(first.agent.version, "0.0.1", first.message)
+  agent.set("silent")
+  const connecting = svc.connect("cloudcode")
+  await untilProbing(svc)
+  const closing = svc.close()
+  const answer = await connecting
+  await closing
+  assert.equal(answer.status, 503, answer.message)
+  assert.equal(answer.message, "DesignLayer is closing, so the agent was not checked.")
+  const row = (await svc.connections()).find((each) => each.id === "cloudcode")
+  assert.deepEqual({ state: row.state, version: row.version }, { state: "connected", version: "0.0.1" })
+  assert.deepEqual(svc.pids(), [])
+})
+
+await check("a failed check reads the row again: an agent that lost its adapter meanwhile answers 409 with the install command", async () => {
+  const file = path.join(tmp, "uninstalled", "agents.json")
+  const silent = switchable("claude", "Claude Code", { mode: "silent" })
+  const table = [silent.row]
+  const { service: svc } = service({ agents: table, connectionsFile: file, runs: { probeTimeoutMs: 1_000 } })
+  try {
+    const connecting = svc.connect("claude")
+    await untilProbing(svc)
+    Object.assign(table[0], { installed: false, command: "claude-agent-acp", adapter: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp", cliFound: true } })
+    const answer = await connecting
+    assert.equal(answer.status, 409, answer.message)
+    assert.equal(answer.message, "Claude Code needs its adapter. Install it with: npm install -g @agentclientprotocol/claude-agent-acp")
+    assert.equal(answer.agent.state, "adapter")
+    Object.assign(table[0], { installed: false, adapter: null })
+    assert.equal((await svc.connect("claude")).status, 409, "a missing agent was checked")
+  } finally {
+    await svc.close()
+  }
+})
+
+await check("a record that cannot be written answers 500 with its sentence, and the row stays what it was", async () => {
+  const dir = path.join(tmp, "unwritable")
+  const asFolder = path.join(dir, "agents.json")
+  fs.mkdirSync(asFolder, { recursive: true })
+  const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: asFolder })
+  try {
+    const off = await svc.disconnect("jetski")
+    assert.deepEqual({ status: off.status, message: off.message, state: off.agent.state }, { status: 500, message: "DesignLayer could not save that JetSki is disconnected.", state: "connected" })
+  } finally {
+    await svc.close()
+  }
+  if (process.getuid?.() === 0) return
+  const locked = path.join(tmp, "locked")
+  fs.mkdirSync(locked)
+  const file = path.join(locked, "agents.json")
+  fs.writeFileSync(file, JSON.stringify({ version: 1, disconnected: ["jetski"] }))
+  fs.chmodSync(locked, 0o500)
+  const { service: other } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
+  try {
+    const on = await other.connect("jetski")
+    assert.deepEqual({ status: on.status, message: on.message, state: on.agent.state }, { status: 500, message: "DesignLayer could not save that JetSki is connected.", state: "off" })
+    assert.deepEqual(recordOf(file), { version: 1, disconnected: ["jetski"] })
+  } finally {
+    fs.chmodSync(locked, 0o700)
+    await other.close()
+  }
+})
+
+await check("a failed re-check of a connected agent clears the version shown; a version past 80 characters is cut", async () => {
+  const file = path.join(tmp, "versions", "agents.json")
+  const long = "v".repeat(100)
+  const agent = switchable("cloudcode", "CloudCode", { env: `FAKE_ACP_VERSION=${long} ` })
+  // No short timeout: the first check has to pass on a loaded Mac, and the
+  // second fails at once, because its agent quits as it starts.
+  const { service: svc } = service({ agents: [agent.row], connectionsFile: file })
+  try {
+    const on = await svc.connect("cloudcode")
+    assert.equal(on.ok, true, on.message)
+    assert.equal(on.agent.version, `${"v".repeat(79)}…`)
+    agent.set("exit-on-start")
+    const again = await svc.connect("cloudcode")
+    assert.equal(again.status, 502)
+    assert.deepEqual({ state: again.agent.state, version: again.agent.version }, { state: "connected", version: null })
+    assert.equal((await svc.connections()).find((row) => row.id === "cloudcode").version, null)
   } finally {
     await svc.close()
   }
