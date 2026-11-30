@@ -106,6 +106,18 @@ export async function isPortFree(port) {
   return (await freeOn(port, "127.0.0.1")) && (await freeOn(port, "::1"))
 }
 
+/**
+ * Every proxy port an app has been given, the most recently used first. The
+ * MCP panel names them in its frame policy, so an app that starts after the
+ * panel opened still loads in it (server/editor-directory.mjs).
+ */
+export function rememberedProxyPorts() {
+  return Object.values(readAll())
+    .map((pair) => pair?.proxyPort)
+    .filter(validPort)
+    .reverse()
+}
+
 /** The pair remembered for an app, or null. */
 export function rememberedPorts({ projectRoot, appPort }) {
   const all = readAll()

@@ -98,6 +98,9 @@ const slot = () => {
   return node
 }
 const context = createContext(bridge, { overlay: slot(), toolbar: slot(), left: slot(), right: slot() })
+// The tree paints only while the left panel is open, and the editor opens
+// without it (DESIGN.md, "Panels"), so the suite opens it as a designer would.
+setState({ layersOpen: true })
 installLayersPanel(context)
 
 const $ = (selector) => window.document.querySelector(selector)

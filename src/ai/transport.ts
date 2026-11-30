@@ -17,6 +17,22 @@ const AGENT_TIMEOUT_MS = 30_000
 
 const OUTCOMES: readonly AgentOutcome[] = ["delivered", "queued", "undelivered"]
 
+/**
+ * Files the brief of a send the agent's panel put in the chat.
+ *
+ * The chat has the work; this keeps the same durable copy every other send
+ * leaves under the project's requests folder. Not awaited by the send and
+ * never an error to the designer: the message is in the chat either way.
+ */
+export function recordChatSend(apiBase: string, request: AgentRequest): void {
+  void fetch(`${apiBase}/agent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ ...request, via: "chat" }),
+    keepalive: true,
+  }).catch(() => {})
+}
+
 export async function requestAgent(apiBase: string, request: AgentRequest): Promise<AgentResponse> {
   try {
     const response = await fetch(`${apiBase}/agent`, {

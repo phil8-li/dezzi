@@ -44,7 +44,15 @@ import {
 } from "../../annotations/store"
 import { onEditsChange } from "../../annotations/journal"
 import { clearNotesStep, deleteNote, undoNoteStep } from "../../annotations/actions"
-import { copyHandover, handOver, hasUnsent, needsAgent, onSendChange, sendState } from "../../annotations/handover"
+import {
+  copyHandover,
+  handOver,
+  hasUnsent,
+  needsAgent,
+  onSendChange,
+  sendState,
+  sendTarget,
+} from "../../annotations/handover"
 import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { onComponentUsageChange, sharedComponentWarning } from "../../core/component-usage"
 import { withdrawEdit } from "../../core/withdraw"
@@ -52,12 +60,15 @@ import { editNoteText } from "../../annotations/edit-words"
 import { outboxItems, outboxNumbers } from "../../annotations/output"
 import {
   OUTPUT_DETAILS,
+  SEND_TARGETS,
   type AnnotationRecord,
   type AnnotationTarget,
   type EditRecord,
   type OutputDetail,
+  type SendTarget,
 } from "../../annotations/types"
 import type { EditorContext } from "../../core/context"
+import { inAgentPanel, onHostBridgeChange } from "../../shell/agent-host"
 import { createArm } from "../arm"
 import { section, selectField } from "./field"
 import type { InspectorTab } from "./index"
@@ -299,16 +310,27 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    */
   let agentReady = false
 
+  /**
+   * Is there an agent to send to? One that has connected over MCP, or the
+   * one whose panel this editor is in: there the send goes into the chat
+   * (`shell/agent-host.ts`), or says to paste it there when the panel may not
+   * post, whatever the endpoint's session count says about an agent that has
+   * been quiet for a while.
+   */
+  function agentReachable(): boolean {
+    return agentReady || inAgentPanel()
+  }
+
   /** Can the button send right now? Only when something on the list is new. */
   function canSend(): boolean {
-    return agentReady && sendState().kind !== "sending" && hasUnsent()
+    return agentReachable() && sendState().kind !== "sending" && hasUnsent()
   }
 
   function paintPrimary(): void {
     const sending = sendState().kind === "sending"
     // With no agent connected there is nobody to send to, so the button leaves
     // rather than sitting disabled beside Copy, which still works.
-    primaryButton.hidden = !sending && !agentReady
+    primaryButton.hidden = !sending && !agentReachable()
     primaryButton.disabled = !canSend()
     primaryButton.title = "Send every note and edit to your agent"
     // Every item already went out: a second press would hand the agent the
@@ -336,6 +358,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     }
   }
   onSendChange(() => paintPrimary())
+  // A panel attaching is an agent arriving, and it moves the unpicked target.
+  onHostBridgeChange(() => {
+    paintPrimary()
+    syncSettings()
+  })
 
   /* ---------- footer actions ---------- */
 
@@ -477,6 +504,25 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     onCommit: (value: string) => updateSettings({ outputDetail: value as OutputDetail }),
   })
   const formatControl = formatSelect.querySelector("select") as HTMLSelectElement
+
+  /*
+   * WHERE A SEND GOES, as the same kind of row: the chat the agent is in, or a
+   * new one it starts for the send.
+   *
+   * A setting and not a second button. The row of actions under the list is
+   * already four controls on 244px, and the answer is one a designer gives
+   * once per way of working, not once per send. The menu shows the target in
+   * force, which is the designer's pick when they have made one and otherwise
+   * follows where the editor is (`sendTarget` in `annotations/handover.ts`).
+   */
+  const targetSelect = selectField({
+    id: "annotations.send-target",
+    label: "Send to",
+    value: sendTarget(),
+    options: SEND_TARGETS.map((target) => ({ value: target.id, label: target.label })),
+    onCommit: (value: string) => updateSettings({ sendTarget: value as SendTarget }),
+  })
+  const targetControl = targetSelect.querySelector("select") as HTMLSelectElement
   /*
    * The hint per option, which the strip carried in each segment's `title`.
    * `<option>` is the one element whose `title` the platform menu actually
@@ -614,6 +660,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      the setting, and is also the menu's description for a screen reader. */
   const BRIEF_DETAIL_HINT = "How much the brief tells your agent about each note and edit."
   formatControl.setAttribute("aria-description", BRIEF_DETAIL_HINT)
+  // What the two words on the menu cannot say: who starts the new chat, and
+  // what happens with an agent that has no way to.
+  const SEND_TO_HINT = "A new chat needs an agent that can start one. Any other agent uses the current chat."
+  targetControl.setAttribute("aria-description", SEND_TO_HINT)
   const hideMarkers = switchControl("Show pins", (value) =>
     updateSettings({ hideUntilRestart: !value })
   )
@@ -969,6 +1019,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
         hintedLabel("Brief detail", BRIEF_DETAIL_HINT),
         formatSelect,
       ]),
+      el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Send to", SEND_TO_HINT), targetSelect]),
       el("div", { class: "de-ann-setting" }, [
         // Stated forward to match the switch. The hint carries the half the
         // label cannot: that turning it off is scoped to this page load.
@@ -1022,6 +1073,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       ? current.outputDetail
       : OUTPUT_DETAILS[0].id
     if (formatControl.value !== level) formatControl.value = level
+    // The target in force, not the stored pick: unpicked, it follows the panel.
+    const target = sendTarget()
+    if (targetControl.value !== target) targetControl.value = target
   }
 
   /* ---------- the section ---------- */

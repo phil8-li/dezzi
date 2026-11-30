@@ -4,6 +4,10 @@ DesignLayer is an MCP server. Your coding agent connects to it, waits for the
 designer to press **Send to agent**, applies the notes and edits it receives,
 and reports back.
 
+It is also an MCP App. An agent that shows MCP apps opens the editor in a panel
+beside its chat, and **Send to agent** posts the brief in that chat, with no
+wait. See [The editor beside the chat](#the-editor-beside-the-chat).
+
 ## Setup in two minutes
 
 1. Start DesignLayer (`npx designlayer`). It prints the endpoint:
@@ -37,6 +41,11 @@ claude mcp add --transport http designlayer http://127.0.0.1:5747/mcp
 { "servers": { "designlayer": { "type": "http", "url": "http://127.0.0.1:5747/mcp" } } }
 ```
 
+```jsonc
+// Antigravity: ~/.gemini/config/mcp_config.json
+{ "mcpServers": { "designlayer": { "url": "http://127.0.0.1:5747/mcp" } } }
+```
+
 Do not register DesignLayer as a local (stdio) command. That would start a
 second copy with no editor attached.
 
@@ -54,18 +63,32 @@ Connect to the designlayer MCP server and work its loop until I say stop:
 4. Go back to step 1.
 ```
 
-### Each send starts a new session
+### Where a send goes
 
-**Send to agent** asks the waiting agent to open a new chat session for the
-send, rather than doing the work inside the conversation that is watching the
-queue. The change carries `startNewSession: true` and a `sessionPrompt`: the
-brief behind the prefix `/goal get those done: `, so the new session keeps
-working until every item is done. The prompt ends with the change id and asks
-the new session to call `resolve_change` for that id when the work is done. MCP
-gives a server no way to open a session itself, so the agent opens it with
-whatever its harness provides; an agent that cannot open one does the work in
-place. The same brief goes on the clipboard, so it can be pasted into a new chat
-by hand.
+**Send to** in the Changes tab's settings picks the chat a send is for:
+**Current chat** or **New chat**. Until you pick one, it follows where the
+editor is: **Current chat** in an agent's panel, **New chat** in a browser tab
+or the Mac app.
+
+| The editor is in | Current chat | New chat |
+| --- | --- | --- |
+| An agent's panel | The brief is posted in the chat beside the panel as your message, and the agent starts on it. | The panel asks the agent to start a new chat with the brief. An agent that cannot start one from a panel posts it in the current chat, and the editor says so. |
+| A browser tab or the Mac app | The waiting agent receives the change with `startNewSession: false` and does the work in the conversation that watches the queue. | The waiting agent receives `startNewSession: true` and a `sessionPrompt`, and opens a new chat session with it. |
+
+A send from an agent's panel is a chat message, not a queued change. It has no
+change id, `wait_for_change` does not return it, and there is nothing to
+resolve. The message is the brief under one line, "Make these changes from
+DesignLayer:". The brief is still saved under `.local/designlayer/requests/`.
+
+Through the queue, **New chat** carries `startNewSession: true` and a
+`sessionPrompt`: the brief behind the prefix `/goal get those done: `, so the
+new session keeps working until every item is done. The prompt ends with the
+change id and asks the new session to call `resolve_change` for that id when
+the work is done. MCP gives a server no way to open a session itself, so the
+agent opens it with whatever its harness provides; an agent that cannot open
+one does the work in place. The same prompt goes on the clipboard, so it can be
+pasted into a new chat by hand. With **Current chat**, the clipboard gets the
+brief alone.
 
 ### Tool reference
 
@@ -75,15 +98,23 @@ by hand.
 | `list_changes` | `status`: `pending` (default), `resolved` (or `applied`), `rejected`, `all` | The changes, without blocking |
 | `get_change` | `id` | One full change record |
 | `resolve_change` | `id`, `resolution` (`applied` default, or `rejected`), `summary` | `{ok, id, status, resolution}`, plus `warning` when `resolution` is not a known word |
+| `open_design_layer` | `app`, `page`, `select`, all optional | Opens the editor in the agent's panel, or says which address to open in a browser. `structuredContent` holds `target`, `page`, `select` and `directory` (the editors running now) |
+| `get_selection` | `app`, optional | The element selected in the editor, with its component, source file and page. `structuredContent` holds `app`, `projectRoot`, `page`, `selected` (a count) and `selection` |
+
+`app` is a running app's name, its project folder (or a folder inside it, such
+as the agent's working directory), its address or its port. Without it, both
+tools use the app the designer is in: the editor whose page reported last.
+`page` is a path on the app, such as `/pricing`. `select` is a CSS selector.
 
 A timeout's `reason` is `timeout` (nobody clicked yet) or `endpoint_closing`
 (the endpoint closed or moved between DesignLayer processes). Call
 `wait_for_change` again in both cases.
 
 A failed call returns `isError: true` and a JSON body with `error`, `code` and
-`next` (the action to take). `code` is `invalid_argument`, `unknown_change` or
-`unknown_tool`. An unknown id also carries `cause` (`evicted`, `moved` or
-`unknown`) and `knownIds`, the newest ids the endpoint holds.
+`next` (the action to take). `code` is `invalid_argument`, `unknown_change`,
+`unknown_app` or `unknown_tool`. An unknown id also carries `cause` (`evicted`,
+`moved` or `unknown`) and `knownIds`, the newest ids the endpoint holds. An
+unknown app carries `apps`, the names of the apps that are open.
 
 Rules an agent must follow:
 
@@ -114,7 +145,79 @@ any agent or chat. Every send is also saved as a markdown file under
 file, queues the change for MCP, and answers `{ok, message, handoffPath,
 changeId, outcome}`. `outcome` is `delivered` (an agent was waiting), `queued`
 (the endpoint is up and nothing is waiting yet) or `undelivered` (nothing serves
-the queue).
+the queue). A send that an agent's panel posted in the chat calls the route with
+`via: "chat"`: the route writes the file, queues nothing, and answers
+`outcome: "recorded"` with no `changeId`.
+
+## The editor beside the chat
+
+DesignLayer is an MCP App (SEP-1865, `text/html;profile=mcp-app`). Its tool
+`open_design_layer` names a `ui://` resource, and an agent that shows MCP apps
+renders that resource in a panel: the editor, on the app you are working on,
+beside the conversation. The same endpoint serves it, so the client config
+above is all the setup there is.
+
+1. Start DesignLayer on an app.
+2. In the agent, ask it to open DesignLayer. In Antigravity you can also open
+   the side panel, press **+** and choose **Plugins › DesignLayer**, which
+   sends no message.
+3. Edit and leave notes, then press **Send to agent**. The brief appears in the
+   chat as your message and the agent starts on it. No wait loop is needed.
+
+The two directions:
+
+- **Canvas to chat.** A send is a chat message, in the current chat or a new
+  one (see [Where a send goes](#where-a-send-goes)). The element you select is
+  attached as context to your next message, in an agent that takes context from
+  an app.
+- **Chat to canvas.** The agent edits your source, and your dev server reloads
+  the page in the panel. The agent can also drive the editor:
+  `open_design_layer` with `app` shows another running app, `page` opens a page
+  of it, and `select` selects an element. `get_selection` returns what you have
+  selected, so "make this bigger" has a "this".
+
+The editor opens with the inspector alone, so the app keeps the panel's width.
+The toolbar's left-panel button, or **⇧⌘\\**, shows the layers.
+
+In an agent that does not show MCP apps, the two tools still answer:
+`open_design_layer` gives the address to open in a browser, and `get_selection`
+reads the selection from the editor wherever it is open. A send reaches that
+agent through `wait_for_change`.
+
+Checked in Antigravity 2.35.1: the panel opens from the menu, the editor loads
+in it, a click selects, and the selection is attached to the next message. A
+send into the chat is checked by `tools/mcp-app-e2e.mjs` against the official
+`AppBridge`, the bridge Antigravity's host is built on.
+
+### Limits of a panel
+
+- **The agent has to show MCP apps.** If **DesignLayer** is missing from
+  Antigravity's menu, update Antigravity: version 2.32 had MCP apps switched
+  off, and 2.35 shows them.
+- **A panel with no conversation.** Antigravity lets a panel post only inside a
+  conversation. A panel opened before the first message of a new conversation
+  cannot post, so **Send to agent** queues the send, puts the brief on the
+  clipboard, and says to paste it into the chat. Open the panel from inside a
+  conversation to send straight into it.
+- **One place per app.** An editor is shown in one place at a time. Opening an
+  app in the panel takes it from the browser tab or the Mac app tab that showed
+  it, and that tab disconnects.
+- **Sign-in cookies.** The panel is a frame inside the agent's window, and a
+  browser does not send a `SameSite=Lax` cookie to a frame on another site. An
+  app that signs in with such a cookie shows its signed-out screen in the
+  panel. Use a browser tab or the Mac app for that app.
+- **The agent's sandbox applies.** The agent decides what a panel may do. Where
+  its sandbox blocks pop-ups, `alert` and `confirm` dialogs, or downloads, your
+  app's are blocked too. Antigravity blocks all three.
+- **An app started later.** The panel may frame the editors that were running
+  when it opened, every port an app was given before, and the next ports
+  DesignLayer hands out. If an app on another port does not load, the panel
+  says to reopen it.
+- **A sandbox with no origin.** Some agents give an app's frame no origin. The
+  editor cannot reach its own server from there, so the panel offers to open
+  the editor in a browser instead.
+- **A send needs a click.** The panel posts in the chat only after you have
+  clicked inside it, so a script on a page cannot start an agent's turn.
 
 ## The Changes tab
 The **Changes** tab holds everything a session produced — the notes you left and
@@ -133,8 +236,11 @@ makes every note in code.
   edit and puts the page back.
 - **One send button.** **Send to agent** hands every note, typed or written by
   the editor, to a coding agent that is already running. It shows once an agent
-  has connected over MCP. If no process serves the queue, the send is
-  `undelivered`: nothing is marked sent and the list stays.
+  has connected over MCP, or when the editor is in an agent's panel. If no
+  process serves the queue, the send is `undelivered`: nothing is marked sent
+  and the list stays. A send the chat did not take is not queued in its place,
+  because the chat may have it after all: the editor says what happened and
+  keeps the list.
 - **One copy.** **Copy** in the tab and the copy shortcut write the same brief.
 
 The copied or sent brief says more than the row. Its header names the page, the
@@ -180,6 +286,12 @@ So the editor is the MCP **server** and your agent is the client, which reads
 backwards until you notice that MCP's roles are about who offers context, not
 who has a window.
 
+The panel is the other way in, and it is still not the server pushing. An MCP
+App's view runs in the agent's own window and may ask that window to post a
+message in the chat (`ui/message`). A send from the panel therefore starts a
+turn the way typing does, and an agent that shows the panel has nothing to
+wait for. The endpoint tells such an agent so in its `initialize` instructions.
+
 ## The port
 
 The editor serves MCP on its own fixed port — `ports.mcp`, default `5747` —
@@ -220,6 +332,10 @@ Four tools, which together are a workflow rather than a verb:
 
 Tell the agent to work the loop — wait, apply, resolve, wait again — and
 pressing the button becomes the whole interaction.
+
+`open_design_layer` and `get_selection` are not part of the loop. They belong
+to [the editor beside the chat](#the-editor-beside-the-chat), and
+`get_selection` works in every agent.
 
 `resolve_change` is not bookkeeping. A change that stays pending is a change the
 next `wait_for_change` hands back, and an agent that never resolves will re-apply

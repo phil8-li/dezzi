@@ -63,6 +63,13 @@ Then tell your agent: *"Work the DesignLayer loop: `wait_for_change`, apply it,
 `resolve_change`, repeat."* Pressing **Send to agent** in the editor hands it the
 next batch. Details: [docs/agent-handoff.md](docs/agent-handoff.md).
 
+DesignLayer is also an MCP App. In an agent that shows MCP apps, such as
+Antigravity, ask it to open DesignLayer or choose it in the side panel: the
+editor opens beside the chat. **Send to agent** then posts your notes and edits
+in that chat, the current one or a new one, and the agent can open a page or
+select an element in the editor. Details:
+[The editor beside the chat](docs/agent-handoff.md#the-editor-beside-the-chat).
+
 Working on this repo with an agent? Point it at [AGENTS.md](AGENTS.md).
 
 ## Documentation
@@ -72,7 +79,7 @@ Working on this repo with an agent? Point it at [AGENTS.md](AGENTS.md).
 | [Using DesignLayer](docs/using.md) | Start screen, shortcuts, panels, canvas view, CLI flags, Mac app |
 | [Configuration](docs/configuration.md) | Tailwind, design-system manifests and adapters, icons, companions |
 | [Angular hosts](docs/angular.md) | How Angular apps are detected and edited |
-| [Agent handoff (MCP)](docs/agent-handoff.md) | The four MCP tools and the wait/apply/resolve loop |
+| [Agent handoff (MCP)](docs/agent-handoff.md) | The MCP tools, the wait/apply/resolve loop, and the editor in your agent's panel |
 | [Architecture](docs/architecture.md) | What it writes, security model, performance, file layout |
 | [Testing](docs/testing.md) | Running the suites, host-pinned tests |
 | [Mac app](desktop/mac/README.md) | Install DesignLayer as a Dock app |

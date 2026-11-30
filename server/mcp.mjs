@@ -17,6 +17,14 @@
  * whole surface. So the handoff is a pull the agent parked earlier:
  * `wait_for_change` does not return until the designer presses the button.
  *
+ * ## The other way in: the editor beside the chat
+ *
+ * A blocked tool is the only way to reach an agent from another window. An
+ * agent that shows MCP apps needs none of it: `open_design_layer` puts the
+ * editor in the agent's own window, and a send from there is a message in the
+ * chat. That half lives in `server/mcp-app.mjs`; this file serves its tools
+ * and its one resource beside the four that work the queue.
+ *
  * ## Why this is hand-rolled
  *
  * Streamable HTTP with no server-initiated traffic is JSON-RPC 2.0 over a
@@ -37,6 +45,7 @@ import { createRequire } from "node:module"
 
 import { RESOLUTIONS, STATUS_FILTERS, statusFilter } from "./handoff.mjs"
 import { isJsonContentType, readBody, sendJson } from "./http-json.mjs"
+import { clientShowsApps, createMcpApp } from "./mcp-app.mjs"
 
 // Required, not imported: an ES import of `node:http` reads its lazy getters
 // and loads undici (~8ms) on the launch path. See runtime/start-screen.mjs.
@@ -66,6 +75,8 @@ const JSONRPC_PARSE_ERROR = -32700
 const JSONRPC_INVALID_REQUEST = -32600
 const JSONRPC_METHOD_NOT_FOUND = -32601
 const JSONRPC_INTERNAL_ERROR = -32603
+/** MCP's own code for `resources/read` on a URI the server does not have. */
+const MCP_RESOURCE_NOT_FOUND = -32002
 
 function clamp(value, min, max, fallback) {
   const number = typeof value === "number" && Number.isFinite(value) ? value : fallback
@@ -100,6 +111,43 @@ const NEW_SESSION_STEPS =
 const PROJECT_STEPS =
   "Each change names its projectRoot (an absolute folder) and app: do the work in that folder; " +
   "its files and handoffFile are relative to it."
+
+/**
+ * What `initialize` tells the agent, by whether it shows MCP apps.
+ *
+ * The first sentence carries the name and the purpose. Harnesses that defer
+ * MCP tools show only that sentence beside the server, and an agent asked to
+ * "connect to design layer" read an earlier one — "DesignLayer is open in a
+ * browser." — and picked a different annotation server.
+ *
+ * What "connect" means differs. An agent with the editor in its own window
+ * hears a send as a chat message, so parking it in `wait_for_change` would
+ * only block the chat the designer is about to type in. Any other agent hears
+ * nothing unless it waits: one that is not parked cannot hear the button.
+ */
+function instructionsFor(showsApps) {
+  if (showsApps === true) {
+    return (
+      "DesignLayer (design layer) visual editor: open_design_layer shows it beside this chat, and the " +
+      "designer's Send to agent arrives here as a message with their notes and edits. When the user asks " +
+      "you to open, show or connect DesignLayer, call open_design_layer; call it again with app, page or " +
+      "select to drive the open editor, and get_selection to read the element the designer has selected. " +
+      "Do the work a send describes when it arrives: there is nothing to wait for. wait_for_change is " +
+      "for a send made outside the panel, and only when the user asks you to keep calling it. " +
+      `${PROJECT_STEPS} ` +
+      NEW_SESSION_STEPS
+    )
+  }
+  return (
+    "DesignLayer (design layer) visual editor: when the designer presses Send to agent, " +
+    "wait_for_change returns their notes and edits. When the user asks you to connect, " +
+    "call wait_for_change right away and keep calling it until they say stop. " +
+    "open_design_layer returns the editor's address for the app the designer is in, and " +
+    "get_selection returns the element they have selected. " +
+    `${PROJECT_STEPS} ` +
+    NEW_SESSION_STEPS
+  )
+}
 
 /** How many ids an unknown-id error lists, newest first. */
 const MAX_KNOWN_IDS = 20
@@ -415,7 +463,7 @@ async function callTool(queue, name, args, signal) {
   return toolError({
     error: `Unknown tool: ${name}`,
     code: "unknown_tool",
-    next: "Call tools/list: this server has wait_for_change, list_changes, get_change and resolve_change.",
+    next: "Call tools/list: this server has wait_for_change, list_changes, get_change, resolve_change, open_design_layer and get_selection.",
   })
 }
 
@@ -427,7 +475,7 @@ function negotiateProtocol(requested) {
  * One JSON-RPC message in, one response out — or `null` for a notification,
  * which by the spec gets no body and an HTTP 202.
  */
-async function handleMessage(message, { queue, serverInfo, signal, onSession }) {
+async function handleMessage(message, { queue, app, serverInfo, signal, onSession, showsApps }) {
   if (!message || typeof message !== "object" || message.jsonrpc !== "2.0") {
     return { jsonrpc: "2.0", id: null, error: { code: JSONRPC_INVALID_REQUEST, message: "Not a JSON-RPC 2.0 message" } }
   }
@@ -436,28 +484,21 @@ async function handleMessage(message, { queue, serverInfo, signal, onSession }) 
   const isNotification = id === undefined || id === null
 
   if (method === "initialize") {
-    onSession()
+    // Whether this client renders MCP apps, kept with its session: the answer
+    // to `open_design_layer` says where the editor is by it.
+    const shows = clientShowsApps(params?.capabilities)
+    onSession(shows)
     return {
       jsonrpc: "2.0",
       id,
       result: {
         protocolVersion: negotiateProtocol(params?.protocolVersion),
-        capabilities: { tools: { listChanged: false } },
+        // `resources` is declared for the one the app serves: a host reads the
+        // panel's document with `resources/read`, and some refuse to ask a
+        // server that never said it has any.
+        capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } },
         serverInfo,
-        /*
-         * The first sentence carries the name and the purpose. Harnesses that
-         * defer MCP tools show only that sentence beside the server, and an
-         * agent asked to "connect to design layer" read the old one — "DesignLayer
-         * is open in a browser." — and picked a different annotation server.
-         * Connecting means waiting: an agent that is not parked in
-         * wait_for_change cannot hear the button.
-         */
-        instructions:
-          "DesignLayer (design layer) visual editor: when the designer presses Send to agent, " +
-          "wait_for_change returns their notes and edits. When the user asks you to connect, " +
-          "call wait_for_change right away and keep calling it until they say stop. " +
-          `${PROJECT_STEPS} ` +
-          NEW_SESSION_STEPS,
+        instructions: instructionsFor(shows),
       },
     }
   }
@@ -469,7 +510,7 @@ async function handleMessage(message, { queue, serverInfo, signal, onSession }) 
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} }
 
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: toolDefinitions() } }
+    return { jsonrpc: "2.0", id, result: { tools: [...toolDefinitions(), ...app.tools()] } }
   }
 
   if (method === "tools/call") {
@@ -478,7 +519,9 @@ async function handleMessage(message, { queue, serverInfo, signal, onSession }) 
       return { jsonrpc: "2.0", id, error: { code: JSONRPC_INVALID_REQUEST, message: "tools/call needs a name" } }
     }
     try {
-      const result = await callTool(queue, name, params?.arguments, signal)
+      const result = app.owns(name)
+        ? await app.call(name, params?.arguments, { showsApps })
+        : await callTool(queue, name, params?.arguments, signal)
       return { jsonrpc: "2.0", id, result }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "unknown error"
@@ -486,9 +529,27 @@ async function handleMessage(message, { queue, serverInfo, signal, onSession }) 
     }
   }
 
-  // Declaring no `resources`/`prompts` capability should stop these being asked
-  // for at all, but some clients probe regardless and read a -32601 as a fault.
-  if (method === "resources/list") return { jsonrpc: "2.0", id, result: { resources: [] } }
+  if (method === "resources/list") return { jsonrpc: "2.0", id, result: { resources: app.resources() } }
+  if (method === "resources/templates/list") return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } }
+
+  if (method === "resources/read") {
+    const uri = params?.uri
+    try {
+      const found = typeof uri === "string" ? await app.read(uri) : null
+      if (found) return { jsonrpc: "2.0", id, result: found }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "unknown error"
+      return { jsonrpc: "2.0", id, error: { code: JSONRPC_INTERNAL_ERROR, message: detail } }
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: MCP_RESOURCE_NOT_FOUND, message: "Resource not found", data: { uri: typeof uri === "string" ? uri : null } },
+    }
+  }
+
+  // Declaring no `prompts` capability should stop this being asked for at all,
+  // but some clients probe regardless and read a -32601 as a fault.
   if (method === "prompts/list") return { jsonrpc: "2.0", id, result: { prompts: [] } }
 
   return { jsonrpc: "2.0", id, error: { code: JSONRPC_METHOD_NOT_FOUND, message: `Unknown method: ${method}` } }
@@ -511,6 +572,9 @@ const MAX_TERMINATED = 1000
  * An `initialize` sent inside a session replaces that session rather than
  * adding a second, so one client re-initializing counts once.
  *
+ * A session also keeps whether its client shows MCP apps (`showsApps`), said
+ * once in `initialize`. An adopted session never said, so its answer is null.
+ *
  * A request with no session id is a client that declined to track one, which
  * the spec allows. It cannot be remembered between calls, so it counts while
  * a request of its is in flight — which covers an agent parked in
@@ -522,7 +586,7 @@ const MAX_TERMINATED = 1000
  * said an agent was attached when none was.
  */
 function createSessionRegistry() {
-  /** session id -> `{ lastSeen, inFlight }` */
+  /** session id -> `{ lastSeen, inFlight, showsApps }` */
   const sessions = new Map()
   /** Ids the client ended with DELETE. The one case still answered 404. */
   const terminated = new Set()
@@ -532,14 +596,21 @@ function createSessionRegistry() {
     isTerminated: (id) => terminated.has(id),
     has: (id) => sessions.has(id),
     adopt(id) {
-      sessions.set(id, { lastSeen: Date.now(), inFlight: 0 })
+      sessions.set(id, { lastSeen: Date.now(), inFlight: 0, showsApps: null })
     },
-    /** A new session from `initialize`; `replacing` is the id it was sent under, if any. */
-    open(replacing) {
+    /**
+     * A new session from `initialize`; `replacing` is the id it was sent
+     * under, if any, and `showsApps` what the client said it renders.
+     */
+    open(replacing, showsApps = null) {
       if (typeof replacing === "string") sessions.delete(replacing)
       const id = randomUUID()
-      sessions.set(id, { lastSeen: Date.now(), inFlight: 0 })
+      sessions.set(id, { lastSeen: Date.now(), inFlight: 0, showsApps })
       return id
+    },
+    /** Whether this session's client shows MCP apps: true, false, or null when it never said. */
+    showsApps(id) {
+      return typeof id === "string" ? (sessions.get(id)?.showsApps ?? null) : null
     },
     terminate(id) {
       sessions.delete(id)
@@ -588,8 +659,11 @@ function createSessionRegistry() {
  *   the same loopback guard the editor's own routes use. The transport spec
  *   requires Origin validation against DNS rebinding, and writing a second
  *   implementation of it is how the two come to disagree.
+ * @param {ReturnType<typeof createMcpApp>} [options.app]
+ *   the editor as an MCP App (`server/mcp-app.mjs`); a suite passes one built
+ *   over its own machine.
  */
-export function createMcpEndpoint({ queue, isLocalRequest, version = "0.1.0", path: mcpPath = "/mcp" }) {
+export function createMcpEndpoint({ queue, isLocalRequest, version = "0.1.0", path: mcpPath = "/mcp", app = createMcpApp({ version }) }) {
   const serverInfo = { name: "designlayer", title: "DesignLayer", version }
   const sessions = createSessionRegistry()
 
@@ -736,8 +810,12 @@ export function createMcpEndpoint({ queue, isLocalRequest, version = "0.1.0", pa
     res.once("close", () => controller.abort())
 
     let assignedSession = null
-    const onSession = () => {
-      assignedSession = sessions.open(declaredSession)
+    // What the client shows, for the rest of this request: an `initialize`
+    // in the same batch answers for the calls that follow it.
+    let showsApps = sessions.showsApps(declaredSession)
+    const onSession = (shows) => {
+      showsApps = shows
+      assignedSession = sessions.open(declaredSession, shows)
     }
 
     const end = sessions.begin(declaredSession)
@@ -747,9 +825,11 @@ export function createMcpEndpoint({ queue, isLocalRequest, version = "0.1.0", pa
       for (const message of batch) {
         const response = await handleMessage(message, {
           queue,
+          app,
           serverInfo,
           signal: controller.signal,
           onSession,
+          showsApps,
         })
         if (response) responses.push(response)
       }
@@ -830,8 +910,8 @@ export function createMcpEndpoint({ queue, isLocalRequest, version = "0.1.0", pa
  * `retryMs` covers the moment the endpoint moves between processes: the one it
  * comes from may still be letting the port go when this one asks for it.
  */
-export async function openEndpoint({ queue, isLocalRequest, port, retryMs = 0 }) {
-  const endpoint = createMcpEndpoint({ queue, isLocalRequest })
+export async function openEndpoint({ queue, isLocalRequest, port, retryMs = 0, app = undefined }) {
+  const endpoint = createMcpEndpoint({ queue, isLocalRequest, ...(app ? { app } : {}) })
   const deadline = Date.now() + retryMs
   for (;;) {
     try {

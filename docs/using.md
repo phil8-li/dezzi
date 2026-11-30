@@ -178,6 +178,22 @@ Drag that button somewhere else if it is standing where you want to look. It
 stays inside the window, it remembers where you left it, and the drag that ends
 on it does not also count as a press.
 
+## Which panels are open
+
+The editor opens with the inspector alone, on the right. The left panel (the
+app chooser, Layers and Design options) stays closed until you ask for it with
+the toolbar's left-panel button or **⇧⌘\\**, so your app keeps the room. That
+holds in a browser tab, in the Mac app and in a coding agent's panel. A page
+load closes it again.
+
+## In your coding agent's panel
+
+In a coding agent that shows MCP apps, the editor opens in a panel beside the
+chat: ask the agent to open DesignLayer. **Send to agent** then posts your notes
+and edits in that chat, and the agent can open a page or select an element in
+the editor. See
+[The editor beside the chat](agent-handoff.md#the-editor-beside-the-chat).
+
 ## Resizing the panels
 
 Grab the inner edge of either panel and pull. There is no gutter and no grip to
@@ -406,7 +422,9 @@ only the Chrome whose command line names this app's own profile, never your
 browser.
 
 Once it is installed, an editor opened in a browser tab shows **Open in Mac
-app** at the foot of its left panel. Clicking it hands the page to the app: the
+app** at the foot of its left panel. The editor opens with that panel closed,
+so show it first (the toolbar's left-panel button, or **⇧⌘\\**). Clicking the
+banner hands the page to the app: the
 app comes forward (or starts), opens the page in that editor's tab, and the
 browser tab disconnects from the editor. The banner is left out inside the app,
 and on any machine without it.

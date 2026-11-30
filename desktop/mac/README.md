@@ -75,7 +75,7 @@ The PWA is installed over Chrome's DevTools pipe (`--remote-debugging-pipe --ena
 
 ## Open in Mac app
 
-An editor in an ordinary browser tab shows an **Open in Mac app** banner at the bottom of its left panel. Clicking it moves that page into the app:
+An editor in an ordinary browser tab shows an **Open in Mac app** banner at the bottom of its left panel. The editor opens with that panel closed, so show it first (the toolbar's left-panel button, or ⇧⌘\\). Clicking the banner moves that page into the app:
 
 1. The editor POSTs its URL to `http://localhost:3454/api/open`. The body is JSON sent as `text/plain`, so the cross-origin request needs no preflight. The desk echoes CORS only to loopback origins and refuses anything that is not an http page on this Mac.
 2. The desk passes the URL to the app window over `GET /api/events?client=app` (server-sent events; a desk page in a browser tab says `?client=tab`). If the window is closed, the desk holds the URL for up to 60 seconds and gives it to the first window that connects. A desk page open in an ordinary browser tab only gets a URL when no app window is open.

@@ -18,6 +18,10 @@
   a running instance without guessing. Best-effort: the start screen learns that
   an editor is up over IPC from the child that bound the ports, so a project
   folder that refuses the write still starts. Removed when the editor exits.
+- **`~/.local/state/designlayer/app-bridge.key`** — the secret that signs the
+  ticket an agent's panel shows an editor (see
+  [The agent's panel](#the-agents-panel)). One small file that only you can
+  read, made the first time a panel is opened.
 
 ## Security model
 
@@ -37,13 +41,44 @@ nothing else. Ship it nowhere near production.
   `.env.local`, which lives in the same project root as your components. Keep
   `source.extensions` restrictive.
 
+### The agent's panel
+
+As an MCP App, the editor also runs in a frame inside a coding agent's window
+(`server/mcp-app.mjs`). The document the agent renders frames a running editor
+and carries its messages to the chat. Three rules keep that from giving a web
+page anything it did not have:
+
+- **A ticket, checked by the editor's server.** The frame's origin proves
+  nothing: the agent picks it, new each time, and any web page can frame an
+  editor whose port it guessed. So the document carries an HMAC ticket, minted
+  when the MCP endpoint served it (`server/app-ticket.mjs`). The editor's page
+  asks its own server to check the ticket (`POST /host/attach`) before it tells
+  the frame anything or does anything the frame asks. A web page cannot get a
+  ticket: the endpoint answers no CORS preflight and shares its origin with no
+  page, so a browser cannot read its replies, and the secret is in no file a
+  page can read. A ticket lasts 30 days, because an agent may keep the
+  document it read.
+- **Loopback only.** The document frames loopback origins and nothing else,
+  takes messages only from the frame it made and from the window around it, and
+  sends the ticket to the editor's origin, never to `*`. Its frame policy
+  (`_meta.ui.csp.frameDomains`) lists loopback ports.
+- **A person starts a send.** The document posts a brief in the chat only after
+  someone has clicked inside the panel. An agent's request to open another page
+  is refused while the designer has unsent edits, because a page load loses
+  them.
+
+What the page reports for `get_selection` (`POST /host/state`) is the selection
+in the words of the brief. The editor's server holds the last report in memory
+and drops it when the page closes.
+
 ### What leaves your machine
 
 Nothing, and there is no setting that changes it. The editor opens no connection
 to anything but the dev server you pointed it at and loopback. It holds no API
 key, sends no telemetry, and never calls a model: handing work over means writing
 a brief to `<stateDir>/requests/` and waking a coding agent you are already
-running, over MCP on `127.0.0.1`.
+running, over MCP on `127.0.0.1`, or posting the brief in that agent's chat
+when the editor is in its panel.
 
 That agent is of course free to send your source anywhere it likes — but it is
 *your* agent, running under whatever rules you already gave it, and this tool
@@ -144,7 +179,12 @@ server/file-io.mjs          the file cache, limiter and known-size read the serv
 server/babel.mjs            the host-first @babel/parser loader and its one plugin list
 server/agent.mjs            the /agent route: writes the request file, queues the change for MCP
 server/handoff.mjs          the change queue between Send to agent and wait_for_change
-server/mcp.mjs              the MCP server: four tools over JSON-RPC
+server/mcp.mjs              the MCP server: the queue's four tools and the app's two, over JSON-RPC
+server/mcp-app.mjs          the editor as an MCP App: open_design_layer, get_selection, the ui:// resource
+server/mcp-app-view.mjs     the document an agent renders in its panel: frames an editor, relays to the chat
+server/app-ticket.mjs       the ticket a panel shows an editor before the editor talks to it
+server/editor-directory.mjs the editors on this machine, as the MCP endpoint names and reaches them
+server/host-state.mjs       what an editor's page last said is selected, for get_selection
 server/mcp-control.mjs      where the editor's MCP endpoint runs: here, or relayed to the start screen
 server/apps.mjs             the other apps running on this machine, relayed for the page
 server/pages.mjs            the host's pages, read from its source tree for canvas view
@@ -193,6 +233,7 @@ src/shell/resize.ts         the panel rail: motion-panels' core wired to plain D
 src/shell/drag.ts           the floating-chrome drag gesture
 src/shell/insets.ts         the panel inset readers
 src/shell/app-viewport.ts   the canvas as the app's viewport: vw, width breakpoints, fixed layers
+src/shell/agent-host.ts     a coding agent's panel around the editor: the ticket check, sends to the chat, the agent's commands
 src/canvas/                 selection, handles, measuring, text editing on the page
 src/canvas/gesture.ts       the one pointer-gesture tracker: capture, threshold, every cancel
 src/canvas/modifiers.ts     the shared Alt/Shift tracker
@@ -207,8 +248,8 @@ src/panels/inspector/parked-paint.ts paints the eye has switched off
 src/annotations/            notes, the edit journal, the brief, the send
 src/annotations/edit-words.ts  what an edit note says: a plain sentence for the designer, instructions for the agent
 src/annotations/output.ts   the brief Copy and Send to agent write
-src/annotations/handover.ts the send flow, as one state value
-src/ai/transport.ts         the one call to the /agent route
+src/annotations/handover.ts the send flow, as one state value: to the queue, or into the chat from an agent's panel
+src/ai/transport.ts         the calls to the /agent route
 src/board/                  canvas view: frames, camera, page list
 src/libraries/              the Libraries section and its store
 src/lint/                   lint findings, markers, and the selector resolver
@@ -224,6 +265,7 @@ tools/perf.mjs              the performance harness
 tools/board-e2e.mjs         real-browser check of canvas view
 tools/clipboard-e2e.mjs     real-browser check of every Copy
 tools/design-panel-e2e.mjs  real-browser check of the Design tab's flows
+tools/mcp-app-e2e.mjs       real-browser check of the editor in an agent's panel, against a stand-in host
 tools/measure-e2e.mjs       real-browser check of the Alt/Option spacing readout
 tools/resize-e2e.mjs        real-browser check of resizing
 tools/shortcut-e2e.mjs      real-browser check of ⌘. hide and show

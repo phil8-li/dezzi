@@ -379,6 +379,9 @@ function publishEndpoint(config, runtime) {
     projectRoot: config.projectRoot,
     packageName: runtime.packageName,
     url: `http://${BROWSER_HOST}:${runtime.proxyPort}`,
+    // Where this editor's own routes are, for the process that serves MCP and
+    // asks it what is selected (server/editor-directory.mjs).
+    apiPrefix: config.apiPrefix,
   })
   if (!endpointPublished) {
     endpointPublished = true

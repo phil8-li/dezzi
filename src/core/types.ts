@@ -157,6 +157,13 @@ export interface AgentRequest {
    * named by it; the server falls back to the folder when it is missing.
    */
   app?: string | null
+  /**
+   * Set when the agent's panel carries this send into the chat itself
+   * (`shell/agent-host.ts`). The route then keeps the brief on disk and queues
+   * nothing: an agent parked in `wait_for_change` must not be handed work the
+   * chat already has.
+   */
+  via?: "chat"
 }
 
 /**
