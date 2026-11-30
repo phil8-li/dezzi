@@ -51,6 +51,16 @@
  *     permission policy; otherwise it too gets a new session and its own
  *     `prompt` (or `mcpPrompt`). The view's `resumed` says which. An agent
  *     that exited is started again on the next run.
+ *   - While a run's session opens, an update that names a session is held,
+ *     and the run gets only the new session's once its id is known. The last
+ *     task's late words are no run's (they used to land in the next run's
+ *     log), and what the new session says in the same chunk as its answer is
+ *     not lost. Of the answer's mode and such an update's, the one that makes
+ *     changes without asking wins, so the policy's mode check sees it: an
+ *     agent that switched to "accept edits" as its session opened used to
+ *     keep that mode under `ask` and `edits`. The same holds when the check
+ *     gives the agent a mode that asks: an agent that names a mode that does
+ *     not ask in the answer's chunk is told once more, then refused.
  *   - The agent's environment is the registry's `env` without `GIT_*` (which
  *     would point its git elsewhere), `DESIGNLAYER_*` (DesignLayer's own
  *     tokens), `CLAUDECODE`, and the parent CloudCode session's
@@ -208,6 +218,9 @@ const PRIVATE_ENV = /^(GIT_|DESIGNLAYER_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSI
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 /** Checks (probe) that may run at once; each starts a whole agent. */
 const MAX_PROBES = 2
+/** Updates held while a run's session opens (ensureSession): the newest of them, and the last mode of this many sessions. */
+const MAX_HELD_UPDATES = 200
+const MAX_HELD_SESSIONS = 8
 
 const isFinal = (state) => FINAL_STATES.includes(state)
 
@@ -703,6 +716,9 @@ export function createAgentRuns({
     state.silenceTimer.unref?.()
   }
 
+  /** The mode an id names among the session's modes; an id it does not list is read by its name alone. */
+  const modeOf = (entry, modeId) => entry.modes?.availableModes?.find((known) => known.id === modeId) ?? { id: modeId, name: "" }
+
   /*
    * The policy's mode check ran only at start; an agent that switched itself
    * into "accept edits" mid-run then wrote with no request for decide() to
@@ -710,14 +726,42 @@ export function createAgentRuns({
    */
   function switchedToAuto(run, entry, modeId) {
     if (run.policy === "all" || (run.state !== "working" && run.state !== "permission")) return false
-    const mode = entry.modes?.availableModes?.find((known) => known.id === modeId) ?? { id: modeId, name: "" }
-    return isAutoMode(mode)
+    return isAutoMode(modeOf(entry, modeId))
+  }
+
+  /**
+   * Keeps an update while a session opens. With too many, the newest stay
+   * (the new session speaks last). A session's last mode is kept apart from
+   * that limit: the policy's mode check has to see it whatever else arrived.
+   * With too many sessions, the one that spoke first goes, for the same reason.
+   */
+  function holdUpdate(held, event) {
+    if (event.kind === "mode") {
+      if (!held.modes.has(event.sessionId) && held.modes.size >= MAX_HELD_SESSIONS) held.modes.delete(held.modes.keys().next().value)
+      held.modes.set(event.sessionId, event)
+      return
+    }
+    if (held.events.length >= MAX_HELD_UPDATES) held.events.shift()
+    held.events.push(event)
   }
 
   function onAgentEvent(entry, event) {
-    // A late update from a session this process left behind says nothing about the current one.
-    if (event.sessionId && entry.sessionId && event.sessionId !== entry.sessionId) return
-    if (event.kind === "mode") entry.currentModeId = event.modeId
+    if (event.sessionId) {
+      // While the run's session opens, its id is not known yet, and the entry
+      // still names the last run's: an update is held, and ensureSession
+      // hands on the ones of the session that opened.
+      if (entry.opening) {
+        holdUpdate(entry.opening, event)
+        return
+      }
+      // A late update from a session this process left behind says nothing about the current one.
+      if (entry.sessionId && event.sessionId !== entry.sessionId) return
+    }
+    if (event.kind === "mode") {
+      entry.currentModeId = event.modeId
+      // What the agent itself last said, for applyPolicyMode to read after it asked for a mode.
+      entry.modeSaid = event.modeId
+    }
     const run = entry.runId ? runs.get(entry.runId) : null
     if (!run || isFinal(run.state)) return
     // Anything the agent sends is a sign of life, an update kind no one knows included.
@@ -898,7 +942,7 @@ export function createAgentRuns({
       entry = null
     }
     if (!entry) {
-      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, mcpKey: null, policy: null, modes: null, currentModeId: null, idleTimer: null }
+      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, opening: null, mcpKey: null, policy: null, modes: null, currentModeId: null, modeSaid: null, idleTimer: null }
       const holder = entry
       entry.client = createAcpClient({
         command: agent.path,
@@ -943,13 +987,35 @@ export function createAgentRuns({
     let opened = false
     if (!resumable || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
       opened = true
-      const session = await entry.client.newSession({ cwd: run.projectRoot, mcpServers })
+      // Until the answer names the new session, the entry names the last
+      // run's. Its late words are not this run's, and the new session's first
+      // words (an agent may send them with the answer) are: see onAgentEvent.
+      entry.opening = { events: [], modes: new Map() }
+      let session
+      let held
+      try {
+        session = await entry.client.newSession({ cwd: run.projectRoot, mcpServers })
+      } finally {
+        // Also on a throw: an entry left "opening" would hold every update from then on.
+        held = entry.opening
+        entry.opening = null
+      }
       if (!session.ok) return session
       entry.sessionId = session.sessionId
       entry.mcpKey = mcpKey
       entry.policy = run.policy
       entry.modes = session.modes
       entry.currentModeId = session.modes?.currentModeId ?? null
+      const answered = entry.currentModeId
+      for (const event of held.events) if (event.sessionId === entry.sessionId) onAgentEvent(entry, event)
+      const said = held.modes.get(entry.sessionId)
+      if (said) onAgentEvent(entry, said)
+      // An update can share the answer's chunk, so which of the two modes is
+      // the newer one is not known here. When either makes changes without
+      // asking, applyPolicyMode has to see that one and move the agent off it.
+      if (answered && entry.currentModeId !== answered && isAutoMode(modeOf(entry, answered))) entry.currentModeId = answered
+      // The view names the mode the registry acts on.
+      if (run.mode !== null) run.mode = entry.currentModeId
     }
     // A session opened here (a restarted agent may reuse an id) is not it.
     if (resumable && !opened) {
@@ -968,16 +1034,27 @@ export function createAgentRuns({
   async function applyPolicyMode(run, entry, agent) {
     if (run.policy === "all" || !entry.currentModeId) return { ok: true }
     const available = entry.modes?.availableModes ?? []
-    const current = available.find((mode) => mode.id === entry.currentModeId) ?? { id: entry.currentModeId, name: "" }
+    const current = modeOf(entry, entry.currentModeId)
     if (!isAutoMode(current)) return { ok: true }
     const target = available.find((mode) => mode.id === "default" && !isAutoMode(mode)) ?? available.find((mode) => !isAutoMode(mode))
     const refusal = `${agent.name} is set to make changes without asking and offers no mode that asks first, so DesignLayer did not start the run.`
     if (!target) return { ok: false, message: refusal, detail: `Current mode: ${current.id}` }
-    const answer = await entry.client.setMode(entry.sessionId, target.id)
-    if (!answer.ok) return { ok: false, message: refusal, detail: answer.message }
-    entry.currentModeId = target.id
-    run.mode = target.id
-    return { ok: true }
+    // The agent's own word about its mode can share the answer's chunk, and
+    // which of the two is the newer one is not known here. An agent that
+    // names a mode that does not ask while it is given one that asks is told
+    // once more; one that names it again did not take the mode. (A later
+    // word, in a chunk of its own, finds the run working: switchedToAuto.)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      entry.modeSaid = null
+      const answer = await entry.client.setMode(entry.sessionId, target.id)
+      if (!answer.ok) return { ok: false, message: refusal, detail: answer.message }
+      if (entry.modeSaid === null || !isAutoMode(modeOf(entry, entry.modeSaid))) {
+        entry.currentModeId = target.id
+        run.mode = target.id
+        return { ok: true }
+      }
+    }
+    return { ok: false, message: `${agent.name} did not stay in a mode that asks before it makes changes, so DesignLayer did not start the run.`, detail: `After session/set_mode it named mode ${entry.modeSaid}` }
   }
 
   // ── Running ──────────────────────────────────────────────────────────────

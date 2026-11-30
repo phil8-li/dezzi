@@ -20,6 +20,19 @@
  *                      mcp-http        initialize advertises mcpCapabilities.http
  *                      mcp-sse         initialize advertises mcpCapabilities.sse
  *                      auth-init       initialize answers -32000 (sign-in needed)
+ *                      late-updates    while session/new is being answered, the session made
+ *                                      before it says "LATE-OLD "; the new session says
+ *                                      "EARLY-NEW " in the same write as the answer
+ *                      early-auto      (with modes) the answer says "default"; in the same
+ *                                      write the session switches itself to "accept-edits"
+ *                      early-default   (with modes-auto) in the answer's write the session
+ *                                      says it is in "default", and stays in "accept-edits"
+ *                      late-flood      before session/new is answered, the session made
+ *                                      before it says "LATE-OLD " 250 times
+ *                      late-modes      before session/new is answered, every earlier session
+ *                                      says it is in "default"
+ *                      revert-mode     session/set_mode is answered, and in the same write the
+ *                                      session says it is in the mode it was in, and stays in it
  *   FAKE_ACP_LOG     a file; every method received is appended, one JSON line each
  *   FAKE_ACP_PATH_FILE  a file; the agent writes the PATH it was started with there
  *   FAKE_ACP_VERSION the version initialize reports (default 0.0.1)
@@ -319,6 +332,7 @@ async function handle(message) {
         send({ id: message.id, error: { code: -32000, message: "Authentication required" } })
         return
       }
+      const before = sessionSeq > 0 ? `fake_sess_${sessionSeq}` : null
       const sessionId = `fake_sess_${++sessionSeq}`
       const startMode = flags.has("modes-auto") ? "accept-edits" : "default"
       sessions.set(sessionId, { cwd: message.params.cwd, cancelled: false, mode: startMode, mcpServers: message.params.mcpServers ?? [] })
@@ -332,11 +346,35 @@ async function handle(message) {
           ],
         }
       }
+      // What the new session says in the same write as its answer, so the
+      // client reads both in one chunk.
+      let early = null
+      if (flags.has("late-flood") && before) for (let i = 0; i < 250; i += 1) say(before, "LATE-OLD ")
+      if (flags.has("late-modes")) for (const id of sessions.keys()) if (id !== sessionId) update(id, { sessionUpdate: "current_mode_update", currentModeId: "default" })
+      if (flags.has("late-updates")) {
+        if (before) say(before, "LATE-OLD ")
+        early = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "EARLY-NEW " } }
+      } else if (flags.has("early-auto")) {
+        sessions.get(sessionId).mode = "accept-edits"
+        early = { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" }
+      } else if (flags.has("early-default")) {
+        early = { sessionUpdate: "current_mode_update", currentModeId: "default" }
+      }
+      if (early) {
+        const line = (body) => `${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`
+        process.stdout.write(line({ id: message.id, result }) + line({ method: "session/update", params: { sessionId, update: early } }))
+        return
+      }
       send({ id: message.id, result })
       return
     }
     case "session/set_mode": {
       const session = sessions.get(message.params.sessionId)
+      if (flags.has("revert-mode") && session) {
+        const line = (body) => `${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`
+        process.stdout.write(line({ id: message.id, result: {} }) + line({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: session.mode } } }))
+        return
+      }
       if (session) session.mode = message.params.modeId
       send({ id: message.id, result: {} })
       update(message.params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: message.params.modeId })
