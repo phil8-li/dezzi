@@ -145,13 +145,15 @@ export async function writeFileAtomicAsync(file, text, { mode } = {}) {
  * name the root their own way, so a key built from a root uses the real folder,
  * or none of them would find what another wrote. A folder that cannot be
  * resolved (gone, or one macOS will not stat) keeps its resolved spelling.
- * The native call, because `fs.realpathSync` keeps the caller's letter case on
- * a volume that ignores case, and `/x/MyApp` and `/x/myapp` were two keys.
+ * Case-preserving `fs.realpathSync`, as start-choice.mjs and source-guard.mjs
+ * use: every module must spell one folder alike, or a key written by one is a
+ * miss in another. Known limit: on a volume that ignores case, `/x/MyApp` and
+ * `/x/myapp` are still two keys (two note buckets, two remembered ports).
  */
 export function realRoot(projectRoot) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0) return ""
   try {
-    return fs.realpathSync.native(projectRoot)
+    return fs.realpathSync(projectRoot)
   } catch {
     return path.resolve(projectRoot)
   }

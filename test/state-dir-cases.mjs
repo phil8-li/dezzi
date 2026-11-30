@@ -63,20 +63,25 @@ await check("an explicit mode still wins, and a file outside the state root keep
   assert.equal(mode(source), 0o644)
 })
 
-await check("a project spelled in another case is one project: realRoot and projectId answer the case on disk (security m3)", async () => {
+await check("a project spelled in another case names one folder alike in start-choice, state-dir and config (review M1; a case-split key is a known limit)", async () => {
   const { realRoot } = await import("../runtime/state-dir.mjs")
   const { projectId } = await import("../config.mjs")
+  const { resolveProject, realFolder } = await import("../runtime/start-choice.mjs")
+  const crypto = await import("node:crypto")
   const root = path.join(tmp, "MyApp")
   fs.mkdirSync(root)
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "my-app", dependencies: { react: "19.0.0" } }))
+  const hash = (folder) => `project-${crypto.createHash("sha256").update(folder).digest("hex").slice(0, 16)}`
+  const spellings = [root, `${root}/`]
   const other = path.join(tmp, "myapp")
-  if (!fs.existsSync(other)) {
-    console.log("       (case-sensitive volume: nothing to compare here)")
-    return
+  if (fs.existsSync(other)) spellings.push(other, `${other}/`, path.join(tmp, "MYAPP"))
+  else console.log("       (case-sensitive volume: only the exact spelling to compare)")
+  for (const spelling of spellings) {
+    const chosen = resolveProject(spelling).projectRoot
+    assert.equal(realFolder(spelling), chosen, spelling)
+    assert.equal(realRoot(spelling), chosen, `realRoot(${spelling}) must match the start screen's folder`)
+    assert.equal(projectId(spelling), hash(chosen), `projectId(${spelling}) must hash the start screen's folder`)
   }
-  assert.equal(realRoot(other), root)
-  assert.equal(realRoot(`${other}/`), root)
-  assert.equal(projectId(other), projectId(root))
-  assert.equal(projectId(path.join(tmp, "MYAPP")), projectId(root))
 })
 
 process.umask(previousUmask)

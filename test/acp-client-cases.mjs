@@ -149,11 +149,11 @@ await check("a permission asked after the agent answered its prompt is refused a
   try {
     await client.start()
     const { sessionId } = await client.newSession({ cwd: tmp })
-    assert.equal(client.promptOpen(sessionId), false)
+    assert.equal(client.promptOpen?.(sessionId), false)
     const turn = client.prompt(sessionId, steps({ askAfterAnswer: { kind: "execute" } }))
-    assert.equal(client.promptOpen(sessionId), true, "a prompt in flight is open")
+    assert.equal(client.promptOpen?.(sessionId), true, "a prompt in flight is open")
     assert.deepEqual(await turn, { ok: true, stopReason: "end_turn" })
-    assert.equal(client.promptOpen(sessionId), false)
+    assert.equal(client.promptOpen?.(sessionId), false)
     const deadline = Date.now() + 10_000
     let answer = null
     while (!answer && Date.now() < deadline) {
@@ -163,6 +163,39 @@ await check("a permission asked after the agent answered its prompt is refused a
     }
     assert.deepEqual(answer, { outcome: "cancelled" })
     assert.equal(seen.length, 0, "a permission for a turn that had ended reached the policy")
+  } finally {
+    await client.close()
+  }
+})
+
+await check("a permission still being decided when its prompt settles is answered cancelled, not with the late decision (review m3)", async () => {
+  const log = path.join(tmp, "settled-permission.log")
+  let turn = null
+  const seen = []
+  const { client } = fake({
+    log,
+    onPermission: async (request) => {
+      seen.push(request)
+      // The decision lands only after the agent has answered the prompt.
+      await turn
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return request.options.find((o) => o.kind === "allow_once").optionId
+    },
+  })
+  try {
+    await client.start()
+    const { sessionId } = await client.newSession({ cwd: tmp })
+    turn = client.prompt(sessionId, steps({ askNoWait: { kind: "execute" } }, { say: "done" }))
+    assert.deepEqual(await turn, { ok: true, stopReason: "end_turn" })
+    const deadline = Date.now() + 10_000
+    let answer = null
+    while (!answer && Date.now() < deadline) {
+      const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
+      answer = lines.find((line) => "lateAnswer" in line)?.lateAnswer ?? null
+      if (!answer) await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(seen.length, 1, "the permission was asked inside the turn, so the policy saw it")
+    assert.deepEqual(answer, { outcome: "cancelled" })
   } finally {
     await client.close()
   }
