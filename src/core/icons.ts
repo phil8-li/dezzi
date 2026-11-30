@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 101 call sites.
+ * means heavier" stays one rule rather than 102 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -479,6 +479,18 @@ const ICONS = {
       "path",
       {
         "d": "M16.313 4.477A23.83 23.83 0 0 0 12.427 0.886A0.75 0.75 0 0 0 11.566 0.886A23.83 23.83 0 0 0 7.688 4.477C5.11 7.436 3.75 10.556 3.75 13.5A8.25 8.25 0 0 0 20.25 13.5C20.25 10.556 18.89 7.436 16.313 4.477zM12 20.25A6.758 6.758 0 0 1 5.25 13.5C5.25 8.135 10.45 3.656 12 2.438C13.55 3.656 18.75 8.133 18.75 13.5A6.758 6.758 0 0 1 12 20.25zM17.24 14.376A5.4 5.4 0 0 1 12.875 18.74A0.82 0.82 0 0 1 12.75 18.75A0.75 0.75 0 0 1 12.626 17.26C14.18 16.999 15.498 15.681 15.761 14.124A0.75 0.75 0 0 1 17.241 14.376z",
+        "fill": "currentColor",
+      },
+    ],
+    ],
+  },
+  "ChatCircleText": {
+    // phosphor/chat-circle-text — inks 19.5x19.5 of 24
+    shapes: [
+    [
+      "path",
+      {
+        "d": "M15.75 10.5A0.75 0.75 0 0 1 15 11.25L9 11.25A0.75 0.75 0 0 1 9 9.75L15 9.75A0.75 0.75 0 0 1 15.75 10.5zM15 12.75L9 12.75A0.75 0.75 0 0 0 9 14.25L15 14.25A0.75 0.75 0 0 0 15 12.75zM21.75 12A9.75 9.75 0 0 1 7.418 20.608L4.225 21.672A1.5 1.5 0 0 1 2.328 19.775L3.392 16.582A9.75 9.75 0 1 1 21.75 12zM20.25 12A8.25 8.25 0 1 0 4.857 16.131A0.75 0.75 0 0 1 4.919 16.744L3.75 20.25L7.256 19.081A0.736 0.736 0 0 1 7.493 19.042A0.75 0.75 0 0 1 7.868 19.143A8.25 8.25 0 0 0 20.25 12z",
         "fill": "currentColor",
       },
     ],

@@ -83,8 +83,9 @@ start screen opens, then every six hours. When it finds some, the start screen
 shows **Update available** with what changed, and the Mac app shows the same
 in its title bar. **Update and restart** brings this copy up to date, rebuilds
 it, and restarts it. Editors that were open start again on the same ports, so
-a tab that showed one only needs a reload. Notes are kept. Unsent edits in an
-open editor are lost, so send them first.
+a tab that showed one only needs a reload. Notes are kept. Unsent edits come
+back on that reload only where the page still gives what they were made
+against, so send them first.
 
 From a terminal:
 
@@ -140,6 +141,25 @@ found, and a broken render is exactly when you want the overlay in front of it.
 That is the whole flow, so nothing about your project has to change first. There
 is no config file to write, no script to add, and no dependency to install into
 the app you are editing.
+
+### Recent and archived apps
+
+The start screen remembers every app you have edited. Under **Running apps**,
+**Recent** lists the ones that are not running now, newest first. Choose one and
+press **Start editing**: DesignLayer starts its dev server with the script it
+used last time. To put an app away, hover its row (or Tab to it), open **More**
+(⋯) and choose **Archive app**. The app leaves every list: the start screen, the
+editor's app menu and the agent panel. Its notes, ports, last page and name
+stay. If DesignLayer started the app's editor, the editor stops. Press **Undo**
+in the toast to bring it back and start it again. Later, open **Archived apps**
+at the end of the list and press **Restore**. When you open an archived app any
+other way (the address form, or a terminal start), it comes out of the archive
+by itself.
+
+In the Mac app the same chores are in the tab: right-click a tab for **Rename
+app…** or **Archive app** (Undo in the toast puts the tab back), and Home's row
+menu has **Rename app…**, which renames the tab, the editor's header and the brief
+at once.
 
 ### Plain HTML pages
 
@@ -463,6 +483,139 @@ instructions for each edit: the exact CSS, the Tailwind class to write, and
 where to make the change. Your coding agent makes each change in code, the way
 it would for a note you typed. See
 [Handing changes to your coding agent](agent-handoff.md#the-changes-tab).
+
+Press **⌘↵** (Ctrl+Enter on Windows and Linux) anywhere in the editor to do
+what **Send to agent** does. In the note box, **⌘↵** saves the note, then
+sends; the box says "⌘↵ to send now" when there is an agent to send to. With
+no agent, **⌘↵** only saves the note, and a toast says how to copy the notes
+instead. In any other text field, yours or the editor's, the keys stay the
+field's.
+
+### Ask agent: a request in one click
+
+Right-click a layer, or press the speech-bubble button in the Design tab's
+header, and pick a request: **Polish**, **Tidy spacing**, **Use design tokens**,
+**Check accessibility** or **Improve copy**. DesignLayer adds a note with a
+written-out request to every selected layer, in the Changes tab, like a note
+you typed. Press **Send** in the toast to send it now, or keep collecting notes
+and send them together. **Add a note…** at the bottom of the list opens the
+note composer on the layer. Your team can add its own requests with `passes`
+in `designlayer.config.mjs` (see [Configuration](configuration.md#passes)).
+
+### When your agent asks you to choose
+
+An agent that works a change can show you two or three style options on the
+element itself before it writes code. A one-line bar appears beside the
+element: point at an option to see it on the page, click it to keep it (it
+becomes an ordinary edit in the Changes tab, with undo), or pick **None**.
+Arrow keys move between options, Enter keeps one, Escape dismisses. The row
+reads "Working: 3 options to pick" while the bar is up. The agent can also say
+what it is doing (the row's tooltip quotes it), read the notes you have not
+sent yet, and select an element for you on any page.
+
+### After you send
+
+Each row says what became of it, in one word after its number:
+
+| Word | Meaning |
+| --- | --- |
+| **Sent** | The send left the editor. No agent has taken it yet. |
+| **Working** | An agent has it. |
+| **Done** | The agent made it. For an edit, the page now gives what you set. |
+| **Adapted** | The agent made the edit with another value. The row says what the page gives now. |
+| **Not applied** | The agent said done, but the page still gives the old value. |
+| **Rejected** | The agent did not make it. The row gives its reason. |
+| **Stopped** | The agent DesignLayer started stopped before it finished: it failed, it needs you to sign in, or you pressed **Stop**. The row gives the reason, except after your own Stop. |
+| **Undone** | You pressed **Undo** on the run card. The files that run changed are back as they were. |
+
+Hover a row to read the state as a sentence, with the agent's summary. When a
+send is done or rejected, one toast says so, wherever you are in the editor.
+
+The pin on the page shows the same state, so you can follow the work without
+the panel:
+
+| Pin | When |
+| --- | --- |
+| The indigo disc with its number | Not sent yet, **Sent**, **Not applied**, **Rejected**, **Stopped** or **Undone**: it still needs you or an agent. |
+| The same disc with a turning arc around it | **Working**. With reduced motion turned on, the arc stays and does not turn. |
+| A grey disc with a check | **Done** or **Adapted**. |
+
+Hover a pin to read its note and the state sentence. Pointing at a pin still
+lights its row, and a click on a note's pin still opens the note.
+
+For an edit, DesignLayer checks the page itself. It takes the preview off for
+a moment and reads what your code gives. When the code gives the value you
+set, the preview goes and the row says **Done** at once. When the agent says
+it is done, the preview goes in every case, so the page shows what your code
+gives. A rejected edit keeps its preview.
+
+A **Done** row leaves the list with its ✕, with the clear button, or on your
+next send. A **Rejected** or **Not applied** row stays until you change it.
+After a send, an edit's ✕ only takes the row off the list. It never writes
+the old value back over code that changed. The next brief leaves out the
+items the agent already answered. When you bind a design token to a value,
+the brief names the token and tells the agent to use it.
+
+With a DesignLayer server that is older than the page, rows say **Sent** and
+nothing more.
+
+When a change makes the dev server reload the whole page, the edits come
+back. Sent edits come back as sent rows, and the rows and the run card go on
+saying what the agent does. An edit you had not sent comes back with its
+preview when the page still gives the value you changed it from, and **⌘Z**
+takes it back. An edit DesignLayer cannot put back safely is dropped, and one
+toast says how many: the element is gone, the page gives another value now,
+or the edit was an icon swap. Going to another page, or opening this page
+again from a link, is not a reload: unsent edits stay behind, as before.
+
+### When DesignLayer starts the agent
+
+You do not need an agent that is already running. When CloudCode or JetSki is
+installed on this computer, its name is in the **Send to** menu in the Changes
+tab's settings, above **Current chat** and **New chat**. In a browser tab or
+the Mac app with no agent attached, the first installed agent is the target
+until you pick another.
+
+1. Pick the agent under **Send to**.
+2. Under **Agent may**, keep **Edit files**, or pick **Ask each time** or
+   **Do anything**. With **Edit files**, the agent reads and edits source files in
+   this project without asking. It asks before it runs a command or edits a
+   config, package or dot file.
+3. Press **Send to agent**.
+
+DesignLayer starts that agent's own program in your project folder. The agent
+uses its own sign-in. DesignLayer puts nothing on the clipboard for this send.
+
+A card under the list shows the run: the agent's name, a word for its state
+(**Queued**, **Starting**, **Working**, **Asking**, **Done**, **Stopped** or
+**Undone**), the time while it works, and what it does now. Press the card's
+first line to read the log: where the agent works (the repository folder,
+the branch, and after the run the lines added and removed, such as
+"app · main · +12 −3"), then for a done run up to five changed lines that
+DesignLayer read from the files itself (`src/App.jsx:14  p-4 → p-6`, then
+"and 7 more lines"), then each step, and what the agent said. In a narrow
+panel a long old value gives way first (`gap… → gap-4`); what it became never
+does. Press Tab to the changed lines, or click them, to read every line whole.
+
+- **Stop** ends the run. Press it once. Files it already changed stay
+  changed; **Undo** can put them back, except in a folder that is not a git
+  repository, where no run can be undone. The card then says how many files it
+  changed, or "Changed no files before it stopped." The rows say **Stopped**,
+  and the next send carries them again.
+- DesignLayer stops a run by itself, and the card says why, when the agent
+  says nothing for 5 minutes while no step is running ("CloudCode said nothing
+  for 5 minutes. Changed 2 files."), when it switches itself to a mode that makes
+  changes without asking under **Ask each time** or **Edit files**, or after
+  15 minutes.
+- When the agent asks before a step, the card shows its question with **Allow**
+  and **Deny**. If you are on another tab, a toast tells you, and **Show** opens
+  the Changes tab.
+- **Undo** puts back every file changed during the run, your own saves
+  meanwhile included, and deletes files created during it. Files `.gitignore`
+  lists stay as they are. Press it once,
+  read what it will do, and press it again. If you changed some of those files after the
+  run, the card says how many, and **Undo the rest** puts back only the others.
+  Your notes stay on the list, and the next send carries them as new work.
 
 The tab repaints as edits land, so an edit made while it is open appears in it.
 Only while it is the tab being looked at — a hidden pane is read when you

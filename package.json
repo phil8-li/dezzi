@@ -41,6 +41,7 @@
     "config.mjs",
     "designlayer.config.example.mjs",
     "dist/",
+    "plugin/",
     "runtime/",
     "server/",
     "src/",

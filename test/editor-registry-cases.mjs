@@ -62,7 +62,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { createAppSwitcher } from "../server/apps.mjs"
-import { listEditors, publishEditor, registryDir, withdrawEditor } from "../runtime/editor-registry.mjs"
+import { forgetOrphanDevServer, listEditors, listOrphanDevServers, publishEditor, registryDir, withdrawEditor } from "../runtime/editor-registry.mjs"
 
 let passed = 0
 let failed = 0
@@ -260,6 +260,30 @@ await check("an editor killed outright still stops being offered", () => {
   // Off disk, not merely filtered out of the answer. A row skipped on every
   // read but never removed is a directory that only grows.
   assert.deepEqual(entries(), ["3456.json"])
+})
+
+await check("an editor that started its dev server records the group; once it is killed outright the record outlives the sweep, and one that attached records none (4.3)", () => {
+  sandbox("orphans")
+  const gone = deadPid()
+  // A group leader that is alive: this process stands in for it.
+  const devServer = { pgid: process.pid, script: "dev", startedAt: 1_700_000_000_000 }
+  writeEntry("4300.json", { ...published({ proxyPort: 4300, appPort: 3300, devServer }), pid: gone, startedAt: Date.now() })
+  writeEntry("4302.json", { ...published({ proxyPort: 4302, appPort: 3302, devServer: null }), pid: gone, startedAt: Date.now() })
+  publishEditor(published({ devServer: null }))
+  assert.equal(listEditors()[0].devServer, null, "an editor that attached publishes devServer: null")
+  assert.deepEqual(entries(), ["3456.json"], "the dead entries were not swept")
+  assert.deepEqual(listOrphanDevServers(), [{ pgid: process.pid, script: "dev", startedAt: 1_700_000_000_000, projectRoot: "/work/shop", appPort: 3300, editorPid: gone }])
+  forgetOrphanDevServer(process.pid)
+  assert.deepEqual(listOrphanDevServers(), [])
+  // A dead entry an editor publishes over keeps its record too.
+  writeEntry("3456.json", { ...published({ devServer }), pid: gone, startedAt: Date.now() })
+  publishEditor(published({ devServer: null }))
+  assert.equal(listOrphanDevServers().length, 1, "publishing over a dead editor's entry lost its dev server record")
+  // A record whose group is gone is dropped on read.
+  forgetOrphanDevServer(process.pid)
+  writeEntry("4304.json", { ...published({ proxyPort: 4304, devServer: { ...devServer, pgid: gone } }), pid: gone, startedAt: Date.now() })
+  listEditors()
+  assert.deepEqual(listOrphanDevServers(), [])
 })
 
 /*
@@ -700,6 +724,75 @@ await check("a registry that cannot be read costs rows, never the answer", async
     relayed.apps.map((row) => `${row.kind} ${row.port}`),
     ["app 4200"]
   )
+})
+
+console.log("\nArchived apps (runtime/prototypes.mjs)")
+
+/*
+ * An archived prototype is out of every list while its editor runs on, and
+ * the record lives under the same temporary HOME as the registry. Real folders,
+ * because a prototype's key is its real path.
+ */
+const { archivePrototype, prototypeKey, rememberPrototype } = await import("../runtime/prototypes.mjs")
+const { createEditorDirectory } = await import("../server/editor-directory.mjs")
+
+function archivedPair() {
+  sandbox("archive")
+  const shop = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-shop-"))
+  const sketch = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-sketch-"))
+  const me = editorEntry({ pid: 1, projectRoot: shop, startedAt: 100 })
+  const other = { ...OTHER, projectRoot: sketch, startedAt: 200 }
+  for (const entry of [me, other]) {
+    rememberPrototype({ projectRoot: entry.projectRoot, appPort: entry.appPort, usedAt: 50 })
+    archivePrototype(prototypeKey(entry.projectRoot, entry.appPort), null, { at: 1000 })
+  }
+  return { me, other, cleanup: () => [shop, sketch].forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })) }
+}
+
+await check("an archived app is not offered in the menu, and one started again after the archive is", async () => {
+  screen.reset()
+  const { me, other, cleanup } = archivedPair()
+  try {
+    const hidden = await createAppSwitcher({ chooserUrl: null, self: 1, editors: () => [me, other] }).list()
+    assert.deepEqual(hidden.apps, [], "an archived editor was offered")
+    // Started from a terminal after the archive: a use, so it is back.
+    const again = { ...other, startedAt: 2000 }
+    const shown = await createAppSwitcher({ chooserUrl: null, self: 1, editors: () => [me, again] }).list()
+    assert.deepEqual(shown.apps.map((row) => row.target), [other.url])
+  } finally {
+    cleanup()
+  }
+})
+
+await check("the editor you are in keeps its own row in its menu when its app is archived", async () => {
+  screen.reset()
+  const { me, other, cleanup } = archivedPair()
+  try {
+    // The start screen leaves an archived app out of the rows it sends.
+    screen.body = { apps: [{ port: 4200, url: "http://127.0.0.1:4200", title: "Docs site", projectRoot: "/work/docs" }] }
+    const answer = await createAppSwitcher({ chooserUrl: CHOOSER, self: 1, editors: () => [me, other] }).list()
+    assert.deepEqual(answer.apps.map((row) => `${row.kind} ${row.port}`), ["app 4200", "app 3000"])
+    const own = answer.apps.at(-1)
+    assert.equal(own.projectRoot, me.projectRoot)
+    assert.equal(own.target, null, "its own row is a link to the page it is on")
+  } finally {
+    cleanup()
+  }
+})
+
+await check("the agent panel's list leaves an archived editor out", async () => {
+  const { me, other, cleanup } = archivedPair()
+  try {
+    const all = createEditorDirectory({ editors: () => [me, other], deskNames: () => ({}), rememberedPorts: () => [] })
+    assert.deepEqual(all.list(), [], "an archived editor is still in the panel's list")
+    const again = createEditorDirectory({ editors: () => [me, { ...other, startedAt: 2000 }], deskNames: () => ({}), rememberedPorts: () => [] })
+    assert.deepEqual(again.list().map((editor) => editor.proxyPort), [other.proxyPort])
+    // A record that cannot be read hides nothing.
+    const unread = createEditorDirectory({ editors: () => [me], deskNames: () => ({}), archived: () => { throw new Error("EACCES") } })
+    assert.equal(unread.list().length, 1)
+  } finally {
+    cleanup()
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

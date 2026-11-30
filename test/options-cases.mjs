@@ -2038,6 +2038,311 @@ async function owedRenderCase(surface) {
   delete window.__STORE
 }
 
+/**
+ * An outside agent's options on the page (`src/annotations/options.ts`), a
+ * different "options" from the rest of this file: the bar `propose_options`
+ * puts beside an element.
+ *
+ * The claims: pointing at an option previews it and leaving puts the page
+ * back exactly as it was; a click keeps it as ordinary edits on one undo step;
+ * None, Escape and a newer proposal withdraw it; the keyboard reaches every
+ * part; the bar sits beside the element, never over it, and is hidden with the
+ * editor. Runs last, in a page of its own.
+ */
+async function agentOptionsCases() {
+  console.log("\nAn agent's options on the page")
+  const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
+  const dom = new JSDOM(
+    `<!doctype html><html><head></head><body>
+      <main id="app"><section class="card" id="card" style="padding: 10px; color: red !important">Plans</section><input id="field"></main>
+    </body></html>`,
+    { pretendToBeVisual: true, url: "http://localhost:3458/pricing" }
+  )
+  const { window } = dom
+  window.document.elementsFromPoint = () => []
+  /** Where the card is on screen; a case moves it. */
+  let cardBox = { top: 200, bottom: 240, left: 40, right: 340 }
+  window.Element.prototype.getBoundingClientRect = function box() {
+    const at = this.id === "card" ? cardBox : { top: 0, bottom: 40, left: 0, right: 100 }
+    return { ...at, x: at.left, y: at.top, width: at.right - at.left, height: at.bottom - at.top }
+  }
+  window.Element.prototype.scrollIntoView = function scrollIntoView() {}
+  // jsdom lays nothing out: the bar measures as the real one does, 36px tall.
+  Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", { get() { return this.classList.contains("de-agent-options") ? 36 : 0 } })
+  Object.defineProperty(window.HTMLElement.prototype, "offsetWidth", { get() { return this.classList.contains("de-agent-options") ? 280 : 0 } })
+  Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true })
+  Object.defineProperty(window, "innerHeight", { value: 800, configurable: true })
+  globalThis.DOMMatrixReadOnly ??= class {
+    constructor() {
+      this.m41 = 0
+      this.m42 = 0
+    }
+  }
+  for (const key of [
+    "window", "document", "navigator", "Node", "Element", "HTMLElement", "SVGElement", "SVGSVGElement", "Event",
+    "CustomEvent", "MouseEvent", "KeyboardEvent", "PointerEvent", "FocusEvent", "requestAnimationFrame",
+    "cancelAnimationFrame", "getComputedStyle", "localStorage",
+  ]) {
+    Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+  }
+  window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
+  globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
+  globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) })
+
+  const { build } = await import("esbuild")
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export * from "./src/annotations/options"
+        export { createContext } from "./src/core/context"
+        export { getState, setState } from "./src/core/store"
+        export { edits, resetJournalForTest } from "./src/annotations/journal"
+        export { canUndo, undo, resetHistory } from "./src/core/history"
+        export { optionsCss } from "./src/core/css/options"
+      `,
+      resolveDir: PACKAGE_DIR,
+      loader: "ts",
+    },
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    write: false,
+    logLevel: "silent",
+  })
+  const ui = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`)
+
+  const toasts = []
+  const bridge = {
+    store: { setActiveTool() {} },
+    elementInfo: (element) => ({ tagName: element.tagName.toLowerCase(), componentName: "PriceCard", filePath: "/work/pricing/src/PriceCard.tsx", lineNumber: 4, columnNumber: 2, stack: [] }),
+    async elementSourceAsync() {
+      return null
+    },
+    async discoverFile() {
+      return null
+    },
+    send() {},
+    subscribe: () => () => {},
+    toast(message) {
+      toasts.push(message)
+    },
+  }
+  window.__DESIGNLAYER_BRIDGE__ = bridge
+  const context = ui.createContext(bridge, { overlay: null, toolbar: null, left: null, right: null })
+
+  const card = () => window.document.getElementById("card")
+  const bar = () => window.document.querySelector(".de-agent-options")
+  const option = (index) => bar().querySelector(`[data-de-option="${index}"]`)
+  const none = () => bar().querySelector(".de-agent-option--none")
+  const key = (target, name) => target.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }))
+  const point = (target, type) => target.dispatchEvent(new window.Event(type, { bubbles: false }))
+
+  const PROPOSAL = {
+    kind: "propose",
+    selector: "#card",
+    change: "chg-1-abc",
+    options: [
+      { name: "Roomy", styles: { padding: "24px", gap: "16px" } },
+      { name: "Compact", styles: { padding: "8px", color: "blue" } },
+    ],
+  }
+
+  function reset() {
+    ui.resetOptionsForTest()
+    ui.resetJournalForTest()
+    ui.resetHistory()
+    ui.setState({ selection: [], chromeHidden: false, canvasView: false, interactive: false })
+    card().setAttribute("style", "padding: 10px; color: red !important")
+    cardBox = { top: 200, bottom: 240, left: 40, right: 340 }
+    toasts.length = 0
+    window.document.activeElement?.blur?.()
+  }
+
+  await checkAsync("a proposal is read only in a shape the bar can show", () => {
+    assert.ok(ui.readProposal(PROPOSAL))
+    assert.equal(ui.readProposal({ ...PROPOSAL, options: PROPOSAL.options.slice(0, 1) }), null)
+    assert.equal(ui.readProposal({ ...PROPOSAL, options: [{ name: "X", styles: { "color;x": "red" } }, PROPOSAL.options[1]] }), null)
+    assert.equal(ui.readProposal({ ...PROPOSAL, options: [{ name: "X", styles: { color: "red; top: 0" } }, PROPOSAL.options[1]] }), null)
+    assert.equal(ui.readProposal({ ...PROPOSAL, selector: "" }), null)
+  })
+
+  await checkAsync("the bar is chrome on one line: the label, each option, a rule and None", async () => {
+    reset()
+    const events = []
+    const listen = (event) => events.push(event.detail)
+    window.addEventListener(ui.OPTIONS_EVENT, listen)
+    const answer = ui.showOptions(context, PROPOSAL)
+    const node = bar()
+    assert.ok(node, "no bar")
+    assert.ok(node.hasAttribute("data-designlayer"), "the bar is not chrome")
+    assert.equal(node.getAttribute("role"), "toolbar")
+    assert.deepEqual([...node.children].map((child) => child.textContent), ["Your agent’s options", "Roomy", "Compact", "", "None"])
+    assert.equal(ui.getState().selection[0]?.element, card(), "the element the options are for is not selected")
+    assert.equal(ui.pendingOptions("chg-1-abc"), 2)
+    assert.deepEqual(events, [{ changeId: "chg-1-abc", count: 2 }])
+    none().click()
+    assert.deepEqual(await answer, { picked: null, edit: null, reason: "dismissed" })
+    assert.deepEqual(events.at(-1), { changeId: "chg-1-abc", count: 0 })
+    assert.equal(bar(), null)
+    window.removeEventListener(ui.OPTIONS_EVENT, listen)
+  })
+
+  await checkAsync("it sits above the element, below it when there is no room above, and never over it", async () => {
+    reset()
+    void ui.showOptions(context, PROPOSAL)
+    assert.equal(bar().style.top, `${200 - 36 - 8}px`)
+    assert.equal(bar().style.left, "40px")
+    ui.resetOptionsForTest()
+    cardBox = { top: 20, bottom: 60, left: 1100, right: 1190 }
+    void ui.showOptions(context, PROPOSAL)
+    assert.equal(bar().style.top, `${60 + 8}px`, "no room above, and the bar did not drop below the element")
+    assert.equal(bar().style.left, `${1200 - 280 - 8}px`, "the bar ran off the right edge")
+    ui.resetOptionsForTest()
+  })
+
+  await checkAsync("pointing at an option previews it, and leaving puts back exactly what was there", async () => {
+    reset()
+    const answer = ui.showOptions(context, PROPOSAL)
+    point(option(0), "pointerenter")
+    assert.equal(card().style.getPropertyValue("padding"), "24px")
+    assert.equal(card().style.getPropertyValue("gap"), "16px")
+    assert.ok(option(0).hasAttribute("data-de-previewing"))
+    point(option(0), "pointerleave")
+    point(option(1), "pointerenter")
+    assert.equal(card().style.getPropertyValue("padding"), "8px")
+    assert.equal(card().style.getPropertyValue("gap"), "", "the first option's gap stayed under the second")
+    assert.equal(card().style.getPropertyValue("color"), "blue", "an option did not preview over the page's own !important")
+    point(option(1), "pointerleave")
+    assert.equal(card().style.getPropertyValue("padding"), "10px")
+    assert.equal(card().style.getPropertyValue("color"), "red")
+    assert.equal(card().style.getPropertyPriority("color"), "important", "the page's own !important was lost")
+    assert.equal(ui.edits().length, 0, "a preview became an edit")
+    assert.equal(ui.canUndo(), false, "a preview took a place on the undo timeline")
+    none().click()
+    await answer
+  })
+
+  await checkAsync("a click keeps the option: one edit per property, on one undo step, and the answer lists them", async () => {
+    reset()
+    card().setAttribute("style", "padding: 10px")
+    const answer = ui.showOptions(context, PROPOSAL)
+    point(option(0), "pointerenter")
+    option(0).click()
+    const result = await answer
+    assert.equal(result.picked, "Roomy")
+    assert.equal(result.reason, null)
+    assert.deepEqual(result.edit.map((change) => [change.property, change.to]), [["padding", "24px"], ["gap", "16px"]])
+    assert.equal(result.edit[0].from, "10px", "the edit's from is the preview, not the page's own value")
+    assert.deepEqual(ui.edits().map((edit) => [edit.property, edit.to]), [["padding", "24px"], ["gap", "16px"]])
+    assert.equal(card().style.getPropertyValue("padding"), "24px")
+    assert.equal(bar(), null)
+    ui.undo()
+    assert.equal(card().style.getPropertyValue("padding"), "10px", "one undo did not take the whole option back")
+    assert.equal(ui.edits().length, 0)
+    assert.equal(ui.canUndo(), false, "the option took more than one undo step")
+  })
+
+  await checkAsync("None withdraws the preview and records nothing", async () => {
+    reset()
+    const answer = ui.showOptions(context, PROPOSAL)
+    point(option(1), "pointerenter")
+    none().click()
+    assert.deepEqual(await answer, { picked: null, edit: null, reason: "dismissed" })
+    assert.equal(card().style.getPropertyValue("padding"), "10px")
+    assert.equal(ui.edits().length, 0)
+  })
+
+  await checkAsync("newer options replace the bar, and the first proposal hears it was replaced", async () => {
+    reset()
+    const first = ui.showOptions(context, PROPOSAL)
+    point(option(0), "pointerenter")
+    const second = ui.showOptions(context, { ...PROPOSAL, change: null })
+    assert.deepEqual(await first, { picked: null, edit: null, reason: "replaced" })
+    assert.equal(window.document.querySelectorAll(".de-agent-options").length, 1)
+    assert.equal(card().style.getPropertyValue("padding"), "10px", "the replaced bar left its preview behind")
+    none().click()
+    await second
+  })
+
+  await checkAsync("an element that is not on the page is said, and no bar shows", async () => {
+    reset()
+    const result = await ui.showOptions(context, { ...PROPOSAL, selector: "#nowhere" })
+    assert.deepEqual(result, { picked: null, edit: null, reason: "not-found" })
+    assert.match(toasts.at(-1), /not on this page/)
+    assert.equal(bar(), null)
+  })
+
+  await checkAsync("the bar takes focus, arrows move and preview, Enter keeps", async () => {
+    reset()
+    const answer = ui.showOptions(context, PROPOSAL)
+    assert.equal(window.document.activeElement, bar(), "the bar is not reachable from the keyboard at once")
+    key(bar(), "ArrowRight")
+    assert.equal(window.document.activeElement, option(0))
+    assert.equal(card().style.getPropertyValue("padding"), "24px", "an arrow onto an option did not preview it")
+    key(option(0), "ArrowRight")
+    assert.equal(window.document.activeElement, option(1))
+    assert.equal(card().style.getPropertyValue("padding"), "8px")
+    key(option(1), "ArrowRight")
+    assert.equal(window.document.activeElement, none())
+    assert.equal(card().style.getPropertyValue("padding"), "10px", "None previews nothing")
+    key(none(), "ArrowRight")
+    assert.equal(window.document.activeElement, option(0), "the arrows do not wrap")
+    key(option(0), "Enter")
+    assert.equal((await answer).picked, "Roomy")
+  })
+
+  await checkAsync("Escape withdraws, and the editor's own Escape does not also run", async () => {
+    reset()
+    let heard = 0
+    const listener = () => (heard += 1)
+    window.addEventListener("keydown", listener)
+    const answer = ui.showOptions(context, PROPOSAL)
+    key(bar(), "ArrowRight")
+    key(option(0), "Escape")
+    window.removeEventListener("keydown", listener)
+    assert.equal((await answer).reason, "dismissed")
+    assert.equal(heard, 0, "the Escape reached the editor's keymap too")
+    assert.equal(card().style.getPropertyValue("padding"), "10px")
+  })
+
+  await checkAsync("the bar never takes focus from a field the designer is typing in", async () => {
+    reset()
+    const field = window.document.getElementById("field")
+    field.focus()
+    void ui.showOptions(context, PROPOSAL)
+    assert.equal(window.document.activeElement, field)
+    ui.resetOptionsForTest()
+  })
+
+  await checkAsync("hiding the editor hides the bar and its preview; showing it brings the bar back", async () => {
+    reset()
+    const answer = ui.showOptions(context, PROPOSAL)
+    point(option(0), "pointerenter")
+    ui.setState({ chromeHidden: true })
+    assert.equal(bar().hidden, true)
+    assert.equal(card().style.getPropertyValue("padding"), "10px", "a preview stayed on a page the editor handed back")
+    point(option(0), "pointerenter")
+    assert.equal(card().style.getPropertyValue("padding"), "10px", "a hidden bar previewed")
+    ui.setState({ chromeHidden: false })
+    assert.equal(bar().hidden, false)
+    ui.setState({ canvasView: true })
+    assert.equal(bar().hidden, true, "the board opened over a bar that stayed up")
+    ui.setState({ canvasView: false })
+    none().click()
+    await answer
+    await settle()
+  })
+
+  await checkAsync("the stylesheet draws a floating card that fades in, and only fades under reduced motion", () => {
+    const css = ui.optionsCss
+    assert.match(css, /\.de-agent-options \{[^}]*position: fixed/)
+    assert.match(css, /\.de-agent-options \{[^}]*animation: de-agent-options-arrive/)
+    assert.match(css, /\.de-agent-options\[hidden\] \{ display: none; \}/)
+    assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.de-agent-options \{ animation-name: de-agent-options-fade; \}/)
+    assert.match(css, /\.de-agent-option:focus-visible \{ box-shadow: inset/)
+  })
+}
+
 const inventory = await inventoryCases()
 prototypeCases(inventory)
 await sourceDefaultCases()
@@ -2049,6 +2354,7 @@ controlsPaneCases(surface)
 await owedRenderCase(surface)
 await controlDefaultCases(surface)
 await storeLoadCases()
+await agentOptionsCases()
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

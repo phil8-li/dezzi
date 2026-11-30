@@ -40,6 +40,28 @@
  * the `--dev` case, where there is exactly one app and no chooser to move
  * between apps with, so a bucket per app would be a distinction with nothing on
  * either side of it.
+ *
+ * ## Why the project, now, and not the URL
+ *
+ * The port turned out to be the wrong half to file by. A dev script edited to
+ * another port, or a port taken by something else on the next start, moved the
+ * app and left its notes under the old address, out of sight; and the next
+ * folder served on that old port opened with them pinned over its own page.
+ * The project folder is what the notes are about. The server sends it as
+ * `config.app.project`, a hash of the real folder (the page is never told the
+ * path), and that names the bucket whenever it is present. The URL rule above
+ * still decides for a server that does not send one.
+ *
+ * Copies of one template are two folders, so they are still two projects: the
+ * argument against the package name holds. Two apps served from ONE folder
+ * (a front end and its agent server) now share notes, which is what "notes
+ * belong to the project" means.
+ *
+ * Notes written before this were filed by URL. `adoptFormerScopes` copies them
+ * into the project's bucket once, from the addresses the server names
+ * (`config.app.formerUrls`: the app's address now, and old ones no other folder
+ * used), and leaves the old copies where they are, so a build that still files
+ * by URL keeps finding them.
  */
 
 import { config } from "./config"
@@ -55,9 +77,31 @@ import { config } from "./config"
  * that matters here — the port survives either way.
  */
 export function appScope(): string {
-  const url = config.app.url
-  if (!url) return "app"
+  if (config.app.project) return config.app.project
+  return urlScope(config.app.url) ?? "app"
+}
+
+function urlScope(url: string | null): string | null {
+  if (!url) return null
   return url.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+}
+
+/**
+ * The URL-shaped scopes this project's notes may sit under from before they
+ * were filed by project, or none when the bucket is not a project's. Only the
+ * addresses the server vouches for: the app's address now, whose notes this
+ * page showed before, and the old ones no other folder is recorded on
+ * (runtime/editor-ports.mjs `notePortsFor`).
+ */
+export function formerScopes(): string[] {
+  if (!config.app.project) return []
+  const scopes = config.app.formerUrls.map(urlScope).filter((scope): scope is string => scope !== null)
+  return [...new Set(scopes)].filter((scope) => scope !== config.app.project)
+}
+
+/** `appScopedKey`, under one of `formerScopes()`. */
+export function formerScopedKeys(prefix: string): string[] {
+  return formerScopes().map((scope) => `${prefix}${scope}:${window.location.pathname}`)
 }
 
 /**
@@ -207,6 +251,8 @@ function stamp(): number {
 const pending = new Map<string, StorageEntry>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let flushOnHide = false
+// Whether this page has merged the machine copy of notes yet (`hydrateScoped`).
+let machineCopyRead = false
 
 function record(key: string, value: string | null): void {
   if (!isSyncedKey(key)) return
@@ -403,6 +449,7 @@ export async function hydrateScoped(wait = HYDRATE_WAIT): Promise<void> {
   }
 
   writeMeta(meta)
+  machineCopyRead = true
   for (const entry of upload) pending.set(entry.key, entry)
   if (upload.length > 0) void flushScoped()
 }
@@ -422,6 +469,98 @@ function removeLocal(key: string): void {
     window.localStorage.removeItem(key)
   } catch {
     // Same bargain as writing.
+  }
+}
+
+/**
+ * Copies notes filed under this project's old addresses into its bucket, once:
+ * only while the bucket has never been written in this origin, nor arrived
+ * from the machine copy.
+ *
+ * The copy is stamped as the oldest possible change, as `hydrateScoped` stamps
+ * an old origin's notes on their first trip. A boot whose machine copy did not
+ * arrive in time finds the bucket empty here even when another origin filled
+ * it; a fresh stamp would then replace that origin's notes everywhere, and
+ * this one loses to them instead, on the server now and here on the next boot.
+ *
+ * A copy, not a move like `adoptUnscoped`: the old keys belong to an address,
+ * and an older build, or another browser on that build, still reads them
+ * there. They cannot leak into another project, because only this project's
+ * former addresses are read.
+ *
+ * Several old addresses (the app moved more than once) are joined into one
+ * list by note `id`, the first copy of a note kept. A value that is not a list
+ * is not notes and is skipped.
+ *
+ * Only after this page read the machine copy (`hydrateScoped` got through).
+ * Without it an empty bucket proves nothing: another origin may have filled it
+ * on the server, and the first note added here would write the copy over that
+ * origin's list with a fresh stamp. The next boot tries again.
+ *
+ * A bucket is adopted once per origin, for good: the decision is written to
+ * `ADOPTED_KEY`, which is never pruned, because the tombstone in the meta that
+ * also says "written" is dropped past `MAX_TOMBSTONES`, and a cleared bucket
+ * would then fill from the old address again.
+ */
+export function adoptFormerScopes(formerKeys: string[], key: string): void {
+  if (formerKeys.length === 0 || !machineCopyRead) return
+  const adopted = readAdopted()
+  if (adopted[key] !== undefined) return
+  if (readStored(key) !== null || readMeta()[key] !== undefined) {
+    writeAdopted({ ...adopted, [key]: 1 })
+    return
+  }
+  const seen = new Set<string>()
+  const joined: unknown[] = []
+  for (const formerKey of formerKeys) {
+    const raw = readStored(formerKey)
+    if (raw === null) continue
+    let list: unknown
+    try {
+      list = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      const id = item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string" ? (item as { id: string }).id : JSON.stringify(item)
+      if (seen.has(id)) continue
+      seen.add(id)
+      joined.push(item)
+    }
+  }
+  if (joined.length === 0) return
+  const value = JSON.stringify(joined)
+  setLocal(key, value)
+  const meta = readMeta()
+  meta[key] = 1
+  writeMeta(meta)
+  pending.set(key, { key, value, updatedAt: 1, deleted: false })
+  if (flushTimer === null) flushTimer = setTimeout(() => flushScoped(), FLUSH_DELAY)
+  writeAdopted({ ...adopted, [key]: 1 })
+}
+
+/**
+ * The project buckets this origin has adopted old notes into, or found already
+ * written (`adoptFormerScopes`). Not a synced key: it describes this origin's
+ * localStorage, and another origin learns the same from the machine copy.
+ */
+const ADOPTED_KEY = "designlayer.adopted"
+
+function readAdopted(): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(ADOPTED_KEY) ?? "{}")
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, number>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeAdopted(adopted: Record<string, number>): void {
+  try {
+    window.localStorage.setItem(ADOPTED_KEY, JSON.stringify(adopted))
+  } catch {
+    // Without it the meta's stamp still guards the bucket until it is pruned.
   }
 }
 

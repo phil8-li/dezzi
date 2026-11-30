@@ -28,6 +28,8 @@
  */
 
 import { editElement, editRecord, edits, removeEdit } from "../annotations/journal"
+import { previewIsWriters } from "../annotations/landing"
+import type { EditRecord } from "../annotations/types"
 import { DELETED_ATTRIBUTE } from "./dom"
 import type { LayerElement } from "./types"
 
@@ -49,15 +51,21 @@ function displayHeldByAnotherRow(element: LayerElement): string | null {
  * element is still in the page, marked and hidden, so undoing it means taking
  * the mark off rather than restoring a value.
  */
+/**
+ * Take a deletion's preview off: the mark goes, and the element shows again
+ * unless another row still hides it. False when it was not marked.
+ */
+export function unhideDeleted(element: LayerElement): boolean {
+  if (!element.hasAttribute(DELETED_ATTRIBUTE)) return false
+  element.removeAttribute(DELETED_ATTRIBUTE)
+  const held = displayHeldByAnotherRow(element)
+  if (held) element.style.setProperty("display", held)
+  else element.style.removeProperty("display")
+  return true
+}
+
 function revertPreview(element: LayerElement, property: string, from: string): boolean {
-  if (property === "remove") {
-    if (!element.hasAttribute(DELETED_ATTRIBUTE)) return false
-    element.removeAttribute(DELETED_ATTRIBUTE)
-    const held = displayHeldByAnotherRow(element)
-    if (held) element.style.setProperty("display", held)
-    else element.style.removeProperty("display")
-    return true
-  }
+  if (property === "remove") return unhideDeleted(element)
   /*
    * An attribute row's `from` is the writer's `attributeWord`: "" for an
    * attribute that was absent, "true" for an empty one. Absent comes back
@@ -84,16 +92,43 @@ function revertPreview(element: LayerElement, property: string, from: string): b
 }
 
 /**
+ * Take a sent edit's preview off, where it is provably still the writer's,
+ * and write nothing in its place: the page then shows what the code gives.
+ * An inline value that may be the code's own (`previewIsWriters`) stays, and
+ * so do text, class, icon and attribute previews, which are the DOM itself
+ * and could only be taken back by writing `from`.
+ */
+function takePreviewOff(element: LayerElement, record: EditRecord): void {
+  if (record.property === "remove") {
+    unhideDeleted(element)
+    return
+  }
+  if (["class", "icon", "text", "reorder"].includes(record.property) || record.property.startsWith("attribute:")) return
+  if (!previewIsWriters(record)) return
+  const style = element.style
+  if (style.getPropertyValue(record.property) === record.to) style.removeProperty(record.property)
+}
+
+/**
  * Drop one row and put its preview back. False when no row has that id.
  *
  * The preview reverts before the row leaves, so the element the journal holds
  * is still the one to write on.
+ *
+ * BEFORE A SEND it writes `from` back. Once a send carried the row, `from` is
+ * a value the code may no longer give: the agent may have landed the change,
+ * and writing the old value inline would hide what the source says behind a
+ * stale preview. So a sent row with no landing has its preview taken off
+ * (`takePreviewOff`), never `from` written; one whose landing was checked has
+ * no preview left, and the page stays as it is. Without this a rejected row's
+ * ✕ left the refused value on the page until a reload.
  */
 export function withdrawEdit(id: string): boolean {
   const record = editRecord(id)
   if (!record) return false
   const element = editElement(id)
-  if (element) revertPreview(element, record.property, record.from)
+  if (element && !record.sentAt) revertPreview(element, record.property, record.from)
+  else if (element && element.isConnected && !record.landing) takePreviewOff(element, record)
   removeEdit(id)
   return true
 }

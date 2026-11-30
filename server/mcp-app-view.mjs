@@ -269,7 +269,9 @@ function designLayerView(boot) {
     clearTimeout(namedTimer)
     state.awaitingNamed = false
     var data = result && result.structuredContent
-    if (!data || typeof data !== "object") {
+    // A refused call carries only its launch status: it names no editor, so
+    // the frame stays on what it showed.
+    if (!data || typeof data !== "object" || result.isError) {
       plan()
       return
     }

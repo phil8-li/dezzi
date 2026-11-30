@@ -22,6 +22,7 @@ import { listEditors } from "../runtime/editor-registry.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { lastPage, portOfUrl, rememberPage } from "../runtime/last-pages.mjs"
 import { readDeskNames } from "../runtime/mac-desk.mjs"
+import { archiveFilter } from "../runtime/prototypes.mjs"
 import { isPlainObject } from "./library-common.mjs"
 
 // The chooser's own scan is the floor: it probes every candidate port
@@ -112,7 +113,21 @@ export function createAppSwitcher({
   editors = listEditors,
   /** The Mac app's tab names, read on every list so a rename shows the next time the menu opens. */
   deskNames = readDeskNames,
+  /**
+   * Whether a registry entry is an archived prototype (runtime/prototypes.mjs),
+   * made once per list. An archived app is out of this menu as it is out of
+   * the start screen's list, which already leaves it out of the rows it sends.
+   */
+  archived = archiveFilter,
 } = {}) {
+  const hiddenBy = () => {
+    try {
+      return archived()
+    } catch {
+      return () => false
+    }
+  }
+
   /**
    * Every OTHER editor running right now, as rows.
    *
@@ -129,8 +144,9 @@ export function createAppSwitcher({
       return []
     }
     const names = deskNames()
+    const hidden = hiddenBy()
     return running
-      .filter((entry) => entry && entry.pid !== self)
+      .filter((entry) => entry && entry.pid !== self && !hidden(entry))
       .map((entry) => editorRow(entry, names))
       .filter((row) => row.target)
   }
@@ -141,6 +157,18 @@ export function createAppSwitcher({
     } catch {
       return null
     }
+  }
+
+  /*
+   * The app you are in, when it is archived. The start screen leaves an
+   * archived app out of the rows it sends, but the menu marks the app you are
+   * in by its row, and the editor you are in is never hidden from itself.
+   */
+  const ownArchivedRow = (apps) => {
+    const own = ownEntry()
+    if (!own || apps.some((row) => row.port === own.appPort) || !hiddenBy()(own)) return []
+    const names = deskNames()
+    return [{ ...editorRow(own, names), kind: "app", target: null }]
   }
 
   return {
@@ -222,7 +250,8 @@ export function createAppSwitcher({
          * same server with different spellings of loopback.
          */
         const taken = new Set(running.map((row) => row.port))
-        return { apps: [...running, ...scanned.filter((row) => !taken.has(row.port))] }
+        const apps = [...running, ...scanned.filter((row) => !taken.has(row.port))]
+        return { apps: [...apps, ...ownArchivedRow(apps)] }
       } catch (error) {
         return running.length
           ? { apps: running }

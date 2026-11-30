@@ -111,6 +111,9 @@ function listen(win: Window): void {
   for (const frame of win.document.querySelectorAll("iframe, frame")) adopt(frame)
 }
 
+/** Rows a key handed over by the desk never runs; see `onMessage`. */
+const RELAY_REFUSED = new Set(["notes.send"])
+
 /**
  * A key the Mac app's shell heard and handed over.
  *
@@ -119,7 +122,9 @@ function listen(win: Window): void {
  * exactly as it would a key typed here, under the same gates: ⌘. from
  * anywhere, every other row only while the editor is shown. Rows the canvas
  * owns (Escape, Enter, Tab, Delete, the arrows) are not answered: on the strip
- * those keys are the strip's.
+ * those keys are the strip's. Nor is ⌘↵ (`notes.send`): a send starts work in
+ * the designer's name, so it comes only from a key typed in the editor, never
+ * from a message, and on the desk page ⌘↵ is the desk's.
  */
 function onMessage(event: MessageEvent): void {
   if (window.parent === window || event.source !== window.parent) return
@@ -137,7 +142,7 @@ function onMessage(event: MessageEvent): void {
     altKey: key.altKey === true,
   })
   const shortcut = everywhereShortcut(press) ?? shortcutFor(press, getState().chromeHidden)
-  if (shortcut) runCommand(shortcut.command)
+  if (shortcut && !RELAY_REFUSED.has(shortcut.command)) runCommand(shortcut.command)
 }
 
 export function installWayBack(): void {

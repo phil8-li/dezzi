@@ -239,6 +239,55 @@ const GRID_TRACKS: Record<string, string> = {
 const FONT_WEIGHT_PATTERN =
   "^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\\[(?:[1-9]\\d{0,2}|1000|number:var\\(--[\\w-]+\\))\\])$"
 
+/**
+ * Every stem a Tailwind colour utility sits on, and what its colour sets.
+ *
+ * `property` is what `propertyForClass` answers. `declares` is what the
+ * compiled rule writes, for the stylesheet check in `colorEvidence`. Gradient
+ * stops answer `background-image`, the property they end up in, which is also
+ * how `options/scopes.ts` files them. Divide and placeholder colour something
+ * other than the element itself (its children's borders, its
+ * `::placeholder`), so they answer a name of their own that no edit of the
+ * element's own colour will ever match.
+ *
+ * `notColor` are first words of a multi-word name that make it something else
+ * on that stem: `border-t-red-500` is a top border colour, `bg-gradient-to-r`
+ * a gradient, `ring-offset-2` an offset.
+ */
+const COLOR_STEMS: Record<string, { property: string; declares: string[]; notColor: string[] }> = {
+  text: { property: "color", declares: ["color"], notColor: ["shadow", "opacity", "align", "size"] },
+  bg: {
+    property: "background-color",
+    declares: ["background-color", "background"],
+    notColor: [
+      "gradient", "linear", "radial", "conic", "no", "repeat", "blend", "clip", "origin", "size",
+      "position", "image", "left", "right", "top", "bottom", "center", "opacity", "none", "fixed",
+      "local", "scroll", "auto", "cover", "contain",
+    ],
+  },
+  border: {
+    property: "border-color",
+    declares: ["border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-inline-color", "border-block-color"],
+    notColor: ["t", "r", "b", "l", "x", "y", "s", "e", "bs", "be", "spacing", "opacity", "solid", "dashed", "dotted", "double", "hidden", "none"],
+  },
+  fill: { property: "fill", declares: ["fill"], notColor: ["none", "opacity", "rule"] },
+  stroke: { property: "stroke", declares: ["stroke"], notColor: ["none", "opacity", "linecap", "linejoin", "dash"] },
+  ring: { property: "--tw-ring-color", declares: ["--tw-ring-color"], notColor: ["offset", "inset", "opacity"] },
+  outline: { property: "outline-color", declares: ["outline-color"], notColor: ["offset", "none", "solid", "dashed", "dotted", "double", "hidden", "opacity"] },
+  decoration: {
+    property: "text-decoration-color",
+    declares: ["text-decoration-color"],
+    notColor: ["from", "solid", "double", "dotted", "dashed", "wavy", "auto", "clone", "slice", "skip", "opacity"],
+  },
+  from: { property: "background-image", declares: ["--tw-gradient-from"], notColor: [] },
+  via: { property: "background-image", declares: ["--tw-gradient-via"], notColor: [] },
+  to: { property: "background-image", declares: ["--tw-gradient-to"], notColor: [] },
+  divide: { property: "divide-color", declares: ["border-color"], notColor: ["x", "y", "opacity", "solid", "dashed", "dotted", "double", "none", "reverse"] },
+  placeholder: { property: "placeholder-color", declares: ["color"], notColor: ["opacity", "shown"] },
+  caret: { property: "caret-color", declares: ["caret-color"], notColor: [] },
+  accent: { property: "accent-color", declares: ["accent-color"], notColor: [] },
+}
+
 /** Prefix stems that need a stem-plus-value class, e.g. `gap` -> `gap-2`. */
 const SCALARS: Record<
   string,
@@ -333,7 +382,101 @@ function colorWords(): string {
  * `ring-2`, `outline-none`, `stroke-2` and `border` must survive a recolour.
  */
 function colorClass(stem: string): string {
-  return `^${stem}-(\\[(#|rgb|hsl|oklch|var).*\\]|${colorWords()})$`
+  return `^${stem}-(\\[(#|rgb|hsl|oklch|var).*\\]|${colorWords()}|${customColorName(stem)})$`
+}
+
+/**
+ * A project colour the palette list does not name: `text-lumi-on-surface`.
+ *
+ * Only a MULTI-word name, and only when its first word is not one that makes
+ * the class something else on this stem (`COLOR_STEMS[stem].notColor`). A
+ * single word is left alone because `text-balance`, `bg-cover` and
+ * `decoration-wavy` look exactly like `text-brand`; the stylesheet check in
+ * `propertyForClass` is what recognises a one-word colour. The known misses:
+ * a multi-word custom font size (`text-display-large`) reads as a colour when
+ * the page's stylesheets cannot be read, and a one-word custom colour is
+ * missed in the same case.
+ */
+function customColorName(stem: string): string {
+  const notColor = COLOR_STEMS[stem]?.notColor ?? []
+  const guard = notColor.length ? `(?!(?:${notColor.join("|")})(?:-|\\/|$))` : ""
+  return `${guard}[a-z][a-z0-9]*(?:-[a-z0-9]+)+(?:\\/\\d+)?`
+}
+
+/** `text-lumi-on-surface` → the `text` entry of `COLOR_STEMS`. */
+function colorStemOf(cls: string): { stem: string; property: string; declares: string[] } | null {
+  const dash = cls.indexOf("-")
+  if (dash <= 0) return null
+  const stem = cls.slice(0, dash)
+  const entry = COLOR_STEMS[stem]
+  return entry ? { stem, property: entry.property, declares: entry.declares } : null
+}
+
+/*
+ * What the page's own stylesheets say a class sets: base utility -> the
+ * properties its rules declare. Rebuilt when the sheet count changes or after
+ * a second, because a dev server swaps sheets on every hot update and this is
+ * asked once per class while a brief is written.
+ */
+let declaredIndex: Map<string, Set<string>> | null = null
+let declaredAt = 0
+let declaredSheets = -1
+
+function collectRules(rules: CSSRuleList, into: Map<string, Set<string>>): void {
+  for (const rule of Array.from(rules)) {
+    const grouped = (rule as CSSGroupingRule).cssRules
+    if (grouped && !(rule as CSSStyleRule).selectorText) {
+      collectRules(grouped, into)
+      continue
+    }
+    const style = (rule as CSSStyleRule).style
+    const selectors = (rule as CSSStyleRule).selectorText
+    if (!style || !selectors) continue
+    for (const selector of selectors.split(",")) {
+      const match = /^\s*(?::where\(|:is\()?\.((?:\\.|[\w-])+)/.exec(selector)
+      if (!match) continue
+      const base = baseUtility(match[1].replace(/\\(.)/g, "$1"))
+      const declared = into.get(base) ?? new Set<string>()
+      for (let index = 0; index < style.length; index += 1) declared.add(style[index])
+      into.set(base, declared)
+    }
+    if (grouped) collectRules(grouped, into)
+  }
+}
+
+function declaredBy(cls: string): Set<string> | null {
+  if (typeof document === "undefined" || !document.styleSheets) return null
+  const sheets = document.styleSheets
+  const now = Date.now()
+  if (!declaredIndex || sheets.length !== declaredSheets || now - declaredAt > 1000) {
+    const index = new Map<string, Set<string>>()
+    for (const sheet of Array.from(sheets)) {
+      try {
+        collectRules(sheet.cssRules, index)
+      } catch {
+        // A cross-origin sheet hides its rules; it is simply not evidence.
+      }
+    }
+    declaredIndex = index
+    declaredAt = now
+    declaredSheets = sheets.length
+  }
+  return declaredIndex.get(cls) ?? null
+}
+
+/**
+ * The answer the stylesheet gives for a class on a colour stem, or undefined
+ * when it gives none. A rule that writes the stem's colour makes it a colour
+ * class; a rule that writes something else makes it that something else.
+ */
+function colorEvidence(cls: string, stem: { property: string; declares: string[] }): string | null | undefined {
+  const declared = declaredBy(cls)
+  if (!declared || !declared.size) return undefined
+  if (stem.declares.some((property) => declared.has(property))) return stem.property
+  // Tailwind v3 pairs a colour with its own `--tw-*-opacity`; anything else
+  // named `--` is a helper variable and not what the class is for.
+  const plain = Array.from(declared).find((property) => !property.startsWith("--"))
+  return plain ?? null
 }
 
 /**
@@ -509,11 +652,46 @@ export function propertyForClass(className: string): string | null {
   const keyword = keywordIndex.get(cls)
   if (keyword) return keyword
   if (new RegExp(FONT_WEIGHT_PATTERN).test(cls)) return "font-weight"
+  let answer: string | null = null
   for (const [property, pattern] of patterned ?? []) {
-    if (pattern.test(cls)) return property
+    if (pattern.test(cls)) {
+      answer = property
+      break
+    }
   }
+
+  /*
+   * Colour stems the scalar table does not write (`decoration-`, `caret-`,
+   * `from-` …), read by the same rule as the ones it does: a bracketed colour,
+   * a palette or theme word, or a multi-word project colour.
+   */
+  const stem = colorStemOf(cls)
+  if (answer === null && stem && !SCALARS[stem.property]) {
+    if (new RegExp(colorClass(stem.stem)).test(cls)) answer = stem.property
+  }
+
+  /*
+   * The page decides where it can. A colour stem whose class the tables did
+   * not place, or placed only by its name, is checked against the rules the
+   * page loaded: `text-brand` is a colour if a rule writes `color`, and
+   * `text-display-large` is a font size if its rule writes `font-size`. A
+   * class the tables placed on a non-colour property (`text-lg`, `ring-2`
+   * stays unplaced) is not second-guessed.
+   */
+  if (stem && (answer === null || answer === stem.property) && !/^[a-z]+-\[/.test(cls)) {
+    const evidence = colorEvidence(cls, stem)
+    if (evidence === stem.property) return stem.property
+    if (evidence !== undefined && answer === stem.property && !paletteColor(stem.stem, cls)) return evidence
+  }
+  if (answer) return answer
+
   for (const [property, prefix] of prefixed ?? []) {
     if (cls === prefix || cls.startsWith(`${prefix}-`)) return property
   }
   return null
+}
+
+/** A colour from the palette or theme word list, as opposed to a guessed project name. */
+function paletteColor(stem: string, cls: string): boolean {
+  return new RegExp(`^${stem}-(${colorWords()})$`).test(cls)
 }

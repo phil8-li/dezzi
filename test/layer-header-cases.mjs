@@ -9,6 +9,8 @@
  *  - Copy as code puts the element's code on the clipboard and toasts;
  *  - Create component files a note in the Changes outbox, and an instance
  *    offers its main component's path instead;
+ *  - Ask agent opens the passes, then Add a note…, and a pick files one note
+ *    per selected layer with one toast that offers Send;
  *  - More actions is a keyboard menu whose rows run the editor's commands, and
  *    Escape closes it with focus back on the trigger;
  *  - the header is the first thing in the Design tab and does not fold.
@@ -65,6 +67,7 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { installCanvas } from "./src/canvas/index"
       export { getState, setState } from "./src/core/store"
+      export { BUILT_IN_PASSES } from "./src/annotations/passes"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -108,7 +111,7 @@ function scene(html, { info = {}, extra = 0 } = {}) {
     bridge: { elementInfo: (node) => infoFor.get(node) ?? null },
     getState: () => state,
     setState: (patch) => writes.push(patch),
-    toast: (message, kind = "info") => toasts.push({ message, kind }),
+    toast: (message, kind = "info", action) => toasts.push(action ? { message, kind, action } : { message, kind }),
   }
   const context = {
     editor,
@@ -185,6 +188,7 @@ await check("a multi-selection reads N selected and keeps only the menu", () => 
   assert.equal(label(node), "3 selected")
   assert.equal(button(node, "Copy as code"), null)
   assert.equal(button(node, "Create component"), null)
+  assert.ok(button(node, "Ask agent"), "a pass can run on every selected layer")
   assert.ok(button(node, "More actions"))
 })
 
@@ -217,7 +221,8 @@ await check("Create component files a note in the Changes outbox", () => {
   assert.match(notes[0].comment, /^Create a reusable component from this <section>/)
   assert.equal(notes[0].target.tagName, "section")
   assert.equal(notes[0].element, element)
-  assert.match(toasts[0].message, /Changes/)
+  assert.equal(toasts[0].message, "Added “Create component” to Changes")
+  assert.equal(toasts[0].action?.label, "Send", "acknowledged as every preset request is, with Send")
 })
 
 await check("an instance offers its main component's path instead of Create component", async () => {
@@ -234,6 +239,99 @@ await check("an instance offers its main component's path instead of Create comp
   await flush()
   assert.deepEqual(clipboard, ["src/Chip.tsx:12"])
   assert.equal(toasts[0].message, "Copied path to Chip")
+})
+
+/* ---------- Ask agent ---------- */
+
+const askMenuOf = () => window.document.querySelector('.de-layerhead-menu--ask[role="menu"]')
+const askRowNamed = (name) =>
+  [...askMenuOf().querySelectorAll('[role="menuitem"]')].find(
+    (row) => row.querySelector(".de-layerhead-menu-label").textContent === name
+  )
+
+await check("Ask agent sits between Create component and More actions", () => {
+  const node = header(scene("<section><h2>Pro</h2></section>").context)
+  const names = [...node.querySelectorAll(".de-layerhead-actions > button")].map((b) => b.getAttribute("aria-label"))
+  assert.deepEqual(names, ["Copy as code", "Create component", "Ask agent", "More actions"])
+  assert.ok(button(node, "Ask agent").querySelector("svg"), "it draws its glyph")
+})
+
+await check("Ask agent lists the passes, a hairline, then Add a note…", () => {
+  const node = header(scene("<section></section>").context)
+  const trigger = button(node, "Ask agent")
+  assert.equal(trigger.getAttribute("aria-haspopup"), "menu")
+  trigger.click()
+  assert.equal(trigger.getAttribute("aria-expanded"), "true")
+  assert.equal(askMenuOf().getAttribute("aria-label"), "Ask agent")
+  const names = [...askMenuOf().querySelectorAll(".de-layerhead-menu-label")].map((row) => row.textContent)
+  assert.deepEqual(names, ["Polish", "Tidy spacing", "Use design tokens", "Check accessibility", "Improve copy", "Add a note…"])
+  const children = [...askMenuOf().children]
+  assert.equal(children.at(-2).getAttribute("role"), "separator")
+  window.document.body.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }))
+  assert.equal(askMenuOf(), null, "an outside press closes it")
+})
+
+await check("a pass files the pass's prompt as a note and toasts with Send", () => {
+  lib.clearAnnotations()
+  const { context, toasts, element } = scene("<section><h2>Pro</h2></section>")
+  button(header(context), "Ask agent").click()
+  askRowNamed("Polish").click()
+  assert.equal(askMenuOf(), null)
+  const notes = lib.annotations()
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].element, element)
+  assert.equal(notes[0].comment, lib.BUILT_IN_PASSES[0].prompt)
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].message, "Added “Polish” to Changes")
+  assert.equal(toasts[0].action.label, "Send")
+  const sent = []
+  const listen = () => sent.push(true)
+  window.addEventListener("designlayer:send-request", listen)
+  toasts[0].action.onClick()
+  window.removeEventListener("designlayer:send-request", listen)
+  assert.equal(sent.length, 1, "Send asks the Changes tab to send")
+  lib.clearAnnotations()
+})
+
+await check("with several layers selected, one note each and one toast", () => {
+  lib.clearAnnotations()
+  const base = scene('<div id="a"></div><div id="b"></div>')
+  const [a, b] = [window.document.querySelector("#a"), window.document.querySelector("#b")]
+  const picked = [a, b].map((element, i) => ({ ...base.selection, element, key: `m-${i}` }))
+  base.context.selection = picked[0]
+  base.context.selections = picked
+  base.context.editor.getState().selection = picked
+  button(header(base.context), "Ask agent").click()
+  askRowNamed("Improve copy").click()
+  assert.deepEqual(lib.annotations().map((note) => note.element), [a, b])
+  assert.deepEqual(base.toasts.map((toast) => toast.message), ["Added “Improve copy” to Changes for 2 layers"])
+  lib.clearAnnotations()
+})
+
+await check("Add a note… asks the composer to open on the selection", () => {
+  lib.clearAnnotations()
+  const { context, element } = scene("<section></section>")
+  button(header(context), "Ask agent").click()
+  const asked = []
+  const listen = (event) => asked.push(event.detail.element)
+  window.addEventListener("designlayer:annotation-compose", listen)
+  askRowNamed("Add a note…").click()
+  window.removeEventListener("designlayer:annotation-compose", listen)
+  assert.deepEqual(asked, [element])
+  assert.equal(lib.annotations().length, 0)
+})
+
+await check("Ask agent's menu takes the arrow keys and Escape like More actions", () => {
+  const node = header(scene("<section></section>").context)
+  const trigger = button(node, "Ask agent")
+  trigger.focus()
+  key(trigger, "ArrowDown")
+  assert.equal(window.document.activeElement, askRowNamed("Polish"))
+  key(window.document.activeElement, "ArrowUp")
+  assert.equal(window.document.activeElement, askRowNamed("Add a note…"), "ArrowUp wraps to the last row")
+  key(window.document.activeElement, "Escape")
+  assert.equal(askMenuOf(), null)
+  assert.equal(window.document.activeElement, trigger)
 })
 
 /* ---------- More actions ---------- */

@@ -35,9 +35,15 @@ import {
   setMarkerLayer,
   updateSettings,
 } from "./store"
-import { pinNote, rewriteNote } from "./actions"
-import { editElement, onEditsChange } from "./journal"
+import { pinNote, restoreAfterReload, rewriteNote } from "./actions"
+import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
+import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
+import { canSend, onSendChange, requestSend } from "./handover"
+import { onAgentRunChange } from "./agent-run"
+import { onHostBridgeChange } from "../shell/agent-host"
+import { SHORTCUTS, isMac, matchShortcut, shortcutText } from "../core/keymap"
+import { icon } from "../core/icons"
 import { describeElement, outboxItems, outboxNumbers } from "./output"
 import type { AnnotationKind, AnnotationRect, AnnotationRecord, EditRecord, OutboxItem } from "./types"
 
@@ -89,6 +95,41 @@ const BLEED = 32
 const HOVER_EVENT = "designlayer:annotation-hover"
 const MARKER_HOVER_EVENT = "designlayer:marker-hover"
 const EDIT_EVENT = "designlayer:annotation-edit"
+/**
+ * Another surface asks for a new note on an element: `{ element: Element }`.
+ * The canvas menu's and the layer header's **Add a note…** send it. The
+ * composer opens on the element exactly as a click in Notes mode would, with
+ * no mode change, and the note is saved the same way (`pinNote`).
+ */
+const COMPOSE_EVENT = "designlayer:annotation-compose"
+
+/**
+ * What a pin says of its item's send: three looks, and no more, read off the
+ * row's own state (`rowView`, the one reader), so the page and the Changes tab
+ * cannot tell one item two ways.
+ *
+ *   open      unsent, Sent, Not applied, Rejected, Stopped, Undone: the pin as it always was
+ *   working   Working: the same pin, one ring turning round it (reduced motion: none)
+ *   finished  Done, Adapted: a quiet neutral pin with a check
+ *
+ * Sent stays open on purpose: no agent has it yet, and the row's word already
+ * says so. Not applied and Rejected stay open because they still ask for the
+ * designer; a quieter pin would tell them the work is over.
+ */
+type PinLook = "open" | "working" | "finished"
+
+function pinLook(state: RowState): PinLook {
+  if (state === "working") return "working"
+  if (state === "done" || state === "adapted") return "finished"
+  return "open"
+}
+
+/** The accessible name and the tooltip: the item's words, then its state sentence. */
+function withState(words: string, sentence: string | null): string {
+  if (!sentence) return words
+  const stop = /[.!?…]$/.test(words.trim()) ? "" : "."
+  return `${words}${stop} ${sentence}`
+}
 
 /** The pin the panel is pointing at. The look belongs to `css/annotations`. */
 const MARKER_ACTIVE = "de-ann-marker--active"
@@ -105,6 +146,29 @@ const MARKER_ARRIVING = "de-ann-marker--arriving"
 /** Read off the ramp rather than restated, so the class and the timer agree. */
 const ARRIVE_MS = (): number =>
   prefersReducedMotion() ? 0 : Number.parseFloat(tokens.duration.reveal)
+
+/**
+ * The pin's look and what it shows, written only on change: this runs every
+ * frame of a scroll.
+ *
+ * A finished pin shows a check in place of its number. At 22px a numeral in a
+ * quieter fill still reads as "item 3, open"; the check reads as done before
+ * the colour does, and it is the non-colour channel that keeps finished and
+ * open apart on a grey display. The number stays in the pin's name and on the
+ * row, and pointing at the pin still lights the row.
+ */
+function paintLook(marker: HTMLButtonElement, look: PinLook, label: string): void {
+  const wanted = look === "open" ? undefined : look
+  if (marker.dataset.dePin !== wanted) {
+    if (wanted) marker.dataset.dePin = wanted
+    else delete marker.dataset.dePin
+  }
+  const shows = look === "finished" ? "check" : label
+  if (marker.dataset.deShows === shows) return
+  marker.dataset.deShows = shows
+  if (look === "finished") marker.replaceChildren(icon("Check", tokens.icon.inline))
+  else marker.textContent = label
+}
 
 /** A viewport-space box: what a gesture produced and what the composer anchors to. */
 interface Box {
@@ -130,11 +194,14 @@ interface Point {
 interface Pin {
   id: string
   kind: "note" | "edit"
+  look: PinLook
   label: string
   /** The accessible name, which carries the number and says which kind it is. */
   name: string
   /** The tooltip: a note's own words, an edit's change. */
   title: string
+  /** A note whose element is not on the page: its pin sits at the stored rect, muted. */
+  missing: boolean
   left: number
   top: number
 }
@@ -154,6 +221,27 @@ interface Gesture {
   selectedText: string | null
 }
 
+
+/** One composer at a time, so its hint can carry one id. */
+const COMPOSER_HINT_ID = "de-ann-composer-hint"
+
+/**
+ * A command's chord as `aria-keyshortcuts` spells it ("Meta+Enter" on a Mac,
+ * "Control+Enter" elsewhere), read off the one keymap as the printed label
+ * is; "" for a command no row binds.
+ */
+export function ariaKeys(command: string, mac = isMac()): string {
+  const chord = SHORTCUTS.find((entry) => entry.command === command)?.chord
+  const key = chord?.key ?? chord?.code
+  if (!chord || !key) return ""
+  const parts: string[] = []
+  if (chord.ctrl || (!mac && chord.mod)) parts.push("Control")
+  if (chord.alt) parts.push("Alt")
+  if (chord.shift) parts.push("Shift")
+  if (mac && chord.mod) parts.push("Meta")
+  parts.push(key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1))
+  return parts.join("+")
+}
 
 export function installAnnotations(context: EditorContext): void {
   installChromeFocusShield()
@@ -438,6 +526,7 @@ export function installAnnotations(context: EditorContext): void {
 
     const close = (): void => {
       releaseHold()
+      stopHint()
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
       if (composer) playExit(composer)
@@ -473,15 +562,56 @@ export function installAnnotations(context: EditorContext): void {
       // Enter saves and Shift+Enter is the newline, not the other way round:
       // almost every note is one line, and every comment box the designer has
       // ever used has already trained this pair.
-      if (event.key !== "Enter" || event.shiftKey) return
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
       event.preventDefault()
+      // ⌘↵ (Ctrl+Enter) saves, then sends the list with this note on it, as
+      // Send to agent would. The keymap's own row says which chord it is, so
+      // the composer and the shortcuts sheet cannot name two keys. With nobody
+      // to send to, the note is saved and that is the whole press, plus one
+      // toast per page saying how to send.
+      const sendToo = matchShortcut(event)?.command === "notes.send"
       save()
+      if (sendToo) {
+        void requestSend({
+          apiBase: context.apiBase,
+          toast: (message, kind) => context.toast(message, kind),
+          fromComposer: true,
+        })
+      }
     })
 
     text.addEventListener("input", () => {
       grow()
       if (card) settle(card)
     })
+
+    /*
+     * One quiet line beside the buttons, and only while a send can go: the
+     * same test the Send to agent button and the ⌘↵ command read
+     * (`canSend`), asked as "with this note added". Repainted while the card
+     * is open, because an agent can attach or a send finish under it.
+     */
+    const chord = shortcutText("notes.send")
+    const hint = el("span", { class: "de-ann-composer-hint", id: COMPOSER_HINT_ID }, [`${chord} to send now`])
+    // The line is visual; while it shows, the field names it and the chord
+    // too, so a screen reader hears what a sighted person reads beside it.
+    const keys = ariaKeys("notes.send")
+    const paintHint = (): void => {
+      const show = Boolean(chord) && canSend({ adding: true })
+      if (hint.hidden === show) hint.hidden = !show
+      if (show) {
+        text.setAttribute("aria-describedby", COMPOSER_HINT_ID)
+        if (keys) text.setAttribute("aria-keyshortcuts", keys)
+      } else {
+        text.removeAttribute("aria-describedby")
+        text.removeAttribute("aria-keyshortcuts")
+      }
+    }
+    paintHint()
+    const hintStops = [onSendChange(paintHint), onAgentRunChange(paintHint), onHostBridgeChange(paintHint)]
+    const stopHint = (): void => {
+      for (const stop of hintStops.splice(0)) stop()
+    }
 
     const card = el(
       "div",
@@ -497,6 +627,7 @@ export function installAnnotations(context: EditorContext): void {
       [
         text,
         el("div", { class: "de-ann-composer-actions" }, [
+          hint,
           el("button", { class: "de-button", type: "button", onclick: close }, ["Cancel"]),
           el("button", { class: "de-button de-button--primary", type: "button", onclick: save }, [
             "Save note",
@@ -644,7 +775,7 @@ export function installAnnotations(context: EditorContext): void {
     if (!outbox) {
       const items = outboxItems()
       const elements = new Map<string, Element | null>()
-      for (const item of items) if (item.type === "edit") elements.set(item.edit.id, editElement(item.edit.id))
+      for (const item of items) if (item.type === "edit") elements.set(item.edit.id, editShownOn(item.edit.id))
       outbox = {
         items,
         numbers: outboxNumbers(items),
@@ -656,7 +787,12 @@ export function installAnnotations(context: EditorContext): void {
   }
   const liveEditElement = (id: string): Element | null => {
     const element = cached().elements.get(id)
-    return element?.isConnected ? element : null
+    if (element?.isConnected) return element
+    // An edit restored after a reload finds its element again by selector
+    // (`editShownOn`, throttled there), and the framework may render it late.
+    const found = editShownOn(id)
+    if (found) cached().elements.set(id, found)
+    return found
   }
 
   /*
@@ -689,7 +825,7 @@ export function installAnnotations(context: EditorContext): void {
        * be looked at or changed again.
        */
       if (marker.dataset.kind === "edit") {
-        const element = editElement(id)
+        const element = editElement(id) ?? editShownOn(id)
         if (element?.isConnected) context.select(element)
         return
       }
@@ -741,15 +877,18 @@ export function installAnnotations(context: EditorContext): void {
    * is re-derived after a reload.
    */
   const reattach = (note: AnnotationRecord): Element | null => {
-    const selector = note.target?.selector
-    if (!selector) return null
-    let found: Element | null = null
-    try {
-      found = document.querySelector(selector)
-    } catch {
-      // A selector the page can no longer parse is a miss, not a crash.
-      found = null
-    }
+    const target = note.target
+    if (!target?.selector) return null
+    /*
+     * The edits' rule (`uniqueMatch`) with the notes' allowance
+     * (`findNoteElement`): one node the selector names that still shows the
+     * captured text, never the first of several; or the only node a selector
+     * that counts no siblings names, when the words on it changed. A pin on the
+     * wrong one of two identical cards claims a note about something nobody
+     * pointed at; a missing mark says what is true.
+     */
+    const { element: found, matches } = findNoteElement(target.selector, target.text, targetable)
+    lastMatches.set(note.id, matches)
     // Re-attach only to something the CURRENT scope would let you annotate.
     //
     // The rule used to be "never the editor's own chrome", on the grounds that
@@ -761,9 +900,108 @@ export function installAnnotations(context: EditorContext): void {
     // In editor scope a panel is the legitimate subject, so a note about one
     // re-finds it after a reload instead of falling back to its captured box
     // and drifting the moment the panel is resized.
-    note.element = targetable(found) ? found : null
+    note.element = found
     return note.element
   }
+  /** How many nodes showed each note's text at its last try (see `findNoteElement`). */
+  const lastMatches = new Map<string, number>()
+
+  /*
+   * WHEN A MISS MEANS THE ELEMENT IS GONE. A reload drops every node and the
+   * framework renders the page over the next moments, and data can arrive
+   * seconds after the route, so a miss says nothing while the page is still
+   * being built. The verdict waits for the page, not a timer: the document has
+   * loaded, `SETTLE_MS` have passed since the load or the route change, and
+   * the page's own nodes have held still for `QUIET_MS` (editor chrome does
+   * not count). Then a note must miss twice, `CONFIRM_MS` apart, before it is
+   * marked (`setNoteMissing`): its pin stays at the stored rect in the muted
+   * look and its row says so. A miss while the page is moving changes no mark,
+   * so a note already marked keeps its mark across a route change until a try
+   * finds the element, rather than flickering off and on. A region is a box on
+   * the page by design and is never missing.
+   *
+   * It runs on its own clock (`judgeNotes`), not in the pin layout: with pins
+   * hidden, the audit layer in charge or the editor standing down, the row and
+   * the brief still answer "is this element here?" the way the page does.
+   *
+   * The clock and the page watch run only while a note waits to be found (no
+   * live element, or marked): a document-wide observer fires on every node an
+   * app writes, and an editor whose notes all sit on their elements has no
+   * question to ask. The route poll's cheap look at each note's element
+   * (`armJudge`) starts them again when an element leaves the page.
+   */
+  const SETTLE_MS = 2000
+  const QUIET_MS = 1000
+  const CONFIRM_MS = 1000
+  const JUDGE_MS = 250
+  let routeAt = performance.now()
+  let pageMovedAt = performance.now()
+  const firstMiss = new Map<string, number>()
+  const findable = (note: AnnotationRecord): boolean => note.kind !== "region" && Boolean(note.target?.selector)
+  const pageObserver =
+    typeof MutationObserver === "function"
+      ? new MutationObserver((records) => {
+          for (const record of records) {
+            const node = record.target instanceof Element ? record.target : record.target.parentElement
+            if (node && !node.closest("[data-designlayer]")) {
+              pageMovedAt = performance.now()
+              return
+            }
+          }
+        })
+      : null
+  // Structure only: a ticking clock rewrites a text node every second, and
+  // that is not the page still being built.
+  const waitsToBeFound = (note: AnnotationRecord): boolean => findable(note) && !note.element?.isConnected
+  let judgeTimer: ReturnType<typeof setInterval> | null = null
+  const armJudge = (): void => {
+    if (judgeTimer || !annotations().some(waitsToBeFound)) return
+    // Unwatched until now, so the page may have moved a moment ago: an element
+    // leaving the page is itself a move. The verdict waits QUIET_MS from here.
+    pageMovedAt = performance.now()
+    firstMiss.clear()
+    pageObserver?.observe(document.documentElement, { childList: true, subtree: true })
+    judgeTimer = setInterval(judgeNotes, JUDGE_MS)
+    ;(judgeTimer as unknown as { unref?: () => void }).unref?.()
+  }
+  const disarmJudge = (): void => {
+    if (!judgeTimer) return
+    clearInterval(judgeTimer)
+    judgeTimer = null
+    pageObserver?.disconnect()
+  }
+  const judgeNotes = (): void => {
+    const now = performance.now()
+    const settled =
+      document.readyState === "complete" && now - routeAt >= SETTLE_MS && now - pageMovedAt >= QUIET_MS
+    for (const note of annotations()) {
+      if (!findable(note)) {
+        setNoteMissing(note.id, null)
+        continue
+      }
+      // The pin layout's throttle too (`attempted`): one query per note per
+      // `REATTACH_MS`, whichever of the two asks first.
+      let live = note.element?.isConnected ? note.element : null
+      if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
+        attempted.set(note.id, now)
+        live = reattach(note)
+      }
+      if (live) {
+        firstMiss.delete(note.id)
+        setNoteMissing(note.id, null)
+        continue
+      }
+      if (!settled) {
+        firstMiss.delete(note.id)
+        continue
+      }
+      const first = firstMiss.get(note.id)
+      if (first === undefined) firstMiss.set(note.id, now)
+      else if (now - first >= CONFIRM_MS) setNoteMissing(note.id, lastMatches.get(note.id) ?? 0)
+    }
+    if (!annotations().some(waitsToBeFound)) disarmJudge()
+  }
+  armJudge()
 
   /**
    * Where a note's pin goes this frame, before it is fanned out or culled.
@@ -846,14 +1084,16 @@ export function installAnnotations(context: EditorContext): void {
       const id = item.type === "note" ? item.note.id : item.edit.id
       const label = String(numbers.get(id) ?? pins.length + 1)
       const left = anchor.left + slot * (MARKER + FAN_GAP)
-      if (item.type === "note") {
-        const words = item.note.comment
-        pins.push({ id, kind: "note", label, name: `Note ${label}: ${words}`, title: words, left, top: anchor.top })
-      } else {
-        // The same sentence as the edit's row, so the pin reads as its note.
-        const words = editNoteText(item.edit)
-        pins.push({ id, kind: "edit", label, name: `Note ${label}: ${words}`, title: words, left, top: anchor.top })
-      }
+      // The row's state, read the row's way: the tooltip adds the sentence the
+      // row's tooltip has ("Done. Raised the card padding.").
+      const view = rowView(item)
+      const look = pinLook(view.state)
+      // An edit's words are its row's sentence, so the pin reads as its note.
+      const words = item.type === "note" ? item.note.comment : editNoteText(item.edit)
+      const missing = item.type === "note" && noteMissing(id)
+      const said = withState(words, missing ? NOT_FOUND_SENTENCE : view.sentence)
+      const full = missing && view.sentence ? `${said} ${view.sentence}` : said
+      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left, top: anchor.top })
     }
     return pins
   }
@@ -936,7 +1176,11 @@ export function installAnnotations(context: EditorContext): void {
       } else if (marker.dataset.note !== undefined) {
         delete marker.dataset.note
       }
-      if (marker.textContent !== pin.label) marker.textContent = pin.label
+      paintLook(marker, pin.look, pin.label)
+      if ((marker.dataset.deMissing === "true") !== pin.missing) {
+        if (pin.missing) marker.dataset.deMissing = "true"
+        else delete marker.dataset.deMissing
+      }
       if (marker.title !== pin.title) marker.title = pin.title
       // Compared on its own rather than riding on `title`: the name carries the
       // number, and a note renumbered by an edit undone before it keeps its
@@ -1351,8 +1595,28 @@ export function installAnnotations(context: EditorContext): void {
     if (note) reopen(note)
   }
 
+  /**
+   * A new note on an element another surface names (`COMPOSE_EVENT`). The
+   * same `capture` a click in Notes mode makes, so the target is described
+   * now and the note is saved through `pinNote`; nothing about the mode
+   * changes. A menu item sends this from inside its own click, and the menu
+   * then closes and may hand focus back to its trigger, so the field takes
+   * focus again once that click is over.
+   */
+  const onCompose = (event: Event): void => {
+    const element = (event as CustomEvent<{ element?: unknown }>).detail?.element
+    if (!(element instanceof Element) || !element.isConnected || !editorOwnsInput()) return
+    capture({ kind: "element", box: boxOf(element.getBoundingClientRect()), element, selectedText: null })
+    const card = composer
+    setTimeout(() => {
+      if (!card || composer !== card || card.contains(document.activeElement)) return
+      card.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")?.focus({ preventScroll: true })
+    }, 0)
+  }
+
   window.addEventListener(HOVER_EVENT, onPanelHover)
   window.addEventListener(EDIT_EVENT, onPanelEdit)
+  window.addEventListener(COMPOSE_EVENT, onCompose)
 
   // Capture, because `scroll` does not bubble: a note pinned inside a scrolling
   // panel would otherwise only be repositioned when the window itself moved.
@@ -1372,12 +1636,16 @@ export function installAnnotations(context: EditorContext): void {
     pagePath = window.location.pathname
     followPage()
     attempted.clear()
+    routeAt = performance.now()
+    firstMiss.clear()
+    armJudge()
     wake()
   }
   window.addEventListener("popstate", onRoute)
   window.addEventListener("hashchange", onRoute)
   const routeTimer = setInterval(() => {
     if (window.location.pathname !== pagePath) onRoute()
+    else armJudge()
   }, 250)
   // Under Node (the test runner) an interval keeps the process alive.
   ;(routeTimer as unknown as { unref?: () => void }).unref?.()
@@ -1385,6 +1653,7 @@ export function installAnnotations(context: EditorContext): void {
   const onNotes = (): void => {
     outbox = null
     attempted.clear()
+    armJudge()
     wake()
   }
   const stopNotes = onAnnotationsChange(onNotes)
@@ -1395,6 +1664,8 @@ export function installAnnotations(context: EditorContext): void {
     wake()
   })
   const stopSettings = onSettingsChange(wake)
+  // A pin's look follows its row's state, which moves with the poller.
+  const stopStates = onChangeStates(wake)
   const stopLayer = onMarkerLayerChange(wake)
   const unsubscribe = context.subscribe((next, previous) => {
     // Every input of the stand-down gate, `canvasView` included: the board
@@ -1440,16 +1711,19 @@ export function installAnnotations(context: EditorContext): void {
   })
 
   function teardown(): void {
+    disarmJudge()
     dismiss()
     unsubscribe()
     stopNotes()
     stopEdits()
     stopSettings()
+    stopStates()
     stopLayer()
     window.removeEventListener("pointerdown", shieldComposerPointer, true)
     window.removeEventListener("mousedown", shieldComposerPointer, true)
     window.removeEventListener(HOVER_EVENT, onPanelHover)
     window.removeEventListener(EDIT_EVENT, onPanelEdit)
+    window.removeEventListener(COMPOSE_EVENT, onCompose)
     window.removeEventListener("scroll", wake, true)
     window.removeEventListener("resize", wake)
     window.removeEventListener("pointerdown", wake, true)
@@ -1463,6 +1737,13 @@ export function installAnnotations(context: EditorContext): void {
     // row whose pin no longer exists to un-light it.
     reportMarkerHover(null)
   }
+
+  /*
+   * A full reload of this same page (an agent's change can cause one) brings
+   * the journal back: sent edits as rows, unsent ones where the page still
+   * gives what they were made against. `actions.ts` owns the rule.
+   */
+  restoreAfterReload({ toast: (message, kind) => context.toast(message, kind) })
 
   schedule()
   window.addEventListener("beforeunload", () => {

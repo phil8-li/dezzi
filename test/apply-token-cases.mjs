@@ -146,9 +146,14 @@ function scene(lib, layers) {
     element, tagName: element.tagName.toLowerCase(), componentName: index === 0 ? "Card" : "", source: null, key: `apply-${index}-${Math.random()}`,
   }))
   const calls = []
+  // The declarations, as the cases below compare them, and apart from them the
+  // token each write carries for the note (`tokens`).
+  const plain = (writes) => writes.map(({ token: _token, ...write }) => write)
   const stub = {
-    applyStyles: (selection, writes, summary) => calls.push({ kind: "styles", selection, writes, summary }),
-    applyStylesBatch: (edits, summary) => calls.push({ kind: "batch", edits, summary }),
+    applyStyles: (selection, writes, summary) =>
+      calls.push({ kind: "styles", selection, writes: plain(writes), tokens: writes.map((write) => write.token), summary }),
+    applyStylesBatch: (edits, summary) =>
+      calls.push({ kind: "batch", edits: edits.map((edit) => ({ ...edit, writes: plain(edit.writes) })), summary }),
     applyClasses: (selection, write, summary) => calls.push({ kind: "classes", selection, write, summary }),
   }
   const bridge = { elementInfo: () => null, send: () => {}, subscribe: () => () => {}, toast: () => {}, store: {} }
@@ -273,6 +278,15 @@ await check("a pick writes the same declarations the old token row wrote", () =>
   assert.deepEqual(fromField.writes, fromRow.writes)
   assert.equal(fromField.summary, fromRow.summary)
   assert.deepEqual(fromField.writes, [{ property: "border-radius", value: "var(--fx-radius-md, 12px)" }])
+})
+
+await check("a pick tells the note which token it was: name, variable and value", () => {
+  const view = scene(surface, [{ style: ROUNDED }]).mount(surface.appearanceSection)
+  click(view.apply("corner-radius"))
+  pick("radius:md")
+  assert.deepEqual(view.calls.at(-1).tokens, [
+    { name: "Radius/md", cssVar: "--fx-radius-md", value: "12px", utility: null },
+  ])
 })
 
 await check("the keyboard walks and commits the list, and Escape returns focus to the button", () => {

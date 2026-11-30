@@ -56,6 +56,17 @@ export function registryDir() {
   return path.join(stateRoot(), "editors")
 }
 
+/**
+ * Dev servers an editor started and then died without stopping (a SIGKILL
+ * skips its exit hooks), one file per process group. Kept apart from the
+ * editors: the sweep below removes a dead editor's entry, and the next editor
+ * on the same proxy port writes over it, and either would lose the only note
+ * that the group holding the app's port is DesignLayer's to stop.
+ */
+export function orphanDir() {
+  return path.join(stateRoot(), "orphan-dev-servers")
+}
+
 /** One file per editor, named for the port it answers on, which is unique by construction. */
 function entryPath(proxyPort) {
   return path.join(registryDir(), `${proxyPort}.json`)
@@ -70,6 +81,83 @@ function alive(pid) {
   } catch (error) {
     // EPERM means it exists and belongs to somebody else, which still counts.
     return error.code === "EPERM"
+  }
+}
+
+/** A dead editor's dev server record, moved to `orphanDir()`; see there. */
+function keepOrphan(entry) {
+  const record = entry?.devServer
+  if (!Number.isInteger(record?.pgid) || record.pgid <= 1 || !Number.isFinite(record.startedAt)) return
+  try {
+    writeFileAtomic(
+      path.join(orphanDir(), `${record.pgid}.json`),
+      `${JSON.stringify({
+        pgid: record.pgid,
+        script: typeof record.script === "string" ? record.script : null,
+        startedAt: record.startedAt,
+        projectRoot: entry.projectRoot ?? null,
+        appPort: entry.appPort ?? null,
+        editorPid: entry.pid ?? null,
+      })}\n`
+    )
+  } catch {
+    // Lost: the group runs on, as it did before records existed.
+  }
+}
+
+/** Removes a dead editor's entry, keeping its dev server record first. */
+function sweep(file, entry) {
+  keepOrphan(entry)
+  try {
+    fs.rmSync(file, { force: true })
+  } catch {
+    /* nothing else to try */
+  }
+}
+
+/**
+ * The dev servers dead editors started (see `orphanDir`), each with the
+ * project and app port it served. A record whose group leader is gone is
+ * dropped. Whether one may be stopped is `stopOrphanDevServer`'s call
+ * (runtime/dev-server.mjs), which checks the group still matches.
+ */
+export function listOrphanDevServers() {
+  let names
+  try {
+    names = fs.readdirSync(orphanDir())
+  } catch {
+    return []
+  }
+  const records = []
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue
+    const file = path.join(orphanDir(), name)
+    let record = null
+    try {
+      record = JSON.parse(fs.readFileSync(file, "utf8"))
+    } catch {
+      /* swept below */
+    }
+    if (!Number.isInteger(record?.pgid) || !alive(record.pgid)) {
+      try {
+        fs.rmSync(file, { force: true })
+      } catch {
+        /* nothing else to try */
+      }
+      continue
+    }
+    records.push(record)
+  }
+  return records
+}
+
+/** Forgets one orphan record, stopped or found not to be ours. */
+export function forgetOrphanDevServer(pgid) {
+  if (!Number.isInteger(pgid)) return
+  try {
+    fs.rmSync(path.join(orphanDir(), `${pgid}.json`), { force: true })
+  } catch {
+    /* listed again, and checked again, next time */
   }
 }
 
@@ -96,6 +184,14 @@ export function publishEditor(entry) {
   if (!entry?.proxyPort) return
   if (!firstPublished.has(entry.proxyPort)) firstPublished.set(entry.proxyPort, Date.now())
   const startedAt = firstPublished.get(entry.proxyPort)
+  // A dead editor on this port that nobody has swept yet: its dev server
+  // record moves out before this entry takes the file.
+  try {
+    const before = JSON.parse(fs.readFileSync(entryPath(entry.proxyPort), "utf8"))
+    if (before?.pid !== process.pid && !alive(before?.pid)) keepOrphan(before)
+  } catch {
+    // No file, or not one of ours to read.
+  }
   // Written beside the entry and renamed over it. A plain write truncates
   // first, and another editor's `listEditors` reading in that window found a
   // half-written file, swept it as unparseable, and left this editor missing
@@ -144,19 +240,11 @@ export function listEditors() {
       entry = JSON.parse(fs.readFileSync(file, "utf8"))
     } catch {
       // Unreadable or half-written: sweep it and move on.
-      try {
-        fs.rmSync(file, { force: true })
-      } catch {
-        /* nothing else to try */
-      }
+      sweep(file, null)
       continue
     }
     if (!alive(entry?.pid) || typeof entry.proxyPort !== "number") {
-      try {
-        fs.rmSync(file, { force: true })
-      } catch {
-        /* nothing else to try */
-      }
+      sweep(file, alive(entry?.pid) ? null : entry)
       continue
     }
     editors.push(entry)

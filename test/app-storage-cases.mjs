@@ -387,6 +387,213 @@ await check("the editor hydrates before it creates the context", () => {
   assert.ok(awaited > 0 && awaited < created, "the context is created before hydration settles")
 })
 
+// ── Notes filed by project folder (roadmap O1) ─────────────────────────────
+
+console.log("\nNotes follow the project, not the app port")
+
+/*
+ * Notes were filed under the app's URL, port included, so an app whose dev
+ * server moved to another port opened with no notes, and the next folder on
+ * the old port opened with the first one's. The server now names the project
+ * by a hash of its real folder (`app.project`) and lists the old addresses only
+ * that folder used (`app.formerUrls`, from ports.json); the page files by the
+ * project and copies the old notes in once, leaving them where they were.
+ */
+const { browserPrelude, projectId } = await import("../config.mjs")
+const { portsFile } = await import("../runtime/editor-ports.mjs")
+const folderA = fs.realpathSync(fs.mkdtempSync(path.join(home, "shop-")))
+const folderB = fs.realpathSync(fs.mkdtempSync(path.join(home, "docs-")))
+fs.mkdirSync(path.dirname(portsFile()), { recursive: true })
+// Folder A was given its editor while its app was on 3000. Folder B is new.
+fs.writeFileSync(portsFile(), JSON.stringify({ [`${folderA}|3000`]: { proxyPort: 3456, wsPort: 3457 } }))
+
+/** The page's config for `folder` with its app on `appPort`, as the server writes it into the prelude. */
+function preludeConfig(folder, appPort) {
+  const prelude = browserPrelude(resolveConfig({ ports: { mcp: null } }, { cwd: folder }), { appPort, appName: path.basename(folder) })
+  const json = prelude.slice("window.__DESIGNLAYER_CONFIG__=".length, prelude.indexOf(";Object.defineProperty") > 0 ? prelude.indexOf(";Object.defineProperty") : prelude.indexOf(";try{"))
+  return JSON.parse(json)
+}
+
+const storeBundle = await build({
+  stdin: {
+    contents:
+      `export { annotations, editsSessionKey, editsLastKey, readSession } from "./src/annotations/store"\n` +
+      `export { hydrateScoped, flushScoped } from "./src/core/app-scope"`,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  logLevel: "silent",
+})
+let editorCount = 0
+/** One editor page: its own origin, its own config, a fresh copy of the bundle (the config is read once at load). */
+async function editorPage(url, payload, window = origin(url)) {
+  use(window)
+  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
+  const text = `${storeBundle.outputFiles[0].text}\n// editor ${(editorCount += 1)}`
+  const page = await import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
+  delete globalThis.__DESIGNLAYER_CONFIG__
+  return { window, page }
+}
+
+const OLD_KEY = "designlayer.annotations.http-127-0-0-1-3000:/pricing"
+const oldNote = { id: "n-3000", comment: "Make the price bigger", createdAt: new Date().toISOString(), rect: { x: 10, y: 20, width: 100, height: 40 } }
+
+await check("the server names the project by a hash of its folder, never the path, and lists only that folder's old ports", () => {
+  const a = preludeConfig(folderA, 3001)
+  const b = preludeConfig(folderB, 3000)
+  assert.equal(a.app.project, projectId(folderA))
+  assert.match(a.app.project, /^project-[0-9a-f]{16}$/)
+  assert.notEqual(a.app.project, b.app.project)
+  assert.equal(JSON.stringify(a).includes(folderA), false, "the prelude carries the project folder")
+  assert.deepEqual(a.app.formerUrls, ["http://127.0.0.1:3000", "http://127.0.0.1:3001"])
+  // Folder B runs on 3000 now: what showed on 3000 yesterday shows for it today.
+  assert.deepEqual(b.app.formerUrls, ["http://127.0.0.1:3000"])
+  // On another port, 3000 (remembered for folder A) is not folder B's.
+  assert.deepEqual(preludeConfig(folderB, 3002).app.formerUrls, ["http://127.0.0.1:3002"])
+})
+
+await check("notes made with the app on 3000 show when the same folder serves on 3001, and the 3000 key still holds them", async () => {
+  clearStore()
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  const { window, page } = await editorPage("http://localhost:3470/pricing", preludeConfig(folderA, 3001))
+  await page.hydrateScoped()
+  assert.deepEqual(page.annotations().map((note) => note.id), ["n-3000"], "the notes stayed under the old port")
+  await page.flushScoped()
+  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  assert.deepEqual(JSON.parse(serverValue(projectKey)?.value ?? "[]").map((note) => note.id), ["n-3000"], "the copy did not reach the machine store")
+  assert.equal(serverValue(OLD_KEY)?.value, JSON.stringify([oldNote]), "the old copy on the server was changed")
+  assert.equal(window.localStorage.getItem(OLD_KEY), JSON.stringify([oldNote]), "the old copy in this origin was removed")
+  // A later edit anywhere outranks the copy.
+  assert.equal(serverValue(projectKey).updatedAt, 1)
+})
+
+/*
+ * The lead's rule for the copy (runtime/editor-ports.mjs `notePortsFor`): what
+ * a person saw yesterday they still see today. The notes of the port the app
+ * runs on now are always copied, even on a port several folders used; notes
+ * of another remembered port only when no other folder is recorded there.
+ */
+await check("another folder on a port two folders are remembered on does not inherit its notes", async () => {
+  clearStore()
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  fs.writeFileSync(portsFile(), JSON.stringify({
+    [`${folderA}|3000`]: { proxyPort: 3456, wsPort: 3457 },
+    [`${folderB}|3000`]: { proxyPort: 3458, wsPort: 3459 },
+  }))
+  try {
+    const { page } = await editorPage("http://localhost:3472/pricing", preludeConfig(folderB, 3002))
+    await page.hydrateScoped()
+    assert.deepEqual(page.annotations(), [], "folder B opened with the shared port's notes")
+    const { page: pageA } = await editorPage("http://localhost:3473/pricing", preludeConfig(folderA, 3001))
+    await pageA.hydrateScoped()
+    assert.deepEqual(pageA.annotations(), [], "folder A took a shared port's notes it never showed on this port")
+  } finally {
+    fs.writeFileSync(portsFile(), JSON.stringify({ [`${folderA}|3000`]: { proxyPort: 3456, wsPort: 3457 } }))
+  }
+})
+
+await check("on the shared default port 5173, the folder on it now still sees the old notes", async () => {
+  clearStore()
+  const viteKey = "designlayer.annotations.http-127-0-0-1-5173:/pricing"
+  const viteNote = { ...oldNote, id: "n-5173" }
+  storage.mergeEntries([{ key: viteKey, value: JSON.stringify([viteNote]), updatedAt: 10 }])
+  fs.writeFileSync(portsFile(), JSON.stringify({
+    [`${folderA}|5173`]: { proxyPort: 3456, wsPort: 3457 },
+    [`${folderB}|5173`]: { proxyPort: 3458, wsPort: 3459 },
+  }))
+  try {
+    const { page } = await editorPage("http://localhost:3480/pricing", preludeConfig(folderB, 5173))
+    await page.hydrateScoped()
+    assert.deepEqual(page.annotations().map((note) => note.id), ["n-5173"], "the notes on the port it runs on vanished")
+  } finally {
+    fs.writeFileSync(portsFile(), JSON.stringify({ [`${folderA}|3000`]: { proxyPort: 3456, wsPort: 3457 } }))
+  }
+})
+
+await check("a boot that could not read the machine copy copies nothing, and the next boot does", async () => {
+  clearStore()
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  const window = origin("http://localhost:3482/pricing")
+  window.localStorage.setItem(OLD_KEY, JSON.stringify([oldNote]))
+  fetchMode = "down"
+  try {
+    const { page } = await editorPage("http://localhost:3482/pricing", preludeConfig(folderA, 3001), window)
+    await page.hydrateScoped()
+    assert.deepEqual(page.annotations(), [], "the copy ran while another origin's list could be on the server")
+  } finally {
+    fetchMode = "server"
+  }
+  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  assert.equal(window.localStorage.getItem(projectKey), null)
+  const { page } = await editorPage("http://localhost:3482/pricing", preludeConfig(folderA, 3001), window)
+  await page.hydrateScoped()
+  assert.deepEqual(page.annotations().map((note) => note.id), ["n-3000"], "the next boot did not copy")
+})
+
+await check("a bucket the person cleared stays cleared after its tombstone is pruned", async () => {
+  clearStore()
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  const window = origin("http://localhost:3484/pricing")
+  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  const first = await editorPage("http://localhost:3484/pricing", preludeConfig(folderA, 3001), window)
+  await first.page.hydrateScoped()
+  assert.deepEqual(first.page.annotations().map((note) => note.id), ["n-3000"])
+  await first.page.flushScoped()
+  // Cleared, and the tombstone later pruned: neither the key nor its stamp is left here or on the server.
+  window.localStorage.removeItem(projectKey)
+  const meta = JSON.parse(window.localStorage.getItem("designlayer.storage-meta") ?? "{}")
+  delete meta[projectKey]
+  window.localStorage.setItem("designlayer.storage-meta", JSON.stringify(meta))
+  clearStore()
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  const again = await editorPage("http://localhost:3484/pricing", preludeConfig(folderA, 3001), window)
+  await again.page.hydrateScoped()
+  assert.deepEqual(again.page.annotations(), [], "the old port's notes came back into a cleared bucket")
+})
+
+await check("a project bucket already written is never filled from the old port again", async () => {
+  clearStore()
+  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  storage.mergeEntries([
+    { key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 },
+    { key: projectKey, value: "[]", updatedAt: 20 },
+  ])
+  const { page } = await editorPage("http://localhost:3474/pricing", preludeConfig(folderA, 3001))
+  await page.hydrateScoped()
+  assert.deepEqual(page.annotations(), [], "notes the person cleared came back")
+})
+
+await check("a reload just after the switch still finds the journal's tab copy filed under the old address", async () => {
+  clearStore()
+  const payload = preludeConfig(folderA, 3001)
+  const window = origin("http://localhost:3476/pricing")
+  const oldEdits = "designlayer.edits.http-127-0-0-1-3001:/pricing"
+  window.sessionStorage.setItem(oldEdits, "{\"v\":1,\"edits\":[]}")
+  window.sessionStorage.setItem("designlayer.edits.last", oldEdits)
+  use(window)
+  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
+  const text = `${storeBundle.outputFiles[0].text}\n// editor ${(editorCount += 1)}`
+  const page = await import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
+  delete globalThis.__DESIGNLAYER_CONFIG__
+  const key = page.editsSessionKey()
+  assert.equal(key, `designlayer.edits.${projectId(folderA)}:/pricing`)
+  assert.equal(page.readSession(key), "{\"v\":1,\"edits\":[]}")
+  assert.equal(page.readSession(page.editsLastKey()), key, "the reload would read as a navigation")
+  assert.equal(page.readSession(oldEdits), "{\"v\":1,\"edits\":[]}", "the old copy was removed")
+})
+
+await check("a server that sends no project files by the app URL as before", async () => {
+  clearStore()
+  const { page } = await editorPage("http://localhost:3478/pricing", { app: { url: "http://127.0.0.1:3000", name: "shop" } })
+  storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
+  await page.hydrateScoped()
+  assert.deepEqual(page.annotations().map((note) => note.id), ["n-3000"])
+})
+
 globalThis.fetch = realFetch
 await new Promise((resolve) => listener.close(resolve))
 fs.rmSync(home, { recursive: true, force: true })

@@ -972,6 +972,62 @@ check("the way back is still ⌘., and Escape is not a second one", () => {
   assert.equal(keymap.isCollapseFallback(press({ key: "Escape" }), false), true)
 })
 
+// ── A canvas press takes the keyboard back ─────────────────────────────────
+
+/*
+ * While the editor owns input the vendor cancels every press aimed at the app,
+ * so the browser never moves focus off the chrome control clicked before it.
+ * jsdom moves no focus on a press either, which is what lets these cases stand
+ * for the browser: whatever focus the canvas press leaves is the canvas's
+ * doing. The real-browser check is `node tools/focus-e2e.mjs`.
+ */
+console.log("\nA canvas press takes the keyboard back")
+
+// A whole click, so the press does not leave a marquee sweep held open. The
+// click selects what it lands on, and a selection left behind keeps the
+// selection painter polling, so this suite would never exit.
+const pointerdown = (target) => {
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0 }
+  target.dispatchEvent(new window.PointerEvent("pointerdown", init))
+  target.dispatchEvent(new window.PointerEvent("pointerup", init))
+  store.clearSelection()
+}
+const chromeButton = () => toolbarSlot.querySelector("button")
+
+check("after a click on a chrome control, a canvas press gives Delete to the canvas", () => {
+  context.setMode("inspecting")
+  const button = chromeButton()
+  button.focus()
+  assert.equal(window.document.activeElement, button)
+  pointerdown(cta())
+  assert.notEqual(window.document.activeElement, button, "focus stayed on the chrome control")
+  // The canvas cancels Delete whenever it takes the key, selection or not
+  // (Backspace is also the browser's back key), so a cancelled press is the
+  // canvas answering it. Nothing is selected, so nothing is deleted here;
+  // `tools/focus-e2e.mjs` checks the deletion itself.
+  const event = from(window.document.activeElement, { key: "Delete" })
+  assert.equal(event.defaultPrevented, true, "Delete went to the chrome control, not the canvas")
+})
+
+check("a canvas press leaves the app's own field its caret", () => {
+  context.setMode("inspecting")
+  const field = window.document.getElementById("field")
+  field.focus()
+  pointerdown(cta())
+  assert.equal(window.document.activeElement, field)
+  field.blur()
+})
+
+check("in interactive mode a canvas press leaves focus to the browser", () => {
+  context.setMode("interactive")
+  const button = chromeButton()
+  button.focus()
+  pointerdown(cta())
+  assert.equal(window.document.activeElement, button, "the editor moved focus while the app has the pointer")
+  button.blur()
+  context.setMode("inspecting")
+})
+
 // ── The platform ───────────────────────────────────────────────────────────
 
 console.log("\nThe other platform")

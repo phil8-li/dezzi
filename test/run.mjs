@@ -76,6 +76,29 @@ const EXCLUDED = {
 // (real Chrome).
 const PARALLEL_SAFE = new Set([
   "test/agent-host-cases",
+  // A temp HOME and an ephemeral loopback port.
+  "test/agent-sees-cases",
+  // Temp folders and a temp HOME only; the two process suites spawn the fake agent on stdio.
+  "test/acp-client-cases",
+  "test/agent-catalog-cases",
+  "test/agent-runs-cases",
+  "test/run-checkpoint-cases",
+  "test/run-proof-cases",
+  "test/source-locate-cases",
+  "test/change-state-cases",
+  "test/landing-cases",
+  "test/plugin-cases",
+  "test/undo-step-cases",
+  "test/prototypes-cases",
+  // Pure: no port, no folder.
+  "test/port-rebind-cases",
+  "test/toast-gallery-cases",
+  "test/agent-run-cases",
+  "test/agent-service-cases",
+  "test/agent-control-cases",
+  "test/agent-hub-cases",
+  "test/passes-cases", "test/pins-cases", "test/host-state-cases", "test/desk-origin-cases", "test/state-dir-cases", "test/dev-server-cases", "test/send-command-cases", "test/reload-cases",
+  "test/tailwind-class-cases",
   "test/angular-cases", "test/annotation-cases", "test/app-chooser-cases",
   "test/app-storage-cases", "test/app-viewport-cases",
   "test/appearance-typography-cases",

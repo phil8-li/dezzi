@@ -374,7 +374,8 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
   display: flex; align-items: center; gap: ${t.space.sm}px;
   margin-inline-end: ${(t.size.rowHeight - t.size.miniSize) / 2}px;
 }
-.de-layerhead-more[aria-expanded="true"] { background: ${t.color.bgHover}; }
+.de-layerhead-more[aria-expanded="true"],
+.de-layerhead-ask[aria-expanded="true"] { background: ${t.color.bgHover}; }
 /* Under its trigger and aligned to the trigger's end edge. The card and its
    rows are the canvas layer menu's (\`.de-layer-menu\` in css/layers.ts), so
    the chrome keeps one menu look; only placement and the shortcut column are
@@ -384,6 +385,11 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
   top: calc(50% + ${t.size.miniSize / 2 + t.space["2xs"]}px);
   inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2}px;
   outline: none;
+}
+/* Ask agent's card ends under its own trigger, one mini button and one gap
+   in from More actions. */
+.de-layerhead-menu--ask {
+  inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2 + t.size.miniSize + t.space.sm}px;
 }
 .de-layerhead-menu .de-layerhead-menu-row {
   display: flex; align-items: center; justify-content: space-between; gap: ${t.space.lg}px;

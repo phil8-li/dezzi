@@ -291,19 +291,32 @@ async function loadRoutes(config) {
  * When the start screen this editor came from already serves it ("Stay on
  * between apps"), nothing binds here; `server/mcp-control.mjs` relays instead.
  */
-async function startMcpEndpoint(config, runtime) {
+async function startMcpEndpoint(config, runtime, hubToken = null) {
   const port = typeof config.ports?.mcp === "number" ? config.ports.mcp : null
   try {
-    const [{ configureMcpControl }, { isLocalRequest }] = await Promise.all([
+    const [{ configureMcpControl }, { isLocalRequest }, { configureAgentControl, shutdownAgentControl }] = await Promise.all([
       import("../server/mcp-control.mjs"),
       import("../server/routes.mjs"),
+      import("../server/agent-control.mjs"),
     ])
+    // Where this editor's agent runs live: the start screen it came from, else
+    // here. Fixed at launch; an agent held here dies with this process, killed
+    // at once from the exit hooks (which cannot wait).
+    configureAgentControl({
+      hubUrl: runtime.chooserUrl,
+      token: hubToken,
+      projectRoot: config.projectRoot,
+    })
+    onExit(() => {
+      void shutdownAgentControl({ immediate: true })
+    })
     const control = configureMcpControl({
       port,
       // The chooser this editor came from serves the shared endpoint, when it
       // does. Read once at launch (see `runtime` in `launch`).
       hubUrl: runtime.chooserUrl,
-      token: process.env.DESIGNLAYER_MCP_TOKEN || null,
+      token: hubToken,
+      projectRoot: config.projectRoot,
       isLocalRequest,
     })
     // Bound (or relayed) before anything reads it: the route that records a
@@ -382,6 +395,7 @@ function publishEndpoint(config, runtime) {
     // Where this editor's own routes are, for the process that serves MCP and
     // asks it what is selected (server/editor-directory.mjs).
     apiPrefix: config.apiPrefix,
+    devServer: runtime.devServer ?? null,
   })
   if (!endpointPublished) {
     endpointPublished = true
@@ -435,7 +449,9 @@ function removeOwnEndpointFile(file) {
  *
  *   listening --stop message-->  closing: MCP control closed, bounded by
  *                                `shutdownMcpControl` (parked waits answered
- *                                "endpoint_closing", connections closed)
+ *                                "endpoint_closing", connections closed), and
+ *                                the agents this editor holds ended, bounded
+ *                                by `shutdownAgentControl`
  *   closing   --stop message-->  closing (ignored)
  *   closing   --closed or bound--> process.exit(0): the exit hooks withdraw
  *                                the registry entry and the endpoint file
@@ -453,8 +469,12 @@ function listenForSupervisorStop() {
   process.on("message", (message) => {
     if (message?.type !== "stop" || closing) return
     closing = true
-    import("../server/mcp-control.mjs")
-      .then(({ shutdownMcpControl }) => shutdownMcpControl())
+    // The agents this editor holds get their turn to end (cancel, then kill)
+    // while the endpoint closes; the exit hooks kill whatever is left.
+    Promise.all([
+      import("../server/mcp-control.mjs").then(({ shutdownMcpControl }) => shutdownMcpControl()),
+      import("../server/agent-control.mjs").then(({ shutdownAgentControl }) => shutdownAgentControl()),
+    ])
       .catch(() => {})
       .finally(() => process.exit(0))
   })
@@ -475,7 +495,7 @@ let stopListening = false
  * not the endpoint file: that write goes into the project folder, which is not
  * always a folder this process is allowed to write to.
  */
-export async function launch(config, { appPort, host, open, verbose = false, onReady = () => {} }) {
+export async function launch(config, { appPort, host, open, verbose = false, onReady = () => {}, devServer = null, hubToken = null }) {
   // Before `onReady` can fire: the supervisor sends its stop message only to
   // an editor that said it is ready.
   listenForSupervisorStop()
@@ -536,6 +556,9 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     // Set only once the MCP endpoint has actually bound, so the endpoint file
     // never advertises a URL nothing is serving.
     mcpPort: null,
+    // The dev server this process started (runtime/dev-server.mjs), named in
+    // the registry entry so a start screen can stop it after a hard kill.
+    devServer,
     chooserUrl: chooserUrlFromEnv(),
     // A Mac app installed after this launch shows up at the next one, the same
     // bargain the chooser URL makes.
@@ -708,7 +731,9 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
           // names the ports by counting `http.Server`s, so a third server bound
           // before the proxy would be recorded as the proxy and the editor would
           // open on an MCP endpoint. By this line both numbers are already taken.
-          void startMcpEndpoint(config, runtime)
+          // The token is an argument, never in `runtime` (the prelude reads
+          // that) nor in process.env (see takeHubToken in cli.mjs).
+          void startMcpEndpoint(config, runtime, hubToken)
           // Both ports are in the prelude now, so the body the first page will
           // ask for is final: build and compress it while nobody is waiting —
           // which is a beat from now, not this instant, when the readiness

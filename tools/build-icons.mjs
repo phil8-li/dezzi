@@ -214,6 +214,9 @@ const MAP = {
   FlowGrid: "grid-four",
   // The layer header's More actions, Figma's three dots.
   DotsThree: "dots-three",
+  // The layer header's Ask agent: a round speech bubble with lines, "write a
+  // request". Round, so it does not read as the toolbar's square Notes mark.
+  ChatCircleText: "chat-circle-text",
   // Selection colors' "select layers with this colour", Figma's target mark.
   Target: "crosshair-simple",
   // A field's "Apply token" affordance, Figma's variable hexagon.

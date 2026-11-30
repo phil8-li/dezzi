@@ -24,7 +24,7 @@
  * so every one is a request for the agent.
  */
 
-import { owningComponentName } from "../core/angular"
+import { isAngularHost, owningComponentName } from "../core/angular"
 import {
   isProjectSourcePath,
   normalizeSourcePath,
@@ -45,9 +45,11 @@ import {
   nearbyElements,
   nearbyText,
 } from "./identify"
+import { briefSentBefore, noteMissing } from "./change-state"
 import { attributeName, editInstructions, editNoteText } from "./edit-words"
 import { editCount, edits } from "./journal"
-import { annotations, annotationSettings } from "./store"
+import { locateSoon, ownerFields } from "./locate"
+import { annotations, annotationSettings, noteTargetResolved } from "./store"
 import type {
   AnnotationRecord,
   AnnotationRect,
@@ -366,7 +368,7 @@ function ancestryOf(element: Element): AnnotationTarget["ancestry"] {
 export function describeElement(element: Element): AnnotationTarget {
   const { filePath, lineNumber, columnNumber } = sourceOf(element)
   const tagName = element.tagName.toLowerCase()
-  return {
+  const target: AnnotationTarget = {
     tagName,
     componentName: componentNameOf(element),
     className: classAttribute(element),
@@ -385,6 +387,19 @@ export function describeElement(element: Element): AnnotationTarget {
     nearbyText: attempt(() => nearbyText(element)),
     nearbyElements: attempt(() => nearbyElements(element)),
     accessibility: attempt(() => accessibilitySummary(element)),
+    ...ownerOf(element),
+  }
+  // Where it is written, answered after the click and stored on this target.
+  locateSoon(element, target, { onDone: () => noteTargetResolved(target) })
+  return target
+}
+
+/** The owner fields, or none: capture must not throw. */
+function ownerOf(element: Element): Pick<AnnotationTarget, "owner" | "owners"> {
+  try {
+    return ownerFields(element)
+  } catch {
+    return {}
   }
 }
 
@@ -560,6 +575,15 @@ export function outboxNumbers(items: OutboxItem[] = outboxItems()): Map<string, 
   return new Map(items.map((item, index) => [outboxId(item), index + 1]))
 }
 
+/** "3 notes and 2 edits", with whichever half is zero left out. */
+export function outboxSummary(items: OutboxItem[]): string {
+  const notes = items.filter((item) => item.type === "note").length
+  const edits = items.length - notes
+  return [notes ? plural(notes, "note") : null, edits ? plural(edits, "edit") : null]
+    .filter((part): part is string => part !== null)
+    .join(" and ")
+}
+
 /**
  * How many rows are waiting for the agent: all of them.
  *
@@ -604,8 +628,28 @@ function componentsLabel(): string {
 function componentsLine(target: AnnotationTarget | null): string | null {
   const stack = Array.isArray(target?.components) ? target.components : []
   const names = stack.length ? stack : target?.componentName ? [target.componentName] : []
-  if (!names.length) return null
-  return `**${componentsLabel()}:** ${[...names].reverse().map((name) => `<${name}>`).join(" ")}`
+  const owner = stringFact(target?.owner)
+  if (!names.length) return owner ? `**${componentsLabel()}:** written in <${owner}>` : null
+  const line = `**${componentsLabel()}:** ${[...names].reverse().map((name) => `<${name}>`).join(" ")}`
+  // The stack is the parent chain; the owner is whose JSX wrote the element.
+  // They differ when the element is passed as a child into another component,
+  // and an agent told only the nearest name edits the wrong component.
+  return owner && owner !== names[0] ? `${line}, written in <${owner}>` : line
+}
+
+/**
+ * `**Probable source:**` for a `likely` answer: up to three places, in rank
+ * order, worded so nobody reads it as the source. Null otherwise.
+ */
+function probableSourceLine(target: AnnotationTarget | null): string | null {
+  if (!target || target.filePath || target.sourceConfidence !== "likely") return null
+  const places = (Array.isArray(target.sourceCandidates) ? target.sourceCandidates : [])
+    .filter((candidate) => typeof candidate?.file === "string" && candidate.file)
+    .slice(0, 3)
+    .map((candidate) => `\`${sourceLabel(candidate.file, candidate.line, null)}\``)
+  if (!places.length) return null
+  const list = places.length === 1 ? places[0] : `${places.slice(0, -1).join(", ")} or ${places[places.length - 1]}`
+  return `**Probable source:** ${list} (not certain: check which one writes this element)`
 }
 
 /*
@@ -642,6 +686,28 @@ function sourceLabel(
 function sourceOfTarget(target: AnnotationTarget | null): string | null {
   if (!target?.filePath) return null
   return sourceLabel(target.filePath, target.lineNumber, target.columnNumber ?? null)
+}
+
+/**
+ * Whether a source path was checked, so the brief may print it plainly.
+ *
+ * Only the locator's `exact` answer is, and an Angular host's path, which its
+ * own resolver gives from the template. Any other path was read off the
+ * component stack (the owner-stack resolver, or the first project frame of the
+ * fiber) before anything compared it with the files, and an agent that took
+ * it as the place edited the shared component one level off.
+ */
+function sourceChecked(target: AnnotationTarget | null): boolean {
+  return target?.sourceConfidence === "exact" || isAngularHost()
+}
+
+/** The `**Source:**` line, marked when nothing checked the path. Null with no path. */
+function sourceLine(target: AnnotationTarget | null): string | null {
+  const source = sourceOfTarget(target)
+  if (!source) return null
+  return sourceChecked(target)
+    ? `**Source:** ${source}`
+    : `**Source:** ${source} (from the component stack, not checked: confirm before you edit there)`
 }
 
 function stringFact(value: unknown): string {
@@ -760,6 +826,9 @@ function environmentBlock(): string[] {
  */
 function exactPhrase(edit: EditRecord): string | null {
   if (["remove", "icon", "text", "reorder"].includes(edit.property)) return null
+  if (edit.token && edit.to) {
+    return `design token ${edit.token.name} for \`${edit.property}\`${edit.from ? ` (was \`${edit.from}\`)` : ""}`
+  }
   if (edit.property === "class") {
     return `class attribute \`${edit.to}\` (was \`${edit.from || "none"}\`)`
   }
@@ -827,8 +896,11 @@ function sentLine(sent: { changeId: string | null }): string {
 function noteItem(note: AnnotationRecord): BriefItem {
   const { target } = note
   const region = note.kind === "region"
+  // The canvas found no element for it once the page settled (`noteMissing`):
+  // the agent reads the captured description, and should not hunt the page.
+  const gone = noteMissing(note.id) ? " (not found on the page after a reload)" : ""
   return {
-    name: region ? "Area selection" : target ? targetName(target) : "text selection",
+    name: `${region ? "Area selection" : target ? targetName(target) : "text selection"}${gone}`,
     location: region
       ? `region at (${Math.round(note.rect.x)}, ${Math.round(note.rect.y)})`
       : target
@@ -842,7 +914,8 @@ function noteItem(note: AnnotationRecord): BriefItem {
     body: note.comment.trim() || "(no comment)",
     phrase: null,
     instructions: [],
-    sent: note.sentAt ? { changeId: note.sentIn ?? null } : null,
+    // An item whose run was undone is new work: the code holds none of it.
+    sent: briefSentBefore({ type: "note", at: 0, note }) ? { changeId: note.sentIn ?? null } : null,
   }
 }
 
@@ -862,7 +935,7 @@ function editItem(edit: EditRecord): BriefItem {
     body: editNoteText(edit),
     phrase: exactPhrase(edit),
     instructions: editInstructions(edit),
-    sent: edit.sentAt ? { changeId: edit.sentIn ?? null } : null,
+    sent: briefSentBefore({ type: "edit", at: 0, edit }) ? { changeId: edit.sentIn ?? null } : null,
   }
 }
 
@@ -893,11 +966,14 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
       : ""
     const exact = item.phrase ? ` — ${item.phrase}` : ""
     const sent = item.sent ? ` (sent before${item.sent.changeId ? ` in ${item.sent.changeId}` : ""})` : ""
-    return [`${index}. **${item.name}**${source ? ` (${source})` : ""}: ${item.body}${quote}${exact}${sent}`]
+    const where = source ? ` (${source}${sourceChecked(item.target) ? "" : ", not checked"})` : ""
+    return [`${index}. **${item.name}**${where}: ${item.body}${quote}${exact}${sent}`]
   }
 
   const lines = [`### ${index}. ${item.name}`]
+  const sourced = sourceLine(item.target)
   const components = componentsLine(item.target)
+  const probable = probableSourceLine(item.target)
   const classes = facts?.className ? classSummary(stringFact(facts.className)) : ""
   const context = !selectedText ? stringFact(facts?.nearbyText).slice(0, 100) : ""
   const selected = selectedText ? `**Selected text:** "${selectedText}"` : null
@@ -923,11 +999,13 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
     if (accessibility) lines.push(`**Accessibility:** ${accessibility}`)
     const neighbours = stringFact(facts?.nearbyElements)
     if (neighbours) lines.push(`**Nearby Elements:** ${neighbours}`)
-    if (source) lines.push(`**Source:** ${source}`)
+    if (sourced) lines.push(sourced)
+    if (probable) lines.push(probable)
     if (components) lines.push(components)
   } else {
     lines.push(`**Location:** ${item.location}`)
-    if (source) lines.push(`**Source:** ${source}`)
+    if (sourced) lines.push(sourced)
+    if (probable) lines.push(probable)
     if (components) lines.push(components)
     if (detail === "detailed") {
       if (classes) lines.push(`**Classes:** ${classes}`)
@@ -977,6 +1055,7 @@ function selectionTarget(element: Element): AnnotationTarget {
     components: componentStack(element),
     name: attempt(() => elementName(element)) || tagName,
     path: attempt(() => locationPath(element)),
+    ...ownerOf(element),
   }
 }
 
@@ -1013,8 +1092,10 @@ export function buildSelectionBrief(elements: Element[]): string {
   targets.forEach((target, index) => {
     const element = elements[index]
     lines.push(`### ${index + 1}. ${targetName(target)}`, `**Location:** ${stringFact(target.path) || cssPath(element)}`)
-    const source = sourceOfTarget(target)
-    if (source) lines.push(`**Source:** ${source}`)
+    const sourced = sourceLine(target)
+    if (sourced) lines.push(sourced)
+    const probable = probableSourceLine(target)
+    if (probable) lines.push(probable)
     const components = componentsLine(target)
     if (components) lines.push(components)
     const classes = target.className ? classSummary(target.className) : ""

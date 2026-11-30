@@ -12,6 +12,7 @@
  * never package assumptions.
  */
 
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -25,12 +26,14 @@ import {
 import { resolveIconSetConfig } from "./server/icon-set.mjs"
 import { appName } from "./runtime/app-name.mjs"
 import { findConfigFile } from "./runtime/config-file.mjs"
+import { notePortsFor } from "./runtime/editor-ports.mjs"
 import {
   DEV_SCRIPT_PREFERENCE,
   NEXT_CONFIG_FILES,
   TAILWIND_CONFIG_FILES,
   VITE_CONFIG_FILES,
   hasRootFile,
+  htmlLoadsTailwind,
   isPlainHtmlProject,
   manifestDependencies,
   packageNameOf,
@@ -176,6 +179,11 @@ export const DEFAULT_CONFIG = {
    * Empty by default: out of the box the editor runs no external command.
    */
   libraries: { fetchCommand: [] },
+  // The project's own passes: one-click requests on the selected element,
+  // added after the built-in ones (Polish, Tidy spacing, …) in the canvas
+  // menu's and the layer header's Ask agent list. `{ name, prompt }` each; a
+  // same-name entry replaces the built-in, and `false` removes the menus.
+  passes: [],
   vendor: { package: "react-rewrite-cli" },
   // No `agent` block, and the absence is the point. The editor used to be able
   // to call a model itself, which needed a transport to choose, a model name, a
@@ -197,6 +205,42 @@ function merge(base, override) {
     out[key] = isPlainObject(base[key]) ? merge(base[key], value) : value
   }
   return out
+}
+
+/** Longer than this and the name no longer fits a menu row beside its peers. */
+const PASS_NAME_MAX = 40
+
+/**
+ * `passes`, checked entry by entry. A bad entry is dropped and named in one
+ * startup line, never a reason to stop the editor: a pass is a convenience,
+ * and a typo in one should not cost the designer the session.
+ */
+export function resolvePasses(value, warn = (line) => console.warn(line)) {
+  if (value === false) return false
+  if (value === undefined || value === null) return Object.freeze([])
+  if (!Array.isArray(value)) {
+    warn("[designlayer] passes must be an array of { name, prompt } or false; ignored it")
+    return Object.freeze([])
+  }
+  const kept = []
+  const problems = []
+  const seen = new Set()
+  value.forEach((entry, index) => {
+    const at = `passes[${index}]`
+    const name = typeof entry?.name === "string" ? entry.name.trim() : ""
+    const prompt = typeof entry?.prompt === "string" ? entry.prompt.trim() : ""
+    if (!isPlainObject(entry)) problems.push(`${at} is not an object`)
+    else if (!name) problems.push(`${at} has no name`)
+    else if (!prompt) problems.push(`${at} ("${name}") has no prompt`)
+    else if (name.length > PASS_NAME_MAX) problems.push(`${at} ("${name.slice(0, 20)}…") has a name over ${PASS_NAME_MAX} characters`)
+    else if (seen.has(name.toLowerCase())) problems.push(`${at} ("${name}") repeats an earlier name`)
+    else {
+      seen.add(name.toLowerCase())
+      kept.push(Object.freeze({ name, prompt }))
+    }
+  })
+  if (problems.length) warn(`[designlayer] ignored ${problems.length === 1 ? "a pass" : `${problems.length} passes`}: ${problems.join("; ")}`)
+  return Object.freeze(kept)
 }
 
 function resolveSpacingScale(tailwind) {
@@ -325,10 +369,17 @@ export function detectDevServer(projectRoot) {
  * The dependency is the reliable signal: Tailwind has to be installed to
  * compile, however the host wires it up. The config file is checked too, for a
  * host that resolves the package through a workspace root this cannot see.
+ *
+ * And the HTML entry page, for a prototype that loads Tailwind from its CDN
+ * script with no dependency and no config file. Such a host styles every
+ * element with utilities, and answering `false` there left every edit brief
+ * without the class to replace (`pb-2` → `pb-4`), which is the line that saves
+ * an agent its search.
  */
 export function detectTailwind(projectRoot) {
   if (manifestDependencies(readManifest(projectRoot)).tailwindcss) return true
-  return hasRootFile(projectRoot, TAILWIND_CONFIG_FILES)
+  if (hasRootFile(projectRoot, TAILWIND_CONFIG_FILES)) return true
+  return htmlLoadsTailwind(projectRoot)
 }
 
 /**
@@ -516,6 +567,7 @@ export function resolveConfig(raw = {}, { configPath = null, cwd = process.cwd()
       ),
     }),
     host: Object.freeze({ framework, devServer, tailwind: tailwindPresent }),
+    passes: resolvePasses(merged.passes),
     source: Object.freeze({
       ...merged.source,
       roots: merged.source.roots.map((entry) => path.resolve(projectRoot, entry)),
@@ -593,6 +645,28 @@ function hostAppName(projectRoot) {
 }
 
 /**
+ * Which project the page edits, as a name that says nothing about the machine.
+ *
+ * Notes are filed per project (src/core/app-scope.ts), and the project is its
+ * real folder; but the prelude never carries a path (see `app` below), so the
+ * page gets a hash of it instead. A hash and not a counter, because two
+ * editors for one folder, on two app ports or in two browsers, must name the
+ * same project without asking each other. Null when there is no folder to name.
+ * The native call answers the case on disk, so `/x/MyApp` and `/x/myapp` file
+ * notes in one project, not two.
+ */
+export function projectId(projectRoot) {
+  if (typeof projectRoot !== "string" || !projectRoot) return null
+  let real
+  try {
+    real = fs.realpathSync.native(projectRoot)
+  } catch {
+    real = path.resolve(projectRoot)
+  }
+  return `project-${crypto.createHash("sha256").update(real).digest("hex").slice(0, 16)}`
+}
+
+/**
  * The browser half of the contract. Prepended to the overlay bundle rather than
  * fetched, so the injected vendor functions and the first-party chrome read one
  * object and invariant 4 (no `import` in the served bundle) still holds.
@@ -630,6 +704,9 @@ export function browserPrelude(config, runtime = {}) {
           }
         : null,
     },
+    // The project's passes only; the built-in ones live in the bundle
+    // (src/annotations/passes.ts). `false` turns the Ask agent menus off.
+    passes: config.passes ?? [],
     // This launcher keeps the served bundle out of canvas view's frames (see
     // runtime/board-frame.mjs). Stated rather than assumed because the chrome
     // bundle is read from dist/ per request: an editor started before the guard
@@ -673,6 +750,17 @@ export function browserPrelude(config, runtime = {}) {
       // chrome shows it before `name`, which stays the folder: it is what the
       // editor tells the desk it shows (runtime/app-name.mjs).
       givenName: typeof runtime.givenName === "string" && runtime.givenName ? runtime.givenName : null,
+      // The project the notes are filed under, by hash (`projectId`).
+      project: projectId(config.projectRoot),
+      // Where this project's notes were filed before they were filed by
+      // project: the app's address, port by port: the port it runs on now,
+      // and the other ports only this folder is remembered on
+      // (runtime/editor-ports.mjs `notePortsFor` has the rule). The page
+      // copies them once into an empty project bucket and leaves the old
+      // ones be.
+      formerUrls: notePortsFor(config.projectRoot, Number.isFinite(runtime.appPort) ? runtime.appPort : null).map(
+        (port) => `http://127.0.0.1:${port}`
+      ),
     },
   }
 

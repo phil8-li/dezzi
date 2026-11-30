@@ -59,15 +59,44 @@
  * An unconfigured control — a suite building the routes directly — stays
  * `booting`: it records sends on the process's queue and reports whatever that
  * queue's endpoint says.
+ *
+ * ## Change states, in every placement
+ *
+ * The page polls the state of the changes it sent (`changes`), and a send into
+ * an agent's chat registers a change that agent can resolve (`register`):
+ *
+ *   placement     changes(ids)                              register(chat send)
+ *   booting       this process's queue                      here, if its endpoint listens
+ *   local         this process's queue                      here
+ *   relayed       the start screen's, then this one;        the start screen's
+ *                 no answer from it: unknown + away
+ *   awaitingHub   every id unknown + away (after a rejoin)  null (after a rejoin)
+ *   off           every id unknown + away                   null
+ *
+ * Both run on the chain, so neither lands between the two halves of a move;
+ * a move carries every change, so an id keeps its state across it.
+ *
+ * A change an agent run owns (one DesignLayer started itself; see
+ * `server/agent-control.mjs`) answers its real state, with `run`, in EVERY
+ * placement: the run settles it, not an MCP endpoint, so "away" never applies
+ * to it. A relayed answer from the start screen already carries `run`; in any
+ * other placement the agent control is asked for the ids its runs own, after
+ * the chain, and those views replace the queue's.
  */
 
-import { handoffQueue } from "./handoff.mjs"
+import { existingAgentControl } from "./agent-control.mjs"
+import { changeStateView, handoffQueue } from "./handoff.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { isLocalRequest as loopbackOnly } from "../runtime/loopback.mjs"
 import { closeEndpoint, openEndpoint } from "./mcp.mjs"
 import { createSerial } from "./serial.mjs"
 
 const HUB_TIMEOUT_MS = 4000
+/**
+ * A state read is polled every second and waits on the chain like everything
+ * else, so a silent start screen must not hold a send behind it for long.
+ */
+const STATE_READ_TIMEOUT_MS = 1500
 /** Long enough for the other process to let the port go; see `openEndpoint`. */
 const MOVE_RETRY_MS = 1500
 /**
@@ -80,6 +109,17 @@ const HUB_POLL_MS = 50
 const REJOIN_STATUS_EVERY_MS = 1000
 
 const HUB_SILENT = "The start screen isn’t answering."
+
+/**
+ * Whether one of this process's agent runs owns a change: `update_change`
+ * leaves those to the run, which reports its own activity.
+ */
+async function ownedByRun(id) {
+  const control = existingAgentControl()
+  if (!control) return false
+  const owned = await control.changes([id])
+  return Boolean(owned?.has?.(id))
+}
 
 /** Why a port could not be had, as a sentence for the designer. */
 function portReason(error, port) {
@@ -106,8 +146,10 @@ function outcomeOf({ entry, waiting, listening }) {
  * @param {string|null} options.hubUrl    the start screen this editor came from
  * @param {string|null} options.token     what the start screen asks its editors for
  * @param {Function} [options.isLocalRequest] the loopback guard; the real one by default
+ * @param {string|null} [options.projectRoot] this editor's project folder, sent with
+ *   every state read relayed to the start screen so it answers for this project only
  */
-export function createMcpControl({ port = null, hubUrl = null, token = null, isLocalRequest = loopbackOnly } = {}) {
+export function createMcpControl({ port = null, hubUrl = null, token = null, isLocalRequest = loopbackOnly, projectRoot = null } = {}) {
   const queue = handoffQueue()
   const canStay = Boolean(hubUrl && token)
   const serial = createSerial()
@@ -122,14 +164,14 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
     placement = next
   }
 
-  async function hub(method, pathname, body) {
+  async function hub(method, pathname, body, timeoutMs = HUB_TIMEOUT_MS) {
     let response
     try {
       response = await fetch(new URL(pathname, hubUrl), {
         method,
         headers: { "content-type": "application/json", "x-designlayer-token": token },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch {
       throw refusal(HUB_SILENT, 502)
@@ -154,12 +196,15 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
 
   /**
    * Relay from now on, after handing the start screen whatever this process
-   * queued while it did not know the start screen hosts (a send before boot
-   * landed). Each keeps its id; one that cannot be handed stays here.
+   * holds unsettled while it did not know the start screen hosts (a send, or
+   * a chat's registered change, before boot landed). Each keeps its id and its
+   * status; one that cannot be handed stays here, and a state read still finds
+   * it (`changesNow`).
    */
   async function enterRelayed() {
     transition({ kind: "relayed" })
-    for (const entry of queue.pending()) {
+    const unsettled = queue.list("all").filter((entry) => entry.status === "pending" || entry.status === "taken")
+    for (const entry of unsettled) {
       try {
         await hub("POST", "api/mcp/push", entry)
         queue.remove([entry.id])
@@ -189,7 +234,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
       return null
     }
     try {
-      const server = await openEndpoint({ queue, isLocalRequest, port, retryMs })
+      const server = await openEndpoint({ queue, isLocalRequest, port, retryMs, runOwns: ownedByRun })
       transition({ kind: "local", server })
       return null
     } catch (error) {
@@ -306,6 +351,92 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
     return { outcome, changeId: entry?.id ?? null, cause: outcome === "undelivered" ? "no-endpoint" : null }
   }
 
+  /**
+   * A send the agent's panel put into its chat, registered where an agent can
+   * resolve it. Answers `{ changeId }`, null when nothing serves the queue:
+   * a change nobody can resolve would show the designer "Working" for good.
+   * Runs on the chain.
+   */
+  async function registerNow(input) {
+    if (placement.kind === "awaitingHub") await rejoinHub()
+    if (placement.kind === "awaitingHub" || placement.kind === "off") return { changeId: null }
+    if (placement.kind === "relayed") {
+      try {
+        const answer = await hub("POST", "api/mcp/register", input)
+        return { changeId: typeof answer?.id === "string" ? answer.id : null }
+      } catch {
+        // An older start screen has no such route; either way the chat still
+        // gets the brief, only without an id to resolve.
+        return { changeId: null }
+      }
+    }
+    if (!queue.endpointListening) return { changeId: null }
+    try {
+      return { changeId: queue.register(input).id }
+    } catch {
+      return { changeId: null }
+    }
+  }
+
+  /**
+   * The state of each id, in order, from whichever process holds the queue.
+   * Never throws: an endpoint that is away answers every id "unknown", which
+   * the page reads as "not known", not as a failure. Runs on the chain, so a
+   * read never lands in the middle of a move, while the changes are between
+   * processes.
+   */
+  async function changesNow(ids) {
+    /*
+     * "Away" is not "forgotten". An endpoint that is off, moving, or not
+     * answering in time cannot say whether an id is held, so each view says
+     * `away: true` beside `unknown`, and the page keeps the last state it had
+     * and asks again later. Only a holder that answered and does not have the
+     * id is a plain `unknown`, which the page may treat as final.
+     */
+    const away = () => ({ views: ids.map((id) => ({ ...changeStateView(id), away: true })), relayed: false })
+    if (placement.kind === "awaitingHub" && Date.now() - rejoinAskedAt >= REJOIN_STATUS_EVERY_MS) {
+      await rejoinHub()
+    }
+    if (placement.kind === "awaitingHub" || placement.kind === "off") return away()
+    if (placement.kind !== "relayed") return { views: queue.states(ids), relayed: false }
+    let answered
+    try {
+      // The project folder scopes the start screen's answer to this editor's
+      // own changes and runs; an older launcher that names none reads unscoped.
+      const root = typeof projectRoot === "string" && projectRoot ? `&root=${encodeURIComponent(projectRoot)}` : ""
+      const answer = await hub("GET", `api/mcp/changes?ids=${ids.map(encodeURIComponent).join(",")}${root}`, undefined, STATE_READ_TIMEOUT_MS)
+      answered = Array.isArray(answer?.changes) ? answer.changes : null
+    } catch {
+      answered = null
+    }
+    // A change the start screen does not know may still be here: one this
+    // process could not hand over when it began relaying. With no answer from
+    // the start screen at all, an id this process does not hold is away, not
+    // forgotten.
+    const views = ids.map((id, index) => {
+      const there = answered?.[index]
+      if (there && there.id === id && there.state !== "unknown") return there
+      const here = queue.get(id)
+      if (here) return changeStateView(id, here)
+      return answered ? changeStateView(id) : { ...changeStateView(id), away: true }
+    })
+    return { views, relayed: Boolean(answered) }
+  }
+
+  /** The views of the ids agent runs own replace the queue's; see the top of this file. Never throws. */
+  async function withRuns(ids, { views, relayed }) {
+    const control = existingAgentControl()
+    if (relayed || !control) return views
+    let owned
+    try {
+      owned = await control.changes(ids)
+    } catch {
+      return views
+    }
+    if (!owned || owned.size === 0) return views
+    return views.map((view, index) => owned.get(ids[index]) ?? view)
+  }
+
   /** What the panel shows. Runs on the chain. */
   async function statusNow(fallbackPort) {
     if (placement.kind === "awaitingHub" && Date.now() - rejoinAskedAt >= REJOIN_STATUS_EVERY_MS) {
@@ -411,6 +542,32 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
      */
     deliver(input) {
       return serial(() => deliverNow(input))
+    },
+
+    /**
+     * Registers a send the agent's panel put into its chat; see `registerNow`.
+     * Answers `{ changeId }`, null when nothing serves the queue.
+     */
+    register(input) {
+      return serial(() => registerNow(input))
+    },
+
+    /**
+     * The state of each change id, in the order asked; see `changesNow`.
+     * `ids` is already checked (`parseChangeIds`). Never rejects.
+     */
+    changes(ids) {
+      return serial(() => changesNow(ids))
+        .catch(() => ({ views: ids.map((id) => ({ ...changeStateView(id), away: true })), relayed: false }))
+        .then((answer) => withRuns(ids, answer))
+    },
+
+    /**
+     * The MCP endpoint this process serves, when it does, for an agent run
+     * DesignLayer starts here; null in every other placement.
+     */
+    get endpointUrl() {
+      return placement.kind === "local" && typeof port === "number" && queue.endpointListening ? `http://127.0.0.1:${port}/mcp` : null
     },
 
     /**

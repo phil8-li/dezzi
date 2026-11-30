@@ -546,7 +546,7 @@ await check("the clipboard write happens in the click task, before any await", (
   assert.ok(!written.includes("/Users/someone"), "the brief carried an absolute path")
   // The brief is in Agentation's format, so its source line is `**Source:**`,
   // cut to the file's `src/` tail.
-  assert.match(written, /^\*\*Source:\*\* src\/components\/card\.tsx:42$/m, "the note lost its source line")
+  assert.match(written, /^\*\*Source:\*\* src\/components\/card\.tsx:42 \(from the component stack, not checked: confirm before you edit there\)$/m, "the note lost its source line")
 })
 
 await check("Copy and Send to agent are bare labels, so the four controls share one line", () => {

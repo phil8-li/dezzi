@@ -39,6 +39,55 @@ export const GLYPHS = Object.fromEntries(
   ])
 )
 
+/**
+ * The paints the desk shares with Home, which shows in a frame inside it: the
+ * accent button (an archived app's Restore) and the toast. Both come from the
+ * chrome tokens, as runtime/start-screen-style.mjs takes them, so one action
+ * wears one hue and one toast one look in the same window. White 12px text on
+ * the accent text surface is 4.97:1, and 6.1:1 on its hover rung.
+ *
+ * The page stays self-contained (see the top of this file): when dist/ was
+ * never built, or predates a role, the token's own value stands in. The
+ * literals below are the tokens' values, and desk-cases checks they still are.
+ * A token is `var(--de-…, value)`; no --de- property is set here, so the
+ * browser paints the value.
+ */
+export const HOME_PAINT_FALLBACK = {
+  accentSurface: "var(--de-color-accent-surface-text, #4a5df9)",
+  accentSurfaceHover: "var(--de-color-accent-surface-text-hover, color-mix(in srgb, #0c1014 14%, #4a5df9))",
+  onAccent: "var(--de-color-on-accent, #ffffff)",
+  accentText: "var(--de-color-accent-text, #90a3ff)",
+  raised: "var(--de-color-bg-raised, color-mix(in srgb, #ffffff 12%, #171717))",
+  raisedHover: "var(--de-color-bg-raised-hover, color-mix(in srgb, #ffffff 16%, #171717))",
+  shadowPopover: "0 14px 44px var(--de-shadow-cast, rgba(0,0,0,0.36)), 0 0 0 1px var(--de-shadow-ring, color-mix(in srgb, #ffffff 8%, transparent)), inset 0 1px 0 var(--de-shadow-rim, color-mix(in srgb, #ffffff 10%, transparent))",
+  radiusMenu: "16px",
+  weightValue: 500,
+}
+
+export function homePaint(tokens) {
+  const color = tokens?.color ?? {}
+  const pick = (value, key) => (typeof value === "string" || typeof value === "number" ? value : HOME_PAINT_FALLBACK[key])
+  return {
+    accentSurface: pick(color.accentSurfaceText, "accentSurface"),
+    accentSurfaceHover: pick(color.accentSurfaceTextHover, "accentSurfaceHover"),
+    onAccent: pick(color.onAccent, "onAccent"),
+    accentText: pick(color.accentText, "accentText"),
+    raised: pick(color.bgRaised, "raised"),
+    raisedHover: pick(color.bgRaisedHover, "raisedHover"),
+    shadowPopover: pick(tokens?.shadow?.popover, "shadowPopover"),
+    radiusMenu: pick(tokens?.radius?.["3xl"], "radiusMenu"),
+    weightValue: pick(tokens?.type?.weightValue, "weightValue"),
+  }
+}
+
+let loadedTokens = null
+try {
+  ;({ tokens: loadedTokens } = await import("../../dist/tokens.mjs"))
+} catch {
+  loadedTokens = null
+}
+const HOME = homePaint(loadedTokens)
+
 function glyph(name, size) {
   return `<svg width="${size}" height="${size}" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="${GLYPHS[name]}"/></svg>`
 }
@@ -78,7 +127,13 @@ export function shellPage({ repoRoot, version = null }) {
     --ground: #1a1a1a; --raised: #232323; --tab: #2a2a2a; --ink: #fff;
     --ink-2: rgba(255,255,255,.62); --ink-3: rgba(255,255,255,.4);
     --hair: rgba(255,255,255,.08); --hair-2: rgba(255,255,255,.14);
-    --accent: #7cc4f8; --fill: #0c8ce9; --danger: #f28b82;
+    --accent: #7cc4f8; --danger: #f28b82;
+    /* Home's paints, from the chrome tokens (HOME_PAINT_FALLBACK above). */
+    --home-accent-surface: ${HOME.accentSurface}; --home-accent-surface-hover: ${HOME.accentSurfaceHover};
+    --home-on-accent: ${HOME.onAccent}; --home-accent-text: ${HOME.accentText};
+    --home-raised: ${HOME.raised}; --home-raised-hover: ${HOME.raisedHover};
+    --home-shadow-popover: ${HOME.shadowPopover}; --home-radius-menu: ${HOME.radiusMenu};
+    --home-weight-value: ${HOME.weightValue};
     --strip-h: env(titlebar-area-height, 38px);
     /* Tab geometry (see .tabs). */
     --ext: 8px; --overlap: 10px; --tab-top: 5px;
@@ -159,6 +214,9 @@ export function shellPage({ repoRoot, version = null }) {
   .tab .close:hover { background: rgba(255,255,255,.1); }
   .tab.dead .glyph { color: var(--ink-3); }
   .tab.dead .label { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--ink-3); }
+  /* An archived app's tab is put away, not broken: muted like a stopped one,
+     never struck, so the strike keeps meaning "this app stopped". */
+  .tab.archived .glyph, .tab.archived .label { color: var(--ink-3); }
   /* Dragging a tab. The tab follows the pointer with no easing; the tabs it
      passes slide aside to show where it will land. Pulled below or out of the
      strip it leaves the row, which closes up, and a copy follows the pointer. */
@@ -244,10 +302,34 @@ export function shellPage({ repoRoot, version = null }) {
     border-top-color: var(--accent); animation: spin .9s linear infinite; margin: 0 auto 14px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
-  .toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--raised);
-    border: 1px solid var(--hair-2); border-radius: 8px; padding: 8px 12px; color: var(--ink); font-size: 12px;
-    box-shadow: 0 8px 24px rgba(0,0,0,.4); z-index: 5; max-width: calc(100% - 32px); }
+  /* What an action did, and at most one action to undo it. One rhythm by ink,
+     the editor's (src/core/css/toast.ts) and Home's: the sentence starts 16px
+     in; the action is a text button with 8px of padding and no edge, 8px
+     after the sentence and 8px before the card's end, so the sentence to the
+     action and the action to the edge are 16px too. Its 24px box bleeds 4px
+     into the 12px padding. Its paint is Home's toast (start-screen-style.mjs):
+     the raised ground, a 16px corner, no border, the popover shadow, and the
+     action in the accent text rung at the value weight, because both toasts
+     can show in this one window. */
+  .toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+    background: var(--home-raised); border: 0; border-radius: var(--home-radius-menu); padding: 12px 16px; color: var(--ink); font-size: 12px;
+    box-shadow: var(--home-shadow-popover); z-index: 5; max-width: min(480px, calc(100% - 32px)); width: max-content; }
   .toast[hidden] { display: none; }
+  .toast.has-action { padding-right: 8px; }
+  .toast-text { min-width: 0; overflow-wrap: anywhere; }
+  .toast-action { flex: none; height: 24px; margin: -4px 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent;
+    color: var(--home-accent-text); font-size: 12px; font-weight: var(--home-weight-value); }
+  .toast-action[hidden] { display: none; }
+  @media (hover: hover) and (pointer: fine) { .toast-action:hover { background: var(--home-raised-hover); } }
+  .toast-action:focus-visible { outline: 2px solid var(--home-accent-text); outline-offset: -2px; }
+  .toast-action:active { transform: scale(.98); }
+  /* The one action a sheet offers (an archived app's Restore). It is Home's
+     primary button in paint: the accent's text surface, which carries a word
+     and so owes 4.5:1 in both states. */
+  .card .action { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--home-accent-surface); color: var(--home-on-accent); font-size: 12px; font-weight: 500; }
+  .card .action:hover:not(:disabled) { background: var(--home-accent-surface-hover); }
+  .card .action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card .action:disabled { opacity: .6; }
 </style>
 </head>
 <body>
@@ -269,10 +351,11 @@ export function shellPage({ repoRoot, version = null }) {
       <h1 id="bootTitle">Starting…</h1>
       <p id="bootText" hidden>Run this in Terminal:</p>
       <code class="cmd" id="bootCmd" hidden>${escapeHtml(startCommand)}</code>
+      <button class="action" id="bootAction" type="button" hidden>Restore</button>
     </div>
   </section>
 </main>
-<div class="toast" id="toast" role="status" hidden></div>
+<div class="toast" id="toast" role="status" hidden><span class="toast-text" id="toastText"></span><button class="toast-action" id="toastAction" type="button" hidden></button></div>
 <div class="tip" id="tip" aria-hidden="true"><div class="tip-name"></div><div class="tip-detail"></div></div>
 <div class="menu" id="menu" role="menu" aria-label="Tab" hidden></div>
 <span id="measure" aria-hidden="true"></span>
@@ -411,6 +494,8 @@ export function shellPage({ repoRoot, version = null }) {
   //   bye      it is going: closed, reloading, or the app quitting
   //   claimed  its frame took an editor's socket: other windows drop their tab on it
   //   names    a rename, so every window shows it at once
+  //   archived an app was archived here ("apps", its key's spellings): its tabs go
+  //   restored an app was restored here: its tabs are revived again when selected
   //   reveal   show the tab on this editor ("url"), asked by a window that has none
   //   hover    a tab dragged from it is over this strip ("x"), or left it (no "x")
   //   adopt    take this tab ("tab"), dropped at "x"; answered by
@@ -652,10 +737,56 @@ export function shellPage({ repoRoot, version = null }) {
   let listed = false
   setTimeout(() => { if (!listed) { listed = true; render() } }, 1500)
 
-  function toast(text, ms = 3200) {
-    const el = $("toast"); el.textContent = text; el.hidden = false
-    clearTimeout(toast.t); toast.t = setTimeout(() => (el.hidden = true), ms)
+  // One toast at a time, with at most one action ({ label, name, run }; name
+  // is the button's accessible name). It stays while the pointer or the focus
+  // is on it, and Escape dismisses it. One with an action stays about six
+  // seconds, as Home's does, long enough to reach its Undo.
+  const toastEl = $("toast"), toastAction = $("toastAction")
+  const toastHeld = { pointer: false, focus: false }
+  let toastLeft = 0, toastSince = 0
+  function toast(text, ms = 3200, action = null) {
+    $("toastText").textContent = text
+    toastAction.hidden = !action
+    toastAction.textContent = action ? action.label : ""
+    if (action) toastAction.setAttribute("aria-label", action.name || action.label)
+    else toastAction.removeAttribute("aria-label")
+    toastAction.disabled = false
+    toastAction.onclick = action ? () => { toastAction.disabled = true; dismissToast(); action.run() } : null
+    toastEl.classList.toggle("has-action", Boolean(action))
+    toastEl.hidden = false
+    toastHeld.pointer = toastEl.matches(":hover")
+    toastHeld.focus = toastEl.contains(document.activeElement)
+    toastLeft = action ? Math.max(ms, 6000) : ms
+    runToast()
   }
+  function runToast() {
+    clearTimeout(toast.t)
+    if (toastHeld.pointer || toastHeld.focus) return
+    toastSince = Date.now()
+    toast.t = setTimeout(dismissToast, toastLeft)
+  }
+  function holdToast(why, on) {
+    if (toastEl.hidden) return
+    const held = toastHeld.pointer || toastHeld.focus
+    toastHeld[why] = on
+    const holding = toastHeld.pointer || toastHeld.focus
+    if (holding && !held) { clearTimeout(toast.t); toastLeft = Math.max(1000, toastLeft - (Date.now() - toastSince)) }
+    else if (!holding && held) runToast()
+  }
+  function dismissToast() {
+    clearTimeout(toast.t)
+    if (toastEl.hidden) return
+    const had = toastEl.contains(document.activeElement)
+    toastEl.hidden = true
+    toastHeld.pointer = toastHeld.focus = false
+    if (had) { document.activeElement.blur(); focusFront() }
+  }
+  toastEl.addEventListener("pointerenter", () => holdToast("pointer", true))
+  toastEl.addEventListener("pointerleave", () => holdToast("pointer", false))
+  toastEl.addEventListener("focusin", () => holdToast("focus", true))
+  toastEl.addEventListener("focusout", (ev) => { if (!toastEl.contains(ev.relatedTarget)) holdToast("focus", false) })
+  // Escape on the toast is the toast's, not the editor's in front.
+  toastEl.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); dismissToast() } })
 
   const HOME_GLYPH = ${JSON.stringify(glyph("home", 16))}
   const EDIT_GLYPH = ${JSON.stringify(glyph("web_asset", 16))}
@@ -678,7 +809,7 @@ export function shellPage({ repoRoot, version = null }) {
       b.className = "tab"; b.setAttribute("role", "tab"); b.tabIndex = t.id === active ? 0 : -1
       b.dataset.id = t.id
       b.setAttribute("aria-selected", String(t.id === active))
-      if (tabStatus(t) === "stopped" && health) b.classList.add("dead")
+      if (tabStatus(t) === "stopped" && health) b.classList.add(isArchived(t) ? "archived" : "dead")
       const name = labelOf(t)
       tipData(b, "tab:" + t.id, name, t.kind === "home" ? hostOf(homeUrl) : appAddress(editors.find((e) => e.url === t.url)))
       b.innerHTML = '<span class="glyph">' + (t.kind === "home" ? HOME_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
@@ -792,12 +923,16 @@ export function shellPage({ repoRoot, version = null }) {
     const stale = t.url !== key && t.url in next
     if (stale) delete next[t.url]
     // The folder's own name is no name of the person's: the tab follows the folder again.
-    if (!name || name === t.name) delete next[key]
-    else next[key] = name
+    // Every spelling of the app's key gets it, so each surface reading one finds it.
+    const keys = t.kind === "editor" && key !== t.url ? spellingsOf(key) : [key]
+    for (const k of keys) {
+      if (!name || name === t.name) delete next[k]
+      else next[k] = name
+    }
     if (!takeNames(next)) return
     post({ t: "names", names })
     if (stale) pendingNames.set(t.url, "")
-    pendingNames.set(key, next[key] || "")
+    for (const k of keys) pendingNames.set(k, next[k] || "")
     savePendingNames()
     sendNames()
   }
@@ -963,6 +1098,8 @@ export function shellPage({ repoRoot, version = null }) {
   //
   //   none     --Reload, a select, moved here in front, or the first list
   //              after the window opened or the desk came back, with it in front-->  asking
+  //   any      --the desk says its app moved-->   asking (the tab takes the app on its new
+  //                                                       port, its name too, and asks at once)
   //   any      --the desk says it is up-->        none   (the tab loads once, in a new frame;
   //                                                       or the tab already on that editor
   //                                                       is shown, and this one closes)
@@ -980,7 +1117,8 @@ export function shellPage({ repoRoot, version = null }) {
   const asksOut = new Map()
   const portOfApp = (app) => String(app).slice(String(app).lastIndexOf("|") + 1)
   // Only once a list has arrived: before, every tab looks stopped.
-  const revivable = (t) => Boolean(t && t.kind === "editor" && t.app && listedBefore && !deskDown && tabStatus(t) === "stopped")
+  // Never an archived app's: using it again is the person's Restore, or Start on Home.
+  const revivable = (t) => Boolean(t && t.kind === "editor" && t.app && listedBefore && !deskDown && tabStatus(t) === "stopped" && !isArchived(t))
   function revive(t) {
     revival = { id: t.id, generation: ++revivalGeneration, state: "asking", startId: null, kind: null, address: null, message: null, again: false }
     askRevival()
@@ -1017,12 +1155,28 @@ export function shellPage({ repoRoot, version = null }) {
     else if (state === "ready" && typeof answer.url === "string" && localOrigin(answer.url)) {
       revival = null
       return loadRevived(t, onLocalhost(answer.url))
+    } else if (state === "moved" && typeof answer.app === "string" && answer.app.includes("|") && answer.app !== t.app) {
+      followMovedApp(t, answer.app, typeof answer.address === "string" ? answer.address : "localhost:" + portOfApp(answer.app))
+      Object.assign(r, { state: "asking", startId: null, kind: null, address: null })
+      render()
+      return askRevival()
     } else if (state === "starting" && typeof answer.id === "string") Object.assign(r, { state: "starting", startId: answer.id })
     else if (state === "not-running" || state === "other-app") {
       Object.assign(r, { state: "waiting", kind: state, startId: null, address: typeof answer.address === "string" ? answer.address : null })
     } else if (state === "failed") Object.assign(r, { state: "failed", message: typeof answer.message === "string" && answer.message ? answer.message : null })
     // Anything else (no start screen, no answer, an error) is asked again on the next poll.
     render()
+  }
+  // The dev server moved to another port (runtime/port-rebind.mjs): the tab
+  // holds the app there from now on, and keeps the name the person gave it,
+  // which is filed by app. The toast says so, because the tab's address changes.
+  // The desk moves a tab only to a port no record names as an app of its own,
+  // and a name already filed for that app is kept, so no other app is renamed.
+  function followMovedApp(t, app, address) {
+    const given = customName(t)
+    t.app = app
+    if (given && !customName(t)) setName(t, given)
+    toast(labelOf(t) + " moved to " + address + ".")
   }
   // In a new frame, as Reload loads: a src that differs only after the # is a
   // same-document navigation and loads nothing. An editor back on the tab's
@@ -1069,7 +1223,7 @@ export function shellPage({ repoRoot, version = null }) {
     const r = revival
     if (r) {
       const t = tabs.find((x) => x.id === r.id)
-      if (!t || t.id !== active || tabStatus(t) !== "stopped") revival = null
+      if (!t || t.id !== active || tabStatus(t) !== "stopped" || isArchived(t)) revival = null
       else if (!deskDown) askRevival()
       return
     }
@@ -1080,6 +1234,126 @@ export function shellPage({ repoRoot, version = null }) {
   // tab in front's alone: one whose tab left the front ends, asking nothing more.
   function followFront() {
     if (revival && revival.id !== active) revival = null
+  }
+
+  // ---- Archived apps ----
+  //
+  // An app put away (runtime/prototypes.mjs) leaves Home's lists, and its tabs
+  // go: every tab of it in every window, when it is archived from a tab's
+  // menu (archiveApp) or from Home (the poll sees it join the list). A tab of
+  // one that is still here (saved with the window, or moved in from another)
+  // is never revived: its sheet says the app is archived and offers Restore.
+  //
+  // "archived" holds every spelling of an archived app's key that a tab can
+  // hold (GET /api/apps), or null until the desk has answered once. The first
+  // answer is only a baseline: a tab open when the window opens stays. An
+  // answer to an ask made before this window archived or restored an app is
+  // dropped (archivedEpoch): it would undo that change, and close the tab an
+  // Undo just put back.
+  let archived = null, archivedEpoch = 0
+  // The start screen's key for an app (its real folder) -> the other
+  // spellings tabs hold for it: an editor started through a symlinked folder
+  // registers the folder as it was given (GET /api/apps).
+  let spellings = {}
+  function spellingsOf(key) {
+    const canonical = Object.keys(spellings).find((k) => k === key || spellings[k].includes(key)) || key
+    return [...new Set([key, canonical, ...(spellings[canonical] || [])])]
+  }
+  const appKeyOf = (t) => (t && t.kind === "editor" ? appOf(editors.find((e) => e.url === t.url)) || t.app || null : null)
+  const isArchived = (t) => Boolean(archived && appKeyOf(t) && archived.has(appKeyOf(t)))
+  const folderOfApp = (app) => String(app).slice(0, String(app).lastIndexOf("|"))
+  // Removes every tab of these apps; says which Home tab took the window's
+  // place, if the last tab went.
+  function closeAppTabs(apps) {
+    const keys = new Set(apps)
+    const before = new Set(tabs.map((t) => t.id))
+    const gone = removeTabs((t) => t.kind === "editor" && keys.has(appKeyOf(t)))
+    if (!gone.length) return null
+    render()
+    return tabs.length === 1 && tabs[0].kind === "home" && !before.has(tabs[0].id) ? tabs[0].id : null
+  }
+  function markArchived(apps, on) {
+    archivedEpoch += 1
+    if (!archived) archived = new Set()
+    for (const app of apps) if (typeof app === "string") { if (on) archived.add(app); else archived.delete(app) }
+  }
+  function takeArchived(list) {
+    if (!Array.isArray(list)) return
+    const next = new Set(list.filter((x) => typeof x === "string"))
+    const was = archived
+    archived = next
+    const fresh = was ? [...next].filter((app) => !was.has(app)) : []
+    if (fresh.length) closeAppTabs(fresh)
+  }
+  async function deskJson(path, body) {
+    try {
+      const r = await fetch(path, { method: "POST", body: JSON.stringify(body) })
+      const data = await r.json().catch(() => null)
+      return r.ok ? data || {} : { error: (data && data.error) || "The desk answered " + r.status + "." }
+    } catch {
+      return { error: "The desk did not answer." }
+    }
+  }
+
+  // Archive, from a tab's menu. The tab goes in every window once the start
+  // screen has the archive, and the toast's Undo puts it back where it was,
+  // on the page it was on.
+  async function archiveApp(id) {
+    const t = tabs.find((x) => x.id === id)
+    const key = appKeyOf(t)
+    if (!key) return
+    const name = labelOf(t)
+    const saved = pick(t), index = tabs.indexOf(t)
+    const answer = await deskJson("/api/apps/archive", { key })
+    if (answer.error) { toast("Could not archive " + name + ". " + answer.error, 8000); return }
+    const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
+    markArchived(apps, true)
+    post({ t: "archived", apps })
+    const filler = closeAppTabs(apps)
+    const reopen = answer.stopped && answer.editor && typeof answer.editor.url === "string" ? answer.editor : null
+    toast("Archived " + name + ".", 6000, { label: "Undo", name: "Undo archiving " + name, run: () => undoArchive({ key, apps, name, saved, index, filler, reopen }) })
+  }
+  async function undoArchive({ key, apps, name, saved, index, filler, reopen }) {
+    const answer = await deskJson("/api/apps/restore", reopen ? { key, reopen } : { key })
+    if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
+    markArchived(apps, false)
+    post({ t: "restored", apps })
+    // The Home tab that stood in for the window's last tab goes again.
+    if (filler && tabs.length === 1 && tabs[0].id === filler) removeTabs((x) => x.id === filler, { whenEmpty: "none" })
+    const back = insertTab({ ...saved, stale: false }, index)
+    followRestore(back, answer.started)
+    render()
+  }
+  // A tab whose app was just restored: an editor the start screen is starting
+  // again (its id) is followed as a revival follows one; one that is up
+  // already loads; a stopped one with nothing started asks as a select does.
+  function followRestore(t, started) {
+    if (started && typeof started.id === "string" && started.id) {
+      t.key = NEVER_NAMED
+      revival = { id: t.id, generation: ++revivalGeneration, state: "starting", startId: started.id, kind: null, address: null, message: null, again: false }
+      askRevival()
+    } else if (started && typeof started.url === "string" && localOrigin(started.url)) {
+      loadRevived(t, onLocalhost(started.url))
+    } else if (revivable(t)) revive(t)
+  }
+  // Restore, on an archived tab's sheet: back on Home's lists, and its editor
+  // started again in this tab, the dev server too when nothing answers.
+  async function restoreHere(id) {
+    const t = tabs.find((x) => x.id === id)
+    const key = appKeyOf(t)
+    if (!key) return
+    const name = labelOf(t)
+    $("bootAction").disabled = true
+    const address = addressOf(t)
+    const answer = await deskJson("/api/apps/restore", address ? { key, reopen: { url: address, projectRoot: folderOfApp(key) } } : { key })
+    $("bootAction").disabled = false
+    if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
+    const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
+    markArchived(apps, false)
+    post({ t: "restored", apps })
+    const cur = tabs.find((x) => x.id === id)
+    if (cur) followRestore(cur, answer.started)
+    render()
   }
 
   function syncFrames() {
@@ -1163,11 +1437,12 @@ export function shellPage({ repoRoot, version = null }) {
     if (cur.kind === "editor" && !listed) return "listing"
     if (cur.kind === "home" && !homeUrl) return health?.startScreen?.state === "backoff" ? "restarting" : "starting"
     if (revival && revival.id === cur.id) return revival.state === "waiting" ? revival.kind : revival.state === "failed" ? "failed" : "reviving"
+    if (cur.kind === "editor" && tabStatus(cur) === "stopped" && isArchived(cur)) return "archived"
     return "ready"
   }
   function applyBoot(state, cur) {
     $("boot").hidden = state === "ready"
-    if (state === "ready") return
+    if (state === "ready") { $("bootAction").hidden = true; return }
     const name = cur ? labelOf(cur) : ""
     const address = (revival && revival.address) || (cur && cur.app ? "localhost:" + portOfApp(cur.app) : "")
     const [title, text] = {
@@ -1176,12 +1451,16 @@ export function shellPage({ repoRoot, version = null }) {
       "not-running": [name + " is not running", "Start the app on " + address + ", and this tab loads it."],
       "other-app": ["Another app is on " + address, "Choose it on Home, or start " + name + " there instead."],
       failed: ["The editor for " + name + " did not start", (revival && revival.message) || "Reload this tab to try again."],
+      archived: [name + " is archived", "Restore puts it back on Home and starts its editor in this tab."],
     }[state] || ["Starting…"]
     $("bootSpin").hidden = Boolean(text)
     $("bootTitle").textContent = title
     $("bootText").hidden = !text
     if (text) $("bootText").textContent = text
     $("bootCmd").hidden = state !== "deskDown"
+    const action = $("bootAction")
+    action.hidden = state !== "archived"
+    if (state === "archived") { action.setAttribute("aria-label", "Restore " + name); action.onclick = () => restoreHere(cur.id) }
   }
 
   // ---- The tab list ----
@@ -1423,6 +1702,13 @@ export function shellPage({ repoRoot, version = null }) {
         if (r && r.names && typeof r.names === "object") { takeDeskNames(r.names); namesLoaded = true }
       }
       if (pendingNames.size) sendNames()
+      // Which apps are archived. A desk from before archiving answers
+      // without the list, and nothing changes.
+      const epoch = archivedEpoch
+      const apps = await fetch("/api/apps", { cache: "no-store" }).then((x) => x.json()).catch(() => null)
+      if (!current()) return
+      if (apps && apps.spellings && typeof apps.spellings === "object") spellings = apps.spellings
+      if (epoch === archivedEpoch && apps) takeArchived(apps.archived)
       if (persistence === "restoring") await restore()
       if (!current()) return
     } catch {
@@ -1577,6 +1863,26 @@ export function shellPage({ repoRoot, version = null }) {
       // its editor would be left with no tab. A new tab beside it.
       insertTab({ id: uid(), ...target, src: url, stale: false }, tabs.indexOf(t) + 1)
     }
+    render()
+  })
+
+  // "Rename app…" in a row's menu on Home (runtime/start-screen-page.mjs): the
+  // start screen asks for a rename of an app ({ app, name, folder }), and it is
+  // made as a tab's rename is (setName), so every tab and window for the app,
+  // the editor in it, and the desk's names follow. "folder" is the app's
+  // folder name: a name equal to it is no name, as on a tab. Only from a Home
+  // tab showing the start screen.
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "designlayer-desk:rename" || typeof data.app !== "string" || typeof data.name !== "string") return
+    const t = tabOfSource(ev.source)
+    const startScreen = homeUrl && localOrigin(homeUrl)
+    if (!t || t.kind !== "home" || !startScreen || localOrigin(ev.origin) !== startScreen) return
+    if (!data.app || data.app.length > 4096 || data.app.lastIndexOf("|") < 1) return
+    const same = spellingsOf(data.app)
+    const shown = tabs.find((x) => x.kind === "editor" && same.includes(appKeyOf(x)))
+    const folder = typeof data.folder === "string" ? data.folder : undefined
+    setName(shown || { kind: "editor", url: data.app, app: data.app, name: folder }, data.name)
     render()
   })
 
@@ -1764,6 +2070,8 @@ export function shellPage({ repoRoot, version = null }) {
         setTimeout(() => { if (!isGone() && !leaving && !peers.has(w)) forget(w) }, 2000)
       } else if (m.t === "claimed" && typeof m.url === "string") dropTabsOn(m.url)
       else if (m.t === "names") { if (takeDeskNames(m.names)) render() }
+      else if (m.t === "archived" && Array.isArray(m.apps)) { markArchived(m.apps, true); closeAppTabs(m.apps) }
+      else if (m.t === "restored" && Array.isArray(m.apps)) { markArchived(m.apps, false); render() }
       else if (m.t === "reveal" && typeof m.url === "string") reveal(m.url)
       else if (m.t === "hover") hovered(m)
       else if (m.t === "adopt") adoptTab(m)
@@ -2165,8 +2473,9 @@ export function shellPage({ repoRoot, version = null }) {
     // First on every tab, so it is always in the same place.
     item("Copy address", () => copyAddress(id), !addressOf(t))
     if (t.kind === "editor") {
-      item("Rename tab…", () => startRename(id))
+      item("Rename app…", () => startRename(id))
       if (customName(t)) item("Use folder name", () => { setName(t, ""); render() })
+      item("Archive app", () => archiveApp(id), !appKeyOf(t))
     }
     menuEl.append(document.createElement("hr"))
     item("Move to new window", () => tearOut(id), tabs.length < 2)
@@ -2200,6 +2509,7 @@ export function shellPage({ repoRoot, version = null }) {
     if (ev.key !== "Escape") return
     if (drag) { ev.preventDefault(); endDrag(ev, true) }
     else if (!menuEl.hidden) { ev.preventDefault(); closeMenu() }
+    else if (!toastEl.hidden) { ev.preventDefault(); dismissToast() }
   })
 
   render()
@@ -2229,7 +2539,8 @@ export function offlinePage({ repoRoot }) {
 body{display:grid;place-items:center}.c{width:min(420px,calc(100% - 48px));text-align:center}h1{font-size:15px;margin:0 0 6px}
 p{color:rgba(255,255,255,.62);margin:0 0 12px}code{display:block;text-align:left;background:#232323;border:1px solid rgba(255,255,255,.08);
 border-radius:8px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
-button{margin-top:14px;height:28px;padding:0 12px;border-radius:6px;border:1px solid #0c8ce9;background:#0c8ce9;color:#fff;font:inherit}</style>
+button{margin-top:14px;height:28px;padding:0 12px;border-radius:6px;border:0;background:${HOME.accentSurface};color:${HOME.onAccent};font:inherit}
+button:hover{background:${HOME.accentSurfaceHover}}</style>
 </head><body><div class="c"><h1>Can’t connect</h1>
 <p>Run this in Terminal:</p>
 <code>node ${escapeHtml(repoRoot)}/desktop/mac/install.mjs --start</code>
