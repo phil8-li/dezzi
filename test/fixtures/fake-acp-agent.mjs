@@ -19,7 +19,10 @@
  *                      exit-on-start   exits with code 7 right after starting
  *                      mcp-http        initialize advertises mcpCapabilities.http
  *                      mcp-sse         initialize advertises mcpCapabilities.sse
+ *                      auth-init       initialize answers -32000 (sign-in needed)
  *   FAKE_ACP_LOG     a file; every method received is appended, one JSON line each
+ *   FAKE_ACP_PATH_FILE  a file; the agent writes the PATH it was started with there
+ *   FAKE_ACP_VERSION the version initialize reports (default 0.0.1)
  *   FAKE_ACP_SCRIPT  a `{ "steps": [...] }` run for a prompt that is not JSON itself
  *                    (a real DesignLayer prompt, in the run service suites and the smoke)
  *   FAKE_ACP_SCRIPT_FILE  the same, read from this file at every turn, ahead of
@@ -93,6 +96,7 @@ const logFile = process.env.FAKE_ACP_LOG
 
 if (flags.has("ignore-term")) process.on("SIGTERM", () => {})
 if (flags.has("exit-on-start")) process.exit(7)
+if (process.env.FAKE_ACP_PATH_FILE) fs.writeFileSync(process.env.FAKE_ACP_PATH_FILE, process.env.PATH ?? "")
 process.stdout.on("error", () => {})
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
@@ -292,6 +296,10 @@ async function handle(message) {
   switch (message.method) {
     case "initialize":
       if (flags.has("silent")) return
+      if (flags.has("auth-init")) {
+        send({ id: message.id, error: { code: -32000, message: "Authentication required" } })
+        return
+      }
       if (flags.has("noise-init")) process.stdout.write("Starting fake agent…\nnot json {\n")
       send({
         id: message.id,
@@ -301,7 +309,7 @@ async function handle(message) {
             loadSession: false,
             ...(flags.has("mcp-http") || flags.has("mcp-sse") ? { mcpCapabilities: { http: flags.has("mcp-http"), sse: flags.has("mcp-sse") } } : {}),
           },
-          agentInfo: { name: "fake-acp-agent", version: "0.0.1" },
+          agentInfo: { name: "fake-acp-agent", version: process.env.FAKE_ACP_VERSION ?? "0.0.1" },
           authMethods: flags.has("auth") ? [{ id: "fake-login", name: "Log in", description: "Run fake-agent login" }] : [],
         },
       })

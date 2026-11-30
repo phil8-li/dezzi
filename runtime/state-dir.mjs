@@ -2,13 +2,14 @@
  * Where this machine's DesignLayer state lives, and the one way a file there is
  * written.
  *
- * Four stores share the folder: the editor registry (`editors/`), the port pair
- * each app was given (`ports.json`), the page each app was last on (`pages/`)
- * and the editor's cross-origin storage (`storage/`). Each used to derive the
- * folder from the registry's path and to carry its own copy of the
- * temp-and-rename write, with two different rules for the temp name. One root
- * and one writer keep the four agreeing about where they are and how a reader
- * is protected from half a file.
+ * Five stores share the folder: the editor registry (`editors/`), the port pair
+ * each app was given (`ports.json`), the page each app was last on (`pages/`),
+ * the editor's cross-origin storage (`storage/`) and the agents the designer
+ * lets DesignLayer start (`agents.json`, runtime/agent-connections.mjs). Each
+ * of the first four used to derive the folder from the registry's path and to
+ * carry its own copy of the temp-and-rename write, with two different rules
+ * for the temp name. One root and one writer keep the five agreeing about
+ * where they are and how a reader is protected from half a file.
  *
  * A leaf: it imports nothing of this package, so any store can import it
  * without pulling another store in for a path.

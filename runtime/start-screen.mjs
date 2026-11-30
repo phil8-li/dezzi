@@ -812,8 +812,8 @@ export async function createStartScreen({
   let page = null
 
   // Read-only and stateless, all of them, except `/api/start` and `/api/stop`
-  // — which are the point — the update, and the MCP routes at the end, which
-  // only an editor can call.
+  // — which are the point — `POST /api/agents`, the update, and the MCP
+  // routes at the end, which only an editor can call.
   const routes = {
     "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", (page ??= startScreenPage())),
     /*
@@ -1029,6 +1029,20 @@ export async function createStartScreen({
         }
       }
       sendJson(res, 200, { ok: true, key, name, started })
+    },
+    /*
+     * The page's Agents section: which local agents DesignLayer may start,
+     * and Connect (a check that starts the agent, waits for its answer and
+     * stops it) or Disconnect. The page's own, so no token: loopback and a
+     * JSON body guard it like Start and Stop, and the body names a catalog
+     * id that the hub checks; nothing in it is run or used as a path. A
+     * screen without the hub starts no agents.
+     */
+    "GET /api/agents": async (_req, res) => sendJson(res, 200, mcpHub ? await mcpHub.agentConnections() : { agents: [] }),
+    "POST /api/agents": async (req, res) => {
+      const body = await readJsonBody(req)
+      if (!mcpHub) throw badRequest("This start screen does not start agents, so nothing was changed.", 503)
+      sendJson(res, ...(await mcpHub.connectAgent(body)))
     },
     // "Stay on between apps": where the endpoint is, a send to record on it,
     // and the switch itself. See runtime/mcp-hub.mjs.

@@ -92,9 +92,12 @@ async function owner() {
     })
     onExit(screen.close)
     const hubUrl = `${screen.url}/`
-    const mcp = configureMcpControl({ port: null, hubUrl, token: screen.mcpToken })
+    // An editor's own token, bound to its project folder, as the launcher
+    // hands one to a real editor.
+    const token = screen.editorToken({ projectRoot: opts.project })
+    const mcp = configureMcpControl({ port: null, hubUrl, token })
     await mcp.boot()
-    configureAgentControl({ hubUrl, token: screen.mcpToken, projectRoot: opts.project })
+    configureAgentControl({ hubUrl, token, projectRoot: opts.project })
   } else {
     const mcp = configureMcpControl({ port: opts.mcpPort })
     await mcp.boot()
@@ -111,6 +114,12 @@ async function owner() {
     res.writeHead(404).end()
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  // The hub acts only on a folder an editor runs for, so this owner is in the
+  // registry as the launcher puts a real editor there (under the temporary HOME).
+  if (opts.hub) {
+    const { publishEditor } = await import("../runtime/editor-registry.mjs")
+    publishEditor({ proxyPort: server.address().port, projectRoot: opts.project, appPort: server.address().port })
+  }
   console.log(`READY http://127.0.0.1:${server.address().port}${config.apiPrefix}`)
   process.on("SIGTERM", () => process.exit(143))
 }

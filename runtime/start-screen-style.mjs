@@ -731,7 +731,7 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
  * row's port is. A text button as tall as More, its ink the row's, its plate
  * only on hover.
  */
-.row-restore {
+.row-restore, .row-action {
   flex: none;
   width: var(--row-slot);
   height: 28px;
@@ -744,9 +744,48 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   transition: background-color var(--hover) var(--ease);
 }
 @media (hover: hover) and (pointer: fine) {
-  .row-restore:hover { background: var(--bg-hover); }
+  .row-restore:hover, .row-action:not([aria-disabled="true"]):hover { background: var(--bg-hover); }
 }
-.row-restore:active { transform: scale(0.98); }
+.row-restore:active, .row-action:not([aria-disabled="true"]):active { transform: scale(0.98); }
+
+/*
+ * Agents: the local CLI agents, a disclosure built as Archived apps is, after
+ * the form. Its rows are the archived rows' outline and height, one per agent
+ * the designer can act on: the name, one quiet state word, and the button in
+ * the trailing slot, Disconnect's width (the longest label it holds), so the
+ * words and the buttons are each one column. No icon, chip or colour for a
+ * state: the word says it. The rest are lines under the list.
+ */
+.agents-body { display: flex; flex-direction: column; gap: 8px; }
+.agents {
+  --row-slot: 80px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-height);
+  padding-inline: 12px 3px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+}
+.agent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-state { flex: none; font-size: var(--size-label); color: var(--text-muted); }
+/* Checking: the button keeps its place and its focus, and says it is resting. */
+.row-action[aria-disabled="true"] { color: var(--text-disabled); cursor: default; }
+/* The notes keep the body's step, so every part under the list is 8px from the next. */
+.agents-notes { display: flex; flex-direction: column; gap: 8px; }
+/* The install command, to select and copy, in the code face the field uses.
+   An inline block, so it moves to a line of its own whole rather than split
+   at a space, and breaks inside only where even that line is too short. */
+.agent-note code { display: inline-block; max-width: 100%; font-family: var(--mono); font-size: var(--size-label); overflow-wrap: anywhere; }
 
 /* The Recent heading's qualifier: said once for the list, in the dim ink. */
 .label-qualifier { font-weight: var(--weight-body); color: var(--text-muted); }

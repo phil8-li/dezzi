@@ -40,19 +40,28 @@
  *   - One live run per project root (its real path, in the case on disk); a
  *     second start for the same root waits its turn in order. Different roots
  *     run side by side, up to `maxConcurrent`.
- *   - The agent process and its session stay warm per (root, agent) between
- *     runs and close after `idleMs`. A run given `resume` { sessionId, runId,
- *     prompt } (a reply to the agent's question) is asked `resume.prompt` only
- *     when that session is still the warm one AND its last turn was run
- *     `runId`; otherwise it gets a new session and its own `prompt` (or
- *     `mcpPrompt`). The view's `resumed` says which. `newSession: true`, different
- *     `mcpServers`, or a different permission policy starts a fresh session on
- *     the same process. An agent that exited is started again on the next run.
+ *   - Every run opens a new session, so each task starts with a clean
+ *     context: two tasks that shared one let a real agent carry a word from
+ *     the first into the second. The agent process stays warm per (root,
+ *     agent) between runs and closes after `idleMs`; only the session is new.
+ *     The one exception is a run given `resume` { sessionId, runId, prompt }
+ *     (a reply to the agent's question): it goes on in that session, asked
+ *     only `resume.prompt`, when that session is still the warm one, its last
+ *     turn was run `runId`, and the run has the same `mcpServers` and
+ *     permission policy; otherwise it too gets a new session and its own
+ *     `prompt` (or `mcpPrompt`). The view's `resumed` says which. An agent
+ *     that exited is started again on the next run.
  *   - The agent's environment is the registry's `env` without `GIT_*` (which
  *     would point its git elsewhere), `DESIGNLAYER_*` (DesignLayer's own
  *     tokens), `CLAUDECODE`, and the parent CloudCode session's
  *     `CLOUDCODE_SERVER_*`, `CLOUDCODE_SESSION`, `CLOUDCODE_PID` and
- *     `CLOUDCODE_CONVERSATION_ID`.
+ *     `CLOUDCODE_CONVERSATION_ID`. Its `PATH` (and `Path`) keeps only the
+ *     entries the catalog may search (`isSearchableDir`): no empty or
+ *     relative entry, none with a `node_modules` segment. `npx designlayer`
+ *     puts `<project>/node_modules/.bin` first, and the agent's own
+ *     `#!/usr/bin/env node` line, and every tool it starts by name, would
+ *     resolve there before the real one. Runs and the check both start
+ *     through `agentEnv`.
  *   - stop(): `session/cancel`, wait `stopGraceMs` for the turn to end as
  *     cancelled, then kill the process.
  *   - A run lasts at most `maxDurationMs` (15 minutes), then stops and says so.
@@ -107,7 +116,7 @@
  *
  *   createAgentRuns(options) → registry
  *   registry.start({ projectRoot, agentId, prompt, changeId?, app?, mcpServers?,
- *                    newSession?, permission?, mcpPrompt?, resume? })  → runId   (throws on bad input)
+ *                    permission?, mcpPrompt?, resume? })  → runId   (throws on bad input)
  *   registry.stop(runId)                          → boolean (false when final/unknown)
  *   registry.answerPermission(runId, requestId, optionId | null) → boolean
  *                                                   (null answers "cancelled")
@@ -119,6 +128,9 @@
  *   registry.get(runId) → view | null;  registry.list({ projectRoot? }) → views, newest first
  *   registry.subscribe(listener) → unsubscribe;   listener(view) after every change
  *   registry.agents() → detectAgents rows (or the injected table)
+ *   registry.probe(agentId, { timeoutMs? }) → Promise<{ ok: true, agentInfo }
+ *                                                   | { ok: false, reason, message }>
+ *                                                   the check behind Connect, below
  *   registry.pids() → pids of agent processes still running, closing ones included
  *   registry.close({ immediate? }) → Promise      ends every child; `immediate`
  *                                                   SIGKILLs synchronously (exit hooks)
@@ -132,14 +144,29 @@
  * moreFiles } | null (from the checkpoint, once it is ready), sessionId,
  * resumed, lastWords (what the agent said after its last tool call), agentPid,
  * stopping, createdAt, startedAt, endedAt, durationMs }.
+ *
+ * ## The check (probe)
+ *
+ * Connect on the start screen asks whether an agent starts and speaks the
+ * protocol, without a project and without a model: its program is started as
+ * a run starts it (the catalog's path and args, `agentEnv`, `killGraceMs`), in
+ * a new empty private temporary folder, until it answers `initialize`
+ * (`probeTimeoutMs`, 15 s), then it is closed. No session is opened and no
+ * prompt is sent. The process and its group are gone and the folder removed
+ * before the answer, also on a timeout, a throw and close(). `message` is
+ * `failureSentence(…, "check")`; a timeout names the seconds. Its pid is in
+ * pids() while it lives. Two probes of one agent share one process; at most
+ * MAX_PROBES run at once and the next waits its turn. A probe never touches a
+ * warm entry or a run.
  */
 
 import crypto from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 import { createAcpClient } from "./acp-client.mjs"
-import { detectAgents, findAgent } from "./agent-catalog.mjs"
+import { detectAgents, findAgent, isSearchableDir } from "./agent-catalog.mjs"
 import { writeFileAtomic } from "./state-dir.mjs"
 import { checkpointDir, discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, safeProjectPath, takeSnapshot, undoRun } from "./run-checkpoint.mjs"
 
@@ -179,6 +206,8 @@ const DOT_NAME = /^\.\S*$/
 const AUTO_MODE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
 const PRIVATE_ENV = /^(GIT_|DESIGNLAYER_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSION$|PID$|CONVERSATION_ID$)/
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
+/** Checks (probe) that may run at once; each starts a whole agent. */
+const MAX_PROBES = 2
 
 const isFinal = (state) => FINAL_STATES.includes(state)
 
@@ -292,11 +321,55 @@ function queueFull(message, next) {
 
 function duration(ms) {
   if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000} minute${ms === 60_000 ? "" : "s"}`
-  if (ms >= 1_000) return `${Math.round(ms / 1_000)} seconds`
+  if (ms >= 1_000) return Math.round(ms / 1_000) === 1 ? "1 second" : `${Math.round(ms / 1_000)} seconds`
   return `${ms} ms`
 }
 
 const firstLine = (words) => String(words ?? "").trim().split("\n")[0].slice(0, 300)
+
+// A test table's row is installed unless it says `installed: false`, and
+// may carry an `adapter` the way a detected row does.
+const tableRow = (row) => ({ id: row.id, name: row.name ?? row.id, command: row.command, args: [...(row.args ?? [])], installed: row.installed !== false, path: row.installed === false ? null : row.command, adapter: row.adapter ? { ...row.adapter } : null })
+
+/** `registry.agents()` without a registry: the injected table's rows, else `detectAgents`. */
+export function listAgents({ agents = null, env = process.env, extraDirs = [] } = {}) {
+  if (agents) return agents.map(tableRow)
+  return detectAgents({ env, extraDirs })
+}
+
+/**
+ * The sentence a designer reads for an ACP failure. `stage` is "turn" (a
+ * run's prompt), "start" (a run's agent or session not starting) or "check"
+ * (the probe behind Connect): a check is a start that never runs anything, so
+ * it says "could not start" where a run says it could not finish, names the
+ * sign-in, and with `timeoutMs` names the seconds.
+ */
+export function failureSentence(failure, agent, stage = "turn", { timeoutMs = null } = {}) {
+  const name = agent?.name ?? "The agent"
+  const starting = stage === "start" || stage === "check"
+  switch (failure?.reason) {
+    case "missing-binary":
+      return `${name} could not start: ${agent?.command ?? "its command"} is not installed on this Mac.`
+    case "spawn-failed":
+      return `${name} could not start.`
+    case "exited":
+      if (starting) return `${name} quit before it could start. Run ${agent?.command ?? "it"} in a terminal to see why.`
+      return `${name} quit in the middle of the run.`
+    case "timeout":
+      return timeoutMs ? `${name} did not answer in ${duration(timeoutMs)}.` : `${name} did not answer in time.`
+    case "protocol":
+      return `${name} speaks a different version of the agent protocol than DesignLayer.`
+    case "rpc-error":
+      return `${name} reported an error: ${firstLine(failure.message) || "no details"}.`
+    case "closed":
+      return `${name} was closed.`
+    case "needs-sign-in":
+      if (stage === "check") return `${name} needs you to sign in before it can work here. Sign in to ${name} in a terminal, then connect again.`
+      return `${name} could not finish the run.`
+    default:
+      return stage === "check" ? `${name} could not start.` : `${name} could not finish the run.`
+  }
+}
 const cut = (value, limit) => (typeof value === "string" && value.length > limit ? `${value.slice(0, limit)}…` : value)
 
 const MISSING = new Set(["ENOENT", "ENAMETOOLONG"])
@@ -379,11 +452,15 @@ export function isInsideRoot(root, file) {
   return resolveInside(nativeRoot(root), file) !== null
 }
 
-/** The agent's environment: the registry's, without what belongs to DesignLayer or its parent. */
+/**
+ * The agent's environment: the registry's, without what belongs to DesignLayer
+ * or its parent, and with no `PATH` entry a project could plant (see Rules).
+ */
 export function agentEnv(env) {
   const out = {}
   for (const [key, value] of Object.entries(env ?? {})) {
-    if (typeof value === "string" && !PRIVATE_ENV.test(key)) out[key] = value
+    if (typeof value !== "string" || PRIVATE_ENV.test(key)) continue
+    out[key] = key === "PATH" || key === "Path" ? value.split(path.delimiter).filter(isSearchableDir).join(path.delimiter) : value
   }
   return out
 }
@@ -466,6 +543,7 @@ export function createAgentRuns({
   maxQueuedPerRoot = 5,
   maxQueued = 20,
   maxWarm = 3,
+  probeTimeoutMs = 15_000,
 } = {}) {
   const runs = new Map()
   const inner = new Map()
@@ -484,7 +562,7 @@ export function createAgentRuns({
   function agentRow(agentId) {
     if (agents) {
       const row = agents.find((agent) => agent.id === agentId)
-      return row ? { id: row.id, name: row.name ?? row.id, command: row.command, args: [...(row.args ?? [])], installed: true, path: row.command } : null
+      return row ? tableRow(row) : null
     }
     return findAgent(agentId, { env, extraDirs })
   }
@@ -860,9 +938,10 @@ export function createAgentRuns({
     const mcpKey = JSON.stringify(mcpServers)
     // A reply goes on only in the session that asked, and only if no other
     // turn came between: that session holds the brief and nothing newer.
+    // Every other run gets a new session (see Rules).
     const resumable = Boolean(state.resume && entry.sessionId === state.resume.sessionId && entry.lastRunId === state.resume.runId)
     let opened = false
-    if (!entry.sessionId || state.newSession || entry.mcpKey !== mcpKey || entry.policy !== run.policy || (state.resume && !resumable)) {
+    if (!resumable || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
       opened = true
       const session = await entry.client.newSession({ cwd: run.projectRoot, mcpServers })
       if (!session.ok) return session
@@ -909,28 +988,7 @@ export function createAgentRuns({
    * the run" sent a designer looking for half-made changes. Measured with a
    * CloudCode binary macOS refused to run (killed at once, SIGKILL).
    */
-  function sentenceFor(failure, agent, stage = "turn") {
-    const name = agent?.name ?? "The agent"
-    switch (failure.reason) {
-      case "missing-binary":
-        return `${name} could not start: ${agent?.command ?? "its command"} is not installed on this Mac.`
-      case "spawn-failed":
-        return `${name} could not start.`
-      case "exited":
-        if (stage === "start") return `${name} quit before it could start. Run ${agent?.command ?? "it"} in a terminal to see why.`
-        return `${name} quit in the middle of the run.`
-      case "timeout":
-        return `${name} did not answer in time.`
-      case "protocol":
-        return `${name} speaks a different version of the agent protocol than DesignLayer.`
-      case "rpc-error":
-        return `${name} reported an error: ${firstLine(failure.message) || "no details"}.`
-      case "closed":
-        return `${name} was closed.`
-      default:
-        return `${name} could not finish the run.`
-    }
-  }
+  const sentenceFor = failureSentence
 
   function stopMessage(cause, run) {
     if (cause === "timeout") return `Stopped after ${duration(maxDurationMs)}, the longest one run may take.`
@@ -1105,6 +1163,83 @@ export function createAgentRuns({
     finalize(run, finalState, fields)
   }
 
+  // ── The check behind Connect (probe) ─────────────────────────────────────
+
+  /** agentId → the probe in flight, shared by every caller for that agent. */
+  const probes = new Map()
+  /** Probes that hold a slot: { client, dir }. */
+  const probing = new Set()
+  const probeWaiters = []
+  let probeSlots = 0
+
+  function takeProbeSlot() {
+    if (probeSlots < MAX_PROBES) {
+      probeSlots += 1
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => probeWaiters.push(resolve))
+  }
+
+  function giveProbeSlot() {
+    const next = probeWaiters.shift()
+    if (next) next()
+    else probeSlots -= 1
+  }
+
+  /** Ends the probe's process and group (at most killGraceMs + 1 s), then removes its folder. */
+  async function endProbe(record) {
+    const client = record.client
+    if (client) {
+      let timer
+      const bound = new Promise((resolve) => {
+        timer = setTimeout(resolve, killGraceMs + 1_000)
+        timer.unref?.()
+      })
+      await Promise.race([client.close(), bound]).finally(() => clearTimeout(timer))
+      if (client.running) {
+        dying.add(client)
+        client.exited.then(() => dying.delete(client))
+      }
+    }
+    probing.delete(record)
+    try {
+      fs.rmSync(record.dir, { recursive: true, force: true })
+    } catch {
+      /* the OS temp folder clears it */
+    }
+  }
+
+  async function runProbe(agentId, timeoutMs) {
+    const agent = agentRow(agentId)
+    if (!agent) return { ok: false, reason: "unknown", message: "DesignLayer does not know that agent." }
+    if (!agent.installed) return { ok: false, reason: "missing-binary", message: sentenceFor({ reason: "missing-binary" }, agent, "check") }
+    await takeProbeSlot()
+    let record = null
+    try {
+      if (closed) return { ok: false, reason: "closed", message: sentenceFor({ reason: "closed" }, agent, "check") }
+      // Not a project and not the home folder: an agent reads settings and
+      // instructions from where it starts, and a check must read none.
+      record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-check-")) }
+      probing.add(record)
+      const holder = record
+      record.client = createAcpClient({
+        command: agent.path,
+        args: agent.args,
+        cwd: record.dir,
+        env: agentEnv(env),
+        timeouts: { ...clientTimeouts, initialize: timeoutMs },
+        graceMs: killGraceMs,
+        onExit: () => holder.client?.close(),
+      })
+      const init = await record.client.start()
+      if (!init.ok) return { ok: false, reason: init.reason, message: sentenceFor(init, agent, "check", { timeoutMs }) }
+      return { ok: true, agentInfo: init.agentInfo ?? null }
+    } finally {
+      if (record) await endProbe(record)
+      giveProbeSlot()
+    }
+  }
+
   function pump() {
     if (closed) return
     for (let index = 0; index < queue.length; ) {
@@ -1173,7 +1308,7 @@ export function createAgentRuns({
   }
 
   return {
-    start({ projectRoot, agentId, prompt, changeId = null, app = null, mcpServers = [], newSession = false, permission = "edits", mcpPrompt = null, resume = null } = {}) {
+    start({ projectRoot, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null } = {}) {
       if (closed) throw new Error("The run registry is closed.")
       if (typeof projectRoot !== "string" || !projectRoot) throw new TypeError("start: projectRoot is required")
       const root = nativeRoot(projectRoot)
@@ -1240,7 +1375,6 @@ export function createAgentRuns({
         prompt,
         mcpPrompt,
         mcpServers: servers,
-        newSession: Boolean(newSession),
         resume: resume ? { sessionId: resume.sessionId, runId: resume.runId, prompt: resume.prompt } : null,
         abort: null,
         entry: null,
@@ -1388,8 +1522,24 @@ export function createAgentRuns({
     },
 
     agents() {
-      if (agents) return agents.map((agent) => ({ id: agent.id, name: agent.name ?? agent.id, command: agent.command, args: [...(agent.args ?? [])], installed: true, path: agent.command }))
-      return detectAgents({ env, extraDirs })
+      return listAgents({ agents, env, extraDirs })
+    },
+
+    /** The check behind Connect; see "The check (probe)" at the top of this file. */
+    probe(agentId, { timeoutMs = probeTimeoutMs } = {}) {
+      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "DesignLayer is closing, so the agent was not checked." })
+      const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
+      const key = String(agentId)
+      let running = probes.get(key)
+      if (!running) {
+        running = runProbe(agentId, ms)
+          .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
+          .finally(() => {
+            if (probes.get(key) === running) probes.delete(key)
+          })
+        probes.set(key, running)
+      }
+      return running
     },
 
     /** Pids of the agent processes still running (warm, working, or being closed). */
@@ -1400,6 +1550,7 @@ export function createAgentRuns({
         if (!isFinal(runs.get(id)?.state) && state.entry?.client.running) pids.add(state.entry.client.pid)
       }
       for (const client of dying) if (client.running) pids.add(client.pid)
+      for (const record of probing) if (record.client?.running) pids.add(record.client.pid)
       return [...pids]
     },
 
@@ -1416,12 +1567,23 @@ export function createAgentRuns({
         }
         if (state.entry) clients.add(state.entry.client)
       }
+      for (const record of probing) if (record.client) clients.add(record.client)
       for (const entry of warm.values()) clearTimeout(entry.idleTimer)
       warm.clear()
       const exits = [...clients].map((client) => client.close({ immediate }))
-      if (immediate) return
+      if (immediate) {
+        // An exit hook cannot wait for a probe to clean up after itself.
+        for (const record of probing) {
+          try {
+            fs.rmSync(record.dir, { recursive: true, force: true })
+          } catch {
+            /* the OS temp folder clears it */
+          }
+        }
+        return
+      }
       await Promise.all(exits)
-      await Promise.all([...executions])
+      await Promise.all([...executions, ...probes.values()])
     },
   }
 }

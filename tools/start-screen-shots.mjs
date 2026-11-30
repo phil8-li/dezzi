@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * Pictures of the start screen's lists: Running, Recent and Archived, the More
- * menu, the toast with its Undo, and the keyboard focus on a More button.
+ * menu, the toast with its Undo, and the keyboard focus on a More button; and
+ * the Agents section open, in every state, while a connect is checking,
+ * with its error line, and with no rows at all (`*-agents-*.png`, measured
+ * under `agents` in measures.json).
  *
  * The pictures must not depend on what runs on this machine, so the screen is
  * started in this process on a free port, under a temporary HOME seeded with
@@ -227,15 +230,173 @@ async function measure(page, label) {
   measures.push({ label, ...facts })
 }
 
+/*
+ * The Agents section's two routes, answered here so the picture shows every
+ * state whatever this Mac has installed, and so no real agent is ever started:
+ * every state of the contract's table (connected and off draw rows; missing
+ * and adapter draw the lines under the list). A connect of Antigravity fails
+ * after a pause long enough to picture its Checking…, as a real check that
+ * gets no answer does after 15 s. The last scene marks every agent missing:
+ * no rows, only the line and the help.
+ */
+const AGENT_ROWS = [
+  { id: "cloudcode", name: "CloudCode", state: "connected", command: "cloudcode", version: "1.4.2", needs: null },
+  { id: "jetski", name: "JetSki", state: "connected", command: "jetski", version: null, needs: null },
+  { id: "agy", name: "Antigravity", state: "off", command: "agy", version: null, needs: null },
+  { id: "gemini", name: "Gemini CLI", state: "missing", command: "gemini", version: null, needs: null },
+  { id: "cursor", name: "Cursor", state: "missing", command: "agent", version: null, needs: null },
+  { id: "claude", name: "Claude Code", state: "adapter", command: "claude-agent-acp", version: null, needs: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp" } },
+  { id: "codex", name: "Codex", state: "off", command: "codex-acp", version: null, needs: null },
+]
+const CHECK_MS = 1200
+async function stubAgents(page) {
+  const rows = AGENT_ROWS.map((row) => ({ ...row }))
+  await page.route("**/api/agents", async (route) => {
+    const request = route.request()
+    if (request.method() === "GET") return route.fulfill({ json: { agents: rows } })
+    const { id, connected } = request.postDataJSON()
+    const row = rows.find((entry) => entry.id === id)
+    if (!connected) {
+      row.state = "off"
+      return route.fulfill({ json: { ok: true, agent: row } })
+    }
+    await new Promise((resolve) => setTimeout(resolve, CHECK_MS))
+    return route.fulfill({ status: 502, json: { error: `${row.name} did not answer in 15 seconds.`, agent: row } })
+  })
+  return rows
+}
+
+/*
+ * The Agents section by number: one row height, the state words on one right
+ * edge, the buttons on one left edge, no clipped name, nothing wider than the
+ * card, the parts under the disclosure (list, error line, each note, help) on
+ * one left edge with even gaps, and the contrast of every text ink in it
+ * against the card, composited.
+ */
+async function measureAgents(page, label) {
+  const facts = await page.evaluate(() => {
+    const parse = (value) => {
+      const numbers = value.match(/[\d.]+/g).map(Number)
+      if (value.startsWith("color(")) return { r: numbers[0] * 255, g: numbers[1] * 255, b: numbers[2] * 255, a: numbers[3] ?? 1 }
+      return { r: numbers[0], g: numbers[1], b: numbers[2], a: numbers[3] ?? 1 }
+    }
+    const over = (top, ground) => ({ r: top.r * top.a + ground.r * (1 - top.a), g: top.g * top.a + ground.g * (1 - top.a), b: top.b * top.a + ground.b * (1 - top.a), a: 1 })
+    const luminance = ({ r, g, b }) => {
+      const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    const card = document.querySelector("main")
+    const ground = parse(getComputedStyle(card).backgroundColor)
+    const ratio = (node) => {
+      const ink = over(parse(getComputedStyle(node).color), ground)
+      const [a, b] = [luminance(ink), luminance(ground)].sort((x, y) => y - x)
+      return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100
+    }
+    const items = [...document.querySelectorAll(".agent-item")]
+    const rows = items.map((item) => {
+      const word = item.querySelector(".agent-state")
+      const button = item.querySelector("button")
+      const name = item.querySelector(".agent-name")
+      const box = item.getBoundingClientRect()
+      return {
+        id: item.dataset.id,
+        height: Math.round(box.height),
+        wordRight: Math.round(word.getBoundingClientRect().right),
+        buttonLeft: button ? Math.round(button.getBoundingClientRect().left) : null,
+        buttonEndInset: button ? Math.round(box.right - button.getBoundingClientRect().right) : null,
+        nameClipped: name.scrollWidth > name.clientWidth,
+        nameContrast: ratio(name),
+        wordContrast: ratio(word),
+        buttonContrast: button ? ratio(button) : null,
+      }
+    })
+    const cardBox = card.getBoundingClientRect()
+    const section = document.getElementById("agents-section")
+    const overflow = [...section.querySelectorAll("*")].filter((node) => node.getClientRects().length && node.getBoundingClientRect().right > cardBox.right + 0.5).map((node) => node.className || node.tagName)
+    const error = document.getElementById("agents-error")
+    const help = document.getElementById("agents-help")
+    const note = document.querySelector(".agent-note")
+    // The body's visible parts, each note line on its own, top to bottom.
+    const parts = [document.getElementById("agents"), error, ...document.getElementById("agents-notes").children, help]
+      .filter((node) => node.getClientRects().length)
+      .map((node) => ({ id: node.id || node.textContent.slice(0, 24), box: node.getBoundingClientRect() }))
+    const lefts = parts.map((part) => Math.round(part.box.left))
+    const gaps = parts.slice(1).map((part, index) => Math.round(part.box.top - parts[index].box.bottom))
+    const missingLine = [...document.querySelectorAll("#agents-notes .note")].find((node) => node.textContent.startsWith("Not installed on this Mac"))
+    return {
+      rows,
+      oneHeight: new Set(rows.map((row) => row.height)).size === 1,
+      wordColumnOne: new Set(rows.map((row) => row.wordRight)).size === 1,
+      buttonColumnOne: new Set(rows.filter((row) => row.buttonLeft !== null).map((row) => row.buttonLeft)).size === 1,
+      overflow,
+      error: error.hidden ? null : { text: error.textContent, contrast: ratio(error) },
+      helpContrast: ratio(help),
+      noteContrast: note ? ratio(note) : null,
+      parts: parts.map((part) => part.id),
+      // The disclosure: its words and whether they hold one line.
+      toggle: (() => {
+        const node = document.getElementById("agents-toggle")
+        const box = node.getBoundingClientRect()
+        const count = document.getElementById("agents-count").getBoundingClientRect()
+        return { text: node.textContent.trim().replace(/\s+/g, " "), height: Math.round(box.height), oneLine: Math.abs(count.top - box.top) < box.height / 2 && box.right <= cardBox.right, expanded: node.getAttribute("aria-expanded") }
+      })(),
+      status: document.getElementById("agents-status").textContent,
+      partsLeftOne: new Set(lefts).size === 1,
+      partGaps: gaps,
+      missingLine: missingLine ? { lines: Math.round(missingLine.getBoundingClientRect().height / parseFloat(getComputedStyle(missingLine).lineHeight)), contrast: ratio(missingLine), overflows: missingLine.scrollWidth > missingLine.clientWidth } : null,
+      focused: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.id ?? null,
+    }
+  })
+  measures.push({ label, agents: facts })
+}
+
 for (const [width, height] of [[1280, 860], [620, 860]]) {
   const size = `${width}`
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" })
   const page = await context.newPage()
+  const agentRows = await stubAgents(page)
   await page.goto(`http://localhost:${new URL(screen.url).port}/`)
   await page.waitForSelector("#recent .app-item")
   await page.waitForTimeout(300)
   await shoot(page, `${size}-lists`)
   await measure(page, `${size}-lists`)
+  await measureAgents(page, `${size}-agents-closed`)
+
+  // Agents, open: every state, the adapter's note and the help line.
+  await page.click("#agents-toggle")
+  await page.waitForTimeout(150)
+  await page.mouse.move(0, 0)
+  await shoot(page, `${size}-agents-open`)
+  await measureAgents(page, `${size}-agents-open`)
+  // Keyboard: from the disclosure to the first row's button.
+  await page.locator("#agents-toggle").focus()
+  await page.keyboard.press("Tab")
+  await page.waitForTimeout(150)
+  await shoot(page, `${size}-agents-keyboard`)
+  await measureAgents(page, `${size}-agents-keyboard`)
+  // A connect that fails: Checking… while it runs, then the one error line.
+  await page.locator('#agents [data-id="agy"] button').click()
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(150)
+  await shoot(page, `${size}-agents-checking`)
+  await measureAgents(page, `${size}-agents-checking`)
+  await page.waitForSelector("#agents-error:not([hidden])")
+  await page.waitForTimeout(100)
+  await shoot(page, `${size}-agents-error`)
+  await measureAgents(page, `${size}-agents-error`)
+  // Nothing installed, on a fresh load (so the last error line is gone); the
+  // section stays open for the session.
+  for (const row of agentRows) row.state = "missing"
+  await page.reload()
+  await page.waitForSelector("#agents-body:not([hidden])")
+  await page.waitForTimeout(300)
+  await page.mouse.move(0, 0)
+  await shoot(page, `${size}-agents-none`)
+  await measureAgents(page, `${size}-agents-none`)
+  // Closed again, so the pictures below are of the lists alone.
+  await page.click("#agents-toggle")
+  await page.waitForSelector("#recent .app-item")
+  await page.mouse.move(0, 0)
 
   await page.click("#archived-toggle")
   await page.waitForTimeout(100)

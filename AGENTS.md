@@ -55,7 +55,7 @@ browser tab before you say it works.
 | `config.mjs` | config defaults, discovery, resolution, host detection |
 | `build.mjs` | bundles `src/` to `dist/designlayer.js`, `dist/toaster.js`, `dist/tokens.mjs` |
 | `designlayer.config.example.mjs` | every config key, commented |
-| `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1`, the agent runner (`acp-client`, `agent-runs`, `run-checkpoint`, `agent-catalog`, `agent-service`), the apps list (`prototypes.mjs`) |
+| `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1`, the agent runner (`acp-client`, `agent-runs`, `run-checkpoint`, `agent-catalog`, `agent-service`, `agent-connections`), the apps list (`prototypes.mjs`) |
 | `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue and change states in `handoff.mjs`), the MCP App (`mcp-app.mjs`, its panel document in `mcp-app-view.mjs`), the `/agent` handoff and the run routes (`agent-control.mjs`), library readers, source lookups for React (`source-locate.mjs`) and Angular |
 | `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `designlayer` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |

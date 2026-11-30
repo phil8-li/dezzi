@@ -14,6 +14,28 @@
  * hub (`runtime/mcp-hub.mjs`) or the editor's own process
  * (`server/agent-control.mjs`). It is the only caller of `createAgentRuns`.
  *
+ * Each send starts a new session of the agent, so the agent begins every task
+ * with a clean context: the run registry guarantees it for every run, so no
+ * caller can forget it (two sends to one agent in one project used to share
+ * a session, and a real CloudCode then repeated a word from the first task in
+ * the second). The agent's process stays warm between sends; only the session
+ * is new. An answer to the agent's own question (`reply`, below) is the one
+ * exception: it goes on in the session that asked.
+ *
+ * ## Connected agents (the start screen's Agents section)
+ *
+ * An installed agent may be started until the designer disconnects it; the
+ * record is `agents.json` in the state folder (`runtime/agent-connections.mjs`,
+ * `connectionsFile` names another file for tests), read on every call, so the
+ * hub and an editor's own service agree without telling each other.
+ * `agents()` and `start()` leave a disconnected agent out. `connect` runs the
+ * registry's check (`probe`: start, `initialize`, close; no session, no
+ * prompt) before it writes, also for an agent already connected, which is how
+ * the designer checks one; a failed check leaves the record as it was.
+ * `disconnect` writes at once. The later intent wins: a connect whose check
+ * ends after a disconnect of the same agent began writes nothing. A closing
+ * service answers 503 and writes nothing; its rows still come from detection.
+ *
  * ## Settling (when a run turns final, with the change read at that moment)
  *
  *   change resolved or rejected by the agent         left as it is
@@ -38,8 +60,17 @@
  *
  * ## API
  *
- *   createAgentService({ queue, endpoint, env, extraDirs, agents?, log, runs? })
- *   service.agents()                                 → Promise<[{ id, name }]> installed, catalog order
+ *   createAgentService({ queue, endpoint, env, extraDirs, agents?, log, runs?, connectionsFile? })
+ *   service.agents()                                 → Promise<[{ id, name }]> installed and not
+ *                                                    disconnected, catalog order
+ *   service.connections()                            → Promise<[row]> every catalog agent (then a
+ *                                                    test table's), rows of agent-connections.mjs
+ *   service.connect(agentId)                         → Promise<{ ok: true, agent: row }
+ *                                                               | { ok: false, status, message, agent? }>
+ *                                                    400 unknown, 409 missing or adapter, 500 not
+ *                                                    saved, 502 check failed, 503 closing
+ *   service.disconnect(agentId)                      → Promise<{ ok: true, agent: row } | { ok: false, status, message }>
+ *                                                    400 unknown, 500 not saved, 503 closing
  *   service.start({ projectRoot, change, agentId, policy, prompt, brief })
  *                                                    → Promise<{ ok, changeId, runId, agentName }
  *                                                               | { ok: false, message, status? }
@@ -85,8 +116,9 @@ import { execFile } from "node:child_process"
 import os from "node:os"
 import path from "node:path"
 
-import { FINAL_STATES, PERMISSION_POLICIES, createAgentRuns } from "./agent-runs.mjs"
+import { FINAL_STATES, PERMISSION_POLICIES, createAgentRuns, listAgents } from "./agent-runs.mjs"
 import { KNOWN_AGENTS } from "./agent-catalog.mjs"
+import { connectionRows, connectionsFile as defaultConnectionsFile, readConnections, setConnected } from "./agent-connections.mjs"
 import { nativeRoot } from "./run-checkpoint.mjs"
 import { changeStateView } from "../server/handoff.mjs"
 import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/mcp.mjs"
@@ -109,6 +141,10 @@ const MAX_STEPS = 200
 const LOGIN_SHELL_TIMEOUT_MS = 5_000
 const LIMIT_STOPS = new Set(["refusal", "max_tokens", "max_turn_requests", "cancelled"])
 const LIVE_CALL = new Set(["pending", "in_progress"])
+const UNKNOWN_AGENT = "DesignLayer does not know that agent."
+const CLOSING_CHECK = "DesignLayer is closing, so the agent was not checked."
+const CLOSING_CHANGE = "DesignLayer is closing, so nothing was changed."
+const VERSION_LIMIT = 80
 
 /** Where installers put agent binaries, searched after PATH (R9). `~` is the person's home. */
 export const AGENT_DIRS = Object.freeze([
@@ -344,8 +380,10 @@ export function plainText(markdown) {
  * @param {Function} [options.log]
  * @param {object} [options.runs]         more options for createAgentRuns (tests: timeouts)
  * @param {Function} [options.askShell]   the login shell lookup (tests)
+ * @param {string} [options.connectionsFile] the connected-agents record (tests); by default
+ *   agents.json in the state folder, resolved per call
  */
-export function createAgentService({ queue, endpoint = () => null, env = process.env, extraDirs = [], agents = null, log = () => {}, runs: runOptions = {}, askShell = loginShellPath } = {}) {
+export function createAgentService({ queue, endpoint = () => null, env = process.env, extraDirs = [], agents = null, log = () => {}, runs: runOptions = {}, askShell = loginShellPath, connectionsFile = null } = {}) {
   if (!queue) throw new TypeError("createAgentService: queue is required")
   let registry = null
   let registryPromise = null
@@ -360,6 +398,42 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   const byRun = new Map()
   /** runId → { mark, calls }: where the agent's last message starts in `text`. */
   const marks = new Map()
+  /** agentId → the version its last passed check read from `initialize`, in this process. */
+  const versions = new Map()
+  const recordFile = () => connectionsFile ?? defaultConnectionsFile()
+  const disconnected = () => new Set(readConnections(recordFile()).disconnected)
+  const inCatalog = (agentId) => KNOWN_AGENTS.some((agent) => agent.id === agentId)
+  /** agentId → { seq, connected } of the last connect or disconnect that began. */
+  const intents = new Map()
+  let intentSeq = 0
+  function intend(agentId, connected) {
+    const intent = { seq: ++intentSeq, connected }
+    intents.set(agentId, intent)
+    return intent
+  }
+  /** The rows now, from a list of detected agents and the record. */
+  const rowsOf = (detected) => connectionRows(detected, readConnections(recordFile()), versions)
+  /** The row of one agent now. */
+  const rowOf = (detected, agentId) => rowsOf(detected).find((row) => row.id === agentId) ?? null
+  /**
+   * What the registry detects. A closing service starts no registry, but its
+   * rows stay true: the one it has, else detection without one.
+   */
+  async function detectedNow() {
+    if (registry) return registry.agents()
+    if (!closed) {
+      const runs = await ensureRegistry().catch(() => null)
+      if (runs) return runs.agents()
+    }
+    const agentEnv = await agentEnvironment(env, { extraDirs, askShell }).catch(() => env)
+    return listAgents({ agents, env: agentEnv })
+  }
+  /** The 409 for a row Connect cannot check, or null. */
+  function notCheckable(row) {
+    if (row?.state === "missing") return { ok: false, status: 409, message: `${row.name} is not installed on this Mac.`, agent: row }
+    if (row?.state === "adapter") return { ok: false, status: 409, message: `${row.name} needs its adapter. Install it with: npm install -g ${row.needs.package}`, agent: row }
+    return null
+  }
   /** The home folders a view writes as "~", longest first, so a nested one wins. */
   const homes = [...new Set([env.DESIGNLAYER_AGENT_HOME, env.HOME, os.homedir()].filter((dir) => typeof dir === "string" && path.isAbsolute(dir) && dir.length > 1).map((dir) => dir.replace(/[\\/]+$/, "")))].sort((a, b) => b.length - a.length)
 
@@ -761,7 +835,8 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (closed) return []
       const runs = await ensureRegistry().catch(() => null)
       if (!runs) return []
-      const installed = runs.agents().filter((agent) => agent.installed)
+      const off = disconnected()
+      const installed = runs.agents().filter((agent) => agent.installed && !off.has(agent.id))
       // Catalog order; a test table keeps its own order after the catalog's.
       const order = (id) => {
         const index = KNOWN_AGENTS.findIndex((agent) => agent.id === id)
@@ -779,6 +854,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       const row = runs.agents().find((agent) => agent.id === agentId)
       const name = row?.name ?? agentName(agentId)
       if (!row?.installed) return { ok: false, message: `${name} is not installed on this Mac.` }
+      if (disconnected().has(agentId)) return { ok: false, message: `${name} is not connected. Connect it on the start screen.` }
       if (typeof projectRoot !== "string" || !projectRoot) return { ok: false, message: "This editor has no project folder, so the agent was not started." }
 
       // The prompt is capped like the brief: it is what the agent is asked
@@ -822,6 +898,57 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       const now = runs.get(runId)
       if (now && FINAL_STATES.includes(now.state)) settle(now)
       return { ok: true, changeId: entry.id, runId, agentName: name }
+    },
+
+    async connections() {
+      return rowsOf(await detectedNow())
+    },
+
+    async connect(agentId) {
+      if (!inCatalog(agentId)) return { ok: false, status: 400, message: UNKNOWN_AGENT }
+      const intent = intend(agentId, true)
+      if (closed) return { ok: false, status: 503, message: CLOSING_CHECK }
+      // A close while the registry is made throws here: still a 503, not a 500.
+      const runs = await ensureRegistry().catch(() => null)
+      if (!runs || closed) return { ok: false, status: 503, message: CLOSING_CHECK }
+      const before = rowOf(runs.agents(), agentId)
+      const refused = notCheckable(before)
+      if (refused) return refused
+      const checked = await runs.probe(agentId)
+      // Closed during the check: no answer about the agent, so its version stays.
+      if (closed || checked.reason === "closed") return { ok: false, status: 503, message: CLOSING_CHECK, agent: rowOf(runs.agents(), agentId) }
+      if (!checked.ok) {
+        // The version shown is the last check's; a failed one shows none.
+        versions.delete(agentId)
+        // Uninstalled while the check waited: say what it needs now.
+        return notCheckable(rowOf(runs.agents(), agentId)) ?? { ok: false, status: 502, message: checked.message, agent: rowOf(runs.agents(), agentId) }
+      }
+      const version = checked.agentInfo?.version
+      versions.set(agentId, typeof version === "string" && version.trim() ? cut(version.trim(), VERSION_LIMIT) : null)
+      // The later intent wins: a disconnect that began during the check stands.
+      const latest = intents.get(agentId)
+      if (latest !== intent && !latest.connected) return { ok: true, agent: rowOf(runs.agents(), agentId) }
+      try {
+        setConnected(recordFile(), agentId, true)
+      } catch (error) {
+        log(`[designlayer] could not save the connected agents: ${error?.message ?? error}`)
+        return { ok: false, status: 500, message: `DesignLayer could not save that ${before.name} is connected.`, agent: rowOf(runs.agents(), agentId) }
+      }
+      return { ok: true, agent: rowOf(runs.agents(), agentId) }
+    },
+
+    async disconnect(agentId) {
+      if (!inCatalog(agentId)) return { ok: false, status: 400, message: UNKNOWN_AGENT }
+      intend(agentId, false)
+      if (closed) return { ok: false, status: 503, message: CLOSING_CHANGE }
+      const name = agentName(agentId)
+      try {
+        setConnected(recordFile(), agentId, false)
+      } catch (error) {
+        log(`[designlayer] could not save the connected agents: ${error?.message ?? error}`)
+        return { ok: false, status: 500, message: `DesignLayer could not save that ${name} is disconnected.`, agent: rowOf(await detectedNow(), agentId) }
+      }
+      return { ok: true, agent: rowOf(await detectedNow(), agentId) }
     },
 
     changes(ids = [], projectRoot = null) {

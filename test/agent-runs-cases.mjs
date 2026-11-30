@@ -25,7 +25,7 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-a
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { createAgentRuns, isInsideRoot } = await import("../runtime/agent-runs.mjs")
+const { agentEnv, createAgentRuns, failureSentence, isInsideRoot } = await import("../runtime/agent-runs.mjs")
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))
 const WAIT_MS = 20_000
@@ -57,6 +57,8 @@ function repo() {
 }
 
 const steps = (...list) => JSON.stringify({ steps: list })
+const logLines = (file) => fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+const SERVER = { type: "http", name: "designlayer-run", url: "http://127.0.0.1:9/mcp", headers: [] }
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8")
 
 function alive(pid) {
@@ -328,17 +330,19 @@ await check("policy edits never switches the agent into its accept-edits mode (B
   }
 })
 
-await check("the agent and its session stay warm; newSession starts a fresh one on the same process", async () => {
-  const runs = registry()
+await check("the agent stays warm between runs, and every run opens a new session on it", async () => {
+  const log = path.join(tmp, "warm-sessions.log")
+  const runs = registry({ log })
   const root = repo()
   try {
     const a = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "a" }))
     const b = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b" }))
-    const c = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c", newSession: true }))
+    const c = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c" }))
     assert.equal(a.agentPid, b.agentPid)
-    assert.equal(a.sessionId, b.sessionId)
     assert.equal(c.agentPid, a.agentPid)
-    assert.notEqual(c.sessionId, a.sessionId)
+    assert.equal(new Set([a.sessionId, b.sessionId, c.sessionId]).size, 3, "a run went on in another task's session")
+    assert.equal(logLines(log).filter((line) => line.method === "session/new").length, 3)
+    assert.equal(logLines(log).filter((line) => line.method === "initialize").length, 1, "the process was started again")
     assert.deepEqual(runs.pids(), [a.agentPid])
   } finally {
     await runs.close()
@@ -767,16 +771,19 @@ await check("an agent that starts in accept-edits is switched to a mode that ask
   }
 })
 
-await check("a session is not reused across a different permission policy (wave-1 M3)", async () => {
-  const runs = registry()
+await check("a session is not reused across a different permission policy or MCP servers, a reply included (wave-1 M3)", async () => {
+  const runs = registry({ mode: "mcp-http" })
   const root = repo()
   try {
     const a = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "a", permission: "all" }))
-    const b = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b" }))
-    const c = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c" }))
+    const b = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b", resume: { sessionId: a.sessionId, runId: a.id, prompt: "answer" } }))
     assert.equal(a.agentPid, b.agentPid)
-    assert.notEqual(a.sessionId, b.sessionId)
-    assert.equal(b.sessionId, c.sessionId)
+    assert.notEqual(a.sessionId, b.sessionId, "a reply under another policy went on in the session that asked")
+    assert.equal(b.resumed, false)
+    const c = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c", mcpServers: [SERVER], resume: { sessionId: b.sessionId, runId: b.id, prompt: "answer" } }))
+    assert.notEqual(c.sessionId, b.sessionId, "a reply with other MCP servers went on in the session that asked")
+    assert.equal(c.resumed, false)
+    assert.equal(c.text, "ok: c")
   } finally {
     await runs.close()
   }
@@ -915,11 +922,13 @@ await check("a session the agent dropped is not reused after the error (m2)", as
   const runs = registry()
   const root = repo()
   try {
-    await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ forgetSession: true }) }))
-    const broken = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b" }))
+    // Only a reply goes on in an earlier session, so only a reply can meet a dropped one.
+    const a = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ forgetSession: true }) }))
+    const broken = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b", resume: { sessionId: a.sessionId, runId: a.id, prompt: "answer" } }))
     assert.equal(broken.state, "failed")
-    const next = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c" }))
+    const next = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "c", resume: { sessionId: broken.sessionId, runId: broken.id, prompt: "answer" } }))
     assert.equal(next.state, "done", next.message)
+    assert.equal(next.resumed, false)
   } finally {
     await runs.close()
   }
@@ -994,8 +1003,6 @@ await check("an ignored file the run wrote is in the checkpoint as not undoable,
   }
 })
 
-const logLines = (file) => fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-const SERVER = { type: "http", name: "designlayer-run", url: "http://127.0.0.1:9/mcp", headers: [] }
 
 await check("an http MCP server reaches only an agent that advertises mcpCapabilities.http, and mcpPrompt is asked then (R2)", async () => {
   const root = repo()
@@ -1312,7 +1319,8 @@ await check("a follow-up reuses the warm session: resume asks its own prompt in 
     assert.equal(warm.resumed, true)
     assert.equal(warm.text, "ok: only the answer", "the warm session is asked only the answer")
     // A session that is not the one that asked gets the whole brief.
-    const cold = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", newSession: true, resume: { ...resume, runId: warm.id } }))
+    // A resume that names a run that was not the session's last turn.
+    const cold = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", resume }))
     assert.notEqual(cold.sessionId, asked.sessionId)
     assert.equal(cold.resumed, false)
     assert.equal(cold.text, "ok: brief plus answer")
@@ -1329,10 +1337,11 @@ await check("a follow-up after another change's turn in the same warm session ge
   try {
     const asked = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "first brief" }))
     const between = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "another change" }))
-    assert.equal(between.sessionId, asked.sessionId, "the other change ran in the session that asked")
+    assert.notEqual(between.sessionId, asked.sessionId, "the other change got its own session")
     const next = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", resume: { sessionId: asked.sessionId, runId: asked.id, prompt: "only the answer" } }))
     assert.equal(next.agentPid, asked.agentPid, "the same warm process")
-    assert.notEqual(next.sessionId, asked.sessionId, "but not the session another change used since")
+    assert.notEqual(next.sessionId, asked.sessionId, "but not the session that asked: it is no longer the warm one")
+    assert.notEqual(next.sessionId, between.sessionId)
     assert.equal(next.resumed, false)
     assert.equal(next.text, "ok: brief plus answer")
   } finally {
@@ -1369,6 +1378,256 @@ await check("lastWords is what the agent said after its last tool call, never be
     await runs.close()
   }
 })
+
+// ── The check behind Connect (probe) ──────────────────────────────────────
+
+/*
+ * A probe makes its folder under os.tmpdir(), which reads TMPDIR on every
+ * call: pointing it at a folder of this suite's own lets a case see exactly
+ * the folders its probes made, whatever other suites do beside it.
+ */
+const probeTmp = path.join(tmp, "probe-tmp")
+fs.mkdirSync(probeTmp)
+const previousTmpdir = process.env.TMPDIR
+process.env.TMPDIR = probeTmp
+const checkFolders = () => fs.readdirSync(probeTmp).filter((name) => name.startsWith("designlayer-check-"))
+const methodsIn = (file) => (fs.existsSync(file) ? logLines(file).map((entry) => entry.method).filter(Boolean) : [])
+
+function cwdOf(pid) {
+  try {
+    return execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" }).split("\n").find((line) => line.startsWith("n"))?.slice(1) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** A table row whose fake agent starts in `mode`, whatever the registry's env says. */
+function modeAgent(id, name, mode) {
+  const file = path.join(tmp, `agent-${id}.sh`)
+  fs.writeFileSync(file, `#!/bin/sh\nFAKE_ACP_MODE=${mode} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)}\n`)
+  fs.chmodSync(file, 0o755)
+  return { id, name, command: file, args: [] }
+}
+
+await check("probe: the agent starts, answers initialize and is stopped; no session is opened and no prompt is sent", async () => {
+  const log = path.join(tmp, "probe-ok.log")
+  const runs = registry({ log })
+  try {
+    const answer = await runs.probe("fake")
+    assert.deepEqual(answer, { ok: true, agentInfo: { name: "fake-acp-agent", version: "0.0.1" } })
+    assert.deepEqual(methodsIn(log), ["initialize"], "anything past initialize reached the agent")
+    assert.deepEqual(runs.pids(), [], "the probe's process outlived its answer")
+    assert.deepEqual(checkFolders(), [], "the probe's folder outlived its answer")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: it runs in a new empty private temporary folder, its pid is listed while it lives, and a timeout says the seconds", async () => {
+  const runs = registry({ mode: "silent" })
+  try {
+    const answer = runs.probe("fake", { timeoutMs: 2_000 })
+    const pid = await new Promise((resolve, reject) => {
+      const deadline = Date.now() + WAIT_MS
+      const look = () => {
+        const [found] = runs.pids()
+        if (found) resolve(found)
+        else if (Date.now() > deadline) reject(new Error("no probe pid"))
+        else setTimeout(look, 20)
+      }
+      look()
+    })
+    const folders = checkFolders()
+    assert.equal(folders.length, 1)
+    const folder = path.join(probeTmp, folders[0])
+    assert.deepEqual(fs.readdirSync(folder), [], "the folder is empty")
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700, "the folder is private")
+    const cwd = cwdOf(pid)
+    if (cwd !== null) assert.equal(fs.realpathSync(cwd), fs.realpathSync(folder), "the agent did not start in the probe's folder")
+    const result = await answer
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, "timeout")
+    assert.equal(result.message, "Fake Agent did not answer in 2 seconds.")
+    await untilDead(pid)
+    assert.deepEqual(checkFolders(), [])
+    assert.deepEqual(runs.pids(), [])
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: an agent that quits at once, and one that speaks another protocol version, answer the start sentences", async () => {
+  const runs = createAgentRuns({ agents: [modeAgent("quits", "Quitter", "exit-on-start"), modeAgent("v2", "Newer", "v2")], env: process.env, killGraceMs: 500 })
+  try {
+    const quits = await runs.probe("quits")
+    assert.equal(quits.reason, "exited")
+    assert.match(quits.message, /^Quitter quit before it could start\. Run .+ in a terminal to see why\.$/)
+    const v2 = await runs.probe("v2")
+    assert.deepEqual({ ok: v2.ok, reason: v2.reason, message: v2.message }, { ok: false, reason: "protocol", message: "Newer speaks a different version of the agent protocol than DesignLayer." })
+    assert.deepEqual(checkFolders(), [])
+    assert.deepEqual(runs.pids(), [])
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: an agent that is not installed or not known starts nothing", async () => {
+  const runs = createAgentRuns({ agents: [{ id: "gone", name: "Gone", command: "gone-acp", installed: false }], env: process.env })
+  try {
+    assert.deepEqual(await runs.probe("gone"), { ok: false, reason: "missing-binary", message: "Gone could not start: gone-acp is not installed on this Mac." })
+    assert.equal((await runs.probe("rm -rf /")).reason, "unknown")
+    assert.deepEqual(checkFolders(), [])
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: two probes of one agent at once share one process", async () => {
+  const log = path.join(tmp, "probe-shared.log")
+  const runs = registry({ log })
+  try {
+    const first = runs.probe("fake")
+    const second = runs.probe("fake")
+    assert.equal(first, second, "the second caller did not get the probe in flight")
+    assert.equal((await first).ok, true)
+    assert.equal(methodsIn(log).filter((method) => method === "initialize").length, 1)
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: at most two run at once; a third waits its turn, then runs", async () => {
+  const runs = createAgentRuns({ agents: ["a", "b", "c"].map((id) => modeAgent(id, id.toUpperCase(), "silent")), env: process.env, killGraceMs: 500 })
+  const seen = new Set()
+  let most = 0
+  const watch = setInterval(() => {
+    const pids = runs.pids()
+    pids.forEach((pid) => seen.add(pid))
+    most = Math.max(most, pids.length)
+  }, 10)
+  try {
+    const answers = await Promise.all(["a", "b", "c"].map((id) => runs.probe(id, { timeoutMs: 1_000 })))
+    assert.deepEqual(answers.map((answer) => answer.reason), ["timeout", "timeout", "timeout"])
+    assert.equal(most, 2, `${most} probes ran at once`)
+    assert.equal(seen.size, 3, "the third probe never started its agent")
+  } finally {
+    clearInterval(watch)
+    await runs.close()
+  }
+})
+
+await check("probe: close() ends a probe in flight, its process and its folder", async () => {
+  const runs = registry({ mode: "silent" })
+  const answer = runs.probe("fake", { timeoutMs: 10_000 })
+  const deadline = Date.now() + WAIT_MS
+  while (runs.pids().length === 0) {
+    if (Date.now() > deadline) throw new Error("no probe pid")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  const [pid] = runs.pids()
+  await runs.close()
+  const result = await answer
+  assert.equal(result.ok, false)
+  assert.equal(result.reason, "closed")
+  assert.equal(alive(pid), false)
+  assert.deepEqual(checkFolders(), [])
+  assert.equal((await runs.probe("fake")).reason, "closed", "a closed registry starts no probe")
+})
+
+await check("probe: a warm agent and its session are left alone", async () => {
+  const log = path.join(tmp, "probe-warm.log")
+  const runs = registry({ log })
+  const root = repo()
+  try {
+    const first = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ say: "one" }) }))
+    assert.equal(first.state, "done")
+    assert.equal((await runs.probe("fake")).ok, true)
+    assert.ok(alive(first.agentPid), "the probe ended the warm agent")
+    const second = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ say: "two" }) }))
+    assert.equal(second.agentPid, first.agentPid, "the next run did not use the warm agent")
+    assert.equal(methodsIn(log).filter((method) => method === "session/new").length, 2, "one session per run, none for the probe")
+    assert.equal(methodsIn(log).filter((method) => method === "initialize").length, 2, "the warm agent and the probe, nothing more")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("the PATH an agent starts with drops every entry a project could plant: a run and a probe alike", async () => {
+  const shims = path.join(tmp, "planted", "node_modules", ".bin")
+  fs.mkdirSync(shims, { recursive: true })
+  const seen = path.join(tmp, "agent-path.txt")
+  const planted = [shims, "relative/bin", "", ...String(process.env.PATH).split(path.delimiter)].join(path.delimiter)
+  const runs = createAgentRuns({ agents: [{ id: "fake", name: "Fake Agent", command: process.execPath, args: [FAKE] }], env: { ...process.env, PATH: planted, FAKE_ACP_MODE: "", FAKE_ACP_PATH_FILE: seen }, killGraceMs: 500 })
+  const root = repo()
+  const entries = () => fs.readFileSync(seen, "utf8").split(path.delimiter)
+  try {
+    const run = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "x" }))
+    assert.equal(run.state, "done", run.message)
+    for (const [label, list] of [["run", entries()], ["probe", (fs.rmSync(seen), assert.equal((await runs.probe("fake")).ok, true), entries())]]) {
+      assert.ok(!list.includes(shims), `${label}: <project>/node_modules/.bin is on the agent's PATH`)
+      assert.ok(!list.some((entry) => entry.split("/").includes("node_modules")), `${label}: a node_modules entry is on the agent's PATH`)
+      assert.ok(list.every((entry) => entry && path.isAbsolute(entry)), `${label}: an empty or relative entry is on the agent's PATH: ${list.join(path.delimiter)}`)
+      assert.ok(list.length > 0)
+    }
+    assert.deepEqual(agentEnv({ Path: ["C:/x/node_modules/.bin", "/usr/bin", "."].join(path.delimiter) }).Path, "/usr/bin", "Path is filtered too")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("probe: close({ immediate: true }) leaves no process and no check folder", async () => {
+  const runs = registry({ mode: "silent" })
+  const answer = runs.probe("fake", { timeoutMs: 10_000 })
+  const deadline = Date.now() + WAIT_MS
+  while (runs.pids().length === 0) {
+    if (Date.now() > deadline) throw new Error("no probe pid")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  const [pid] = runs.pids()
+  runs.close({ immediate: true })
+  assert.deepEqual(checkFolders(), [], "the folder outlived an immediate close")
+  await untilDead(pid)
+  assert.equal((await answer).ok, false)
+  assert.deepEqual(checkFolders(), [])
+})
+
+await check("probe: an agent that ignores SIGTERM is ended within the kill grace", async () => {
+  const runs = registry({ mode: "ignore-term", killGraceMs: 500 })
+  const pids = new Set()
+  const watch = setInterval(() => runs.pids().forEach((pid) => pids.add(pid)), 5)
+  try {
+    const began = Date.now()
+    const answer = await runs.probe("fake")
+    const took = Date.now() - began
+    clearInterval(watch)
+    assert.equal(answer.ok, true)
+    assert.ok(took < 500 + 1_500, `the probe took ${took} ms`)
+    assert.ok(pids.size === 1, "the probe's pid was never listed")
+    for (const pid of pids) assert.equal(alive(pid), false, "the agent outlived its probe")
+    assert.deepEqual(runs.pids(), [])
+  } finally {
+    clearInterval(watch)
+    await runs.close()
+  }
+})
+
+await check("probe: an agent that needs a sign-in says so, and a check never says it finished a run", async () => {
+  const runs = registry({ mode: "auth-init" })
+  try {
+    const answer = await runs.probe("fake")
+    assert.deepEqual({ ok: answer.ok, reason: answer.reason, message: answer.message }, { ok: false, reason: "needs-sign-in", message: "Fake Agent needs you to sign in before it can work here. Sign in to Fake Agent in a terminal, then connect again." })
+  } finally {
+    await runs.close()
+  }
+  const agent = { name: "Fake Agent", command: "fake" }
+  assert.equal(failureSentence({ reason: "not-ready" }, agent, "check"), "Fake Agent could not start.")
+  assert.equal(failureSentence({ reason: "not-ready" }, agent, "start"), "Fake Agent could not finish the run.", "a run's sentence changed")
+  assert.equal(failureSentence({ reason: "needs-sign-in" }, agent, "start"), "Fake Agent could not finish the run.", "a run's sentence changed")
+  assert.equal(failureSentence({ reason: "exited" }, agent, "check"), "Fake Agent quit before it could start. Run fake in a terminal to see why.")
+})
+
+if (previousTmpdir === undefined) delete process.env.TMPDIR
+else process.env.TMPDIR = previousTmpdir
 
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
