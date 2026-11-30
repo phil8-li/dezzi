@@ -864,6 +864,90 @@ await check("an agent that names accept-edits again when it is given a mode that
   }
 })
 
+await check("on a warm agent whose next session fails to open, the last session's late words do not reach the failed run", async () => {
+  const runs = registry({ mode: "new-fails,ignore-term" })
+  const root = repo()
+  try {
+    const a = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "a" }))
+    assert.equal(a.state, "done")
+    const b = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b" }))
+    assert.equal(b.state, "failed")
+    assert.equal(b.message, "Fake Agent reported an error: Session could not open.")
+    assert.equal(b.text.includes("LATE-OLD"), false, `the last session's late words are in the failed run's log: ${b.text}`)
+    assert.equal(b.lastWords.includes("LATE-OLD"), false, `the last session's late words are the failed run's last words: ${b.lastWords}`)
+    assert.equal(b.text.includes("LATE-UNNAMED"), false, `late words that name no session are in the failed run's log: ${b.text}`)
+    assert.equal(b.lastWords.includes("LATE-UNNAMED"), false, `late words that name no session are the failed run's last words: ${b.lastWords}`)
+    assert.equal(a.text, "ok: a")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("a session that names accept-edits again while eight other sessions name their mode as it opens is still moved to a mode that asks", async () => {
+  const log = path.join(tmp, "mode-shuffle.log")
+  const runs = registry({ mode: "modes,mode-shuffle", log })
+  const outside = path.join(fs.mkdtempSync(path.join(tmp, "outside-shuffle-")), "x.ts")
+  try {
+    const id = runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ askThenWrite: outside, content: "x" }), permission: "ask" })
+    const view = await until(runs, id, (v) => v.state === "permission" || FINAL.includes(v.state), "shuffle")
+    assert.equal(view.state, "permission", `the agent wrote without asking: its switch to accept-edits was evicted (${view.state} ${view.message ?? ""})`)
+    runs.answerPermission(id, view.permissions[0].requestId, null)
+    await settled(runs, id)
+    const setModes = logLines(log).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+    assert.deepEqual(setModes, ["default"])
+    assert.equal(fs.existsSync(outside), false)
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("an agent whose switch to accept-edits names no session as its session opens is still moved to a mode that asks", async () => {
+  const log = path.join(tmp, "early-auto-unnamed.log")
+  const runs = registry({ mode: "modes,early-auto-unnamed", log })
+  const outside = path.join(fs.mkdtempSync(path.join(tmp, "outside-unnamed-")), "x.ts")
+  try {
+    const id = runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ askThenWrite: outside, content: "x" }), permission: "ask" })
+    const view = await until(runs, id, (v) => v.state === "permission" || FINAL.includes(v.state), "unnamed mode")
+    assert.equal(view.state, "permission", `the agent wrote without asking: its unnamed switch to accept-edits was lost (${view.state} ${view.message ?? ""})`)
+    runs.answerPermission(id, view.permissions[0].requestId, null)
+    await settled(runs, id)
+    const setModes = logLines(log).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+    assert.deepEqual(setModes, ["default"])
+    assert.equal(fs.existsSync(outside), false)
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("an agent whose session names a mode that asks while an update that names no session names accept-edits, as it opens, is still moved to a mode that asks", async () => {
+  const log = path.join(tmp, "early-split.log")
+  const runs = registry({ mode: "modes,early-split", log })
+  const outside = path.join(fs.mkdtempSync(path.join(tmp, "outside-split-")), "x.ts")
+  try {
+    const id = runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ askThenWrite: outside, content: "x" }), permission: "ask" })
+    const view = await until(runs, id, (v) => v.state === "permission" || FINAL.includes(v.state), "split modes")
+    assert.equal(view.state, "permission", `the agent wrote without asking: the unnamed switch to accept-edits lost to the session's "default" (${view.state} ${view.message ?? ""})`)
+    runs.answerPermission(id, view.permissions[0].requestId, null)
+    await settled(runs, id)
+    const setModes = logLines(log).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+    assert.deepEqual(setModes, ["default"])
+    assert.equal(fs.existsSync(outside), false)
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("a message that names no session, sent with the session/new answer, still reaches the new run", async () => {
+  const runs = registry({ mode: "early-unnamed" })
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: repo(), agentId: "fake", prompt: "a" }))
+    assert.equal(view.state, "done")
+    assert.equal(view.text, "EARLY-UNNAMED ok: a")
+  } finally {
+    await runs.close()
+  }
+})
+
 await check("a session is not reused across a different permission policy or MCP servers, a reply included (wave-1 M3)", async () => {
   const runs = registry({ mode: "mcp-http" })
   const root = repo()

@@ -733,11 +733,14 @@ export function createAgentRuns({
    * Keeps an update while a session opens. With too many, the newest stay
    * (the new session speaks last). A session's last mode is kept apart from
    * that limit: the policy's mode check has to see it whatever else arrived.
-   * With too many sessions, the one that spoke first goes, for the same reason.
+   * With too many sessions, the one that spoke least recently goes, for the
+   * same reason: a Map keeps a key where it was first set, so a session that
+   * speaks again is deleted and set anew, at the end.
    */
   function holdUpdate(held, event) {
     if (event.kind === "mode") {
-      if (!held.modes.has(event.sessionId) && held.modes.size >= MAX_HELD_SESSIONS) held.modes.delete(held.modes.keys().next().value)
+      held.modes.delete(event.sessionId)
+      if (held.modes.size >= MAX_HELD_SESSIONS) held.modes.delete(held.modes.keys().next().value)
       held.modes.set(event.sessionId, event)
       return
     }
@@ -746,17 +749,19 @@ export function createAgentRuns({
   }
 
   function onAgentEvent(entry, event) {
-    if (event.sessionId) {
-      // While the run's session opens, its id is not known yet, and the entry
-      // still names the last run's: an update is held, and ensureSession
-      // hands on the ones of the session that opened.
-      if (entry.opening) {
-        holdUpdate(entry.opening, event)
-        return
-      }
-      // A late update from a session this process left behind says nothing about the current one.
-      if (entry.sessionId && event.sessionId !== entry.sessionId) return
+    // While the run's session opens, its id is not known yet, and the entry
+    // still names the last run's: an update is held, and ensureSession
+    // hands on the ones of the session that opened. One that names no session
+    // breaks the protocol; it is held too, and handed on with the new
+    // session's, so a mode it names cannot slip past the policy's mode check.
+    if (entry.opening) {
+      holdUpdate(entry.opening, event)
+      return
     }
+    // A late update from a session this process left behind says nothing
+    // about the current one, and with no session open (still starting, or a
+    // session/new that failed) nothing the agent says is a run's, named or not.
+    if (!entry.sessionId || (event.sessionId && event.sessionId !== entry.sessionId)) return
     if (event.kind === "mode") {
       entry.currentModeId = event.modeId
       // What the agent itself last said, for applyPolicyMode to read after it asked for a mode.
@@ -1000,15 +1005,23 @@ export function createAgentRuns({
         held = entry.opening
         entry.opening = null
       }
-      if (!session.ok) return session
+      if (!session.ok) {
+        // The last run's session is not this run's: its late words must not
+        // reach this run while execute ends the entry.
+        entry.sessionId = null
+        return session
+      }
       entry.sessionId = session.sessionId
       entry.mcpKey = mcpKey
       entry.policy = run.policy
       entry.modes = session.modes
       entry.currentModeId = session.modes?.currentModeId ?? null
       const answered = entry.currentModeId
-      for (const event of held.events) if (event.sessionId === entry.sessionId) onAgentEvent(entry, event)
-      const said = held.modes.get(entry.sessionId)
+      for (const event of held.events) if (!event.sessionId || event.sessionId === entry.sessionId) onAgentEvent(entry, event)
+      // Of the new session's mode and one that names no session (the client reads it as ""), the one that does not ask wins, else the new session's.
+      const own = held.modes.get(entry.sessionId)
+      const unnamed = held.modes.get("")
+      const said = unnamed && isAutoMode(modeOf(entry, unnamed.modeId)) && !(own && isAutoMode(modeOf(entry, own.modeId))) ? unnamed : own ?? unnamed
       if (said) onAgentEvent(entry, said)
       // An update can share the answer's chunk, so which of the two modes is
       // the newer one is not known here. When either makes changes without
