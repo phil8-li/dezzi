@@ -3,7 +3,7 @@
 A Dock app for DesignLayer that installs on macOS without compiling or signing anything.
 
 - **Desk server** (`desk-server.mjs`): listens on `127.0.0.1:3454`, loopback only, and the window loads it as `http://localhost:3454`. A user LaunchAgent (`dev.designlayer.desk`) starts it at login. It keeps the start screen (`cli.mjs --start --no-open`, port 3455) running and restarts it with backoff if it dies. If a start screen is already running on 3455, the desk uses that one and never kills it.
-- **Window**: a Chrome-installed web app (PWA) named DesignLayer, kept in its own Chrome profile. It shows a tab strip in the title bar: Home (the start screen), your open editors, and `+`. Drag a tab out of the strip to give it a window of its own, and onto another window's strip to put it back (see [Windows and tabs](#windows-and-tabs)).
+- **Window**: a Chrome-installed web app (PWA) named DesignLayer, kept in its own Chrome profile, or, with `--electron`, an Electron app that loads the same page (see [Electron window](#electron-window)). It shows a tab strip in the title bar: Home (the start screen), your open editors, and `+`. Drag a tab out of the strip to give it a window of its own, and onto another window's strip to put it back (see [Windows and tabs](#windows-and-tabs)).
 
 ## Install, status, uninstall
 
@@ -14,7 +14,9 @@ node desktop/mac/install.mjs --status          # LaunchAgent, health, start scre
 node desktop/mac/install.mjs --start | --stop  # restart / stop the desk server, keeping its editors
 node desktop/mac/install.mjs --verify-window   # relaunch the app over CDP and check what it loads (an open window is reopened after)
 node desktop/mac/install.mjs --app-window      # fallback window, see below
-node desktop/mac/install.mjs --uninstall --yes # remove the LaunchAgent, the app and its Chrome profile
+node desktop/mac/install.mjs --electron        # use the Electron window instead of the Chrome app
+node desktop/mac/install.mjs --chrome          # go back to the Chrome app
+node desktop/mac/install.mjs --uninstall --yes # remove the LaunchAgent, the app and its profile
 ```
 
 Running the installer again is safe. It rewrites the plist, restarts the desk, and keeps the existing app registration. The start screen the desk started, and every editor it started, stop with the desk, so before the installer restarts it, it saves those editors to `~/.local/state/designlayer/resume.json`, the file an update writes (see [Updates](#updates)): the new start screen reopens them on their ports. `--start` and `--stop` save them the same way; after `--stop` they come back if the desk starts again within five minutes. A start screen the desk did not start keeps running, and so do its editors. An app installed from `http://127.0.0.1:3454/` (before the window moved to localhost) is a different app to Chrome: the installer removes it and installs the one from `http://localhost:3454/`, and the window's tabs come back from the desk's copy. If the app is open, the installer and `--uninstall` quit it first: they stop only the Chrome instance whose command line names the app's own profile, never your browser.
@@ -36,9 +38,20 @@ The landing page installs from a git clone (`git clone`, `npm install`, `node de
 
 ## Why it is built this way
 
-Nothing is compiled, signed, or downloaded at install time. It uses Apple's `launchctl`, `open`, `osascript` and `plutil`, your existing `node`, and the app shim Chrome writes when it installs a web app (`app_mode_loader`), which gives DesignLayer its own Dock icon and window without bundling Electron or requiring an Apple Developer certificate.
+For the Chrome window, nothing is compiled, signed, or downloaded at install time. It uses Apple's `launchctl`, `open`, `osascript` and `plutil`, your existing `node`, and the app shim Chrome writes when it installs a web app (`app_mode_loader`), which gives DesignLayer its own Dock icon and window without bundling Electron or requiring an Apple Developer certificate.
 
 The PWA is installed over Chrome's DevTools pipe (`--remote-debugging-pipe --enable-devtools-pwa-handler`, `PWA.install`). Chrome accepts that only on a non-default `--user-data-dir`, which is why the app has its own profile at `~/Library/Application Support/DesignLayer/Chrome`.
+
+## Electron window
+
+`node desktop/mac/install.mjs --electron` puts an Electron app in place of the Chrome app. It is a second kind of window for the same desk: it loads the same page, `http://localhost:3454/`, and the LaunchAgent desk still does the work. The Chrome window stays the default, because some managed Macs block Electron.
+
+- **Download**: Electron 45.2.3 from its GitHub release (about 120 MB), checked against the release's SHA-256 (pinned in `electron-app.mjs`) before it is unzipped. `DESIGNLAYER_ELECTRON_ZIP=<zip>` uses a local copy instead, checked the same way.
+- **The app**: `~/Applications/DesignLayer.app`. Its Info.plist and icon are changed and an entry is added (`Contents/Resources/app`, which loads `electron-shell.mjs` from this checkout). No binary is changed or signed again, so an allow rule for the stock file hashes still matches. Its profile is `~/Library/Application Support/DesignLayer/Electron`.
+- **What differs from the Chrome window**: it does not update with Chrome; the Electron version is pinned here and changes with this repository. A sign-in page that refuses embedded browsers, such as Google sign-in, may not work in it (not checked). Links to other sites open in your browser.
+- **Permissions**: a page in the Electron window cannot use the camera, the microphone, your location or notifications, because Electron has no permission prompt. It gets only the clipboard, full screen and pointer lock, and only on localhost. Use the Chrome window for an app that needs more.
+- **When a security tool blocks Electron**: before it changes anything, the installer asks Santa (when it is installed) about Electron's six executables, then runs Electron once as node to read its version. If Santa has no allow rule, it lists the files and their SHA-256 to ask an allow rule for. If macOS stops Electron, it says so. Either way it removes the download, exits with code 1, and leaves the LaunchAgent and any Chrome app as they were.
+- **Going back**: `node desktop/mac/install.mjs --chrome` removes the Electron app and its profile and installs the Chrome window. A plain re-run keeps the kind that is installed.
 
 ## How the window works
 

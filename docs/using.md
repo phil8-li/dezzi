@@ -428,6 +428,7 @@ git clone https://github.com/phil8-li/design-layer.git
 cd design-layer && npm install
 node desktop/mac/install.mjs              # install and open it
 node desktop/mac/install.mjs --status     # LaunchAgent, health, start screen, app
+node desktop/mac/install.mjs --electron   # optional: an Electron window instead of the Chrome app
 node desktop/mac/install.mjs --uninstall --yes
 ```
 

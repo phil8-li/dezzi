@@ -2748,10 +2748,12 @@ ${HOME_LIGHT}
   // app or this page in an ordinary browser tab, because the desk sends a page
   // to the app's windows first. It listens after the first poll: a page held
   // for the launch arrives at once, and the tabs restored or moved by that
-  // poll would otherwise replace it.
+  // poll would otherwise replace it. The Electron window reports "browser"
+  // too, and says what it is in its user agent (electron-shell.mjs).
   poll().then(() => {
     if (!("EventSource" in window)) return
-    const kind = matchMedia("(display-mode: browser)").matches ? "tab" : "app"
+    const electron = navigator.userAgent.split(" ").includes("DesignLayerMac")
+    const kind = matchMedia("(display-mode: browser)").matches && !electron ? "tab" : "app"
     new EventSource("/api/events?client=" + kind).addEventListener("open-url", (ev) => {
       try { const url = JSON.parse(ev.data).url; if (opensHere(url)) openUrl(url) } catch {}
     })
