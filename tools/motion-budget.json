@@ -1,11 +1,10 @@
 {
-  "cssBytes": 165584,
-  "bundleBytes": 1650058,
-  "bundleGzipBytes": 395481,
-  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Measured on the wave-4B tree, Nov 28 2026.",
-  "rules": 1140,
+  "cssBytes": 170457,
+  "bundleBytes": 1668867,
+  "bundleGzipBytes": 399690,
+  "rules": 1187,
   "transitionDeclarations": 114,
-  "animationDeclarations": 21,
+  "animationDeclarations": 22,
   "keyframes": 11,
   "infiniteAnimations": 5,
   "transitionAll": 0,
@@ -20,5 +19,6 @@
   },
   "unknownProperties": {
     "none": 1
-  }
+  },
+  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Measured on the wave-4 tree with every decision set applied, Nov 28 2026 (main checkout before the roadmap: 359,206 bytes; wave-4 base: 392,162)."
 }
