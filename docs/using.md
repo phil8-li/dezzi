@@ -642,8 +642,9 @@ switch to it, which keeps it off the hot path of a drag.
 ### Agents on the start screen
 
 The **Agents** section of the start screen (**Home** in the Mac app) lists the
-coding agents on this Mac that DesignLayer can start. Each one has a row with
-one word:
+coding agents on this Mac that DesignLayer can start. In a browser tab that
+opens on **Continue editing?**, press **Open another app** to see it. Each
+agent has a row with one word:
 
 - **Connected**: the agent is in the **Send to** menu. An installed agent is
   connected until you disconnect it, so a send needs no setup.
