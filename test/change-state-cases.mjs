@@ -57,7 +57,7 @@ const AGENT_ATTACHED = { url: "http://127.0.0.1:5747/mcp", listening: true, agen
 const asked = []
 /** What `/changes` answers: a function of the ids, or a status number. */
 let changesRoute = () => ({ status: 404 })
-let agentReply = { ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-1" }
+let agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-1" }
 const posted = []
 
 globalThis.fetch = async (input, init = {}) => {
@@ -152,7 +152,7 @@ function reset() {
   noise.length = 0
   delays.length = 0
   changesRoute = () => ({ status: 404 })
-  agentReply = { ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-1" }
+  agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-1" }
   Object.defineProperty(window.document, "hidden", { value: false, configurable: true })
   window.localStorage.clear()
   window.document.getElementById("app").innerHTML = ""
@@ -264,7 +264,7 @@ await check("an older server's 404 stops the asking for good, and rows say Sent 
   tab.update()
   assert.deepEqual(words(), ["Sent"])
   assert.equal(rows()[0].querySelector(".de-ann-state-line").title, "Sent.")
-  assert.deepEqual(toasts.map(([message]) => message), ["Queued for your coding agent. Also copied to the clipboard."])
+  assert.deepEqual(toasts.map(([message]) => message), ["Queued. Your agent picks this up the next time it checks for new notes. Also copied to the clipboard."])
   assert.deepEqual(noise, [], "the 404 reached the console")
   // A second send to the same server stays quiet too.
   pin("Another")

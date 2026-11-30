@@ -180,7 +180,9 @@ function seedNotFound(target) {
 function buildPinBoard() {
   const board = document.createElement("div")
   board.id = "harness-pins"
-  board.setAttribute("style", "display:flex;gap:24px;padding:32px;width:max-content;font-family:ui-sans-serif, system-ui, sans-serif")
+  // Two columns, so the round-6 indigo page takes a second row and the board
+  // still fits beside a 260px inspector.
+  board.setAttribute("style", "display:grid;grid-template-columns:repeat(2,max-content);gap:24px;padding:32px;width:max-content;font-family:ui-sans-serif, system-ui, sans-serif")
   const pages = {}
   for (const tone of ["light", "dark"]) {
     const dark = tone === "dark"
@@ -228,6 +230,46 @@ function buildPinBoard() {
     board.append(page)
     pages[tone] = { heading, lede, starter, team }
   }
+  // Round 6: a page in the pin's own indigo (journey c's box), where the
+  // working arc used to vanish: one working pin and one open pin on it.
+  const accent = document.createElement("div")
+  accent.setAttribute("style", "width:220px;padding:36px 24px 24px;border-radius:12px;background:#4a5df9;color:#ffffff")
+  const accentHeading = document.createElement("h2")
+  accentHeading.textContent = "Pro plan"
+  accentHeading.setAttribute("style", "margin:0 0 6px;font-size:20px;font-weight:650")
+  const accentLede = document.createElement("p")
+  accentLede.textContent = "Plans scale with your team."
+  accentLede.setAttribute("style", "margin:0;font-size:13px")
+  accent.append(accentHeading, accentLede)
+  board.append(accent)
+  pages.accent = { heading: accentHeading, lede: accentLede }
+  // Round 6 review M1: a nav whose links sit 8px apart and a button pair 8px
+  // apart, where a pin in the gutter used to land on the left neighbour.
+  const bar = document.createElement("div")
+  bar.setAttribute("style", "width:340px;padding:20px 24px;border-radius:12px;background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.12);color:#0c1014;display:grid;gap:20px")
+  const nav = document.createElement("nav")
+  nav.setAttribute("style", "display:flex;gap:8px;font-size:13px")
+  const links = ["Overview", "Pricing", "Docs", "Blog"].map((name) => {
+    const link = document.createElement("a")
+    link.href = "#"
+    link.textContent = name
+    link.setAttribute("style", "color:#0c1014;text-decoration:none;line-height:20px")
+    nav.append(link)
+    return link
+  })
+  const pair = document.createElement("div")
+  pair.setAttribute("style", "display:flex;gap:8px")
+  const [cancel, save] = ["Cancel", "Save"].map((name) => {
+    const action = document.createElement("button")
+    action.type = "button"
+    action.textContent = name
+    action.setAttribute("style", `height:32px;padding:0 14px;border:0;border-radius:8px;font:inherit;font-size:13px;background:${name === "Save" ? "#2f56c4" : "#e3e7ec"};color:${name === "Save" ? "#fff" : "#0c1014"}`)
+    pair.append(action)
+    return action
+  })
+  bar.append(nav, pair)
+  board.append(bar)
+  pages.bar = { pricing: links[1], docs: links[2], cancel, save }
   return { board, pages }
 }
 
@@ -280,6 +322,19 @@ function seedPins(pages) {
       element: null,
     })
   }
+  // Round 6: working and open pins on the indigo page.
+  const working = note(pages.accent.heading, "Tighten the heading to 18px.")
+  markNotesSent([working.id], at, "chg-pins-working-accent", undefined, new Map([[working.id, 1]]))
+  setChangeStateForTest({ id: "chg-pins-working-accent", state: "working" })
+  note(pages.accent.lede, "Say who it is for.")
+  // Round 6 review M1: pins on the second link and the second button, two on
+  // Save to show the fan stays in its own column.
+  note(pages.bar.pricing, "Rename to Plans.")
+  note(pages.bar.save, "Say Save changes.")
+  note(pages.bar.save, "Make it the only filled button.")
+  // Round 6 re-review N3: a third on Save went up onto the nav row; it goes on
+  // along Save's top now.
+  note(pages.bar.save, "Round its corners to 6px.")
 }
 
 /* ---------- roadmap phase 2: the run card, Send to, the action row ---------- */
@@ -429,6 +484,22 @@ const RUN_SCENES = {
     change: "working",
     run: runFor("done", { files: RUN_FILES, question: "Should the sale badge use the brand red or the warning orange? The design tokens have both." }),
   }),
+  // Round 6 (journey a item 5): the same with its log open, whose words end
+  // on the question line: the question shows once, in order.
+  "run-question-log": () => ({
+    change: "working",
+    run: runFor("done", { files: ["src/App.jsx"], where: { repo: "app", branch: "main", added: 1, removed: 1 }, proof: null, question: "Should the tile match the box's 20px radius too?" }),
+    log: { ...HARNESS_LOG, text: "I can round the box.\n\nQuestion: Should the tile match the box's 20px radius too?", steps: [], files: ["src/App.jsx"] },
+    press: ["toggle"],
+  }),
+  // Round 6 (journey a item 4): a stopped run whose edits the page already
+  // shows: the rows keep Done and say it was before the stop.
+  "run-stopped-landed": () => ({
+    change: "rejected",
+    summary: "Stopped.",
+    landed: true,
+    run: runFor("stopped", { files: ["src/App.jsx"], message: "Stopped." }),
+  }),
 }
 
 const HARNESS_LOG = {
@@ -457,7 +528,7 @@ function seedPhase2(scene, target) {
     setChangeStateForTest({ id: "chg-run", state: spec.change, summary: spec.summary ?? null, run: spec.run })
     // The page checks a done edit itself; here it is told it landed, so the
     // rows show what a landed run leaves.
-    if (spec.change === "done") for (const edit of edits) setLanding(edit.id, { kind: "exact", changeId: "chg-run" })
+    if (spec.change === "done" || spec.landed) for (const edit of edits) setLanding(edit.id, { kind: "exact", changeId: "chg-run" })
     return spec.press ?? []
   }
   // Send to with two agents, and the Agent may row under it.

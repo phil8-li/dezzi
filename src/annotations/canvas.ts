@@ -184,6 +184,16 @@ interface Point {
   top: number
 }
 
+/** Where a pin is anchored, and the live element when there is one to measure. */
+interface Anchor extends Point {
+  element?: Element
+  /** The box's right edge, where the gutter is in right-to-left text and where a fan wraps. */
+  right?: number
+}
+
+/** How long a measured gutter is trusted while its element keeps its size. */
+const ROOM_MS = 500
+
 /**
  * One pin as `paint` decided it, before any of it is written to a node.
  *
@@ -211,6 +221,228 @@ interface Pin {
  * objects; small enough that they still read as belonging to one element.
  */
 const FAN_GAP = 2
+
+/**
+ * Where the `slot`th pin on an element whose box starts at `anchor` sits.
+ *
+ * A pin anchored ON the element's corner covered its first letters (journey
+ * a read the heading "Pro plan" as "o plan"), and the text is what the note
+ * is about. So a pin sits in the gutter left of the element, centred on its
+ * first line, 2px off its edge, and the pins that share the element fan
+ * outward from there while the gutter has room.
+ *
+ * The gutter is bounded by what sits left of the element (`pinRoom`), not
+ * only by the canvas: a pin over the previous nav link's last letters reads
+ * as that link's pin, which is worse than covering its own. Where there is
+ * no clean gutter, the pin takes the element's outside top-left corner, at
+ * least half off its box (clear of it when the space above is empty), and
+ * moved left into what gutter there is, so it covers a few pixels of the
+ * first glyph rather than half a disc (round 6 re-review N4). The rest fan
+ * right along its top edge, inside the element's own column. A row that
+ * reaches the element's right edge wraps to a row above only while that row
+ * stays below whatever sits above the element (`headroom`): a third pin on
+ * a narrow button under a nav landed on a nav link and read as its pin
+ * (re-review N3). Past that the pins go on along the top edge, right of the
+ * column, up to the next thing on that line (`reach`), and only then down
+ * over the element's own box: on its own text, never on a neighbour. Never
+ * up past the canvas's top, never left past the docked panel nor right past
+ * the right one (round 6 review S3). In right-to-left text all of it
+ * mirrors: the gutter is right of the element, where its first line starts.
+ */
+export function pinSlot(
+  anchor: Point & { right?: number },
+  edges: { left: number; top: number; right?: number },
+  slot: number,
+  room: PinRoom = OPEN_ROOM
+): Point {
+  if (room.rtl) {
+    // Mirror x, place as left-to-right, mirror back.
+    const right = anchor.right ?? anchor.left
+    const mirrored = pinSlot(
+      { left: -right, top: anchor.top, right: -anchor.left },
+      { left: -(edges.right ?? Number.POSITIVE_INFINITY), top: edges.top, right: -edges.left },
+      slot,
+      { ...room, rtl: false }
+    )
+    return { left: -mirrored.left - MARKER, top: mirrored.top }
+  }
+  const step = MARKER + FAN_GAP
+  const maxLeft = Math.max(edges.left, (edges.right ?? Number.POSITIVE_INFINITY) - MARKER)
+  const clampX = (x: number): number => Math.min(maxLeft, Math.max(edges.left, x))
+  // The gutter ends at the canvas edge or at whatever sits left of the
+  // element, whichever is nearer: a pin past either reads as the
+  // neighbour's (round 6 review M1, nav links 8px apart).
+  const limit = Math.max(edges.left, anchor.left - room.gutter)
+  const roomLeft = Math.max(0, Math.floor((anchor.left - limit) / step))
+  const line = Math.max(edges.top, anchor.top + room.line - MARKER / 2)
+  if (slot < roomLeft) return { left: clampX(anchor.left - (slot + 1) * step), top: line }
+  // No clean gutter: the outside top-left corner, half off the box, as a
+  // comment pin sits, and the rest fan right along the top edge, inside the
+  // element's own column.
+  // It rises further, up to clear of the box, while the space above is
+  // empty, so a pin on a bare nav link sits over the link, not on its first
+  // letters.
+  const rest = slot - roomLeft
+  // With a gutter too narrow for a pin, the corner pin moves into it, 2px
+  // still on the box at least, so less of the first glyph is covered.
+  const corner0 = room.gutter > 0 && room.gutter < step ? anchor.left - MARKER + 2 : anchor.left - MARKER / 2
+  const start = clampX(roomLeft > 0 ? anchor.left : Math.max(limit, corner0))
+  const columnEnd = Math.min(maxLeft, Math.max(start, (anchor.right ?? Number.POSITIVE_INFINITY) - MARKER))
+  const perRow = Math.max(1, Math.floor((columnEnd - start) / step) + 1)
+  const rise = Math.min(step, Math.max(MARKER / 2, room.headroom))
+  const corner = Math.max(edges.top, anchor.top - rise)
+  // Rows above the corner row, each clear of what sits above the element.
+  const ceiling = Math.max(edges.top, anchor.top - room.headroom)
+  const rowsUp = Math.max(0, Math.floor((corner - ceiling) / step))
+  const inColumn = perRow * (rowsUp + 1)
+  if (rest < inColumn) return { left: start + (rest % perRow) * step, top: corner - Math.floor(rest / perRow) * step }
+  // On along the top edge, right of the column, to the next thing on the line.
+  const over = rest - inColumn
+  const firstRight = start + perRow * step
+  const rightEnd = Math.min(maxLeft, (anchor.right ?? anchor.left) + (room.reach ?? Number.POSITIVE_INFINITY) - MARKER)
+  const onRight = Math.max(0, Math.floor((rightEnd - firstRight) / step) + 1)
+  if (over < onRight) return { left: firstRight + over * step, top: corner }
+  // Last: down over the element's own box.
+  const down = over - onRight
+  return { left: start + (down % perRow) * step, top: corner + (Math.floor(down / perRow) + 1) * step }
+}
+
+/**
+ * What an element leaves its pin: `gutter`, the free width left of its box
+ * before a neighbour or the edge of a painted container; `line`, the
+ * distance from its top to the middle of its first line.
+ */
+export interface PinRoom {
+  gutter: number
+  line: number
+  /** Right-to-left text: the first line starts at the right edge, and the gutter is there. */
+  rtl?: boolean
+  /** The free height above the box before content or a painted container's edge. */
+  headroom: number
+  /** The free width right of the box, along its top edge, before a neighbour or a painted container's edge. */
+  reach?: number
+}
+
+/** A box with nothing measured: an unbounded gutter, a pin on its top edge's line. */
+const OPEN_ROOM: PinRoom = { gutter: Number.POSITIVE_INFINITY, line: MARKER / 2, headroom: MARKER / 2 }
+
+/** How many earlier siblings one level of the walk looks at, so a long list costs a bounded read. */
+const ROOM_SIBLINGS = 24
+
+const px = (value: string): number => {
+  const parsed = Number.parseFloat(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/** Whether a container draws an edge a pin must not cross: a fill, a border, an outline or a shadow. */
+function paintsEdge(style: CSSStyleDeclaration): boolean {
+  const fill = style.backgroundColor
+  const filled = Boolean(fill) && fill !== "transparent" && !/rgba\([^)]*,\s*0\)$/.test(fill)
+  return (
+    filled ||
+    (Boolean(style.backgroundImage) && style.backgroundImage !== "none") ||
+    px(style.borderLeftWidth) > 0 ||
+    (Boolean(style.outlineStyle) && style.outlineStyle !== "none" && px(style.outlineWidth) > 0) ||
+    (Boolean(style.boxShadow) && style.boxShadow !== "none")
+  )
+}
+
+/**
+ * The room `element` leaves a pin, measured from its box and its neighbours.
+ *
+ * Walks up from the element. At each level, an earlier sibling (or run of
+ * text) whose box overlaps the pin's line and ends left of the element
+ * bounds the gutter at its right edge: that is the previous link in a nav,
+ * the previous button in a pair, the previous cell. A container that paints
+ * an edge stops the walk at its inner edge, so a pin stays inside the card
+ * its element belongs to. The first line's middle is the box's middle for a
+ * one-line box (a button centres its label), else the padding plus half a
+ * line.
+ *
+ * In right-to-left text the first line starts at the right edge, and the
+ * element before it in a line sits to its right: the walk reads every box
+ * mirrored (x negated), so the same rules measure the gutter on the right.
+ */
+export function pinRoom(element: Element, box: { left: number; top: number; height: number; right?: number }): PinRoom {
+  const style = getComputedStyle(element)
+  const rtl = style.direction === "rtl"
+  type Edges = { left: number; right: number; top: number; bottom: number; width: number; height: number }
+  const flip = (b: Edges): Edges => (rtl ? { ...b, left: -b.right, right: -b.left, top: b.top, bottom: b.bottom, width: b.width, height: b.height } : b)
+  const rect = rtl ? { left: -(box.right ?? box.left), top: box.top, height: box.height } : box
+  const rectRight = rtl ? -box.left : box.right ?? box.left
+  const padTop = px(style.paddingTop) + px(style.borderTopWidth)
+  const padBottom = px(style.paddingBottom) + px(style.borderBottomWidth)
+  const lineHeight = px(style.lineHeight) || px(style.fontSize) * 1.2 || MARKER
+  const content = rect.height - padTop - padBottom
+  const line = content < lineHeight * 1.5 ? rect.height / 2 : padTop + lineHeight / 2
+  const bandTop = rect.top + line - MARKER / 2
+  const bandBottom = bandTop + MARKER
+  let limit = Number.NEGATIVE_INFINITY
+  let ceiling = Number.NEGATIVE_INFINITY
+  let rightLimit = Number.POSITIVE_INFINITY
+  // The line pins run along right of the column: the box's top edge, half a pin
+  // above and below it.
+  const topBand = [rect.top - MARKER, rect.top + MARKER / 2]
+  const considerRight = (seen: Edges) => {
+    const box = flip(seen)
+    if (box.width <= 0 || box.height <= 0) return
+    if (box.bottom <= topBand[0] || box.top >= topBand[1]) return
+    if (box.left < rectRight - 0.5) return
+    rightLimit = Math.min(rightLimit, box.left)
+  }
+  // The column a corner pin rises in: half off the box to its first pins.
+  const columnLeft = rect.left - MARKER / 2
+  const columnRight = rect.left + MARKER * 2
+  const consider = (seen: Edges) => {
+    const box = flip(seen)
+    if (box.width <= 0 || box.height <= 0) return
+    if (box.bottom <= rect.top + 0.5) {
+      if (box.right > columnLeft && box.left < columnRight) ceiling = Math.max(ceiling, box.bottom)
+      return
+    }
+    if (box.bottom <= bandTop || box.top >= bandBottom) return
+    if (box.right > rect.left + 0.5) return
+    limit = Math.max(limit, box.right)
+  }
+  let node: Element = element
+  while (node.parentElement && node !== document.body) {
+    let sibling = node.previousSibling
+    for (let seen = 0; sibling && seen < ROOM_SIBLINGS; seen += 1, sibling = sibling.previousSibling) {
+      if (sibling instanceof Element) {
+        if (sibling.closest("[data-designlayer]")) continue
+        consider(sibling.getBoundingClientRect())
+        // An inline run that wraps ends left of the element on its last line
+        // only, which its whole box hides.
+        const lines = sibling.getClientRects?.() ?? []
+        if (lines.length > 1) for (const line of Array.from(lines)) consider(line)
+      } else if (sibling.nodeType === Node.TEXT_NODE && sibling.textContent?.trim()) {
+        const range = document.createRange()
+        range.selectNodeContents(sibling)
+        // jsdom draws no text; a browser measures each line of the run.
+        if (typeof range.getClientRects === "function") for (const line of Array.from(range.getClientRects())) consider(line)
+      }
+    }
+    let next = node.nextSibling
+    for (let seen = 0; next && seen < ROOM_SIBLINGS; seen += 1, next = next.nextSibling) {
+      if (!(next instanceof Element) || next.closest("[data-designlayer]")) continue
+      considerRight(next.getBoundingClientRect())
+      const lines = next.getClientRects?.() ?? []
+      if (lines.length > 1) for (const line of Array.from(lines)) considerRight(line)
+    }
+    const parent: Element = node.parentElement
+    if (parent === document.body || parent === document.documentElement) break
+    const parentStyle = getComputedStyle(parent)
+    if (paintsEdge(parentStyle)) {
+      const edge = flip(parent.getBoundingClientRect())
+      limit = Math.max(limit, edge.left + px(rtl ? parentStyle.borderRightWidth : parentStyle.borderLeftWidth))
+      rightLimit = Math.min(rightLimit, edge.right - px(rtl ? parentStyle.borderLeftWidth : parentStyle.borderRightWidth))
+      ceiling = Math.max(ceiling, edge.top + px(parentStyle.borderTopWidth))
+      break
+    }
+    node = parent
+  }
+  return { gutter: rect.left - limit, line, headroom: rect.top - ceiling, reach: rightLimit - rectRight, ...(rtl ? { rtl } : {}) }
+}
 
 /** One completed gesture, before the user has said anything about it. */
 interface Gesture {
@@ -1020,7 +1252,7 @@ export function installAnnotations(context: EditorContext): void {
    * positioned out of view is still in the tab order and Tab would walk pins
    * nobody can see.
    */
-  const noteAnchor = (note: AnnotationRecord, now: number): Point => {
+  const noteAnchor = (note: AnnotationRecord, now: number): Anchor => {
     let live = note.element?.isConnected ? note.element : null
     if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
       attempted.set(note.id, now)
@@ -1030,7 +1262,9 @@ export function installAnnotations(context: EditorContext): void {
       live && live.isConnected
         ? live.getBoundingClientRect()
         : { left: note.rect.x - window.scrollX, top: note.rect.y - window.scrollY }
-    return { left: rect.left, top: rect.top }
+    return live && live.isConnected && "right" in rect
+      ? { left: rect.left, top: rect.top, right: rect.right, element: live }
+      : { left: rect.left, top: rect.top }
   }
 
   /**
@@ -1042,11 +1276,26 @@ export function installAnnotations(context: EditorContext): void {
    * a pin at a remembered coordinate would claim a change on whatever now sits
    * there.
    */
-  const editAnchor = (edit: EditRecord): Point | null => {
+  const editAnchor = (edit: EditRecord): Anchor | null => {
     const live = liveEditElement(edit.id)
     if (!live) return null
     const rect = live.getBoundingClientRect()
-    return { left: rect.left, top: rect.top }
+    return { left: rect.left, top: rect.top, right: rect.right, element: live }
+  }
+
+  /**
+   * The room each pinned element leaves, kept between frames: a scroll moves
+   * an element and its neighbours together, so the walk re-runs only when
+   * the element's size changes or the reading is older than `ROOM_MS`.
+   */
+  const rooms = new WeakMap<Element, { width: number; height: number; at: number; room: PinRoom }>()
+  const roomOf = (element: Element, now: number): PinRoom => {
+    const rect = element.getBoundingClientRect()
+    const known = rooms.get(element)
+    if (known && known.width === rect.width && known.height === rect.height && now - known.at < ROOM_MS) return known.room
+    const room = pinRoom(element, rect)
+    rooms.set(element, { width: rect.width, height: rect.height, at: now, room })
+    return room
   }
 
   const inView = (point: Point): boolean =>
@@ -1067,8 +1316,8 @@ export function installAnnotations(context: EditorContext): void {
    * would put a 2 on the page for the item the panel calls 3, and "fix 3" would
    * name two different things depending on where the designer was looking.
    *
-   * Pins that share an anchor fan out to the right, one pin and `FAN_GAP`
-   * apart, in outbox order. Several edits on one element — or a note and the
+   * Pins that share an anchor fan out, one pin and `FAN_GAP` apart, in
+   * outbox order, outward from the element (`pinSlot`). Several edits on one element — or a note and the
    * edit it prompted — all anchor at the element's top-left, and stacked
    * exactly they read as ONE pin whose number is whichever was painted last:
    * the others are on the page and cannot be seen, pointed at or clicked. The
@@ -1080,16 +1329,22 @@ export function installAnnotations(context: EditorContext): void {
     const taken = new Map<string, number>()
     const pins: Pin[] = []
     const now = performance.now()
+    // Read once per frame, before any write: the canvas's left edge moves when
+    // a panel opens or the editor hides.
+    const edges = items.length ? { ...bounds(), top: 0 } : null
     for (const item of items) {
       const anchor = item.type === "note" ? noteAnchor(item.note, now) : editAnchor(item.edit)
-      if (!anchor) continue
+      if (!anchor || !edges) continue
       const key = `${Math.round(anchor.left)},${Math.round(anchor.top)}`
       const slot = taken.get(key) ?? 0
       taken.set(key, slot + 1)
       if (!inView(anchor)) continue
+      // Beside the element, never on it, so the pin hides none of its text.
+      const spot = pinSlot(anchor, edges, slot, anchor.element ? roomOf(anchor.element, now) : undefined)
+      // The spot is what shows: an anchor in view can put its pin out of it.
+      if (!inView(spot)) continue
       const id = item.type === "note" ? item.note.id : item.edit.id
       const label = String(numbers.get(id) ?? pins.length + 1)
-      const left = anchor.left + slot * (MARKER + FAN_GAP)
       // The row's state, read the row's way: the tooltip adds the sentence the
       // row's tooltip has ("Done. Raised the card padding.").
       const view = rowView(item)
@@ -1099,7 +1354,7 @@ export function installAnnotations(context: EditorContext): void {
       const missing = item.type === "note" && noteMissing(id)
       const said = withState(words, missing ? NOT_FOUND_SENTENCE : view.sentence)
       const full = missing && view.sentence ? `${said} ${view.sentence}` : said
-      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left, top: anchor.top })
+      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left: spot.left, top: spot.top })
     }
     return pins
   }

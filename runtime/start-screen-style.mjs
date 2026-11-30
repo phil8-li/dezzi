@@ -15,9 +15,9 @@
  * this is the one place that has to say what to do about it.
  */
 
-let tokens
+let tokens, themeDeclarations
 try {
-  ;({ tokens } = await import("../dist/tokens.mjs"))
+  ;({ tokens, themeDeclarations } = await import("../dist/tokens.mjs"))
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
   throw new Error("designlayer: the token bundle is missing — run `npm run build` in the package")
@@ -25,10 +25,29 @@ try {
 
 const { color, radius, shadow, font, type, ease, duration, cornerShape } = tokens
 
+/*
+ * The screen follows the Mac's appearance. Every alias below names a chrome
+ * token, `var(--de-color-…, <dark value>)`, so dark is what paints when
+ * nothing says otherwise; on a light system the chrome's own light column
+ * (src/core/tokens.ts, the editor's light theme, with its measured ratios) is
+ * declared under the aliases and every rule follows. The editor keeps its own
+ * toggle: it is a frame around someone else's app, and this screen is not.
+ */
+function lightTheme() {
+  if (typeof themeDeclarations !== "function") return ""
+  return `
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+${themeDeclarations("light", "    ")}
+  }
+}`
+}
+
 export function startScreenStyle() {
   return `
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   --bg: ${color.bg};
   --bg-sunken: ${color.bgSunken};
   --border: ${color.border};
@@ -138,6 +157,7 @@ export function startScreenStyle() {
   .pulse { corner-shape: round; }
 }
 [hidden] { display: none !important; }
+${lightTheme()}
 
 /*
  * THE CARD MOVED DOWN A RUNG, AND EVERY INK ON IT GOT LEGIBLE.

@@ -896,22 +896,21 @@ check("a chord whose lane is not mounted leaves the key to the page", () => {
 // ── Escape, and the order it means things in ───────────────────────────────
 
 /*
- * One key, three meanings, and the ORDER is the feature. A press that collapsed
- * the editor while a sheet was up, or while something was selected, would take
- * away the two things Escape is for. Each case below is one step of the ladder,
- * and the last one is the rung a designer asked for: with nothing left to
- * dismiss, Escape stands the editor down to the disc.
+ * One key, two meanings, and the ORDER is the feature: close what is open,
+ * then clear what is selected. Escape never hides the editor (journey c, round
+ * 6: a second Escape after a deselect took the whole editor away); hiding is
+ * ⌘., \ or Hide editor. Each case below is one step of the ladder.
  */
-console.log("\nEscape escalates: close, deselect, collapse")
+console.log("\nEscape escalates: close, deselect")
 
 const cta = () => window.document.getElementById("cta")
 
-check("with nothing left to dismiss, Escape collapses the editor", () => {
+check("with nothing left to dismiss, Escape leaves the editor up", () => {
   context.setChromeHidden(false)
   store.setState({ selection: [], scope: null })
   const event = from(cta())
-  assert.equal(context.getState().chromeHidden, true, "Escape did not stand the editor down")
-  assert.equal(event.defaultPrevented, true, "the press must be marked as spent")
+  assert.equal(context.getState().chromeHidden, false, "Escape hid the editor")
+  assert.equal(event.defaultPrevented, false, "a press nothing took is left to the page")
   context.setChromeHidden(false)
 })
 
@@ -925,9 +924,9 @@ check("Escape deselects first, and the editor stays up", () => {
     false,
     "one press deselected AND collapsed — the ladder has no rungs"
   )
-  // And the next one, with nothing left, does collapse.
+  // And the next one, with nothing left, still leaves the editor up.
   from(cta())
-  assert.equal(context.getState().chromeHidden, true)
+  assert.equal(context.getState().chromeHidden, false, "a second Escape hid the editor")
   context.setChromeHidden(false)
 })
 
@@ -968,8 +967,6 @@ check("a collapsed editor gives Escape back to the page", () => {
 check("the way back is still ⌘., and Escape is not a second one", () => {
   const survivors = SHORTCUTS.filter((shortcut) => shortcut.everywhere)
   assert.deepEqual(survivors.map((shortcut) => shortcut.command), ["chrome.toggle"])
-  assert.equal(keymap.isCollapseFallback(press({ key: "Escape" }), true), false)
-  assert.equal(keymap.isCollapseFallback(press({ key: "Escape" }), false), true)
 })
 
 // ── A canvas press takes the keyboard back ─────────────────────────────────

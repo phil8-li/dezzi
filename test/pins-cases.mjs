@@ -364,7 +364,11 @@ await check("working is one turning arc on the pin, which reduced motion stops b
   const working = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(css)
   assert.ok(working, "no working mark on the pin")
   assert.match(working[1], /animation:[^;]*infinite/)
-  assert.doesNotMatch(working[1], /background(-color)?:/, "the working mark paints a fill")
+  // An arc, not a fill: its paint is rings with a clear middle (the disc
+  // shows through), cut to a quarter by a mask.
+  assert.doesNotMatch(working[1], /background-color:/, "the working mark paints a fill")
+  assert.match(working[1], /background:\s*radial-gradient\(circle closest-side, transparent [\d.]+px/, "the working mark paints a fill")
+  assert.match(working[1], /\bmask:\s*conic-gradient\(from -45deg, #000 0 90deg, transparent 90deg\)/, "the working mark is a whole ring, not an arc")
   const reduce = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"))
   const still = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(reduce)
   assert.ok(still, "reduced motion has no rule for the working arc")

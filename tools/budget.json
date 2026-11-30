@@ -9,7 +9,7 @@
     "mcpTools": {
       "max": 11,
       "what": "tools in the MCP endpoint's tools/list",
-      "why": "Limit 4 caps tools at 6 to 8. Eleven after decision set D4 merged the four app chores into one apps tool: the queue's four, update_change, list_unsent, select_element, propose_options, apps, and the MCP App's two. Still over the cap with no written yes from Phil."
+      "why": "Limit 4 caps tools at 11, raised from 6 to 8 on Nov 29 2026 (Phil left the call to the build lead, who kept every tool): the queue's four, update_change, list_unsent, select_element, propose_options, apps (decision set D4 merged four app chores into it), and the MCP App's two."
     },
     "toolbarButtons": {
       "max": 9,

@@ -909,7 +909,18 @@ export function rowView(item: OutboxItem): RowView {
       sentence: checking ? "Working. Checking what the page shows now." : said ? `Working. ${said}` : "Working. Your agent has it.",
     }
   }
-  if (state === "done") return { state, word, detail: null, sentence: withSummary("Done.", summary) }
+  if (state === "done") {
+    // The page shows the edit, so the row is Done, but the run card beside it
+    // says Stopped: the agent wrote this before the stop. The card already
+    // says so ("Changed 1 file before it stopped."), so the row says only
+    // Done; a fact on every row said the card's sentence again and again
+    // (round 6 review m3). The tooltip keeps it, for the row read alone.
+    if (runStopped(info?.run)) {
+      const agent = info?.run?.agentName ?? "Your agent"
+      return { state, word, detail: null, sentence: `Done. ${agent} made this change before it stopped.` }
+    }
+    return { state, word, detail: null, sentence: withSummary("Done.", summary) }
+  }
   if (state === "rejected") {
     const reason = (info && resultFor(item, info)?.note) ?? summary
     return { state, word, detail: reason, sentence: reason ? `Rejected. ${reason}` : "Rejected." }

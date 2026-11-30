@@ -1535,6 +1535,38 @@ await checkAsync("a pin carries the note's number and can be clicked through an 
   assert.match(editor.annotationsCss, /\.de-ann-marker \{[^}]*pointer-events: auto/s)
 })
 
+check("the working arc carries a light edge, so it shows over an accent-coloured element (round 6, journey c item 3)", () => {
+  const rule = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.ok(rule, "no working arc")
+  // The arc is the pin's own indigo; over an indigo box only an edge of
+  // another tone tells it apart, and only along the arc, never the circle.
+  assert.match(rule, /background:\s*radial-gradient\([^;]*var\(--de-color-focus-halo[^;]*\);/, "the arc has no light edge of its own")
+  assert.match(rule, /\bmask:\s*conic-gradient\(/, "the edge rings the whole circle, not the arc")
+  assert.doesNotMatch(rule, /box-shadow:/, "a box shadow rings the whole circle, not the arc")
+  // Still one moving property: the edge is static on the element that turns.
+  assert.doesNotMatch(rule, /transition:/)
+  assert.match(rule, /animation:[^;]*de-ann-pin-turn/)
+})
+
+check("the working arc has ONE clean 1px edge, not stacked drop shadows (round 6 review m2)", () => {
+  const rule = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  // Four drop shadows each shadowed the one before: thick corners, a hollow tube.
+  assert.doesNotMatch(rule, /drop-shadow\(/, "the arc's edge is still stacked drop shadows")
+  // One edge band on the arc's outer side: one halo stop pair, 1px wide.
+  const halo = rule.match(/var\(--de-color-focus-halo[^)]*\)\s*([\d.]+)px\s*([\d.]+)px/)
+  assert.ok(halo, "no halo band in the arc")
+  assert.equal(Number(halo[2]) - Number(halo[1]) <= 1, true, "the halo band is wider than 1px")
+})
+
+check("every pin disc carries a 1px white edge, so an indigo pin shows on an indigo element (round 6 review m2)", () => {
+  const base = /\.de-ann-marker\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.match(base, /box-shadow:\s*0 0 0 1px var\(--de-color-focus-halo/, "the open pin has no edge of its own")
+  for (const selector of [/\.de-ann-marker:focus-visible\s*\{([^}]*)\}/, /\.de-ann-marker--active\s*\{([^}]*)\}/]) {
+    const rule = selector.exec(editor.annotationsCss)?.[1] ?? ""
+    assert.match(rule, /box-shadow:\s*0 0 0 1px var\(--de-color-focus-halo/, `${selector} drops the pin's edge`)
+  }
+})
+
 /*
  * A rehydrated note goes back onto its element, and it MUST.
  *
@@ -2518,7 +2550,8 @@ check("the pin's edge is an inset shadow, not a border", () => {
     /box-shadow:[^;]*inset 0 0 0 1px/,
     "the pin lost the inset hairline that draws its edge"
   )
-  assert.match(marker[1], /box-shadow:\s*0 2px 6px/, "the pin's cast is no longer the tight one")
+  // Round 6 review m2: one 1px white edge outside, then the tight cast.
+  assert.match(marker[1], /box-shadow:\s*0 0 0 1px var\([^)]*\), 0 2px 6px/, "the pin's cast is no longer the tight one")
 })
 
 check("every marker state keeps the pin's shadow, so a hover does not change it", () => {
@@ -3504,7 +3537,9 @@ await checkAsync("a note whose sibling-counting selector now names a node with o
     const marker = pinFor(record)
     assert.ok(marker, "the missing note lost its pin")
     assert.equal(marker.dataset.deMissing, "true", "the pin does not look missing")
-    assert.equal(marker.style.top, "20px", "the pin left the stored rect")
+    // At the stored rect: on its first line, or half off its corner when it
+    // shares the spot with another pin and has no gutter (round 6 review M1).
+    assert.ok(Math.abs(Number.parseFloat(marker.style.top) - 20) <= 11, `the pin left the stored rect: top ${marker.style.top}`)
     assert.match(marker.title, /Not found on this page\./)
     tab.update()
     const row = noteRows().find((node) => node.textContent.includes("Tighten this"))

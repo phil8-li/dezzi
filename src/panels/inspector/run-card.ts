@@ -21,8 +21,9 @@
  *
  * A done run whose agent ended on a "Question:" line (`run.question`) has not
  * finished: its change stays open, and the head says **Asking** as for a
- * permission. The question shows in full ink under the second line, then one
- * one-line field and **Send**: Enter sends, Escape clears, a second Escape
+ * permission. The question shows in full ink right under the head line (the
+ * second line steps aside, and the log leaves out the agent's own
+ * "Question:" line, so it is said once), then one one-line field and **Send**: Enter sends, Escape clears, a second Escape
  * leaves the field. Sending starts a follow-up run under the same change,
  * which the card then shows like any run; focus moves to the head line. A
  * refused answer keeps the words and the focus in the field. Off the Changes
@@ -233,6 +234,19 @@ export function proofMore(proof: RunProof): string {
 export function stepTitleParts(title: string): [string, string] {
   const at = title.lastIndexOf("/")
   return at <= 0 || at === title.length - 1 ? [title, ""] : [title.slice(0, at + 1), title.slice(at + 1)]
+}
+
+/**
+ * The agent's words without the closing "Question:" line the card shows on
+ * its own. Only the last non-empty line, as the server reads the question
+ * (runtime/agent-service.mjs); a "Question:" earlier on stays, since it was
+ * not the one asked.
+ */
+export function withoutQuestion(text: string): string {
+  const lines = text.replace(/\s+$/, "").split("\n")
+  // The server's own pattern: a list mark and emphasis around the word allowed.
+  if (!/^\s*(?:[-*+]\s+)?(?:\*\*|__)?Question:/i.test(lines[lines.length - 1] ?? "")) return text
+  return lines.slice(0, -1).join("\n").replace(/\s+$/, "")
 }
 
 /** Repeated runs of a timer that never hold a test process open. */
@@ -636,15 +650,18 @@ export function runCard(options: RunCardOptions): RunCard {
         ])
       })
     )
-    setText(words, read?.text ?? "")
-    words.hidden = !read?.text
+    // The card already shows the question in full above the log; the agent's
+    // words keep everything before it, so it is said once, in order.
+    const said = read?.text ? (runAsking(run) ? withoutQuestion(read.text) : read.text) : ""
+    setText(words, said)
+    words.hidden = !said
     // A done run's proof rows are content: "No steps yet." under them, while
     // the log is still being read, would say the run did nothing. A changed
     // file the read has not caught up with is content too, so it takes the
     // line ("Changed App.jsx"), never an empty well. A starting run's files
     // are its change's earlier runs' (a follow-up inherits them): it has
     // taken no step yet, so it says so.
-    const empty = !list.length && !read?.text && proofList.hidden
+    const empty = !list.length && !said && proofList.hidden
     const fileLine = run && run.state !== "starting" && run.files.length ? `Changed ${changedFiles(run.files)}` : ""
     setText(logEmpty, fileLine || "No steps yet.")
     logEmpty.hidden = !empty
@@ -725,10 +742,15 @@ export function runCard(options: RunCardOptions): RunCard {
             ? UNDO_TITLE
             : ""
 
-    // The second line: the conflict's sentence while one is open.
+    // The second line: the conflict's sentence while one is open. A run that
+    // asks has none: the question follows the head at once ("Asking", then
+    // what it asks), and what it changed is in the log's proof rows. A
+    // "Changed no files" between the two read as the answer to the question.
     const second = conflict && conflict.runId === run.id
       ? { text: `${plural(conflict.count, "file")} changed after this run.`, danger: false }
-      : secondLine(run, activity.get(run.id) ?? null)
+      : asking
+        ? { text: "", danger: false }
+        : secondLine(run, activity.get(run.id) ?? null)
     setText(line, second.text)
     line.title = second.text
     line.classList.toggle("de-run-line--danger", second.danger)

@@ -73,6 +73,10 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * file changed before the log's read had a step, and once it stopped),
  * `send-menu` and `policy` (Send to with two agents, Agent may), and
  * `actions-send`, `actions-sending`, `actions-nothing` (the action row).
+ * Round 6: `run-question-log` (the question with the log open, said once)
+ * and `run-stopped-landed` (a stopped run whose edits landed: the rows say
+ * "Done", the card "before it stopped"); the pins scenes add a page in the pin's own
+ * indigo with a working pin on it.
  *
  * Roadmap wave 3: `--scene=pins` shoots the canvas pins instead of the panel:
  * a light and a dark product page, each with a pin in every look (open,

@@ -700,6 +700,12 @@ export async function createDeskServer({
   // answer from the start screen (editor-start.mjs); shortened in tests.
   editorStartWait = { totalMs: 8000, stepMs: 250 },
   editorStartTimeoutMs = 3000,
+  // How long an archive or a restore from a tab's menu waits for the start
+  // screen. Above the screen's worst case (its archive waits at most about a
+  // second for the scan that says whether the app runs on, plus stopping an
+  // editor), so a slow Mac is not told "Could not archive" for an archive
+  // that happened (round 6 review S1). Shortened in tests.
+  archiveTimeoutMs = 10000,
 } = {}) {
   const supervisor = createSupervisor({ repoRoot, port: startScreenPort, logDir, enabled: supervise, log })
   const openQueue = createOpenQueue()
@@ -789,8 +795,13 @@ export async function createDeskServer({
     await supervisor.refresh()
     const screen = supervisor.snapshot()
     const answer = screen.ready
-      ? await callJson(`${screen.url}/api/prototypes/${action}`, { method: "POST", body: { key: app.key, ...extra }, timeoutMs: editorStartTimeoutMs })
+      ? await callJson(`${screen.url}/api/prototypes/${action}`, { method: "POST", body: { key: app.key, ...extra }, timeoutMs: archiveTimeoutMs, reportTimeout: true })
       : null
+    // Home took the ask and said nothing back in time: it may have done it, so
+    // the tab must not say it failed. `unknown` asks the tab to say so and
+    // leave the answer to Home's list. A refused or broken connection never
+    // reached Home, so it falls through to "not answering yet" (re-review N5).
+    if (answer?.timedOut) return sendJson(res, 504, { error: "Home did not answer in time.", unknown: true })
     if (!answer || answer.status >= 500 || !answer.body) return sendJson(res, 503, { error: "Home is not answering yet. Try again in a moment." })
     // The start screen's sentence asks its own page to reload, which a tab's menu has no use for.
     if (answer.status === 404) return sendJson(res, 404, { error: "Home has no record of this app." })

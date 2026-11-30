@@ -404,10 +404,9 @@ export function installCanvas(context: EditorContext): void {
     }
 
     if (action === "deselect") {
-      // Cancelled even though keydown has no default to cancel, because
-      // `defaultPrevented` is how the shell's Escape fallback is told the key
-      // was spent: it collapses the editor only on a press nothing else took,
-      // and a deselect that stayed silent would deselect and collapse at once.
+      // Cancelled even though keydown has no default to cancel: the press is
+      // spent, so no other Escape handler (a close, an overlay) also acts on
+      // it after the deselect.
       //
       // A held drag, sweep or spacing drag takes Escape first: it is put back
       // and the selection stays, as in Figma.

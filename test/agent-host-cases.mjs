@@ -91,7 +91,10 @@ Object.defineProperty(window.navigator, "clipboard", {
   },
   configurable: true,
 })
-window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
+// A desk is named so the desk-tab theme cases can frame the editor in one;
+// no other case names its frame the desk's way, so none is in the desk.
+const DESK = "http://localhost:3454"
+window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" }, deskUrl: DESK }
 globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
 
 /** What the panel stand-in was posted, and at which origin it was aimed. */
@@ -120,7 +123,7 @@ function deliver(data, { source = panel, origin = PANEL_ORIGIN } = {}) {
 let attach = 200
 /** What `/host/state` answers. */
 let stateStatus = 200
-let agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+let agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", changeId: "chg-1", outcome: "queued" }
 /** What a chat send's record answers, or a promise of it (a slow server). */
 let chatReply = { ok: true, message: "saved", outcome: "recorded" }
 let mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
@@ -181,6 +184,7 @@ const bundled = await build({
   stdin: {
     contents: `
       export * as host from "./src/shell/agent-host"
+      export * as desk from "./src/shell/desk"
       export { createContext } from "./src/core/context"
       export { getState, setState } from "./src/core/store"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
@@ -190,6 +194,7 @@ const bundled = await build({
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { resetHistory } from "./src/core/history"
       export { pendingOptions, resetOptionsForTest } from "./src/annotations/options"
+      export { installToolbar } from "./src/shell/toolbar"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -251,7 +256,7 @@ function reset({ framed = true } = {}) {
   scrolled.length = 0
   attach = 200
   stateStatus = 200
-  agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+  agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", changeId: "chg-1", outcome: "queued" }
   chatReply = { ok: true, message: "saved", outcome: "recorded" }
   mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
   frame(framed ? panel : null)
@@ -627,7 +632,7 @@ await check("without a panel the send goes to the queue: a new session by defaul
   assert.equal(filed.body.via, undefined)
   assert.equal(filed.body.sessionPrompt, `/goal get those done: ${brief}`)
   assert.equal(toPanel.length, 0)
-  assert.match(toasts.at(-1)[0], /^Queued for your coding agent\./)
+  assert.match(toasts.at(-1)[0], /^Queued\. Your agent picks this up the next time it checks for new notes\./)
 })
 
 await check("in a panel that may not post, the send is queued and the designer is told to paste it", async () => {
@@ -651,10 +656,10 @@ await check("in a panel that may not post, the send is queued and the designer i
   // An agent that WAS waiting has it, and the server's own words say so.
   reset()
   await attachPanel(HELLO_NO_CHAT)
-  agentReply = { ok: true, message: "Delivered to your coding agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
+  agentReply = { ok: true, message: "Delivered to your agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
   note()
   await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
-  assert.match(toasts.at(-1)[0], /^Delivered to your coding agent — it was waiting\. Also copied to the clipboard\.$/)
+  assert.match(toasts.at(-1)[0], /^Delivered to your agent — it was waiting\. Also copied to the clipboard\.$/)
 })
 
 await check("picked for the current chat, the queue is sent no session prompt: that is how it says do it here", async () => {
@@ -999,6 +1004,241 @@ await check("in a panel that may not post, the button is still there and the men
   await attachPanel(HELLO_NO_CHAT)
   assert.equal(button.hidden, false, "an agent's own panel is an agent to send to, chat or no chat")
   assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "new")
+})
+
+// -------------------------------------------------------------- the host's theme
+
+console.log("\nThe host's theme")
+
+/*
+ * Journey (c), item 1: in a light agent the panel opened with a dark inspector
+ * and toolbar until the designer pressed the theme button. The panel's hello
+ * carries the host's theme; the chrome follows it while the designer has not
+ * chosen, and a choice still wins and is kept.
+ */
+const themeOf = () => window.document.documentElement.getAttribute("data-de-theme")
+
+/** The toolbar on a fresh page, with its own slot, as `index.ts` mounts it. */
+function mountToolbar() {
+  const slot = window.document.createElement("div")
+  slot.setAttribute("data-designlayer", "")
+  window.document.body.append(slot)
+  const bar = ui.createContext(makeBridge(), { overlay: null, toolbar: slot, left: null, right: null })
+  ui.installToolbar(bar)
+  const button = () => [...slot.querySelectorAll("button")].find((node) => /Switch to (light|dark) mode/.test(node.getAttribute("aria-label") ?? ""))
+  return { slot, button }
+}
+
+await check("the host's theme is read from the panel's hello, and only once the ticket checks out", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  // A ticket the server refuses: its theme is never taken, even once the
+  // check has had its turn (round 6 review S5: the case asserted before the
+  // check could run, so it passed on timing alone).
+  attach = 403
+  deliver({ ...HELLO, theme: "light" })
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "refused")
+  assert.equal(ui.host.hostTheme(), null, "a theme was taken from a panel whose ticket was refused")
+  attach = 200
+  deliver({ ...HELLO, ticket: "v1.9999999999.second.mac", theme: "light" })
+  await settle()
+  assert.equal(ui.host.hostTheme(), "light")
+  deliver({ ...HELLO, theme: "nonsense" })
+  await settle()
+  assert.equal(ui.host.hostTheme(), null, "a theme the editor has no palette for was taken")
+})
+
+await check("a refused panel's light theme leaves the chrome as it was", async () => {
+  reset()
+  window.document.documentElement.removeAttribute("data-de-theme")
+  const { slot } = mountToolbar()
+  attach = 403
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(ui.host.hostBridge().kind, "refused")
+  assert.equal(themeOf(), "dark", "a panel whose ticket was refused set the chrome's theme")
+  slot.remove()
+})
+
+await check("in a light host the chrome opens light, with no press of the theme button", async () => {
+  reset()
+  window.document.documentElement.removeAttribute("data-de-theme")
+  const { slot, button } = mountToolbar()
+  assert.equal(themeOf(), "dark", "a browser tab with no choice opens dark, as before")
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light", "the chrome stayed dark in a light host")
+  assert.equal(button().getAttribute("aria-label"), "Switch to dark mode", "the button still offers the theme the chrome was already in")
+  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the host stored a choice nobody made")
+  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), null, "following the host stored a choice nobody made")
+  // The host's own switch arrives as one more hello.
+  deliver({ ...HELLO, theme: "dark" })
+  await settle()
+  assert.equal(themeOf(), "dark", "the chrome did not follow the host's change")
+  slot.remove()
+})
+
+await check("a press of the theme button wins over the host and is kept", async () => {
+  reset()
+  const { slot, button } = mountToolbar()
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light")
+  button().click()
+  assert.equal(themeOf(), "dark")
+  // Kept for the panel: a browser tab's choice is its own (round 6 review M3).
+  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), "dark")
+  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "a press in the panel became the browser tab's choice")
+  deliver({ ...HELLO, theme: "light" })
+  await settle()
+  assert.equal(themeOf(), "dark", "the host's theme overrode the designer's choice")
+  slot.remove()
+  // The next load: the stored choice, not the host's theme.
+  ui.host.resetAgentHostForTest()
+  frame(panel)
+  const again = mountToolbar()
+  await attachPanel({ ...HELLO, ticket: "v1.9999999999.other.mac", theme: "light" })
+  assert.equal(themeOf(), "dark", "a stored choice lost to the host on the next load")
+  again.slot.remove()
+})
+
+/*
+ * Round 6 review M3: the choice was one key for the editor's origin, which a
+ * browser tab, a desk tab and an agent panel all share, so a press made once
+ * in a browser tab won in every panel for good.
+ */
+await check("a choice made in a browser tab does not stop the panel following a light host", async () => {
+  reset()
+  window.localStorage.setItem("designlayer:theme", "dark")
+  const { slot } = mountToolbar()
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light", "a browser tab's old choice beat the agent's light window")
+  slot.remove()
+})
+
+await check("a plain browser tab still opens on its own stored choice", async () => {
+  reset({ framed: false })
+  window.localStorage.setItem("designlayer:theme", "light")
+  const { slot } = mountToolbar()
+  assert.equal(themeOf(), "light", "a browser tab lost the choice it had before the split")
+  window.localStorage.setItem("designlayer:theme", "dark")
+  slot.remove()
+  const again = mountToolbar()
+  assert.equal(themeOf(), "dark")
+  again.slot.remove()
+})
+
+/*
+ * Round 6 review M2: on a light Mac the desk's strip and Home turned light and
+ * every editor tab stayed dark. The desk posts its scheme
+ * (desktop/mac/shell-page.mjs, checked in desk-cases); the editor follows it
+ * while nobody chose a theme in a desk tab, by the host theme's path.
+ */
+const deskWindow = { postMessage() {} }
+function inDesk() {
+  reset({ framed: false })
+  ui.desk.resetDeskThemeForTest()
+  window.name = "designlayer-desk:1"
+  frame(deskWindow)
+}
+function leaveDesk() {
+  window.name = ""
+  ui.desk.resetDeskThemeForTest()
+  frame(null)
+}
+let followingDesk = false
+const deskSays = (theme, { source = deskWindow, origin = DESK } = {}) => {
+  if (!followingDesk) {
+    ui.desk.followDeskName()
+    followingDesk = true
+  }
+  deliver({ type: "designlayer-desk:theme", theme }, { source, origin })
+}
+
+await check("an editor in a desk tab follows the desk's light or dark, and stores nothing", async () => {
+  inDesk()
+  try {
+    const { slot, button } = mountToolbar()
+    assert.equal(themeOf(), "dark", "a desk tab opened light before the desk said anything")
+    deskSays("light")
+    assert.equal(themeOf(), "light", "the editor stayed dark under a light desk")
+    assert.equal(button().getAttribute("aria-label"), "Switch to dark mode")
+    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), null, "following the desk stored a choice")
+    assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the desk stored a choice")
+    deskSays("dark")
+    assert.equal(themeOf(), "dark", "the editor did not follow the Mac turning dark")
+    slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+await check("only the desk around the frame sets its theme: another origin or window is ignored", async () => {
+  inDesk()
+  try {
+    const { slot } = mountToolbar()
+    deskSays("light", { origin: "http://localhost:3999" })
+    assert.equal(themeOf(), "dark", "a page on another port set the editor's theme")
+    deskSays("light", { source: { postMessage() {} } })
+    assert.equal(themeOf(), "dark", "a window that does not frame the editor set its theme")
+    slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+await check("in a desk tab, a press there wins over the desk; a browser tab's choice does not", async () => {
+  inDesk()
+  try {
+    window.localStorage.setItem("designlayer:theme", "dark")
+    const first = mountToolbar()
+    deskSays("light")
+    assert.equal(themeOf(), "light", "a browser tab's choice beat the desk")
+    first.button().click()
+    assert.equal(themeOf(), "dark")
+    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), "dark", "the desk tab's choice was not kept for desk tabs")
+    deskSays("dark")
+    deskSays("light")
+    assert.equal(themeOf(), "dark", "the desk overrode a choice made in a desk tab")
+    first.slot.remove()
+    // The next load keeps it.
+    ui.desk.resetDeskThemeForTest()
+    const again = mountToolbar()
+    deskSays("light")
+    assert.equal(themeOf(), "dark", "a desk tab's stored choice lost to the desk on the next load")
+    again.slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+/*
+ * Round 6 re-review N2: until the desk's message came, a desk tab painted the
+ * browser tab's old choice, or dark, so on a light Mac every load flashed dark.
+ * The desk frames its tabs with `color-scheme: light dark`, so the frame's own
+ * media query already reads the Mac's appearance for the first paint.
+ */
+await check("a desk tab paints the Mac's appearance before the desk speaks, not a browser tab's old choice", async () => {
+  inDesk()
+  const media = (light) => (query) => ({ matches: query === "(prefers-color-scheme: light)" ? light : false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
+  const had = Object.getOwnPropertyDescriptor(window, "matchMedia")
+  try {
+    window.localStorage.setItem("designlayer:theme", "dark")
+    Object.defineProperty(window, "matchMedia", { value: media(true), configurable: true, writable: true })
+    const first = mountToolbar()
+    assert.equal(themeOf(), "light", "a desk tab on a light Mac painted dark before the desk spoke")
+    first.slot.remove()
+    window.localStorage.setItem("designlayer:theme", "light")
+    window.matchMedia = media(false)
+    const second = mountToolbar()
+    assert.equal(themeOf(), "dark", "a desk tab on a dark Mac painted a browser tab's light choice")
+    // The desk's word still wins once it comes.
+    deskSays("light")
+    assert.equal(themeOf(), "light")
+    second.slot.remove()
+  } finally {
+    if (had) Object.defineProperty(window, "matchMedia", had)
+    else delete window.matchMedia
+    leaveDesk()
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

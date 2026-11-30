@@ -204,6 +204,47 @@ release announcement.
   editors relay again after the start screen restarts. It records each dev
   server it started whose editor died without stopping it, so **Stop** or
   **Archive app** stops that server, and never one DesignLayer did not start.
+- A note's pin sits in the gutter left of its element, centred on its first
+  line, instead of on the element's first letters. The gutter ends at the
+  element to its left or the edge of the card it sits in, so a pin never
+  lands on a neighbour; with no room it takes the element's outside top-left
+  corner, moved into what gutter there is, and more pins fan right along its
+  top. A row of pins rises only while it stays clear of what sits above, so a
+  third pin on a narrow button under a nav goes on along the button's top
+  instead of onto a nav link. Pins never go under either panel, and mirror in
+  right-to-left text.
+- While the run card asks, the question shows once, right under **Asking**:
+  the "Changed no files" line steps aside, and the open log leaves out the
+  agent's closing "Question:" line.
+- The working pin's turning arc has one 1px light edge on its outer side, and
+  every pin disc has a 1px light ring, so both show over an indigo element.
+- The Mac app's desk and the start screen follow the Mac's light or dark
+  appearance, and so does the editor in a desk tab until you press its theme
+  button there, from its first paint on.
+- **Archive app** from a tab's menu says "Archived {name}. Its dev server
+  still runs on localhost:{port}." when something DesignLayer did not start
+  keeps the app up. The archive no longer waits for a full port scan, and when
+  Home is slow to answer the tab says "Home did not answer in time. Check Home
+  to see whether {name} is archived." instead of "Could not archive". When
+  Home refused the connection it still says "Home is not answering yet. Try
+  again in a moment."
+- In the Mac app, a toast with **Undo** keeps its place over a newer plain
+  toast from Home or the desk, and the plain one shows when the Undo goes.
+  A toast that waited never stays lost behind an Undo already gone.
+- Home's tab in the Mac app has no close mark; its menu, ⌘W and a middle
+  click still close it.
+- In a coding agent's panel, the editor opens in the agent's light or dark
+  theme until you press the theme button there. The theme choice is kept per
+  place: a browser tab, a Mac app tab and an agent's panel each keep their own,
+  and a browser tab opens as it did before.
+- Escape no longer hides the editor: it closes what is open, then clears the
+  selection. ⌘., `\` and **Hide editor** still hide it.
+- A send over MCP says "Delivered to your agent — it was waiting." or
+  "Queued. Your agent picks this up the next time it checks for new notes.",
+  and a **New chat** send says "chat", never "session", and no longer names
+  the `wait_for_change` tool.
+- A Changes row whose change landed before its run stopped says **Done**; the
+  run card says "before it stopped", and the row's tooltip keeps it.
 
 ### Removed
 
@@ -223,6 +264,11 @@ release announcement.
 
 ### Fixed
 
+- The Mac app shows one toast at a time: a toast from the desk and one from
+  the Home tab in front no longer overlap, and two shown at once no longer
+  both vanish; the newer replaces the older, except that a toast with
+  **Undo** keeps its place over a newer one with nothing to press, which
+  shows when the Undo goes.
 - In the Mac app, Home's lists follow an **Archive app**, its **Undo**, a
   **Restore** or a rename done from a tab's menu in the same or another window.
   Home kept such an app under Running apps until it acted itself.

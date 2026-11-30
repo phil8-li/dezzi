@@ -1033,8 +1033,8 @@ async function interactionFlows(page, cdp) {
   /** Back to a known state: editor shown, Inspect tool, nothing focused or open. */
   const resetChrome = async () => {
     await page.evaluate(() => document.activeElement?.blur?.())
-    // Escape with nothing selected stands the editor down to the disc, so
-    // whatever these two leave behind, the disc brings the editor back.
+    // Two Escapes close what is open and clear the selection; Escape never
+    // hides the editor, but if a run left it hidden, the disc brings it back.
     await page.keyboard.press("Escape")
     await page.keyboard.press("Escape")
     await sleep(500)
@@ -1303,7 +1303,7 @@ async function interactionFlows(page, cdp) {
       // move, then undone so the next run starts from the same page.
       const perMove = []
       for (let r = 0; r < RUNS; r++) {
-        // From a known chrome: Escape with nothing selected collapses the editor.
+        // From a known chrome: nothing open, nothing selected, the editor shown.
         await resetChrome()
         const box = await page.locator('[data-testid="card-2"]').first().boundingBox()
         const x = box.x + 30

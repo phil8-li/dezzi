@@ -80,13 +80,76 @@ export function homePaint(tokens) {
   }
 }
 
+/**
+ * The desk in light mode: Chrome's light frame, in the chrome tokens' light
+ * column (src/core/tokens.ts). The strip is the darker step and the selected
+ * tab is Home's light ground (bg-sunken), so the tab runs into the page under
+ * it as the dark one does. Inks are the light ink at the alphas that keep the
+ * dark theme's ratios on the strip: names 6.3:1 (dark 7.3:1), a stopped or
+ * archived name 3.9:1 (dark 3.8:1). desk-cases measures each one.
+ */
+export const DESK_LIGHT = {
+  ground: "#dce0e5",
+  raised: "#ffffff",
+  tab: "#f0f2f5",
+  ink: "#0c1014",
+  ink2: "rgba(12,16,20,.7)",
+  ink3: "rgba(12,16,20,.55)",
+  hair: "rgba(12,16,20,.08)",
+  hair2: "rgba(12,16,20,.14)",
+  accent: "#3849da",
+  danger: "#c8000a",
+  wash: "rgba(12,16,20,.06)",
+  wash2: "rgba(12,16,20,.07)",
+  wash3: "rgba(12,16,20,.1)",
+  inkIdle: "rgba(12,16,20,.45)",
+  cast: "rgba(0,0,0,.16)",
+  accentWash: "color-mix(in srgb, #3849da 12%, transparent)",
+  accentWash2: "color-mix(in srgb, #3849da 20%, transparent)",
+  accentEdge: "color-mix(in srgb, #3849da 50%, transparent)",
+  // Words on the accent wash (Update available): one rung darker than the
+  // accent, the chrome's accent hover, so they clear 4.5:1 on the wash.
+  accentInk: "color-mix(in srgb, #0c1014 14%, #3849da)",
+}
+
+/**
+ * Home's paints in light mode: the chrome's light values of the roles
+ * HOME_PAINT_FALLBACK names, declared under their --de- names so the same
+ * var() references paint light. From dist/tokens.mjs when it is built; these
+ * literals stand in when it is not, and desk-cases checks they still match.
+ */
+export const HOME_LIGHT_FALLBACK = {
+  "--de-color-accent-surface-text": "#3849da",
+  "--de-color-accent-surface-text-hover": "color-mix(in srgb, #0c1014 14%, #3849da)",
+  "--de-color-on-accent": "#ffffff",
+  "--de-color-accent-text": "#3849da",
+  "--de-color-bg-raised": "#ffffff",
+  "--de-color-bg-raised-hover": "#f8f9f9",
+  "--de-shadow-cast": "rgba(0,0,0,0.12)",
+  "--de-shadow-ring": "color-mix(in srgb, #0c1014 7%, transparent)",
+  "--de-shadow-rim": "rgba(255,255,255,0)",
+}
+
+export function homeLight(declarations) {
+  const theirs = new Map()
+  if (typeof declarations === "function") {
+    for (const line of declarations("light", "").split("\n")) {
+      const at = line.indexOf(": ")
+      if (at > 0) theirs.set(line.slice(0, at), line.slice(at + 2).replace(/;$/, ""))
+    }
+  }
+  return Object.fromEntries(Object.entries(HOME_LIGHT_FALLBACK).map(([name, value]) => [name, theirs.get(name) ?? value]))
+}
+
 let loadedTokens = null
+let loadedDeclarations = null
 try {
-  ;({ tokens: loadedTokens } = await import("../../dist/tokens.mjs"))
+  ;({ tokens: loadedTokens, themeDeclarations: loadedDeclarations } = await import("../../dist/tokens.mjs"))
 } catch {
   loadedTokens = null
 }
 const HOME = homePaint(loadedTokens)
+const HOME_LIGHT = Object.entries(homeLight(loadedDeclarations)).map(([name, value]) => `      ${name}: ${value};`).join("\n")
 
 function glyph(name, size) {
   return `<svg width="${size}" height="${size}" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="${GLYPHS[name]}"/></svg>`
@@ -118,16 +181,25 @@ export function shellPage({ repoRoot, version = null }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#1a1a1a">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
 <title>DesignLayer</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/mark.svg" type="image/svg+xml">
 <style>
   :root {
     --ground: #1a1a1a; --raised: #232323; --tab: #2a2a2a; --ink: #fff;
+    /* Under the strip: a loading frame and a tab's sheet. */
+    --page: var(--ground);
     --ink-2: rgba(255,255,255,.62); --ink-3: rgba(255,255,255,.4);
     --hair: rgba(255,255,255,.08); --hair-2: rgba(255,255,255,.14);
     --accent: #7cc4f8; --danger: #f28b82;
+    /* Washes and casts, by role, so the light theme below swaps them too. */
+    --wash: rgba(255,255,255,.06); --wash-2: rgba(255,255,255,.07); --wash-3: rgba(255,255,255,.1);
+    --ink-idle: rgba(255,255,255,.31); --cast: rgba(0,0,0,.36);
+    --accent-wash: rgba(12,140,233,.16); --accent-wash-2: rgba(12,140,233,.26); --accent-edge: rgba(124,196,248,.5);
+    --accent-ink: var(--accent);
     /* Home's paints, from the chrome tokens (HOME_PAINT_FALLBACK above). */
     --home-accent-surface: ${HOME.accentSurface}; --home-accent-surface-hover: ${HOME.accentSurfaceHover};
     --home-on-accent: ${HOME.onAccent}; --home-accent-text: ${HOME.accentText};
@@ -138,6 +210,25 @@ export function shellPage({ repoRoot, version = null }) {
     /* Tab geometry (see .tabs). */
     --ext: 8px; --overlap: 10px; --tab-top: 5px;
     color-scheme: dark;
+  }
+  /* The desk follows the Mac's appearance, as Chrome's own frame does (DESK_LIGHT
+     above). Each frame still gets the Mac's setting from its iframe's own
+     color-scheme (.frames iframe); an editor follows the desk's scheme
+     (tellTheme) until someone chooses a theme in a desk tab. */
+  @media (prefers-color-scheme: light) {
+    :root {
+      --ground: ${DESK_LIGHT.ground}; --raised: ${DESK_LIGHT.raised}; --tab: ${DESK_LIGHT.tab}; --ink: ${DESK_LIGHT.ink};
+      --page: ${DESK_LIGHT.tab};
+      --ink-2: ${DESK_LIGHT.ink2}; --ink-3: ${DESK_LIGHT.ink3};
+      --hair: ${DESK_LIGHT.hair}; --hair-2: ${DESK_LIGHT.hair2};
+      --accent: ${DESK_LIGHT.accent}; --danger: ${DESK_LIGHT.danger};
+      --wash: ${DESK_LIGHT.wash}; --wash-2: ${DESK_LIGHT.wash2}; --wash-3: ${DESK_LIGHT.wash3};
+      --ink-idle: ${DESK_LIGHT.inkIdle}; --cast: ${DESK_LIGHT.cast};
+      --accent-wash: ${DESK_LIGHT.accentWash}; --accent-wash-2: ${DESK_LIGHT.accentWash2}; --accent-edge: ${DESK_LIGHT.accentEdge};
+      --accent-ink: ${DESK_LIGHT.accentInk};
+${HOME_LIGHT}
+      color-scheme: light;
+    }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink);
@@ -182,7 +273,7 @@ export function shellPage({ repoRoot, version = null }) {
   .tab::before { content: ""; position: absolute; z-index: -1; left: var(--ext); right: var(--ext);
     top: var(--tab-top); bottom: 5px; border-radius: 8px; transition: background-color .12s; }
   .tab:hover { color: var(--ink); }
-  .tab:hover::before { background: rgba(255,255,255,.06); }
+  .tab:hover::before { background: var(--wash); }
   .tab[aria-selected="true"] { color: var(--ink);
     background: radial-gradient(circle at 0 0, transparent calc(var(--ext) - .5px), var(--tab) var(--ext)) left bottom / var(--ext) var(--ext) no-repeat,
       radial-gradient(circle at 100% 0, transparent calc(var(--ext) - .5px), var(--tab) var(--ext)) right bottom / var(--ext) var(--ext) no-repeat; }
@@ -211,7 +302,7 @@ export function shellPage({ repoRoot, version = null }) {
   .tab .close { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
     opacity: 0; flex: none; }
   .tab:hover .close, .tab[aria-selected="true"] .close { opacity: 1; }
-  .tab .close:hover { background: rgba(255,255,255,.1); }
+  .tab .close:hover { background: var(--wash-3); }
   .tab.dead .glyph { color: var(--ink-3); }
   .tab.dead .label { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--ink-3); }
   /* An archived app's tab is put away, not broken: muted like a stopped one,
@@ -226,11 +317,11 @@ export function shellPage({ repoRoot, version = null }) {
   .tab.settling { transition: transform .15s cubic-bezier(.23,1,.32,1); }
   /* Where a tab dragged from another window will land. */
   .tab.incoming { color: var(--ink); }
-  .tab.incoming::before { background: rgba(12,140,233,.16); box-shadow: inset 0 0 0 1px rgba(124,196,248,.5); }
+  .tab.incoming::before { background: var(--accent-wash); box-shadow: inset 0 0 0 1px var(--accent-edge); }
   .tab-ghost { position: fixed; left: 0; top: 0; z-index: 11; pointer-events: none; display: grid; gap: 6px; justify-items: start; }
   .tab-ghost .tab { height: 30px; padding-top: 0; margin: 0; background: none; color: var(--ink); }
   .tab-ghost .tab::before { top: 0; bottom: 0; border-radius: 8px; background: var(--tab);
-    box-shadow: 0 0 0 1px var(--hair-2), 0 10px 30px rgba(0,0,0,.36); }
+    box-shadow: 0 0 0 1px var(--hair-2), 0 10px 30px var(--cast); }
   .tab-ghost .tab::after { display: none; }
   .tab-ghost .hint { margin-left: var(--ext); }
   .tab-ghost .hint { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--hair-2); background: var(--raised);
@@ -239,11 +330,11 @@ export function shellPage({ repoRoot, version = null }) {
   @media (prefers-reduced-motion: reduce) { .tabs.reordering .tab:not(.lifted), .tab.settling { transition: none; } }
   /* A tab's menu: the way to move a tab without dragging it. */
   .menu { position: fixed; left: 0; top: 0; z-index: 12; min-width: 200px; max-width: 320px; padding: 4px;
-    border: 1px solid var(--hair-2); border-radius: 10px; background: var(--raised); box-shadow: 0 10px 30px rgba(0,0,0,.36); }
+    border: 1px solid var(--hair-2); border-radius: 10px; background: var(--raised); box-shadow: 0 10px 30px var(--cast); }
   .menu[hidden] { display: none; }
   .menu button { display: block; width: 100%; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
     color: var(--ink); text-align: left; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .menu button:hover:not(:disabled), .menu button:focus-visible { background: rgba(255,255,255,.07); outline: none; }
+  .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--wash-2); outline: none; }
   .menu button:disabled { color: var(--ink-3); }
   .menu hr { border: 0; border-top: 1px solid var(--hair); margin: 4px 6px; }
   /* A tab's tooltip: the localhost address of what it shows, under its full
@@ -255,7 +346,7 @@ export function shellPage({ repoRoot, version = null }) {
      It opens instantly and fades out in 150ms. */
   .tip { position: fixed; left: 0; top: 0; z-index: 10; width: max-content;
     max-width: min(320px, calc(100vw - 16px)); padding: 5px 11px; border: 1px solid var(--hair-2);
-    border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: 0 10px 30px rgba(0,0,0,.36);
+    border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: 0 10px 30px var(--cast);
     font-size: 12px; line-height: 16px; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
     opacity: 0; visibility: hidden; transition: opacity .15s cubic-bezier(.22,1,.36,1), visibility 0s linear .15s; }
   .tip.open { opacity: 1; visibility: visible; transition: none; }
@@ -266,30 +357,30 @@ export function shellPage({ repoRoot, version = null }) {
      apart, the spacing of Chrome's own buttons, so the corner reads as one row. */
   .icon-btn { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent;
     color: var(--ink); display: grid; place-items: center; flex: none; }
-  .icon-btn:hover { background: rgba(255,255,255,.07); }
+  .icon-btn:hover { background: var(--wash-2); }
   .tools { display: flex; gap: 12px; }
   /* Dimmed while the window is in the background, as Chrome dims its ⋮ button
      beside them (measured: about 31% white on this ground). */
-  body.inactive .icon-btn:not(:hover) { color: rgba(255,255,255,.31); }
+  body.inactive .icon-btn:not(:hover) { color: var(--ink-idle); }
   .spacer { flex: 1; min-width: 24px; height: 100%; }
   /* Shown while the start screen has an update to offer, or is running one.
      It opens Home, where the update is described and started. */
   .update { -webkit-app-region: no-drag; app-region: no-drag; display: flex; align-items: center; gap: 6px;
     height: 22px; padding: 0 8px; border: 0; border-radius: 6px; flex: none; white-space: nowrap;
-    background: rgba(12,140,233,.16); color: var(--accent); font-size: 11px; }
-  .update:hover { background: rgba(12,140,233,.26); }
+    background: var(--accent-wash); color: var(--accent-ink); font-size: 11px; }
+  .update:hover { background: var(--accent-wash-2); }
   .update:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .update[hidden] { display: none; }
 
-  .frames { position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--strip-h) + 1px); background: var(--ground); }
+  .frames { position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--strip-h) + 1px); background: var(--page); }
   /* A framed page's prefers-color-scheme is its iframe element's color-scheme, so the shell's dark reached every app
      here as "dark" whatever the Mac was set to: an app that follows the system stayed dark on a light Mac. "light dark"
      hands each frame the Mac's own setting, live. */
-  .frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--ground);
+  .frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--page);
     color-scheme: light dark; }
   .frames iframe[hidden] { display: block; visibility: hidden; pointer-events: none; }
 
-  .sheet { position: absolute; inset: 0; display: grid; place-items: center; background: var(--ground); z-index: 2; }
+  .sheet { position: absolute; inset: 0; display: grid; place-items: center; background: var(--page); z-index: 2; }
   .sheet[hidden] { display: none; }
   .card { width: min(420px, calc(100% - 48px)); text-align: center; }
   .card img { width: 56px; height: 56px; margin-bottom: 16px; }
@@ -374,6 +465,8 @@ export function shellPage({ repoRoot, version = null }) {
   const showingIn = new Map()
   // Tab id -> the name last sent to its frame (tellName).
   const toldName = new Map()
+  // Tab id -> the scheme last sent to its frame (tellTheme).
+  const toldTheme = new Map()
 
   function uid() { return Math.random().toString(36).slice(2, 9) }
   const readLocal = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }
@@ -430,6 +523,21 @@ export function shellPage({ repoRoot, version = null }) {
     toldName.set(t.id, name)
     f.contentWindow.postMessage({ type: "designlayer-desk:name", name }, origin)
   }
+  // The editor in a tab follows the desk's light or dark (src/shell/desk.ts,
+  // DESK_THEME_MESSAGE) while nobody chose a theme in a desk tab, so a light
+  // strip never sits over a dark editor. Posted like the name: after the frame
+  // says what it shows, and to every tab when the Mac's appearance changes.
+  const lightScheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: light)") : null
+  function tellTheme(t) {
+    const f = t.kind === "editor" ? frameOf(t.id) : null
+    const origin = frameOrigin(f)
+    if (!origin) return
+    const theme = lightScheme && lightScheme.matches ? "light" : "dark"
+    if (toldTheme.get(t.id) === theme) return
+    toldTheme.set(t.id, theme)
+    f.contentWindow.postMessage({ type: "designlayer-desk:theme", theme }, origin)
+  }
+  if (lightScheme && lightScheme.addEventListener) lightScheme.addEventListener("change", () => { for (const t of tabs) tellTheme(t) })
   // The desk's names, with the renames it has not taken yet laid over them.
   function takeDeskNames(desk) {
     if (!desk || typeof desk !== "object") return false
@@ -742,10 +850,50 @@ export function shellPage({ repoRoot, version = null }) {
   // is the button's accessible name). It stays while the pointer or the focus
   // is on it, and Escape dismisses it. One with an action stays about six
   // seconds, as Home's does, long enough to reach its Undo.
+  // One toast in the window, too: Home draws its own at the same foot, and the
+  // two overlapped (journey b: the desk's drawn over Home's by 35 px). The
+  // desk and the Home tab in front tell each other when they show one
+  // (designlayer-desk:toast, with when it showed and whether it has an
+  // action), and one of the two stays (toastWins): the one with an action
+  // when only one has it, so a newer plain toast never drops an Undo (round 6
+  // review m4), else the newer, by the time each side stamped (review S2:
+  // crossing messages dropped both). The one that lost waits when an Undo
+  // beat it, and shows when the Undo goes ("gone"). Only the Home tab in front
+  // counts: a toast in a hidden frame is not in the window.
   const toastEl = $("toast"), toastAction = $("toastAction")
   const toastHeld = { pointer: false, focus: false }
   let toastLeft = 0, toastSince = 0
+  // When the toast on screen showed, and its words, for one that loses to an Undo.
+  let toastShownAt = 0, toastNow = null
+  // The Home tab whose toast with an action stays up, until when (it says
+  // "gone" sooner), and the newest plain toast that waits for an Undo to go.
+  // The hold is set only while Home's Undo is the one on screen, and lasts
+  // about one held Undo (6 s) plus a margin: a hold that outlived its toast
+  // swallowed every toast after it (round 6 re-review N1).
+  let homeAction = null, waitingToast = null
+  const ACTION_HOLD_MAX = 15000
+  // The wall clock, which every frame on the machine shares: a frame's own
+  // monotonic clock stops in sleep, so an older document's stamps lagged and
+  // its newer toast lost (re-review N7).
+  const clock = () => Date.now()
+  const actionUp = () => !toastEl.hidden && toastEl.classList.contains("has-action")
+  const homeHolds = () => Boolean(homeAction) && homeAction.tab === active && Date.now() < homeAction.until
+  // Whether "theirs" stays over "mine". A tie goes to the desk, so both sides agree.
+  const toastWins = (theirs, mine, tie) => (theirs.action !== mine.action ? theirs.action : theirs.shownAt > mine.shownAt || (tie && theirs.shownAt === mine.shownAt))
+  // The Home tab in front, told about the desk's toast; no other Home hears it.
+  function tellFrontHome(extra) {
+    const t = tabs.find((x) => x.id === active && x.kind === "home")
+    const f = t && frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (origin) try { f.contentWindow.postMessage({ type: "designlayer-desk:toast", ...extra }, origin) } catch {}
+  }
+  const toastFact = () => (toastEl.hidden ? { gone: true } : { shownAt: toastShownAt, action: actionUp() })
   function toast(text, ms = 3200, action = null) {
+    if (!action && (actionUp() || homeHolds())) { waitingToast = [text, ms]; return }
+    // A new Undo is newer than Home's, so Home's goes and holds nothing; a
+    // newer one of Home's says so after this (re-review N1).
+    if (action) homeAction = null
+    waitingToast = null
     $("toastText").textContent = text
     toastAction.hidden = !action
     toastAction.textContent = action ? action.label : ""
@@ -758,7 +906,15 @@ export function shellPage({ repoRoot, version = null }) {
     toastHeld.pointer = toastEl.matches(":hover")
     toastHeld.focus = toastEl.contains(document.activeElement)
     toastLeft = action ? Math.max(ms, 6000) : ms
+    toastShownAt = clock()
+    toastNow = action ? null : [text, ms]
     runToast()
+    tellFrontHome({ shownAt: toastShownAt, action: Boolean(action) })
+  }
+  function showWaitingToast() {
+    if (!waitingToast || actionUp() || homeHolds()) return
+    const [text, ms] = waitingToast
+    toast(text, ms)
   }
   function runToast() {
     clearTimeout(toast.t)
@@ -774,13 +930,18 @@ export function shellPage({ repoRoot, version = null }) {
     if (holding && !held) { clearTimeout(toast.t); toastLeft = Math.max(1000, toastLeft - (Date.now() - toastSince)) }
     else if (!holding && held) runToast()
   }
-  function dismissToast() {
+  // quiet: Home's toast took the place. Home still hears "gone" for an Undo,
+  // so a hold it set for it never outlives it (re-review N1).
+  function dismissToast(quiet = false) {
     clearTimeout(toast.t)
     if (toastEl.hidden) return
     const had = toastEl.contains(document.activeElement)
+    const hadAction = actionUp()
     toastEl.hidden = true
     toastHeld.pointer = toastHeld.focus = false
     if (had) { document.activeElement.blur(); focusFront() }
+    if (hadAction) tellFrontHome({ gone: true })
+    if (!quiet) showWaitingToast()
   }
   toastEl.addEventListener("pointerenter", () => holdToast("pointer", true))
   toastEl.addEventListener("pointerleave", () => holdToast("pointer", false))
@@ -793,6 +954,7 @@ export function shellPage({ repoRoot, version = null }) {
   const EDIT_GLYPH = ${JSON.stringify(glyph("web_asset", 16))}
   const X = ${JSON.stringify(glyph("close", 16))}
 
+  let toastFront = null
   function render() {
     // A tab being pressed or dragged keeps its element: the strip is rebuilt
     // when the drag ends.
@@ -814,7 +976,9 @@ export function shellPage({ repoRoot, version = null }) {
       const name = labelOf(t)
       tipData(b, "tab:" + t.id, name, t.kind === "home" ? hostOf(homeUrl) : appAddress(editors.find((e) => e.url === t.url)))
       b.innerHTML = '<span class="glyph">' + (t.kind === "home" ? HOME_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
-        (tabs.length > 1 ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
+        // Home carries no close mark: a ✕ on the tab that holds the app list
+        // invited closing it. Its menu, ⌘W and a middle click still close it.
+        (tabs.length > 1 && t.kind !== "home" ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
       b.querySelector(".label").textContent = name
       b.onmousedown = (ev) => { if (ev.button === 1) { ev.preventDefault(); closeByMouse(t.id) } }
       b.onclick = (ev) => { if (ev.target.closest(".close")) closeByMouse(t.id); else select(t.id) }
@@ -1290,7 +1454,7 @@ export function shellPage({ repoRoot, version = null }) {
     try {
       const r = await fetch(path, { method: "POST", body: JSON.stringify(body) })
       const data = await r.json().catch(() => null)
-      return r.ok ? data || {} : { error: (data && data.error) || "The desk answered " + r.status + "." }
+      return r.ok ? data || {} : { error: (data && data.error) || "The desk answered " + r.status + ".", unknown: Boolean(data && data.unknown) }
     } catch {
       return { error: "The desk did not answer." }
     }
@@ -1301,12 +1465,12 @@ export function shellPage({ repoRoot, version = null }) {
   // after its own, and kept a tab-archived app under Running apps. Every Home
   // tab in this window hears it; a peer window's hear it over the channel.
   // A rename is told once the desk has it, or Home reads the old name back.
-  function tellHomes() {
+  function tellHomes(type = "designlayer-desk:apps", extra = {}) {
     for (const t of tabs) {
       if (t.kind !== "home") continue
       const f = frameOf(t.id)
       const origin = frameOrigin(f)
-      if (origin) try { f.contentWindow.postMessage({ type: "designlayer-desk:apps" }, origin) } catch {}
+      if (origin) try { f.contentWindow.postMessage({ type, ...extra }, origin) } catch {}
     }
   }
 
@@ -1320,6 +1484,10 @@ export function shellPage({ repoRoot, version = null }) {
     const name = labelOf(t)
     const saved = pick(t), index = tabs.indexOf(t)
     const answer = await deskJson("/api/apps/archive", { key })
+    // Home took the ask and did not answer in time (desk-server.mjs): the
+    // archive may have happened, so the tab says what it knows, and the next
+    // list marks the tab archived if it did.
+    if (answer.unknown) { tellHomes(); toast("Home did not answer in time. Check Home to see whether " + name + " is archived.", 8000); return }
     if (answer.error) { toast("Could not archive " + name + ". " + answer.error, 8000); return }
     const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
     markArchived(apps, true)
@@ -1327,10 +1495,17 @@ export function shellPage({ repoRoot, version = null }) {
     tellHomes()
     const filler = closeAppTabs(apps)
     const reopen = answer.stopped && answer.editor && typeof answer.editor.url === "string" ? answer.editor : null
-    toast("Archived " + name + ".", 6000, { label: "Undo", name: "Undo archiving " + name, run: () => undoArchive({ key, apps, name, saved, index, filler, reopen }) })
+    // An app a terminal keeps up runs on after the archive. Home's archived
+    // row says "Still running" beside its port; a tab's menu has no row, so
+    // the toast says it, naming what runs (the dev server, not the archive,
+    // which worked) and where.
+    const port = key.slice(key.lastIndexOf("|") + 1)
+    const still = answer.running === true ? " Its dev server still runs on localhost:" + port + "." : ""
+    toast("Archived " + name + "." + still, 6000, { label: "Undo", name: "Undo archiving " + name, run: () => undoArchive({ key, apps, name, saved, index, filler, reopen }) })
   }
   async function undoArchive({ key, apps, name, saved, index, filler, reopen }) {
     const answer = await deskJson("/api/apps/restore", reopen ? { key, reopen } : { key })
+    if (answer.unknown) { tellHomes(); toast("Home did not answer in time. Check Home to see whether " + name + " is back.", 8000); return }
     if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
     markArchived(apps, false)
     post({ t: "restored", apps })
@@ -1398,7 +1573,14 @@ export function shellPage({ repoRoot, version = null }) {
       }
       if (f) f.hidden = t.id !== active
     }
-    for (const t of tabs) tellName(t)
+    for (const t of tabs) { tellName(t); tellTheme(t) }
+    // Another tab in front: a Home's Undo left behind no longer holds the
+    // desk's toast, and a Home that comes in front hears what the desk shows.
+    if (active !== toastFront) {
+      toastFront = active
+      if (homeAction && homeAction.tab !== active) { homeAction = null; showWaitingToast() }
+      tellFrontHome(toastFact())
+    }
     const cur = tabs.find((t) => t.id === active)
     applyBoot(bootState(cur), cur)
     document.title = cur && cur.kind === "editor" ? (labelOf(cur) || "Editor") + " — DesignLayer" : "DesignLayer"
@@ -1819,8 +2001,9 @@ export function shellPage({ repoRoot, version = null }) {
     // same editor could only ever show it disconnected.
     removeTabs((x) => x !== t && x.kind === "editor" && x.url === origin, { successor: t.id })
     showingIn.set(t.id, origin)
-    // A new document in the frame: it hears its tab's name again.
+    // A new document in the frame: it hears its tab's name and scheme again.
     toldName.delete(t.id)
+    toldTheme.delete(t.id)
     // Other windows drop their tab on it too.
     post({ t: "claimed", url: origin })
     render()
@@ -1902,6 +2085,34 @@ export function shellPage({ repoRoot, version = null }) {
     const folder = typeof data.folder === "string" ? data.folder : undefined
     setName(shown || { kind: "editor", url: data.app, app: data.app, name: folder }, data.name)
     render()
+  })
+
+  // Home showed a toast of its own, or answers for the one it shows: one of
+  // the two stays (toastWins). Only from the Home tab in front (review S2: a
+  // hidden Home's toast took the visible Undo away).
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "designlayer-desk:toast") return
+    const t = tabOfSource(ev.source)
+    const startScreen = homeUrl && localOrigin(homeUrl)
+    if (!t || t.kind !== "home" || t.id !== active || !startScreen || localOrigin(ev.origin) !== startScreen) return
+    // Home's toast with an Undo went: one that waited for it shows now.
+    if (data.gone) { homeAction = null; showWaitingToast(); return }
+    const theirs = { shownAt: Number.isFinite(data.shownAt) ? data.shownAt : Infinity, action: data.action === true }
+    // Hold only for an Undo of Home's that stays on screen (re-review N1).
+    const hold = theirs.action ? { tab: t.id, until: Date.now() + ACTION_HOLD_MAX } : null
+    if (toastEl.hidden) { homeAction = hold; return }
+    const mine = { shownAt: toastShownAt, action: actionUp() }
+    if (toastWins(theirs, mine, false)) {
+      homeAction = hold
+      // A plain toast beaten by Home's Undo waits for it.
+      if (theirs.action && toastNow) waitingToast = toastNow
+      dismissToast(true)
+    } else {
+      // Mine stays, so Home's toast goes: nothing of Home's holds the place.
+      homeAction = null
+      if (!data.reply) tellFrontHome({ ...mine, reply: true })
+    }
   })
 
   let firstList = true
@@ -2553,13 +2764,15 @@ export function shellPage({ repoRoot, version = null }) {
 
 export function offlinePage({ repoRoot }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DesignLayer</title>
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1a1a1a">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
 <style>html,body{margin:0;height:100%;background:#1a1a1a;color:#fff;font:13px/1.5 -apple-system,system-ui,sans-serif}
 body{display:grid;place-items:center}.c{width:min(420px,calc(100% - 48px));text-align:center}h1{font-size:15px;margin:0 0 6px}
 p{color:rgba(255,255,255,.62);margin:0 0 12px}code{display:block;text-align:left;background:#232323;border:1px solid rgba(255,255,255,.08);
 border-radius:8px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
 button{margin-top:14px;height:28px;padding:0 12px;border-radius:6px;border:0;background:${HOME.accentSurface};color:${HOME.onAccent};font:inherit}
-button:hover{background:${HOME.accentSurfaceHover}}</style>
+button:hover{background:${HOME.accentSurfaceHover}}
+@media (prefers-color-scheme: light){:root{${HOME_LIGHT.trim().replace(/;\n\s*/g, ";")}}html,body{background:${DESK_LIGHT.ground};color:${DESK_LIGHT.ink}}p{color:${DESK_LIGHT.ink2}}code{background:${DESK_LIGHT.raised};border-color:${DESK_LIGHT.hair}}}</style>
 </head><body><div class="c"><h1>Can’t connect</h1>
 <p>Run this in Terminal:</p>
 <code>node ${escapeHtml(repoRoot)}/desktop/mac/install.mjs --start</code>

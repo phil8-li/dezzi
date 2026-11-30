@@ -1092,6 +1092,37 @@ await check("the ticket goes to the editor's origin and nowhere else", async () 
   view.close()
 })
 
+/*
+ * Journey (c), item 1: the editor in a light agent stayed dark. The hello is
+ * how the editor hears about its host, so it carries the host's theme, and a
+ * change of theme is said with one more hello.
+ */
+await check("the hello carries the host's theme, and a change of theme is said with another", async () => {
+  const view = await mount({ context: { theme: "light" } })
+  await view.attach()
+  await tick(450)
+  assert.ok(view.hellos().length >= 1)
+  for (const hello of view.hellos()) assert.equal(hello.message.theme, "light", "a hello left out the host's theme")
+  const count = view.hellos().length
+  view.notify("ui/notifications/host-context-changed", { theme: "dark" })
+  await tick(5)
+  assert.equal(view.hellos().length, count + 1, "the editor was not told the host's theme changed")
+  assert.equal(view.hellos().at(-1).message.theme, "dark")
+  assert.equal(view.hellos().at(-1).origin, "http://localhost:3458")
+  // Another kind of change is not a reason to say hello again.
+  view.notify("ui/notifications/host-context-changed", { containerDimensions: { height: 700 } })
+  await tick(5)
+  assert.equal(view.hellos().length, count + 1)
+  view.close()
+})
+
+await check("a host that says no theme, or one the editor has no palette for, says null", async () => {
+  const view = await mount({ context: { theme: "sepia" } })
+  await view.attach()
+  assert.equal(view.hellos().at(-1).message.theme, null)
+  view.close()
+})
+
 await check("with no ticket to show it says nothing to the editor", async () => {
   const view = await mount({ ticket: null })
   view.fromEditor({ type: HOST_MESSAGES.probe })
