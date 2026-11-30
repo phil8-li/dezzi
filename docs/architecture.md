@@ -313,7 +313,8 @@ tools/build-notices.mjs     writes THIRD_PARTY_NOTICES.md
 tools/build-sonner-css.mjs  vendors Sonner's stylesheet into src/core/css/sonner-css.ts
 tools/sonner-plugin.mjs     esbuild plugin: Sonner, patched at bundle time
 tools/strip-css-comments.mjs esbuild plugin: CSS prose comments stripped at bundle time
-tools/motion-budget.mjs     the motion budget npm test runs (+ motion-budget.json)
+tools/motion-budget.mjs     the motion and editor-script gzip budget npm test runs (+ motion-budget.json)
+tools/budget.json           the recorded counts test/budget-cases.mjs holds the budget to
 tools/contrast.mjs          every ink-and-fill pair the chrome renders, measured (used by a suite)
 tools/perf.mjs              the performance harness
 tools/board-e2e.mjs         real-browser check of canvas view

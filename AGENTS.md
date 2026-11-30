@@ -95,6 +95,31 @@ File list (`src/` by folder): [docs/architecture.md](docs/architecture.md#layout
   `server/routes.mjs`: the `isLocalRequest` guard and the JSON content-type
   check run before it. Keep the guard in `server/mcp.mjs`.
 
+## The budget
+
+A new feature fits nine limits. `test/budget-cases.mjs` counts limits 1, 3, 4
+and 5 against `tools/budget.json`; `tools/motion-budget.mjs` checks limit 6
+against `bundleGzipBytes`. A count must equal its record. Over it, remove
+something, or raise the record in the same change with the reason in its `why`
+(`bundleWhy` for limit 6). Under it, lower the record in the same change.
+
+1. No new runtime dependency.
+2. No new long-lived process. A child that dies with its owner is allowed.
+3. No new tab, panel or toolbar button (DESIGN.md, Design tab).
+4. No new MCP tool without merging one. The cap is 6 to 8 tools; the record
+   says why today's count is over it.
+5. No new route path without a caller in the editor, the start screen, the
+   desk or DesignLayer's own MCP endpoint.
+6. The editor script grows at most 4% gzip per phase.
+7. One writer of project source: the agent, plus the exceptions "What this is"
+   names.
+8. DesignLayer writes no new file outside the state folder or the project's
+   `stateDir`.
+9. A new state is one plain word in an existing row. No chip, badge or color
+   role without a DESIGN.md rule (DESIGN.md, Send to agent).
+
+One in, one out: a change that adds a module names what it removes.
+
 ## Style
 
 - No linter or formatter: match the file. ES modules, double quotes, no

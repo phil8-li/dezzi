@@ -1,6 +1,8 @@
 {
   "cssBytes": 165584,
-  "bundleBytes": 1633643,
+  "bundleBytes": 1650058,
+  "bundleGzipBytes": 395481,
+  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Measured on the wave-4B tree, Nov 28 2026.",
   "rules": 1140,
   "transitionDeclarations": 114,
   "animationDeclarations": 21,
