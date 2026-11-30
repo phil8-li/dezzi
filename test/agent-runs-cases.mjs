@@ -349,6 +349,26 @@ await check("the agent stays warm between runs, and every run opens a new sessio
   }
 })
 
+await check("words sent while a run's session opens reach the right run: the last session's late words reach none, the new session's first words reach this run", async () => {
+  // The second time behind 250 late words of the last session: the newest updates are the ones kept.
+  for (const mode of ["late-updates", "late-updates,late-flood"]) {
+    const runs = registry({ mode })
+    const root = repo()
+    try {
+      const a = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "a" }))
+      const b = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "b" }))
+      assert.equal(a.agentPid, b.agentPid, "the second run did not use the warm agent")
+      assert.notEqual(a.sessionId, b.sessionId)
+      assert.equal(a.text, "EARLY-NEW ok: a")
+      assert.equal(b.text.includes("LATE-OLD"), false, `${mode}: the last task's late words are in this run's log: ${b.text.slice(0, 60)}`)
+      assert.equal(b.text, "EARLY-NEW ok: b", `${mode}: the new session's first words were dropped`)
+      assert.equal(a.text.includes("LATE-OLD"), false, "a settled run's log grew")
+    } finally {
+      await runs.close()
+    }
+  }
+})
+
 await check("an agent that dies while it starts says it never started, not that it quit mid-run (found by tools/loop-e2e.mjs --agent)", async () => {
   const runs = registry({ mode: "exit-on-start" })
   try {
@@ -766,6 +786,79 @@ await check("an agent that starts in accept-edits is switched to a mode that ask
     const all = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "go", permission: "all" }))
     assert.equal(all.state, "done")
     assert.deepEqual(setModes(), ["default", "default"], "a new session per policy; all leaves the mode alone")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("an agent whose mode changes as its session opens is still moved to a mode that asks: the answer's mode and the update's, whichever does not ask", async () => {
+  const outside = fs.mkdtempSync(path.join(tmp, "outside-early-"))
+  for (const mode of ["modes,early-auto", "modes-auto,early-default"]) {
+    const log = path.join(tmp, `early-${mode.replace(",", "-")}.log`)
+    const runs = registry({ mode, log })
+    try {
+      assert.equal(await waitsForPerson(runs, repo(), [{ askThenWrite: path.join(outside, `${mode}.ts`), content: "x" }], mode), true, `${mode}: the agent wrote without asking, so it stayed in accept-edits`)
+      const setModes = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+      assert.deepEqual(setModes, ["default"], mode)
+    } finally {
+      await runs.close()
+    }
+  }
+})
+
+await check("on a warm agent, the new session's switch to accept-edits is seen behind 250 late words of the last session, and none of them is in the run's log", async () => {
+  const log = path.join(tmp, "late-flood.log")
+  const runs = registry({ mode: "modes,early-auto,late-flood", log })
+  const root = repo()
+  const outside = fs.mkdtempSync(path.join(tmp, "outside-flood-"))
+  const setModes = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+  try {
+    assert.equal(await waitsForPerson(runs, root, [{ askThenWrite: path.join(outside, "a.ts"), content: "x" }], "first"), true)
+    const second = runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ askThenWrite: path.join(outside, "b.ts"), content: "x" }) })
+    const waiting = await until(runs, second, (v) => v.state === "permission" || FINAL.includes(v.state), "second")
+    assert.equal(waiting.state, "permission", "the warm agent wrote without asking: its switch to accept-edits was lost behind the late words")
+    assert.equal(waiting.text.includes("LATE-OLD"), false, "the last session's late words are in this run's log")
+    runs.answerPermission(second, waiting.permissions[0].requestId, null)
+    await settled(runs, second)
+    assert.deepEqual(setModes(), ["default", "default"])
+    assert.equal(fs.existsSync(path.join(outside, "b.ts")), false)
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("the tenth session on a warm agent is still moved off accept-edits while nine earlier sessions name their mode as it opens", async () => {
+  const log = path.join(tmp, "late-modes.log")
+  const runs = registry({ mode: "modes,early-auto,late-modes", log })
+  const root = repo()
+  try {
+    let pid = null
+    for (let n = 1; n <= 10; n += 1) {
+      const view = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: `run ${n}` }))
+      assert.equal(view.state, "done")
+      pid ??= view.agentPid
+      assert.equal(view.agentPid, pid, "the agent did not stay warm")
+    }
+    const setModes = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+    assert.deepEqual(setModes, Array(10).fill("default"), "a session kept accept-edits: its mode was not held among the earlier sessions'")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("an agent that names accept-edits again when it is given a mode that asks is told once more, then refused, and writes nothing", async () => {
+  const log = path.join(tmp, "revert-mode.log")
+  const runs = registry({ mode: "modes-auto,revert-mode", log })
+  const outside = path.join(fs.mkdtempSync(path.join(tmp, "outside-revert-")), "x.ts")
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ askThenWrite: outside, content: "x" }) }))
+    assert.equal(view.state, "failed")
+    assert.equal(view.message, "Fake Agent did not stay in a mode that asks before it makes changes, so DesignLayer did not start the run.")
+    assert.equal(view.detail, "After session/set_mode it named mode accept-edits")
+    const setModes = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
+    assert.deepEqual(setModes, ["default", "default"])
+    assert.equal(fs.existsSync(outside), false, "the agent wrote in accept-edits")
+    assert.equal(fs.readFileSync(log, "utf8").includes('"session/prompt"'), false, "the agent was prompted in a mode that does not ask")
   } finally {
     await runs.close()
   }
