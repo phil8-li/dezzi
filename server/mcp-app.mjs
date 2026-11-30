@@ -35,11 +35,11 @@
  *    answer: the page keeps a long poll open while an agent is attached
  *    (`src/shell/agent-host.ts`), so this works in a browser tab or the Mac
  *    app, not only in a panel.
- *  - `list_apps`, `archive_app`, `restore_app` are the start screen's own
+ *  - `apps` with action list, archive or restore runs the start screen's own
  *    operations, passed in as `chores` by the hub (`runtime/mcp-hub.mjs`);
  *    an editor serving MCP itself has none and refuses them.
- *  - `rename_app` writes the name where the Mac app keeps it, through the
- *    desk's own route, and refuses when there is no Mac app.
+ *  - `apps` with action rename writes the name where the Mac app keeps it,
+ *    through the desk's own route, and refuses when there is no Mac app.
  *
  * None of them writes a project file or starts a program.
  *
@@ -57,6 +57,7 @@
 import path from "node:path"
 
 import { deskUrlFromHost } from "../runtime/mac-desk.mjs"
+import { realRoot } from "../runtime/state-dir.mjs"
 import { mintTicket } from "./app-ticket.mjs"
 import { DESIGN_SYSTEM_MIME_TYPE, designSystemAppKey, designSystemKey, designSystemUri, readDesignSystem } from "./design-system-resource.mjs"
 import { createEditorDirectory } from "./editor-directory.mjs"
@@ -81,7 +82,9 @@ export const SELECTION_TOOL = "get_selection"
 export const LAUNCH_STATUSES = Object.freeze(["inline", "host-required", "unknown", "no-app", "failed"])
 
 /** The tools defined in `server/mcp.mjs` that run here; see the top of this file. */
-export const HAND_TOOLS = Object.freeze(["list_unsent", "select_element", "propose_options", "list_apps", "archive_app", "restore_app", "rename_app"])
+export const HAND_TOOLS = Object.freeze(["list_unsent", "select_element", "propose_options", "apps"])
+/** What `apps` does, by its `action` argument. */
+export const APP_ACTIONS = Object.freeze(["list", "archive", "restore", "rename"])
 /** Longest option name: it is a button on a one-line bar. */
 export const MAX_OPTION_NAME = 24
 /** Most CSS properties one option previews. */
@@ -178,7 +181,7 @@ function readOptions(value) {
   return { options }
 }
 
-/** What an app row of the start screen's list says, as `list_apps` returns it. */
+/** What an app row of the start screen's list says, as `apps` list returns it. */
 function appRow(row, state) {
   const projectRoot = typeof row?.projectRoot === "string" && row.projectRoot ? row.projectRoot : null
   const port = Number.isInteger(row?.port) ? row.port : null
@@ -637,13 +640,17 @@ export function createMcpApp({
     return failure({
       error: error?.message || "The start screen did not answer.",
       code: unknown ? "unknown_app" : "start_screen_failed",
-      next: unknown ? "Call list_apps for the keys, then call this tool again with one." : "Ask the designer to check the start screen, then call again.",
+      next: unknown ? "Call apps with action list for the keys, then call this tool again with one." : "Ask the designer to check the start screen, then call again.",
     })
   }
 
   const keyOf = (args) => (typeof args.key === "string" ? args.key.trim() : "")
-  const needKey = (tool) =>
-    failure({ error: `${tool} needs key: an app's key from list_apps.`, code: "invalid_argument", next: "Call list_apps, then call this tool again with a key." })
+  const needKey = (action) =>
+    failure({
+      error: `apps ${action} needs key: an app's key from apps list.`,
+      code: "invalid_argument",
+      next: "Call apps with action list, then call this tool again with a key.",
+    })
 
   async function listApps() {
     if (!chores) return noChores()
@@ -664,51 +671,98 @@ export function createMcpApp({
     return { ...text(lines.join("\n")), structuredContent: { apps } }
   }
 
-  async function archiveOrRestore(tool, args) {
+  async function archiveOrRestore(action, args) {
     if (!chores) return noChores()
     const key = keyOf(args)
-    if (!key) return needKey(tool)
+    if (!key) return needKey(action)
+    // The screen answers only a key it knows (a stored key whose folder later moved
+    // included); one no screen could have written is not sent.
+    if (!folderKey(key)) return noApp(key)
     let answer
     try {
-      answer = tool === "archive_app" ? await chores.archive(key) : await chores.restore(key)
+      answer = action === "archive" ? await chores.archive(key) : await chores.restore(key)
     } catch (error) {
       return choreFailure(error)
     }
     const name = typeof answer?.name === "string" ? answer.name : key
     const stopped = answer?.stopped === true
     const said =
-      tool === "archive_app"
-        ? `Archived ${name}.${stopped ? " Its editor stopped." : ""} restore_app brings it back.`
+      action === "archive"
+        ? `Archived ${name}.${stopped ? " Its editor stopped." : ""} apps with action restore brings it back.`
         : `Restored ${name}. It is on DesignLayer's lists again.`
     return { ...text(said), structuredContent: { ok: true, name, stopped } }
   }
 
-  /** The folder and port a key names: a start screen key (`folder|port`) or an editor's key from open_design_layer. */
-  async function appOfKey(key) {
+  const noApp = (key) =>
+    failure({ error: `No app with key ${JSON.stringify(key)}.`, code: "unknown_app", next: "Call apps with action list, or open_design_layer, for the keys." })
+
+  /**
+   * A folder key's folder and port by its shape alone, or null: an absolute,
+   * already resolved folder and a port of 1-65535 in plain digits (security
+   * review m5). The disk is not asked: an archived app's folder may since have
+   * moved behind a symlink or changed case, and the key the screen stored
+   * still names it. Whether a key names an app is the lists' answer.
+   */
+  function folderKey(key) {
     const bar = key.lastIndexOf("|")
-    if (bar > 0) {
-      const port = Number(key.slice(bar + 1))
-      const projectRoot = key.slice(0, bar)
-      if (Number.isInteger(port) && port > 0 && path.isAbsolute(projectRoot)) return { projectRoot, port }
+    if (bar <= 0) return null
+    const projectRoot = key.slice(0, bar)
+    const digits = key.slice(bar + 1)
+    const port = /^[1-9][0-9]{0,4}$/.test(digits) ? Number(digits) : 0
+    if (port < 1 || port > 65535 || !path.isAbsolute(projectRoot) || path.resolve(projectRoot) !== projectRoot) return null
+    return { projectRoot, port }
+  }
+
+  /** Whether the Mac app has a tab on `key`, or a name for it. */
+  async function deskKnows(base, key) {
+    for (const route of ["/api/tabs?all=1", "/api/names"]) {
+      try {
+        const response = await fetchImpl(new URL(route, base), { signal: AbortSignal.timeout(3_000) })
+        if (!response.ok) continue
+        const body = await response.json()
+        if (Object.hasOwn(body?.names ?? {}, key)) return true
+        for (const window of Object.values(body?.windows ?? {})) if ((window?.tabs ?? []).some((tab) => tab?.app === key)) return true
+      } catch {
+        // A desk that does not answer knows nothing.
+      }
     }
-    const editor = directory.list().find((candidate) => candidate.key === key)
-    if (editor?.projectRoot && editor.appPort) return { projectRoot: editor.projectRoot, port: editor.appPort }
-    return null
+    return false
+  }
+
+  /**
+   * The folder and port a rename's key names, or null. Only a key some list
+   * gave out counts: an open editor's (its 12-hex key from open_design_layer,
+   * or its folder key), a row of the start screen's lists, or a tab or name
+   * the Mac app has. Any other key would leave a name for no app in the Mac
+   * app's names file.
+   */
+  async function appOfKey(key, base) {
+    const editor = directory.list().find((candidate) => candidate.key === key || designSystemAppKey(candidate) === key)
+    // The names file is keyed as the start screen keys apps: by the folder as the disk spells it.
+    if (editor?.projectRoot && editor.appPort) return { projectRoot: realRoot(editor.projectRoot), port: editor.appPort }
+    const named = folderKey(key)
+    if (!named) return null
+    if (chores) {
+      try {
+        const answer = await chores.list()
+        const rows = [...(answer?.apps ?? []), ...(answer?.recent ?? []), ...(answer?.archived ?? [])]
+        if (rows.some((row) => row?.key === key)) return named
+      } catch {
+        // A screen that does not answer leaves the Mac app's lists below.
+      }
+    }
+    return base && (await deskKnows(base, key)) ? named : null
   }
 
   async function renameApp(args) {
     const key = keyOf(args)
-    if (!key) return needKey("rename_app")
+    if (!key) return needKey("rename")
     if (typeof args.name !== "string") {
-      return failure({ error: "name must be text; an empty name goes back to the folder name.", code: "invalid_argument", next: "Call rename_app again with name." })
+      return failure({ error: "name must be text; an empty name goes back to the folder name.", code: "invalid_argument", next: "Call apps again with action rename and name." })
     }
     const name = args.name.replace(/\s+/g, " ").trim()
     if (name.length > MAX_APP_NAME) {
-      return failure({ error: `name is longer than ${MAX_APP_NAME} characters.`, code: "invalid_argument", next: "Call rename_app again with a shorter name." })
-    }
-    const app = await appOfKey(key)
-    if (!app) {
-      return failure({ error: `No app with key ${JSON.stringify(key)}.`, code: "unknown_app", next: "Call list_apps or open_design_layer for the keys." })
+      return failure({ error: `name is longer than ${MAX_APP_NAME} characters.`, code: "invalid_argument", next: "Call apps again with action rename and a shorter name." })
     }
     let base = null
     try {
@@ -716,6 +770,8 @@ export function createMcpApp({
     } catch {
       base = null
     }
+    const app = await appOfKey(key, base)
+    if (!app) return noApp(key)
     if (!base) {
       return failure({ error: "Names live in the Mac app.", code: "no_mac_app", next: "Ask the designer to install DesignLayer's Mac app, or to rename the tab there." })
     }
@@ -735,6 +791,19 @@ export function createMcpApp({
       ...text(name ? `Renamed the app to ${JSON.stringify(shown)} everywhere DesignLayer names it.` : `The app is named by its folder again: ${shown}.`),
       structuredContent: { ok: true, name: shown },
     }
+  }
+
+  /** `apps`: one tool, four chores, by `action`. */
+  function apps(args) {
+    const action = args.action
+    if (action === "list") return listApps()
+    if (action === "archive" || action === "restore") return archiveOrRestore(action, args)
+    if (action === "rename") return renameApp(args)
+    return failure({
+      error: typeof action === "string" && action ? `apps has no action ${JSON.stringify(action)}.` : "apps needs action.",
+      code: "invalid_argument",
+      next: `Call apps again with action ${APP_ACTIONS.slice(0, -1).join(", ")} or ${APP_ACTIONS.at(-1)}.`,
+    })
   }
 
   return {
@@ -818,13 +887,8 @@ export function createMcpApp({
           return selectElement(input, { signal })
         case "propose_options":
           return proposeOptions(input, { queue, signal })
-        case "list_apps":
-          return listApps()
-        case "archive_app":
-        case "restore_app":
-          return archiveOrRestore(name, input)
-        case "rename_app":
-          return renameApp(input)
+        case "apps":
+          return apps(input)
         default:
           return selection(input)
       }
@@ -832,7 +896,7 @@ export function createMcpApp({
 
     /**
      * The endpoint's `resources/list`: the panel, then one design-system file
-     * per open app with a project folder, keyed as `list_apps` keys the app.
+     * per open app with a project folder, keyed as `apps` (action list) keys the app.
      * The list reads no file, so it stays a synchronous look at `openApps`.
      */
     resources() {
@@ -872,7 +936,7 @@ export function createMcpApp({
     async read(uri) {
       const key = designSystemKey(uri)
       if (key) {
-        // The key from list_apps, or the editor's own from open_design_layer; compared, never opened.
+        // The key `apps` lists, or the editor's own from open_design_layer; compared, never opened.
         const editor = openApps().find((candidate) => candidate.projectRoot && (designSystemAppKey(candidate) === key || candidate.key === key))
         if (!editor) return null
         const { text: markdown } = readDesignSystem({ app: editor.app, projectRoot: editor.projectRoot })

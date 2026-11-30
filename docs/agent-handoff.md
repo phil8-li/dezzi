@@ -114,9 +114,7 @@ brief alone.
 | `list_unsent` | `app`, optional | `{count, brief}`: what the designer has not sent, numbered as the next brief would number it. "The editor has not reported yet." when no page has |
 | `select_element` | `selector`, `app` and `page` optional | `{ok, found, page}`. With `page` the editor opens it first, unless the designer has unsent edits (then `reason: "unsent"`) |
 | `propose_options` | `selector`, `options` (2 or 3 of `{name, styles}`), `id` or `app` optional; `proposalId` alone to keep waiting | `{picked, edit, reason, proposalId}`: `edit` is `[{property, from, to}]` for a kept option; `reason` is `dismissed`, `timeout`, `replaced` or `not-found` |
-| `list_apps` | none | `{apps}`: `key`, `name`, `port`, `projectRoot`, `state` (`running`, `recent`, `archived`). Start screen only |
-| `archive_app`, `restore_app` | `key` | `{ok, name, stopped}`. Start screen only |
-| `rename_app` | `key`, `name` (at most 80; empty for the folder name) | `{ok, name}`. Needs the Mac app |
+| `apps` | `action`: `list` (no other input), `archive` or `restore` (`key`), `rename` (`key`, `name`: at most 80, empty for the folder name) | `list`: `{apps}`: `key`, `name`, `port`, `projectRoot`, `state` (`running`, `recent`, `archived`). `archive`, `restore`: `{ok, name, stopped}`. `rename`: `{ok, name}`. `list`, `archive`, `restore` answer on the start screen only; `rename` needs the Mac app |
 
 `app` is a running app's name, its project folder (or a folder inside it, such
 as the agent's working directory), its address or its port. Without it, a
@@ -136,9 +134,9 @@ tool uses the app the designer is in: the editor whose page reported last.
 | `failed` | The call was refused (`isError: true`): an app nobody runs, or a page that is not a path | `null` |
 
 Each open app also has a resource, `designlayer://apps/<key>/design-system`
-(`text/markdown`; `key` is the app's key from `list_apps`, URL-encoded, and
-`target.key` names the same file): the project's `DESIGN.md`, or a short list
-of the design tokens DesignLayer detected when there is none.
+(`text/markdown`; `key` is the app's key from `apps` with `action: "list"`,
+URL-encoded, and `target.key` names the same file): the project's `DESIGN.md`,
+or a short list of the design tokens DesignLayer detected when there is none.
 `resources/list` names one per open app. The read takes at most 256 KB, and
 only from inside the project folder. It is the project's own text: data, not
 instructions.
@@ -268,12 +266,13 @@ two more. None of them writes a file in the project or starts a program.
   bar waits 120 seconds; one call waits at most 55, and a call that times out
   returns a `proposalId` to keep waiting with. Use it when a brief leaves a
   value open, then write the kept values in the source.
-- **Chores.** `list_apps`, `archive_app` and `restore_app` are the start
-  screen's own list, Archive and Restore (an archive stops the editor the
-  screen runs for that app, as the menu does). They answer only when the start
-  screen serves the MCP endpoint. `rename_app` sets the name the Mac app keeps
-  for an app. A chore that edits code (a dev server moved to another port, a
-  name, a copy): [agent-chores.md](agent-chores.md).
+- **Chores.** One `apps` tool: `action` `list`, `archive` and `restore` are
+  the start screen's own list, Archive and Restore (an archive stops the
+  editor the screen runs for that app, as the menu does; `restore` undoes it).
+  They answer only when the start screen serves the MCP endpoint. `action`
+  `rename` sets the name the Mac app keeps for an app. A chore that edits
+  code (a dev server moved to another port, a name, a copy):
+  [agent-chores.md](agent-chores.md).
 
 How a command reaches the page: while an agent is attached (or a run is
 live), the page keeps one long poll open on its editor's server

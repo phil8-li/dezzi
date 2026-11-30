@@ -51,8 +51,13 @@ release announcement.
   any page, in a browser tab or the Mac app, not only in an agent panel),
   `propose_options` (show two or three style options on the real element; the
   designer hovers to preview, clicks to keep one as an ordinary edit, or picks
-  **None**; the tool returns the pick), and the chores `list_apps`,
-  `archive_app`, `restore_app`, `rename_app`. A page reaches these commands
+  **None**; the tool returns the pick), and one chores tool, `apps`, whose
+  `action` lists, archives, restores or renames an app (one tool in place of
+  `list_apps`, `archive_app`, `restore_app` and `rename_app`; `list` now asks
+  for approval in hosts that gate writes; decision set D4, built on the
+  study's reading, for Phil to decide). An `apps` key must be one the start
+  screen lists, an open editor's, or one the Mac app has a tab or name for,
+  with a port from 1 to 65535. A page reaches these commands
   over `GET /__designlayer/host/commands`, open only while an agent is attached.
   See [docs/agent-handoff.md](docs/agent-handoff.md#what-else-an-agent-can-do).
 - **⌘↵** sends from anywhere in the editor, the note composer included (the

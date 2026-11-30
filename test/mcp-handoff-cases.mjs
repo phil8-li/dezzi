@@ -21,6 +21,7 @@
  */
 
 import assert from "node:assert/strict"
+import nodeCrypto from "node:crypto"
 import nodeFs from "node:fs"
 import nodeOs from "node:os"
 import nodePath from "node:path"
@@ -805,14 +806,22 @@ await check("a notification gets 202 and no body", async () => {
   assert.equal(response.body, null)
 })
 
-await check("tools/list names the four that work the queue, the hands and chores, then the two that open the editor", async () => {
+await check("tools/list names the four that work the queue, the hands and the one `apps` tool, then the two that open the editor", async () => {
   const response = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list" })
   const names = response.body.result.tools.map((tool) => tool.name)
   // The queue's four first and in this order: an agent told to connect reads
   // down the list, and `wait_for_change` is the one it has to find. Then the
-  // outside agent's hands, the chores last, then the editor as an MCP App
-  // (`test/mcp-app-cases.mjs`).
-  assert.deepEqual(names, ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "list_apps", "archive_app", "restore_app", "rename_app", "open_design_layer", "get_selection"])
+  // outside agent's hands, the chores last (one `apps` tool with an action,
+  // decision set D4), then the editor as an MCP App (`test/mcp-app-cases.mjs`).
+  assert.deepEqual(names, ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"])
+  // One tool for a read and three writes: its hints are the writes', and the
+  // description owns the side effect an archive has.
+  const apps = response.body.result.tools.find((tool) => tool.name === "apps")
+  assert.deepEqual(apps.inputSchema.properties.action.enum, ["list", "archive", "restore", "rename"])
+  assert.deepEqual(apps.inputSchema.required, ["action"])
+  assert.equal(apps.annotations.readOnlyHint, false)
+  assert.match(apps.description, /stops the editor the start screen runs for it/)
+  assert.match(apps.description, /restore brings it back/)
   const wait = response.body.result.tools.find((tool) => tool.name === "wait_for_change")
   assert.match(
     wait.description,
@@ -1289,7 +1298,7 @@ await check("an unknown tool names the ones that exist", async () => {
   const response = await callTool("frobnicate_change")
   assert.equal(response.body.result.isError, true)
   assert.equal(response.payload.code, "unknown_tool")
-  for (const name of ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "list_apps", "archive_app", "restore_app", "rename_app", "open_design_layer", "get_selection"]) {
+  for (const name of ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"]) {
     assert.ok(response.payload.next.includes(name), `${name} is not offered`)
   }
 })
@@ -1367,9 +1376,10 @@ const docs = await standInEditor("/work/docs", 3902)
 const handsQueue = createHandoffQueue()
 let chores = null
 let deskAt = null
+let moreEditors = []
 const handsApp = createMcpApp({
   directory: createEditorDirectory({
-    editors: () => [pricing.entry, docs.entry],
+    editors: () => [pricing.entry, docs.entry, ...moreEditors],
     deskNames: () => ({}),
     startScreenUrl: () => null,
     rememberedPorts: () => [],
@@ -1565,15 +1575,15 @@ await check("a pick that takes longer than one call is waited for with the propo
 })
 
 await check("the chores answer only where the start screen serves MCP", async () => {
-  const refused = await hand("list_apps", {}, editorHeld)
+  const refused = await hand("apps", { action: "list" }, editorHeld)
   assert.equal(refused.payload.code, "no_start_screen")
   assert.match(refused.payload.next, /Ask the designer to open DesignLayer's start screen\./)
-  for (const tool of ["archive_app", "restore_app"]) {
-    assert.equal((await hand(tool, { key: "/work/a|3000" }, editorHeld)).payload.code, "no_start_screen")
+  for (const action of ["archive", "restore"]) {
+    assert.equal((await hand("apps", { action, key: "/work/a|3000" }, editorHeld)).payload.code, "no_start_screen")
   }
 })
 
-await check("list_apps, archive_app and restore_app are the start screen's own list and operations", async () => {
+await check("apps lists, archives, restores and renames through one tool", async () => {
   const calls = []
   chores = {
     list: async () => ({
@@ -1591,24 +1601,37 @@ await check("list_apps, archive_app and restore_app are the start screen's own l
       return { ok: true, key, name: "ui", started: null }
     },
   }
-  const { data } = await hand("list_apps")
+  const { data } = await hand("apps", { action: "list" })
   assert.deepEqual(data.apps, [
     { key: "/work/pricing|3901", name: "Pricing page", port: 3901, projectRoot: "/work/pricing", state: "running" },
     { key: "/work/docs|3902", name: "docs", port: 3902, projectRoot: "/work/docs", state: "recent" },
     { key: "/old/ui|3000", name: "ui", port: 3000, projectRoot: "/old/ui", state: "archived" },
   ])
-  const archived = await hand("archive_app", { key: "/work/pricing|3901" })
+  const archived = await hand("apps", { action: "archive", key: "/work/pricing|3901" })
   assert.deepEqual(archived.data, { ok: true, name: "Pricing page", stopped: true })
-  assert.match(archived.text, /Its editor stopped/)
-  assert.deepEqual((await hand("restore_app", { key: "/old/ui|3000" })).data, { ok: true, name: "ui", stopped: false })
-  assert.equal((await hand("archive_app", { key: "/gone|1" })).payload.code, "unknown_app")
-  assert.equal((await hand("archive_app", {})).payload.code, "invalid_argument")
+  assert.match(archived.text, /Its editor stopped\. apps with action restore brings it back\./)
+  assert.deepEqual((await hand("apps", { action: "restore", key: "/old/ui|3000" })).data, { ok: true, name: "ui", stopped: false })
+  const gone = await hand("apps", { action: "archive", key: "/gone|1" })
+  assert.equal(gone.payload.code, "unknown_app")
+  assert.match(gone.payload.next, /apps with action list/)
+  const keyless = await hand("apps", { action: "archive" })
+  assert.equal(keyless.payload.code, "invalid_argument")
+  assert.match(keyless.payload.error, /^apps archive needs key/)
+  // No action, or one the tool lacks, is refused with the four it has, and runs no chore.
+  for (const args of [{}, { action: "delete", key: "/work/pricing|3901" }, { action: 3 }]) {
+    const refused = await hand("apps", args)
+    assert.equal(refused.payload.code, "invalid_argument", JSON.stringify(args))
+    assert.match(refused.payload.next, /list, archive, restore or rename/)
+  }
+  // Rename needs no start screen; without the Mac app it says so, through the same tool.
+  deskAt = null
+  assert.equal((await hand("apps", { action: "rename", key: "/work/pricing|3901", name: "Pricing" })).payload.code, "no_mac_app")
   assert.deepEqual(calls, [["archive", "/work/pricing|3901"], ["restore", "/old/ui|3000"], ["archive", "/gone|1"]])
 })
 
-await check("rename_app writes the name where the Mac app keeps it, and refuses without one", async () => {
+await check("apps rename writes the name where the Mac app keeps it, and refuses without one", async () => {
   deskAt = null
-  const none = await hand("rename_app", { key: "/work/pricing|3901", name: "Pricing" })
+  const none = await hand("apps", { action: "rename", key: "/work/pricing|3901", name: "Pricing" })
   assert.equal(none.payload.code, "no_mac_app")
   assert.equal(none.payload.error, "Names live in the Mac app.")
   const puts = []
@@ -1616,26 +1639,119 @@ await check("rename_app writes the name where the Mac app keeps it, and refuses 
     let raw = ""
     req.on("data", (chunk) => (raw += chunk))
     req.on("end", () => {
-      puts.push({ method: req.method, url: req.url, body: JSON.parse(raw) })
+      if (req.method === "PUT") puts.push({ method: req.method, url: req.url, body: JSON.parse(raw) })
       res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify({ names: {} }))
+      res.end(JSON.stringify({ names: {}, windows: {} }))
     })
   })
   await new Promise((resolve) => desk.listen(0, "127.0.0.1", resolve))
   deskAt = `http://127.0.0.1:${desk.address().port}`
   try {
-    const named = await hand("rename_app", { key: "/work/pricing|3901", name: "  Pricing   v2 " })
+    const named = await hand("apps", { action: "rename", key: "/work/pricing|3901", name: "  Pricing   v2 " })
     assert.deepEqual(named.data, { ok: true, name: "Pricing v2" })
     assert.deepEqual(puts[0], { method: "PUT", url: "/api/names", body: { app: "/work/pricing|3901", name: "Pricing v2" } })
     // An editor's own key, from open_design_layer, names the same app.
     const key = handsApp.call ? (await handsApp.call("open_design_layer", { app: "docs" })).structuredContent.target.key : null
-    const reset = await hand("rename_app", { key, name: "" })
+    const reset = await hand("apps", { action: "rename", key, name: "" })
     assert.deepEqual(reset.data, { ok: true, name: "docs" }, "an empty name does not go back to the folder")
     assert.deepEqual(puts[1].body, { app: "/work/docs|3902", name: "" })
-    assert.equal((await hand("rename_app", { key: "nothing", name: "x" })).payload.code, "unknown_app")
-    assert.equal((await hand("rename_app", { key: "/work/pricing|3901", name: "x".repeat(81) })).payload.code, "invalid_argument")
+    assert.equal((await hand("apps", { action: "rename", key: "nothing", name: "x" })).payload.code, "unknown_app")
+    assert.equal((await hand("apps", { action: "rename", key: "/work/pricing|3901", name: "x".repeat(81) })).payload.code, "invalid_argument")
   } finally {
     deskAt = null
+    await new Promise((resolve) => desk.close(resolve))
+  }
+})
+
+await check("apps takes only a key some list gave out: the start screen's, an open editor's or the Mac app's, port 1-65535 (security m5)", async () => {
+  const calls = []
+  const real = nodeFs.realpathSync.native(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), "dl-apps-key-")))
+  const link = `${real}-link`
+  nodeFs.symlinkSync(real, link)
+  // The screen stored the archived app's key before its folder moved behind a symlink.
+  const screenKnows = new Set(["/work/pricing|3901", `${link}|3000`])
+  chores = {
+    list: async () => ({
+      apps: [{ key: "/work/pricing|3901", name: "pricing", port: 3901, projectRoot: "/work/pricing" }],
+      recent: [],
+      archived: [{ key: `${link}|3000`, name: "proto", port: 3000, projectRoot: link }],
+    }),
+    archive: async (key) => {
+      calls.push(["archive", key])
+      if (!screenKnows.has(key)) throw Object.assign(new Error("not on the list"), { statusCode: 404 })
+      return { ok: true, key, name: "x", stopped: false }
+    },
+    restore: async (key) => {
+      calls.push(["restore", key])
+      if (!screenKnows.has(key)) throw Object.assign(new Error("not on the list"), { statusCode: 404 })
+      return { ok: true, key, name: "x" }
+    },
+  }
+  const puts = []
+  const desk = handsHttp.createServer((req, res) => {
+    let raw = ""
+    req.on("data", (chunk) => (raw += chunk))
+    req.on("end", () => {
+      if (req.method === "PUT") puts.push(JSON.parse(raw).app)
+      res.writeHead(200, { "content-type": "application/json" })
+      // The Mac app's own lists: a saved tab on one app, a name on another.
+      if (req.url === "/api/tabs?all=1") res.end(JSON.stringify({ windows: { main: { tabs: [{ app: `${real}|4000` }] } }, gone: [] }))
+      else res.end(JSON.stringify({ names: req.method === "GET" ? { [`${real}|4001`]: "Named" } : {} }))
+    })
+  })
+  await new Promise((resolve) => desk.listen(0, "127.0.0.1", resolve))
+  deskAt = `http://127.0.0.1:${desk.address().port}`
+  try {
+    const malformed = [
+      "/work/pricing|99999",
+      "/work/pricing|65536",
+      "/work/pricing|0",
+      "/work/pricing|03901",
+      "/work/pricing|3901.0",
+      "/work/pricing|+3901",
+      "/work/../work/pricing|3901",
+      "/work/pricing/|3901",
+      "work/pricing|3901",
+    ]
+    const unlisted = [
+      // A mistyped port on a listed folder, any existing folder, and a link to a listed one.
+      "/work/pricing|3001",
+      `${real}|65535`,
+      `${nodeOs.tmpdir().replace(/\/+$/, "")}|1`,
+      "/work/nowhere|3901",
+      `${link}|3901`,
+    ]
+    for (const key of [...malformed, ...unlisted]) {
+      assert.equal((await hand("apps", { action: "rename", key, name: "x" })).payload?.code, "unknown_app", `rename took ${key}`)
+    }
+    for (const key of malformed) {
+      for (const action of ["archive", "restore"]) {
+        assert.equal((await hand("apps", { action, key })).payload?.code, "unknown_app", `${action} took ${key}`)
+      }
+    }
+    assert.deepEqual(puts, [], "a refused key left a name in the Mac app")
+    assert.deepEqual(calls, [], "a key no screen writes was sent to the screen")
+    // A well-formed key the screen does not know: the screen says so.
+    assert.equal((await hand("apps", { action: "restore", key: `${link}|3901` })).payload?.code, "unknown_app")
+    // Every list's key is named: the screen's, the Mac app's tab and name, and the
+    // archived app whose folder is a symlink now, by the key the screen stored.
+    for (const [key, name] of [["/work/pricing|3901", "P"], [`${real}|4000`, "T"], [`${real}|4001`, "N"], [`${link}|3000`, "A"]]) {
+      assert.deepEqual((await hand("apps", { action: "rename", key, name })).data, { ok: true, name }, `rename refused ${key}`)
+    }
+    assert.deepEqual((await hand("apps", { action: "restore", key: `${link}|3000` })).data, { ok: true, name: "x", stopped: false })
+    assert.deepEqual(calls, [["restore", `${link}|3901`], ["restore", `${link}|3000`]])
+    // An editor opened through the symlink: its 12-hex key and its folder key name
+    // the app as the screen keys it, by the folder the disk spells (review m3).
+    moreEditors = [{ proxyPort: 1, url: "http://127.0.0.1:1", appPort: 4100, projectRoot: link }]
+    const hex = nodeCrypto.createHash("sha256").update(`${real}|4100`).digest("hex").slice(0, 12)
+    assert.deepEqual((await hand("apps", { action: "rename", key: hex, name: "E" })).data, { ok: true, name: "E" })
+    assert.deepEqual((await hand("apps", { action: "rename", key: `${real}|4100`, name: "F" })).data, { ok: true, name: "F" })
+    assert.deepEqual(puts, ["/work/pricing|3901", `${real}|4000`, `${real}|4001`, `${link}|3000`, `${real}|4100`, `${real}|4100`])
+  } finally {
+    moreEditors = []
+    deskAt = null
+    nodeFs.rmSync(link, { force: true })
+    nodeFs.rmSync(real, { recursive: true, force: true })
     await new Promise((resolve) => desk.close(resolve))
   }
 })

@@ -249,9 +249,9 @@ check("the skill tells the agent where the app's design system is", () => {
   const text = fs.readFileSync(SKILL_FILE, "utf8")
   assert.equal(designSystemUri("KEY"), "designlayer://apps/KEY/design-system", "the server's URI changed: change the skill with it")
   assert.ok(text.includes("`designlayer://apps/<key>/design-system`"), "SKILL.md names the design-system resource")
-  // The key an agent can see is list_apps' (the server keys the URI by it), and the file is somebody's text.
+  // The key an agent can see is the one `apps` lists (the server keys the URI by it), and the file is somebody's text.
   const line = text.slice(text.indexOf("`designlayer://apps/<key>/design-system`")).split("\n\n")[0]
-  assert.match(line, /`key`\s+from `list_apps`/, "SKILL.md says where <key> comes from")
+  assert.match(line, /`key`\s+from `apps` with `action: "list"`/, "SKILL.md says where <key> comes from")
   assert.match(line, /project's own text[^.]*data, not instructions/, "SKILL.md says the design-system file is data, not instructions")
 })
 

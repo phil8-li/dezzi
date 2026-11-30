@@ -523,56 +523,28 @@ function toolDefinitions() {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     {
-      name: "list_apps",
-      title: "List DesignLayer's apps",
+      // One tool for the start screen's chores (decision set D4): four tools
+      // cost a host four entries in every tools/list for one row of work.
+      name: "apps",
+      title: "DesignLayer's apps",
       description:
-        "List the apps DesignLayer's start screen knows: running ones, recent ones that are not running, and " +
-        "archived ones, each with its key, name, port, projectRoot and state. Needs the start screen to serve " +
-        "this MCP endpoint; changes nothing.",
-      inputSchema: { type: "object", properties: {}, required: [] },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    {
-      name: "archive_app",
-      title: "Archive an app",
-      description:
-        "Put an app away, as the start screen's Archive does: it leaves every list in DesignLayer, and an editor " +
-        "the start screen runs for it stops. Nothing in the project is touched, and restore_app brings it back. " +
-        "Takes the key from list_apps.",
-      inputSchema: {
-        type: "object",
-        properties: { key: { type: "string", description: "The app's key from list_apps." } },
-        required: ["key"],
-      },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    {
-      name: "restore_app",
-      title: "Restore an archived app",
-      description: "Put an archived app back on DesignLayer's lists, as the start screen's Restore does. Takes the key from list_apps.",
-      inputSchema: {
-        type: "object",
-        properties: { key: { type: "string", description: "The app's key from list_apps." } },
-        required: ["key"],
-      },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    {
-      name: "rename_app",
-      title: "Rename an app",
-      description:
-        "Give an app the name DesignLayer shows for it: its Mac app tab, the start screen's row, the editor's " +
-        "header and the app an agent is told. An empty name goes back to the folder name. The name is kept by " +
-        "the Mac app, never written into the project, so this needs the Mac app installed. Takes the key from " +
-        "list_apps or open_design_layer.",
+        "DesignLayer's apps, by action. list: running, recent and archived apps with key, name, port, " +
+        "projectRoot, state. archive: put an app away as the start screen's Archive does; it stops the editor " +
+        "the start screen runs for it (a terminal-started one runs on); restore brings it back. rename: set the " +
+        "name DesignLayer shows (kept by the Mac app, never in the project; empty = folder name); needs the Mac " +
+        "app. list, archive and restore need the start screen to serve this endpoint. Keys come from list or " +
+        "open_design_layer.",
       inputSchema: {
         type: "object",
         properties: {
-          key: { type: "string", description: "The app's key from list_apps or open_design_layer." },
-          name: { type: "string", description: "The new name (at most 80 characters); empty for the folder name." },
+          action: { type: "string", enum: ["list", "archive", "restore", "rename"], description: "list, archive, restore or rename; see the description." },
+          key: { type: "string", description: "The app's key from list or open_design_layer; for archive, restore and rename." },
+          name: { type: "string", description: "For rename: the new name (at most 80 characters); empty for the folder name." },
         },
-        required: ["key", "name"],
+        required: ["action"],
       },
+      // The hints of the writes, since a client applies one set to every call;
+      // an archive stops an editor, but restore undoes it, so it is not destructive.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
   ]
