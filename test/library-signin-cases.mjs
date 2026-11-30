@@ -178,7 +178,7 @@ await fs.writeFile(
     `import fs from "node:fs"\n` +
     `import { createRequire } from "node:module"\n` +
     `const log = process.env.FAKE_CHROME_LAUNCHES\n` +
-    `if (log) fs.appendFileSync(log, JSON.stringify({ pid: process.pid, headless: process.argv.includes("--headless=new") }) + "\\n")\n` +
+    `if (log) fs.appendFileSync(log, JSON.stringify({ pid: process.pid, headless: process.argv.includes("--headless=new"), args: process.argv.slice(2) }) + "\\n")\n` +
     `if (process.env.FAKE_CHROME_EXIT === "1") process.exit(0)\n` +
     `if (process.env.FAKE_CHROME_NO_SESSION === "1") {\n` +
     `  const WebSocket = createRequire(${JSON.stringify(FAKE_CHROME)})("ws")\n` +
@@ -324,6 +324,48 @@ await check("a landing that leaves no session does not open a window to find one
       )
     }
   )
+})
+
+await check("extra browser flags reach every launch, and the editor passes none", async () => {
+  /*
+   * The live suite runs under a temporary HOME, where Chrome on macOS finds no
+   * login keychain and stalls every request of the profile; it passes
+   * `--use-mock-keychain` through `browserArgs` to run at all. The flag has to
+   * reach the silent pass, the window and the forget alike, ahead of the URL,
+   * and the editor's own default has to stay the real keychain.
+   */
+  await withFakeChrome({ FAKE_CHROME_MODE: "login-page" }, async ({ stateDir, launches }) => {
+    const signin = createBrowserSignIn({
+      stateDir,
+      browserPath: COUNTING_CHROME,
+      commandTimeout: 500,
+      raiseCommand: [],
+      browserArgs: ["--use-mock-keychain"],
+    })
+    const outcome = await signin.signIn("https://storybook.example.com/tokens.json", { totalTimeoutMs: 3000 })
+    assert.equal(outcome.ok, false)
+    await signin.forgetOrigin("https://storybook.example.com")
+    const runs = await launchesIn(launches)
+    assert.deepEqual(
+      runs.map((launch) => launch.headless),
+      [true, false, true],
+      "expected a silent pass, a window and a forget"
+    )
+    for (const launch of runs) {
+      const flag = launch.args.indexOf("--use-mock-keychain")
+      assert.ok(flag >= 0, `a launch went without the flag: ${launch.args.join(" ")}`)
+      assert.equal(flag, launch.args.length - 2, "the flag is not right before the URL")
+    }
+  })
+  await withFakeChrome({ FAKE_CHROME_MODE: "landing" }, async ({ stateDir, launches }) => {
+    const signin = createBrowserSignIn({ stateDir, browserPath: COUNTING_CHROME, raiseCommand: [] })
+    await signin.signIn("https://storybook.example.com/tokens.json", { totalTimeoutMs: 6000 })
+    const runs = await launchesIn(launches)
+    assert.ok(runs.length >= 1, "the default sign-in launched nothing")
+    for (const launch of runs) {
+      assert.ok(!launch.args.includes("--use-mock-keychain"), "the editor's own sign-in used a mock keychain")
+    }
+  })
 })
 
 heading("What the route does with each outcome")

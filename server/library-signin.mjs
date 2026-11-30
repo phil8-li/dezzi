@@ -253,6 +253,7 @@ async function runWindow({
   headless,
   timeoutMs,
   commandTimeout,
+  browserArgs = [],
   raiseCommand = [],
   deadline = Date.now() + timeoutMs + OVERHEAD_ALLOWANCE,
   signal,
@@ -260,7 +261,7 @@ async function runWindow({
   let outcome
   try {
     outcome = await withBrowser(
-      { browserPath, profileDir, url: target, headless, deadline, commandTimeout, signal },
+      { browserPath, profileDir, url: target, headless, deadline, commandTimeout, browserArgs, signal },
       ({ cdp, child }) =>
         followToLanding({ cdp, child, target, origin, headless, timeoutMs, raiseCommand, deadline, signal })
     )
@@ -659,7 +660,7 @@ async function followToLanding({ cdp, child, target, origin, headless, timeoutMs
  * left nothing in a browser to clear, and launching one anyway would create a
  * profile as a side effect of forgetting.
  */
-async function clearOriginCookies({ browserPath, profileDir, origin, commandTimeout }) {
+async function clearOriginCookies({ browserPath, profileDir, origin, commandTimeout, browserArgs = [] }) {
   if (!browserPath || !origin) return { cleared: false }
   try {
     await fs.access(profileDir)
@@ -668,7 +669,7 @@ async function clearOriginCookies({ browserPath, profileDir, origin, commandTime
   }
   try {
     const outcome = await withBrowser(
-      { browserPath, profileDir, url: "about:blank", headless: true, commandTimeout },
+      { browserPath, profileDir, url: "about:blank", headless: true, commandTimeout, browserArgs },
       async ({ cdp }) => {
         await cdp.send("Network.enable")
         const { cookies } = await cdp.send("Network.getCookies", { urls: [origin] })
@@ -803,6 +804,21 @@ export function createBrowserSignIn(config = {}) {
    */
   const raiseCommand = config.raiseCommand ?? (process.platform === "darwin" ? ["osascript"] : [])
 
+  /*
+   * Extra browser flags, empty in the editor and set by the live suite.
+   *
+   * On macOS, Chrome reads its cookie key from the login keychain, which it
+   * finds through HOME. A suite run with a temporary HOME has no keychain
+   * there, and Chrome then stalls every network request of the profile: no
+   * document ever arrives, `Page.navigate` and `Runtime.evaluate` stop
+   * answering, and the run ends as "did not finish in time". The live suite
+   * passes `--use-mock-keychain` so it neither stalls nor touches the person's
+   * keychain. The editor itself runs with the person's own HOME and must keep
+   * the real keychain, or the cookies in a remembered profile would be stored
+   * under a key anybody can read.
+   */
+  const browserArgs = Array.isArray(config.browserArgs) ? config.browserArgs.map(String) : []
+
   const session = sessionFor(profileDir)
 
   /**
@@ -858,6 +874,7 @@ export function createBrowserSignIn(config = {}) {
       origin: run.origin,
       deadline: run.deadline,
       commandTimeout,
+      browserArgs,
       signal: run.abort.signal,
     }
     try {
@@ -943,7 +960,7 @@ export function createBrowserSignIn(config = {}) {
       while (session.state.phase !== "idle") await session.idle()
       session.transition(forget, "forgetting")
       try {
-        return await clearOriginCookies({ browserPath, profileDir, origin: wanted, commandTimeout })
+        return await clearOriginCookies({ browserPath, profileDir, origin: wanted, commandTimeout, browserArgs })
       } catch {
         return { cleared: false }
       } finally {

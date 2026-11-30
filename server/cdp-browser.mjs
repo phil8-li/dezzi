@@ -693,12 +693,24 @@ function spawnOwned(command, args, options = {}) {
  * stops the browser — so a cancelled run lets go of the profile in the time it
  * takes Chrome to quit, not when its own ceiling runs out.
  *
+ * `browserArgs` are extra command-line flags, placed before the URL. Nothing
+ * that ships passes any; see `createBrowserSignIn` for the one caller that does.
+ *
  * `deadline` is an absolute timestamp; the launch and the target list each
  * clamp to it as well as to `LAUNCH_TIMEOUT`. Omitted, each gets the full
  * `LAUNCH_TIMEOUT`.
  */
 export async function withBrowser(
-  { browserPath, profileDir, url, headless, deadline = Infinity, commandTimeout = COMMAND_TIMEOUT, signal },
+  {
+    browserPath,
+    profileDir,
+    url,
+    headless,
+    deadline = Infinity,
+    commandTimeout = COMMAND_TIMEOUT,
+    browserArgs = [],
+    signal,
+  },
   body
 ) {
   let child = null
@@ -721,6 +733,7 @@ export async function withBrowser(
         "--no-service-autorun",
         "--disable-background-networking",
         "--window-size=520,720",
+        ...browserArgs,
         url,
       ])
       child.on("error", (error) => {
