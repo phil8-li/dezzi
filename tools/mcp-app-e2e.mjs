@@ -809,8 +809,19 @@ async function main() {
      * never drawn. This check used to read the first box that had controls and
      * failed on exactly that: whenever the editor booted fast enough (a warm
      * editor, after an earlier scenario) the read fell inside the one frame.
-     * A task queued from requestAnimationFrame runs after that frame has been
-     * rendered, observers included, so it sees what the designer saw.
+     *
+     * The sample is taken INSIDE the rendering step, from an observer that is
+     * the last one the browser calls before it paints. A task queued from
+     * requestAnimationFrame looked equivalent and was not: any task that ran
+     * before it saw a layout no frame had drawn. The toolbar is filled in such
+     * a task (it installs after `await hydrated` in `src/index.ts`, which can
+     * resolve after the root is shown), so on a loaded machine about one boot
+     * in five sampled the filled bar at the stylesheet spot, a frame before its
+     * first observer report clamped it and before it was ever painted. A new
+     * observer is made every frame because observers are called in the order
+     * they were made: a fresh one comes after the bar's own, so it reads the
+     * box that frame paints. Its first report of `<html>` always arrives, so
+     * no element of ours is put into the editor's document.
      */
     await context.addInitScript(() => {
       if (window.top === window) return
@@ -836,8 +847,11 @@ async function main() {
           })
         }
       }
+      let last = null
       const tick = () => {
-        setTimeout(sample, 0)
+        last?.disconnect()
+        last = new ResizeObserver(sample)
+        last.observe(document.documentElement)
         requestAnimationFrame(tick)
       }
       requestAnimationFrame(tick)
