@@ -66,3 +66,57 @@ jobs:
       # here — its jsdom harness cannot load on 20.9, which says nothing about
       # whether the tool works there.
       - run: npm run verify
+
+  # The Electron window on a real Mac: download and check Electron, build the
+  # app, and prove over DevTools that it shows the desk page. --verify-window
+  # exits 1 when the window does not load, which fails the job.
+  electron-window:
+    name: electron window (macos-latest)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - run: node desktop/mac/install.mjs --electron
+
+      - run: node desktop/mac/install.mjs --status
+
+      - run: DESIGNLAYER_VERIFY_SHOT=$RUNNER_TEMP/electron-window.png node desktop/mac/install.mjs --verify-window
+
+      # One more window, the way the desk opens it: a second run of the app's
+      # binary hands --window=<url> to the one running.
+      - name: The desk opens a second window
+        run: |
+          curl -fsS -X POST -d '{"window":"wcheck1"}' http://127.0.0.1:3454/api/windows/open
+          node -e '
+            const until = Date.now() + 30000
+            const ask = async () => {
+              const { app } = await (await fetch("http://127.0.0.1:3454/api/health")).json()
+              if (app.windows >= 2) return console.log("windows connected: " + app.windows)
+              if (Date.now() > until) { console.error("only " + app.windows + " window(s) connected"); process.exit(1) }
+              setTimeout(ask, 500)
+            }
+            ask()'
+
+      - run: screencapture -x $RUNNER_TEMP/screen.png || true
+        if: always()
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: electron-window
+          path: |
+            ${{ runner.temp }}/electron-window.png
+            ${{ runner.temp }}/screen.png
+            ~/Library/Logs/DesignLayer/*.log
+          if-no-files-found: ignore
+
+      - run: node desktop/mac/install.mjs --uninstall --yes
+        if: always()

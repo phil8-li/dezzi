@@ -356,6 +356,8 @@ desktop/mac/launch-agent.mjs  the LaunchAgent plist, as a pure function
 desktop/mac/desk-server.mjs the desk: the loopback server the Chrome app window loads
 desktop/mac/shell-page.mjs  the desk shell: tab strip and one iframe per tab
 desktop/mac/chrome-pipe.mjs the app's Chrome: where it is and how it is opened
+desktop/mac/electron-app.mjs   the Electron window (--electron): download, checksum, start check, the app bundle
+desktop/mac/electron-shell.mjs the Electron window's main process: windows on the desk page
 desktop/mac/package.mjs     builds Design-Layer-for-Mac.zip
 desktop/mac/make-icons.mjs  renders the app icons from icons/app-icon.svg
 test/run.mjs                the runner npm test calls

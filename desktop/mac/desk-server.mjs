@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * The DesignLayer desk: a loopback HTTP server that the installed Chrome app
- * window loads, and the supervisor that keeps the start screen alive for it.
+ * The DesignLayer desk: a loopback HTTP server that the installed app window
+ * loads (the Chrome app, or the Electron window: electron-app.mjs), and the supervisor that keeps the start screen alive for it.
  *
  * Run by the `dev.designlayer.desk` LaunchAgent (see install.mjs). It adds no
  * editor logic of its own: the start screen (cli.mjs --start) still chooses
@@ -44,6 +44,7 @@ import {
   shimOpenArgs,
 } from "./chrome-pipe.mjs"
 import { appKey, callJson, startEditor } from "./editor-start.mjs"
+import { electronActivateCommand, electronInstalled, electronWindowCommand } from "./electron-app.mjs"
 import { TAB_FIELDS, offlinePage, shellPage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -377,10 +378,18 @@ let lastLaunch = 0
  * instead of raising the first. So that path runs only while no window is
  * listening and no launch is already under way; a window that is up gets the
  * page over its event stream either way.
+ *
+ * The Electron window, when it is installed, comes first: `open` on it
+ * raises or launches it the same way.
  */
-function activateApp(deskUrl, { listening = 0 } = {}) {
+export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
+  }
+  if (electronInstalled(home)) {
+    const [cmd, argv] = electronActivateCommand(home)
+    exec(cmd, argv, done)
+    return true
   }
   if (shimInstalled()) {
     execFile("/usr/bin/open", shimOpenArgs(), done)
@@ -659,9 +668,17 @@ function createNameStore(file) {
  * the rest. A second Chrome run on the app's profile hands its command line to
  * the Chrome already running there, which opens the app on that URL in a new
  * window. Without the app shim (the `--app-window` fallback) it opens an app
- * window on the URL instead.
+ * window on the URL instead. The Electron window works the same way: a second
+ * run of its binary hands `--window=<url>` to the one running.
  */
-function openAppWindow(url) {
+export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {}) {
+  if (electronInstalled(home)) {
+    const [cmd, argv] = electronWindowCommand(url, home)
+    const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
+    child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
+    child.unref?.()
+    return { ok: true }
+  }
   if (!CHROME_BINARY || !fs.existsSync(CHROME_BINARY)) return { ok: false, error: "Chrome is not installed" }
   let args
   if (shimInstalled()) {
@@ -692,7 +709,8 @@ export async function createDeskServer({
   pickFolder: picker = pickFolder,
   activate = activateApp,
   // The app's Chrome command line, or null with no app running; and how to
-  // restart it. Both are replaced in tests.
+  // restart it. Both are replaced in tests. An Electron window is never
+  // restarted: no Chrome owns the app's profile, so the command is null.
   appChromeCommand = () => (shimInstalled() ? profileChromeCommand(chromeProfileDir()) : null),
   relaunch = relaunchApp,
   openWindow = openAppWindow,
@@ -834,7 +852,7 @@ export async function createDeskServer({
         // `editors` is every editor the start screen runs; the installer saves
         // them for resume before it restarts the desk (agent.mjs).
         startScreen: supervisor.snapshot(),
-        app: { installed: shimInstalled(), windows: openQueue.listening },
+        app: { installed: shimInstalled() || electronInstalled(), windows: openQueue.listening },
       })
     },
     "GET /api/editors": (_req, res) => sendJson(res, 200, { editors: normalizeEditors(listEditors()) }),

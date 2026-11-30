@@ -61,7 +61,7 @@ browser tab before you say it works.
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
 | `tools/` | generators (`build-icons`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
-| `desktop/mac/` | the Mac Dock app (LaunchAgent + Chrome web app) |
+| `desktop/mac/` | the Mac Dock app (LaunchAgent + Chrome web app, or the optional Electron window: `electron-app.mjs`, `electron-shell.mjs`) |
 | `launch/` | double-click launcher for a remote dev box |
 | `docs/` | user documentation |
 
