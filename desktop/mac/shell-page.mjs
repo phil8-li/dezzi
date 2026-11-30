@@ -451,6 +451,7 @@ export function shellPage({ repoRoot, version = null }) {
         if (r && r.status >= 500) return
         if (pendingNames.get(app) === name) pendingNames.delete(app)
         savePendingNames()
+        if (r && r.ok !== false) { tellHomes(); post({ t: "apps" }) }
         const body = r && r.ok !== false ? await r.json().catch(() => null) : null
         if (body && body.names && takeDeskNames(body.names)) render()
       }
@@ -1295,6 +1296,20 @@ export function shellPage({ repoRoot, version = null }) {
     }
   }
 
+  // Home's lists (runtime/start-screen-page.mjs, designlayer-desk:apps) follow
+  // an archive, a restore or a rename done in the desk: Home refreshed only
+  // after its own, and kept a tab-archived app under Running apps. Every Home
+  // tab in this window hears it; a peer window's hear it over the channel.
+  // A rename is told once the desk has it, or Home reads the old name back.
+  function tellHomes() {
+    for (const t of tabs) {
+      if (t.kind !== "home") continue
+      const f = frameOf(t.id)
+      const origin = frameOrigin(f)
+      if (origin) try { f.contentWindow.postMessage({ type: "designlayer-desk:apps" }, origin) } catch {}
+    }
+  }
+
   // Archive, from a tab's menu. The tab goes in every window once the start
   // screen has the archive, and the toast's Undo puts it back where it was,
   // on the page it was on.
@@ -1309,6 +1324,7 @@ export function shellPage({ repoRoot, version = null }) {
     const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
     markArchived(apps, true)
     post({ t: "archived", apps })
+    tellHomes()
     const filler = closeAppTabs(apps)
     const reopen = answer.stopped && answer.editor && typeof answer.editor.url === "string" ? answer.editor : null
     toast("Archived " + name + ".", 6000, { label: "Undo", name: "Undo archiving " + name, run: () => undoArchive({ key, apps, name, saved, index, filler, reopen }) })
@@ -1318,6 +1334,7 @@ export function shellPage({ repoRoot, version = null }) {
     if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
     markArchived(apps, false)
     post({ t: "restored", apps })
+    tellHomes()
     // The Home tab that stood in for the window's last tab goes again.
     if (filler && tabs.length === 1 && tabs[0].id === filler) removeTabs((x) => x.id === filler, { whenEmpty: "none" })
     const back = insertTab({ ...saved, stale: false }, index)
@@ -1351,6 +1368,7 @@ export function shellPage({ repoRoot, version = null }) {
     const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
     markArchived(apps, false)
     post({ t: "restored", apps })
+    tellHomes()
     const cur = tabs.find((x) => x.id === id)
     if (cur) followRestore(cur, answer.started)
     render()
@@ -2070,8 +2088,9 @@ export function shellPage({ repoRoot, version = null }) {
         setTimeout(() => { if (!isGone() && !leaving && !peers.has(w)) forget(w) }, 2000)
       } else if (m.t === "claimed" && typeof m.url === "string") dropTabsOn(m.url)
       else if (m.t === "names") { if (takeDeskNames(m.names)) render() }
-      else if (m.t === "archived" && Array.isArray(m.apps)) { markArchived(m.apps, true); closeAppTabs(m.apps) }
-      else if (m.t === "restored" && Array.isArray(m.apps)) { markArchived(m.apps, false); render() }
+      else if (m.t === "archived" && Array.isArray(m.apps)) { markArchived(m.apps, true); closeAppTabs(m.apps); tellHomes() }
+      else if (m.t === "restored" && Array.isArray(m.apps)) { markArchived(m.apps, false); render(); tellHomes() }
+      else if (m.t === "apps") tellHomes()
       else if (m.t === "reveal" && typeof m.url === "string") reveal(m.url)
       else if (m.t === "hover") hovered(m)
       else if (m.t === "adopt") adoptTab(m)

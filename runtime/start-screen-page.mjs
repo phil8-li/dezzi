@@ -1041,10 +1041,14 @@ async function restoreApp(app, reopen, button) {
   await refreshLists()
 }
 
-/** The three lists again, from the server, keeping the choice. */
-async function refreshLists() {
+/**
+ * The three lists again, from the server, keeping the choice. \`busy\` says,
+ * when the answer lands, that the person is in the middle of something the
+ * new rows would take away; the answer is then dropped.
+ */
+async function refreshLists(busy = () => false) {
   const data = await askServer("/api/apps", el.appsError)
-  if (!data) return
+  if (!data || busy()) return false
   const focused = document.activeElement
   const keep = focused && focused.closest ? focused.closest(".app-item") : null
   const keepKey = keep ? keep.dataset.key : null
@@ -1058,7 +1062,41 @@ async function refreshLists() {
     const again = [...listedRows()].find((row) => row.item.dataset.key === keepKey)
     if (again) again.item.querySelector(keepMore ? ".app-more" : ".app").focus()
   }
+  return true
 }
+
+/*
+ * The lists follow what was done elsewhere. An archive, an Undo, a restore or
+ * a rename from a tab's menu happens in the desk, not here, and this screen
+ * kept listing the app under Running apps until it acted itself. The desk
+ * says so (designlayer-desk:apps); a window or tab coming back says nothing,
+ * so focus and visibility ask too, at most once in REFRESH_GAP_MS. No poll:
+ * the screen asks only when something may have changed. A refresh gives way
+ * while the person is in a row's menu or renaming one, also when that began
+ * while the answer was out (a click into the frame focuses it, then opens a
+ * menu): new rows would leave the menu acting on a row that is gone.
+ */
+const REFRESH_GAP_MS = 1500
+let refreshedAt = Date.now()
+const listBusy = () => !el.menu.hidden || Boolean(document.querySelector(".app-rename"))
+async function refreshSoon(force) {
+  if (listBusy()) return
+  const now = Date.now()
+  if (!force && now - refreshedAt < REFRESH_GAP_MS) return
+  refreshedAt = now
+  // A dropped answer is no refresh: the next focus asks again.
+  if (!(await refreshLists(listBusy))) refreshedAt = 0
+}
+window.addEventListener("message", (event) => {
+  const data = event.data
+  if (!data || data.type !== "designlayer-desk:apps") return
+  if (!IN_DESK || event.origin !== deskOrigin()) return
+  refreshSoon(true)
+})
+window.addEventListener("focus", () => refreshSoon(false))
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshSoon(false)
+})
 
 /*
  * THE TOAST, one at a time, at the foot of the window: what an action did,

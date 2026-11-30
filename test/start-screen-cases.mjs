@@ -3586,6 +3586,78 @@ await check("Restore in Archived puts the app back and says so", async () => {
   }
 })
 
+/*
+ * An archive from a tab's menu happens in the desk. Home in the same window
+ * kept the app under Running apps until it acted itself, while the server
+ * already listed it as archived (and still running). The desk now says so,
+ * and a Home tab coming back to the front asks too, at most every 1.5 s.
+ */
+await check("Home's lists follow an archive done in the desk, and a Home tab coming back asks again", async () => {
+  let archivedNow = false
+  let slow = 0
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": async () => {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, slow))
+      return archivedNow ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7, running: true }] } : { apps: keyed, recent: [], archived: [] }
+    },
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    const ports = () => [...$("apps").children].map((item) => item.dataset.port)
+    const asked = () => dom.requests.filter((request) => request.path === "/api/apps").length
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(ports(), ["3000", "3001"])
+    archivedNow = true
+    // From anywhere but the desk, nothing is asked.
+    const said = (origin) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:apps" }, origin }))
+    const first = asked()
+    said("http://localhost:9999")
+    await settle()
+    assert.equal(asked(), first, "a message from another origin refreshed the lists")
+    said(DESK)
+    await settle()
+    assert.deepEqual(ports(), ["3001"], "the app archived in the desk is still under Running apps")
+    assert.equal($("archived-count").textContent, "1")
+    assert.equal($("archived-section").hidden, false)
+
+    // Back to the front: one ask per 1.5 s, however many focus events come.
+    archivedNow = false
+    const before = asked()
+    window.dispatchEvent(new window.Event("focus"))
+    await settle()
+    assert.equal(asked(), before, "a focus right after a refresh asked again")
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    window.dispatchEvent(new window.Event("focus"))
+    window.dispatchEvent(new window.Event("focus"))
+    window.document.dispatchEvent(new window.Event("visibilitychange"))
+    await settle()
+    assert.equal(asked(), before + 1)
+    assert.deepEqual(ports(), ["3000", "3001"], "an Undo done in the desk did not bring the app back")
+
+    // A row's menu keeps its row: no refresh while it is open, nor one that
+    // was out when it opened (a click into the frame focuses it first).
+    archivedNow = true
+    const more = $("apps").children[0].querySelector(".app-more")
+    more.click()
+    said(DESK)
+    await settle()
+    assert.deepEqual(ports(), ["3000", "3001"], "the lists changed under an open menu")
+    assert.equal($("row-menu").hidden, false)
+    more.click()
+    assert.equal($("row-menu").hidden, true)
+    slow = 60
+    said(DESK)
+    more.click()
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    assert.deepEqual(ports(), ["3000", "3001"], "an answer that landed under an open menu was taken")
+    assert.equal($("row-menu").hidden, false)
+  } finally {
+    dom.window.close()
+  }
+})
+
 app.close()
 for (const dir of temporary) fs.rmSync(dir, { recursive: true, force: true })
 fs.rmSync(SUITE_HOME, { recursive: true, force: true })

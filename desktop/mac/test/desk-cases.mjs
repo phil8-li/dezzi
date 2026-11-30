@@ -4261,6 +4261,11 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
       a.tab(label).dispatchEvent(new a.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
       return [...a.doc.querySelectorAll("#menu button")]
     }
+    // Home in this window lists the app too, and refreshed only after its own
+    // archive: it hears each archive and Undo done here.
+    const homeHeard = []
+    a.doc.querySelector('iframe[data-id="h1"]').contentWindow.postMessage = (message, origin) => homeHeard.push([JSON.parse(JSON.stringify(message)), origin])
+    const appsTold = () => homeHeard.filter(([message]) => message.type === "designlayer-desk:apps")
     const docs = menu("docs")
     assert.deepEqual(docs.slice(0, 3).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename app…", false], ["Archive app", true]], "an app the desk cannot name has nothing to archive")
     const items = menu("Checkout")
@@ -4269,6 +4274,8 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     await until(() => a.labels().length === 2)
     assert.deepEqual(archive.asks, [["/api/apps/archive", { key: SHOP_APP }]])
     assert.deepEqual(a.labels(), ["docs", "Home"])
+    assert.equal(appsTold().length, 1, "Home was not told of the archive")
+    assert.match(appsTold()[0][1], /^http:\/\/(localhost|127\.0\.0\.1):\d+$/)
     await until(() => b.labels()[0] === "Home")
     assert.deepEqual(b.labels(), ["Home"], "the other window kept the archived app's tab")
     const toast = a.doc.getElementById("toast"), undo = a.doc.getElementById("toastAction")
@@ -4285,6 +4292,7 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     undo.click()
     await until(() => a.labels().length === 3)
     assert.deepEqual(archive.asks[1], ["/api/apps/restore", { key: SHOP_APP }], "an editor the archive did not stop needs no reopen")
+    assert.equal(appsTold().length, 2, "Home was not told of the Undo")
     assert.deepEqual(a.labels(), ["Checkout", "docs", "Home"])
     assert.equal(a.selected(), "Checkout")
     assert.ok(a.frames().includes("http://localhost:4101/#/cart"), "the tab came back on another page")
@@ -4509,10 +4517,14 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
   })
   try {
     const rename = (body) => ({ type: "designlayer-desk:rename", ...body })
+    const homeHeard = []
+    d.frame("h1").contentWindow.postMessage = (message) => homeHeard.push(message.type)
     d.say("h1", rename({ app: SHOP_APP, name: "Checkout", folder: "shop" }), "http://localhost:3455")
     assert.deepEqual(d.labels(), ["Home", "Checkout"])
     await until(() => puts.length === 1)
     assert.deepEqual(puts, [{ app: SHOP_APP, name: "Checkout" }])
+    // Home reads names from the server, so it is told once the desk has the name.
+    await until(() => homeHeard.includes("designlayer-desk:apps"))
     // Not from an editor's frame, nor from another origin in the Home tab.
     d.say("a", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:4101")
     d.say("h1", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:9999")

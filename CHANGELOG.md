@@ -222,6 +222,9 @@ release announcement.
 
 ### Fixed
 
+- In the Mac app, Home's lists follow an **Archive app**, its **Undo**, a
+  **Restore** or a rename done from a tab's menu in the same or another window.
+  Home kept such an app under Running apps until it acted itself.
 - The toolbar no longer sits under the inspector in a narrow window. Below
   about 860px wide, most loads left its last controls behind the panel until
   the window was resized.
