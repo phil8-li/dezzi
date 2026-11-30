@@ -1297,6 +1297,79 @@ await check("a folder without git has no repository line", async () => {
   }
 })
 
+await check("a follow-up reuses the warm session: resume asks its own prompt in the session that asked, and the cold prompt anywhere else (D8)", async () => {
+  const runs = registry()
+  const root = repo()
+  try {
+    const asked = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "first brief" }))
+    assert.equal(asked.state, "done", asked.message)
+    assert.equal(asked.resumed, false)
+    const resume = { sessionId: asked.sessionId, runId: asked.id, prompt: "only the answer" }
+    const warm = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", resume }))
+    assert.equal(warm.state, "done", warm.message)
+    assert.equal(warm.sessionId, asked.sessionId, "the same agent session")
+    assert.equal(warm.agentPid, asked.agentPid, "the same agent process")
+    assert.equal(warm.resumed, true)
+    assert.equal(warm.text, "ok: only the answer", "the warm session is asked only the answer")
+    // A session that is not the one that asked gets the whole brief.
+    const cold = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", newSession: true, resume: { ...resume, runId: warm.id } }))
+    assert.notEqual(cold.sessionId, asked.sessionId)
+    assert.equal(cold.resumed, false)
+    assert.equal(cold.text, "ok: brief plus answer")
+    assert.throws(() => runs.start({ projectRoot: root, agentId: "fake", prompt: "x", resume: { sessionId: "", runId: "r", prompt: "y" } }), /resume must be/)
+    assert.throws(() => runs.start({ projectRoot: root, agentId: "fake", prompt: "x", resume: { sessionId: "s", prompt: "y" } }), /resume must be/, "a resume names the run that asked")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("a follow-up after another change's turn in the same warm session gets a new session and the cold prompt (D8)", async () => {
+  const runs = registry()
+  const root = repo()
+  try {
+    const asked = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "first brief" }))
+    const between = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "another change" }))
+    assert.equal(between.sessionId, asked.sessionId, "the other change ran in the session that asked")
+    const next = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", resume: { sessionId: asked.sessionId, runId: asked.id, prompt: "only the answer" } }))
+    assert.equal(next.agentPid, asked.agentPid, "the same warm process")
+    assert.notEqual(next.sessionId, asked.sessionId, "but not the session another change used since")
+    assert.equal(next.resumed, false)
+    assert.equal(next.text, "ok: brief plus answer")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("a follow-up whose agent quit starts a new process and asks the cold prompt, even when the new session reuses the old id (D8)", async () => {
+  const runs = registry({ idleMs: 50 })
+  const root = repo()
+  try {
+    const asked = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "first brief" }))
+    await untilDead(asked.agentPid)
+    const next = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "brief plus answer", resume: { sessionId: asked.sessionId, runId: asked.id, prompt: "only the answer" } }))
+    assert.notEqual(next.agentPid, asked.agentPid)
+    assert.equal(next.sessionId, asked.sessionId, "the fake agent numbers sessions per process, so the id comes back")
+    assert.equal(next.resumed, false, "a session opened for this run is not the one that asked")
+    assert.equal(next.text, "ok: brief plus answer")
+  } finally {
+    await runs.close()
+  }
+})
+
+await check("lastWords is what the agent said after its last tool call, never before it (D8)", async () => {
+  const runs = registry()
+  const root = repo()
+  try {
+    const spoke = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ say: "Question: Before the edit?" }, { write: "page.tsx", content: "<h1>Bye</h1>\n" }, { say: "Changed the title." }) }))
+    assert.equal(spoke.lastWords, "Changed the title.")
+    const silent = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: steps({ say: "Question: Before the edit?" }, { write: "page.tsx", content: "<h1>Hi</h1>\n" }) }))
+    assert.equal(silent.lastWords, "", "a turn that ends on a tool call said nothing after it")
+    assert.ok(silent.text.includes("Question: Before the edit?"), "the log keeps every word")
+  } finally {
+    await runs.close()
+  }
+})
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exitCode = failed ? 1 : 0

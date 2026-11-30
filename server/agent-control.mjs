@@ -136,6 +136,18 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       return payload && typeof payload.ok === "boolean" ? payload : { ok: false, message: HUB_SILENT }
     },
 
+    /** Answers the agent's "Question:" with one line; a follow-up run starts under the same change. */
+    async reply(runId, text) {
+      if (!viaHub) return service ? service.reply(runId, projectRoot, text) : { ok: false, message: "That run is not known here." }
+      const { status, payload } = await hub("POST", "api/agent/reply", { id: runId, text, projectRoot })
+      if (payload && typeof payload.ok === "boolean") return status === 400 || status === 429 ? { ...payload, status } : payload
+      // The start screen reads at most 16 KB of a body: such an answer is far
+      // past the limit the service would have named.
+      if (status === 413) return { ok: false, status: 400, message: "Keep the answer under 2000 characters." }
+      // An older start screen has no such route.
+      return { ok: false, message: HUB_SILENT }
+    },
+
     async undo(runId, partial) {
       if (!viaHub) {
         return service ? service.undo(runId, projectRoot, { partial }) : { ok: false, status: 404, reason: "no-checkpoint", message: "That run is not known here.", restored: [] }

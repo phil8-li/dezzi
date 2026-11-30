@@ -442,6 +442,22 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     sendJson(res, 200, await control.answer(body.id, body.requestId, optionId))
     return true
   }
+  if (rest === "/agent/run/reply" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    if (typeof body.id !== "string" || !RUN_ID.test(body.id) || typeof body.text !== "string") {
+      sendJson(res, 200, { ok: false, message: "That run is not known here." })
+      return true
+    }
+    // Far past the service's own limit, and past what the start screen reads:
+    // refused here, so both placements answer alike.
+    if (body.text.length > 8_000) {
+      sendJson(res, 400, { ok: false, message: "Keep the answer under 2000 characters." })
+      return true
+    }
+    const { status = 200, ...answer } = await control.reply(body.id, body.text)
+    sendJson(res, status, answer)
+    return true
+  }
   if (rest === "/agent/run/undo" && req.method === "POST") {
     const body = (await readJsonBody(req)) ?? {}
     const { status = 200, ...answer } = await control.undo(runIdOf(body.id), body.partial === true)

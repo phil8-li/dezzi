@@ -27,14 +27,14 @@
       "why": "Limit 3: no new tab. Two at HEAD and today."
     },
     "editorRoutes": {
-      "max": 37,
+      "max": 38,
       "what": "distinct editor route paths in server/routes.mjs",
-      "why": "Limit 5: no route without a caller. 26 at HEAD; the agent run, source locate, changes and MCP App host routes brought it to 37, each with a caller (POST /host/commands is called by DesignLayer's own MCP endpoint, server/mcp-app.mjs)."
+      "why": "Limit 5: no route without a caller. 26 at HEAD; the agent run, source locate, changes and MCP App host routes brought it to 37, each with a caller (POST /host/commands is called by DesignLayer's own MCP endpoint, server/mcp-app.mjs). Decision set D8 adds POST /agent/run/reply (38), called by the run card's answer field (src/annotations/agent-run.ts replyToRun)."
     },
     "hubRoutes": {
-      "max": 23,
+      "max": 24,
       "what": "METHOD /path keys in the start screen's route table, runtime/start-screen.mjs",
-      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller."
+      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller. Decision set D8 adds POST /api/agent/reply (24), called by an editor's relay (server/agent-control.mjs reply)."
     }
   }
 }

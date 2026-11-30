@@ -41,7 +41,11 @@
  *     second start for the same root waits its turn in order. Different roots
  *     run side by side, up to `maxConcurrent`.
  *   - The agent process and its session stay warm per (root, agent) between
- *     runs and close after `idleMs`. `newSession: true`, different
+ *     runs and close after `idleMs`. A run given `resume` { sessionId, runId,
+ *     prompt } (a reply to the agent's question) is asked `resume.prompt` only
+ *     when that session is still the warm one AND its last turn was run
+ *     `runId`; otherwise it gets a new session and its own `prompt` (or
+ *     `mcpPrompt`). The view's `resumed` says which. `newSession: true`, different
  *     `mcpServers`, or a different permission policy starts a fresh session on
  *     the same process. An agent that exited is started again on the next run.
  *   - The agent's environment is the registry's `env` without `GIT_*` (which
@@ -103,13 +107,15 @@
  *
  *   createAgentRuns(options) → registry
  *   registry.start({ projectRoot, agentId, prompt, changeId?, app?, mcpServers?,
- *                    newSession?, permission?, mcpPrompt? })  → runId   (throws on bad input)
+ *                    newSession?, permission?, mcpPrompt?, resume? })  → runId   (throws on bad input)
  *   registry.stop(runId)                          → boolean (false when final/unknown)
  *   registry.answerPermission(runId, requestId, optionId | null) → boolean
  *                                                   (null answers "cancelled")
  *   registry.undo(runId, { partial?, projectRoot? }) → Promise<undo result of run-checkpoint>
  *                                                   (projectRoot: required for a run no
  *                                                    longer in memory)
+ *   registry.undoChain(runIds, { partial?, projectRoot? }) → the same, plus `undone` ids
+ *                                                   (oldest first; one lock, folded into one undoRun)
  *   registry.get(runId) → view | null;  registry.list({ projectRoot? }) → views, newest first
  *   registry.subscribe(listener) → unsubscribe;   listener(view) after every change
  *   registry.agents() → detectAgents rows (or the injected table)
@@ -124,7 +130,8 @@
  * { status, reason, files, restored }, repo { name, branch } | null (read at
  * start), lines { added, removed } | null and proof { lines, moreLines,
  * moreFiles } | null (from the checkpoint, once it is ready), sessionId,
- * agentPid, stopping, createdAt, startedAt, endedAt, durationMs }.
+ * resumed, lastWords (what the agent said after its last tool call), agentPid,
+ * stopping, createdAt, startedAt, endedAt, durationMs }.
  */
 
 import crypto from "node:crypto"
@@ -133,7 +140,8 @@ import path from "node:path"
 
 import { createAcpClient } from "./acp-client.mjs"
 import { detectAgents, findAgent } from "./agent-catalog.mjs"
-import { discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, takeSnapshot, undoRun } from "./run-checkpoint.mjs"
+import { writeFileAtomic } from "./state-dir.mjs"
+import { checkpointDir, discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, safeProjectPath, takeSnapshot, undoRun } from "./run-checkpoint.mjs"
 
 export const RUN_STATES = Object.freeze(["queued", "starting", "working", "permission", "done", "failed", "stopped", "needs-sign-in"])
 export const FINAL_STATES = Object.freeze(["done", "failed", "stopped", "needs-sign-in"])
@@ -173,6 +181,106 @@ const PRIVATE_ENV = /^(GIT_|DESIGNLAYER_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSI
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 const isFinal = (state) => FINAL_STATES.includes(state)
+
+/** A checkpoint side ("before" or "after") as one shape: gone, or a file's hash and executable bit. */
+function savedState(file, side) {
+  const saved = file?.[side]
+  if (!saved?.exists) return { exists: false }
+  if (side === "after") return { exists: true, sha256: saved.sha256, executable: typeof saved.executable === "boolean" ? saved.executable : null }
+  const digest = /^blobs\/([0-9a-f]{64})$/.exec(String(saved.blob ?? ""))?.[1]
+  return digest ? { exists: true, sha256: digest, executable: saved.mode === "100755" } : { other: "was not saved" }
+}
+
+function sameState(found, wanted) {
+  if (found.other || wanted.other) return false
+  if (!wanted.exists) return !found.exists
+  return Boolean(found.exists) && found.sha256 === wanted.sha256 && (typeof wanted.executable !== "boolean" || typeof found.executable !== "boolean" || found.executable === wanted.executable)
+}
+
+const looksLikeEntry = (file) => Boolean(file) && typeof file.path === "string" && typeof file.before?.exists === "boolean" && typeof file.after?.exists === "boolean"
+
+/*
+ * A chain of checkpoints (oldest first) folded into ONE checkpoint, so
+ * undoRun puts it back with its own checks, all of them before any write:
+ * each path goes back to the oldest run's copy, checked against what the
+ * newest run that touched it left. Where an older run's result is not what
+ * the next run found (the designer edited in between), the path is checked
+ * against the older result instead, which the disk no longer holds: it stays
+ * as it is, and a strict undo refuses. A file some run could not save keeps
+ * that run's reason. Answers `{ files, blobs: Map<digest, source> }`, or
+ * null for a checkpoint too damaged to read.
+ */
+function foldChain(records) {
+  const byPath = new Map()
+  for (const { id, record } of records) {
+    const done = new Set(Array.isArray(record.undoing?.done) ? record.undoing.done : [])
+    const paths = new Set()
+    for (const file of record.files) {
+      if (!looksLikeEntry(file) || paths.has(file.path)) return null
+      paths.add(file.path)
+      if (!byPath.has(file.path)) byPath.set(file.path, [])
+      // A path an earlier undo already put back is left as it was before.
+      byPath.get(file.path).push({ id, file, left: done.has(file.path) ? savedState(file, "before") : savedState(file, "after") })
+    }
+  }
+  const files = []
+  const blobs = new Map()
+  for (const [where, touches] of byPath) {
+    const first = touches[0].file
+    const unsaved = touches.find(({ file }) => !file.undoable)
+    if (unsaved) {
+      const last = touches.at(-1).file.after
+      if (first.before.exists || last.exists) files.push({ path: where, change: !first.before.exists ? "created" : last.exists ? "modified" : "deleted", undoable: false, reason: unsaved.file.reason ?? "not-saved", before: first.before, after: last })
+      continue
+    }
+    let left = touches[0].left
+    for (const { file, left: next } of touches.slice(1)) {
+      if (!sameState(left, savedState(file, "before"))) break
+      left = next
+    }
+    if (left.other) left = { exists: true, sha256: "0".repeat(64) }
+    if (!first.before.exists && !left.exists) continue
+    const after = left.exists ? { exists: true, sha256: left.sha256, ...(typeof left.executable === "boolean" ? { executable: left.executable } : {}) } : { exists: false }
+    files.push({ path: where, change: !first.before.exists ? "created" : after.exists ? "modified" : "deleted", undoable: true, before: first.before, after })
+    const digest = /^blobs\/([0-9a-f]{64})$/.exec(String(first.before.blob ?? ""))?.[1]
+    if (first.before.exists && digest) blobs.set(digest, path.join(checkpointDir(touches[0].id), "blobs", digest))
+  }
+  return { files, blobs }
+}
+
+/** The folded checkpoint of a chain, written beside the runs' own; its id follows from theirs, so a stopped undo resumes. */
+function writeFold(ids, root, fold) {
+  const id = `chain_${crypto.createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 32)}`
+  const dir = checkpointDir(id)
+  const old = readCheckpoint(id)
+  if (old?.undoing && old.projectRoot === root && JSON.stringify(old.chain) === JSON.stringify(ids)) return id
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(path.join(dir, "blobs"), { recursive: true, mode: 0o700 })
+  for (const [digest, source] of fold.blobs) {
+    // A missing or damaged copy stays missing or damaged: undoRun refuses it.
+    try {
+      fs.linkSync(source, path.join(dir, "blobs", digest))
+    } catch {
+      try {
+        fs.copyFileSync(source, path.join(dir, "blobs", digest))
+      } catch {
+        /* undoRun reports the saved copy as missing */
+      }
+    }
+  }
+  // createdAt 0: the first a prune of this project drops, never a real run.
+  writeFileAtomic(path.join(dir, "checkpoint.json"), `${JSON.stringify({ version: 2, runId: id, projectRoot: root, createdAt: 0, chain: ids, files: fold.files, undoneAt: null }, null, 2)}\n`, { mode: 0o600 })
+  return id
+}
+
+/** Marks a run of a chain undone, as undoRun marks its own run. */
+function markUndone(id, restored) {
+  const record = readCheckpoint(id)
+  if (!record) return
+  const { undoing, ...rest } = record
+  const mine = new Set(record.files.map((file) => file?.path))
+  writeFileAtomic(path.join(checkpointDir(id), "checkpoint.json"), `${JSON.stringify({ ...rest, undoneAt: Date.now(), restored: restored.filter((item) => mine.has(item)) }, null, 2)}\n`, { mode: 0o600 })
+}
 
 /** The refusal start() throws when the line of waiting runs is full: `code` "queue-full" and a `next` step. */
 function queueFull(message, next) {
@@ -463,6 +571,8 @@ export function createAgentRuns({
     if (!call) {
       call = { id: update.id, title: "", kind: "other", status: "pending", locations: [], diffs: [] }
       run.toolCalls.push(call)
+      // Words said before a tool call are not the agent's last message.
+      run.lastWords = ""
       if (run.toolCalls.length > MAX_TOOL_CALLS) run.toolCalls.shift()
     }
     // An empty title does not erase a known one: CloudCode ends an MCP call
@@ -537,6 +647,7 @@ export function createAgentRuns({
     switch (event.kind) {
       case "message":
         run.text = (run.text + event.text).slice(-textLimit)
+        run.lastWords = (run.lastWords + event.text).slice(-textLimit)
         break
       case "thought":
         run.thought = (run.thought + event.text).slice(-THOUGHT_LIMIT)
@@ -709,7 +820,7 @@ export function createAgentRuns({
       entry = null
     }
     if (!entry) {
-      entry = { key, runId: run.id, client: null, sessionId: null, mcpKey: null, policy: null, modes: null, currentModeId: null, idleTimer: null }
+      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, mcpKey: null, policy: null, modes: null, currentModeId: null, idleTimer: null }
       const holder = entry
       entry.client = createAcpClient({
         command: agent.path,
@@ -747,7 +858,12 @@ export function createAgentRuns({
     run.mcp = mcpServers.length > 0
     if (run.mcp && state.mcpPrompt) state.prompt = state.mcpPrompt
     const mcpKey = JSON.stringify(mcpServers)
-    if (!entry.sessionId || state.newSession || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
+    // A reply goes on only in the session that asked, and only if no other
+    // turn came between: that session holds the brief and nothing newer.
+    const resumable = Boolean(state.resume && entry.sessionId === state.resume.sessionId && entry.lastRunId === state.resume.runId)
+    let opened = false
+    if (!entry.sessionId || state.newSession || entry.mcpKey !== mcpKey || entry.policy !== run.policy || (state.resume && !resumable)) {
+      opened = true
       const session = await entry.client.newSession({ cwd: run.projectRoot, mcpServers })
       if (!session.ok) return session
       entry.sessionId = session.sessionId
@@ -755,6 +871,11 @@ export function createAgentRuns({
       entry.policy = run.policy
       entry.modes = session.modes
       entry.currentModeId = session.modes?.currentModeId ?? null
+    }
+    // A session opened here (a restarted agent may reuse an id) is not it.
+    if (resumable && !opened) {
+      state.prompt = state.resume.prompt
+      run.resumed = true
     }
     run.sessionId = entry.sessionId
     return { ok: true, entry }
@@ -975,6 +1096,7 @@ export function createAgentRuns({
     if (!turn.ok) entry.sessionId = null
     if (entry.client.alive && !closed) {
       entry.runId = null
+      entry.lastRunId = run.id
       entry.idleSince = Date.now()
       clearTimeout(entry.idleTimer)
       entry.idleTimer = setTimeout(() => dropEntry(entry), idleMs)
@@ -1051,7 +1173,7 @@ export function createAgentRuns({
   }
 
   return {
-    start({ projectRoot, agentId, prompt, changeId = null, app = null, mcpServers = [], newSession = false, permission = "edits", mcpPrompt = null } = {}) {
+    start({ projectRoot, agentId, prompt, changeId = null, app = null, mcpServers = [], newSession = false, permission = "edits", mcpPrompt = null, resume = null } = {}) {
       if (closed) throw new Error("The run registry is closed.")
       if (typeof projectRoot !== "string" || !projectRoot) throw new TypeError("start: projectRoot is required")
       const root = nativeRoot(projectRoot)
@@ -1059,6 +1181,9 @@ export function createAgentRuns({
       if (typeof prompt !== "string" || !prompt.trim()) throw new TypeError("start: prompt is required")
       if (mcpPrompt !== null && (typeof mcpPrompt !== "string" || !mcpPrompt.trim())) throw new TypeError("start: mcpPrompt must be a non-empty string")
       if (!PERMISSION_POLICIES.includes(permission)) throw new TypeError(`start: permission must be one of ${PERMISSION_POLICIES.join(", ")}`)
+      if (resume !== null && [resume?.sessionId, resume?.runId, resume?.prompt].some((value) => typeof value !== "string" || !value.trim())) {
+        throw new TypeError("start: resume must be { sessionId, runId, prompt } strings")
+      }
       const servers = checkMcpServers(mcpServers)
       const known = agents ? agents.some((agent) => agent.id === agentId) : detectAgents({ env, extraDirs }).some((agent) => agent.id === agentId)
       if (!known) throw new TypeError(`start: unknown agent ${agentId}`)
@@ -1086,6 +1211,7 @@ export function createAgentRuns({
         detail: null,
         stopReason: null,
         text: "",
+        lastWords: "",
         thought: "",
         toolCalls: [],
         plan: null,
@@ -1101,6 +1227,7 @@ export function createAgentRuns({
         filesSource: null,
         checkpoint: { status: "pending", reason: null, files: null },
         sessionId: null,
+        resumed: false,
         agentPid: null,
         stopping: false,
         createdAt: Date.now(),
@@ -1114,6 +1241,7 @@ export function createAgentRuns({
         mcpPrompt,
         mcpServers: servers,
         newSession: Boolean(newSession),
+        resume: resume ? { sessionId: resume.sessionId, runId: resume.runId, prompt: resume.prompt } : null,
         abort: null,
         entry: null,
         maxTimer: null,
@@ -1168,6 +1296,72 @@ export function createAgentRuns({
           emit(run)
         }
         return result
+      } finally {
+        undoingRoots.delete(root)
+        pump()
+      }
+    },
+
+    /*
+     * Undo of several runs of one change (decision set D8), `runIds` oldest
+     * first, put back newest first. The project stays locked for the whole
+     * chain, so no queued run starts on a half-undone tree, and the queue
+     * moves once, at the end. The chain is folded into one checkpoint
+     * (`foldChain`) and put back by undoRun, so a strict undo makes every
+     * check undoRun makes, for every run, before it writes anything. Runs the
+     * registry no longer holds are read from their checkpoints.
+     */
+    async undoChain(runIds, { partial = false, projectRoot = null } = {}) {
+      const ids = Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string" && id) : []
+      const named = typeof projectRoot === "string" && projectRoot ? nativeRoot(projectRoot) : null
+      if (ids.length === 0) return { ok: true, restored: [], skipped: [], undone: [] }
+      for (const id of ids) {
+        const run = runs.get(id)
+        if (run && !isFinal(run.state)) return { ok: false, reason: "running", message: "This run is still going; stop it first.", restored: [] }
+        if (run && named && named !== run.projectRoot) return { ok: false, reason: "project-missing", message: "This run belongs to another project folder.", restored: [] }
+      }
+      const root = runs.get(ids.at(-1))?.projectRoot ?? named
+      if (!root) return { ok: false, reason: "no-checkpoint", message: "This run is not known here; name its project folder to undo it.", restored: [] }
+      const records = ids.map((id) => ({ id, record: readCheckpoint(id) }))
+      if (records.some(({ record }) => !record)) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is gone, so nothing was undone.", restored: [] }
+      if (records.some(({ record }) => record.projectRoot !== root)) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
+      if (activeRoots.has(root) || undoingRoots.has(root)) {
+        return { ok: false, reason: "busy", message: "An agent is working in this project; undo when it finishes.", restored: [] }
+      }
+      undoingRoots.add(root)
+      const open = records.filter(({ record }) => !record.undoneAt)
+      const settle = (id, restored) => {
+        const run = runs.get(id)
+        if (run) {
+          run.checkpoint = { ...run.checkpoint, status: "undone", restored }
+          emit(run)
+        }
+      }
+      try {
+        if (open.length <= 1) {
+          if (!open.length) return { ok: true, restored: [], skipped: [], undone: [] }
+          const result = await undoRun(open[0].id, { partial, projectRoot: root })
+          if (!result.ok) return { ...result, undone: [] }
+          settle(open[0].id, result.restored)
+          return { ...result, undone: [open[0].id] }
+        }
+        const fold = foldChain(open)
+        if (!fold) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is damaged, so nothing was undone.", restored: [] }
+        const foldId = writeFold(open.map(({ id }) => id), root, fold)
+        const result = await undoRun(foldId, { partial, projectRoot: root })
+        // One that stopped part way keeps its record, so undoing again resumes it.
+        if (!result.ok) {
+          if (result.reason !== "failed") fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+          return { ...result, undone: [] }
+        }
+        for (const { id, record } of open) {
+          markUndone(id, result.restored)
+          settle(id, result.restored.filter((item) => record.files.some((file) => file?.path === item)))
+        }
+        fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+        return { ...result, undone: open.map(({ id }) => id) }
+      } catch (error) {
+        return { ok: false, reason: "failed", message: `The undo stopped: ${error?.message ?? error}`, restored: [] }
       } finally {
         undoingRoots.delete(root)
         pump()

@@ -244,6 +244,38 @@ await check("a permission asked under ask is answered over HTTP; an option not o
   await app.post("/agent/run/undo", { id: body.runId })
 })
 
+async function asking(app, changeId, notRun = null) {
+  return until(async () => {
+    const { body } = await app.get(`/changes?ids=${changeId}`)
+    const view = body.changes[0]
+    return view.run && view.run.id !== notRun && view.run.state === "done" && view.run.question && view.run.undo !== "saving" ? view : null
+  }, `change ${changeId} to ask`)
+}
+
+await check("a done run's Question: is answered over HTTP: a follow-up run under the same change; a bad body, an empty or a huge answer is refused (D8)", async () => {
+  runControl(root, { script: [{ say: "Changed nothing yet.\nQuestion: Which blue?" }] })
+  const { body } = await app.post("/agent", SEND)
+  const asked = await asking(app, body.changeId)
+  assert.equal(asked.run.question, "Which blue?")
+  assert.equal(asked.state, "working", "the change waits for the answer")
+  assert.equal((await app.post("/agent/run/reply", { id: body.runId })).body.ok, false, "no text")
+  assert.equal((await app.post("/agent/run/reply", { id: "../x", text: "y" })).body.ok, false, "a bad id")
+  const empty = await app.post("/agent/run/reply", { id: body.runId, text: " " })
+  assert.equal(empty.status, 400)
+  assert.equal(empty.body.message, "Write an answer first.")
+  const huge = await app.post("/agent/run/reply", { id: body.runId, text: "x".repeat(9_000) })
+  assert.deepEqual([huge.status, huge.body.message], [400, "Keep the answer under 2000 characters."])
+  const replied = await app.post("/agent/run/reply", { id: body.runId, text: "The brand one." })
+  assert.equal(replied.status, 200)
+  assert.equal(replied.body.ok, true, replied.body.message)
+  assert.equal(replied.body.changeId, body.changeId)
+  assert.match(replied.body.runId, /^run_/)
+  // The fake agent asks again; the change now carries the follow-up run.
+  const after = await asking(app, body.changeId, body.runId)
+  assert.equal(after.run.id, replied.body.runId)
+  await app.post("/agent/run/undo", { id: replied.body.runId })
+})
+
 await check("every refusal of 3.2: unknown agent and policy are 400, an agent not installed and an empty send are sentences", async () => {
   runControl(root)
   const unknown = await app.post("/agent", { ...SEND, agentId: "bash -c id" })

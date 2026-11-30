@@ -18,6 +18,7 @@
  *
  *   change resolved or rejected by the agent         left as it is
  *   change gone from the queue (evicted, moved)      skipped
+ *   done, its last line a "Question:" (D8, below)    left "taken": the change waits for the answer
  *   done, end_turn / other                           resolved applied, summary = the agent's
  *                                                    last message as plain text (600 chars),
  *                                                    or "{Agent} finished."
@@ -48,6 +49,8 @@
  *   service.runLog(runId, projectRoot)               → the 3.4 view, or null (unknown here)
  *   service.stop(runId, projectRoot)                 → { ok } | { ok: false, message }
  *   service.answer(runId, projectRoot, requestId, optionId|null) → { ok } | { ok: false, message }
+ *   service.reply(runId, projectRoot, text)          → Promise<{ ok, changeId, runId, agentName }
+ *                                                               | { ok: false, message, status? }>
  *   service.undo(runId, projectRoot, { partial })    → Promise<the 3.7 answer>
  *   service.pids()                                   → agent pids still running
  *   service.close({ immediate })                     → Promise; `immediate` kills synchronously
@@ -57,6 +60,25 @@
  *
  * Views carry no absolute path, no environment, no pid and no session id. A
  * run of another project folder is unknown to every call that names a root.
+ *
+ * ## A question, and the reply (decision set D8)
+ *
+ * The run rules let an agent that cannot finish without the designer end its
+ * turn on one line that starts with "Question:". Only the LAST non-empty line
+ * of what it said after its last tool call counts, outside code fences and
+ * quotes, and only for a run that ended done (not on a limit, a refusal or a
+ * cancel) with its change still open. Such a run does not settle the change:
+ * it stays "taken", and the run view's `question` holds the line until the
+ * designer answers, the change settles some other way, or Undo puts the
+ * run's files back (then the change is settled rejected, "Undone.").
+ *
+ * `reply` answers it with a follow-up run under the same change, an ordinary
+ * run with the same agent and policy. It is asked only the answer (quoted)
+ * and the rules in the session that asked, when that agent is still warm and
+ * its last turn was the asking run; anywhere else, the first brief plus every
+ * question and answer of the change. The follow-up settles the change as any
+ * run does. The change's runs form one chain: the newest run's view lists
+ * every file the chain changed, and its Undo puts the runs back newest first.
  */
 
 import { execFile } from "node:child_process"
@@ -67,7 +89,7 @@ import { FINAL_STATES, PERMISSION_POLICIES, createAgentRuns } from "./agent-runs
 import { KNOWN_AGENTS } from "./agent-catalog.mjs"
 import { nativeRoot } from "./run-checkpoint.mjs"
 import { changeStateView } from "../server/handoff.mjs"
-import { runPromptFor } from "../server/mcp.mjs"
+import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/mcp.mjs"
 
 export const RUN_MCP_SERVER = "designlayer-run"
 /** R10: a brief larger than this is cut before it reaches the agent. */
@@ -77,6 +99,10 @@ const MESSAGE_LIMIT = 300
 const ACTIVITY_LIMIT = 120
 const TITLE_LIMIT = 200
 const SUMMARY_LIMIT = 600
+const QUESTION_LIMIT = 300
+const REPLY_LIMIT = 2_000
+/** A line that starts with "Question:", a list mark and emphasis around the word allowed; never a quote. */
+const QUESTION_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?Question:(?:\*\*|__)?\s*(.+?)\s*$/i
 const TEXT_LIMIT = 8_000
 const MAX_FILES = 50
 const MAX_STEPS = 200
@@ -324,7 +350,11 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   let registry = null
   let registryPromise = null
   let closed = false
-  /** changeId → { runId, root, roots, settled } */
+  /**
+   * changeId → { runId, root, roots, settled, ask: { request, brief },
+   *              chain: [runId, …] oldest first, asking: { runId, question } | null,
+   *              exchanges: [{ question, answer }, …] }
+   */
   const byChange = new Map()
   /** runId → changeId */
   const byRun = new Map()
@@ -357,6 +387,15 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (FINAL_STATES.includes(view.state)) {
         settle(view)
         forgetEvicted()
+        // The registry lets the oldest run go just after it says a run is
+        // final, so look again once that has happened.
+        queueMicrotask(() => {
+          try {
+            forgetEvicted()
+          } catch (error) {
+            log(`[designlayer] could not forget old runs: ${error?.message ?? error}`)
+          }
+        })
       }
     } catch (error) {
       log(`[designlayer] could not settle run ${view?.id}: ${error?.message ?? error}`)
@@ -366,8 +405,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   /*
    * The registry keeps the last `keepFinished` finished runs; what it no
    * longer holds is dropped here too, or these maps grew by one entry per
-   * run for the life of the start screen. A change that loses its run is
-   * answered from the queue alone, as a change no run owns.
+   * run for the life of the start screen. A change that loses its newest
+   * run is answered from the queue alone, as a change no run owns; one whose
+   * question still waits is closed first, or it stayed "taken" with no card
+   * to answer it. An older run of a chain lives on in the change's views.
    */
   function forgetEvicted() {
     if (!registry) return
@@ -375,7 +416,12 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (registry.get(runId)) continue
       byRun.delete(runId)
       marks.delete(runId)
-      if (byChange.get(changeId)?.runId === runId) byChange.delete(changeId)
+      const owned = byChange.get(changeId)
+      if (owned?.runId !== runId) continue
+      if (owned.asking && queue.get(changeId)?.status === "taken") {
+        queue.resolve(changeId, { resolution: "rejected", summary: "Not answered: the run that asked is too old to go on." })
+      }
+      byChange.delete(changeId)
     }
     for (const runId of marks.keys()) if (!byRun.has(runId) && !registry.get(runId)) marks.delete(runId)
   }
@@ -389,12 +435,21 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   function settle(view) {
     const changeId = byRun.get(view.id)
     const owned = changeId ? byChange.get(changeId) : null
+    // A change keeps the last view of each of its runs, so its chain still
+    // shows and undoes once the registry lets an older run go.
+    if (owned?.chain?.includes(view.id)) owned.views.set(view.id, view)
     if (!owned || owned.settled) return
     owned.settled = true
     const entry = queue.get(changeId)
     if (!entry) return
     if (entry.status === "resolved" || entry.status === "rejected") return
     if (view.state === "done" && !LIMIT_STOPS.has(view.stopReason)) {
+      // An agent that ends on a question has not finished: the change waits.
+      const question = questionAt(view, rootsOf(view))
+      if (question) {
+        owned.asking = { runId: view.id, question }
+        return
+      }
       const said = lastMessage(view)
       queue.resolve(changeId, { resolution: "applied", summary: said ? said.slice(0, SUMMARY_LIMIT) : `${view.agentName} finished.` })
       return
@@ -516,10 +571,92 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     return { lines, moreLines: more(view.proof.moreLines), moreFiles: more(view.proof.moreFiles) }
   }
 
+  /*
+   * The agent's question, when the LAST non-empty line of what it said after
+   * its last tool call starts with "Question:": fenced code and quoted lines
+   * are not its words to the designer, and an earlier line is not its last.
+   */
+  function questionAt(view, roots) {
+    if (view.state !== "done" || LIMIT_STOPS.has(view.stopReason)) return null
+    // A fenced block is code, not words: one after the question means the
+    // question was not the last line, and a fence left open runs to the end.
+    let fence = null
+    let last = ""
+    for (const line of String(view.lastWords ?? "").split(/\r?\n/)) {
+      const next = fenceAfter(fence, line)
+      if (!fence && next) last = ""
+      else if (!fence && line.trim()) last = line
+      fence = next
+    }
+    const match = /^\s*>/.test(last) ? null : last.match(QUESTION_LINE)
+    if (!match) return null
+    const plain = plainText(relativeText(roots, match[1], homes)).replace(/^(\*\*|__)|(\*\*|__)$/g, "").trim()
+    return plain ? cut(plain, QUESTION_LIMIT) : null
+  }
+
+  /*
+   * The question a run's view offers: the one its settle kept, while the run
+   * is still the change's newest, its files are not put back, and the change
+   * is still open (an agent's own resolve or rejection settles it).
+   */
+  function questionOf(view) {
+    const changeId = byRun.get(view.id)
+    const owned = changeId ? byChange.get(changeId) : null
+    if (!owned?.asking || owned.asking.runId !== view.id || owned.runId !== view.id) return null
+    if (view.checkpoint?.status === "undone" || queue.get(changeId)?.status !== "taken") return null
+    return owned.asking.question
+  }
+
+  /** The change's runs, oldest first, from the registry or the change's own views; a run of no change is its own chain. */
+  function chainOf(view) {
+    const owned = byChange.get(byRun.get(view.id))
+    if (!owned || owned.runId !== view.id || !owned.chain) return [view]
+    return owned.chain.map((id) => (id === view.id ? view : registry.get(id) ?? owned.views.get(id))).filter(Boolean)
+  }
+
+  /*
+   * Undo for the change's newest run: every run of the chain goes back, so
+   * one waiting is "saving", one that cannot is "unavailable", and "done"
+   * only once every run with files is put back.
+   */
+  function chainUndo(chain, files) {
+    const newest = chain.at(-1)
+    if (chain.length === 1) return undoOf(newest, files)
+    if (!FINAL_STATES.includes(newest.state)) return undoOf(newest, files)
+    const each = chain.map((view) => undoOf(view, filesOf(view, rootsOf(newest))))
+    const counted = each.filter((one) => one.undo !== "none")
+    if (counted.length === 0) return { undo: "none", undoReason: null }
+    if (counted.every((one) => one.undo === "done")) return { undo: "done", undoReason: null }
+    return counted.find((one) => one.undo === "saving") ?? counted.find((one) => one.undo === "unavailable") ?? counted.find((one) => one.undo === "ready") ?? { undo: "none", undoReason: null }
+  }
+
+  /*
+   * Where and proof for the change's newest run. `files` names the whole
+   * chain (what Undo puts back), so the lines are the chain's too, and a
+   * follow-up that changed nothing ("go on") shows the proof of the newest
+   * run that did, not "+0 −0" under "Changed page.tsx".
+   */
+  function chainProof(chain, view, roots) {
+    const where = whereOf(view)
+    const proof = proofOf(view, roots)
+    if (chain.length === 1 || view.state !== "done") return { where, proof }
+    if (where && where.added !== null && where.removed !== null) {
+      const each = chain.map((one) => whereOf(one))
+      if (each.every((one) => one && one.added !== null && one.removed !== null)) {
+        where.added = each.reduce((sum, one) => sum + one.added, 0)
+        where.removed = each.reduce((sum, one) => sum + one.removed, 0)
+      }
+    }
+    if (proof?.lines.length) return { where, proof }
+    const earlier = [...chain].reverse().map((one) => proofOf(one, roots)).find((one) => one?.lines.length)
+    return { where, proof: earlier ?? proof }
+  }
+
   /** The `run` of a change, contract 3.3. */
   function runView(view) {
     const roots = rootsOf(view)
-    const files = filesOf(view, roots)
+    const chain = chainOf(view)
+    const files = chain.length === 1 ? filesOf(view, roots) : [...new Set(chain.flatMap((one) => filesOf(one, roots)))].slice(0, MAX_FILES)
     return {
       id: view.id,
       agentId: view.agentId,
@@ -531,9 +668,9 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       endedAt: view.endedAt ?? null,
       permissions: permissionsOf(view, roots),
       files,
-      ...undoOf(view, files),
-      where: whereOf(view),
-      proof: proofOf(view, roots),
+      ...chainUndo(chain, files),
+      ...chainProof(chain, view, roots),
+      question: questionOf(view),
     }
   }
 
@@ -571,6 +708,48 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       undo: run.undo,
       undoReason: run.undoReason,
     }
+  }
+
+  /*
+   * Undo of a change's newest run puts back every run of its chain in one
+   * registry call: folded into one checkpoint under one project lock, so a
+   * strict undo makes undoRun's checks for every run before it writes
+   * (registry.undoChain). A run already put back is skipped. While it
+   * writes, the change takes no answer. A run that
+   * asked and is put back settles its change: nothing waits any more.
+   */
+  async function undoChain(view, projectRoot, partial) {
+    const owned = byChange.get(byRun.get(view.id))
+    if (owned && owned.runId !== view.id) {
+      return { ok: false, reason: "not-newest", message: "Undo the change's newest run; it puts back every run before it.", restored: [] }
+    }
+    if (owned?.undoing) return { ok: false, reason: "busy", message: "These files are already going back.", restored: [] }
+    const chain = chainOf(view)
+    const single = chain.length === 1 && (owned?.chain?.length ?? 1) === 1
+    const ids = chain.filter((one) => !(one.checkpoint?.status === "undone" || (one.checkpoint?.status === "ready" && (one.checkpoint.files ?? []).length === 0))).map((one) => one.id)
+    if (owned) owned.undoing = true
+    let result
+    try {
+      result = single ? await registry.undo(view.id, { partial, projectRoot }) : await registry.undoChain(ids, { partial, projectRoot })
+    } finally {
+      if (owned) owned.undoing = false
+    }
+    // A run the registry no longer holds is marked in the change's own view.
+    for (const id of result.undone ?? []) {
+      const kept = owned?.views.get(id)
+      if (kept && !registry.get(id)) owned.views.set(id, { ...kept, checkpoint: { ...kept.checkpoint, status: "undone" } })
+    }
+    return finishUndo(view, result)
+  }
+
+  function finishUndo(view, result) {
+    const changeId = byRun.get(view.id)
+    const owned = changeId ? byChange.get(changeId) : null
+    if (result.ok && owned?.asking?.runId === view.id) {
+      owned.asking = null
+      if (queue.get(changeId)?.status === "taken") queue.resolve(changeId, { resolution: "rejected", summary: "Undone." })
+    }
+    return result
   }
 
   function agentName(agentId) {
@@ -636,7 +815,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         return { ok: false, message: `${name} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
       }
       const root = nativeRoot(projectRoot)
-      byChange.set(entry.id, { runId, root, roots: [...new Set([root, path.resolve(projectRoot)])], settled: false })
+      byChange.set(entry.id, { runId, root, roots: [...new Set([root, path.resolve(projectRoot)])], settled: false, ask: { request: prompt, brief: cappedBrief }, chain: [runId], views: new Map(), asking: null, exchanges: [], undoing: false })
       byRun.set(runId, entry.id)
       // A run that turned final before it was in the maps (an agent that
       // vanished between the check and the start) is settled now.
@@ -688,10 +867,61 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       return registry.answerPermission(runId, requestId, optionId) ? { ok: true } : { ok: false, message: "That question was already answered." }
     },
 
+    async reply(runId, projectRoot, text) {
+      if (closed) return { ok: false, message: "DesignLayer is closing, so the answer was not sent." }
+      const view = ownedRun(runId, projectRoot)
+      if (!view) return { ok: false, message: "That run is not known here." }
+      const changeId = byRun.get(runId)
+      const owned = changeId ? byChange.get(changeId) : null
+      const question = questionOf(view)
+      if (owned?.undoing) return { ok: false, message: "The files are going back, so the answer was not sent." }
+      if (!owned || !question) return { ok: false, message: `${view.agentName} has no question waiting for an answer.` }
+      const answer = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : ""
+      if (!answer) return { ok: false, status: 400, message: "Write an answer first." }
+      if (answer.length > REPLY_LIMIT) return { ok: false, status: 400, message: `Keep the answer under ${REPLY_LIMIT} characters.` }
+      const url = (() => {
+        try {
+          return endpoint() || null
+        } catch {
+          return null
+        }
+      })()
+      const exchanges = [...owned.exchanges, { question, answer }]
+      const ask = { request: owned.ask.request, brief: replyBrief({ brief: owned.ask.brief || owned.ask.request, exchanges, maxBytes: MAX_RUN_BRIEF_BYTES }), changeId }
+      let next
+      try {
+        next = registry.start({
+          projectRoot,
+          agentId: view.agentId,
+          prompt: runPromptFor(ask),
+          mcpPrompt: url ? runPromptFor({ ...ask, mcpServer: RUN_MCP_SERVER }) : null,
+          changeId,
+          app: view.app ?? null,
+          mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
+          permission: view.policy,
+          resume: view.sessionId ? { sessionId: view.sessionId, runId: view.id, prompt: runReplyPrompt({ question, answer, changeId, mcpServer: view.mcp && url ? RUN_MCP_SERVER : null }) } : null,
+        })
+      } catch (error) {
+        // Not started: the question still waits, and the change is untouched.
+        if (error?.code === "queue-full") return { ok: false, status: 429, message: `${view.agentName} was not started: ${error.message}.` }
+        return { ok: false, message: `${view.agentName} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
+      }
+      // The change never left "taken"; the follow-up settles it as any run does.
+      owned.exchanges = exchanges
+      owned.asking = null
+      owned.chain = [...owned.chain, next]
+      owned.runId = next
+      owned.settled = false
+      byRun.set(next, changeId)
+      const now = registry.get(next)
+      if (now && FINAL_STATES.includes(now.state)) settle(now)
+      return { ok: true, changeId, runId: next, agentName: view.agentName }
+    },
+
     async undo(runId, projectRoot, { partial = false } = {}) {
       const view = ownedRun(runId, projectRoot)
       if (!view) return { ok: false, status: 404, reason: "no-checkpoint", message: "That run is not known here.", restored: [] }
-      const result = await registry.undo(runId, { partial: partial === true, projectRoot })
+      const result = await undoChain(view, projectRoot, partial === true)
       const roots = rootsOf(view)
       const rel = (p) => relativeTo(roots, p) ?? null
       if (result.ok) {

@@ -13,7 +13,9 @@
  *   - whether an agent attached over MCP during this page load, which decides
  *     the unpicked target;
  *   - the run the card shows (`cardRun`);
- *   - Stop (3.5), a permission answer (3.6), Undo (3.7) and the log (3.4).
+ *   - Stop (3.5), a permission answer (3.6), Undo (3.7) and the log (3.4);
+ *   - the reply to a done run's "Question:" line (decision set D8), which
+ *     starts a follow-up run under the same change.
  *
  * Every call answers; none throws. A dead route reads the same as a refusal,
  * the bargain `ai/transport.ts` makes for a send.
@@ -22,15 +24,18 @@
  *
  *   no run among the changes this page knows ---------------> no card
  *   a live run (queued, starting, working, permission) -----> the newest live one
+ *   a done run waiting on the designer's answer (D8) --------> the newest such one
  *   only finished runs -------------------------------------> the newest one
  */
 
 import {
+  changeAsking,
   changeInfo,
   knownRuns,
   markRunUndone,
   noteStopAsked,
   runLive,
+  seedFollowUp,
   type RunInfo,
   type RunState,
 } from "./change-state"
@@ -147,10 +152,13 @@ export interface CardRun {
   run: RunInfo
 }
 
-/** The run the card shows: the newest live one, else the newest; null for no card. */
+/**
+ * The run the card shows: the newest live one, else the newest one waiting
+ * on the designer's answer (decision set D8), else the newest; null for no card.
+ */
 export function cardRun(): CardRun | null {
   const runs = knownRuns()
-  return runs.find((entry) => runLive(entry.run)) ?? runs[0] ?? null
+  return runs.find((entry) => runLive(entry.run)) ?? runs.find((entry) => changeAsking(entry.changeId)) ?? runs[0] ?? null
 }
 
 /** The words the card's head line puts after the agent's name. */
@@ -201,6 +209,20 @@ export async function answerPermission(
   )
   if ((answer?.body as { ok?: unknown } | null)?.ok === true) return { ok: true }
   return { ok: false, message: refusal(answer, "The agent didn’t take the answer. It may have moved on.") }
+}
+
+/**
+ * Answers the agent's question with one line. Accepted, a follow-up run
+ * starts under the same change, and the card shows it at once.
+ */
+export async function replyToRun(apiBase: string, changeId: string, run: Pick<RunInfo, "id" | "agentId" | "agentName">, text: string): Promise<ActResult> {
+  const answer = await readJson(`${apiBase}/agent/run/reply`, { method: "POST", body: JSON.stringify({ id: run.id, text }) }, ACT_TIMEOUT_MS)
+  const body = (answer?.body ?? null) as Record<string, unknown> | null
+  if (body?.ok === true && typeof body.runId === "string") {
+    seedFollowUp(changeId, run.id, { id: body.runId, agentId: run.agentId, agentName: typeof body.agentName === "string" ? body.agentName : run.agentName })
+    return { ok: true }
+  }
+  return { ok: false, message: refusal(answer, "The answer didn’t reach the agent. Send it again.") }
 }
 
 export type UndoResult =

@@ -389,6 +389,11 @@ const RUN_SCENES = {
   "run-log-done": () => ({ change: "done", run: runFor("done", { files: RUN_FILES }), press: ["toggle"] }),
   "run-stopped-none": () => ({ change: "rejected", summary: "Stopped.", run: runFor("stopped", { files: [], undo: "none", message: "Stopped." }) }),
   "run-stopped-silent": () => ({ change: "rejected", summary: "Stopped: CloudCode said nothing for 5 minutes.", run: runFor("stopped", { files: RUN_FILES, message: "Stopped: CloudCode said nothing for 5 minutes." }) }),
+  // Decision set D8: a done run that ended on a "Question:" line; its change stays open.
+  "run-question": () => ({
+    change: "working",
+    run: runFor("done", { files: RUN_FILES, question: "Should the sale badge use the brand red or the warning orange? The design tokens have both." }),
+  }),
 }
 
 const HARNESS_LOG = {

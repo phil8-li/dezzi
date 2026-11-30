@@ -772,6 +772,8 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-state { flex: none; color: ${t.color.textDim}; }
 .de-ann-state[data-de-state="done"] { color: ${t.color.success}; }
 .de-ann-state[data-de-state="adapted"] { color: ${t.color.textMuted}; }
+/* The run waits on the designer (D8): full ink, as the card head says it. */
+.de-ann-state[data-de-state="asking"] { color: ${t.color.text}; }
 .de-ann-state[data-de-state="missing"],
 .de-ann-state[data-de-state="rejected"] { color: ${t.color.dangerText}; }
 /* An unsent edit on a shared component: the warning ink the line under the
@@ -1065,7 +1067,8 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-run[data-de-run-state="starting"] .de-run-state { position: relative; overflow: hidden; isolation: isolate; }
 .de-run .de-run-state::after { z-index: -1; }
 /* The question is the one live state the designer must act on. */
-.de-run[data-de-run-state="permission"] .de-run-state { color: ${t.color.text}; }
+.de-run[data-de-run-state="permission"] .de-run-state,
+.de-run[data-de-run-state="asking"] .de-run-state { color: ${t.color.text}; }
 .de-run-time { flex: none; color: ${t.color.textDim}; }
 /*
  * Short of room the elapsed time goes first: a card under 220px wide (its
@@ -1080,7 +1083,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
    * runs under it. The name comes back when the control is one word again;
    * the toggle's and the control's names still carry the agent.
    */
-  .de-run:has(.de-run-undo--armed, .de-run-btn[data-de-busy]) :is(.de-run-name, .de-run-dot) { display: none; }
+  .de-run:has(.de-run-undo--armed, .de-run-controls .de-run-btn[data-de-busy]) :is(.de-run-name, .de-run-dot) { display: none; }
 }
 .de-run-controls { flex: none; display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; }
 /*
@@ -1113,6 +1116,18 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 /* The agent's question is what the person must read: full ink. */
 .de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
 .de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
+/*
+ * The agent's closing question (decision set D8): full ink like a permission
+ * question and whole (the server caps it at 300 characters), because it is
+ * what the designer must read before answering; then one answer field in the
+ * card's field well and Send beside it.
+ */
+.de-run-reply { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
+.de-run-question { color: ${t.color.text}; overflow-wrap: anywhere; }
+.de-run-reply-row { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-width: 0; }
+.de-run-reply-field { flex: 1 1 auto; min-width: 0; }
+.de-run-reply-field input { padding: 0 ${t.space.sm}px; }
+.de-run-send { flex: none; }
 /*
  * The log: an inset tonal block inside the card (no card in a card), at the
  * nest's inner corner, scrolling past about ten rows.

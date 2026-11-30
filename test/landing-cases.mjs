@@ -54,7 +54,7 @@ const bundled = await build({
       export { edits, markEditsSent, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { undo, redo, resetHistory } from "./src/core/history"
       export { elementKey } from "./src/core/store"
-      export { itemState, rowView, setChangeStateForTest, resetChangeStatesForTest } from "./src/annotations/change-state"
+      export { itemState, rowFinished, rowView, setChangeStateForTest, resetChangeStatesForTest } from "./src/annotations/change-state"
       export { probeAll, resetLandingForTest, startLanding } from "./src/annotations/landing"
       export { DELETED_ATTRIBUTE } from "./src/core/dom"
     `,
@@ -550,6 +550,64 @@ await check("with the probe listening, a stylesheet-only element still lands as 
   ui.probeAll(1000)
   assert.deepEqual(ui.edits()[0].landing, { kind: "exact", changeId: "chg-1" })
   assert.equal(card.style.width, "")
+})
+
+console.log("\nA run that asked (decision set D8)")
+
+await check("while a run's question waits, nothing is probed and the preview stays; the answer's run is read as any run", () => {
+  reset()
+  const card = mount('<div class="card">Pro</div>')
+  writer.applyStyles(selectionOf(card), [{ property: "width", value: "120px" }], "Width")
+  const asked = { id: "run_1", agentId: "cloudcode", agentName: "CloudCode", state: "done", question: "Which width, 120px or the token?", undo: "ready" }
+  sendAs("chg-1", "working", { run: asked })
+  const seen = []
+  const observer = new window.MutationObserver((records) => seen.push(...records))
+  observer.observe(card, { attributes: true, attributeFilter: ["style"] })
+  ui.probeAll(1000)
+  ui.probeAll(7000)
+  observer.disconnect()
+  assert.equal(seen.length, 0, "the probe touched the preview while the question waited")
+  assert.equal(card.style.width, "120px")
+  assert.equal(ui.edits()[0].landing, undefined, "a verdict before the answer")
+  assert.equal(view().word, "Asking")
+  assert.equal(view().sentence, "Asking. CloudCode asks: Which width, 120px or the token? Answer it on the card under the list.")
+  // The answer's run ends with the old value: Not applied, read for this run.
+  ui.setChangeStateForTest({ id: "chg-1", state: "working", run: { ...asked, id: "run_2", state: "working", question: null } })
+  ui.probeAll(8000)
+  ui.setChangeStateForTest({ id: "chg-1", state: "done", run: { ...asked, id: "run_2", question: null } })
+  ui.probeAll(9000)
+  ui.probeAll(15000)
+  assert.equal(ui.edits()[0].landing?.kind, "missing")
+  assert.equal(view().word, "Not applied")
+})
+
+await check("an edit that hot-reloaded before the run asked says Asking, stays on a send, and is read again after the answer's run", () => {
+  reset()
+  const card = mount('<div class="card">Pro</div>')
+  writer.applyStyles(selectionOf(card), [{ property: "width", value: "120px" }], "Width")
+  const run = { id: "run_1", agentId: "cloudcode", agentName: "CloudCode", state: "working", question: null, undo: "none" }
+  sendAs("chg-1", "working", { run })
+  ui.probeAll(1000)
+  code().textContent = ".card { width: 120px; }"
+  ui.probeAll(1500)
+  assert.equal(ui.edits()[0].landing?.kind, "exact", "the hot update did not land")
+  const asked = { ...run, state: "done", question: "Should Badge.tsx change too?", undo: "ready" }
+  ui.setChangeStateForTest({ id: "chg-1", state: "working", run: asked })
+  assert.equal(view().word, "Asking", "a landed row said Done while its run asked")
+  assert.equal(ui.rowFinished(only()), false, "a send would clear the row while its run asks")
+  ui.probeAll(2000)
+  assert.equal(view().word, "Asking")
+  assert.equal(ui.rowFinished(only()), false)
+  // The answer's run puts the old width back: the page says so at its end.
+  ui.setChangeStateForTest({ id: "chg-1", state: "working", run: { ...asked, id: "run_2", state: "working", question: null } })
+  ui.probeAll(3000)
+  assert.equal(view().word, "Working", "the answer's run was Done before it ended")
+  code().textContent = BASE_CODE
+  ui.setChangeStateForTest({ id: "chg-1", state: "done", run: { ...asked, id: "run_2", question: null } })
+  ui.probeAll(4000)
+  ui.probeAll(10000)
+  assert.equal(ui.edits()[0].landing?.kind, "missing", "the verdict of the run that asked stuck")
+  assert.equal(view().word, "Not applied")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
