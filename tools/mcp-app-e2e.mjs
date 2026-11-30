@@ -6,6 +6,7 @@
  *   node tools/mcp-app-e2e.mjs
  *   node tools/mcp-app-e2e.mjs --hub               # MCP served by a start screen
  *   node tools/mcp-app-e2e.mjs --only send-new
+ *   node tools/mcp-app-e2e.mjs --only panel,narrow  # several, in their usual order
  *   node tools/mcp-app-e2e.mjs --headed --keep     # leave it up to look at
  *   node tools/mcp-app-e2e.mjs --shots             # a picture of each scenario
  *
@@ -93,15 +94,18 @@ const NOTE = "Make the heading larger"
 
 const args = process.argv.slice(2)
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
-const only = option("--only")
+// A comma list runs those scenarios in their usual order, which is how a
+// failure that needs an earlier scenario is narrowed down.
+const only = option("--only")?.split(",").filter(Boolean) ?? null
 const sdkDir = option("--sdk")
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
 const hubMode = args.includes("--hub")
 const shots = args.includes("--shots")
 
-if (only && !SCENARIOS.includes(only)) {
-  console.error(`unknown scenario "${only}"; one of ${SCENARIOS.join(", ")}`)
+const unknown = only?.find((name) => !SCENARIOS.includes(name))
+if (unknown) {
+  console.error(`unknown scenario "${unknown}"; one of ${SCENARIOS.join(", ")}`)
   process.exit(2)
 }
 
@@ -687,7 +691,7 @@ async function snap(page, name) {
 }
 
 async function run(name, body) {
-  if (only && only !== name) return
+  if (only && !only.includes(name)) return
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   const problems = []
@@ -787,15 +791,59 @@ async function main() {
     return `editor ready in the panel after ${ready} ms`
   })
 
-  await run("narrow", async (page) => {
+  await run("narrow", async (page, context) => {
     // A side panel, not a window. Antigravity's is 620px on a 1512px screen,
     // and at that width a bar centred on the window reaches under the
     // inspector unless it is clamped. The clamp once ran only on the bar's
     // first box, which is empty, and lost that race on most loads.
     const PANE = 620
+    /*
+     * Judged on what is PAINTED, every frame from the first.
+     *
+     * The bar is clamped by a ResizeObserver, which the browser runs after a
+     * frame's layout and before its paint. A read from outside lands between
+     * tasks, and one that lands after the bar gained its width but before that
+     * frame's observers ran sees the unclamped stylesheet position, which is
+     * never drawn. This check used to read the first box that had controls and
+     * failed on exactly that: whenever the editor booted fast enough (a warm
+     * editor, after an earlier scenario) the read fell inside the one frame.
+     * A task queued from requestAnimationFrame runs after that frame has been
+     * rendered, observers included, so it sees what the designer saw.
+     */
+    await context.addInitScript(() => {
+      if (window.top === window) return
+      const painted = { frames: 0, under: [] }
+      window.__barFrames = painted
+      const sample = () => {
+        const bar = document.querySelector(".de-toolbar")
+        if (!bar || !bar.querySelector("button")) return
+        const rect = bar.getBoundingClientRect()
+        if (!rect.width) return
+        painted.frames += 1
+        const style = document.documentElement.style
+        const left = parseFloat(style.getPropertyValue("--de-bar-left")) || 0
+        const right = parseFloat(style.getPropertyValue("--de-bar-right")) || 0
+        if (rect.left >= left && rect.right <= window.innerWidth - right) return
+        const shown = getComputedStyle(bar)
+        if (painted.under.length < 5) {
+          painted.under.push({
+            bar: [Math.round(rect.left), Math.round(rect.right)],
+            inspector: window.innerWidth - right,
+            opacity: Number(shown.opacity),
+            visible: shown.visibility === "visible",
+          })
+        }
+      }
+      const tick = () => {
+        setTimeout(sample, 0)
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
     await page.setViewportSize({ width: 360 + PANE, height: 900 })
     await open(page)
     const seen = []
+    let frames = 0
     for (let load = 0; load < 3; load += 1) {
       const { view, inner } = await framesOf(page, editor)
       await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
@@ -822,10 +870,21 @@ async function main() {
             right: parseFloat(style.getPropertyValue("--de-right")) || 0,
             bar: [Math.round(rect.left), Math.round(rect.right)],
             controls: bar.querySelectorAll("button").length,
+            // Fully faded in: the editor's arrival is over, so the box is the
+            // settled one and the press test below hits what a designer would.
+            shown: getComputedStyle(bar).opacity === "1",
+            painted: window.__barFrames ?? null,
             covered,
           }
         })
-      const state = await until(read, (now) => now.controls > 0 && now.bar[1] > now.bar[0], "the toolbar never drew")
+      const state = await until(read, (now) => now.controls > 0 && now.bar[1] > now.bar[0] && now.shown, "the toolbar never drew")
+      if (!state.painted?.frames) throw new Fail(`load ${load + 1}: no painted frame of the toolbar was seen`)
+      if (state.painted.under.length) {
+        const [first] = state.painted.under
+        throw new Fail(
+          `load ${load + 1}: a painted frame had the toolbar at ${first.bar.join("–")} with the inspector at ${first.inspector} (opacity ${first.opacity}; ${state.painted.under.length} such frames)`
+        )
+      }
       if (state.window !== PANE) throw new Fail(`the panel is ${state.window}px wide, not ${PANE}`)
       if (state.left !== 0 || state.right <= 0) throw new Fail(`a narrow panel opens with panels ${state.left}/${state.right}`)
       if (state.bar[0] < 0 || state.bar[1] > state.window - state.right) {
@@ -833,6 +892,8 @@ async function main() {
       }
       if (state.covered.length) throw new Fail(`load ${load + 1}: toolbar controls behind a panel: ${state.covered.join(", ")}`)
       seen.push(state.bar.join("–"))
+      frames += state.painted.frames
+      if (load === 0) await snap(page, "narrow-load-1")
       if (load < 2) {
         // The same document again, as a page that reloads itself does.
         await inner.evaluate(() => {
@@ -841,7 +902,7 @@ async function main() {
         })
       }
     }
-    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads`
+    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads and in all ${frames} painted frames`
   })
 
   await run("late-host", async (page) => {
