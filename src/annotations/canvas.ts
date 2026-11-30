@@ -39,7 +39,7 @@ import { pinNote, restoreAfterReload, rewriteNote } from "./actions"
 import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
 import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
-import { canSend, onSendChange, requestSend } from "./handover"
+import { canSend, onSendChange, requestSend, sendSavedNote } from "./handover"
 import { onAgentRunChange } from "./agent-run"
 import { onHostBridgeChange } from "../shell/agent-host"
 import { SHORTCUTS, isMac, matchShortcut, shortcutText } from "../core/keymap"
@@ -535,13 +535,20 @@ export function installAnnotations(context: EditorContext): void {
       dismiss = () => {}
     }
 
-    const save = (): void => {
+    const save = (): boolean => {
       const comment = text.value.trim()
       // An empty note is the user changing their mind mid-gesture, which is the
       // same thing as cancelling — and a pin with nothing to say would be one
       // more marker on the page that an agent has to be told to ignore.
       if (comment) commit(comment)
       close()
+      return Boolean(comment)
+    }
+    // Enter and Save note alike: a saved note goes out at once while Send
+    // all when a note is saved is on (`sendSavedNote` reads it, silent when
+    // Send could not go).
+    const saveAndMaybeSend = (): void => {
+      if (save()) void sendSavedNote({ apiBase: context.apiBase, toast: (message, kind) => context.toast(message, kind) })
     }
 
     /**
@@ -570,14 +577,13 @@ export function installAnnotations(context: EditorContext): void {
       // to send to, the note is saved and that is the whole press, plus one
       // toast per page saying how to send.
       const sendToo = matchShortcut(event)?.command === "notes.send"
+      if (!sendToo) return saveAndMaybeSend()
       save()
-      if (sendToo) {
-        void requestSend({
-          apiBase: context.apiBase,
-          toast: (message, kind) => context.toast(message, kind),
-          fromComposer: true,
-        })
-      }
+      void requestSend({
+        apiBase: context.apiBase,
+        toast: (message, kind) => context.toast(message, kind),
+        fromComposer: true,
+      })
     })
 
     text.addEventListener("input", () => {
@@ -629,7 +635,7 @@ export function installAnnotations(context: EditorContext): void {
         el("div", { class: "de-ann-composer-actions" }, [
           hint,
           el("button", { class: "de-button", type: "button", onclick: close }, ["Cancel"]),
-          el("button", { class: "de-button de-button--primary", type: "button", onclick: save }, [
+          el("button", { class: "de-button de-button--primary", type: "button", onclick: saveAndMaybeSend }, [
             "Save note",
           ]),
         ]),

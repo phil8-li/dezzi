@@ -357,6 +357,14 @@ export interface AnnotationSettings {
    */
   agentPolicy: AgentPolicy
   /**
+   * Send all when a note is saved (roadmap D7, built on the study's reading; Phil
+   * decides). Off by default. On, a note saved in the composer goes out as a
+   * press of Send to agent would (`sendSavedNote` in `handover.ts`), so the
+   * answer to "right away or together?" is given once, here, and the panel
+   * keeps one Send.
+   */
+  sendOnSave: boolean
+  /**
    * WHAT a click annotates: the app under the editor, or the editor itself.
    *
    * `"app"` is every note this lane was built for, and the default.
@@ -426,6 +434,7 @@ export const DEFAULT_SETTINGS: AnnotationSettings = {
   // Unpicked: see `AnnotationSettings.sendTarget`.
   sendTarget: null,
   agentPolicy: "edits",
+  sendOnSave: false,
 }
 
 /** The four detail levels, in the order the setting offers them. */

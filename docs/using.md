@@ -491,6 +491,11 @@ no agent, **⌘↵** only saves the note, and a toast says how to copy the notes
 instead. In any other text field, yours or the editor's, the keys stay the
 field's.
 
+Turn on **Send all when a note is saved** in the Changes tab's
+settings, and saving a note sends every open note and edit, as **Send to
+agent** does. It is off by default, and it shows only while **Send to agent**
+is offered.
+
 ### Ask agent: a request in one click
 
 Right-click a layer, or press the speech-bubble button in the Design tab's

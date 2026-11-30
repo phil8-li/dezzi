@@ -80,7 +80,8 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * Roadmap wave 4: `--scene=not-found` (with `--tab=Changes`) adds a note whose
  * element is gone, unsent and sent, under the states rows; the pins scenes
  * add one such pin per page (the shot waits for the canvas to settle).
- * `actions-send` shows Send with its count.
+ * `actions-send` shows Send with its count. `send-on-save` (with `--expand`)
+ * shows the settings group with Send all when a note is saved on.
  */
 const scene = option("scene")
 /**

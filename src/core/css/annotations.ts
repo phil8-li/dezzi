@@ -1594,6 +1594,8 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   font-size: ${t.type.body};
   transition: color ${t.duration.hover} ${t.ease};
 }
+/* The words, in their own box so a name too long for the slot ends in "…". */
+.de-ann-setting-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /*
  * \`.de-ann-setting-label > label\` STOOD HERE and has nothing left to style.
  *

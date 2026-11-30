@@ -353,6 +353,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // With no agent connected there is nobody to send to, so the button leaves
     // rather than sitting disabled beside Copy, which still works.
     primaryButton.hidden = !sending && !sendReachable()
+    // A save can send only what Send can, so the switch shows only beside it.
+    sendOnSave.row.hidden = primaryButton.hidden
     primaryButton.disabled = !canSend()
     // Named for where the send goes, so a started agent is named before it
     // starts, and the chord that does the same from anywhere in the editor.
@@ -675,7 +677,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * `switchRow` and the Show pins row.
    */
   function hintedLabel(text: string, hint: string): HTMLElement {
-    return el("span", { class: "de-ann-setting-label", [TIP_ATTR]: hint, [TIP_WRAP_ATTR]: "" }, [text])
+    // The words get a box of their own: `text-overflow` does not reach a flex
+    // container's bare text, so without it a long name clips mid-letter.
+    return el("span", { class: "de-ann-setting-label", [TIP_ATTR]: hint, [TIP_WRAP_ATTR]: "" }, [
+      el("span", { class: "de-ann-setting-name" }, [text]),
+    ])
   }
 
   /**
@@ -794,6 +800,15 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // that the edits go too, and that a refused clipboard keeps the list.
     "Clears edits too, once the copy or send succeeds.",
     (value) => updateSettings({ clearOnCopy: value })
+  )
+  // Roadmap D7, built on the study's reading; Phil decides. The answer to
+  // "right away or together?" is a setting, not a second send button.
+  // The label says "all" because a save sends what a press of Send
+  // does: every open note and edit, not only the note just saved.
+  const sendOnSave = switchRow(
+    "Send all when a note is saved",
+    "Saving a note sends every open note and edit, as Send to agent does.",
+    (value) => updateSettings({ sendOnSave: value })
   )
   const blockInteractions = switchRow(
     "Block page interactions",
@@ -1142,6 +1157,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       ]),
       el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Send to", SEND_TO_HINT), targetSelect]),
       policyRow,
+      sendOnSave.row,
       el("div", { class: "de-ann-setting" }, [
         // Stated forward to match the switch. The hint carries the half the
         // label cannot: that turning it off is scoped to this page load.
@@ -1180,6 +1196,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // boolean property would leave behind.
     clearOnCopy.toggle.setAttribute("aria-checked", String(current.clearOnCopy))
     blockInteractions.toggle.setAttribute("aria-checked", String(current.blockPageInteractions))
+    sendOnSave.toggle.setAttribute("aria-checked", String(current.sendOnSave))
 
     /*
      * The chosen level, painted onto the menu rather than across four segments.
