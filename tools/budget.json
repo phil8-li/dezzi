@@ -7,9 +7,9 @@
       "why": "Limit 1: no new runtime dependency. Nine at HEAD and today."
     },
     "mcpTools": {
-      "max": 14,
+      "max": 11,
       "what": "tools in the MCP endpoint's tools/list",
-      "why": "Limit 4 caps tools at 6 to 8. Fourteen today: the queue's four, update_change, list_unsent, select_element, propose_options, four app chores, and the MCP App's two. Over the cap with no written yes from Phil; decision set D4 merges the chores into one apps tool (to 11) and lowers this record."
+      "why": "Limit 4 caps tools at 6 to 8. Eleven after decision set D4 merged the four app chores into one apps tool: the queue's four, update_change, list_unsent, select_element, propose_options, apps, and the MCP App's two. Still over the cap with no written yes from Phil."
     },
     "toolbarButtons": {
       "max": 9,

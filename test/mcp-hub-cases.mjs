@@ -828,7 +828,7 @@ await check("local and booting: the states come from this process's queue", asyn
 
 console.log("\nChores through the start screen's endpoint")
 
-await check("list_apps, archive_app and restore_app run the start screen's own operations through its endpoint", async () => {
+await check("apps lists, archives and restores with the start screen's own operations through its endpoint", async () => {
   const { rememberPrototype } = await import("../runtime/prototypes.mjs")
   const chorePort = await freePort()
   // Its own scan, so the list holds only what this case remembers.
@@ -842,17 +842,17 @@ await check("list_apps, archive_app and restore_app run the start screen's own o
     })
     assert.equal(on.status, 200)
     const record = rememberPrototype({ projectRoot: project, appPort: 3991, usedAt: Date.now() })
-    const listed = await rpc(chorePort, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_apps", arguments: {} } })
+    const listed = await rpc(chorePort, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "apps", arguments: { action: "list" } } })
     assert.equal(listed.body.result.isError, undefined, listed.body.result.content[0].text)
     const row = listed.body.result.structuredContent.apps.find((app) => app.key === record.key)
     assert.deepEqual(row, { key: record.key, name: path.basename(project), port: 3991, projectRoot: project, state: "recent" })
-    const archived = await rpc(chorePort, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "archive_app", arguments: { key: record.key } } })
+    const archived = await rpc(chorePort, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "apps", arguments: { action: "archive", key: record.key } } })
     assert.deepEqual(archived.body.result.structuredContent, { ok: true, name: path.basename(project), stopped: false })
-    const after = await rpc(chorePort, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_apps", arguments: {} } })
+    const after = await rpc(chorePort, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "apps", arguments: { action: "list" } } })
     assert.equal(after.body.result.structuredContent.apps.find((app) => app.key === record.key).state, "archived", "the archive did not reach the start screen's list")
-    const restored = await rpc(chorePort, { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "restore_app", arguments: { key: record.key } } })
+    const restored = await rpc(chorePort, { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "apps", arguments: { action: "restore", key: record.key } } })
     assert.equal(restored.body.result.structuredContent.ok, true)
-    const unknown = await tool(chorePort, null, "archive_app", { key: "/nowhere|1" })
+    const unknown = await tool(chorePort, null, "apps", { action: "archive", key: "/nowhere|1" })
     assert.equal(unknown.code, "unknown_app")
     assert.match(unknown.error, /not on the list any more/)
   } finally {
@@ -866,9 +866,9 @@ await check("an editor serving MCP itself refuses the chores, and names the star
   const own = createMcpControl({ port: ownPort })
   try {
     assert.equal((await own.boot()).mode, "local")
-    for (const name of ["list_apps", "archive_app", "restore_app"]) {
-      const refused = await tool(ownPort, null, name, { key: "/work/a|3000" })
-      assert.equal(refused.code, "no_start_screen", `${name} ran in an editor`)
+    for (const action of ["list", "archive", "restore"]) {
+      const refused = await tool(ownPort, null, "apps", { action, key: "/work/a|3000" })
+      assert.equal(refused.code, "no_start_screen", `apps ${action} ran in an editor`)
       assert.equal(refused.next, "Ask the designer to open DesignLayer's start screen.")
     }
   } finally {
@@ -1238,8 +1238,9 @@ await check("docs/agent-chores.md names only tools server/mcp.mjs defines, and t
   const defined = new Set([...fs.readFileSync(path.join(repo, "server", "mcp.mjs"), "utf8").matchAll(/^\s*name: "([a-z_]+)",$/gm)].map((match) => match[1]))
   // Every snake_case name in backticks is a tool name here.
   const named = [...new Set([...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((match) => match[1]))]
-  assert.ok(named.includes("rename_app") && named.includes("list_apps"), `the file names ${named.join(", ")}`)
   assert.deepEqual(named.filter((name) => !defined.has(name)), [], "a tool the server does not define")
+  // `apps` has no underscore, so the scan above cannot see it: ask for it by name.
+  assert.ok(defined.has("apps") && text.includes("`apps`"), "the file names the apps tool")
   assert.match(fs.readFileSync(path.join(repo, "docs", "agent-handoff.md"), "utf8"), /\(agent-chores\.md\)/)
   assert.match(fs.readFileSync(path.join(repo, "README.md"), "utf8"), /\(docs\/agent-chores\.md\)/)
 })

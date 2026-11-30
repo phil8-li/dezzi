@@ -372,7 +372,7 @@ await check("tools/list offers the panel to every client, with the metadata a ho
   const tools = (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, sessionId)).body.result.tools
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "list_apps", "archive_app", "restore_app", "rename_app", "open_design_layer", "get_selection"]
+    ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"]
   )
   const open = tools.find((tool) => tool.name === "open_design_layer")
   assert.equal(open._meta.ui.resourceUri, APP_URI)
@@ -490,11 +490,11 @@ await check("resources/list names each open app's design-system file, and read r
   }
 })
 
-await check("the design-system file is keyed by the key list_apps gives the app, typed as is or encoded", async () => {
+await check("the design-system file is keyed by the key the apps tool lists for the app, typed as is or encoded", async () => {
   const { prototypeKey } = await import("../runtime/prototypes.mjs")
   const files = designApp.resources().slice(1)
   const keys = DESIGN_REGISTRY.map((entry) => prototypeKey(entry.projectRoot, entry.appPort))
-  assert.deepEqual(files.map((file) => file.uri), keys.map((key) => `designlayer://apps/${encodeURIComponent(key)}/design-system`), "keyed as list_apps keys the app")
+  assert.deepEqual(files.map((file) => file.uri), keys.map((key) => `designlayer://apps/${encodeURIComponent(key)}/design-system`), "keyed as apps (action list) keys the app")
   const listAppsKey = prototypeKey(withRules, DESIGN_REGISTRY[0].appPort)
   for (const uri of [`designlayer://apps/${listAppsKey}/design-system`, `designlayer://apps/${encodeURIComponent(listAppsKey)}/design-system`]) {
     assert.match((await designApp.read(uri))?.contents[0].text ?? "", /Use 8px spacing/, `${uri} was not read`)

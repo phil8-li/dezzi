@@ -4,7 +4,7 @@
  * list of the tokens DesignLayer detected when it does not.
  *
  * The resource is named by the app's key (`designlayer://apps/<key>/design-system`,
- * with the key `list_apps` returns, URL-encoded), never by a path to read. A
+ * with the key the `apps` tool lists, URL-encoded), never by a path to read. A
  * client cannot ask for a file: the key is only compared with the keys of the
  * running editors, the matching editor's registry entry names its project
  * folder, and the files read under that folder are `DESIGN.md` at its top and,
@@ -71,7 +71,7 @@ const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.
 const PREFIX = "designlayer://apps/"
 const SUFFIX = "/design-system"
 
-/** The key `list_apps` gives a running app: its real folder and its port. */
+/** The key `apps` lists for a running app: its real folder and its port. */
 export function designSystemAppKey(editor) {
   if (!editor?.projectRoot || !Number.isInteger(editor.appPort)) return null
   return `${realRoot(editor.projectRoot)}|${editor.appPort}`

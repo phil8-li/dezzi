@@ -264,8 +264,8 @@ export async function createStartScreen({
   if (!isLoopbackHost(host)) throw new Error(`The start screen is loopback-only and cannot bind ${host}`)
 
   /*
-   * The chores an agent may ask the shared MCP endpoint for (list_apps,
-   * archive_app, restore_app; server/mcp-app.mjs): this screen's own routes,
+   * The chores an agent may ask the shared MCP endpoint for (the `apps` tool's
+   * list, archive, restore; server/mcp-app.mjs): this screen's own routes,
    * asked over loopback, so an agent's archive is exactly the archive the
    * page's menu does, the editor it stops included. A refusal keeps the
    * route's status and sentence.
