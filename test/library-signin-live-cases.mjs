@@ -208,7 +208,19 @@ const recorder = path.join(stateDir, "record-window.mjs")
 await fs.writeFile(recorder, `import fs from "node:fs"\nfs.appendFileSync(process.argv[2], "window\\n")\n`)
 const windowsOpened = async () =>
   (await fs.readFile(windowsFile, "utf8").catch(() => "")).split("\n").filter(Boolean).length
-const signin = createBrowserSignIn({ stateDir, raiseCommand: [process.execPath, recorder, windowsFile] })
+/*
+ * A mock keychain on macOS, because this suite runs under a temporary HOME.
+ * Chrome looks for its cookie key in the login keychain under HOME, finds no
+ * keychain there, and stalls every request of the profile — the sign-in then
+ * times out with Chrome's network, not the flow, at fault. The mock keychain
+ * also keeps a test from reading the person's real one.
+ */
+const browserArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : []
+const signin = createBrowserSignIn({
+  stateDir,
+  browserArgs,
+  raiseCommand: [process.execPath, recorder, windowsFile],
+})
 
 let captured = ""
 
@@ -290,7 +302,7 @@ try {
      * silently, so assert the weaker, true thing: the cookie is gone from the
      * profile until a run re-earns it.
      */
-    const signin2 = createBrowserSignIn({ stateDir })
+    const signin2 = createBrowserSignIn({ stateDir, browserArgs })
     const outcome = await signin2.signIn(`${siteUrl}/index.json`, { timeoutMs: 60_000 })
     assert.equal(outcome.ok, true, "the re-sign-in after forgetting failed")
   })
