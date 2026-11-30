@@ -35,6 +35,53 @@ export function stateRoot() {
 }
 
 /*
+ * What this machine's state holds is the designer's: briefs, notes, page
+ * paths, project folders, the editor's storage. Under the usual 022 umask a
+ * plain write leaves it readable by every account on the machine, so a file
+ * written under the state root is created 0600 and a folder made for it 0700,
+ * and the root itself is narrowed to 0700 once per process. Only under the
+ * state root: the same writer rewrites a component's source in a project
+ * (server/control-defaults.mjs), whose mode is not ours to change. A chmod
+ * that fails (a read-only or foreign file system, a root owned by another
+ * account) is not an error: the write goes on as before.
+ */
+export const PRIVATE_FILE_MODE = 0o600
+export const PRIVATE_DIR_MODE = 0o700
+const narrowedRoots = new Set()
+
+function isUnderStateRoot(file) {
+  const root = stateRoot()
+  return path.resolve(file).startsWith(root + path.sep)
+}
+
+/** Best effort: the state root at 0700, once per process per root. */
+function narrowStateRoot() {
+  const root = stateRoot()
+  if (narrowedRoots.has(root)) return
+  try {
+    fs.chmodSync(root, PRIVATE_DIR_MODE)
+    narrowedRoots.add(root)
+  } catch {
+    // Missing yet, read-only, or not ours: see above.
+  }
+}
+
+/**
+ * Makes `dir` (and its parents) with `mode` for the folders it creates, then
+ * narrows the state root when `dir` is under it. Never throws for the chmod.
+ */
+export function makePrivateDir(dir, mode = PRIVATE_DIR_MODE) {
+  fs.mkdirSync(dir, { recursive: true, mode })
+  if (isUnderStateRoot(dir) || path.resolve(dir) === stateRoot()) narrowStateRoot()
+}
+
+/** The async `makePrivateDir`, for a caller on the server's request path. */
+export async function makePrivateDirAsync(dir, mode = PRIVATE_DIR_MODE) {
+  await fs.promises.mkdir(dir, { recursive: true, mode })
+  if (isUnderStateRoot(dir) || path.resolve(dir) === stateRoot()) narrowStateRoot()
+}
+
+/*
  * Beside the target, so the rename stays on one file system. Unique per write,
  * not only per process, because one process can write the same file twice
  * before the first rename lands. A dotfile ending in `.tmp`, so a reader that
@@ -50,7 +97,8 @@ function temporaryFor(file) {
  * never half of either: written beside it under a temp name and renamed over
  * it. Creates the folder first. `mode` applies to the temp file at creation,
  * before it holds any content, which is how a credential file is never
- * readable by anyone else for even a moment.
+ * readable by anyone else for even a moment. Under the state root `mode`
+ * defaults to 0600 and a new folder is 0700 (see PRIVATE_FILE_MODE).
  *
  * Throws what the file system threw, after removing the temp file. Every store
  * in `runtime/` treats a failed write as a lost memory rather than a failed
@@ -58,8 +106,11 @@ function temporaryFor(file) {
  */
 export function writeFileAtomic(file, text, { mode } = {}) {
   const temp = temporaryFor(file)
+  const owned = isUnderStateRoot(file)
+  if (mode === undefined && owned) mode = PRIVATE_FILE_MODE
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
+    if (owned) makePrivateDir(path.dirname(file))
+    else fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(temp, text, mode === undefined ? "utf8" : { encoding: "utf8", mode })
     fs.renameSync(temp, file)
   } catch (error) {
@@ -75,8 +126,11 @@ export function writeFileAtomic(file, text, { mode } = {}) {
 /** `writeFileAtomic` for a caller on the server's request path, which must not block. */
 export async function writeFileAtomicAsync(file, text, { mode } = {}) {
   const temp = temporaryFor(file)
+  const owned = isUnderStateRoot(file)
+  if (mode === undefined && owned) mode = PRIVATE_FILE_MODE
   try {
-    await fs.promises.mkdir(path.dirname(file), { recursive: true })
+    if (owned) await makePrivateDirAsync(path.dirname(file))
+    else await fs.promises.mkdir(path.dirname(file), { recursive: true })
     await fs.promises.writeFile(temp, text, mode === undefined ? "utf8" : { encoding: "utf8", mode })
     await fs.promises.rename(temp, file)
   } catch (error) {
@@ -91,11 +145,13 @@ export async function writeFileAtomicAsync(file, text, { mode } = {}) {
  * name the root their own way, so a key built from a root uses the real folder,
  * or none of them would find what another wrote. A folder that cannot be
  * resolved (gone, or one macOS will not stat) keeps its resolved spelling.
+ * The native call, because `fs.realpathSync` keeps the caller's letter case on
+ * a volume that ignores case, and `/x/MyApp` and `/x/myapp` were two keys.
  */
 export function realRoot(projectRoot) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0) return ""
   try {
-    return fs.realpathSync(projectRoot)
+    return fs.realpathSync.native(projectRoot)
   } catch {
     return path.resolve(projectRoot)
   }

@@ -224,10 +224,12 @@ const EXPECTED = [
      overlay shadow carries it as a layer. */
   [".de-app-menu", "16px", 6, 0, "6px", "10px"],
   [".de-layer-menu", "16px", 6, 1, "5px", "10px"],
+  [".de-agent-options", "16px", 6, 1, "5px", "10px"],
   /* The composer's corner children are its 8px buttons: 16 − 8 = 8. */
   [".de-ann-composer", "16px", 8, 0, "8px", "8px"],
   /* A note row is a kit card (16) whose top-right `.de-mini` draws 8. */
   [".de-ann-item", "16px", 8, 1, "7px", "8px"],
+  [".de-run", "16px", 8, 1, "7px", "8px"],
   /* The ignored row's corner child is an 8px `.de-button`: 12 − 4 = 8. */
   [".de-lint-ignored-row", "12px", 4, 0, "4px", "8px"],
   /* The local-file drawer: its candidate rows and path field draw 8. */
@@ -323,7 +325,9 @@ check("the radius a nest computed is the radius its children are given", () => {
        padding was corrected to make that true rather than the button's radius,
        for the reason the `.de-lint-ignored-row` note gives below. */
     ".de-ann-item": [".de-mini"],
+    ".de-run": [".de-button", ".de-run-log"],
     ".de-layer-menu": [".de-layer-menu-row"],
+    ".de-agent-options": [".de-agent-option"],
     /* The drawer holds a rounded thing in all four of its corners, and two of
        the three rules that draw them are shared furniture. `.de-lib-candidate`
        is the sheet's own and sits in the top pair; `.de-lib-field` is the path

@@ -250,8 +250,12 @@ function declaredNames(ast) {
  *
  * `onFile` hears about each kept file as it is kept, so its loading can start
  * while the walk is still listing directories.
+ *
+ * Exported for `server/source-locate.mjs`, which walks the same tree to find
+ * where an element is written: two walks with different skip lists would see
+ * two different projects.
  */
-async function collectFiles(root, accepts, { maxFiles, maxDepth }, onFile) {
+export async function collectFiles(root, accepts, { maxFiles, maxDepth }, onFile = () => {}) {
   const files = []
   // Project-relative beside each absolute path, built up a name at a time: the
   // counting loop and the editable gate both want it for every file, and

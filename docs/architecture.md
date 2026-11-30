@@ -22,6 +22,13 @@
   ticket an agent's panel shows an editor (see
   [The agent's panel](#the-agents-panel)). One small file that only you can
   read, made the first time a panel is opened.
+- **`~/.local/state/designlayer/hub-tokens.json`** — the start screen's token
+  for each editor it started, bound to that editor's project folder, so an
+  editor rejoins after the start screen restarts. Mode 0600; an entry goes when
+  its editor does. The start screen's own token is never written.
+- **`~/.local/state/designlayer/orphan-dev-servers/`** — a record of each dev
+  server DesignLayer started whose editor ended without stopping it, so Stop or
+  Archive can stop that one, and never a server DesignLayer did not start.
 
 ## Security model
 
@@ -73,12 +80,19 @@ and drops it when the page closes.
 
 ### What leaves your machine
 
-Nothing, and there is no setting that changes it. The editor opens no connection
-to anything but the dev server you pointed it at and loopback. It holds no API
-key, sends no telemetry, and never calls a model: handing work over means writing
-a brief to `<stateDir>/requests/` and waking a coding agent you are already
-running, over MCP on `127.0.0.1`, or posting the brief in that agent's chat
-when the editor is in its panel.
+Nothing from the editor itself, and there is no setting that changes it. The
+editor opens no connection to anything but the dev server you pointed it at and
+loopback. It holds no API key, sends no telemetry, and never calls a model:
+handing work over means writing a brief to `<stateDir>/requests/` and waking a
+coding agent you are already running, over MCP on `127.0.0.1`, or posting the
+brief in that agent's chat when the editor is in its panel.
+
+With **Send to** set to an agent (CloudCode, JetSki, and the others in
+`runtime/agent-catalog.mjs`), DesignLayer starts that agent's own program in
+the project folder, over the Agent Client Protocol on stdio. That program
+talks to its own service with its own sign-in. DesignLayer still holds no key
+and calls no model. It gives the agent the brief, and the loopback address of
+its own MCP endpoint when that endpoint is on.
 
 That agent is of course free to send your source anywhere it likes — but it is
 *your* agent, running under whatever rules you already gave it, and this tool
@@ -93,6 +107,29 @@ depends on your environment.
 If your employer restricts which AI services may see your source code — many do,
 and the rule usually covers anything you write at work — the question to ask is
 about the coding agent on the other end of the handoff, not about this editor.
+
+### The app you design holds your authority over the editor
+
+The editor overlay runs in the proxied app's own page, on the app's origin.
+Any script in the app you design (its own code, a dependency, a third-party
+tag, an XSS bug) can therefore do everything you can do in the editor. That
+includes a send, and a send can start the agent you picked under **Send to**.
+The loopback, `Origin` and JSON checks above stop other web pages, not the app
+in the editor.
+
+- The run's permission policy (**Agent may**) is your setting, and that script
+  can change it. Keep **Edit files**, the default, or **Ask each time** for an
+  app you did not write.
+- **Do anything** lets the agent run every command it asks for, so use it only
+  for apps you trust.
+- No policy answers "always allow": an answer never outlives the question.
+- **Edit files** asks before an edit of a file that the dev server, the
+  package manager, git or an agent loads as code or settings (`*.config.*`,
+  `package.json`, lockfiles, `node_modules`, `cloudcode.json*`, and any path
+  with a folder or file name that starts with a dot), and before any edit in
+  a folder that is not a git repository.
+
+A later phase moves the agent controls to an origin the app cannot script.
 
 ## Performance boundary
 
@@ -150,9 +187,15 @@ runtime/editor-registry.mjs every editor running on this machine
 runtime/last-pages.mjs      the page each app was last used on, one file per app
 runtime/app-storage.mjs     notes and their settings, kept for every origin of an app
 runtime/app-name.mjs        the name every surface shows for an app: its project folder
+runtime/prototypes.mjs      the start screen's list of apps: recent, archived and restored, one file under the state dir
 runtime/chooser-url.mjs     where the start screen is, for the launcher and server/apps.mjs
 runtime/mac-desk.mjs        where DesignLayer.app's desk is, when this Mac has one
-runtime/mcp-hub.mjs         the start screen's MCP endpoint, for "Stay on between apps"
+runtime/mcp-hub.mjs         the start screen's MCP endpoint, for "Stay on between apps", and the agent runs of its editors
+runtime/acp-client.mjs      an Agent Client Protocol (v1) client over stdio: starts an agent, prompts it, cancels, answers its permission requests
+runtime/agent-catalog.mjs   which agents this machine can start in ACP mode, and the exact command for each
+runtime/agent-runs.mjs      the run registry: one live run per project, stop, policies, warm sessions, undo
+runtime/run-checkpoint.mjs  what a run changed (a tree through a throwaway git index) and the way back
+runtime/agent-service.mjs   one object over the run registry and a change queue: starts a run for a send, settles its change, the run views
 runtime/updater.mjs         checks GitHub for a newer main, updates this copy, restarts it
 runtime/payload.mjs         the files a copy without .git runs from (the Mac download, an update)
 runtime/state-dir.mjs       ~/.local/state/designlayer, and the package's one temp-and-rename writer
@@ -172,12 +215,13 @@ runtime/vendor-patch.mjs    the 31 exact-once splices against react-rewrite-cli 
 runtime/vendor-server-patch.mjs one fix to the vendor's server-side batch writer
 runtime/vendor-lazy.mjs     keeps jscodeshift out of the launch, loads it on first use
 runtime/favicon.svg         the start screen's icon
-server/routes.mjs           loopback-guarded HTTP routes
+server/routes.mjs           loopback-guarded HTTP routes (incl. GET /changes and POST /source/locate)
+server/source-locate.mjs    where a React element is written: owner chain + classes + text against the project's JSX
 server/http-json.mjs        JSON replies, body reader, content-type check
 server/serial.mjs           a promise chain that runs tasks one after another
 server/file-io.mjs          the file cache, limiter and known-size read the server modules share
 server/babel.mjs            the host-first @babel/parser loader and its one plugin list
-server/agent.mjs            the /agent route: writes the request file, queues the change for MCP
+server/agent.mjs            the /agent route: writes the request file, queues the change for MCP, or starts an agent run
 server/handoff.mjs          the change queue between Send to agent and wait_for_change
 server/mcp.mjs              the MCP server: the queue's four tools and the app's two, over JSON-RPC
 server/mcp-app.mjs          the editor as an MCP App: open_design_layer, get_selection, the ui:// resource
@@ -186,6 +230,7 @@ server/app-ticket.mjs       the ticket a panel shows an editor before the editor
 server/editor-directory.mjs the editors on this machine, as the MCP endpoint names and reaches them
 server/host-state.mjs       what an editor's page last said is selected, for get_selection
 server/mcp-control.mjs      where the editor's MCP endpoint runs: here, or relayed to the start screen
+server/agent-control.mjs    where the editor's agent runs live: the start screen's hub, or this process
 server/apps.mjs             the other apps running on this machine, relayed for the page
 server/pages.mjs            the host's pages, read from its source tree for canvas view
 server/angular-source.mjs   Angular component index and template scan
@@ -245,10 +290,18 @@ src/panels/page-reporter.ts the page this document is on, filed with the server
 src/panels/inspector/       the right panel: Design, Changes and Design system tabs
 src/panels/inspector/index.ts   SECTIONS, the Design tab's section registry
 src/panels/inspector/parked-paint.ts paints the eye has switched off
+src/panels/inspector/run-card.ts  the Changes tab's run card: Send to, Agent may, the live run and its question, Stop, Undo
 src/annotations/            notes, the edit journal, the brief, the send
 src/annotations/edit-words.ts  what an edit note says: a plain sentence for the designer, instructions for the agent
 src/annotations/output.ts   the brief Copy and Send to agent write
 src/annotations/handover.ts the send flow, as one state value: to the queue, or into the chat from an agent's panel
+src/annotations/change-state.ts  the state of each sent change (sent, working, done, rejected), polled only while a send is open; the one reader `itemState`
+src/annotations/landing.ts  what the code gave once an edit's change settled: exact, adapted, missing; drops the preview when the source lands
+src/annotations/locate.ts   asks the server where an element is written, off the edit's path, and stores the answer on the record
+src/annotations/agent-run.ts  the run the editor started for a send: its state, activity, question, Stop and Undo, polled with the changes
+src/annotations/options.ts  an outside agent's style options on an element: the bar, the hover preview that rewinds, the pick as one writer step
+src/annotations/passes.ts   Ask agent: the passes a designer asks for on an element (review, accessibility, copy, …) as one note
+src/core/react-owner.ts     React's owner chain and source position read off an element's fiber
 src/ai/transport.ts         the calls to the /agent route
 src/board/                  canvas view: frames, camera, page list
 src/libraries/              the Libraries section and its store
@@ -266,6 +319,12 @@ tools/board-e2e.mjs         real-browser check of canvas view
 tools/clipboard-e2e.mjs     real-browser check of every Copy
 tools/design-panel-e2e.mjs  real-browser check of the Design tab's flows
 tools/mcp-app-e2e.mjs       real-browser check of the editor in an agent's panel, against a stand-in host
+tools/loop-e2e.mjs          real-browser check of the closed loop: a send, the agent (fake or real) and the rows, in a tab and in an agent panel
+tools/focus-e2e.mjs         real-browser check that the canvas keeps keyboard focus after a click on chrome
+tools/agent-run-smoke.mjs   starts a real installed agent through the run service once, and times it
+tools/start-screen-shots.mjs  pictures of the start screen's lists, menus and toasts, from a throwaway state dir
+tools/options-shots.mjs     pictures of the agent options bar on a light and a dark page, both themes, rest, hover and focus
+tools/desk-shots.mjs        pictures of the Mac app's tab menu, archive toast and archived sheet, from a throwaway desk
 tools/measure-e2e.mjs       real-browser check of the Alt/Option spacing readout
 tools/resize-e2e.mjs        real-browser check of resizing
 tools/shortcut-e2e.mjs      real-browser check of ⌘. hide and show

@@ -14,7 +14,7 @@
  */
 
 import { setGivenAppName } from "../core/app-name"
-import { config, readLoopbackOrigin } from "../core/config"
+import { config } from "../core/config"
 
 /**
  * What the desk names each tab's frame, followed by the tab's id.
@@ -119,15 +119,16 @@ function deskOrigins(): string[] {
 /**
  * Whether a message from `origin` may speak for the desk.
  *
- * The configured desk origins when the prelude names a desk, the same rule
- * `deskOrigin` applies to messages going the other way. With no desk named
- * (an editor process started without the Mac app's plist) any loopback page
- * still qualifies, as before: the only thing the desk ever sends here is the
- * way-back key, and ⌘. has to keep working from the Mac app's tab strip.
+ * The configured desk origins, the same rule `deskOrigin` applies to messages
+ * going the other way. With no desk named (an editor process started without
+ * the Mac app's plist) nothing qualifies. Trusting any loopback page there let
+ * a page on another port (the unproxied dev server, any local server) frame the
+ * editor and drive its keymap; only desktop/mac/shell-page.mjs sends these
+ * messages, and it is a desk the prelude names. The MCP App's panel sends none:
+ * it reaches the editor through its ticket (server/app-ticket.mjs).
  */
 export function isDeskOrigin(origin: string): boolean {
-  const desks = deskOrigins()
-  return desks.length ? desks.includes(origin) : readLoopbackOrigin(origin) !== null
+  return deskOrigins().includes(origin)
 }
 
 /**

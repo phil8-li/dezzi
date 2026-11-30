@@ -61,6 +61,7 @@ import { el } from "../core/dom"
 import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
+import { requestSend } from "../annotations/handover"
 import { createWriter } from "../core/writer"
 import { editorMode, type EditorMode } from "../core/store"
 import { tokens } from "../core/tokens"
@@ -79,6 +80,9 @@ import type { EditorContext } from "../core/context"
  * and not worth coupling two panels to avoid.
  */
 const restoreDisplay = new WeakMap<Element, string>()
+
+/** Another surface asking for a send (no detail): a toast's **Send**, a menu. */
+const SEND_REQUEST_EVENT = "designlayer:send-request"
 
 export function installShortcuts(context: EditorContext): void {
   const resolver = getResolver(context.bridge)
@@ -253,6 +257,22 @@ export function installShortcuts(context: EditorContext): void {
   registerCommand("arrange.forward", move("forward"))
   registerCommand("arrange.backward", move("backward"))
   registerCommand("arrange.back", move("back"))
+
+  /* ── Edit: the send ─────────────────────────────────────────────────────── */
+
+  /*
+   * ⌘↵ does what Send to agent does, from anywhere a key reaches this
+   * listener, through the same owner (`requestSend` in annotations/handover).
+   * Another surface asks for the same send with `designlayer:send-request` on
+   * `window` (a toast's **Send**), so it carries the same refusals and words;
+   * the event is dispatched inside that click, which keeps the clipboard's
+   * activation for a send to the queue.
+   */
+  const send = (): void => {
+    void requestSend({ apiBase: context.apiBase, toast: (message, kind) => context.toast(message, kind) })
+  }
+  registerCommand("notes.send", send)
+  window.addEventListener(SEND_REQUEST_EVENT, send)
 
   /* ── Help ───────────────────────────────────────────────────────────────── */
 

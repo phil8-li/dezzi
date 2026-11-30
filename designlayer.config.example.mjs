@@ -225,10 +225,27 @@ const config = {
     extensions: [".tsx", ".jsx", ".ts", ".js"],
   },
 
-  // There is no `agent` block to configure. The editor never calls a model
-  // itself: handing work over means writing a brief under `stateDir/requests/`
-  // and waking a coding agent attached over MCP, which needs no key, no model
-  // name and no transport to choose between.
+  // Your team's own passes: one-click requests on the selected element, listed
+  // after the built-in ones (Polish, Tidy spacing, Use design tokens, Check
+  // accessibility, Improve copy) under Ask agent in the canvas menu and the
+  // layer header. A pick adds a note with `prompt` to the Changes tab, like a
+  // note you typed. An entry named like a built-in one replaces it; `false`
+  // removes the Ask agent menus. A bad entry is skipped with one warning.
+  passes: [
+    {
+      name: "Match our card pattern",
+      prompt:
+        "Rebuild this as our Card component (src/components/ui/card.tsx): CardHeader for the title " +
+        "row, CardContent for the body, CardFooter for actions. Keep the content and what it does; " +
+        "drop the one-off padding, border and shadow classes the Card already provides.",
+    },
+  ],
+
+  // There is no `agent` block to configure. The editor holds no key and calls
+  // no model. Handing work over means writing a brief under `stateDir/requests/`
+  // and waking a coding agent attached over MCP, or, with Send to set to an
+  // installed agent in the Changes tab, starting that agent's own program in
+  // the project folder. That program calls its model with its own sign-in.
 
 }
 

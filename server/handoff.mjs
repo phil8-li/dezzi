@@ -25,16 +25,42 @@
  *
  * A change's `status` is one of `CHANGE_STATUSES`; `resolve_change` takes one
  * of `RESOLUTIONS`. The two vocabularies meet at one point: resolution
- * "applied" files the change as status "resolved", and "rejected" as
- * "rejected". `list_changes` filters by status, and also takes "applied" as
- * the alias an agent reaches for after writing it (`statusFilter`).
+ * "applied" files the change as status "resolved", "rejected" as "rejected",
+ * and "forwarded" as "taken". `list_changes` filters by status, and also takes
+ * "applied" and "forwarded" as the aliases an agent reaches for after writing
+ * them (`statusFilter`).
  *
- *   pending  --resolve_change applied---> resolved
- *   pending  --resolve_change rejected--> rejected
- *   resolved / rejected --resolve_change--> either (the last call wins)
+ * "pending" means in the queue, to be handed out by the next wait, even after
+ * a wait has handed it out once (`deliveredAt` then says when). "taken" means
+ * an agent session has the change and it is NOT in the queue: a wait never
+ * returns it and it never counts as pending. A chat send is born taken (the
+ * chat already has the brief), and a change whose waiting agent only started a
+ * new session for it becomes taken by resolution "forwarded".
+ *
+ *   (send)   --push---------------------> pending
+ *   (chat)   --register-----------------> taken    (deliveredAt at birth)
+ *   pending  --wait hands it out--------> pending  (deliveredAt, first time only)
+ *   pending  --update_change------------> pending  (deliveredAt: an agent reported work on it)
+ *   pending  --resolve_change forwarded-> taken
+ *   pending, taken --resolve_change applied---> resolved
+ *   pending, taken --resolve_change rejected--> rejected
+ *   resolved / rejected --resolve_change--> any of the three (the last call wins)
  *   any      --201st newer push---------> gone, remembered as "evicted"
- *   pending  --endpoint moves away------> gone here, remembered as "moved";
+ *   any      --endpoint moves away------> gone here, remembered as "moved";
  *                                          the other process adopts it, same id
+ *
+ * What the designer sees is the change's STATE (`changeState`), one of
+ * `CHANGE_STATES`, read from the status and `deliveredAt`:
+ *
+ *   pending, never handed out   -> sent
+ *   pending, handed out | taken -> working
+ *   resolved                    -> done
+ *   rejected                    -> rejected
+ *   not held here               -> unknown   (a restart, or an eviction)
+ *
+ * An agent may resolve with per-item `results` (`item` is the N of the
+ * brief's `### N.` heading); an item without one takes the change's
+ * resolution. A later resolve replaces them.
  *
  * The endpoint that serves this queue is in one of `ENDPOINT_STATES`:
  *
@@ -47,26 +73,157 @@
  * changes are about to belong to another process.
  */
 
-const CHANGE_STATUSES = Object.freeze(["pending", "resolved", "rejected"])
-export const RESOLUTIONS = Object.freeze(["applied", "rejected"])
+const CHANGE_STATUSES = Object.freeze(["pending", "taken", "resolved", "rejected"])
+export const RESOLUTIONS = Object.freeze(["applied", "rejected", "forwarded"])
+/** What one numbered item of a brief may resolve as. */
+export const ITEM_RESOLUTIONS = Object.freeze(["applied", "rejected"])
 /** What `list_changes` accepts: a status, or "all". */
 export const STATUS_FILTERS = Object.freeze([...CHANGE_STATUSES, "all"])
+/** What the designer sees; the same five words in the server, the page and the docs. */
+export const CHANGE_STATES = Object.freeze(["sent", "working", "done", "rejected", "unknown"])
 const ENDPOINT_STATES = Object.freeze(["never-bound", "listening", "draining", "stopped"])
 
-const [PENDING, RESOLVED, REJECTED] = CHANGE_STATUSES
+const [PENDING, TAKEN, RESOLVED, REJECTED] = CHANGE_STATUSES
+
+/** Longest note one item result keeps. */
+const MAX_ITEM_NOTE = 500
+/** How many ids one state read may ask for. */
+export const MAX_STATE_IDS = 50
+/** The shape of an id this file mints; anything else is not a change id. */
+export const CHANGE_ID = /^chg-[a-z0-9-]{1,40}$/
 
 /**
  * The status a `list_changes` filter names, or null for a word that is none.
  *
- * "applied" is the word `resolve_change` takes, so an agent that just wrote it
- * asks for it back; it means "resolved". Anything else outside the list used
- * to answer an empty list, which reads as "nothing there" rather than "you
- * asked wrong".
+ * "applied" and "forwarded" are words `resolve_change` takes, so an agent
+ * that just wrote one asks for it back; they mean "resolved" and "taken".
+ * Anything else outside the list used to answer an empty list, which reads as
+ * "nothing there" rather than "you asked wrong".
  */
 export function statusFilter(value) {
   if (value === undefined || value === null || value === "") return PENDING
   if (value === "applied") return RESOLVED
+  if (value === "forwarded") return TAKEN
   return STATUS_FILTERS.includes(value) ? value : null
+}
+
+/** An entry's state for the designer; see the table at the top of this file. */
+export function changeState(entry) {
+  if (!entry) return "unknown"
+  if (entry.status === RESOLVED) return "done"
+  if (entry.status === REJECTED) return "rejected"
+  if (entry.status === TAKEN || entry.deliveredAt) return "working"
+  return "sent"
+}
+
+/**
+ * One change as `GET /changes` reports it, for an entry or for an id this
+ * endpoint does not hold. Every field is always present.
+ */
+export function changeStateView(id, entry = null) {
+  const results = Array.isArray(entry?.results) && entry.results.length > 0 ? entry.results.map((result) => ({ ...result })) : null
+  return {
+    id,
+    state: changeState(entry),
+    summary: entry?.summary ?? null,
+    resolvedAt: entry?.resolvedAt ?? null,
+    deliveredAt: entry?.deliveredAt ?? null,
+    results,
+    outside: outsideView(entry),
+  }
+}
+
+/** Longest activity line an outside agent may report; the run's own line has the same cap. */
+export const MAX_ACTIVITY = 120
+/** How many files one report may name, as a run's `files` does. */
+export const MAX_ACTIVITY_FILES = 50
+
+/*
+ * What an agent DesignLayer did not start says it is doing (`update_change`):
+ * the same two facts a run reports (`activity`, `files`), so the page reads
+ * one vocabulary whoever does the work. Null until the agent has said
+ * anything. A run's own change carries `run` instead, and the page prefers it.
+ */
+function outsideView(entry) {
+  if (!entry || typeof entry.activityAt !== "string") return null
+  return {
+    activity: typeof entry.activity === "string" && entry.activity ? entry.activity : null,
+    files: Array.isArray(entry.activityFiles) ? [...entry.activityFiles] : [],
+    at: entry.activityAt,
+  }
+}
+
+/**
+ * The ids a state read asks for, from `ids=chg-a,chg-b`, or null when the
+ * value is missing, empty, too long, or names something that is not an id.
+ * Duplicates are kept: the answer follows the question, in order.
+ */
+export function parseChangeIds(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return null
+  const ids = raw.split(",").map((id) => id.trim())
+  if (ids.length > MAX_STATE_IDS) return null
+  return ids.every((id) => CHANGE_ID.test(id)) ? ids : null
+}
+
+/** What a state read with a bad `ids` is told. */
+export const CHANGE_IDS_REFUSAL =
+  `Pass ids as 1 to ${MAX_STATE_IDS} change ids separated by commas, each like chg-1a-x7k2p9 (lowercase letters, digits and hyphens after chg-).`
+
+/** The item numbers a brief holds: the N of each `### N.` heading. */
+export function briefItemNumbers(brief) {
+  const numbers = new Set()
+  if (typeof brief !== "string") return numbers
+  for (const match of brief.matchAll(/^### (\d+)\./gm)) numbers.add(Number(match[1]))
+  return numbers
+}
+
+/**
+ * Per-item results as an agent sent them, narrowed to what the queue stores,
+ * with a sentence for each item it could not keep.
+ *
+ * An item number the brief does not hold is dropped, never stored: the page
+ * would hang it on whatever row now has that number. An item with no
+ * resolution of its own takes the change's (applied or rejected).
+ */
+export function readItemResults(entry, items, resolution) {
+  const warnings = []
+  if (items === undefined || items === null) return { results: null, warnings }
+  if (!Array.isArray(items)) {
+    return { results: null, warnings: ["items is not a list, so no per-item result was kept."] }
+  }
+  if (resolution === "forwarded") {
+    return {
+      results: null,
+      warnings: ["items are ignored with resolution forwarded: the session that does the work resolves them."],
+    }
+  }
+  const known = briefItemNumbers(entry?.brief)
+  const fallback = resolution === REJECTED ? REJECTED : "applied"
+  const byItem = new Map()
+  const unknown = []
+  for (const item of items) {
+    // `number` as an agent writes it; `item` as a stored result names it.
+    const number = item?.number ?? item?.item
+    if (!Number.isInteger(number) || !known.has(number)) {
+      unknown.push(JSON.stringify(number ?? null))
+      continue
+    }
+    const said = item.resolution
+    if (said !== undefined && !ITEM_RESOLUTIONS.includes(said)) {
+      warnings.push(`Item ${number}: ${JSON.stringify(said)} is not applied or rejected, so that item was not kept.`)
+      continue
+    }
+    const note = typeof item.note === "string" && item.note.trim() ? item.note.trim().slice(0, MAX_ITEM_NOTE) : null
+    byItem.set(number, { item: number, resolution: said ?? fallback, note })
+  }
+  if (unknown.length > 0) {
+    warnings.push(
+      `The brief has no item ${unknown.join(", ")}, so ${unknown.length === 1 ? "it was" : "they were"} ignored. ` +
+        `Item numbers are the N of each "### N." heading in the brief${known.size > 0 ? ` (${[...known].sort((a, b) => a - b).join(", ")})` : "; this brief has none"}.`
+    )
+  }
+  const results = [...byItem.values()].sort((a, b) => a.item - b.item)
+  return { results: results.length > 0 ? results : null, warnings }
 }
 
 /** How many dropped ids are remembered, so an agent asking for one learns why. */
@@ -90,7 +247,14 @@ const MAX_BRIEF_BYTES = 64 * 1024
 
 let sequence = 0
 
-export function createHandoffQueue() {
+/**
+ * How many `wait_for_change` calls may be parked at once. Each holds a socket
+ * and a timer for up to 55 s; a client stuck in a retry loop could otherwise
+ * park thousands. A wait past the cap answers at once, as a timeout does.
+ */
+export const MAX_WAITERS = 32
+
+export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
   /** @type {Map<string, object>} */
   const entries = new Map()
   /** @type {Set<() => void>} */
@@ -176,14 +340,50 @@ export function createHandoffQueue() {
    * not thereby resolve the other.
    */
   function push(input = {}) {
+    const entry = record(input, PENDING)
+    entries.set(entry.id, entry)
+    prune()
+    wake()
+    return entry
+  }
+
+  /**
+   * Records a send an agent session already has — one the agent's panel put
+   * into its chat — so that session can resolve it by id and the designer can
+   * see it settle.
+   *
+   * Born "taken", and nothing is woken: a parked wait must not hand the
+   * chat's work to a second agent, and waking one with nothing pending would
+   * end its wait empty.
+   */
+  function register(input = {}) {
+    const entry = record(input, TAKEN)
+    entry.deliveredAt = entry.createdAt
+    entries.set(entry.id, entry)
+    prune()
+    return entry
+  }
+
+  function record(input, status) {
     sequence += 1
-    const entry = {
+    const createdAt = new Date().toISOString()
+    return {
       id: `chg-${sequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      status: PENDING,
-      createdAt: new Date().toISOString(),
+      status,
+      createdAt,
+      // When a wait first handed it to an agent, or when a chat got it.
+      deliveredAt: null,
       resolvedAt: null,
       resolution: null,
       summary: null,
+      results: null,
+      ...fieldsOf(input),
+    }
+  }
+
+  /** What a change says, read from a caller's object: every field typed, every text capped. */
+  function fieldsOf(input) {
+    return {
       origin: typeof input.origin === "string" ? input.origin : "unknown",
       prompt: truncate(input.prompt ?? ""),
       brief: truncate(input.brief ?? ""),
@@ -198,12 +398,14 @@ export function createHandoffQueue() {
       // start screen runs, and `files` and `handoffPath` are relative to this.
       projectRoot: typeof input.projectRoot === "string" && input.projectRoot ? input.projectRoot : null,
       app: typeof input.app === "string" && input.app ? input.app : null,
+      // What an outside agent last said it is doing; see `outsideView`.
+      activity: null,
+      activityFiles: [],
+      activityAt: null,
     }
-    entries.set(entry.id, entry)
-    prune()
-    wake()
-    return entry
   }
+
+  const stamp = (value) => (typeof value === "string" && value.length <= 64 ? value : null)
 
   /** Entries with `status`, or every entry for "all" or none. */
   function list(status) {
@@ -225,22 +427,64 @@ export function createHandoffQueue() {
    * the same change again. Agentation's state machine is the reference here:
    * without it, a loop re-reads its own finished work forever.
    */
-  function resolve(id, { resolution = "applied", summary = null } = {}) {
+  function resolve(id, { resolution = "applied", summary = null, results = null } = {}) {
     const entry = entries.get(id)
     if (!entry) return null
     // Narrowed to the declared enum rather than stored verbatim. A model that
     // answers "partially" or mistypes "aplied" would otherwise have that word
     // read back out of `list_changes` later as if it were a real state.
-    const settled = resolution === REJECTED ? REJECTED : "applied"
-    entry.status = settled === REJECTED ? REJECTED : RESOLVED
+    const settled = RESOLUTIONS.includes(resolution) ? resolution : "applied"
     entry.resolution = settled
     entry.summary = typeof summary === "string" ? summary.slice(0, 2000) : null
+    if (settled === "forwarded") {
+      // Out of the queue, and not finished: the session it was forwarded to
+      // does the work and resolves it again.
+      entry.status = TAKEN
+      entry.deliveredAt ??= new Date().toISOString()
+      entry.resolvedAt = null
+      entry.results = null
+      return entry
+    }
+    entry.status = settled === REJECTED ? REJECTED : RESOLVED
     entry.resolvedAt = new Date().toISOString()
+    // Re-read here as well as by the tool, so no caller can store a result
+    // for an item the brief does not have.
+    entry.results = Array.isArray(results) ? readItemResults(entry, results, settled).results : null
     return entry
+  }
+
+  /**
+   * Records what an outside agent says it is doing on a change
+   * (`update_change`). A change still `sent` becomes `working`: an agent that
+   * reports work on it has it, however it found it. Settled changes keep
+   * their last report and take no new one. Returns the entry, or null for an
+   * id this queue does not hold.
+   */
+  function report(id, { activity, files } = {}) {
+    const entry = entries.get(id)
+    if (!entry) return null
+    if (entry.status === RESOLVED || entry.status === REJECTED) return entry
+    if (typeof activity === "string") entry.activity = activity.slice(0, MAX_ACTIVITY) || null
+    if (Array.isArray(files)) entry.activityFiles = files.slice(0, MAX_ACTIVITY_FILES)
+    entry.activityAt = new Date().toISOString()
+    entry.deliveredAt ??= entry.activityAt
+    return entry
+  }
+
+  /** The state of each id, in the order asked; see `changeStateView`. */
+  function states(ids = []) {
+    return ids.map((id) => changeStateView(id, entries.get(id) ?? null))
   }
 
   function clear() {
     entries.clear()
+  }
+
+  /** Stamps the first hand-out of each change, and passes the list on. */
+  function delivered(handed) {
+    const now = new Date().toISOString()
+    for (const entry of handed) entry.deliveredAt ??= now
+    return handed
   }
 
   /**
@@ -250,13 +494,41 @@ export function createHandoffQueue() {
    * an agent was already handed must still resolve by the id it was given.
    */
   function adopt(incoming = []) {
+    let queued = false
     for (const entry of incoming) {
-      if (!entry || typeof entry !== "object" || typeof entry.id !== "string") continue
-      entries.set(entry.id, { ...entry })
+      /*
+       * The entries come from another process, and over the start screen's
+       * push and stay routes from an editor's page: read like a push, never
+       * spread. An id that is not one this file mints is skipped, every text
+       * is capped as `record` caps it, and a key this file does not know is
+       * dropped. A process that predates a field gives it its empty value,
+       * and a status it does not know is pending.
+       */
+      if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !CHANGE_ID.test(entry.id)) continue
+      const status = CHANGE_STATUSES.includes(entry.status) ? entry.status : PENDING
+      const fields = fieldsOf(entry)
+      const resolution = RESOLUTIONS.includes(entry.resolution) ? entry.resolution : null
+      entries.set(entry.id, {
+        id: entry.id,
+        status,
+        createdAt: stamp(entry.createdAt) ?? new Date().toISOString(),
+        deliveredAt: stamp(entry.deliveredAt),
+        resolvedAt: stamp(entry.resolvedAt),
+        resolution,
+        summary: typeof entry.summary === "string" ? entry.summary.slice(0, 2000) : null,
+        results: Array.isArray(entry.results) ? readItemResults(fields, entry.results, resolution === REJECTED ? REJECTED : "applied").results : null,
+        ...fields,
+        activity: typeof entry.activity === "string" ? entry.activity.slice(0, MAX_ACTIVITY) : null,
+        activityFiles: Array.isArray(entry.activityFiles) ? entry.activityFiles.filter((file) => typeof file === "string").slice(0, MAX_ACTIVITY_FILES) : [],
+        activityAt: stamp(entry.activityAt),
+      })
       forgotten.delete(entry.id)
+      if (status === PENDING) queued = true
     }
     prune()
-    if (incoming.length > 0) wake()
+    // Only a change in the queue is news to a parked wait. Waking one for a
+    // taken or settled change would end it with nothing in it.
+    if (queued) wake()
   }
 
   /** Drops changes another process now holds, so they are not delivered twice. */
@@ -265,12 +537,16 @@ export function createHandoffQueue() {
   }
 
   /**
-   * Takes every pending change out, to hand to the process the endpoint moves
-   * to. Called after the endpoint here has closed, so a send that landed while
-   * it was closing goes too rather than staying behind where nothing serves it.
+   * Takes every change out, to hand to the process the endpoint moves to.
+   * Called after the endpoint here has closed, so a send that landed while it
+   * was closing goes too rather than staying behind where nothing serves it.
+   *
+   * Every one, not only pending: a taken change (a chat's) is resolved by its
+   * id at whichever process holds the port, and a settled one is still read
+   * by the page until it has seen it settle.
    */
   function handOff() {
-    const handed = pending()
+    const handed = list("all")
     remove(handed.map((entry) => entry.id))
     return handed
   }
@@ -313,7 +589,8 @@ export function createHandoffQueue() {
    * `wait_for_change` does not advertise itself as safe to call speculatively.
    *
    * One call's states: drained (pending at the call, resolved at once),
-   * refused (the endpoint is draining or stopped: resolved at once, empty),
+   * refused (the endpoint is draining or stopped, or `maxWaiters` calls
+   * are already parked: resolved at once, empty),
    * parked, collecting (the first push opened the batch window), and settled
    * by one of delivered, timed out (whatever is pending then, usually
    * nothing), aborted, or released (empty). `finish` is the one exit.
@@ -321,7 +598,8 @@ export function createHandoffQueue() {
   function wait({ timeoutMs = 45_000, batchMs = 1500, signal } = {}) {
     if (endpoint === "draining" || endpoint === "stopped") return Promise.resolve([])
     const drained = pending()
-    if (drained.length > 0) return Promise.resolve(drained)
+    if (drained.length > 0) return Promise.resolve(delivered(drained))
+    if (waiters.size >= maxWaiters) return Promise.resolve([])
 
     return new Promise((resolveWait) => {
       let batchTimer = null
@@ -340,7 +618,7 @@ export function createHandoffQueue() {
       const finish = (deliver = true) => {
         if (settled) return
         settled = true
-        resolveWait(deliver ? pending() : [])
+        resolveWait(deliver ? delivered(pending()) : [])
         waiters.delete(onPush)
         releasers.delete(end)
         clearTimeout(timer)
@@ -374,6 +652,9 @@ export function createHandoffQueue() {
 
   return {
     push,
+    register,
+    report,
+    states,
     list,
     get,
     pending,

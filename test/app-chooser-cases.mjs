@@ -3409,5 +3409,44 @@ await check("the chooser's rules are actually in the sheet the shell serves", ()
   )
 })
 
+/*
+ * An archived app (runtime/prototypes.mjs) is out of this menu as it is out of
+ * the start screen's list. The start screen already leaves it out of the rows
+ * it relays; the registry's editors are filtered here. The app you are in is
+ * the exception: it keeps its row, so the menu still says where you are.
+ */
+await check("an archived app's editor is not offered, and the app you are in keeps its row", async () => {
+  server.reset()
+  server.chooser = { ok: true, status: 200, body: { apps: [{ port: 4200, url: "http://127.0.0.1:4200", title: "Docs", projectRoot: "/work/docs" }] } }
+  const entry = (pid, appPort, proxyPort) => ({
+    pid,
+    appPort,
+    appUrl: `http://127.0.0.1:${appPort}`,
+    projectRoot: `/work/app-${appPort}`,
+    proxyPort,
+    url: `http://127.0.0.1:${proxyPort}`,
+  })
+  const me = entry(4242, 3000, 3456)
+  const archivedOne = entry(2, 3051, 3458)
+  const kept = entry(3, 3052, 3460)
+  const { apps } = await createAppSwitcher({
+    chooserUrl: CHOOSER,
+    self: 4242,
+    editors: () => [me, archivedOne, kept],
+    deskNames: () => ({}),
+    archived: () => (candidate) => candidate.pid === 2 || candidate.pid === 4242,
+  }).list()
+  assert.deepEqual(apps.map((row) => `${row.kind} ${row.port}`), ["editor 3052", "app 4200", "app 3000"])
+  // Not archived: the menu is what it always was, with no row of its own.
+  const plain = await createAppSwitcher({
+    chooserUrl: CHOOSER,
+    self: 4242,
+    editors: () => [me, kept],
+    deskNames: () => ({}),
+    archived: () => () => false,
+  }).list()
+  assert.deepEqual(plain.apps.map((row) => `${row.kind} ${row.port}`), ["editor 3052", "app 4200"])
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

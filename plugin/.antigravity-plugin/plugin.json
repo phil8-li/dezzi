@@ -1,0 +1,20 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "designlayer",
+  "displayName": "DesignLayer",
+  "version": "0.1.0",
+  "description": "Connects your coding agent to DesignLayer, the visual editor around your running app: the designer's notes and edits arrive as briefs, and the agent makes them in source.",
+  "logo": "assets/icon.png",
+  "author": {
+    "name": "Haoyang (Phil) Li"
+  },
+  "homepage": "https://github.com/phil8-li/design-layer#readme",
+  "repository": "https://github.com/phil8-li/design-layer",
+  "license": "MIT",
+  "keywords": ["designlayer", "design", "visual-editor", "design-to-code", "mcp", "react", "angular"],
+  "suggestedPrompts": [
+    "Open DesignLayer on the app in this folder.",
+    "Wait for my design notes from DesignLayer and make each one in the code.",
+    "Read this app's design system in DesignLayer, then make the selected element match it."
+  ]
+}

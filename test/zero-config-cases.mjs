@@ -188,6 +188,45 @@ console.log("\nWhat kind of host is this")
 }
 
 /* ---------------------------------------------------------------------- */
+console.log("\nWhether the host runs Tailwind")
+
+{
+  const react = manifest({ dependencies: { react: "^19.0.0" }, devDependencies: { vite: "^7.0.0" } })
+  const cases = [
+    ["the tailwindcss dependency", { "package.json": manifest({ devDependencies: { tailwindcss: "^4.0.0" } }) }, true],
+    ["a tailwind.config file alone", { "package.json": react, "tailwind.config.js": "module.exports = {}" }, true],
+    // The timing run's prototype: Tailwind from the Play CDN in index.html,
+    // no dependency, no config file. It was `false`, and every edit brief
+    // left out the class to replace.
+    [
+      "the Play CDN script in index.html",
+      { "package.json": react, "index.html": '<head><script src="https://cdn.tailwindcss.com"></script></head>' },
+      true,
+    ],
+    [
+      "the v4 browser build in public/index.html",
+      { "package.json": react, "public/index.html": '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>' },
+      true,
+    ],
+    ["an inline tailwind.config in index.html", { "package.json": react, "index.html": "<script>tailwind.config = { theme: {} }</script>" }, true],
+    [
+      "a page that only mentions Tailwind in a comment",
+      { "package.json": react, "index.html": "<!-- not Tailwind's default palette --><style>.a{color:red}</style>" },
+      false,
+    ],
+    ["a React app with none of these", { "package.json": react, "index.html": "<div id=root></div>" }, false],
+  ]
+  for (const [label, files, want] of cases) {
+    check(`tailwind: ${label}`, () => {
+      assert.equal(resolveConfig({}, { cwd: project(files) }).host.tailwind, want)
+    })
+  }
+  check("tailwind: the host config still decides when it says so", () => {
+    const root = project({ "package.json": react, "index.html": '<script src="https://cdn.tailwindcss.com"></script>' })
+    assert.equal(resolveConfig({ host: { tailwind: false } }, { cwd: root }).host.tailwind, false)
+  })
+}
+
 console.log("\nWhich script to run")
 
 {
@@ -533,6 +572,8 @@ console.log("\nLoopback has two addresses and the app may be on either")
 console.log("\nThe start screen opens each kind of project")
 
 {
+  // A Start remembers its prototype and ports under HOME; keep it in a temp one.
+  process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "de-zero-home-")))
   const { createStartScreen } = await import("../runtime/start-screen.mjs")
 
   /** Presses Start the way the page does, and returns what the server said. */

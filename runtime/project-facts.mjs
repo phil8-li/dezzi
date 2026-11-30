@@ -31,6 +31,35 @@ export const TAILWIND_CONFIG_FILES = Object.freeze([
   "tailwind.config.cjs",
 ])
 
+/** The HTML entry pages a dev server serves, where a CDN build of Tailwind is loaded. */
+export const HTML_ENTRY_FILES = Object.freeze(["index.html", "public/index.html", "src/index.html"])
+
+/**
+ * Tailwind loaded by the page rather than installed: the Play CDN script
+ * (`cdn.tailwindcss.com`, v3), the v4 browser build (`@tailwindcss/browser`),
+ * or an inline `tailwind.config = {…}` that configures either. Only `<script`
+ * tags and that assignment count, so a comment mentioning Tailwind does not.
+ */
+const TAILWIND_IN_HTML = [
+  /<script[^>]+src=["'][^"']*(?:cdn\.tailwindcss\.com|@tailwindcss\/browser|\/tailwindcss(?:@[\d.]+)?(?:\/|["']))/i,
+  /\btailwind\.config\s*=\s*\{/,
+]
+
+/** Whether an HTML entry page loads Tailwind itself (see `TAILWIND_IN_HTML`). */
+export function htmlLoadsTailwind(projectRoot) {
+  for (const name of HTML_ENTRY_FILES) {
+    let text
+    try {
+      // The head is enough, but an inline config can sit anywhere; entry pages are small.
+      text = fs.readFileSync(path.join(projectRoot, name), "utf8").slice(0, 2_000_000)
+    } catch {
+      continue
+    }
+    if (TAILWIND_IN_HTML.some((pattern) => pattern.test(text))) return true
+  }
+  return false
+}
+
 /**
  * The `dev` and `start` families of npm scripts, best first. The start screen
  * offers them in this order and `--dev` resolves to the first one a project

@@ -47,6 +47,15 @@ import { startScreenStyle } from "../runtime/start-screen-style.mjs"
 import { tokens } from "../dist/tokens.mjs"
 import { PREFERRED_START_SCREEN_PORT, createStartScreen } from "../runtime/start-screen.mjs"
 
+/*
+ * The whole suite runs under a HOME of its own: a Start remembers the
+ * prototype it starts (runtime/prototypes.mjs), and pages and port pairs are
+ * written there too, so none of it lands in the real state folder.
+ */
+const REAL_HOME = process.env.HOME
+const SUITE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-start-home-")))
+process.env.HOME = SUITE_HOME
+
 let passed = 0
 let failed = 0
 
@@ -795,7 +804,13 @@ await check("the editor is handed the tab's name beside its folder name, looked 
   let given = "Studio · main"
   // The launcher's runtime reads it per request, as a getter.
   const runtime = { proxyPort: 4567, appPort: 3041, get givenName() { return given } }
-  assert.deepEqual(read(runtime), { url: "http://127.0.0.1:3041", name: path.basename(dir), givenName: "Studio · main" })
+  // `project` and `formerUrls` file notes by the project folder (src/core/app-scope.ts); the
+  // names are what this case is about.
+  const { project, formerUrls, ...names2 } = read(runtime)
+  assert.deepEqual(names2, { url: "http://127.0.0.1:3041", name: path.basename(dir), givenName: "Studio · main" })
+  assert.match(project, /^project-[0-9a-f]{16}$/, "the page was not told which project it shows")
+  assert.ok(!JSON.stringify(read(runtime)).includes(dir), "the page was told the project's path")
+  assert.deepEqual(formerUrls, ["http://127.0.0.1:3041"])
   given = "Studio · checkout"
   assert.equal(read(runtime).givenName, "Studio · checkout", "a rename waited for the editor to restart")
 })
@@ -836,6 +851,61 @@ await check("the card names the app being edited by its folder, and the pick is 
     // whoever goes past the card is adding another app, not reopening this one.
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
     assert.match($("apps-note").textContent, /Picked vision for you/)
+  } finally {
+    dom.window.close()
+  }
+})
+
+// The review's picture: the row said "Checkout · cart flow" after a rename on
+// Home, and the line under the list still said "Picked checkout-redesign for
+// you." Both now read the one label.
+await check("a rename on Home repaints the 'Picked … for you.' line with the new name", async () => {
+  const dom = new JSDOM(startScreenPage(), { runScripts: "outside-only", url: "http://localhost:3455/" })
+  // Inside the Mac app's Home tab, where Rename app… is offered.
+  dom.window.name = "designlayer-desk:home"
+  Object.defineProperty(dom.window.location, "ancestorOrigins", { value: ["http://localhost:3454"] })
+  dom.window.fetch = async (target) => {
+    const url = new URL(target, "http://localhost:3455")
+    const body =
+      url.pathname === "/api/status"
+        ? { ready: false, editing: null, stopped: null, editors: [] }
+        : url.pathname === "/api/apps"
+          ? {
+              apps: [
+                { port: 3000, url: "http://127.0.0.1:3000", title: "Studio", projectRoot: "/work/checkout-redesign", key: "/work/checkout-redesign|3000", packageName: "studio", editor: null },
+                { port: 3041, url: "http://127.0.0.1:3041", title: "Studio", projectRoot: "/work/header", key: "/work/header|3041", packageName: "studio", editor: null },
+              ],
+            }
+          : url.pathname === "/api/project"
+            ? { project: { path: url.searchParams.get("path"), name: path.basename(url.searchParams.get("path")), exists: true, isDirectory: true, hasPackageJson: true, packageName: "studio", hasReact: true, devScripts: ["dev"], framework: "vite", hostFramework: "react" } }
+            : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  try {
+    dom.window.eval(/<script type="module">([\s\S]*)<\/script>/.exec(startScreenPage())[1])
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const doc = dom.window.document
+    const $ = (id) => doc.getElementById(id)
+    assert.equal($("apps-note").textContent, "Picked checkout-redesign for you.")
+    const picked = $("apps").querySelector('[data-port="3000"]')
+    const row = [...$("apps").children].find((item) => item.contains(picked))
+    row.querySelector(".app-more").click()
+    const rename = [...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…")
+    assert.ok(rename, "no Rename app… in the Mac app's Home")
+    rename.click()
+    const field = row.querySelector(".app-rename")
+    field.value = "Checkout · cart flow"
+    field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.equal(row.querySelector(".app-name").textContent, "Checkout · cart flow")
+    assert.equal($("apps-note").textContent, "Picked Checkout · cart flow for you.", "the line kept the folder's name")
+    // A note that says something else is left alone.
+    $("apps-note").textContent = "Could not check what is running."
+    row.querySelector(".app-more").click()
+    ;[...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…").click()
+    const again = row.querySelector(".app-rename")
+    again.value = "Checkout"
+    again.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.equal($("apps-note").textContent, "Could not check what is running.")
   } finally {
     dom.window.close()
   }
@@ -1934,7 +2004,7 @@ await check("the list is one choice, not a row of independent switches", async (
     const $ = (id) => dom.window.document.getElementById(id)
     assert.equal($("apps").getAttribute("role"), "radiogroup")
     assert.equal($("apps").getAttribute("aria-labelledby"), "apps-label")
-    const rows = [...$("apps").children]
+    const rows = [...$("apps").querySelectorAll(".app")]
     for (const row of rows) {
       assert.equal(row.getAttribute("role"), "radio")
       // `aria-pressed` announced "toggle button, pressed" — a promise of
@@ -1954,7 +2024,7 @@ await check("arrowing the list moves the choice, not just the cursor", async () 
   const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
-    const rows = [...$("apps").children]
+    const rows = [...$("apps").querySelectorAll(".app")]
     rows[0].focus()
     rows[0].dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
@@ -2870,7 +2940,7 @@ await check("the folder always belongs to the row that is checked, whatever orde
   try {
     await new Promise((resolve) => setTimeout(resolve, 300))
     const $ = (id) => dom.window.document.getElementById(id)
-    const [alpha, beta] = [...$("apps").children]
+    const [alpha, beta] = [...$("apps").querySelectorAll(".app")]
     alpha.click()
     await new Promise((resolve) => setTimeout(resolve, 1))
     beta.click()
@@ -2975,8 +3045,552 @@ await check("an answer after lost contact clears it, and the next wait starts cl
   }
 })
 
+// ── Recent and archived apps (runtime/prototypes.mjs) ───────────────────────
+
+console.log("\nRecent and archived apps: the routes")
+
+const { findPrototype, prototypeKey, rememberPrototype, archivePrototype } = await import("../runtime/prototypes.mjs")
+const { registryDir } = await import("../runtime/editor-registry.mjs")
+
+/** A screen whose scan answers `rows()`, under a HOME of its own. */
+async function withListedScreen(rows, run) {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({}),
+    scan: async () => rows(),
+  })
+  const get = async () => (await json(`${screen.url}/api/apps`)).body
+  const post = (route, body) =>
+    json(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  try {
+    await run({ screen, get, post })
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+}
+
+const listed = (dir, port) => ({ port, url: `http://127.0.0.1:${port}`, title: "Proto", projectRoot: dir, packageName: "fixture-app" })
+
+await check("every listed app carries its prototype key, and an archived one leaves the list", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [listed(dir, 3101)], async ({ get, post }) => {
+    const first = await get()
+    assert.equal(first.apps[0].key, `${dir}|3101`)
+    assert.deepEqual(first.recent, [])
+    assert.deepEqual(first.archived, [])
+
+    // Running, never edited: archiving it is the first thing anyone did to it.
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3101` })
+    assert.equal(archived.status, 200)
+    assert.deepEqual(archived.body, { ok: true, key: `${dir}|3101`, name: path.basename(dir), stopped: false, editor: null })
+
+    const after = await get()
+    assert.deepEqual(after.apps, [], "an archived app is still on the running list")
+    assert.equal(after.archived.length, 1)
+    const row = after.archived[0]
+    assert.deepEqual(Object.keys(row).sort(), [
+      "archivedAt", "devScript", "givenName", "key", "lastUsedAt", "name", "packageName", "port", "projectRoot", "running", "url",
+    ])
+    // Still answering on its port: the archive did not stop it.
+    assert.equal(row.running, true)
+    assert.equal(row.name, path.basename(dir))
+    assert.equal(row.port, 3101)
+    assert.equal(typeof row.archivedAt, "number")
+
+    const restored = await post("/api/prototypes/restore", { key: `${dir}|3101` })
+    assert.equal(restored.status, 200)
+    assert.equal(restored.body.started, null)
+    assert.equal((await get()).apps.length, 1)
+  })
+})
+
+await check("Recent is what was edited and is not running, newest first", async () => {
+  const running = reactProject()
+  const older = reactProject()
+  const newer = reactProject()
+  const gone = reactProject()
+  const sharesPort = reactProject()
+  await withListedScreen(() => [listed(running, 3101)], async ({ get, post }) => {
+    rememberPrototype({ projectRoot: running, appPort: 3101, usedAt: 4000 })
+    rememberPrototype({ projectRoot: older, appPort: 3102, devScript: "dev", usedAt: 1000 })
+    rememberPrototype({ projectRoot: newer, appPort: 3103, usedAt: 2000 })
+    rememberPrototype({ projectRoot: gone, appPort: 3104, usedAt: 3000 })
+    // Another folder's app answers on this one's port now.
+    rememberPrototype({ projectRoot: sharesPort, appPort: 3101, usedAt: 5000 })
+    fs.rmSync(gone, { recursive: true, force: true })
+    const answer = await get()
+    assert.deepEqual(answer.recent.map((row) => row.projectRoot), [newer, older])
+    assert.equal(answer.recent[1].devScript, "dev")
+    assert.equal(answer.recent[1].url, "http://127.0.0.1:3102")
+    assert.equal(answer.recent[1].archivedAt, null)
+
+    // A folder that is gone stays in the file, and says so once archived.
+    assert.ok(findPrototype(`${gone}|3104`))
+    await post("/api/prototypes/archive", { key: `${gone}|3104` })
+    const [missing] = (await get()).archived
+    assert.equal(missing.projectRoot, gone)
+    assert.equal(missing.missing, true)
+  })
+})
+
+await check("archiving an app whose editor this screen started stops it, and the undo starts it with its dev script", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    const started = await post("/api/start", { url: "http://127.0.0.1:3105/pricing", projectRoot: dir, devScript: "dev" })
+    assert.equal(started.status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportReady("http://127.0.0.1:3470", null, choice.id)
+
+    const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3105) })
+    assert.equal(archived.body.stopped, true)
+    assert.deepEqual(archived.body.editor, { url: "http://127.0.0.1:3105/pricing", projectRoot: dir })
+    assert.deepEqual(await screen.nextStop(), { id: choice.id })
+    assert.deepEqual((await json(`${screen.url}/api/status`)).body.editors, [])
+
+    const undone = await post("/api/prototypes/restore", { key: prototypeKey(dir, 3105), reopen: archived.body.editor })
+    assert.equal(undone.status, 200)
+    assert.ok(undone.body.started.id)
+    const again = await screen.nextChoice()
+    assert.equal(again.appPort, 3105)
+    assert.equal(again.devScript, "dev", "the undo started the app without the script it was started with")
+    assert.equal(findPrototype(prototypeKey(dir, 3105)).archivedAt, null)
+  })
+})
+
+await check("a start of an archived app restores it", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    const key = rememberPrototype({ projectRoot: dir, appPort: 3106, usedAt: 1000 }).key
+    archivePrototype(key, null, { at: 2000 })
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3106", projectRoot: dir, devScript: null })).status, 200)
+    await screen.nextChoice()
+    assert.equal(findPrototype(key).archivedAt, null)
+  })
+})
+
+await check("an editor started in a terminal is remembered; archived, it runs on out of the list until started again", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [listed(dir, 3107)], async ({ get, post }) => {
+    const entry = (startedAt) => {
+      fs.mkdirSync(registryDir(), { recursive: true })
+      fs.writeFileSync(
+        path.join(registryDir(), "3480.json"),
+        JSON.stringify({ proxyPort: 3480, wsPort: 3481, appPort: 3107, appUrl: "http://127.0.0.1:3107", projectRoot: dir, packageName: "fixture-app", url: "http://127.0.0.1:3480", apiPrefix: "/__designlayer", pid: process.pid, startedAt })
+      )
+    }
+    entry(Date.now() - 10_000)
+    const first = await get()
+    assert.ok(findPrototype(`${dir}|3107`), "an editor in the registry was not remembered")
+    assert.equal(first.apps[0].editor.id, null)
+
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3107` })
+    assert.equal(archived.body.stopped, false, "an editor this screen did not start was reported stopped")
+    const away = await get()
+    assert.deepEqual(away.apps, [])
+    assert.equal(away.archived[0].running, true, "the archived row does not say it still runs (O5)")
+
+    // Started again from the terminal: a use, so it is back.
+    entry(Date.now() + 1000)
+    const back = await get()
+    assert.equal(back.apps.length, 1)
+    assert.deepEqual(back.archived, [])
+  })
+})
+
+await check("archiving an app whose editor was killed outright stops the dev server DesignLayer started, and leaves one the designer started (4.3)", async () => {
+  const { spawn } = await import("node:child_process")
+  const dir = reactProject()
+  const idle = (label) => spawn(process.execPath, ["-e", `setInterval(() => {}, 1000) // ${label}`], { detached: true, stdio: "ignore" })
+  const ours = idle("designlayer-started")
+  const theirs = idle("designer-started")
+  const startedAt = Date.now()
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await withListedScreen(() => [], async ({ post }) => {
+      rememberPrototype({ projectRoot: dir, appPort: 3109, appUrl: "http://127.0.0.1:3109", packageName: "fixture-app" })
+      // The editor's entry as a SIGKILL leaves it: a dead pid, and the group it started.
+      fs.mkdirSync(registryDir(), { recursive: true })
+      const dead = 2 ** 30
+      fs.writeFileSync(
+        path.join(registryDir(), "3490.json"),
+        JSON.stringify({ proxyPort: 3490, wsPort: 3491, appPort: 3109, appUrl: "http://127.0.0.1:3109", projectRoot: dir, pid: dead, startedAt, devServer: { pgid: ours.pid, script: "dev", startedAt } })
+      )
+      // A record that names the designer's process but a start it never had: a reused pid.
+      fs.writeFileSync(
+        path.join(registryDir(), "3492.json"),
+        JSON.stringify({ proxyPort: 3492, wsPort: 3493, appPort: 3109, appUrl: "http://127.0.0.1:3109", projectRoot: dir, pid: dead, startedAt, devServer: { pgid: theirs.pid, script: "dev", startedAt: startedAt - 3_600_000 } })
+      )
+      const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3109) })
+      assert.equal(archived.status, 200)
+      const deadline = Date.now() + 5000
+      while (!gone(ours.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(gone(ours.pid), true, "the dev server DesignLayer started is still running")
+      assert.equal(gone(theirs.pid), false, "a process whose start does not match the record was signalled")
+    })
+  } finally {
+    for (const child of [ours, theirs]) {
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+})
+
+await check("archiving an app whose editor and dev server this screen started never says it still runs in a terminal (review M4)", async () => {
+  const dir = reactProject()
+  let up = true
+  await withListedScreen(() => (up ? [listed(dir, 3111)] : []), async ({ screen, get, post }) => {
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3111", projectRoot: dir, devScript: "dev" })).status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportReady("http://127.0.0.1:3472", null, choice.id)
+    assert.equal((await get()).apps.length, 1, "the scan is kept for a few seconds from here")
+    const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3111) })
+    assert.equal(archived.body.stopped, true)
+    // Still stopping, and its dev server still answering for a moment.
+    const stopping = await get()
+    assert.equal(stopping.archived[0].running, undefined, "an app this screen is stopping was said to run in a terminal")
+    // Gone, and the dev server with it: the scan from before the stop is not reused.
+    up = false
+    screen.reportStopped("stopped", choice.id)
+    assert.equal((await get()).archived[0].running, undefined)
+  })
+})
+
+await check("an editor stopped while fifty others end still drops its token when it exits (review m2)", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, deskNames: () => ({}), scan: async () => [], mcp: { file: path.join(process.env.HOME, "mcp.json"), port: await freePort() } })
+  const post = (route, body) => json(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  try {
+    const dir = reactProject()
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3200", projectRoot: dir, devScript: null })).status, 200)
+    const slow = await screen.nextChoice()
+    const token = screen.editorToken(slow)
+    assert.equal((await post("/api/stop", { id: slow.id })).status, 200)
+    for (let index = 1; index <= 50; index += 1) {
+      assert.equal((await post("/api/start", { url: `http://127.0.0.1:${3200 + index}`, projectRoot: dir, devScript: null })).status, 200)
+      screen.reportStopped("crashed", (await screen.nextChoice()).id)
+    }
+    screen.reportStopped("stopped", slow.id)
+    const status = await fetch(`${screen.url}/api/mcp`, { headers: { "x-designlayer-token": token } })
+    assert.equal(status.status, 403, "the slow editor's token outlived it")
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+})
+
+await check("an unknown key is a 404 with a sentence, and the routes take JSON only", async () => {
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    for (const route of ["/api/prototypes/archive", "/api/prototypes/restore"]) {
+      const unknown = await post(route, { key: "/nowhere|1" })
+      assert.equal(unknown.status, 404)
+      assert.match(unknown.body.error, /^[A-Z].+\.$/)
+      const plain = await fetch(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" })
+      assert.equal(plain.status, 415)
+      assert.equal((await fetch(`${screen.url}${route}`)).status, 405)
+    }
+  })
+})
+
+console.log("\nRecent and archived apps: the page")
+
+const keyed = ROWS.map((row) => ({ ...row, key: `${row.projectRoot ?? ""}|${row.port}` }))
+const recentRow = (index, extra = {}) => ({
+  key: `/p/proto-${index}|${3200 + index}`,
+  projectRoot: `/p/proto-${index}`,
+  port: 3200 + index,
+  url: `http://127.0.0.1:${3200 + index}`,
+  name: `proto-${index}`,
+  givenName: null,
+  packageName: `proto-${index}`,
+  devScript: null,
+  lastUsedAt: 100 - index,
+  archivedAt: null,
+  ...extra,
+})
+const ARCHIVED_ROW = { ...recentRow(9), key: "/p/old|3301", projectRoot: "/p/old", port: 3301, name: "old", givenName: "Old · main", archivedAt: 5, missing: true }
+
+await check("Recent lists stopped apps under the running ones, says they are not running, and shows six until asked", async () => {
+  const recent = Array.from({ length: 8 }, (_, index) => recentRow(index))
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent, archived: [] }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    assert.equal($("recent-section").hidden, false)
+    // The heading says "not running" once; the rows do not repeat it on screen.
+    assert.equal($("recent-label").textContent.replace(/\s+/g, " "), "Recent · Not running now")
+    assert.equal($("recent-label").querySelector('[aria-hidden="true"]').textContent, "·")
+    assert.equal($("recent").getAttribute("role"), "radiogroup")
+    const items = [...$("recent").children]
+    assert.equal(items.length, 6)
+    assert.equal(items[0].querySelector(".app-name").textContent, "proto-0")
+    assert.equal(items[0].querySelector(".app-idle"), null, "a recent row repeats Not running on screen")
+    // A screen reader still hears it, in the radio's own name.
+    assert.equal(items[0].querySelector(".app .sr-only").textContent, ", not running")
+    assert.equal(items[0].querySelector(".app-port").parentElement, items[0].querySelector(".app"), "the port left the row's box")
+    assert.equal(items[0].querySelector(".app").getAttribute("role"), "radio")
+    assert.equal($("recent-all").hidden, false)
+    assert.equal($("recent-all").textContent, "Show all")
+    $("recent-all").click()
+    assert.equal($("recent").children.length, 8)
+    assert.equal($("recent-all").hidden, true)
+    assert.equal(dom.window.document.activeElement, $("recent").children[6].querySelector(".app"))
+    // One choice across the screen: the running app boot picked stays the only one checked.
+    assert.equal(dom.window.document.querySelectorAll('[aria-checked="true"]').length, 1)
+    assert.equal($("archived-section").hidden, true, "an empty archive drew its drawer")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Archived arrives closed with its count, opens for the session, and lists Restore per app", async () => {
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    assert.equal($("archived-section").hidden, false)
+    assert.match($("archived-toggle").textContent, /Archived apps\s*1/)
+    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "false")
+    assert.equal($("archived").hidden, true)
+    $("archived-toggle").click()
+    assert.equal($("archived").hidden, false)
+    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "true")
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.archived-open"), "1")
+    const item = $("archived").children[0]
+    assert.equal(item.querySelector(".app-name").textContent, "Old · main")
+    assert.equal(item.querySelector(".app-idle").textContent, "Folder missing")
+    assert.equal(item.querySelector("button").textContent, "Restore")
+    assert.equal(item.querySelector("button").className, "row-restore")
+    assert.equal(item.lastElementChild, item.querySelector("button"), "Restore is not in the trailing slot")
+    assert.equal(item.querySelector("button").getAttribute("aria-label"), "Restore Old · main")
+    assert.equal(item.querySelector('[role="radio"]'), null, "an archived app is offered as a choice")
+  } finally {
+    dom.window.close()
+  }
+  // Opened before in this session: it opens again.
+  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    assert.equal(again.window.document.getElementById("archived").hidden, false)
+  } finally {
+    again.window.close()
+  }
+})
+
+await check("an archived app still running in a terminal says so in the row's state word, not in a line under its name (O5)", async () => {
+  const running = { ...recentRow(7), key: "/p/live|3302", projectRoot: "/p/live", port: 3302, name: "live", archivedAt: 6, running: true }
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [running, { ...recentRow(8), key: "/p/idle|3303", archivedAt: 4 }] }),
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const [live, idle] = [...dom.window.document.getElementById("archived").children]
+    assert.equal(live.querySelector(".app-idle").textContent, "Still running")
+    assert.equal(live.querySelector(".app-idle").nextElementSibling, live.querySelector(".app-port"), "the word sits before the port")
+    assert.equal(live.lastElementChild, live.querySelector(".row-restore"), "Restore keeps the trailing slot")
+    assert.equal(idle.querySelector(".app-idle"), null, "an archived app that is not running says it is")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("each row has one More button, named for its app, that opens a menu with Archive", async () => {
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [recentRow(0)], archived: [] }),
+  })
+  try {
+    const { document, KeyboardEvent } = dom.window
+    const $ = (id) => document.getElementById(id)
+    const items = [...document.querySelectorAll(".app-item")]
+    assert.equal(items.length, 3)
+    for (const item of items) assert.equal(item.querySelectorAll(".app-more").length, 1)
+    const more = items[0].querySelector(".app-more")
+    assert.equal(more.getAttribute("aria-label"), "More actions for host app")
+    assert.equal(more.getAttribute("aria-haspopup"), "menu")
+    assert.equal(more.tabIndex, 0, "the More button is not a Tab stop")
+    assert.equal(items[2].querySelector(".app-more").getAttribute("aria-label"), "More actions for proto-0")
+
+    more.click()
+    assert.equal($("row-menu").hidden, false)
+    assert.equal(more.getAttribute("aria-expanded"), "true")
+    const [archive] = [...$("row-menu").children]
+    assert.equal(archive.getAttribute("role"), "menuitem")
+    assert.equal(archive.textContent, "Archive app", "Home's menu names the action as the tab menu does")
+    assert.equal(document.activeElement, archive)
+    // Opening the menu chose nothing.
+    assert.equal($("url").value, "http://127.0.0.1:3000")
+
+    archive.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    assert.equal($("row-menu").hidden, true)
+    assert.equal(more.getAttribute("aria-expanded"), "false")
+    assert.equal(document.activeElement, more)
+
+    more.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    assert.equal($("row-menu").hidden, false)
+    document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }))
+    assert.equal($("row-menu").hidden, true, "a press outside left the menu open")
+
+    // An app whose folder nobody knows is not a prototype: Archive stays, disabled.
+    items[1].querySelector(".app-more").click()
+    assert.equal($("row-menu").children[0].getAttribute("aria-disabled"), "true")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Archive acts at once, moves the choice on, and its toast's Undo starts the stopped editor again", async () => {
+  let archivedNow = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => (archivedNow ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7 }] } : { apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => {
+      archivedNow = true
+      return { ok: true, key: body.key, name: "host app", stopped: true, editor: { url: "http://127.0.0.1:3000/pricing", projectRoot: KNOWN } }
+    },
+    "/api/prototypes/restore": (_url, body) => {
+      archivedNow = false
+      return { ok: true, key: body.key, name: "host app", started: { ok: true, id: "e5" } }
+    },
+  })
+  try {
+    const { document, KeyboardEvent } = dom.window
+    const $ = (id) => document.getElementById(id)
+    assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
+    $("apps").children[0].querySelector(".app-more").click()
+    $("row-menu").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/archive").body, { key: `${KNOWN}|3000` })
+    assert.deepEqual([...$("apps").children].map((item) => item.dataset.port), ["3001"])
+    assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3001", "the choice stayed on an archived app")
+    assert.equal($("url").value, "http://127.0.0.1:3001")
+    assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"))
+    assert.equal($("archived-count").textContent, "1")
+
+    assert.equal($("toast").getAttribute("role"), "status")
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
+    const undo = $("toast").querySelector("button")
+    assert.equal(undo.textContent, "Undo")
+    undo.click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/restore").body, {
+      key: `${KNOWN}|3000`,
+      reopen: { url: "http://127.0.0.1:3000/pricing", projectRoot: KNOWN },
+    })
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Restored host app.")
+    assert.equal($("toast").querySelector("button"), null, "a restore offered an undo")
+    assert.equal($("apps").children.length, 2)
+    assert.equal($("archived-section").hidden, true)
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    assert.equal($("toast").children.length, 0, "Escape left the toast up")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("an app archived while something else keeps it up says Still running at once, without a reload (O5)", async () => {
+  // The server's answer after the archive: the row is archived and still
+  // answers on its port, because an editor this screen did not start keeps it up.
+  let archivedNow = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => (archivedNow
+      ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7, running: true }] }
+      : { apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => {
+      archivedNow = true
+      return { ok: true, key: body.key, name: "host app", stopped: false, editor: null }
+    },
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const { document } = dom.window
+    const $ = (id) => document.getElementById(id)
+    $("apps").children[0].querySelector(".app-more").click()
+    $("row-menu").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const row = $("archived").children[0]
+    assert.ok(row, "the archived app has no row")
+    assert.equal(row.querySelector(".app-idle")?.textContent, "Still running", "the archived row is silent until a reload")
+    assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"), "the refresh took focus off the next row's More")
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.", "the refresh dropped the toast")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a recent row is chosen like a running one, and Start editing starts its dev server with its script", async () => {
+  const proto = { ...recentRow(1), devScript: "start" }
+  const said = { ...projectSaid("/p/proto-1"), devScripts: ["dev", "start"] }
+  const dom = await mountPage([], { "/p/proto-1": said }, {}, {
+    "/api/apps": () => ({ apps: [], recent: [proto], archived: [] }),
+    "/api/start": () => ({ ok: true, id: "e7", existing: false, replaced: null, url: null }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    // Nothing is picked for you when nothing runs: a pick here would arm a dev server.
+    assert.equal($("url").value, "")
+    assert.equal($("apps-note").textContent, "No dev server is running.")
+    assert.ok($("form").classList.contains("has-apps"))
+    $("recent").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal($("url").value, "http://127.0.0.1:3201")
+    assert.equal($("folder-path").value, "/p/proto-1")
+    assert.equal($("recent").querySelector(".app").getAttribute("aria-checked"), "true")
+    assert.equal($("hint").textContent, "Runs npm run start, then opens the editor.")
+    await pressStart(dom, 80)
+    const start = dom.requests.find((request) => request.path === "/api/start")
+    assert.deepEqual(start.body, { url: "http://127.0.0.1:3201", projectRoot: "/p/proto-1", devScript: "start" })
+    assert.equal($("progress-text").textContent, "Starting your app…")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Restore in Archived puts the app back and says so", async () => {
+  let restored = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: restored ? [recentRow(9)] : [], archived: restored ? [] : [ARCHIVED_ROW] }),
+    "/api/prototypes/restore": (_url, body) => {
+      restored = true
+      return { ok: true, key: body.key, name: "Old · main", started: null }
+    },
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    const before = dom.requests.filter((request) => request.path === "/api/apps").length
+    $("archived").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/restore").body, { key: "/p/old|3301" })
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Restored Old · main.")
+    assert.equal($("archived-section").hidden, true)
+    assert.equal($("recent").children.length, 1)
+    assert.ok(dom.requests.filter((request) => request.path === "/api/apps").length > before, "the lists were not asked for again")
+  } finally {
+    dom.window.close()
+  }
+})
+
 app.close()
 for (const dir of temporary) fs.rmSync(dir, { recursive: true, force: true })
+fs.rmSync(SUITE_HOME, { recursive: true, force: true })
+if (REAL_HOME === undefined) delete process.env.HOME
+else process.env.HOME = REAL_HOME
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

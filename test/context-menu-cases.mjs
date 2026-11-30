@@ -7,6 +7,10 @@
  * item reached the command by name, and shortcut labels are compared against
  * the keymap from the same bundle, so a second copy of a chord cannot pass.
  *
+ * The second submenu, Ask agent, offers the passes (`annotations/passes.ts`):
+ * a pick files one note per selected layer with the pass's prompt and toasts
+ * with a Send action; Add a note… asks the composer to open on the layer.
+ *
  * Usage: node test/context-menu-cases.mjs
  */
 
@@ -101,6 +105,7 @@ function installDom() {
     "PointerEvent",
     "KeyboardEvent",
     "Event",
+    "CustomEvent",
     "requestAnimationFrame",
     "cancelAnimationFrame",
     "getComputedStyle",
@@ -146,15 +151,21 @@ const lib = await load(`
   export { codeText, elementCode } from "./src/core/element-code"
   export { forgetSiblings } from "./src/core/arrange"
   export { getResolver } from "./src/core/resolve"
+  export { annotations, clearAnnotations } from "./src/annotations/store"
+  export { BUILT_IN_PASSES } from "./src/annotations/passes"
 `)
 const { getState, setState, registerCommand, SHORTCUTS, chordLabel } = lib
 
 const toasts = []
+const toastActions = []
 const listeners = new Set()
 let siblings = [10, 99]
 const bridge = {
   elementInfo,
-  toast: (message, kind = "info") => toasts.push([message, kind]),
+  toast: (message, kind = "info", action) => {
+    toasts.push([message, kind])
+    toastActions.push(action ?? null)
+  },
   store: {
     getCanvasTransform: () => ({ x: 0, y: 0, scale: 1 }),
     viewportToPage: (x, y) => ({ x, y }),
@@ -205,6 +216,10 @@ const $ = (name) => window.document.getElementById(name)
 const names = () => getState().selection.map((entry) => entry.element.id)
 const menu = () => window.document.querySelector(".de-ctx-menu")
 const submenu = () => window.document.querySelector(".de-ctx-submenu")
+const askMenu = () => window.document.querySelector(".de-ctx-submenu--ask")
+const askLabels = () => Array.from(askMenu().querySelectorAll(".de-ctx-label")).map((node) => node.textContent)
+const askRow = (label) =>
+  Array.from(askMenu().querySelectorAll('[role="menuitem"]')).find((node) => node.textContent === label)
 const items = () => Array.from(menu().querySelectorAll(":scope > .de-ctx-item"))
 const itemNamed = (label) => items().find((node) => node.querySelector(".de-ctx-label").textContent === label)
 const labels = () => items().map((node) => node.querySelector(".de-ctx-label").textContent)
@@ -226,6 +241,7 @@ function reset() {
   ran.length = 0
   copied.length = 0
   toasts.length = 0
+  toastActions.length = 0
   lib.forgetSiblings()
 }
 
@@ -238,6 +254,7 @@ await check("groups appear in Figma's order, separated by hairlines", () => {
   assert.equal(menu().getAttribute("role"), "menu")
   assert.deepEqual(labels(), [
     "Select layer",
+    "Ask agent",
     "Copy as code",
     "Copy classes",
     "Bring to front",
@@ -250,7 +267,7 @@ await check("groups appear in Figma's order, separated by hairlines", () => {
     "Lock",
     "Delete",
   ])
-  assert.equal(menu().querySelectorAll(':scope > [role="separator"]').length, 5)
+  assert.equal(menu().querySelectorAll(':scope > [role="separator"]').length, 6)
   for (const node of items()) assert.equal(node.getAttribute("role"), "menuitem")
   const trigger = itemNamed("Select layer")
   assert.equal(trigger.getAttribute("aria-haspopup"), "menu")
@@ -443,6 +460,103 @@ await check("Copy classes copies the class list, and is off without one", async 
   assert.equal(itemNamed("Copy classes").getAttribute("aria-disabled"), "true")
 })
 
+console.log("\nContext menu — Ask agent")
+
+const PASS_NAMES = ["Polish", "Tidy spacing", "Use design tokens", "Check accessibility", "Improve copy"]
+
+await check("Ask agent is a submenu of the passes, then Add a note…", () => {
+  reset()
+  rightClick($("buyA"))
+  const trigger = itemNamed("Ask agent")
+  assert.equal(trigger.getAttribute("aria-haspopup"), "menu")
+  assert.ok(trigger.querySelector(".de-ctx-chevron"), "it carries the submenu chevron")
+  trigger.dispatchEvent(new window.PointerEvent("pointerenter"))
+  assert.equal(askMenu().style.display, "block")
+  assert.equal(askMenu().getAttribute("aria-label"), "Ask agent")
+  assert.equal(trigger.getAttribute("aria-expanded"), "true")
+  assert.deepEqual(askLabels(), [...PASS_NAMES, "Add a note…"])
+  assert.equal(askMenu().querySelectorAll('[role="separator"]').length, 1, "a hairline before Add a note…")
+})
+
+await check("hovering one submenu's trigger swaps the open card", () => {
+  reset()
+  rightClick($("buyA"))
+  itemNamed("Select layer").dispatchEvent(new window.PointerEvent("pointerenter"))
+  assert.equal(submenu().style.display, "block")
+  itemNamed("Ask agent").dispatchEvent(new window.PointerEvent("pointerenter"))
+  assert.equal(submenu().style.display, "none")
+  assert.equal(itemNamed("Select layer").getAttribute("aria-expanded"), "false")
+  assert.equal(askMenu().style.display, "block")
+  itemNamed("Copy as code").dispatchEvent(new window.PointerEvent("pointerenter"))
+  assert.equal(askMenu().style.display, "none")
+  assert.equal(askMenu().children.length, 0, "a closed card is emptied")
+})
+
+await check("a pass files one note per selected layer and toasts once, with Send", () => {
+  reset()
+  lib.clearAnnotations()
+  context.selectMany([$("cardA"), $("cardB")])
+  rightClick($("cardB"))
+  itemNamed("Ask agent").click()
+  askRow("Tidy spacing").click()
+  assert.equal(menu().style.display, "none")
+  const notes = lib.annotations()
+  assert.deepEqual(notes.map((note) => note.element), [$("cardA"), $("cardB")])
+  const prompt = lib.BUILT_IN_PASSES.find((pass) => pass.name === "Tidy spacing").prompt
+  for (const note of notes) {
+    assert.equal(note.kind, "element")
+    assert.equal(note.comment, prompt)
+  }
+  assert.deepEqual(toasts, [["Added “Tidy spacing” to Changes for 2 layers", "info"]])
+  assert.equal(toastActions[0].label, "Send")
+  const sent = []
+  const listen = (event) => sent.push(event.type)
+  window.addEventListener("designlayer:send-request", listen)
+  toastActions[0].onClick()
+  window.removeEventListener("designlayer:send-request", listen)
+  assert.deepEqual(sent, ["designlayer:send-request"])
+  lib.clearAnnotations()
+})
+
+await check("Add a note… asks the composer to open on the layer", () => {
+  reset()
+  lib.clearAnnotations()
+  context.selectMany([$("buyA")])
+  rightClick($("buyA"))
+  itemNamed("Ask agent").click()
+  const asked = []
+  const listen = (event) => asked.push(event.detail.element)
+  window.addEventListener("designlayer:annotation-compose", listen)
+  askRow("Add a note…").click()
+  window.removeEventListener("designlayer:annotation-compose", listen)
+  assert.deepEqual(asked, [$("buyA")])
+  assert.equal(lib.annotations().length, 0, "the composer files the note, not the menu")
+  assert.equal(menu().style.display, "none")
+})
+
+await check("keyboard: ArrowRight opens Ask agent on its first row, ArrowLeft steps back", () => {
+  reset()
+  context.selectMany([$("buyA")])
+  rightClick($("buyA"))
+  key("ArrowDown")
+  assert.equal(active(), itemNamed("Ask agent"))
+  key("ArrowRight")
+  assert.equal(askMenu().style.display, "block")
+  assert.equal(active(), askRow("Polish"))
+  key("End")
+  assert.equal(active(), askRow("Add a note…"))
+  key("ArrowDown")
+  assert.equal(active(), askRow("Polish"), "the arrows wrap inside the card")
+  key("ArrowLeft")
+  assert.equal(askMenu().style.display, "none")
+  assert.equal(active(), itemNamed("Ask agent"))
+  key("Enter")
+  assert.equal(active(), askRow("Polish"))
+  key("Escape")
+  assert.equal(askMenu().style.display, "none")
+  assert.equal(menu().style.display, "block")
+})
+
 console.log("\nContext menu — keyboard and dismissal")
 
 await check("arrows move through enabled items, Enter runs, Escape restores focus", () => {
@@ -453,6 +567,8 @@ await check("arrows move through enabled items, Enter runs, Escape restores focu
   context.selectMany([$("leaf")])
   rightClick($("leaf"))
   assert.equal(active(), itemNamed("Select layer"))
+  key("ArrowDown")
+  assert.equal(active(), itemNamed("Ask agent"))
   key("ArrowDown")
   // Copy classes is off for `leaf`, so the arrow skips it.
   assert.equal(active(), itemNamed("Copy as code"))

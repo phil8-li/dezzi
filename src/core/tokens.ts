@@ -282,6 +282,13 @@ const PALETTE = {
     /** `--destructive`: `--base-crimson-5825` darkened for words / `--base-crimson-7019`. */
     danger: { dark: "#ff6467", light: "#c8000a" },
     /**
+     * Danger as words on a raised card (a Changes row's "Rejected", "Not
+     * applied"). The dark `danger` clears 4.5:1 on the panel but not on a card
+     * a rung lighter, nor on that card under the pointer (4.4 and 3.8), so dark
+     * lifts the hue a step for words there; light is `danger` itself.
+     */
+    dangerText: { dark: "#ff8a8c", light: "#c8000a" },
+    /**
      * A destructive ghost's hover: the danger hue at 10% under danger ink
      * (MICRO-INTERACTIONS § 2). A wash rather than a solid block, so an icon
      * about to delete something warns without shouting.

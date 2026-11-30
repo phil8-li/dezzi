@@ -121,9 +121,15 @@ let attach = 200
 /** What `/host/state` answers. */
 let stateStatus = 200
 let agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+/** What a chat send's record answers, or a promise of it (a slow server). */
+let chatReply = { ok: true, message: "saved", outcome: "recorded" }
 let mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
 const requests = []
 const beacons = []
+/** Commands the server hands the next poll, the polls the page opened, and its answers. */
+const pollQueue = []
+const polls = []
+const answers = []
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input)
@@ -135,8 +141,31 @@ globalThis.fetch = async (input, init = {}) => {
     return reply(attach, attach === 200 ? { ok: true } : { ok: false, message: "refused" })
   }
   if (url.endsWith("/host/state")) return reply(stateStatus, { ok: stateStatus === 200 })
-  if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? { ok: true, message: "saved", outcome: "recorded" } : agentReply)
+  if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? await chatReply : agentReply)
+  if (url.includes("/changes?ids=")) return reply(404, { ok: false })
   if (url.endsWith("/mcp/status")) return reply(200, mcpStatus)
+  // The command channel: a poll waits a moment for `pollQueue`, and an abort ends it.
+  if (url.includes("/host/commands?")) {
+    return new Promise((resolve, reject) => {
+      const record = { open: true, aborted: false }
+      polls.push(record)
+      const finish = () => {
+        record.open = false
+        resolve(reply(200, { commands: pollQueue.splice(0) }))
+      }
+      const timer = setTimeout(finish, pollQueue.length ? 0 : 30)
+      init.signal?.addEventListener("abort", () => {
+        clearTimeout(timer)
+        record.open = false
+        record.aborted = true
+        reject(new Error("aborted"))
+      })
+    })
+  }
+  if (url.endsWith("/host/commands/answer")) {
+    answers.push(body)
+    return reply(200, { ok: true })
+  }
   throw new Error(`no route for ${url} in this harness`)
 }
 Object.defineProperty(window.navigator, "sendBeacon", {
@@ -155,11 +184,12 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { getState, setState } from "./src/core/store"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
-      export { addAnnotation, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
+      export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, buildSelectionBrief } from "./src/annotations/output"
       export { chatPrompt, handOver, hasUnsent, resetSendForTest, sendState, sendTarget, sessionPrompt } from "./src/annotations/handover"
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { resetHistory } from "./src/core/history"
+      export { pendingOptions, resetOptionsForTest } from "./src/annotations/options"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -211,6 +241,10 @@ function reset({ framed = true } = {}) {
   toPanel.length = 0
   requests.length = 0
   beacons.length = 0
+  pollQueue.length = 0
+  polls.length = 0
+  answers.length = 0
+  ui.resetOptionsForTest()
   toasts.length = 0
   copied.length = 0
   navigations.length = 0
@@ -218,6 +252,7 @@ function reset({ framed = true } = {}) {
   attach = 200
   stateStatus = 200
   agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+  chatReply = { ok: true, message: "saved", outcome: "recorded" }
   mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
   frame(framed ? panel : null)
   context = ui.createContext(makeBridge(), { overlay: null, toolbar: null, left: null, right: null })
@@ -464,6 +499,49 @@ await check("with a panel, the brief goes into the chat as the designer's messag
   assert.equal(filed[0].body.via, "chat", "a waiting agent would be handed what the chat was given")
   assert.equal(filed[0].body.brief, brief)
   assert.equal(filed[0].body.sessionPrompt, undefined)
+})
+
+await check("a chat send registers a change: the message ends with the server's resolve note, and the items carry its id", async () => {
+  reset()
+  await attachPanel()
+  note()
+  const resolveNote = 'This is DesignLayer change chg-chat-1. When the work is done, call the DesignLayer MCP tool resolve_change with id "chg-chat-1".'
+  chatReply = { ok: true, message: "The brief is saved to the handoff file.", handoffPath: "/tmp/x.md", changeId: "chg-chat-1", outcome: "recorded", resolveNote }
+  const brief = ui.buildAnnotationBrief()
+  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await settle()
+  const [request] = posted(HOST_MESSAGES.send)
+  assert.ok(request, "the message never reached the chat")
+  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}\n\n---\n\n${resolveNote}`)
+  deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
+  const result = await sending
+  assert.equal(result.changeId, "chg-chat-1")
+  assert.equal(ui.annotations()[0].sentIn, "chg-chat-1", "the note carries no change id, so its result can never come back")
+  assert.equal(ui.annotations()[0].sentAs, 1)
+  assert.deepEqual(toasts, [["Sent to the current chat.", undefined]], "the receipt changed")
+})
+
+await check("a record that takes longer than 1.5 s does not hold the send: it goes without an id", async () => {
+  reset()
+  await attachPanel()
+  note()
+  let release
+  chatReply = new Promise((resolve) => {
+    release = () => resolve({ ok: true, message: "saved", changeId: "chg-late", outcome: "recorded", resolveNote: "late" })
+  })
+  const brief = ui.buildAnnotationBrief()
+  const started = Date.now()
+  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await new Promise((resolve) => setTimeout(resolve, 1700))
+  const [request] = posted(HOST_MESSAGES.send)
+  assert.ok(request, "the send waited on its record past 1.5 s")
+  assert.ok(Date.now() - started < 2500)
+  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}`, "a late note reached the chat")
+  deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
+  await sending
+  release()
+  assert.equal(ui.annotations()[0].sentIn, null)
+  assert.ok(ui.annotations()[0].sentAt, "the chat took it, so it is still sent")
 })
 
 await check("what the chat took is stamped sent, so the button has nothing new to offer", () => {
@@ -760,6 +838,111 @@ await check("a command that arrives before the editor has mounted is run when it
   assert.equal(ui.getState().selection.length, 0)
   stopLane = ui.host.installAgentHost(context)
   assert.equal(ui.getState().selection[0]?.element, window.document.querySelector(".cta"))
+})
+
+// ------------------------------------------------- commands without a panel
+
+console.log("\nCommands without a panel")
+
+/** Makes the page ask mcp/status now rather than in four seconds (after the first ask has landed). */
+const recheck = async () => {
+  await settle(20)
+  window.document.dispatchEvent(new window.Event("visibilitychange"))
+  await settle(20)
+}
+const openPolls = () => polls.filter((poll) => poll.open).length
+
+await check("the page keeps a command poll open only while an agent is attached", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(20)
+  assert.equal(polls.length, 0, "the page polled with no agent attached")
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  assert.equal(openPolls(), 1, "an attached agent did not open the poll")
+  await settle(80)
+  assert.ok(polls.length >= 2, "a poll that answered was not followed by the next")
+  assert.equal(openPolls(), 1, "more than one poll was open at once")
+  mcpStatus = { ...mcpStatus, agents: 0 }
+  await recheck()
+  await settle(60)
+  assert.equal(openPolls(), 0, "the poll stayed open after the agent left")
+  assert.ok(polls.some((poll) => poll.aborted), "the open poll was not ended when the agent left")
+})
+
+await check("a command from the poll runs once, even when the panel sends it too, and is answered once", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  const button = window.document.querySelector(".cta")
+  pollQueue.push({ id: "cmd-7", kind: "select", selector: ".cta" })
+  await settle(60)
+  command({ id: "cmd-7", kind: "select", selector: ".cta" })
+  await settle(20)
+  assert.deepEqual(scrolled, [button], "the same command ran twice")
+  assert.deepEqual(answers, [{ id: "cmd-7", result: { found: true, page: "/pricing?plan=pro" } }])
+  pollQueue.push({ id: "cmd-8", kind: "select", selector: ".missing" })
+  await settle(60)
+  assert.deepEqual(answers.at(-1), { id: "cmd-8", result: { found: false, page: "/pricing?plan=pro" } })
+})
+
+await check("a page change the agent asks for is answered, refused while edits are unsent", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  ui.recordEdit({ element: window.document.getElementById("title"), property: "color", from: "black", to: "red" })
+  pollQueue.push({ id: "cmd-9", kind: "navigate", path: "/checkout" })
+  await settle(60)
+  assert.deepEqual(answers.at(-1), { id: "cmd-9", result: { ok: false, page: "/pricing?plan=pro", reason: "unsent" } })
+  assert.equal(navigations.length, 0)
+})
+
+await check("options from the poll show on the page, and the pick is the answer", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  pollQueue.push({
+    id: "cmd-10",
+    kind: "propose",
+    selector: "#title",
+    change: "chg-1-abc",
+    options: [
+      { name: "Roomy", styles: { padding: "24px" } },
+      { name: "Compact", styles: { padding: "8px" } },
+    ],
+  })
+  await settle(60)
+  const bar = window.document.querySelector(".de-agent-options")
+  assert.ok(bar, "no options bar")
+  assert.equal(ui.pendingOptions("chg-1-abc"), 2, "the change's row cannot tell options are waiting")
+  bar.querySelector('[data-de-option="1"]').click()
+  await settle(20)
+  const last = answers.at(-1)
+  assert.equal(last.id, "cmd-10")
+  assert.equal(last.result.picked, "Compact")
+  assert.deepEqual(last.result.edit.map((change) => [change.property, change.to]), [["padding", "8px"]])
+  assert.equal(ui.pendingOptions("chg-1-abc"), 0)
+})
+
+await check("the report says what is unsent, as the next brief, after a burst of changes settles", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  requests.length = 0
+  note("Make the heading larger")
+  note("Tighten the button")
+  await settle(120)
+  assert.equal(requests.filter((request) => request.url.endsWith("/host/state")).length, 0, "the unsent report did not wait for the burst to settle")
+  await settle(260)
+  const reports = requests.filter((request) => request.url.endsWith("/host/state"))
+  assert.equal(reports.length, 1, `${reports.length} reports for one burst`)
+  assert.equal(reports[0].body.unsent.count, 2)
+  assert.match(reports[0].body.unsent.brief, /### 2\./)
+  assert.match(reports[0].body.unsent.brief, /Tighten the button/)
 })
 
 // ----------------------------------------------------------- the Changes tab

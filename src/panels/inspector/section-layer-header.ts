@@ -3,7 +3,8 @@
  *
  * Left, what the selection is, in Figma's words (Frame, Text, Rectangle,
  * Image, Vector, a component's name, "2 selected"). Right, the actions Figma
- * keeps there: Copy as code, Create component, and More actions.
+ * keeps there: Copy as code, Create component, then Ask agent and More
+ * actions.
  *
  * Not a section: it has no body and does not fold, so it builds its own row
  * rather than calling `section()`.
@@ -11,10 +12,17 @@
  * Create component cannot be done here. Extracting a component rewrites files
  * the writer does not own, so the button files a note for the coding agent in
  * the Changes tab, the same outbox every other request goes through.
+ *
+ * Ask agent opens the passes (`annotations/passes.ts`), the same list in the
+ * same order as the canvas menu's Ask agent submenu, then Add a note…. Create
+ * component stays a button rather than joining that list: it is Figma's verb
+ * in Figma's place, its slot turns into "Copy path to main component" on an
+ * instance, and a list holding it would duplicate a control that sits one
+ * button away. It files and acknowledges exactly as a pass does
+ * (`fileRequest`), so the family still behaves as one.
  */
 
-import { pinNote } from "../../annotations/actions"
-import { describeElement } from "../../annotations/output"
+import { composeNote, fileRequest, passList, runPass } from "../../annotations/passes"
 import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { runCommand } from "../../core/commands"
 import { el } from "../../core/dom"
@@ -31,6 +39,8 @@ import { layerKindOf, type LayerKind as LayerRowKind } from "../layers"
 
 // Figma's More actions mark.
 const MORE_GLYPH: IconName = "DotsThree"
+// Ask agent: a round speech bubble with lines, "write a request about this".
+const ASK_GLYPH: IconName = "ChatCircleText"
 
 /** The header's word for each layer-row kind; every frame reads "Frame", whatever its layout. */
 const KIND_LABEL: Record<Exclude<LayerRowKind, "component">, string> = {
@@ -76,25 +86,36 @@ interface MenuItem {
   label: string
   shortcut?: string
   disabled?: boolean
+  /** A hairline above the row, to start a new group. */
+  separatorBefore?: boolean
   run(): void
 }
 
+interface MenuButtonOptions {
+  /** The trigger's name, and the menu's. */
+  label: string
+  glyph: IconName
+  /** Extra classes: the trigger's, and the menu card's (which places it). */
+  triggerClass: string
+  menuClass?: string
+}
+
 /**
- * The More actions menu: a `role="menu"` under its trigger, aligned to the
- * trigger's end edge. Arrows move, Enter or Space runs, Escape closes, and
- * focus goes back to the trigger. Built on open and removed on close, so a
- * re-render of the panel cannot leave one behind.
+ * A header menu: a `role="menu"` under its trigger, aligned to the trigger's
+ * end edge. Arrows move, Enter or Space runs, Escape closes, and focus goes
+ * back to the trigger. Built on open and removed on close, so a re-render of
+ * the panel cannot leave one behind. More actions and Ask agent are two of it.
  */
-function moreMenu(header: HTMLElement, items: () => MenuItem[]): HTMLElement {
+function menuButton(header: HTMLElement, options: MenuButtonOptions, items: () => MenuItem[]): HTMLElement {
   let menu: HTMLElement | null = null
 
   const trigger = miniButton({
-    label: "More actions",
-    glyph: icon(MORE_GLYPH, tokens.icon.action),
+    label: options.label,
+    glyph: icon(options.glyph, tokens.icon.action),
     // `detail` is 0 for a click made with Enter or Space.
     onClick: (event) => (menu ? close(false) : open((event as MouseEvent).detail === 0)),
   })
-  trigger.classList.add("de-layerhead-more")
+  trigger.classList.add(options.triggerClass)
   trigger.setAttribute("aria-haspopup", "menu")
   trigger.setAttribute("aria-expanded", "false")
 
@@ -137,12 +158,13 @@ function moreMenu(header: HTMLElement, items: () => MenuItem[]): HTMLElement {
    */
   function open(viaKeyboard: boolean): void {
     const node = el("div", {
-      class: "de-layer-menu de-layerhead-menu",
+      class: `de-layer-menu de-layerhead-menu${options.menuClass ? ` ${options.menuClass}` : ""}`,
       role: "menu",
-      "aria-label": "More actions",
+      "aria-label": options.label,
       tabindex: "-1",
     })
     for (const item of items()) {
+      if (item.separatorBefore) node.append(el("div", { class: "de-ctx-separator", role: "separator" }))
       const row = el(
         "button",
         {
@@ -199,6 +221,10 @@ function moreMenu(header: HTMLElement, items: () => MenuItem[]): HTMLElement {
   return trigger
 }
 
+function moreMenu(header: HTMLElement, items: () => MenuItem[]): HTMLElement {
+  return menuButton(header, { label: "More actions", glyph: MORE_GLYPH, triggerClass: "de-layerhead-more" }, items)
+}
+
 export const layerHeaderSection: InspectorSection = (context) => {
   const { editor, selection } = context
   const multi = (context.selections?.length ?? 1) > 1
@@ -218,20 +244,25 @@ export const layerHeaderSection: InspectorSection = (context) => {
   }
 
   const requestComponent = (): void => {
-    const element = selection.element
-    const box = element.getBoundingClientRect()
-    pinNote({
-      kind: "element",
-      comment:
-        `Create a reusable component from this <${selection.tagName}>. Keep how it looks and behaves, ` +
+    fileRequest(
+      [selection.element],
+      `Create a reusable component from this <${selection.tagName}>. Keep how it looks and behaves, ` +
         "use the new component here in place of this markup, and reuse it where the same pattern repeats.",
-      url: window.location.href,
-      rect: { x: box.left + window.scrollX, y: box.top + window.scrollY, width: box.width, height: box.height },
-      target: describeElement(element),
-      selectedText: null,
-      element,
-    })
-    editor.toast("Component request added to Changes")
+      "Create component",
+      (...args) => editor.toast(...args)
+    )
+  }
+
+  // Read when the menu opens, so a pass runs on the selection as it is then;
+  // a multi-selection gets one note per layer and one toast.
+  const passes = passList()
+  const askItems = (): MenuItem[] => {
+    const state = editor.getState()
+    const elements = (state.selection.length ? state.selection : [selection]).map((entry) => entry.element)
+    return [
+      ...(passes ?? []).map((pass) => ({ label: pass.name, run: () => runPass(pass, elements, (...args) => editor.toast(...args)) })),
+      { label: "Add a note…", separatorBefore: true, run: () => composeNote(selection.element) },
+    ]
   }
 
   // The Code view that "Go to main component" would open is not mounted, so
@@ -289,6 +320,13 @@ export const layerHeaderSection: InspectorSection = (context) => {
             glyph: icon("Component", tokens.icon.action),
             onClick: requestComponent,
           }),
+    passes
+      ? menuButton(
+          header,
+          { label: "Ask agent", glyph: ASK_GLYPH, triggerClass: "de-layerhead-ask", menuClass: "de-layerhead-menu--ask" },
+          askItems
+        )
+      : null,
     moreMenu(header, items),
   ])
 

@@ -3,11 +3,18 @@
  *
  * The supervisor runs one editor per app at once, so they cannot all take
  * 3456/3457 the way a single editor did. Which pair an app gets is not
- * arbitrary either: the browser keeps notes and settings per origin, and the
- * origin is the proxy's port. An app that came back on a different port each
- * time would come back with its notes gone. So the pair an app was given is
- * written down, keyed by project folder and app port, and handed back the next
- * time that app is started, whenever both ports are still free.
+ * arbitrary either: the browser's storage belongs to an origin, and the origin
+ * is the proxy's port. Notes no longer depend on it (they are filed by project
+ * folder and copied to the machine store, src/core/app-scope.ts), but this
+ * origin's localStorage is the copy the page reads first, and a settled origin
+ * keeps Chrome's per-site state too. So the pair an app was given is written
+ * down, keyed by project folder and app port, and handed back the next time
+ * that app is started, whenever both ports are still free.
+ *
+ * The same record is also the one history of which folder served which app
+ * port, and `notePortsFor` reads it for that: notes saved before they were
+ * filed by folder sit under the app's port, and only this file can say whose
+ * they were.
  *
  * A new app gets the first free pair from 3456 upward in steps of two (ws is
  * always proxy + 1), skipping pairs another app has remembered, so starting a
@@ -116,6 +123,56 @@ export function rememberedProxyPorts() {
     .map((pair) => pair?.proxyPort)
     .filter(validPort)
     .reverse()
+}
+
+/**
+ * The app ports whose notes, from before notes were filed by project folder,
+ * are copied into this folder's bucket (once, and only into an empty one; the
+ * page decides that, src/core/app-scope.ts). Sorted, at most 20.
+ *
+ * The rule: what a person saw yesterday they still see today.
+ *
+ * - `currentPort` always counts, shared or not, recorded or not. Before, the
+ *   notes on this port showed for whatever app ran on it, so the folder on it
+ *   now saw them; copying them keeps exactly that. A default port many
+ *   folders have used (Vite's 5173, Next's 3000) is the common case, and
+ *   dropping it would hide every note on the most common setup.
+ * - Any OTHER port this file remembers the folder on counts only when it
+ *   remembers no other folder on it. Those notes were never on screen for
+ *   this app on this port, and on a shared port they could be either
+ *   folder's, so they stay where they are.
+ */
+export function notePortsFor(projectRoot, currentPort = null) {
+  const root = realRoot(projectRoot)
+  if (!root) return []
+  const mine = new Set()
+  const others = new Set()
+  for (const { folder, port } of rememberedApps()) {
+    // Keys written before roots were resolved are resolved here, so a
+    // symlinked spelling of this folder still counts as this folder.
+    if (folder === root || realRoot(folder) === root) mine.add(port)
+    else others.add(port)
+  }
+  const ports = [...mine].filter((port) => !others.has(port))
+  if (validPort(currentPort)) ports.push(currentPort)
+  return [...new Set(ports)].sort((a, b) => a - b).slice(0, 20)
+}
+
+/**
+ * Every app this file remembers, `{ folder, port }` each, the folder as it was
+ * keyed ("" for an editor that had none, which still counts as some other
+ * folder's). The desk reads it as a record of which ports are an app of their own
+ * (runtime/port-rebind.mjs).
+ */
+export function rememberedApps() {
+  const apps = []
+  for (const key of Object.keys(readAll())) {
+    const cut = key.lastIndexOf("|")
+    const port = Number(key.slice(cut + 1))
+    if (cut < 0 || !validPort(port)) continue
+    apps.push({ folder: key.slice(0, cut), port })
+  }
+  return apps
 }
 
 /** The pair remembered for an app, or null. */

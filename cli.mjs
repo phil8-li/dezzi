@@ -171,7 +171,22 @@ function wantsStartScreen(options, config) {
   return !options.dev && options.appPort === undefined && config.app.port === null
 }
 
+/*
+ * The hub token a start screen hands its editor, taken out of the environment
+ * before anything else runs. `loadConfig` imports the project's own
+ * `designlayer.config.mjs` and Tailwind config into this process, and the lint
+ * and library children inherit `process.env`: left there, the token would be
+ * readable by project code, which could then act on the hub as this editor.
+ * From here it travels only as an argument to `launch`.
+ */
+function takeHubToken() {
+  const value = process.env.DESIGNLAYER_MCP_TOKEN || null
+  delete process.env.DESIGNLAYER_MCP_TOKEN
+  return value
+}
+
 export async function main(argv = process.argv.slice(2)) {
+  const hubToken = takeHubToken()
   const options = parseArgs(argv)
   if (options.help) {
     process.stdout.write(USAGE)
@@ -293,6 +308,9 @@ export async function main(argv = process.argv.slice(2)) {
    * two, not a widening.
    */
   let appHost = config.app.host
+  // `{ pgid, script, startedAt }` of a dev server this process started, for
+  // its registry entry; null when it attached to one already running.
+  let startedDevServer = null
 
   if (devScript !== null) {
     const app = await ensureAppRunning({
@@ -314,6 +332,7 @@ export async function main(argv = process.argv.slice(2)) {
     // other one, and an app it attached to rather than started is wherever the
     // designer's own command put it.
     appHost = app.host ?? (await loopbackHostFor(appPort)) ?? config.app.host
+    startedDevServer = app.devServer ?? null
   } else if (appPort !== null) {
     const found = await appProbe
     if (!found) {
@@ -342,6 +361,8 @@ export async function main(argv = process.argv.slice(2)) {
     host: appHost,
     open: config.app.open,
     verbose: options.verbose,
+    devServer: startedDevServer,
+    hubToken,
     /*
      * How a supervised child tells its parent where the editor is. `process.send`
      * exists only when this process was spawned with an IPC channel, so an
@@ -783,10 +804,14 @@ function spawnChild(argv, env) {
  * not news).
  */
 function startEditor(options, choice, screen, { ports, spawnEditor = spawnChild, log = console.log } = {}) {
+  // Its own token, bound to its folder, never the screen's: a token read out
+  // of one editor's environment must not reach another project.
+  const token = screen.editorToken?.(choice) ?? null
+  const { DESIGNLAYER_MCP_TOKEN: _inherited, ...env } = process.env
   const child = spawnEditor(childArgv(options, choice, ports), {
-    ...process.env,
+    ...env,
     DESIGNLAYER_CHOOSER_URL: screen.url,
-    ...(screen.mcpToken ? { DESIGNLAYER_MCP_TOKEN: screen.mcpToken } : {}),
+    ...(token ? { DESIGNLAYER_MCP_TOKEN: token } : {}),
   })
 
   child.on("message", (message) => {

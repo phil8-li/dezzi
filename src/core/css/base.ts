@@ -623,7 +623,9 @@ html.designlayer-inspecting svg {
 .de-opt-chip,
 .de-pad-cell::before,
 .de-layer-drop,
-.de-mcp-state {
+.de-mcp-state,
+/* The working pin's arc (css/annotations.ts) is a ring, so a circle. */
+.de-ann-marker[data-de-pin="working"]::after {
   corner-shape: round;
 }
 /*

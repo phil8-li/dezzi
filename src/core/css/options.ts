@@ -16,7 +16,7 @@
  * it.
  */
 
-import { tokens as t, accentFillText } from "../tokens"
+import { tokens as t, accentFillText, nest } from "../tokens"
 import { CONTROL_RADIUS } from "./panels"
 
 /**
@@ -28,6 +28,87 @@ const HALO = `color-mix(in srgb, ${t.color.accent} 30%, transparent)`
 const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${HALO}`
 /** The same ring drawn inside the box, for a band flush with the panel edge. */
 const FOCUS_RING_INSET = `inset 0 0 0 1px ${t.color.accent}, inset 0 0 0 4px ${HALO}`
+
+/*
+ * The bar an outside agent's options sit on (`annotations/options.ts`). The
+ * kit's menu card laid on its side: the same 16px card on \`bgRaised\` with the
+ * hairline and the popover cast (it floats over the product, whose pixels may
+ * be light or dark, so it carries both, as \`.de-layer-menu\` does), 6px in,
+ * and 24px items on the 10px corner that nests in it. One line, 36px tall.
+ */
+const AGENT_BAR = nest({ of: ".de-agent-options", outer: t.radius["3xl"], inset: t.space.xs, hairline: 1 })
+/** Over \`.de-root\` (2147483000) and the token popover, under the app menu, the composer and tooltips. */
+const AGENT_BAR_Z = 2147483240
+
+const agentOptionsCss = `
+/* ---------- an agent's options on the page ---------- */
+.de-agent-options {
+  position: fixed; top: 0; left: 0;
+  z-index: ${AGENT_BAR_Z};
+  display: flex; align-items: center; gap: ${t.space["3xs"]}px;
+  max-width: calc(100vw - ${t.space.lg}px);
+  padding: ${AGENT_BAR.padding};
+  background: ${t.color.bgRaised};
+  border: ${AGENT_BAR.hairline}px solid ${t.color.border};
+  border-radius: ${AGENT_BAR.outer};
+  box-shadow: ${t.shadow.popover};
+  color: ${t.color.text};
+  font-family: ${t.font.ui}; font-size: ${t.type.body}; line-height: ${t.type.leadingFlush};
+  white-space: nowrap;
+  pointer-events: auto;
+  outline: none;
+  /*
+   * It arrives without the designer having asked, so it fades in over the
+   * hover beat with a 4px rise rather than snapping in as a menu does; the
+   * exit is the shared copy (\`playExit\`). Reduced motion keeps the fade.
+   */
+  animation: de-agent-options-arrive ${t.duration.hover} ${t.easeReveal} both;
+}
+.de-agent-options[hidden] { display: none; }
+/* Its first ink starts where an item's would, so the line reads as one row. */
+.de-agent-options-label {
+  flex: none;
+  padding: 0 ${t.space.sm}px 0 ${t.space.md}px;
+  color: ${t.color.textDim};
+}
+.de-agent-option {
+  flex: 0 1 auto; min-width: 0;
+  height: ${t.size.rowHeight}px;
+  padding: 0 ${t.space.md}px;
+  border: none; border-radius: ${AGENT_BAR.radius};
+  background: transparent;
+  color: ${t.color.text};
+  font: inherit; font-weight: ${t.type.weightValue};
+  overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
+  transition: background-color ${t.duration.hover} ${t.ease};
+}
+/* The kit's menu highlight: a neutral wash, never the accent, which means selected. */
+@media (hover: hover) and (pointer: fine) {
+  .de-agent-option:hover { background: ${t.color.bgRaisedHover}; }
+}
+.de-agent-option[data-de-previewing],
+.de-agent-option:focus-visible { background: ${t.color.bgRaisedHover}; }
+/* A ring as well, inside the item: on the keyboard the wash alone is the preview, not the focus. */
+.de-agent-option:focus-visible { box-shadow: inset 0 0 0 1px ${t.color.accent}; }
+.de-agent-option--none { color: ${t.color.textMuted}; }
+.de-agent-options-rule {
+  flex: none;
+  width: 1px; height: ${t.space.lg}px;
+  margin: 0 ${t.space["2xs"]}px;
+  background: ${t.color.border};
+}
+@keyframes de-agent-options-arrive {
+  from { opacity: 0; transform: translateY(${t.space["2xs"]}px); }
+}
+@keyframes de-agent-options-fade {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .de-agent-options { animation-name: de-agent-options-fade; }
+}
+`
 
 export const optionsCss = `/* ---------- options / variants ---------- */
 /* \`space.sm\` between the name and the two action plates, so their four-sided
@@ -671,4 +752,5 @@ export const optionsCss = `/* ---------- options / variants ---------- */
    verbs they offered; the modifier only ever dressed the duplicate. */
 
 
+${agentOptionsCss}
 `

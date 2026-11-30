@@ -220,6 +220,7 @@ const EDITOR = {
   "colors.success": role("dark", "success"),
   "colors.danger": role("dark", "danger"),
   "colors.danger-wash": role("dark", "dangerWash"),
+  "colors.danger-text": role("dark", "dangerText"),
   "colors.lint-warning": role("dark", "lintWarning"),
   "colors.component": role("dark", "component"),
   "colors.guide": role("dark", "guide"),

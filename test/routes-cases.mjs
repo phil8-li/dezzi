@@ -349,6 +349,7 @@ await check("what the page says is selected is kept for the agent, cut to size, 
       notes: 0,
       edits: 0,
       host: "antigravity",
+      unsent: null,
     },
     "a field the page made up, or one of the wrong type, was kept"
   )
@@ -361,6 +362,35 @@ await check("what the page says is selected is kept for the agent, cut to size, 
 
   await post("/host/state", { closed: true })
   assert.deepEqual(await (await fetch(panel.at("/host/state"))).json(), { state: null }, "a page that left is still reported")
+})
+
+await check("an agent's command reaches the page through its long poll, and the page's answer reaches the agent", async () => {
+  // The MCP side queues and waits; the page polls, runs, answers.
+  const asked = post("/host/commands", { command: { kind: "select", selector: ".cta" }, waitMs: 3000 })
+  const polled = await (await fetch(panel.at("/host/commands?wait=2000"))).json()
+  assert.equal(polled.commands.length, 1, "the page's poll did not get the command")
+  const [command] = polled.commands
+  assert.equal(command.kind, "select")
+  assert.equal(command.selector, ".cta")
+  const answered = await post("/host/commands/answer", { id: command.id, result: { found: true, page: "/pricing" } })
+  assert.deepEqual(await answered.json(), { ok: true })
+  const reply = await (await asked).json()
+  assert.equal(reply.id, command.id)
+  assert.equal(reply.answered, true)
+  assert.deepEqual(reply.result, { found: true, page: "/pricing" })
+  assert.equal(reply.listening, true, "a page that just polled is not listening")
+  // The same answer, again, for a caller that waits on the id.
+  const again = await (await post("/host/commands", { wait: command.id, waitMs: 10 })).json()
+  assert.deepEqual(again.result, { found: true, page: "/pricing" })
+  assert.deepEqual(await (await post("/host/commands/answer", { id: command.id, result: {} })).json(), { ok: false }, "a second answer was taken")
+})
+
+await check("the command routes keep the guards: no kind is a 400, and a CORS-simple POST is refused", async () => {
+  assert.equal((await post("/host/commands", { command: { selector: "h1" } })).status, 400)
+  const simple = await fetch(panel.at("/host/commands"), { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ command: { kind: "select", selector: "h1" } }) })
+  assert.equal(simple.status, 415, "a page on another port could queue a command without a preflight")
+  const foreign = await fetch(panel.at("/host/commands?wait=0"), { headers: { origin: "https://evil.example" } })
+  assert.equal(foreign.status, 403, "a page on another origin could read the page's commands")
 })
 
 await check("two route tables do not read each other's selection", async () => {
@@ -385,7 +415,109 @@ await check("a send the chat carried is kept on disk and not queued for a waitin
   assert.equal(handoffQueue().pending().length, 0, "an agent parked in wait_for_change would do the work the chat already has")
 })
 
+await check("a send the chat carried, with an endpoint up, registers a change and says how to resolve it", async () => {
+  const queue = handoffQueue()
+  queue.clear()
+  queue.markEndpointListening()
+  try {
+    const response = await post("/agent", { prompt: "1 note from DesignLayer", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
+    const body = await response.json()
+    assert.equal(body.outcome, "recorded")
+    assert.match(body.changeId, /^chg-/)
+    assert.match(body.resolveNote, new RegExp(`resolve_change with id "${body.changeId}"`))
+    assert.equal(queue.pending().length, 0, "the chat's change was queued for a waiting agent")
+    const states = await (await fetch(panel.at(`/changes?ids=${body.changeId}`))).json()
+    assert.equal(states.changes[0].state, "working", "a change in an agent's chat read as nobody's")
+  } finally {
+    queue.markEndpointStopped()
+    queue.clear()
+  }
+})
+
+console.log("\nThe states of sent changes")
+
+await check("GET /changes answers each id in order, unknown for one this endpoint does not hold", async () => {
+  const queue = handoffQueue()
+  queue.clear()
+  const sent = queue.push({ prompt: "a" })
+  const working = queue.push({ prompt: "b", brief: "### 1. x\n### 2. y" })
+  queue.get(working.id).deliveredAt = new Date().toISOString()
+  const done = queue.push({ prompt: "c", brief: "### 1. x\n### 2. y" })
+  queue.resolve(done.id, { resolution: "applied", summary: "Raised the card padding.", results: [{ item: 2, resolution: "rejected", note: "No token." }] })
+  const rejected = queue.push({ prompt: "d" })
+  queue.resolve(rejected.id, { resolution: "rejected", summary: "That token is shared." })
+  try {
+    const ids = [done.id, "chg-zzz", sent.id, working.id, rejected.id]
+    const response = await fetch(panel.at(`/changes?ids=${ids.join(",")}`))
+    assert.equal(response.status, 200)
+    const { changes } = await response.json()
+    assert.deepEqual(changes.map((change) => [change.id, change.state]), [
+      [done.id, "done"],
+      ["chg-zzz", "unknown"],
+      [sent.id, "sent"],
+      [working.id, "working"],
+      [rejected.id, "rejected"],
+    ])
+    assert.deepEqual(changes[1], { id: "chg-zzz", state: "unknown", summary: null, resolvedAt: null, deliveredAt: null, results: null, outside: null })
+    assert.equal(changes[0].summary, "Raised the card padding.")
+    assert.ok(changes[0].resolvedAt)
+    assert.deepEqual(changes[0].results, [{ item: 2, resolution: "rejected", note: "No token." }])
+    assert.equal(changes[2].results, null)
+    assert.equal(changes[4].summary, "That token is shared.")
+  } finally {
+    queue.clear()
+  }
+})
+
+await check("GET /changes refuses a missing or malformed ids with 400 and a message", async () => {
+  const many = Array.from({ length: 51 }, (_, i) => `chg-${i}`).join(",")
+  for (const query of ["", "?ids=", "?ids=nope", "?ids=chg-1,,chg-2", `?ids=${many}`, "?ids=chg-%3Cscript%3E"]) {
+    const response = await fetch(panel.at(`/changes${query}`))
+    assert.equal(response.status, 400, `${query || "no ids"} answered ${response.status}`)
+    const body = await response.json()
+    assert.equal(body.ok, false)
+    assert.match(body.message, /change ids/)
+  }
+  const post405 = await post("/changes", {})
+  assert.equal(post405.status, 404, "a POST to the state read did something")
+})
+
+await check("GET /changes is loopback-only like every route", async () => {
+  const response = await fetch(panel.at("/changes?ids=chg-1"), { headers: { origin: "https://evil.example" } })
+  assert.equal(response.status, 403)
+})
+
 await panel.close()
+
+console.log("\nPOST /source/locate reads the project and nothing else")
+
+await check("the locator route is loopback-only, JSON-only, and answers inside the project", async () => {
+  fs.writeFileSync(
+    path.join(root, "src", "Card.jsx"),
+    'export function Card() {\n  return <div className="card p-4">Hi</div>\n}\n'
+  )
+  const locate = await serve()
+  try {
+    const body = { tagName: "div", classes: ["card", "p-4"], owners: ["Card"], file: "/etc/hosts", line: 1 }
+    const remote = await fetch(locate.at("/source/locate"), {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify(body),
+    })
+    assert.equal(remote.status, 403)
+    const simple = await fetch(locate.at("/source/locate"), { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(body) })
+    assert.equal(simple.status, 415)
+    const ok = await fetch(locate.at("/source/locate"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    assert.equal(ok.status, 200)
+    const answer = await ok.json()
+    // The hint outside the project is ignored; the answer is the project's file.
+    assert.equal(answer.confidence, "exact")
+    assert.equal(answer.file, "src/Card.jsx")
+    assert.equal(answer.line, 2)
+  } finally {
+    await locate.close()
+  }
+})
 
 console.log("\nThe icon set follows its file")
 
@@ -400,6 +532,29 @@ await check("an edited icon set is served without a restart, and an unchanged on
   fs.writeFileSync(file, draw(3))
   fs.utimesSync(file, new Date(), new Date(Date.now() + 5000))
   assert.equal(set.read().icons.length, 3, "the edited set was served stale")
+})
+
+await check("the run routes: agents always answer a list, an unknown or malformed run id is a 404 or a refusal, POSTs need JSON", async () => {
+  const api = await serve()
+  try {
+    const agents = await fetch(api.at("/agent/agents"))
+    assert.equal(agents.status, 200)
+    assert.ok(Array.isArray((await agents.json()).agents))
+    const log = await fetch(api.at("/agent/run?id=run_abc_00"))
+    assert.equal(log.status, 404)
+    assert.equal(typeof (await log.json()).error, "string")
+    assert.equal((await fetch(api.at("/agent/run?id=%2E%2E%2Fx"))).status, 404)
+    const stop = await fetch(api.at("/agent/run/stop"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "not a run" }) })
+    assert.deepEqual(await stop.json(), { ok: false, message: "That run is not known here." })
+    const undo = await fetch(api.at("/agent/run/undo"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "run_abc_00" }) })
+    assert.equal(undo.status, 404)
+    const simple = await fetch(api.at("/agent/run/stop"), { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ id: "run_abc_00" }) })
+    assert.equal(simple.status, 415, "a CORS-simple POST cannot stop a run")
+    const unknownAgent = await fetch(api.at("/agent"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "p", via: "run", agentId: "../../bin/sh" }) })
+    assert.equal(unknownAgent.status, 400)
+  } finally {
+    await api.close()
+  }
 })
 
 fs.rmSync(root, { recursive: true, force: true })

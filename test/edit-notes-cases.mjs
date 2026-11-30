@@ -50,7 +50,8 @@ const bundled = await build({
   stdin: {
     contents: `
       export { editInstructions, editNoteText, utilityFor } from "./src/annotations/edit-words"
-      export { edits, resetJournalForTest } from "./src/annotations/journal"
+      export { dropLastEdit, edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
+      export { componentUsage, sharedComponentWarning, resetComponentUsageForTest } from "./src/core/component-usage"
       export { createWriter } from "./src/core/writer"
       export { installTextEditNotes } from "./src/canvas/text-edit"
       export { undo, resetHistory } from "./src/core/history"
@@ -71,8 +72,8 @@ const source = bundled.outputFiles[0].text
  * a second host is a second evaluation; the counter keeps the data URLs apart.
  */
 let evaluations = 0
-async function load(host) {
-  globalThis.__DESIGNLAYER_CONFIG__ = host ? { host } : undefined
+async function load(host, designSystem) {
+  globalThis.__DESIGNLAYER_CONFIG__ = host ? { host, ...(designSystem ? { designSystem } : {}) } : undefined
   evaluations += 1
   return import(`data:text/javascript;base64,${Buffer.from(`${source}\n//${evaluations}`).toString("base64")}`)
 }
@@ -154,9 +155,66 @@ await check("a style edit names the declaration, the Tailwind swap and where to 
   assert.deepEqual(lines, [
     "Set `border-radius: 20px` on this element. It is `12px` now.",
     "Tailwind: replace `rounded-xl` with `rounded-[20px]`.",
-    "If the theme has a token with this value, use the token in place of the arbitrary value.",
     "Edit the JSX or template of <PlanCard> that renders this element.",
   ])
+})
+
+/*
+ * The token line sent an agent hunting for tokens (measured: 102 s against
+ * 120 s on one send). It is said only when DesignLayer knows tokens on that
+ * axis, and it says where they are.
+ */
+await check("no tokens known: the arbitrary value carries no token line", () => {
+  const lines = ui.editInstructions(edit("border-radius", "12px", "20px", { className: "box rounded-xl" }))
+  assert.ok(!lines.some((line) => /token/i.test(line)), lines.join("\n"))
+})
+
+await check("tokens on the axis: the line names the token with this value, or where the tokens are", async () => {
+  const system = {
+    name: "Acme",
+    radii: [
+      { id: "radius:md", name: "radius/md", category: "radius", values: { default: 12 }, cssVar: "--radius-md" },
+      { id: "radius:lg", name: "radius/lg", category: "radius", values: { default: 20 }, cssVar: "--radius-lg" },
+    ],
+  }
+  const tokened = await load({ framework: "react", tailwind: true }, system)
+  const matched = tokened.editInstructions(edit("border-radius", "12px", "20px", { className: "box rounded-xl" }))
+  assert.equal(matched[2], "The design token radius/lg (`--radius-lg`) has this value. Use it in place of the arbitrary value.")
+  const other = tokened.editInstructions(edit("border-radius", "12px", "22px", { className: "box rounded-xl" }))
+  assert.equal(
+    other[2],
+    "The Acme design system has corner radius tokens, written as `--radius-md`, `--radius-lg`. If one of them has this value, use it in place of the arbitrary value."
+  )
+  // Another axis with no tokens says nothing.
+  const gap = tokened.editInstructions(edit("gap", "8px", "18px", { className: "flex gap-2" }))
+  assert.ok(!gap.some((line) => /token/i.test(line)), gap.join("\n"))
+})
+
+await check("a picked token is named to the agent, and the generic token line is gone", () => {
+  const token = { name: "radius/lg", cssVar: "--radius-lg", value: "20px", utility: "rounded-lg" }
+  const bound = { ...edit("border-radius", "12px", "var(--radius-lg, 20px)", { className: "box rounded-xl" }), token }
+  assert.deepEqual(ui.editInstructions(bound), [
+    "Set `border-radius` on this element to the design token radius/lg. It is `12px` now.",
+    "The designer picked the token radius/lg (`--radius-lg`, 20px). Use that token the way this project writes it, as its utility class or `var(--radius-lg)`, not the literal value.",
+    "Its utility class is `rounded-lg`.",
+    "Edit the JSX or template of <PlanCard> that renders this element.",
+  ])
+  assert.equal(ui.editNoteText(bound), "Change the corner radius to radius/lg (was 12px)")
+})
+
+await check("a later plain edit of the same property clears the token", () => {
+  ui.resetJournalForTest()
+  window.document.body.innerHTML = '<div id="card"></div>'
+  const card = window.document.getElementById("card")
+  const writer = ui.createWriter(makeBridge())
+  const token = { name: "radius/lg", cssVar: "--radius-lg", value: "20px", utility: null }
+  writer.applyStyles(selectionFor(card), [{ property: "border-radius", value: "var(--radius-lg, 20px)", token }], "Apply radius/lg")
+  assert.deepEqual(ui.edits()[0].token, token, "the note forgot which token was picked")
+  writer.applyStyles(selectionFor(card), [{ property: "border-radius", value: "24px" }], "Corner radius")
+  assert.equal(ui.edits().length, 1)
+  assert.equal(ui.edits()[0].token, undefined, "a plain value still names the old token")
+  ui.undo()
+  assert.deepEqual(ui.edits()[0].token, token, "undo did not bring the token back with the value")
 })
 
 await check("a value on the theme scale gets its named class and no token hint", () => {
@@ -286,6 +344,323 @@ await check("applyText previews the copy and never sends the engine's updateText
   assert.equal(copy.textContent, "Plans grow with you.")
   assert.deepEqual(bridge.sent, [], "the writer still writes text to the file")
   assert.equal(ui.edits()[0]?.to, "Plans grow with you.")
+})
+
+console.log("\nWho wrote it, and where (the source locator's answer on the target)")
+
+/*
+ * The timing run's padding edit: written in InvoiceSummaryCard, passed as a
+ * child into CardFrame. The old instruction named <CardFrame>, and a fast
+ * model put the padding on the shell every card shares.
+ */
+await check("an owner that is not the nearest component is named, with the file when exact", () => {
+  const lines = ui.editInstructions(edit("padding-bottom", "8px", "16px", {
+    className: "px-5 pt-1 pb-2",
+    componentName: "CardFrame",
+    owner: "InvoiceSummaryCard",
+    filePath: "src/cards/BillingCards.tsx",
+    lineNumber: 93,
+    sourceConfidence: "exact",
+  }))
+  assert.deepEqual(lines, [
+    "Set `padding-bottom: 16px` on this element. It is `8px` now.",
+    "Tailwind: replace `pb-2` with `pb-4`.",
+    "Edit the JSX of <InvoiceSummaryCard> that renders this element, in `src/cards/BillingCards.tsx:93`.",
+    "<InvoiceSummaryCard> passes this element into <CardFrame>. Change it where <InvoiceSummaryCard> writes it, not in <CardFrame>, which other elements share.",
+  ])
+})
+
+await check("a likely answer names its guesses as guesses, and no file as fact", () => {
+  const lines = ui.editInstructions(edit("gap", "8px", "12px", {
+    className: "flex gap-2",
+    owner: "PlanCard",
+    sourceConfidence: "likely",
+    sourceCandidates: [{ file: "src/a/Card.tsx", line: 4 }, { file: "src/b/Card.tsx", line: 9 }],
+  }))
+  assert.ok(lines.includes("Edit the JSX of <PlanCard> that renders this element."), lines.join("\n"))
+  assert.ok(lines.includes("It is probably at one of `src/a/Card.tsx:4`, `src/b/Card.tsx:9`; check which one before you edit."), lines.join("\n"))
+  assert.ok(!lines.some((line) => line.includes("passes this element")), "owner and nearest are the same component")
+})
+
+await check("a text edit says where the words are written when the locator found them", () => {
+  const lines = ui.editInstructions(edit("text", "Invoice summary", "Reviewer feedback", {
+    owner: "CardHeader",
+    filePath: "src/cards/frame.tsx",
+    lineNumber: 20,
+    sourceConfidence: "exact",
+    textSources: [{ file: "src/copy.ts", line: 12 }],
+  }))
+  assert.ok(lines.includes("The text is written at `src/copy.ts:12`. Change it there."), lines.join("\n"))
+  assert.ok(lines.includes("The element is written in <CardHeader>, at `src/cards/frame.tsx:20`."), lines.join("\n"))
+})
+
+await check("a delete names the owner too", () => {
+  const lines = ui.editInstructions(edit("remove", "<div>", "", { owner: "Hero", componentName: "Section" }))
+  assert.equal(lines[0], "Delete this element from the JSX of <Hero> that renders this element.")
+  assert.ok(lines.some((line) => line.startsWith("<Hero> passes this element into <Section>.")), lines.join("\n"))
+})
+
+/*
+ * `pb-4` is 16px only on Tailwind's default scale. A class that is not the
+ * default name for the value it gives now (`rounded-soft` for 16px) says the
+ * theme has its own scale, which the editor cannot read.
+ */
+await check("on a theme with its own scale, the swap names the class to replace and not a guessed step", () => {
+  const custom = ui.editInstructions(edit("padding-bottom", "8px", "16px", { className: "pb-tight" }))
+  const plain = ui.editInstructions(edit("padding-bottom", "8px", "16px", { className: "pb-2" }))
+  assert.ok(plain.includes("Tailwind: replace `pb-2` with `pb-4`."), plain.join("\n"))
+  assert.ok(
+    custom.includes("Tailwind: replace `pb-tight` with this project's class for `16px`. Its theme does not use the default scale, so `pb-4` may not be 16px here."),
+    custom.join("\n")
+  )
+  // An arbitrary value means the same on any scale, so it is still named.
+  const arbitrary = ui.editInstructions(edit("border-radius", "16px", "20px", { className: "rounded-soft" }))
+  assert.ok(arbitrary.includes("Tailwind: replace `rounded-soft` with `rounded-[20px]`."), arbitrary.join("\n"))
+})
+
+console.log("\nTailwind on a host the server could not tell")
+
+await check("a page that loads Tailwind gets the class swap even when the host config says no Tailwind", async () => {
+  window.document.head.innerHTML = '<script src="https://cdn.tailwindcss.com"></script>'
+  const cdn = await load({ framework: "react", tailwind: false })
+  const lines = cdn.editInstructions(edit("padding-bottom", "8px", "16px", { className: "px-5 pt-1 pb-2" }))
+  assert.ok(lines.includes("Tailwind: replace `pb-2` with `pb-4`."), lines.join("\n"))
+  window.document.head.innerHTML = ""
+  const none = await load({ framework: "react", tailwind: false })
+  const plain = none.editInstructions(edit("padding-bottom", "8px", "16px", { className: "px-5 pt-1 pb-2" }))
+  assert.ok(!plain.some((line) => line.startsWith("Tailwind:")), plain.join("\n"))
+})
+
+console.log("\nTokens with this value")
+
+const SPACING = {
+  name: "Acme",
+  spacing: [
+    { id: "space:4", name: "space/4", category: "spacing", values: { default: 18 }, cssVar: "--space-4" },
+    { id: "gap:md", name: "gap/md", category: "spacing", values: { default: 18 }, cssVar: "--gap-md" },
+    { id: "space:6", name: "space/6", category: "spacing", values: { default: 22 }, cssVar: "--space-6" },
+  ],
+}
+
+/*
+ * Two tokens with one value mean different things (a step on the scale and
+ * the gap of a layout), and the catalog cannot say which role this element
+ * plays. The line used to name the first and an agent took it as the answer.
+ */
+await check("two tokens with this value: both are named, neither is chosen", async () => {
+  const tokened = await load({ framework: "react", tailwind: true }, SPACING)
+  const lines = tokened.editInstructions(edit("gap", "8px", "18px", { className: "flex gap-2" }))
+  const line = lines.find((text) => /token/i.test(text))
+  assert.equal(
+    line,
+    "Design tokens space/4 (`--space-4`) and gap/md (`--gap-md`) have this value. Use the one that fits this element's role.",
+    lines.join("\n")
+  )
+  // One equal token is still named as the one to use.
+  const one = tokened.editInstructions(edit("gap", "8px", "22px", { className: "flex gap-2" }))
+  assert.ok(one.includes("The design token space/6 (`--space-6`) has this value. Use it in place of the arbitrary value."), one.join("\n"))
+})
+
+await check("a non-Tailwind host: a matched token is named after the generic line, and no match says nothing", async () => {
+  window.document.head.innerHTML = ""
+  const plain = await load({ framework: "react", tailwind: false }, SPACING)
+  const lines = plain.editInstructions(edit("gap", "8px", "22px"))
+  assert.deepEqual(lines.slice(0, 3), [
+    "Set `gap: 22px` on this element. It is `8px` now.",
+    "Write it the way this project already styles the element (its stylesheet, class or token), not as an inline style.",
+    "The design token space/6 (`--space-6`) has this value. Use it in place of the raw value.",
+  ])
+  const none = plain.editInstructions(edit("gap", "8px", "20px"))
+  assert.ok(!none.some((text) => /token/i.test(text.replace("class or token", ""))), none.join("\n"))
+})
+
+console.log("\nA shared component")
+
+/** Fill the usage cache the way the Changes tab row does: one lookup, answered. */
+async function knownUsage(bundle, name, answer) {
+  const saved = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ name, refused: "", truncated: false, ...answer }) })
+  try {
+    bundle.componentUsage(name)
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  } finally {
+    globalThis.fetch = saved
+  }
+}
+
+await check("a component used in 5 places: the instructions say so", async () => {
+  const shared = await load({ framework: "react", tailwind: true })
+  const target = { className: "rounded-xl", componentName: "Button", owner: "Button", owners: ["Button", "PricingCard", "App"] }
+  // Not counted yet: nothing is said, nothing waits, and no lookup starts.
+  const saved = globalThis.fetch
+  let lookups = 0
+  globalThis.fetch = async () => {
+    lookups += 1
+    throw new Error("a note must not start a usage lookup")
+  }
+  try {
+    assert.ok(!shared.editInstructions(edit("border-radius", "12px", "20px", target)).some((line) => /rendered in/.test(line)))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(lookups, 0)
+  } finally {
+    globalThis.fetch = saved
+  }
+  await knownUsage(shared, "Button", { count: 5 })
+  const lines = shared.editInstructions(edit("border-radius", "12px", "20px", target))
+  assert.equal(
+    lines.at(-1),
+    "<Button> is rendered in 5 places. Changing it in <Button> changes all of them; if the note is about this one use, change it where <PricingCard> renders it.",
+    lines.join("\n")
+  )
+  // The owner is another component: its line already sends the agent there.
+  const passed = shared.editInstructions(edit("border-radius", "12px", "20px", { ...target, owner: "PricingCard", owners: ["PricingCard"] }))
+  assert.ok(!passed.some((line) => /rendered in/.test(line)), passed.join("\n"))
+  // One place is not shared.
+  await knownUsage(shared, "Badge", { count: 1 })
+  const single = shared.editInstructions(edit("border-radius", "12px", "20px", { ...target, componentName: "Badge", owner: null, owners: [] }))
+  assert.ok(!single.some((line) => /rendered in/.test(line)), single.join("\n"))
+})
+
+await check("the Changes tab row's shared-component sentence", async () => {
+  const shared = await load({ framework: "react", tailwind: true })
+  await knownUsage(shared, "Button", { count: 5 })
+  assert.equal(shared.sharedComponentWarning("Button"), "Button is used in 4 other places. This changes all of them.")
+  await knownUsage(shared, "Card", { count: 300, truncated: true })
+  assert.equal(shared.sharedComponentWarning("Card"), "Card is used in at least 299 other places. This changes all of them.")
+  await knownUsage(shared, "Badge", { count: 1 })
+  assert.equal(shared.sharedComponentWarning("Badge"), "")
+})
+
+console.log("\nThe width an edit was made at")
+
+await check("an edit made below a breakpoint says so; one at full width does not", async () => {
+  const documented = {
+    breakpoints: [
+      { id: "breakpoint:md", name: "md", category: "breakpoint", values: { default: 768 }, documented: true },
+      { id: "breakpoint:lg", name: "lg", category: "breakpoint", values: { default: 1024 }, documented: true },
+    ],
+  }
+  const host = await load({ framework: "react", tailwind: true }, documented)
+  const narrow = host.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2" }), pageWidth: 390 })
+  assert.ok(
+    narrow.includes("Made at 390px wide, below `md` (768px). If it is for narrow screens only, keep the current value from `md` up."),
+    narrow.join("\n")
+  )
+  const wide = host.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2" }), pageWidth: 1280 })
+  assert.ok(!wide.some((line) => line.startsWith("Made at")), wide.join("\n"))
+  // No documented steps: only the steps this element's own classes switch at
+  // count, so a laptop-wide canvas below `2xl` says nothing.
+  const plain = await load({ framework: "react", tailwind: true })
+  const laptop = plain.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2" }), pageWidth: 940 })
+  assert.ok(!laptop.some((line) => line.startsWith("Made at")), laptop.join("\n"))
+  const switching = plain.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2 lg:pb-6" }), pageWidth: 940 })
+  assert.ok(
+    switching.includes("Made at 940px wide, below `lg` (1024px). If it is for narrow screens only, keep the current value from `lg` up."),
+    switching.join("\n")
+  )
+})
+
+/*
+ * Breakpoints are min-width: `md:` is 768px and up. "Write it for that
+ * breakpoint" read as `md:pb-4`, which changes nothing at 390px.
+ */
+await check("the breakpoint line keeps the old value from the step up, never writes the edit at it", async () => {
+  const host = await load({ framework: "react", tailwind: true }, {
+    breakpoints: [{ id: "breakpoint:md", name: "md", category: "breakpoint", values: { default: 768 }, documented: true }],
+  })
+  const lines = host.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2" }), pageWidth: 390 })
+  const line = lines.find((text) => text.startsWith("Made at"))
+  assert.equal(line, "Made at 390px wide, below `md` (768px). If it is for narrow screens only, keep the current value from `md` up.")
+  assert.ok(!/write it for/.test(line))
+})
+
+await check("a class edit that already names a viewport prefix carries no breakpoint line", async () => {
+  const host = await load({ framework: "react", tailwind: true }, {
+    breakpoints: [{ id: "breakpoint:lg", name: "lg", category: "breakpoint", values: { default: 1024 }, documented: true }],
+  })
+  const prefixed = host.editInstructions({
+    ...edit("class", "grid grid-cols-1", "grid grid-cols-1 lg:grid-cols-3", { className: "grid grid-cols-1" }),
+    pageWidth: 940,
+  })
+  assert.ok(!prefixed.some((line) => line.startsWith("Made at")), prefixed.join("\n"))
+  // A class edit with no prefix still gets it.
+  const bare = host.editInstructions({
+    ...edit("class", "grid grid-cols-1", "grid grid-cols-2", { className: "grid grid-cols-1" }),
+    pageWidth: 940,
+  })
+  assert.ok(bare.some((line) => line.startsWith("Made at 940px wide, below `lg`")), bare.join("\n"))
+})
+
+await check("with one documented step, the element's own switch point still counts", async () => {
+  // The server sends the whole scale and flags the documented steps.
+  const host = await load({ framework: "react", tailwind: true }, {
+    breakpoints: [
+      { id: "breakpoint:md", name: "md", category: "breakpoint", values: { default: 768 }, documented: true },
+      { id: "breakpoint:lg", name: "lg", category: "breakpoint", values: { default: 1024 } },
+    ],
+  })
+  const lines = host.editInstructions({ ...edit("padding-bottom", "8px", "16px", { className: "pb-2 lg:pb-6" }), pageWidth: 900 })
+  assert.ok(lines.some((line) => line.startsWith("Made at 900px wide, below `lg` (1024px).")), lines.join("\n"))
+})
+
+await check("text, remove, reorder and prop edits carry no breakpoint line", async () => {
+  const host = await load({ framework: "react", tailwind: true }, {
+    breakpoints: [{ id: "breakpoint:md", name: "md", category: "breakpoint", values: { default: 768 }, documented: true }],
+  })
+  for (const [property, from, to] of [
+    ["text", "Buy", "Buy now"],
+    ["remove", "present", ""],
+    ["reorder", "", "up 1"],
+    ["attribute:variant", "primary", "ghost"],
+  ]) {
+    const lines = host.editInstructions({ ...edit(property, from, to, { className: "pb-2" }), pageWidth: 390 })
+    assert.ok(!lines.some((line) => line.startsWith("Made at")), `${property}: ${lines.join("\n")}`)
+  }
+})
+
+await check("a row continued after a resize keeps the width of its latest write, and undo restores the first", async () => {
+  const host = await load({ framework: "react", tailwind: true })
+  host.resetJournalForTest()
+  host.resetHistory?.()
+  const box = window.document.createElement("div")
+  window.document.body.append(box)
+  const root = window.document.documentElement.style
+  try {
+    root.setProperty("--de-left", "240px")
+    root.setProperty("--de-right", "260px")
+    host.recordEdit({ property: "padding-top", from: "4px", to: "8px", element: box })
+    const first = host.edits()[0].pageWidth
+    root.setProperty("--de-left", "0px")
+    root.setProperty("--de-right", "0px")
+    host.recordEdit({ property: "padding-top", from: "8px", to: "12px", element: box })
+    assert.equal(host.edits().length, 1)
+    assert.equal(host.edits()[0].pageWidth, window.innerWidth)
+    host.dropLastEdit()
+    assert.equal(host.edits()[0].pageWidth, first)
+  } finally {
+    root.removeProperty("--de-left")
+    root.removeProperty("--de-right")
+    box.remove()
+    host.resetJournalForTest()
+  }
+})
+
+await check("the journal records the canvas width an edit was made at", async () => {
+  const host = await load({ framework: "react", tailwind: true })
+  host.resetJournalForTest()
+  const box = window.document.createElement("div")
+  window.document.body.append(box)
+  window.document.documentElement.style.setProperty("--de-left", "240px")
+  window.document.documentElement.style.setProperty("--de-right", "260px")
+  try {
+    host.recordEdit({ property: "padding-top", from: "4px", to: "8px", element: box })
+    assert.equal(host.edits()[0].pageWidth, window.innerWidth - 500)
+  } finally {
+    window.document.documentElement.style.removeProperty("--de-left")
+    window.document.documentElement.style.removeProperty("--de-right")
+    box.remove()
+    host.resetJournalForTest()
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

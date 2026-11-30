@@ -71,6 +71,17 @@ export function componentUsage(name: string): UsageAnswer | null {
   return null
 }
 
+/**
+ * The count for a component only if an answer is already here, never asking.
+ *
+ * For the brief: a note is built on a send or a copy, and that must not wait
+ * on, or start, a walk of the project. The Changes tab row asks for every
+ * edit it shows, so by the time a designer sends, the answer is usually in.
+ */
+export function knownComponentUsage(name: string): UsageAnswer | null {
+  return (name && answers.get(name)) || null
+}
+
 async function request(name: string): Promise<void> {
   inFlight.add(name)
   try {
@@ -115,6 +126,20 @@ export function sharedComponentWarning(name: string): string {
   // not hedged for a limit nobody hit.
   const qualifier = answer.truncated ? "at least " : ""
   return `${name} is used in ${qualifier}${places}. This changes all of them.`
+}
+
+/**
+ * The same answer as `sharedComponentWarning`, cut to the fact an edit row's
+ * head line has room for ("Used in 5 places", "Used in at least 40 places"),
+ * or "" when the component is not shared or the answer has not landed. The
+ * whole count here, as a plain fact: the row sits in the send-state slot, and
+ * a word there ("Shared") read as "shared with the agent". Beside "Used in",
+ * the count is of the places, this one among them, which is what it says.
+ */
+export function sharedComponentPlaces(name: string): string {
+  const answer = componentUsage(name)
+  if (!answer || answer.refused || answer.count <= 1) return ""
+  return `Used in ${answer.truncated ? "at least " : ""}${plural(answer.count, "place")}`
 }
 
 /** Test seam: the cache outlives a panel, so a suite has to be able to clear it. */

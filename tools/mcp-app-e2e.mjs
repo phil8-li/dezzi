@@ -252,7 +252,8 @@ async function startEditor(app, home, hub = null) {
       HOME: home,
       DESIGNLAYER_DESK_LABEL: "",
       DESIGNLAYER_CHOOSER_URL: hub ? hub.url : "",
-      DESIGNLAYER_MCP_TOKEN: hub ? hub.token : "",
+      // Its own token, bound to its folder, as an editor the screen starts gets.
+      DESIGNLAYER_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: app.site }) : "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -942,11 +943,16 @@ async function main() {
     if (!text.includes(`**URL:** http://localhost:${app.port}`)) throw new Fail("the brief does not name the app by its own address")
     if (message._meta) throw new Fail("a send for the current chat asked for a new one")
     await until(() => toastsIn(inner), (toasts) => toasts.some((toast) => toast.includes("Sent to the current chat.")), "the editor did not say where the send went")
-    // The record on disk, and nothing left for a waiting agent.
+    // The record on disk, and nothing left for a waiting agent: the chat's
+    // send is registered as "taken" (so the agent in that chat can resolve
+    // it, and the page can show it settle), never queued as pending.
     const requests = path.join(app.site, ".local", "designlayer", "requests")
     await until(() => (fs.existsSync(requests) ? fs.readdirSync(requests) : []), (files) => files.length === 1, "the send left no record on disk")
-    const queued = JSON.parse((await client.call("list_changes", { status: "all" })).content[0].text)
+    const queued = JSON.parse((await client.call("list_changes", {})).content[0].text)
     if (queued.count !== 0) throw new Fail(`the chat's send was also queued for wait_for_change (${queued.count})`)
+    const all = JSON.parse((await client.call("list_changes", { status: "all" })).content[0].text)
+    if (all.count !== 1 || all.changes[0].status !== "taken") throw new Fail(`the chat's send was not registered as taken (${JSON.stringify(all.changes.map((c) => c.status))})`)
+    if (!text.includes(`This is DesignLayer change ${all.changes[0].id}`)) throw new Fail("the chat message does not name the change id to resolve")
     await until(
       () => inner.locator(".de-ann-actions .de-button--primary").textContent(),
       (label) => label === "Nothing new to send",

@@ -36,7 +36,12 @@ import {
   restoreAnnotation,
   updateAnnotation,
 } from "./store"
-import type { AnnotationRecord } from "./types"
+import type { AnnotationRecord, EditRecord } from "./types"
+import { createWriter, type Writer } from "../core/writer"
+import type { LayerElement } from "../core/types"
+import { plural } from "../core/format"
+import { editNoteText } from "./edit-words"
+import { findEditElement, restoreSentEdit, setWaitingEdits, startJournalCopy } from "./journal"
 
 /** Pin a new note. Undo takes it off the page; redo puts back the SAME note. */
 export function pinNote(input: Parameters<typeof addAnnotation>[0]): AnnotationRecord {
@@ -63,8 +68,8 @@ export function pinNote(input: Parameters<typeof addAnnotation>[0]): AnnotationR
 export function rewriteNote(id: string, comment: string): void {
   const before = annotations().find((note) => note.id === id)
   if (!before || before.comment === comment) return
-  const previous = { comment: before.comment, sentAt: before.sentAt, sentIn: before.sentIn }
-  const next = { comment, sentAt: undefined, sentIn: undefined }
+  const previous = { comment: before.comment, sentAt: before.sentAt, sentIn: before.sentIn, sentAs: before.sentAs }
+  const next = { comment, sentAt: undefined, sentIn: undefined, sentAs: undefined }
   const page = notesPageKey()
   updateAnnotation(id, next, page)
   record({
@@ -145,4 +150,62 @@ export function removeNotesStep(
  */
 export function undoNoteStep(step: HistoryStep): void {
   if (!undoStep(step)) step.undo()
+}
+
+/* ---------- edits back after a full reload (roadmap wave 3, K4 and K5) ---------- */
+
+/** How long an unsent edit may wait for its element and its value after a reload. */
+const RESTORE_WINDOW_MS = 5000
+const RESTORE_TRY_MS = 250
+
+/**
+ * Put the journal back after a full reload of this same page, once per page.
+ *
+ * Sent edits come back at once as rows (`restoreSentEdit`): they are receipts,
+ * and the poller then says what became of each one, so a run still going
+ * shows Working and its card again. Unsent edits come back only when the
+ * page gives exactly what each was a diff against: the element is found again
+ * by its captured selector and text, and `writer.replayEdit` checks the value
+ * and puts the preview back as one undo step per edit (Cmd+Z after a reload
+ * takes them back newest first, as before it). The app may render late, so
+ * each waits up to five seconds; what is still not back then is dropped, and
+ * one toast says how many. An icon swap is never put back (see `replayEdit`).
+ */
+export function restoreAfterReload(options: {
+  toast: (message: string, kind?: "info" | "error") => void
+  /** Test seam: the writer to replay through. */
+  writer?: Writer
+  /** Test seam: how long an unsent edit may wait for its element and value. */
+  waitMs?: number
+}): void {
+  const saved = startJournalCopy()
+  if (!saved.length) return
+  for (const edit of saved) if (edit.sentAt) restoreSentEdit(edit)
+  let waiting = saved.filter((edit) => !edit.sentAt)
+  if (!waiting.length) return
+  const writer = options.writer ?? createWriter()
+  const deadline = Date.now() + (options.waitMs ?? RESTORE_WINDOW_MS)
+  let dropped = 0
+
+  const attempt = (): void => {
+    const still: EditRecord[] = []
+    for (const edit of waiting) {
+      const element = findEditElement(edit)
+      const result = element ? writer.replayEdit(element as LayerElement, edit, editNoteText(edit)) : "differs"
+      if (result === "unsupported") dropped += 1
+      else if (result === "differs") still.push(edit)
+    }
+    waiting = still
+    if (waiting.length && Date.now() < deadline) {
+      setWaitingEdits(waiting)
+      const timer = setTimeout(attempt, RESTORE_TRY_MS)
+      ;(timer as { unref?: () => void }).unref?.()
+      return
+    }
+    dropped += waiting.length
+    waiting = []
+    setWaitingEdits([])
+    if (dropped) options.toast(`${plural(dropped, "edit")} could not be put back after the page reloaded.`, "error")
+  }
+  attempt()
 }

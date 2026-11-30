@@ -646,7 +646,7 @@ console.log("starting a stopped tab's editor")
  * requests to the start screen 150 ms. The desk runs from an empty folder, so
  * a supervisor that did try to spawn a start screen would find no cli.mjs.
  */
-async function editorStartRig({ folder = { project: null }, start = () => [200, { ok: true, id: null, existing: true, url: "http://localhost:3460/" }], status = () => ({ ready: false, editing: null, stopped: null }), running = [], hang = () => false } = {}) {
+async function editorStartRig({ folder = { project: null }, start = () => [200, { ok: true, id: null, existing: true, url: "http://localhost:3460/" }], status = () => ({ ready: false, editing: null, stopped: null }), running = [], hang = () => false, other = () => undefined } = {}) {
   const calls = []
   const asked = new Map()
   const screen = http.createServer(async (req, res) => {
@@ -669,6 +669,8 @@ async function editorStartRig({ folder = { project: null }, start = () => [200, 
       asked.set(id, (asked.get(id) ?? 0) + 1)
       return answer(200, status(id, asked.get(id)))
     }
+    const extra = other(url.pathname, text ? JSON.parse(text) : null)
+    if (extra) return answer(...extra)
     answer(404, { error: "No start screen route" })
   })
   await new Promise((resolve) => screen.listen(0, "127.0.0.1", resolve))
@@ -748,6 +750,138 @@ await check("an app that is not running starts no editor and says where to start
     assert.equal(rig.asks().includes("POST /api/start"), false, "an editor was started against a dead port")
   } finally {
     await rig.close()
+  }
+})
+
+/*
+ * Roadmap 4.2: a dev script edited to another port left the tab on the old
+ * one, where the desk answered "not running" about an app that was running.
+ * The start screen's running apps are read first, and the tab follows its
+ * own folder to one new port (runtime/port-rebind.mjs); a copy of the same
+ * template on another port is never followed.
+ */
+await check("a stopped tab whose app moved to another port is told its app on the new port; a copy of the same template is not followed", async () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-moved-")))
+  const copy = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-copy-")))
+  fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "shop" }))
+  fs.writeFileSync(path.join(copy, "package.json"), JSON.stringify({ name: "shop" }))
+  const app = await appListening()
+  const free = await freePort()
+  let rows = [{ port: app.port, projectRoot: folder, packageName: "shop", url: `http://127.0.0.1:${app.port}` }]
+  const rig = await editorStartRig({ other: (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined) })
+  try {
+    const res = await rig.ask({ app: `${folder}|${free}` })
+    assert.deepEqual(res.json, { state: "moved", app: `${folder}|${app.port}`, address: `localhost:${app.port}` })
+    assert.equal(rig.asks().includes("POST /api/start"), false, "an editor was started before the window took the new port")
+    // The window asks again with the app it was told, and that one starts.
+    const next = await rig.ask({ app: res.json.app })
+    assert.deepEqual(next.json, { state: "ready", url: "http://localhost:3460/" })
+  } finally {
+    await rig.close()
+  }
+  rows = [{ port: app.port, projectRoot: copy, packageName: "shop", url: `http://127.0.0.1:${app.port}` }]
+  const twin = await editorStartRig({ other: (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined) })
+  try {
+    assert.deepEqual((await twin.ask({ app: `${folder}|${free}` })).json, { state: "not-running", address: `localhost:${free}` })
+    assert.equal(twin.asks().includes("GET /api/apps"), true, "the start screen's apps were not read")
+  } finally {
+    await app.close()
+    await twin.close()
+    fs.rmSync(folder, { recursive: true, force: true })
+    fs.rmSync(copy, { recursive: true, force: true })
+  }
+})
+
+/*
+ * Review B1: a folder can run a front end and a server side by side. A tab
+ * of the stopped front end must not be moved to the server, nor give it its
+ * name: the server's port is held by another tab, or Home remembers it as an
+ * app of its own.
+ */
+await check("a stopped tab does not follow its folder's other app", async () => {
+  const { rememberPrototype } = await import("../../../runtime/prototypes.mjs")
+  const { startEditor } = await import("../editor-start.mjs")
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-two-apps-")))
+  fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "shop" }))
+  const server = await appListening()
+  const free = await freePort()
+  const rows = [{ port: server.port, projectRoot: folder, packageName: "shop", url: `http://127.0.0.1:${server.port}` }]
+  const rig = await editorStartRig({ other: (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined) })
+  const screen = http.createServer((req, res) => {
+    res.writeHead(req.url === "/api/apps" ? 200 : 404, { "content-type": "application/json" })
+    res.end(JSON.stringify(req.url === "/api/apps" ? { apps: rows, recent: [], archived: [] } : {}))
+  })
+  await new Promise((resolve) => screen.listen(0, "127.0.0.1", resolve))
+  try {
+    // Held by another tab: the window's tabs hold both apps of the folder.
+    const held = await startEditor({ app: `${folder}|${free}` }, { screenUrl: `http://127.0.0.1:${screen.address().port}`, tabApps: [`${folder}|${free}`, `${folder}|${server.port}`], known: [], appsTtlMs: 0 })
+    assert.deepEqual(held.body, { state: "not-running", address: `localhost:${free}` }, "the tab followed the app another tab holds")
+    // Remembered by Home as an app of its own, with no tab open on it.
+    rememberPrototype({ projectRoot: folder, appPort: server.port, packageName: "shop" })
+    const res = await rig.ask({ app: `${folder}|${free}` })
+    assert.deepEqual(res.json, { state: "not-running", address: `localhost:${free}` }, "the tab followed the folder's other app")
+  } finally {
+    screen.closeAllConnections()
+    await new Promise((resolve) => screen.close(resolve))
+    await server.close()
+    await rig.close()
+    fs.rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+/*
+ * Review M1: the medium tier, end to end. The tab's folder was renamed, so no
+ * package.json is left to read; Home's record of the app still has the
+ * package name. The new folder serves the app and has never been seen, so the
+ * tab follows it. A sibling checkout Home already knows is never followed.
+ */
+await check("a stopped tab whose folder was renamed follows its app to the new folder; a checkout Home knows is not followed", async () => {
+  const { rememberPrototype } = await import("../../../runtime/prototypes.mjs")
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-renamed-")))
+  const gone = path.join(base, "shop")
+  const renamed = path.join(base, "shop-v2")
+  const sibling = path.join(base, "shop-sibling")
+  for (const dir of [renamed, sibling]) {
+    fs.mkdirSync(dir)
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "shop-medium" }))
+  }
+  const free = await freePort()
+  rememberPrototype({ projectRoot: gone, appPort: free, packageName: "shop-medium" })
+  const app = await appListening()
+  let rows = [{ port: app.port, projectRoot: renamed, packageName: "shop-medium", url: `http://127.0.0.1:${app.port}` }]
+  const listing = (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined)
+  const rig = await editorStartRig({ other: listing })
+  try {
+    const res = await rig.ask({ app: `${gone}|${free}` })
+    assert.deepEqual(res.json, { state: "moved", app: `${renamed}|${app.port}`, address: `localhost:${app.port}` })
+  } finally {
+    await rig.close()
+  }
+  rememberPrototype({ projectRoot: sibling, appPort: 5999, packageName: "shop-medium" })
+  rows = [{ port: app.port, projectRoot: sibling, packageName: "shop-medium", url: `http://127.0.0.1:${app.port}` }]
+  const twin = await editorStartRig({ other: listing })
+  try {
+    assert.deepEqual((await twin.ask({ app: `${gone}|${free}` })).json, { state: "not-running", address: `localhost:${free}` })
+  } finally {
+    await app.close()
+    await twin.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+// Review m2: the list of running apps can be seconds old.
+await check("a stopped tab is not sent to a port the start screen listed that no longer answers", async () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-died-")))
+  const free = await freePort()
+  const dead = await freePort()
+  const rows = [{ port: dead, projectRoot: folder, packageName: null, url: `http://127.0.0.1:${dead}` }]
+  const rig = await editorStartRig({ other: (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined) })
+  try {
+    assert.deepEqual((await rig.ask({ app: `${folder}|${free}` })).json, { state: "not-running", address: `localhost:${free}` })
+    assert.equal(rig.asks().includes("GET /api/apps"), true, "the start screen's apps were not read")
+  } finally {
+    await rig.close()
+    fs.rmSync(folder, { recursive: true, force: true })
   }
 })
 
@@ -2465,6 +2599,37 @@ await check("an app that is not running says so, is asked about on every poll, a
   }
 })
 
+await check("a stopped tab whose app moved to another port takes the new port, keeps its name, and loads there", async () => {
+  const MOVED_APP = "/p/shop|5180"
+  const start = startRoute((n) => (n === 1 ? { state: "moved", app: MOVED_APP, address: "localhost:5180" } : { state: "ready", url: "http://localhost:4105/" }))
+  const names = { [SHOP_APP]: "Checkout" }
+  const nameRoute = (url, init) => {
+    if (!url.includes("/api/names")) return undefined
+    if (init?.method === "PUT") {
+      const { app, name } = JSON.parse(init.body)
+      if (name) names[app] = name
+      else delete names[app]
+    }
+    return { ok: true, status: 200, json: async () => ({ names: { ...names } }) }
+  }
+  const d = await multiDesk({ tabs: [tabOn("a", SHOP, { app: SHOP_APP })], active: "a", lists: [[]], url: "http://localhost:3454/", routes: (url, init) => nameRoute(url, init) ?? start.route(url, init) })
+  try {
+    await until(() => start.asks.length >= 2)
+    await sleep(10)
+    assert.deepEqual(start.asks, [{ app: SHOP_APP }, { app: MOVED_APP }], "the tab did not ask again for its app on the new port")
+    assert.equal(d.frame("a").src, "http://localhost:4105/")
+    assert.equal(d.booting(), false)
+    const saved = d.saved().tabs.find((t) => t.id === "a")
+    assert.equal(saved.app, MOVED_APP)
+    assert.equal(saved.url, "http://localhost:4105")
+    assert.equal(names[MOVED_APP], "Checkout", "the tab's name stayed on the old port")
+    assert.deepEqual(d.labels(), ["Checkout"])
+    assert.equal(d.doc.getElementById("toastText").textContent, "Checkout moved to localhost:5180.", "the toast drops the period its siblings end with")
+  } finally {
+    d.close()
+  }
+})
+
 await check("leaving a stopped tab stops its asks", async () => {
   const start = startRoute({ state: "not-running", address: "localhost:5173" })
   const d = await multiDesk({ tabs: [tabOn("a", SHOP, { app: SHOP_APP }), { id: "h1", kind: "home" }], active: "a", lists: [[]], url: "http://localhost:3454/", routes: start.route })
@@ -3672,7 +3837,7 @@ await check("a tab's menu moves it to a new window or into another window", asyn
     }
     const pick = (items, label) => items.find((i) => i.textContent === label)
     let items = menu("docs")
-    assert.deepEqual(items.map((i) => i.textContent), ["Copy address", "Rename tab…", "Move to new window", "Move to window with Home", "Close tab"])
+    assert.deepEqual(items.map((i) => i.textContent), ["Copy address", "Rename app…", "Archive app", "Move to new window", "Move to window with Home", "Close tab"])
     pick(items, "Move to window with Home").click()
     await until(() => a.labels().length === 2).catch(() => {})
     assert.deepEqual(a.labels(), ["shop", "Home"])
@@ -3732,7 +3897,7 @@ await check("a tab's menu copies the address of the page it shows, on its app's 
     assert.equal(await copy("Home"), "http://localhost:3455/")
     // An app the desk cannot name has no address to copy; the item keeps its place.
     const docs = menu("docs")
-    assert.deepEqual(docs.slice(0, 2).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename tab…", false]])
+    assert.deepEqual(docs.slice(0, 2).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename app…", false]])
     // A clipboard that refuses: the toast says so, and shows the address.
     refuse = true
     menu("shop")[0].click()
@@ -3779,7 +3944,7 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     }
     assert.deepEqual(menu("Home").slice(0, 2).map((i) => i.textContent), ["Copy address", "Move to new window"])
     let items = menu("Checkout")
-    assert.deepEqual(items.slice(0, 3).map((i) => i.textContent), ["Copy address", "Rename tab…", "Use folder name"])
+    assert.deepEqual(items.slice(0, 3).map((i) => i.textContent), ["Copy address", "Rename app…", "Use folder name"])
     items[2].click()
     assert.deepEqual(a.labels(), ["shop", "docs", "shop", "Home"])
     assert.deepEqual(app.desk.names, {})
@@ -3963,6 +4128,406 @@ await check("a window asked for an editor another window shows leaves its tabs a
     assert.equal(c.selected(), "docs")
   } finally {
     app.closeAll()
+  }
+})
+
+console.log("archiving an app")
+
+/*
+ * Phil asked for "an ambient harness for chores: rename the prototype, archive
+ * the prototype". Archive is in the tab's menu, where his hand is: it asks the
+ * start screen through the desk, and every tab of the app goes. A tab of an
+ * archived app is never revived: its sheet offers Restore. Rename is in Home's
+ * row menu too, and lands in the same store as a tab's rename.
+ */
+const prototypesPath = () => path.join(tempHome, ".local", "state", "designlayer", "prototypes.json")
+function writePrototypes(records) {
+  fs.mkdirSync(path.dirname(prototypesPath()), { recursive: true })
+  fs.writeFileSync(prototypesPath(), JSON.stringify({ version: 1, prototypes: records }))
+}
+function writeDeskTabs(dir, tabs) {
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, "desk-tabs.json"), JSON.stringify({ windows: { main: { tabs, active: tabs[0].id, savedAt: 1 } } }))
+}
+
+await check("archive and restore from the desk reach the start screen under its key, and answer every spelling the tabs hold", async () => {
+  // Under the temp folder, which macOS reaches through a symlink (/var -> /private/var).
+  const folder = fs.mkdtempSync(path.join(tempHome, "proto-"))
+  const real = fs.realpathSync(folder)
+  assert.notEqual(real, folder, "the temp folder is not a symlinked spelling on this Mac")
+  const rigState = path.join(tempHome, "rig-state")
+  writeDeskTabs(rigState, [{ id: "a", kind: "editor", url: "http://localhost:4101", app: `${folder}|5173` }])
+  const rig = await editorStartRig({
+    other: (pathname, body) => {
+      if (pathname === "/api/prototypes/archive") {
+        return body.key === `${real}|5173`
+          ? [200, { ok: true, key: body.key, name: "proto", stopped: true, editor: { url: "http://127.0.0.1:5173/cart", projectRoot: real } }]
+          : [404, { error: "That app is not on the list any more. Reload this page to see the list again." }]
+      }
+      if (pathname === "/api/prototypes/restore") return [200, { ok: true, key: body.key, name: "proto", started: { ok: true, id: "4" } }]
+      return undefined
+    },
+  })
+  try {
+    const post = (pathname, body, headers = {}) => request(rig.desk.port, { method: "POST", pathname, headers, body: JSON.stringify(body) })
+    const archived = await post("/api/apps/archive", { key: `${folder}|5173` })
+    assert.equal(archived.status, 200)
+    assert.equal(archived.json.stopped, true)
+    assert.deepEqual(archived.json.apps, [`${real}|5173`, `${folder}|5173`])
+    const restored = await post("/api/apps/restore", { key: `${folder}|5173`, reopen: { url: "http://127.0.0.1:5173/cart", projectRoot: real, more: 1 } })
+    assert.equal(restored.status, 200)
+    assert.deepEqual(restored.json.started, { ok: true, id: "4" })
+    const sent = rig.calls.filter((c) => c.path.startsWith("/api/prototypes/")).map((c) => [c.path, c.body])
+    assert.deepEqual(sent, [
+      ["/api/prototypes/archive", { key: `${real}|5173` }],
+      ["/api/prototypes/restore", { key: `${real}|5173`, reopen: { url: "http://127.0.0.1:5173/cart", projectRoot: real } }],
+    ])
+    const unknown = await post("/api/apps/archive", { key: "/p/gone|5173" })
+    assert.equal(unknown.status, 404)
+    assert.deepEqual(unknown.json, { error: "Home has no record of this app." })
+    assert.equal((await post("/api/apps/archive", { key: "shop" })).status, 400)
+    for (const route of ["/api/apps/archive", "/api/apps/restore"]) {
+      assert.equal((await post(route, { key: `${folder}|5173` }, { origin: "http://127.0.0.1:3466" })).status, 403, `${route} took an editor's ask`)
+    }
+    assert.equal((await request(rig.desk.port, { pathname: "/api/apps/archive" })).status, 405)
+  } finally {
+    await rig.close()
+    fs.rmSync(path.join(rigState, "desk-tabs.json"), { force: true })
+  }
+})
+
+await check("the desk lists archived apps from the record, under the spellings its tabs hold, and says Home is not answering", async () => {
+  const folder = fs.mkdtempSync(path.join(tempHome, "proto-"))
+  const real = fs.realpathSync(folder)
+  writePrototypes({
+    [`${real}|5173`]: { projectRoot: real, appPort: 5173, lastUsedAt: 1, archivedAt: 2 },
+    "/p/live|3000": { projectRoot: "/p/live", appPort: 3000, lastUsedAt: 1, archivedAt: null },
+  })
+  const loneState = path.join(tempHome, "archive-state")
+  writeDeskTabs(loneState, [
+    { id: "a", kind: "editor", url: "http://localhost:4101", app: `${folder}|5173` },
+    { id: "b", kind: "editor", url: "http://localhost:4102", app: "/p/live|3000" },
+  ])
+  const lone = await createDeskServer({
+    port: 0,
+    supervise: false,
+    startScreenPort: await freePort(),
+    repoRoot: fs.mkdtempSync(path.join(tempHome, "no-checkout-")),
+    logDir: path.join(tempHome, "logs"),
+    stateDir: loneState,
+    log: () => {},
+  })
+  try {
+    const list = await request(lone.port, { pathname: "/api/apps" })
+    assert.deepEqual(list.json, { archived: [`${real}|5173`, `${folder}|5173`], spellings: { [`${real}|5173`]: [`${folder}|5173`] } })
+    const down = await request(lone.port, { method: "POST", pathname: "/api/apps/archive", body: JSON.stringify({ key: "/p/live|3000" }) })
+    assert.equal(down.status, 503)
+    assert.deepEqual(down.json, { error: "Home is not answering yet. Try again in a moment." })
+  } finally {
+    await lone.close()
+    fs.rmSync(prototypesPath(), { force: true })
+  }
+})
+
+/** The desk's archive and restore routes, as a page's fetch sees them; `asks` records each. */
+function archiveRoutes({ archive = () => [200, { ok: true, stopped: false, editor: null, apps: [SHOP_APP] }], restore = () => [200, { ok: true, started: null, apps: [SHOP_APP] }], archived = () => undefined } = {}) {
+  const asks = []
+  const route = (href, init) => {
+    const u = new URL(href, "http://localhost:3454")
+    if (u.pathname === "/api/apps" && !init?.method) {
+      const list = archived()
+      return list === undefined ? undefined : { ok: true, status: 200, json: async () => ({ archived: list }) }
+    }
+    if (u.pathname !== "/api/apps/archive" && u.pathname !== "/api/apps/restore") return undefined
+    const body = JSON.parse(init.body)
+    asks.push([u.pathname, body])
+    const [status, json] = (u.pathname.endsWith("archive") ? archive : restore)(body)
+    return { ok: status < 400, status, json: async () => json }
+  }
+  return { asks, route }
+}
+
+await check("Archive app in a tab's menu closes every tab of the app in every window, and Undo puts it back where it was", async () => {
+  const archive = archiveRoutes()
+  const app = fakeApp({ lists: [[SHOP, DOCS]], routes: archive.route })
+  try {
+    app.desk.names[SHOP_APP] = "Checkout"
+    const a = await app.open({ tabs: { tabs: [tabOn("a", SHOP, { app: SHOP_APP, src: "http://localhost:4101/#/cart" }), tabOn("b", DOCS), { id: "h1", kind: "home" }], active: "a" } })
+    // Another window whose only tab is the same app, on an editor that stopped.
+    app.desk.storage.set("designlayer.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "s", kind: "editor", url: "http://localhost:4199", name: "shop", key: "http://localhost:4199#9", app: SHOP_APP }], active: "s" }))
+    const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
+    await sleep(1100)
+    const menu = (label) => {
+      a.tab(label).dispatchEvent(new a.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
+      return [...a.doc.querySelectorAll("#menu button")]
+    }
+    const docs = menu("docs")
+    assert.deepEqual(docs.slice(0, 3).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename app…", false], ["Archive app", true]], "an app the desk cannot name has nothing to archive")
+    const items = menu("Checkout")
+    assert.deepEqual(items.slice(0, 5).map((i) => i.textContent), ["Copy address", "Rename app…", "Use folder name", "Archive app", "Move to new window"])
+    items[3].click()
+    await until(() => a.labels().length === 2)
+    assert.deepEqual(archive.asks, [["/api/apps/archive", { key: SHOP_APP }]])
+    assert.deepEqual(a.labels(), ["docs", "Home"])
+    await until(() => b.labels()[0] === "Home")
+    assert.deepEqual(b.labels(), ["Home"], "the other window kept the archived app's tab")
+    const toast = a.doc.getElementById("toast"), undo = a.doc.getElementById("toastAction")
+    assert.equal(toast.hidden, false)
+    assert.equal(a.doc.getElementById("toastText").textContent, "Archived Checkout.")
+    assert.equal(undo.hidden, false)
+    assert.equal(undo.textContent, "Undo")
+    assert.equal(undo.getAttribute("aria-label"), "Undo archiving Checkout")
+    // The pointer on it holds it past its six seconds.
+    toast.dispatchEvent(new a.win.PointerEvent("pointerenter"))
+    await sleep(6300)
+    assert.equal(toast.hidden, false, "the toast went while the pointer was on it")
+    toast.dispatchEvent(new a.win.PointerEvent("pointerleave"))
+    undo.click()
+    await until(() => a.labels().length === 3)
+    assert.deepEqual(archive.asks[1], ["/api/apps/restore", { key: SHOP_APP }], "an editor the archive did not stop needs no reopen")
+    assert.deepEqual(a.labels(), ["Checkout", "docs", "Home"])
+    assert.equal(a.selected(), "Checkout")
+    assert.ok(a.frames().includes("http://localhost:4101/#/cart"), "the tab came back on another page")
+    assert.equal(toast.hidden, true)
+    // Escape dismisses the next one.
+    menu("Checkout")[3].click()
+    await until(() => !toast.hidden)
+    a.win.dispatchEvent(new a.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    assert.equal(toast.hidden, true)
+  } finally {
+    app.closeAll()
+  }
+})
+
+await check("Undo of an archive that stopped the editor starts it again and follows it in the tab", async () => {
+  const archive = archiveRoutes({
+    archive: () => [200, { ok: true, stopped: true, editor: { url: "http://127.0.0.1:5173/#/cart", projectRoot: "/p/shop" }, apps: [SHOP_APP] }],
+    restore: () => [200, { ok: true, started: { ok: true, id: "7", existing: false, url: null }, apps: [SHOP_APP] }],
+  })
+  const start = startRoute({ state: "starting", id: "7" })
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP, src: "http://localhost:4101/#/cart" }), tabOn("b", DOCS)],
+    active: "a",
+    lists: [[SHOP, DOCS], [DOCS]],
+    url: "http://localhost:3454/",
+    routes: (url, init) => archive.route(url, init) ?? start.route(url, init),
+  })
+  try {
+    d.doc.querySelector('.tab[data-id="a"]').dispatchEvent(new d.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
+    ;[...d.doc.querySelectorAll("#menu button")].find((i) => i.textContent === "Archive app").click()
+    await until(() => d.labels().length === 1)
+    await d.poll()
+    d.doc.getElementById("toastAction").click()
+    await until(() => d.labels().length === 2)
+    assert.deepEqual(archive.asks[1], ["/api/apps/restore", { key: SHOP_APP, reopen: { url: "http://127.0.0.1:5173/#/cart", projectRoot: "/p/shop" } }])
+    assert.deepEqual(d.labels(), ["shop", "docs"])
+    assert.equal(d.selected(), "shop")
+    await until(() => start.asks.length > 0)
+    assert.deepEqual(start.asks[0], { app: SHOP_APP, id: "7" })
+    assert.deepEqual(sheet(d), STARTING)
+  } finally {
+    d.close()
+  }
+})
+
+// The review measured the sheet's Restore at 3.5:1 (white on #0c8ce9) and
+// 4.2:1 on hover, a blue Home never used, and the desk's "Archived …" toast in
+// a second paint beside Home's. Both now take Home's tokens; this resolves the
+// page's own stylesheet, so a rule that drifts off them fails here.
+await check("Restore and the toast wear Home's token paint, and their words clear 4.5:1 in both states", async () => {
+  const { tokens } = await import("../../../dist/tokens.mjs")
+  const { HOME_PAINT_FALLBACK, homePaint, shellPage, offlinePage } = await import("../shell-page.mjs")
+  const { parseColor, ratio, over, themeBlock } = await import("../../../tools/contrast.mjs")
+  assert.deepEqual(homePaint(tokens), HOME_PAINT_FALLBACK, "the page's stand-in values drifted from the tokens")
+  assert.deepEqual(homePaint(null), HOME_PAINT_FALLBACK)
+
+  const html = shellPage({ repoRoot: "/r" })
+  const css = html.slice(html.indexOf("<style>") + 7, html.indexOf("</style>")).replace(/\/\*[\s\S]*?\*\//g, "")
+  const root = themeBlock(css, ":root")
+  const rule = (selector) => {
+    const at = css.indexOf(`${selector} {`)
+    assert.notEqual(at, -1, `no ${selector} rule`)
+    const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at))
+    return (property) => {
+      const found = [...body.matchAll(new RegExp(`(?:^|[;\\s])${property}\\s*:\\s*([^;]+)`, "g"))]
+      return found.length ? found[found.length - 1][1].trim() : null
+    }
+  }
+  const color = (value) => {
+    const parsed = parseColor(value, root)
+    assert.ok(parsed, `cannot resolve ${value}`)
+    return parsed
+  }
+  const ground = color("#1a1a1a")
+
+  const action = rule(".card .action"), actionHover = rule(".card .action:hover:not(:disabled)")
+  const ink = color(action("color"))
+  const fill = color(action("background")), fillHover = color(actionHover("background"))
+  assert.deepEqual(fill, color(tokens.color.accentSurfaceText), "Restore is not Home's accent surface")
+  assert.deepEqual(fillHover, color(tokens.color.accentSurfaceTextHover))
+  assert.ok(ratio(ink, fill) >= 4.5, `Restore at rest is ${ratio(ink, fill)}:1`)
+  assert.ok(ratio(ink, fillHover) >= 4.5, `Restore on hover is ${ratio(ink, fillHover)}:1`)
+
+  const toast = rule(".toast"), undo = rule(".toast-action"), undoHover = rule(".toast-action:hover")
+  assert.equal(toast("border"), "0")
+  assert.equal(toast("border-radius"), "var(--home-radius-menu)")
+  assert.equal(root.get("--home-radius-menu"), tokens.radius["3xl"])
+  assert.equal(toast("box-shadow"), "var(--home-shadow-popover)")
+  assert.equal(root.get("--home-shadow-popover"), tokens.shadow.popover)
+  assert.equal(toast("padding"), "12px 16px", "the 16/16/16 rhythm by ink needs 16px in, now that there is no border")
+  assert.equal(root.get("--home-weight-value"), String(tokens.type.weightValue))
+  assert.equal(undo("font-weight"), "var(--home-weight-value)")
+  const card = over(color(toast("background")), ground), cardHover = over(color(undoHover("background")), card)
+  const undoInk = color(undo("color"))
+  assert.deepEqual(undoInk, color(tokens.color.accentText), "Undo is not Home's accent text")
+  assert.ok(ratio(undoInk, card) >= 4.5, `Undo at rest is ${ratio(undoInk, card)}:1`)
+  assert.ok(ratio(undoInk, cardHover) >= 4.5, `Undo on hover is ${ratio(undoInk, cardHover)}:1`)
+
+  // The offline page's one button had the same blue.
+  assert.doesNotMatch(offlinePage({ repoRoot: "/r" }), /#0c8ce9/i)
+})
+
+await check("an archived app's stopped tab is never revived: its sheet offers Restore, which restores and starts it", async () => {
+  let list = [SHOP_APP]
+  const archive = archiveRoutes({
+    archived: () => list,
+    restore: () => {
+      list = []
+      return [200, { ok: true, started: { ok: true, id: "3", existing: false, url: null }, apps: [SHOP_APP] }]
+    },
+  })
+  const start = startRoute({ state: "starting", id: "3" })
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { app: SHOP_APP })],
+    active: "h1",
+    lists: [[]],
+    url: "http://localhost:3454/",
+    routes: (url, init) => archive.route(url, init) ?? start.route(url, init),
+  })
+  try {
+    await d.poll()
+    d.doc.querySelector('.tab[data-id="a"]').click()
+    await d.poll()
+    await d.poll()
+    assert.deepEqual(start.asks, [], "an archived app was started by selecting its tab")
+    assert.deepEqual(sheet(d), { shown: true, title: "shop is archived", text: "Restore puts it back on Home and starts its editor in this tab.", spinner: false, command: false })
+    const restore = d.doc.getElementById("bootAction")
+    assert.equal(restore.hidden, false)
+    assert.equal(restore.textContent, "Restore")
+    assert.equal(restore.getAttribute("aria-label"), "Restore shop")
+    // Reload does not start it either.
+    d.doc.getElementById("reload").click()
+    await d.poll()
+    assert.deepEqual(start.asks, [])
+    restore.click()
+    await until(() => start.asks.length > 0)
+    assert.deepEqual(archive.asks, [["/api/apps/restore", { key: SHOP_APP, reopen: { url: "http://localhost:5173/", projectRoot: "/p/shop" } }]])
+    assert.deepEqual(start.asks[0], { app: SHOP_APP, id: "3" })
+    assert.deepEqual(sheet(d), STARTING)
+    assert.equal(restore.hidden, true)
+  } finally {
+    d.close()
+  }
+})
+
+/*
+ * Roadmap O7: every stopped tab was struck through, an archived app's too. An
+ * archived app was put away on purpose and is not broken, so its tab is muted
+ * and never struck; the strike stays the mark of an app that stopped.
+ */
+await check("an archived tab is muted and not struck; a stopped one is struck", async () => {
+  const DOCS_APP = "/p/docs|5174"
+  const archive = archiveRoutes({ archived: () => [SHOP_APP] })
+  const start = startRoute({ state: "not-running", address: "localhost:5174" })
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { app: SHOP_APP }), tabOn("b", DOCS, { app: DOCS_APP })],
+    active: "h1",
+    lists: [[]],
+    url: "http://localhost:3454/",
+    routes: (url, init) => archive.route(url, init) ?? start.route(url, init),
+  })
+  try {
+    await d.poll()
+    await d.poll()
+    const classes = (id) => [...d.doc.querySelector(`.tab[data-id="${id}"]`).classList].filter((c) => c === "dead" || c === "archived")
+    assert.deepEqual(classes("a"), ["archived"], "the archived app's tab is drawn stopped")
+    assert.deepEqual(classes("b"), ["dead"], "the stopped app's tab lost its strike")
+    const css = [...d.doc.styleSheets].flatMap((sheet) => [...sheet.cssRules]).filter((r) => r.selectorText)
+    const archivedRules = css.filter((r) => r.selectorText.includes(".tab.archived"))
+    assert.ok(archivedRules.some((r) => r.selectorText.includes(".label") && r.style.color === "var(--ink-3)"), "the archived label is not muted")
+    assert.ok(archivedRules.every((r) => !r.style.textDecoration && !r.style.textDecorationLine), "the archived label is struck")
+    const deadLabel = css.find((r) => r.selectorText === ".tab.dead .label")
+    assert.match(deadLabel.style.textDecoration || deadLabel.style.textDecorationLine, /line-through/)
+  } finally {
+    d.close()
+  }
+})
+
+await check("a tab whose app is archived from Home closes; one archived before the window opened stays", async () => {
+  const DOCS_APP = "/p/docs|5174"
+  let list = [DOCS_APP]
+  const archive = archiveRoutes({ archived: () => list })
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP }), tabOn("b", DOCS, { app: DOCS_APP })],
+    active: "a",
+    lists: [[SHOP, DOCS]],
+    url: "http://localhost:3454/",
+    routes: archive.route,
+  })
+  try {
+    await d.poll()
+    assert.deepEqual(d.labels(), ["shop", "docs"])
+    list = [DOCS_APP, SHOP_APP]
+    await d.poll()
+    assert.deepEqual(d.labels(), ["docs"])
+    assert.equal(d.selected(), "docs")
+    await d.poll()
+    assert.deepEqual(d.labels(), ["docs"])
+  } finally {
+    d.close()
+  }
+})
+
+await check("Rename app… on Home renames the app as a tab's rename does, only from a Home tab on the start screen", async () => {
+  const names = {}
+  const puts = []
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { app: SHOP_APP })],
+    active: "h1",
+    lists: [[SHOP]],
+    url: "http://localhost:3454/",
+    routes: (url, init) => {
+      if (!url.includes("/api/names")) return undefined
+      if (init?.method === "PUT") {
+        const body = JSON.parse(init.body)
+        puts.push(body)
+        if (body.name) names[body.app] = body.name
+        else delete names[body.app]
+      }
+      return { ok: true, status: 200, json: async () => ({ names: { ...names } }) }
+    },
+  })
+  try {
+    const rename = (body) => ({ type: "designlayer-desk:rename", ...body })
+    d.say("h1", rename({ app: SHOP_APP, name: "Checkout", folder: "shop" }), "http://localhost:3455")
+    assert.deepEqual(d.labels(), ["Home", "Checkout"])
+    await until(() => puts.length === 1)
+    assert.deepEqual(puts, [{ app: SHOP_APP, name: "Checkout" }])
+    // Not from an editor's frame, nor from another origin in the Home tab.
+    d.say("a", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:4101")
+    d.say("h1", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:9999")
+    await sleep(20)
+    assert.deepEqual(d.labels(), ["Home", "Checkout"])
+    // An app with no tab here is named all the same, and its folder's name is no name.
+    d.say("h1", rename({ app: "/p/other|3001", name: "Other", folder: "other" }), "http://localhost:3455")
+    d.say("h1", rename({ app: SHOP_APP, name: "shop", folder: "shop" }), "http://localhost:3455")
+    // Two renames at once: the second is sent after the next poll, as a tab's is.
+    await d.poll()
+    await until(() => puts.length === 3)
+    assert.deepEqual(puts.slice(1), [{ app: "/p/other|3001", name: "Other" }, { app: SHOP_APP, name: "" }])
+    assert.deepEqual(d.labels(), ["Home", "shop"])
+  } finally {
+    d.close()
   }
 })
 

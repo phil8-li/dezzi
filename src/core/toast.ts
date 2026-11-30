@@ -49,6 +49,8 @@
  *
  *   - an error, or a change that did not fully land;
  *   - a handoff: notes copied, or sent to the agent;
+ *   - a send settling: the agent is done with it, or rejected it (once per
+ *     send, `annotations/change-state.ts`; never for sent → working);
  *   - something copied to the clipboard, which has no visible trace;
  *   - a write to source or to disk (a lint fix, a saved default);
  *   - a destructive step that offers Undo (deleting notes);

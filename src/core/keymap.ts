@@ -551,6 +551,19 @@ export const SHORTCUTS: readonly Shortcut[] = [
     figma: "Copy properties (⌥⌘C)",
     group: "Edit",
   },
+  /*
+   * Not Figma's: Figma has no agent. ⌘↵ is what a comment box, a chat and
+   * every prompt field the designer uses already mean by "send", which is the
+   * whole reason for it. Like every row it stays out of text fields; the note
+   * composer hears it itself, saves the note it holds, then runs this.
+   */
+  {
+    command: "notes.send",
+    chord: { key: "enter", mod: true },
+    label: "Send notes and edits to your agent",
+    figma: "None: ⌘↵ sends in comment boxes and chats",
+    group: "Edit",
+  },
 
   /* ── Help ───────────────────────────────────────────────────────────────── */
   {
@@ -635,6 +648,8 @@ export function chordLabel(chord: Chord, mac = isMac()): string {
   // its forward delete is ⌦ and is not on the keyboard most designers own.
   if (mac && chord.key === "backspace") name = "Delete"
   if (mac && chord.key === "delete") name = "⌦"
+  // The Mac prints Return as a mark beside its other marks: ⌘↵, ⇧↵.
+  if (mac && chord.key === "enter") name = "↵"
   const parts: string[] = []
   if (mac) {
     if (chord.ctrl) parts.push("⌃")
@@ -821,7 +836,11 @@ function isDeleteKey(event: KeyboardEvent): boolean {
 export function canvasAction(event: KeyboardEvent): CanvasAction | null {
   if (event.key === "Escape") return "deselect"
   if (isDeleteKey(event)) return "delete"
-  if (event.key === "Enter") return event.shiftKey ? "select-parent" : "select-child"
+  // ⌘↵ (Ctrl+Enter) is the send, a table row of its own, never a child select.
+  if (event.key === "Enter") {
+    if (event.metaKey || event.ctrlKey || event.altKey) return null
+    return event.shiftKey ? "select-parent" : "select-child"
+  }
   if (event.key === "Tab") return event.shiftKey ? "prev-sibling" : "next-sibling"
   if (event.key in NUDGE) return "nudge"
   return null

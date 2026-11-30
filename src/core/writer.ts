@@ -10,9 +10,10 @@
  * preview the same inline styles, classes, text and attributes.
  */
 
-import { dropLastEdit, recordEdit } from "../annotations/journal"
+import { dropLastEdit, editSettled, forgetLastEdit, recordEdit } from "../annotations/journal"
+import type { EditRecord, EditToken } from "../annotations/types"
 import { DELETED_ATTRIBUTE } from "./dom"
-import { record, type HistoryStep } from "./history"
+import { record } from "./history"
 import { iconAttribute, type IconVariant } from "./icon-set"
 import { drawHostIcon } from "./icons"
 import { isLocked } from "./store"
@@ -22,6 +23,11 @@ export interface StyleWrite {
   /** CSS property in kebab-case, e.g. `padding-left`. */
   property: string
   value: string
+  /**
+   * The design token this value came from, when the designer picked one. The
+   * note keeps it so the brief can name the token rather than its literal.
+   */
+  token?: EditToken
 }
 
 export interface ClassWrite {
@@ -102,7 +108,25 @@ export interface Writer {
    * sibling it was — is only true while every one of them is still in place.
    */
   applyDelete(selections: Selection[]): void
+  /**
+   * Puts an unsent edit back on the page after a full reload, as one undo step
+   * (roadmap wave 3, K5). Only when the page still gives the edit's `from`:
+   * the edit is a diff against that value, and against any other it would be
+   * a guess. `label` names the step. The kinds and what each needs:
+   *
+   *   a CSS property (a drag too) --> the computed value is `from`; the inline preview goes back
+   *   class -------------------------> the class attribute is `from`; `to` is written back
+   *   text --------------------------> the text is `from` and the node holds no other element
+   *   attribute:<name> --------------> the attribute reads `from`; `to` is written back
+   *   remove ------------------------> the node is still the one named; it is hidden again
+   *   reorder -----------------------> nothing to put back on the page; the row returns
+   *   icon --------------------------> never: redrawing needs the icon set's variant, not a name
+   */
+  replayEdit(element: LayerElement, record: EditRecord, label: string): ReplayResult
 }
+
+/** What `replayEdit` did: put it back, found another value, or cannot replay that kind. */
+export type ReplayResult = "replayed" | "differs" | "unsupported"
 
 /**
  * What undo has to put back.
@@ -240,12 +264,26 @@ function attributeWord(value: string | null): string {
 interface JournalEdit {
   property: string
   from: string
+  /** The code had `property` inline before the preview (a style edit only). */
+  fromInline?: boolean
   to: string
   element: Element | null
+  token?: EditToken
+  /** An unsent edit put back after a reload keeps its row (`replayEdit`). */
+  restore?: EditRecord
 }
 
 /**
- * Pushes a step onto the timeline and the same edit into the outbox, and makes
+ * One edit's share of a step: its note, and the page writes that take back and
+ * put back that edit alone.
+ */
+interface StepPart extends JournalEdit {
+  undo: () => void
+  redo: () => void
+}
+
+/**
+ * Pushes a step onto the timeline and the same edits into the outbox, and makes
  * undo take BOTH back.
  *
  * An undone edit left in the outbox is the worst thing this feature can do:
@@ -263,21 +301,54 @@ interface JournalEdit {
  * Journaled before `record`: pushing the history step repaints the toolbar,
  * and the toolbar counts what is waiting to be handed over.
  */
-function journalStep(step: HistoryStep, edits: JournalEdit[]): void {
-  // Counted rather than assumed: an edit that ends on the value it started
-  // from is not recorded, and dropping more than was recorded would eat the
-  // previous step's entry.
-  const journal = () => edits.filter((edit) => recordEdit(edit) !== null).length
-  let recorded = journal()
+function journalStep(label: string, parts: StepPart[]): void {
+  /*
+   * Per part, not per step. One step can hold several edits (a gesture that
+   * writes three properties, a delete of four layers), and an edit that went
+   * to the agent and has since landed, or was taken off the list after the
+   * send, is settled: replaying it would write the old value inline over code
+   * that now gives the new one. Settling one edit used to freeze the whole
+   * step, so Cmd+Z silently kept the edits that had NOT landed. Now undo and
+   * redo act on the unsettled parts and leave settled ones alone; a step whose
+   * parts are all settled pops as a no-op and keeps its place on the timeline.
+   *
+   * `records[i]` is what part i last recorded (null: it ended on its starting
+   * value, so nothing was recorded), and `pushed[i]` whether that recording is
+   * still on the journal's stack, so each undo pops exactly what was pushed.
+   */
+  const records: Array<EditRecord | null> = parts.map(() => null)
+  const pushed: boolean[] = parts.map(() => false)
+  const journal = (index: number) => {
+    const { undo: _undo, redo: _redo, ...edit } = parts[index]
+    records[index] = recordEdit(edit)
+    pushed[index] = records[index] !== null
+  }
+  const settled = (index: number) => {
+    const entry = records[index]
+    return entry !== null && editSettled(entry)
+  }
+  for (let index = 0; index < parts.length; index += 1) journal(index)
   record({
-    label: step.label,
+    label,
     undo: () => {
-      step.undo()
-      for (let index = 0; index < recorded; index += 1) dropLastEdit()
+      // Newest recording first: the journal's stack is last in, first out.
+      for (let index = parts.length - 1; index >= 0; index -= 1) {
+        if (settled(index)) {
+          if (pushed[index]) forgetLastEdit()
+          pushed[index] = false
+          continue
+        }
+        parts[index].undo()
+        if (pushed[index]) dropLastEdit()
+        pushed[index] = false
+      }
     },
     redo: () => {
-      step.redo()
-      recorded = journal()
+      for (let index = 0; index < parts.length; index += 1) {
+        if (settled(index)) continue
+        parts[index].redo()
+        journal(index)
+      }
     },
   })
 }
@@ -380,6 +451,10 @@ export function createWriter(): Writer {
       const before = writes.map((write) => ({
         property: write.property,
         value: currentValue(selection.element, write.property),
+        // Whether the code had this property inline before the preview. The
+        // landing check cannot tell the code's inline value from the writer's
+        // once both are on the element, so the writer says which it found.
+        inline: selection.element.style.getPropertyValue(write.property) !== "",
       }))
       writeStyles(selection, writes)
 
@@ -401,17 +476,20 @@ export function createWriter(): Writer {
       // Silent: the edit is on screen, and direct manipulation does not
       // narrate itself (see "WHEN TO TOAST" in `core/toast.ts`).
       journalStep(
-        {
-          label: summary,
-          undo: () => writeStyles(selection, before),
-          redo: () => writeStyles(selection, writes),
-        },
-        moved.map((entry) => ({
-          property: entry.property,
-          from: entry.value,
-          to: currentValue(selection.element, entry.property),
-          element: selection.element,
-        }))
+        summary,
+        moved.map((entry) => {
+          const write = writes.find((candidate) => candidate.property === entry.property)
+          return {
+            property: entry.property,
+            from: entry.value,
+            fromInline: entry.inline,
+            to: currentValue(selection.element, entry.property),
+            element: selection.element,
+            token: write?.token,
+            undo: () => writeStyles(selection, [entry]),
+            redo: () => writeStyles(selection, write ? [write] : []),
+          }
+        })
       )
     },
 
@@ -426,35 +504,38 @@ export function createWriter(): Writer {
       // One entry for the whole write: what an agent needs is the class
       // attribute to end up with, and a variant swap is half a dozen tokens
       // moving together.
-      journalStep(
+      journalStep(summary, [
         {
-          label: summary,
+          property: "class",
+          from: before,
+          to: after,
+          element: selection.element,
           undo: () => writeClasses(selection, { remove: write.add, add: write.remove }),
           redo: () => writeClasses(selection, write),
         },
-        [{ property: "class", from: before, to: after, element: selection.element }]
-      )
+      ])
     },
 
     applyText(selection, text) {
       const before = selection.element.textContent ?? ""
       if (text === before) return
       writeText(selection, text)
-      journalStep(
+      journalStep("Edit text", [
         {
-          label: "Edit text",
+          property: "text",
+          from: before,
+          to: text,
+          element: selection.element,
           undo: () => writeText(selection, before),
           redo: () => writeText(selection, text),
         },
-        [{ property: "text", from: before, to: text, element: selection.element }]
-      )
+      ])
     },
 
     noteReorder(selection, move) {
-      journalStep(
-        { label: "Reorder", undo: () => {}, redo: () => {} },
-        [{ property: "reorder", from: "", to: move, element: selection.element }]
-      )
+      journalStep("Reorder", [
+        { property: "reorder", from: "", to: move, element: selection.element, undo: () => {}, redo: () => {} },
+      ])
     },
 
     recordText(selection, before, after) {
@@ -462,9 +543,12 @@ export function createWriter(): Writer {
       const element = selection.element
       // Already on the page: the engine's own text editor typed it. Undo puts
       // the markup back rather than the text, so inline children survive.
-      journalStep(
+      journalStep("Edit text", [
         {
-          label: "Edit text",
+          property: "text",
+          from: before.text,
+          to: after.text,
+          element,
           undo: () => {
             element.innerHTML = before.html
           },
@@ -472,8 +556,7 @@ export function createWriter(): Writer {
             element.innerHTML = after.html
           },
         },
-        [{ property: "text", from: before.text, to: after.text, element }]
-      )
+      ])
     },
 
     applyIcon(selection, variant) {
@@ -487,14 +570,16 @@ export function createWriter(): Writer {
       writeIcon(element, attribute, after)
       // Journaled with both names: the JSX still names the component it always
       // did, so the agent edits the import and the tag.
-      journalStep(
+      journalStep(`Swap icon to ${variant.name}`, [
         {
-          label: `Swap icon to ${variant.name}`,
+          property: "icon",
+          from: before.name ?? "",
+          to: variant.name,
+          element,
           undo: () => writeIcon(element, attribute, before),
           redo: () => writeIcon(element, attribute, after),
         },
-        [{ property: "icon", from: before.name ?? "", to: variant.name, element }]
-      )
+      ])
       // No toast: the Changes tab lists the swap for the agent.
     },
 
@@ -515,14 +600,16 @@ export function createWriter(): Writer {
 
       const property = `attribute:${name}`
       const summary = value === null ? `Clear ${name}` : `Set ${name} to ${value}`
-      journalStep(
+      journalStep(summary, [
         {
-          label: summary,
+          property,
+          from: attributeWord(before),
+          to: attributeWord(value),
+          element,
           undo: () => writeAttribute(element, name, before),
           redo: () => writeAttribute(element, name, value),
         },
-        [{ property, from: attributeWord(before), to: attributeWord(value), element }]
-      )
+      ])
       // No toast, for the reason `applyIcon` gives.
     },
 
@@ -537,11 +624,7 @@ export function createWriter(): Writer {
       // once is three things an agent has to take out of the source, and a
       // single row naming the count would not say which three.
       journalStep(
-        {
-          label: summary,
-          undo: () => undoRemovals(removals),
-          redo: () => writeRemovals(removals),
-        },
+        summary,
         removals.map((removal) => ({
           // `to` is empty because a deletion has no value to end on — the
           // instruction is the property, and `edit-words.ts` renders it as a
@@ -550,8 +633,70 @@ export function createWriter(): Writer {
           from: removal.label,
           to: "",
           element: removal.element,
+          undo: () => undoRemovals([removal]),
+          redo: () => writeRemovals([removal]),
         }))
       )
+    },
+
+    replayEdit(element, record, label) {
+      const selection = { element } as Selection
+      const restore = { restore: record }
+      const property = record.property
+      const step = (part: Omit<StepPart, "property" | "from" | "to" | "element">): ReplayResult => {
+        journalStep(label, [
+          { property, from: record.from, to: record.to, element, token: record.token, fromInline: record.fromInline, ...restore, ...part },
+        ])
+        return "replayed"
+      }
+      if (property === "icon") return "unsupported"
+      if (property === "reorder") return step({ undo: () => {}, redo: () => {} })
+      if (property === "remove") {
+        if (elementLabel(element) !== record.from || element.hasAttribute(DELETED_ATTRIBUTE)) return "differs"
+        const removal: Removal = {
+          element,
+          label: record.from,
+          display: element.style.getPropertyValue("display"),
+          displayPriority: element.style.getPropertyPriority("display"),
+        }
+        writeRemovals([removal])
+        return step({ undo: () => undoRemovals([removal]), redo: () => writeRemovals([removal]) })
+      }
+      if (property === "class") {
+        if ((element.getAttribute("class") ?? "") !== record.from) return "differs"
+        element.setAttribute("class", record.to)
+        return step({
+          undo: () => element.setAttribute("class", record.from),
+          redo: () => element.setAttribute("class", record.to),
+        })
+      }
+      if (property === "text") {
+        // A node with children of its own would lose them to a text write.
+        if (element.children.length || (element.textContent ?? "") !== record.from) return "differs"
+        writeText(selection, record.to)
+        return step({ undo: () => writeText(selection, record.from), redo: () => writeText(selection, record.to) })
+      }
+      if (property.startsWith("attribute:")) {
+        const name = property.slice("attribute:".length)
+        if (attributeWord(element.getAttribute(name)) !== record.from) return "differs"
+        // The journal's words back to values: "" was absent, "true" an empty boolean.
+        const value = (word: string): string | null => (word === "" ? null : word)
+        const before = element.getAttribute(name)
+        writeAttribute(element, name, value(record.to))
+        return step({
+          undo: () => writeAttribute(element, name, before),
+          redo: () => writeAttribute(element, name, value(record.to)),
+        })
+      }
+      // A CSS property. `currentValue` is how the edit read `from` in the first
+      // place, so the comparison is in the same serialization.
+      const before = currentValue(element, property)
+      if (before !== record.from) return "differs"
+      writeStyles(selection, [{ property, value: record.to }])
+      return step({
+        undo: () => writeStyles(selection, [{ property, value: before }]),
+        redo: () => writeStyles(selection, [{ property, value: record.to }]),
+      })
     },
 
     applyStylesBatch(edits, summary) {
@@ -573,6 +718,7 @@ export function createWriter(): Writer {
         before: edit.writes.map((write) => ({
           property: write.property,
           value: currentValue(edit.selection.element, write.property),
+          inline: edit.selection.element.style.getPropertyValue(write.property) !== "",
         })),
       }))
 
@@ -598,22 +744,21 @@ export function createWriter(): Writer {
       // `applyDelete`'s split, for its reason: a single row saying "aligned
       // 5" would not say which five an agent has to change in source.
       journalStep(
-        {
-          label: summary,
-          undo: () => {
-            for (const edit of moved) writeStyles(edit.selection, edit.before)
-          },
-          redo: () => {
-            for (const edit of moved) writeStyles(edit.selection, edit.writes)
-          },
-        },
+        summary,
         moved.flatMap((edit) =>
-          edit.before.map((entry) => ({
-            property: entry.property,
-            from: entry.value,
-            to: currentValue(edit.selection.element, entry.property),
-            element: edit.selection.element,
-          }))
+          edit.before.map((entry) => {
+            const write = edit.writes.find((candidate) => candidate.property === entry.property)
+            return {
+              property: entry.property,
+              from: entry.value,
+              fromInline: entry.inline,
+              to: currentValue(edit.selection.element, entry.property),
+              element: edit.selection.element,
+              token: write?.token,
+              undo: () => writeStyles(edit.selection, [entry]),
+              redo: () => writeStyles(edit.selection, write ? [write] : []),
+            }
+          })
         )
       )
     },

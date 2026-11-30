@@ -18,7 +18,7 @@
  * eventually disagree about one session.
  */
 
-import { adoptUnscoped, appScopedKey, readStored, writeStored } from "../core/app-scope"
+import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, writeStored } from "../core/app-scope"
 import {
   DEFAULT_SETTINGS,
   type AnnotationRecord,
@@ -126,6 +126,63 @@ function announceSettings(): void {
  */
 function storageKey(): string {
   return appScopedKey(STORAGE_PREFIX)
+}
+
+/* ---------- the edit journal's tab-session copy (annotations/journal.ts) ---------- */
+
+/**
+ * Where the journal keeps its copy for a reload: `sessionStorage`, so it dies
+ * with the tab, filed per app and per page like the notes, so two apps and
+ * two pages never mix. `EDITS_LAST_KEY` names the page that unloaded last,
+ * which is what tells a reload (the same page again) from a navigation.
+ */
+const EDITS_SESSION_PREFIX = "designlayer.edits."
+const EDITS_LAST_KEY = "designlayer.edits.last"
+
+export function editsSessionKey(): string {
+  const key = appScopedKey(EDITS_SESSION_PREFIX)
+  adoptFormerSession(key)
+  return key
+}
+
+/**
+ * The journal's copy follows the notes to the project's bucket. A reload just
+ * after the editor started filing by project finds the copy, and the name of
+ * the page that unloaded last, under the app's old address; both are carried
+ * to the project's key, once per page, so that reload still brings its edits
+ * back. The old copy stays, like the notes' (`adoptFormerScopes`).
+ */
+let sessionAdopted = false
+function adoptFormerSession(key: string): void {
+  if (sessionAdopted) return
+  sessionAdopted = true
+  const last = readSession(EDITS_LAST_KEY)
+  if (last === null || last === key || !formerScopedKeys(EDITS_SESSION_PREFIX).includes(last)) return
+  const value = readSession(last)
+  if (value !== null && readSession(key) === null) writeSession(key, value)
+  writeSession(EDITS_LAST_KEY, key)
+}
+
+export function editsLastKey(): string {
+  return EDITS_LAST_KEY
+}
+
+/** Never throws: storage can be blocked or full, and a lost copy is a lost reload, not a lost editor. */
+export function readSession(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function writeSession(key: string, value: string | null): void {
+  try {
+    if (value === null) window.sessionStorage.removeItem(key)
+    else window.sessionStorage.setItem(key, value)
+  } catch {
+    // Blocked or full: the edits live until the page goes, as they always did.
+  }
 }
 
 /**
@@ -267,6 +324,9 @@ function notesForPage(): boolean {
   // first load of the new build finds it: `adoptUnscoped` is a move rather than
   // a copy and refuses to run once this app's bucket has anything in it, both
   // for reasons written out at its own definition.
+  // Notes filed under this project's old app addresses are copied in first, and
+  // only into a bucket nothing has written (see `adoptFormerScopes`).
+  adoptFormerScopes(formerScopedKeys(STORAGE_PREFIX), key)
   adoptUnscoped(legacyStorageKey(), key)
   notes = readNotes(key)
   return moved
@@ -417,6 +477,20 @@ export function updateAnnotation(id: string, patch: Partial<AnnotationRecord>, k
 }
 
 /**
+ * A target's source answer landed (`annotations/locate.ts` writes it onto the
+ * target object in place). Saved and announced when a note on this page holds
+ * that target; a target whose composer is still open needs nothing, because
+ * the note will be made with the answer already on it.
+ */
+export function noteTargetResolved(target: AnnotationRecord["target"]): void {
+  if (!target) return
+  load()
+  if (!notes.some((note) => note.target === target)) return
+  persist()
+  announce()
+}
+
+/**
  * Deletes a note and hands back what it took, so the caller can offer it back.
  *
  * ## Why this returns something now
@@ -492,11 +566,21 @@ export function restoreAnnotation(note: AnnotationRecord, index: number, key?: s
  * undo timeline: it records what happened outside the editor, which Cmd+Z
  * cannot take back.
  */
-export function markNotesSent(ids: Iterable<string>, at: string, changeId: string | null, key?: string): void {
+export function markNotesSent(
+  ids: Iterable<string>,
+  at: string,
+  changeId: string | null,
+  key?: string,
+  numbers?: ReadonlyMap<string, number>
+): void {
   const { list, save } = bucket(key)
   const wanted = new Set(ids)
   if (!list.some((note) => wanted.has(note.id))) return
-  save(list.map((note) => (wanted.has(note.id) ? { ...note, sentAt: at, sentIn: changeId } : note)))
+  save(
+    list.map((note) =>
+      wanted.has(note.id) ? { ...note, sentAt: at, sentIn: changeId, sentAs: numbers?.get(note.id) } : note
+    )
+  )
 }
 
 // Exported for test/annotation-cases.mjs, history-cases, layer-header-cases and toolbar-cases.

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "designlayer",
+  "version": "0.1.0",
+  "description": "Connects your coding agent to DesignLayer, the visual editor around your running app: the designer's notes and edits arrive as briefs, and the agent makes them in source.",
+  "author": {
+    "name": "Haoyang (Phil) Li"
+  },
+  "homepage": "https://github.com/phil8-li/design-layer#readme",
+  "repository": "https://github.com/phil8-li/design-layer",
+  "license": "MIT",
+  "keywords": ["designlayer", "design", "visual-editor", "design-to-code", "mcp", "react", "angular"]
+}

@@ -63,6 +63,25 @@ patch. The live levels use throwaway fixtures and restore the one real
 component they touch byte for byte. Ports and the API prefix come from the
 launcher's `endpoint.json`.
 
+### Agent runs
+
+The run suites (`agent-runs`, `agent-service`, `agent-control`, `agent-hub`)
+start `test/fixtures/fake-acp-agent.mjs`, a scripted ACP agent, through the
+`agents` table that the registry and the service accept. They use free ports
+and a temporary `HOME`, and they start no real agent.
+
+`tools/agent-run-smoke.mjs` checks the whole contract over HTTP with the fake
+agent (the default) or a real one (`--agent cloudcode`, `--agent jetski`). It
+makes a throwaway git project and starts an owner process with a temporary
+`HOME`. Use `--hub` for a start screen's hub, `--short-path` for the Mac app's
+short `PATH`, and `--ask` to make the agent ask before a shell command.
+
+`DESIGNLAYER_AGENT_HOME` is the seam for a tool that moves `HOME`. When it is
+set, the agent gets it as `HOME`, and DesignLayer looks for the agent's program
+under it. So DesignLayer's own state stays in the temporary folder, and a real
+agent still finds its sign-in. Set it to your real home, for example
+`DESIGNLAYER_AGENT_HOME=$HOME`, before the tool moves `HOME`.
+
 ## Real-browser tools
 
 `tools/board-e2e.mjs`, `design-panel-e2e.mjs`, `measure-e2e.mjs`,

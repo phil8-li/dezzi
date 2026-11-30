@@ -58,6 +58,46 @@ const collapseTitles = (args.find((arg) => arg.startsWith("--collapse=")) ?? "")
  * badges and switches arrive with real geometry.
  */
 const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".length).trim()
+/**
+ * `--scene=states` seeds the Changes tab with one row in every state a send
+ * can end in (unsent, Sent, Working, Done, Adapted, Not applied, Rejected), and
+ * names the shots `panel-states-<theme>.png`. Pair it with `--tab=Changes`.
+ *
+ * Roadmap phase 2 scenes, also with `--tab=Changes` (add `--expand` for the
+ * settings ones): `run-queued`, `run-starting`, `run-working`,
+ * `run-permission`, `run-done`, `run-done-many`, `run-done-none`,
+ * `run-saving`, `run-stopped`, `run-failed`, `run-signin`, `run-undone`,
+ * `run-armed`, `run-conflict`, `run-log`, `run-log-done` (the run card),
+ * `send-menu` and `policy` (Send to with two agents, Agent may), and
+ * `actions-send`, `actions-sending`, `actions-nothing` (the action row).
+ *
+ * Roadmap wave 3: `--scene=pins` shoots the canvas pins instead of the panel:
+ * a light and a dark product page, each with a pin in every look (open,
+ * working, finished), once per editor theme (`panel-pins-<theme>.png`);
+ * `--scene=pins-composer` adds the note composer opened from another surface,
+ * with an agent attached, so its "⌘↵ to send now" hint shows.
+ *
+ * Roadmap wave 4: `--scene=not-found` (with `--tab=Changes`) adds a note whose
+ * element is gone, unsent and sent, under the states rows; the pins scenes
+ * add one such pin per page (the shot waits for the canvas to settle).
+ * `actions-send` shows Send with its count.
+ */
+const scene = option("scene")
+/**
+ * `--width=<px>` narrows the inspector, as a coding agent's side panel does
+ * (the inspector's floor is 200px); the shots gain `-w<px>`.
+ * `--reduced-motion` renders with `prefers-reduced-motion: reduce`; the shots
+ * gain `-reduce`, and measurements.json records the working pin's arc
+ * (`pinArc`: its content, animation and border) so a probe needs no browser.
+ */
+const width = Number(option("width")) || null
+/**
+ * `--focus=<selector>` focuses one element by keyboard (Tab order, so
+ * `:focus-visible` holds) before the shots, such as `.de-run-proof`, whose
+ * rows unfold whole while it has focus; the shots gain `-focus`.
+ */
+const focusSelector = option("focus")
+const reducedMotion = flags.has("--reduced-motion")
 
 /* ---------- scratch dir, and keeping it out of git ---------- */
 
@@ -153,7 +193,8 @@ function pageHtml(sceneCode) {
   // ?theme=light opens the light variant directly, so the page is useful on its
   // own and not only under Playwright.
   var requested = new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark";
-  var harness = DesignLayerHarness.mount({ theme: requested, select: new URLSearchParams(location.search).get("select") || undefined });
+  var params = new URLSearchParams(location.search);
+  var harness = DesignLayerHarness.mount({ theme: requested, select: params.get("select") || undefined, scene: params.get("scene") || undefined });
   window.__panelHarness = {
     handle: harness,
     measure: function () { return DesignLayerHarness.measure(harness.panel); },
@@ -378,6 +419,7 @@ async function main() {
   const context = await browser.newContext({
     viewport: { width: 1100, height: 900 },
     deviceScaleFactor: 2,
+    ...(reducedMotion ? { reducedMotion: "reduce" } : {}),
   })
   const page = await context.newPage()
   const consoleErrors = []
@@ -397,10 +439,22 @@ async function main() {
   }
   let sections = []
   for (const state of STATES) {
-  const url = pathToFileURL(htmlPath).href + (state ? `?select=${encodeURIComponent(state)}` : "")
+  const query = new URLSearchParams()
+  if (state) query.set("select", state)
+  if (scene) query.set("scene", scene)
+  // `--tokens=demo` stocks the page's small design system (see `pageHtml`), so
+  // an Adapted row can name the token it landed on.
+  if (option("tokens")) query.set("tokens", option("tokens"))
+  const url = pathToFileURL(htmlPath).href + (query.size ? `?${query}` : "")
   await page.setViewportSize({ width: 1100, height: 900 })
   await page.goto(url)
   await page.waitForSelector("html[data-harness-ready]", { timeout: 15000 })
+  if (width) {
+    await page.evaluate((px) => {
+      const panel = document.getElementById("harness-panel")
+      for (const key of ["width", "minWidth", "maxWidth"]) panel.style[key] = `${px}px`
+    }, width)
+  }
 
   if (tab) {
     const shown = await page.evaluate(
@@ -412,6 +466,9 @@ async function main() {
     // to two stores that announce separately.
     await page.waitForTimeout(150)
     console.log(`Tab       ${tab}`)
+    // A scene's own presses (open the run card's log, arm Undo, press Send).
+    const pressed = await page.evaluate(() => window.__panelHarness.handle.afterShow?.())
+    if (pressed?.length) console.log(`Pressed   ${pressed.join(", ")}`)
   }
 
   if (flags.has("--expand")) {
@@ -428,6 +485,19 @@ async function main() {
     console.log(`Collapsed ${folded.length ? folded.join(", ") : "nothing matched"}`)
   }
 
+  if (focusSelector) {
+    // Focused the way a keyboard does, so :focus-visible matches as it would.
+    const focused = await page.evaluate((selector) => {
+      const node = document.querySelector(selector)
+      if (!node) return false
+      node.focus({ preventScroll: true })
+      return document.activeElement === node
+    }, focusSelector)
+    if (!focused) throw new Error(`nothing to focus at ${focusSelector}`)
+    await page.waitForTimeout(80)
+    console.log(`Focused   ${focusSelector}`)
+  }
+
   // Grow the window until the whole panel is on screen: the tab pane is a
   // scroller, and a clipped screenshot is not something you can measure against
   // a Figma frame.
@@ -438,15 +508,69 @@ async function main() {
 
   sections = await page.evaluate(() => window.__panelHarness.handle.sectionTitles())
   measurements.viewport = { width: 1100, height }
-  measurements.inspectorWidth = await page.evaluate(() => window.__panelHarness.handle.inspectorWidth)
+  measurements.inspectorWidth = width ?? await page.evaluate(() => window.__panelHarness.handle.inspectorWidth)
+  measurements.reducedMotion = reducedMotion
+  measurements.pinArc = await page.evaluate(() => {
+    const pin = document.querySelector('.de-ann-marker[data-de-pin="working"]')
+    if (!pin) return null
+    const arc = getComputedStyle(pin, "::after")
+    return { content: arc.content, animationName: arc.animationName, borderTopColor: arc.borderTopColor, borderRightColor: arc.borderRightColor }
+  })
+  measurements.runCard = await page.evaluate(() => {
+    const card = document.querySelector(".de-run:not([hidden])")
+    if (!card) return null
+    const box = (selector) => {
+      const node = card.querySelector(selector)
+      if (!node || node.hidden || getComputedStyle(node).display === "none") return null
+      const b = node.getBoundingClientRect()
+      return { width: Math.round(b.width), text: node.textContent, title: node.title || null }
+    }
+    const head = card.querySelector(".de-run-head")
+    return {
+      width: Math.round(card.getBoundingClientRect().width),
+      name: box(".de-run-name"),
+      time: box(".de-run-time"),
+      headOverflow: head.scrollWidth - head.clientWidth,
+      // The toggle gives way to the controls; past its floor its words run
+      // under them. Positive is how far they do.
+      toggleOverflow: (() => { const t = card.querySelector(".de-run-toggle"); return t.scrollWidth - t.clientWidth })(),
+      line: { live: card.querySelector(".de-run-line").getAttribute("aria-live"), status: card.querySelector('[role="status"]')?.textContent ?? null },
+      // Each proof row's parts: where it sits, how wide it shows, and whether
+      // its text is cut (scroll wider than client). Hidden is a part that
+      // drew nothing, such as a folder stub that dropped out.
+      proof: [...card.querySelectorAll(".de-run-proof-row")].map((row) => {
+        const rowBox = row.getBoundingClientRect()
+        const part = (selector) => {
+          const node = row.querySelector(selector)
+          if (!node) return null
+          const b = node.getBoundingClientRect()
+          const parent = node.parentElement.getBoundingClientRect()
+          const shown = b.width > 0 && b.top < parent.bottom && b.bottom > parent.top
+          return { text: node.textContent, left: Math.round(b.left - rowBox.left), top: Math.round(b.top - rowBox.top), width: Math.round(b.width), height: Math.round(b.height), lineHeight: getComputedStyle(node).lineHeight, cut: node.scrollWidth > node.clientWidth + 1, shown }
+        }
+        return {
+          height: Math.round(rowBox.height),
+          dir: part(".de-run-proof-dir"),
+          file: part(".de-run-proof-file"),
+          old: part(".de-run-proof-old"),
+          now: part(".de-run-proof-new") ?? part(".de-run-proof-one"),
+        }
+      }),
+    }
+  })
   measurements.sections = sections
+  // A pins scene has a note whose element is gone, and the canvas marks it
+  // only once the page has settled and it missed twice (about 3.5 s).
+  if (scene?.startsWith("pins")) await page.waitForTimeout(4500)
 
   for (const theme of THEMES) {
     await page.evaluate((next) => window.__panelHarness.handle.applyTheme(next), theme)
     await page.waitForTimeout(80)
 
-    const shot = path.join(OUT, state ? `panel-${state}-${theme}.png` : `panel-${theme}.png`)
-    await page.locator("#harness-panel").screenshot({ path: shot })
+    const name = [state, scene, width && `w${width}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
+    const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
+    // The pins scene is about the canvas, so the board is the picture.
+    await page.locator(scene?.startsWith("pins") ? "#harness-pins" : "#harness-panel").screenshot({ path: shot })
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())

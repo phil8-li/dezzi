@@ -39,7 +39,7 @@ import assert from "node:assert/strict"
 import { build } from "esbuild"
 
 import { PACKAGE_DIR } from "./host.mjs"
-import { cascadeSweep, sweep, themeBlock } from "../tools/contrast.mjs"
+import { cascadeSweep, over, parseColor, ratio, sweep, themeBlock } from "../tools/contrast.mjs"
 
 let passed = 0
 let failed = 0
@@ -268,6 +268,186 @@ check("every token-row part with its own ink is re-inked on the selected row", (
  * that they mean anything, and it is asserted as a floor rather than an exact
  * number so that adding a rule does not fail an unrelated test.
  */
+/*
+ * The send states on a Changes row set only their ink: the ground is the row's
+ * card, which the sweep above cannot pair them with. So they are measured here
+ * by hand, on the card at rest and under the pointer, and the finished row's
+ * quieter sentence is measured against the open row's, not only against the
+ * card: "quieter" must still be readable, and must actually be quieter.
+ */
+check("every send state on a Changes row reads on its card, and a finished row reads quieter than an open one", () => {
+  const ruleInk = (selector) => {
+    // At the start of a line, so `.de-ann-item-line` is not found inside a
+    // longer selector that ends with it.
+    const found = shellCss.indexOf(`\n${selector} {`)
+    assert.ok(found !== -1, `no rule for ${selector}`)
+    const at = found + 1
+    const body = shellCss.slice(at, shellCss.indexOf("}", at))
+    const color = /(?:^|[;{\s])color:\s*([^;]+);/.exec(body)
+    assert.ok(color, `${selector} sets no ink`)
+    return color[1].trim()
+  }
+  const inks = {
+    word: ruleInk(".de-ann-state"),
+    done: ruleInk('.de-ann-state[data-de-state="done"]'),
+    adapted: ruleInk('.de-ann-state[data-de-state="adapted"]'),
+    danger: ruleInk('.de-ann-state[data-de-state="missing"],\n.de-ann-state[data-de-state="rejected"]'),
+    // An unsent edit on a shared component ("Used in 5 places").
+    shared: ruleInk('.de-ann-state[data-de-state="shared"]'),
+    detail: ruleInk(".de-ann-state-detail"),
+    finished: ruleInk('.de-ann-item[data-de-state="done"] .de-ann-item-line'),
+    open: ruleInk(".de-ann-item-line"),
+  }
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const panel = parseColor("var(--de-color-bg)", palette)
+    const solid = (value) => over(parseColor(value, palette), panel)
+    for (const ground of ["var(--de-color-bg-raised)", "var(--de-color-bg-raised-hover)"]) {
+      const card = solid(ground)
+      for (const [name, ink] of Object.entries(inks)) {
+        const measured = ratio(over(parseColor(ink, palette), card), card)
+        assert.ok(measured >= 4.5, `${theme}: the ${name} ink is ${measured}:1 on ${ground}`)
+      }
+      const quiet = ratio(over(parseColor(inks.finished, palette), card), card)
+      const loud = ratio(over(parseColor(inks.open, palette), card), card)
+      assert.ok(quiet < loud, `${theme}: a finished row's sentence (${quiet}:1) does not read quieter than an open one (${loud}:1)`)
+    }
+  }
+})
+
+/*
+ * Roadmap O9. The busy band (the Working word, the Audit button, the run
+ * card's state) was the panel's outer edge at ink 26%, and in light it passed
+ * under a quiet word as a grey block, not as motion. And in dark the Adapted
+ * word (75% white) and its fact (70%) were one grey. Both measured on the row
+ * card, at rest and hovered.
+ */
+check("the Working band stays a light pass, and Adapted reads apart from its fact in both themes", () => {
+  const ruleBody = (selector) => {
+    const found = shellCss.indexOf(`\n${selector}`)
+    assert.ok(found !== -1, `no rule for ${selector}`)
+    return shellCss.slice(found + 1, shellCss.indexOf("}", found + 1))
+  }
+  const ink = (selector) => {
+    const color = /(?:^|[;{\s])color:\s*([^;]+);/.exec(ruleBody(selector))
+    assert.ok(color, `${selector} sets no ink`)
+    return color[1].trim()
+  }
+  const gradient = /linear-gradient\(90deg,\s*transparent,\s*(.+),\s*transparent\)/.exec(ruleBody(".de-button[data-de-busy]::after,"))
+  assert.ok(gradient, "the busy band is no longer a three-stop sweep: re-read this case")
+  const word = ink(".de-ann-state {")
+  const adapted = ink('.de-ann-state[data-de-state="adapted"] {')
+  const fact = ink('.de-ann-state[data-de-state="adapted"] + .de-ann-state-detail {')
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const panel = parseColor("var(--de-color-bg)", palette)
+    for (const ground of ["var(--de-color-bg-raised)", "var(--de-color-bg-raised-hover)"]) {
+      const card = over(parseColor(ground, palette), panel)
+      // The band is the surface's own ink at a share; on a row it is the word's.
+      const peak = parseColor(gradient[1].replace(/currentColor/g, word), palette)
+      assert.ok(peak, `${theme}: the band's peak did not resolve (${gradient[1]})`)
+      const band = ratio(over(peak, card), card)
+      assert.ok(band < 1.4, `${theme}: the Working band peaks at ${band}:1 on ${ground}, a block rather than a pass`)
+      assert.ok(band > 1.05, `${theme}: the Working band is ${band}:1 on ${ground}, too faint to read as motion`)
+      const loud = ratio(over(parseColor(adapted, palette), card), card)
+      const quiet = ratio(over(parseColor(fact, palette), card), card)
+      assert.ok(quiet >= 4.5, `${theme}: Adapted's fact is ${quiet}:1 on ${ground}`)
+      assert.ok(loud - quiet >= 1.5, `${theme}: Adapted (${loud}:1) and its fact (${quiet}:1) are one grey on ${ground}`)
+    }
+  }
+})
+
+/*
+ * The pin's three looks (roadmap wave 3, K1) sit over the app, not over a
+ * surface this sheet paints, so they are measured against a white page and a
+ * near-black one. The finished pin is one full look against the open one: its
+ * check reads on it, its edge reads on both pages, it is never much louder in
+ * lightness than the open pin of either theme, and it carries no hue, which
+ * is where its quiet comes from. Finished is measured against open, not only
+ * against the page.
+ */
+check("a finished pin reads on a light and a dark page, and reads quieter than an open one in both themes", () => {
+  const rule = (selector) => {
+    const at = shellCss.indexOf(`\n${selector} {`)
+    assert.ok(at !== -1, `no rule for ${selector}`)
+    return shellCss.slice(at + 1, shellCss.indexOf("}", at + 1))
+  }
+  const value = (body, property) => {
+    const found = new RegExp(`(?:^|[;{\\s])${property}:\\s*([^;]+);`).exec(body)
+    assert.ok(found, `no ${property}`)
+    return found[1].trim()
+  }
+  const open = value(rule(".de-ann-marker"), "background")
+  const finishedBody = rule('.de-ann-marker[data-de-pin="finished"]')
+  const finished = value(finishedBody, "background")
+  const glyph = value(finishedBody, "color")
+  const pages = { white: { r: 255, g: 255, b: 255, a: 1 }, dark: { r: 23, g: 23, b: 23, a: 1 } }
+  const chroma = (c) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const quiet = parseColor(finished, palette)
+    const loud = parseColor(open, palette)
+    assert.ok(quiet && loud, `${theme}: a pin fill did not resolve`)
+    assert.ok(ratio(parseColor(glyph, palette), quiet) >= 4.5, `${theme}: the check is ${ratio(parseColor(glyph, palette), quiet)}:1 on the finished pin`)
+    for (const [name, page] of Object.entries(pages)) {
+      const edge = ratio(quiet, page)
+      assert.ok(edge >= 3, `${theme}: a finished pin is ${edge}:1 on a ${name} page`)
+      const openEdge = ratio(loud, page)
+      assert.ok(edge <= openEdge * 1.2, `${theme}: a finished pin (${edge}:1) is louder than an open one (${openEdge}:1) on a ${name} page`)
+    }
+    assert.ok(chroma(quiet) < 12 && chroma(loud) > 120, `${theme}: the finished pin keeps a hue (${chroma(quiet)}) or the open one lost it (${chroma(loud)})`)
+  }
+})
+
+/*
+ * The run card (roadmap phase 2): every ink it sets reads on the card, and the
+ * log's inks read in the log's well. These rules inherit their ground, so the
+ * sweep above cannot pair them on its own.
+ */
+check("every ink on the run card reads on the card, and the log's inks read in its well", () => {
+  const ruleInk = (selector) => {
+    const found = shellCss.indexOf(`\n${selector} {`)
+    assert.ok(found !== -1, `no rule for ${selector}`)
+    const body = shellCss.slice(found + 1, shellCss.indexOf("}", found + 1))
+    const color = /(?:^|[;{\s])color:\s*([^;]+);/.exec(body)
+    assert.ok(color, `${selector} sets no ink`)
+    return color[1].trim()
+  }
+  const onCard = {
+    word: ruleInk(".de-run-dot,\n.de-run-state"),
+    done: ruleInk('.de-run[data-de-run-state="done"] .de-run-state'),
+    time: ruleInk(".de-run-time"),
+    line: ruleInk(".de-run-line"),
+    danger: ruleInk(".de-run-line--danger"),
+    armed: ruleInk(".de-run .de-run-btn.de-run-undo--armed"),
+  }
+  const inWell = {
+    step: ruleInk(".de-run-step-title"),
+    failed: ruleInk('.de-run-step[data-de-status="failed"] .de-run-step-mark'),
+    words: ruleInk(".de-run-words"),
+    empty: ruleInk(".de-run-log-empty"),
+    where: ruleInk(".de-run-where"),
+    place: ruleInk(".de-run-proof-dir,\n.de-run-proof-file"),
+    value: ruleInk(".de-run-proof-change"),
+    more: ruleInk(".de-run-proof-more"),
+  }
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const panel = parseColor("var(--de-color-bg)", palette)
+    const solid = (value, under = panel) => over(parseColor(value, palette), under)
+    const card = solid("var(--de-color-bg-raised)")
+    for (const [name, ink] of Object.entries(onCard)) {
+      const measured = ratio(over(parseColor(ink, palette), card), card)
+      assert.ok(measured >= 4.5, `${theme}: the run card's ${name} ink is ${measured}:1`)
+    }
+    const well = solid("var(--de-color-field)", card)
+    for (const [name, ink] of Object.entries({ ...inWell, armed: onCard.armed })) {
+      const measured = ratio(over(parseColor(ink, palette), well), well)
+      assert.ok(measured >= 4.5, `${theme}: the ${name} ink is ${measured}:1 in the field well`)
+    }
+  }
+})
+
 check("the sweep is reading the real stylesheet, not an empty one", () => {
   for (const { theme, results } of swept) {
     assert.ok(
