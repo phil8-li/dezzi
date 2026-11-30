@@ -13,13 +13,23 @@
  * time this file was written plus a little headroom. The point is not to hit a
  * target; it is that adding motion without noticing is impossible.
  *
- * Run: `node tools/motion-budget.mjs [--json] [--update]`
+ * It also holds the editor script to its bundle budget: `dist/designlayer.js`
+ * may grow at most 4% gzip over the recorded `bundleGzipBytes` (limit 6 in
+ * AGENTS.md). Gzip, not raw bytes, because gzip is what crosses the wire and
+ * minified code compresses unevenly; 4% is one phase's worth of growth, so a
+ * phase that needs more pays it back or records the new number with a reason
+ * in `bundleWhy` beside it. A record without `bundleGzipBytes` fails, so
+ * deleting the key cannot turn the limit off. The check weighs dist/, not src/:
+ * run `npm run build` first (`npm run verify` catches a stale dist/).
+ *
+ * Run: `node tools/motion-budget.mjs [--json] [--update] [--budget <file>]`
  */
 
 import { build } from "esbuild"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import fs from "node:fs"
+import zlib from "node:zlib"
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
@@ -147,11 +157,17 @@ const unknown = [...props].filter(
  */
 const customProperties = [...props].filter(([name]) => isCustom(name)).length
 
+const BUNDLE_PATH = path.join(ROOT, "dist/designlayer.js")
+const bundle = fs.existsSync(BUNDLE_PATH) ? fs.readFileSync(BUNDLE_PATH) : null
+/** Gzip may grow this much over the record before the check fails. */
+const BUNDLE_GZIP_SLACK = 0.04
+
 const report = {
   cssBytes: css.length,
-  bundleBytes: fs.existsSync(path.join(ROOT, "dist/designlayer.js"))
-    ? fs.statSync(path.join(ROOT, "dist/designlayer.js")).size
-    : 0,
+  bundleBytes: bundle ? bundle.length : 0,
+  // zlib's default level is gzip's own default (6), the level a dev server's
+  // compression and `gzip -c` use.
+  bundleGzipBytes: bundle ? zlib.gzipSync(bundle).length : 0,
   rules: (css.match(/\{/g) ?? []).length,
   transitionDeclarations: (css.match(/transition:/g) ?? []).length,
   animationDeclarations: (css.match(/animation:/g) ?? []).length,
@@ -163,10 +179,19 @@ const report = {
   unknownProperties: Object.fromEntries(unknown),
 }
 
-const BUDGET_PATH = path.join(ROOT, "tools/motion-budget.json")
+// `--budget <file>` reads another record, so a test can prove the checks fail
+// without editing the real one.
+const budgetFlag = process.argv.indexOf("--budget")
+const BUDGET_PATH = budgetFlag > 0 ? path.resolve(process.argv[budgetFlag + 1]) : path.join(ROOT, "tools/motion-budget.json")
 if (process.argv.includes("--update")) {
-  fs.writeFileSync(BUDGET_PATH, `${JSON.stringify(report, null, 2)}\n`)
-  console.log("budget written to tools/motion-budget.json")
+  // The reason is prose a person wrote; a re-measure keeps it. With no dist/
+  // there is nothing to weigh, so the old bundle numbers stay rather than 0.
+  const previous = fs.existsSync(BUDGET_PATH) ? JSON.parse(fs.readFileSync(BUDGET_PATH, "utf8")) : {}
+  const next = { ...report }
+  if (!bundle) Object.assign(next, { bundleBytes: previous.bundleBytes, bundleGzipBytes: previous.bundleGzipBytes })
+  if (previous.bundleWhy) next.bundleWhy = previous.bundleWhy
+  fs.writeFileSync(BUDGET_PATH, `${JSON.stringify(next, null, 2)}\n`)
+  console.log(`budget written to ${path.relative(ROOT, BUDGET_PATH)}`)
   process.exit(0)
 }
 if (process.argv.includes("--json")) {
@@ -178,6 +203,7 @@ const budget = fs.existsSync(BUDGET_PATH) ? JSON.parse(fs.readFileSync(BUDGET_PA
 
 console.log("\nMotion budget")
 console.log(`  CSS                    ${report.cssBytes.toLocaleString()} bytes`)
+console.log(`  editor script gzip     ${bundle ? `${report.bundleGzipBytes.toLocaleString()} bytes` : "not built (run npm run build)"}`)
 console.log(`  rules                  ${report.rules}`)
 console.log(`  transition:            ${report.transitionDeclarations}`)
 console.log(`  animation:             ${report.animationDeclarations}  (${report.infiniteAnimations} infinite)`)
@@ -216,6 +242,23 @@ if (budget) {
     report.infiniteAnimations <= budget.infiniteAnimations,
     `${report.infiniteAnimations} vs budget ${budget.infiniteAnimations} — each one runs forever on someone else's page`
   )
+  // A clone that has not built yet has nothing to weigh; `npm install` builds
+  // dist/, so `npm test` after it always does.
+  const recorded = Number.isInteger(budget.bundleGzipBytes) && budget.bundleGzipBytes > 0
+  check(
+    "editor script gzip record",
+    recorded,
+    `${path.relative(ROOT, BUDGET_PATH)} has no bundleGzipBytes, so limit 6 is off. Record it: node tools/motion-budget.mjs --json`
+  )
+  if (bundle && recorded) {
+    const ceiling = Math.floor(budget.bundleGzipBytes * (1 + BUNDLE_GZIP_SLACK))
+    check(
+      "editor script gzip",
+      report.bundleGzipBytes <= ceiling,
+      `dist/designlayer.js is ${report.bundleGzipBytes} bytes gzip vs budget ${budget.bundleGzipBytes} (+4% allowed, ${ceiling}). ` +
+        "Remove code to pay for it, or record the new size in tools/motion-budget.json with the reason in bundleWhy"
+    )
+  }
   console.log(
     `\n  against budget: CSS ${report.cssBytes - budget.cssBytes >= 0 ? "+" : ""}${report.cssBytes - budget.cssBytes} bytes, ` +
       `transitions ${report.transitionDeclarations - budget.transitionDeclarations >= 0 ? "+" : ""}${report.transitionDeclarations - budget.transitionDeclarations}`

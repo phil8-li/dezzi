@@ -1,0 +1,40 @@
+{
+  "about": "The countable limits of the bloat budget (AGENTS.md, The budget). test/budget-cases.mjs fails when a count differs from its max. To raise a max, change it here in the same change as the addition and write why; when a count drops, lower the max in the same change. Recorded on the wave-4B integration tree, Nov 28 2026.",
+  "limits": {
+    "dependencies": {
+      "max": 9,
+      "what": "direct runtime dependencies in package.json",
+      "why": "Limit 1: no new runtime dependency. Nine at HEAD and today."
+    },
+    "mcpTools": {
+      "max": 14,
+      "what": "tools in the MCP endpoint's tools/list",
+      "why": "Limit 4 caps tools at 6 to 8. Fourteen today: the queue's four, update_change, list_unsent, select_element, propose_options, four app chores, and the MCP App's two. Over the cap with no written yes from Phil; decision set D4 merges the chores into one apps tool (to 11) and lowers this record."
+    },
+    "toolbarButtons": {
+      "max": 9,
+      "what": "buttons in the editor toolbar's group",
+      "why": "Limit 3: no new toolbar button. Nine at HEAD and today."
+    },
+    "inspectorTabs": {
+      "max": 3,
+      "what": "inspector tabs (Design, Changes, Design system)",
+      "why": "Limit 3, and DESIGN.md (Design tab): three tabs, no Prototype tab."
+    },
+    "leftTabs": {
+      "max": 2,
+      "what": "left panel tabs (Layers, Design options)",
+      "why": "Limit 3: no new tab. Two at HEAD and today."
+    },
+    "editorRoutes": {
+      "max": 37,
+      "what": "distinct editor route paths in server/routes.mjs",
+      "why": "Limit 5: no route without a caller. 26 at HEAD; the agent run, source locate, changes and MCP App host routes brought it to 37, each with a caller (POST /host/commands is called by DesignLayer's own MCP endpoint, server/mcp-app.mjs)."
+    },
+    "hubRoutes": {
+      "max": 23,
+      "what": "METHOD /path keys in the start screen's route table, runtime/start-screen.mjs",
+      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller."
+    }
+  }
+}
