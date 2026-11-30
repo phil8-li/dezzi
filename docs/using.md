@@ -600,8 +600,9 @@ the branch, and after the run the lines added and removed, such as
 "app · main · +12 −3"), then for a done run up to five changed lines that
 DesignLayer read from the files itself (`src/App.jsx:14  p-4 → p-6`, then
 "and 7 more lines"), then each step, and what the agent said. In a narrow
-panel a long old value gives way first (`gap… → gap-4`); what it became never
-does. Press Tab to the changed lines, or click them, to read every line whole.
+panel the values move under the file name, and both stay whole; only a value
+longer than a whole line is cut, in its middle. Press Tab to the changed
+lines, or click them, to read every line whole.
 
 - **Stop** ends the run. Press it once. Files it already changed stay
   changed; **Undo** can put them back, except in a folder that is not a git

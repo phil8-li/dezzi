@@ -65,6 +65,7 @@ import { plural } from "../../core/format"
 import { icon } from "../../core/icons"
 import { retract, type ToastAction, type ToastKind, type ToastMessage } from "../../core/toast"
 import { tokens } from "../../core/tokens"
+import { TIP_ATTR } from "../../core/tooltip"
 import {
   RUN_WORDS,
   answerPermission,
@@ -183,10 +184,9 @@ export function proofParts(proof: RunProofLine): [string, string] {
 }
 
 /**
- * A proof's value in the two parts the row cuts differently: the old value,
- * which gives way first, and what it became ("→ p-6"), which never does,
- * because the new value is the evidence. A line added or removed, or a file
- * created or deleted, is one part.
+ * A proof's value in its parts: the old value and what it became ("→ p-6"),
+ * each shown whole wherever it fits a line, because the pair is the evidence.
+ * A line added or removed, or a file created or deleted, is one part.
  */
 export function proofValue(proof: RunProofLine): { old: string | null; now: string } {
   if (!("change" in proof) && proof.old !== null && proof.new !== null) return { old: proof.old, now: `→ ${proof.new}` }
@@ -202,6 +202,19 @@ export function proofPlace(proof: RunProofLine): [string, string] {
   const at = proof.path.lastIndexOf("/")
   const [folders, file] = at <= 0 || at === proof.path.length - 1 ? ["", proof.path] : [proof.path.slice(0, at + 1), proof.path.slice(at + 1)]
   return [folders, "change" in proof || proof.line === null ? file : `${file}:${proof.line}`]
+}
+
+/**
+ * A value cut in its middle to `room` characters, the ellipsis included: a
+ * class list or a value differs at either end ("rounded-xl" against
+ * "rounded-[20px]", "from-sky-500" at the start of a long gradient), so both
+ * ends stay. Whole when it fits.
+ */
+export function middleCut(text: string, room: number): string {
+  if (text.length <= room || room < 3) return text
+  const keep = room - 1
+  const head = Math.ceil(keep / 2)
+  return `${text.slice(0, head)}…${text.slice(text.length - (keep - head))}`
 }
 
 /** "and 7 more lines", "and 2 more files", or both; empty when nothing is left out. */
@@ -290,7 +303,8 @@ export function runCard(options: RunCardOptions): RunCard {
   /*
    * One Tab stop for every proof row: focused (by Tab, a click or a tap), the
    * rows unfold whole, so a cut old value or folder is never mouse-only. A
-   * screen reader reads the full text either way; only the paint is cut.
+   * screen reader reads each row's one hidden full text, never the painted
+   * parts, which may be cut.
    */
   const proofList = el("div", { class: "de-run-proof", role: "list", tabindex: "0", "aria-label": "What changed", hidden: true })
   const log = el("div", { class: "de-run-log", id: "de-run-log", role: "region", hidden: true }, [whereLine, proofList, logEmpty, steps, words])
@@ -322,6 +336,10 @@ export function runCard(options: RunCardOptions): RunCard {
   let logOf: RunLog | null = null
   let logTimer: ReturnType<typeof setTimeout> | null = null
   let logFinalRead: string | null = null
+  /** Each read's number, so a slow read never paints over a newer one. */
+  let logRead = 0
+  /** What the store last said the run did, so a move in it reads the log again at once. */
+  let logMoved = ""
   let tick: ReturnType<typeof setTimeout> | null = null
 
   /* ---------- actions ---------- */
@@ -457,8 +475,9 @@ export function runCard(options: RunCardOptions): RunCard {
     if (!open || !run) return
     const live = runLive(run)
     if (!live && logFinalRead === run.id && logOf?.id === run.id) return
+    const ask = ++logRead
     const read = await readRunLog(apiBase, run.id)
-    if (shown?.run.id !== run.id) return
+    if (shown?.run.id !== run.id || ask !== logRead) return
     if (read) logOf = read
     if (!live) logFinalRead = run.id
     paintLog()
@@ -493,61 +512,116 @@ export function runCard(options: RunCardOptions): RunCard {
           const [folders, file] = proofPlace(entry)
           const value = proofValue(entry)
           // The space between the two halves is a text node, so the row reads
-          // "p-4 → p-6" to a screen reader; the grid draws the gap.
+          // "p-4 → p-6" to a screen reader; the flex gap draws it. Each value
+          // keeps its whole text in `data-de-full`, for the fit below.
           const parts = value.old === null
-            ? [el("span", { class: "de-run-proof-one" }, [value.now])]
-            : [el("span", { class: "de-run-proof-old" }, [value.old]), " ", el("span", { class: "de-run-proof-new" }, [value.now])]
-          return el("div", { class: "de-run-proof-row", role: "listitem", title: `${at}  ${change}` }, [
-            el("span", { class: "de-run-proof-at" }, [
+            ? [el("span", { class: "de-run-proof-one", "data-de-full": value.now }, [value.now])]
+            : [
+                el("span", { class: "de-run-proof-old", "data-de-full": value.old }, [value.old]),
+                " ",
+                el("span", { class: "de-run-proof-new", "data-de-full": value.now }, [value.now]),
+              ]
+          // What a screen reader reads is one hidden run of the whole row:
+          // `aria-label` on a list item is skipped in browse mode, which then
+          // read the painted parts, cut values included. The painted parts are
+          // hidden from it; the hover tip is the shared tooltip, not a title
+          // that would be read a second time as a description.
+          const whole = `${at}  ${change}`
+          return el("div", { class: "de-run-proof-row", role: "listitem", [TIP_ATTR]: whole }, [
+            el("span", { class: "de-announcer" }, [whole]),
+            el("span", { class: "de-run-proof-at", "aria-hidden": "true" }, [
               ...(folders ? [el("span", { class: "de-run-proof-dir" }, [folders])] : []),
               el("span", { class: "de-run-proof-file" }, [file]),
             ]),
-            el("span", { class: "de-run-proof-change" }, parts),
+            el("span", { class: "de-run-proof-change", "aria-hidden": "true" }, parts),
           ])
         }),
         ...(more ? [el("div", { class: "de-run-proof-more", role: "listitem" }, [more])] : [])
       )
     }
     proofList.hidden = !proof || (proof.lines.length === 0 && !proofMore(proof))
-    fitProofFolders()
+    fitProof()
   }
 
   /*
-   * Folders that would show as a stub ("s…") carry nothing, so a row whose
-   * folders get under 5ch drops them, and its file name starts the row. CSS
-   * cannot do this: hidden in place, the folders would keep their share as a
-   * blank before the file name. Asked again whenever the list's width
-   * changes, with every row's folders back first, so a wider panel brings
-   * them back.
+   * Two cuts CSS cannot make, asked again whenever the list's width changes
+   * or its focus does, with every row whole first:
+   *
+   * - A value longer than a whole line (the row less its 2ch indent) is cut
+   *   in its middle to that line, never at its end, and never shorter: a
+   *   value that fits a line shows whole, on the next line if it must.
+   * - Folders that would show as a stub ("s…") carry nothing, so a row whose
+   *   folders get under 5ch drops them, and its file name starts the row.
+   *   Hidden in place, the folders would keep their share as a blank.
+   *
+   * Focused, the list makes neither cut: every row unfolds whole.
    */
   let proofWidth = -1
-  function fitProofFolders(): void {
+  /*
+   * A value is at most a line wide (CSS), so it overflows its own box only
+   * when it is longer than a whole line. Then the longest middle cut that
+   * fits, found by halving: measured, not counted, so it holds in any face.
+   */
+  function fitValue(value: HTMLElement): void {
+    const full = value.dataset.deFull ?? ""
+    if (value.scrollWidth <= value.clientWidth + 1) return
+    let low = 3
+    let high = full.length - 1
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      setText(value, middleCut(full, mid))
+      if (value.scrollWidth <= value.clientWidth + 1) low = mid
+      else high = mid - 1
+    }
+    setText(value, middleCut(full, low))
+  }
+  function fitProof(): void {
     const width = proofList.hidden ? 0 : proofList.getBoundingClientRect().width
     proofWidth = width
     const rows = [...proofList.querySelectorAll<HTMLElement>(".de-run-proof-row")]
-    for (const row of rows) delete row.dataset.deFolders
-    if (!width) return
+    for (const row of rows) {
+      delete row.dataset.deFolders
+      for (const value of row.querySelectorAll<HTMLElement>("[data-de-full]")) setText(value, value.dataset.deFull ?? "")
+    }
+    if (!width || proofList.ownerDocument.activeElement === proofList) return
     for (const row of rows) {
       const dir = row.querySelector<HTMLElement>(".de-run-proof-dir")
       const file = row.querySelector<HTMLElement>(".de-run-proof-file")
-      if (!dir || !file || !file.textContent) continue
+      if (!file || !file.textContent) continue
       // The mono's own character width, read off the file name beside it.
       const ch = file.getBoundingClientRect().width / file.textContent.length
-      if (dir.scrollWidth > dir.clientWidth && dir.getBoundingClientRect().width < 5 * ch) row.dataset.deFolders = "none"
+      if (!ch) continue
+      for (const value of row.querySelectorAll<HTMLElement>("[data-de-full]")) fitValue(value)
+      if (dir && dir.scrollWidth > dir.clientWidth && dir.getBoundingClientRect().width < 5 * ch) row.dataset.deFolders = "none"
     }
   }
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
-      if (proofList.getBoundingClientRect().width !== proofWidth) fitProofFolders()
+      if (proofList.getBoundingClientRect().width !== proofWidth) fitProof()
     }).observe(proofList)
   }
+  proofList.addEventListener("focus", () => fitProof())
+  proofList.addEventListener("blur", () => fitProof())
 
+  /*
+   * The log has two sources, and they do not move together. Its steps and
+   * words come from its own read of the run, once a second; the card's other
+   * lines and the rows come from the change states the store already holds.
+   * Between two reads the store can be ahead: the activity line says
+   * "Editing src/App.jsx", a file has changed, the row says Done, and the
+   * read still has no step. So the log takes the store's activity as its
+   * step in progress until a read brings the steps, and says "No steps yet."
+   * only when neither source knows of anything the run did.
+   */
   function paintLog(): void {
     log.hidden = !open
     if (!open) return
     if (shown) paintFacts(shown.run)
     const read = logOf && shown && logOf.id === shown.run.id ? logOf : null
-    const list = read?.steps ?? []
+    const run = shown?.run
+    const live = runLive(run)
+    const now = run && live ? (run.activity ?? activity.get(run.id) ?? null) : null
+    const list: Array<{ title: string; status: string | null }> = read?.steps.length ? read.steps : now ? [{ title: now, status: "in_progress" }] : []
     steps.replaceChildren(
       ...list.map((step) => {
         const done = step.status === "completed"
@@ -565,8 +639,15 @@ export function runCard(options: RunCardOptions): RunCard {
     setText(words, read?.text ?? "")
     words.hidden = !read?.text
     // A done run's proof rows are content: "No steps yet." under them, while
-    // the log is still being read, would say the run did nothing.
-    logEmpty.hidden = Boolean(list.length || read?.text || !proofList.hidden)
+    // the log is still being read, would say the run did nothing. A changed
+    // file the read has not caught up with is content too, so it takes the
+    // line ("Changed App.jsx"), never an empty well. A starting run's files
+    // are its change's earlier runs' (a follow-up inherits them): it has
+    // taken no step yet, so it says so.
+    const empty = !list.length && !read?.text && proofList.hidden
+    const fileLine = run && run.state !== "starting" && run.files.length ? `Changed ${changedFiles(run.files)}` : ""
+    setText(logEmpty, fileLine || "No steps yet.")
+    logEmpty.hidden = !empty
   }
 
   function scheduleTick(): void {
@@ -744,6 +825,14 @@ export function runCard(options: RunCardOptions): RunCard {
     paint()
     // The run just ended with the log open: read it once more, for the last words.
     if (open && shown && (wasLive || !logOf) && !runLive(shown.run)) void pollLog()
+    // The store says the run moved (a new activity, another file) while the
+    // log is open: read now rather than at the next second, so the steps
+    // catch up with the line above them.
+    const moved = shown ? `${shown.run.id}\n${shown.run.activity ?? ""}\n${shown.run.files.length}` : ""
+    if (moved !== logMoved) {
+      logMoved = moved
+      if (open && shown && runLive(shown.run)) void pollLog()
+    }
     return Boolean(shown)
   }
 

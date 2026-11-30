@@ -387,6 +387,41 @@ const RUN_SCENES = {
     press: ["toggle"],
   }),
   "run-log-done": () => ({ change: "done", run: runFor("done", { files: RUN_FILES }), press: ["toggle"] }),
+  // Round 5: the proof rows of journey a at 260px (font-semibold → font-bold,
+  // rounded-xl → rounded-[20px]), a value longer than a line, and a line added.
+  "run-proof": () => ({
+    change: "done",
+    run: runFor("done", {
+      files: ["src/App.jsx", "src/components/PriceCard.tsx"],
+      where: { repo: "my-app", branch: "main", added: 4, removed: 3 },
+      proof: {
+        lines: [
+          { path: "src/App.jsx", line: 5, old: "font-semibold", new: "font-bold" },
+          { path: "src/App.jsx", line: 8, old: "rounded-xl", new: "rounded-[20px]" },
+          { path: "src/components/PriceCard.tsx", line: 31, old: "bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-600", new: "bg-gradient-to-br from-sky-400 to-violet-700" },
+          { path: "src/components/PriceCard.tsx", line: 40, old: null, new: "<Badge tone=\"sale\" />" },
+        ],
+        moreLines: 0, moreFiles: 0,
+      },
+    }),
+    press: ["toggle"],
+  }),
+  // Round 5: the log open on a working run whose file already changed, while
+  // the log's own read has no step yet (journey a, "No steps yet.").
+  "run-log-lag": () => ({
+    change: "working",
+    run: runFor("working", { activity: "Editing src/App.jsx", files: ["src/App.jsx"], where: { repo: "my-app", branch: "main", added: null, removed: null } }),
+    log: { ...HARNESS_LOG, state: "working", text: "", steps: [], files: [] },
+    press: ["toggle"],
+  }),
+  // The same run stopped after its step, the log open on what it did.
+  "run-log-stopped": () => ({
+    change: "rejected",
+    summary: "Stopped.",
+    run: runFor("stopped", { files: ["src/App.jsx"], message: "Stopped.", where: { repo: "my-app", branch: "main", added: 1, removed: 1 } }),
+    log: { ...HARNESS_LOG, state: "stopped", text: "", steps: [{ id: "c1", title: "Edit src/App.jsx", kind: "edit", status: "completed", paths: [] }], files: ["src/App.jsx"] },
+    press: ["toggle"],
+  }),
   "run-stopped-none": () => ({ change: "rejected", summary: "Stopped.", run: runFor("stopped", { files: [], undo: "none", message: "Stopped." }) }),
   "run-stopped-silent": () => ({ change: "rejected", summary: "Stopped: CloudCode said nothing for 5 minutes.", run: runFor("stopped", { files: RUN_FILES, message: "Stopped: CloudCode said nothing for 5 minutes." }) }),
   // Decision set D8: a done run that ended on a "Question:" line; its change stays open.
@@ -414,10 +449,10 @@ const HARNESS_LOG = {
  * as card control names (`toggle`, `undo`) or `send`.
  */
 function seedPhase2(scene, target) {
-  stubRunRoutes(() => HARNESS_LOG)
   const run = RUN_SCENES[scene]
-  if (run) {
-    const spec = run()
+  const spec = run?.()
+  stubRunRoutes(() => spec?.log ?? HARNESS_LOG)
+  if (spec) {
     const edits = seedRunRows(target, "chg-run")
     setChangeStateForTest({ id: "chg-run", state: spec.change, summary: spec.summary ?? null, run: spec.run })
     // The page checks a done edit itself; here it is told it landed, so the
@@ -940,7 +975,9 @@ export function measure(panel) {
         hiddenPane: within(node, "[hidden]"),
       },
       classes: node.getAttribute("class") ? node.getAttribute("class").split(/\s+/) : [],
-      text: own.slice(0, 60),
+      // An inspector tab keeps its name in a .de-tab-label span, so its own
+      // text is empty; the tab's whole text is its name.
+      text: (own || (node.classList.contains("de-tab") ? (node.textContent ?? "").trim() : "")).slice(0, 60),
       attrs: {
         type: node.getAttribute("type"),
         role: node.getAttribute("role"),

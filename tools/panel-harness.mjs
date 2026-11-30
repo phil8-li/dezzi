@@ -68,6 +68,9 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * `run-permission`, `run-done`, `run-done-many`, `run-done-none`,
  * `run-saving`, `run-stopped`, `run-failed`, `run-signin`, `run-undone`,
  * `run-armed`, `run-conflict`, `run-log`, `run-log-done` (the run card),
+ * `run-proof` (round 5: journey a's proof rows and a value longer than a
+ * line), `run-log-lag` and `run-log-stopped` (the open log of a run whose
+ * file changed before the log's read had a step, and once it stopped),
  * `send-menu` and `policy` (Send to with two agents, Agent may), and
  * `actions-send`, `actions-sending`, `actions-nothing` (the action row).
  *
@@ -517,7 +520,7 @@ async function main() {
     const arc = getComputedStyle(pin, "::after")
     return { content: arc.content, animationName: arc.animationName, borderTopColor: arc.borderTopColor, borderRightColor: arc.borderRightColor }
   })
-  measurements.runCard = await page.evaluate(() => {
+  const measureRunCard = () => page.evaluate(() => {
     const card = document.querySelector(".de-run:not([hidden])")
     if (!card) return null
     const box = (selector) => {
@@ -527,8 +530,13 @@ async function main() {
       return { width: Math.round(b.width), text: node.textContent, title: node.title || null }
     }
     const head = card.querySelector(".de-run-head")
+    const panelBox = document.getElementById("harness-panel").getBoundingClientRect()
+    const cardBox = card.getBoundingClientRect()
     return {
-      width: Math.round(card.getBoundingClientRect().width),
+      width: Math.round(cardBox.width),
+      // Where the card sits in the panel's shot, in CSS px, so a crop can find it.
+      top: Math.round(cardBox.top - panelBox.top),
+      height: Math.round(cardBox.height),
       name: box(".de-run-name"),
       time: box(".de-run-time"),
       headOverflow: head.scrollWidth - head.clientWidth,
@@ -545,9 +553,14 @@ async function main() {
           const node = row.querySelector(selector)
           if (!node) return null
           const b = node.getBoundingClientRect()
-          const parent = node.parentElement.getBoundingClientRect()
+          // The place's wrapper is `display: contents` and has no box: measure against the row.
+          const parent = (getComputedStyle(node.parentElement).display === "contents" ? row : node.parentElement).getBoundingClientRect()
           const shown = b.width > 0 && b.top < parent.bottom && b.bottom > parent.top
-          return { text: node.textContent, left: Math.round(b.left - rowBox.left), top: Math.round(b.top - rowBox.top), width: Math.round(b.width), height: Math.round(b.height), lineHeight: getComputedStyle(node).lineHeight, cut: node.scrollWidth > node.clientWidth + 1, shown }
+          // `whole`: the part paints its full text, neither cut by CSS at its
+          // edge nor cut in its middle by the card (`data-de-full` is the full value).
+          const full = node.dataset.deFull ?? node.textContent
+          const cut = node.scrollWidth > node.clientWidth + 1
+          return { text: node.textContent, full, whole: shown && !cut && node.textContent === full, left: Math.round(b.left - rowBox.left), top: Math.round(b.top - rowBox.top), width: Math.round(b.width), height: Math.round(b.height), lineHeight: getComputedStyle(node).lineHeight, cut, shown }
         }
         return {
           height: Math.round(rowBox.height),
@@ -555,10 +568,27 @@ async function main() {
           file: part(".de-run-proof-file"),
           old: part(".de-run-proof-old"),
           now: part(".de-run-proof-new") ?? part(".de-run-proof-one"),
+          // Room for this many mono characters on a wrapped line (the row less its indent).
+          room: (() => {
+            const file = row.querySelector(".de-run-proof-file")
+            const ch = file && file.textContent ? file.getBoundingClientRect().width / file.textContent.length : 0
+            return ch ? Math.floor((row.clientWidth - (parseFloat(getComputedStyle(row).paddingInlineStart) || 0)) / ch + 0.01) : null
+          })(),
         }
       }),
+      // The open log's lines, as painted: its steps and its empty line.
+      log: (() => {
+        const log = card.querySelector(".de-run-log")
+        if (!log || log.hidden) return null
+        const empty = card.querySelector(".de-run-log-empty")
+        return {
+          steps: [...card.querySelectorAll(".de-run-step-title")].map((node) => node.textContent),
+          empty: empty && !empty.hidden && getComputedStyle(empty).display !== "none" ? empty.textContent : null,
+        }
+      })(),
     }
   })
+  measurements.runCard = await measureRunCard()
   measurements.sections = sections
   // A pins scene has a note whose element is gone, and the canvas marks it
   // only once the page has settled and it missed twice (about 3.5 s).
@@ -575,6 +605,8 @@ async function main() {
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())
+    // The run card again in each theme, so a check of its proof rows holds in both.
+    measurements.themes[theme].runCard = await measureRunCard()
   }
   // One file per state as well, so a before/after report can place markers on
   // the boxes each state actually rendered.

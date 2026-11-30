@@ -1173,42 +1173,46 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * Proof DesignLayer read from the checkpoint, one row per changed line, all
  * in the system mono: the place in the steps' muted ink, the values at full
  * ink, because they are what changed. "File.tsx:14" is what tells two rows
- * apart, so it never gives way, and neither does what a value became ("→ p-6"):
- * that is the evidence. The room left goes to the values first; the old value
- * is what gives way ("gap… → gap-4"), then the folders, which drop out whole
- * rather than show as "s…". A row too narrow for the place and the values
- * carries them to a second line, indented 2ch so it does not read as a row of
- * its own. Rows stand 2px apart. Focused, the list unfolds every row whole.
+ * apart, so it never gives way. The old value and what it became are the
+ * evidence as a pair, so neither gives way beside the place: each shows whole
+ * wherever it fits a line. The row wraps instead: the values move under the
+ * place, then "→ new" under the old value, each later line indented 2ch so it
+ * does not read as a row of its own. Only a value longer than a whole line is
+ * cut, in its middle (run-card.ts, fitProof). The folders give way to the
+ * values and drop out whole rather than show as "s…". A row's lines stand
+ * 18px apart, 3px above and below, so a one-line row is 24px; rows stand 2px
+ * apart. Focused, the list unfolds every row whole.
  */
 .de-run-proof { flex: none; display: flex; flex-direction: column; gap: ${t.space["3xs"]}px; border-radius: ${t.radius.xs}; }
 /* Outside the rows, inside the well's own 4px / 8px padding, so the ring
    covers no text and the well's scroll does not clip it. */
 .de-run-proof:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 .de-run-proof-row {
-  /* One font and one 24px line for every part, so their tops line up; a
+  /* One font and one line height for every part, so their tops line up; a
      baseline would follow the folders' empty spacer instead. */
   display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: ${t.space.sm}px;
   min-height: ${TARGET}px; min-width: 0; overflow: hidden; white-space: nowrap;
-  /* The row is the container a value measures against, so a value longer
-     than the row is cut at its edge rather than run past it. */
-  container-type: inline-size;
+  padding-block: 3px;
+  /* Holds the row's hidden full text (.de-announcer) inside the row. */
+  position: relative;
   font-family: ${t.font.mono}; font-size: ${t.type.caption};
   /* A wrapped line starts 2ch in; the first item pulls line one back. */
   padding-inline-start: 2ch;
 }
 .de-run-proof-at > :first-child { margin-inline-start: -2ch; }
-.de-run-proof-more,
+/* Every part names the mono itself: \`el()\` stamps \`data-designlayer\` on each
+   span, and the chrome's own font is declared there, which beats an
+   inherited one, so the spans drew the UI face. */
 .de-run-proof-row,
-.de-run-proof-row span { line-height: ${TARGET}px; }
+.de-run-proof-row span { line-height: 18px; font-family: ${t.font.mono}; }
 /* The place's two parts are the row's own items, so each gets its own share:
    a wrapper would ask for the whole place as its width. */
 .de-run-proof-at { display: contents; }
 .de-run-proof-dir,
 .de-run-proof-file { color: ${t.color.textMuted}; }
-/* Grown from nothing, up to its own text: the values take 1000 parts of the
-   room to the folders' one, so the folders get what the values leave. Where
-   that is under 5ch (four characters and the ellipsis), the card drops them
-   (run-card.ts, fitProofFolders) rather than show "s…". */
+/* Grown from nothing, up to its own text, so the folders get what the values
+   leave on the place's line. Where that is under 5ch (four characters and the
+   ellipsis), the card drops them (run-card.ts, fitProof) rather than show "s…". */
 .de-run-proof-dir { flex: 1 1 0px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
 .de-run-proof-row[data-de-folders="none"] .de-run-proof-dir { display: none; }
 .de-run-proof-row[data-de-folders="none"] .de-run-proof-file { margin-inline-start: -2ch; }
@@ -1216,41 +1220,33 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 /* The gap is a column gap so values on a second line start at the indent; the
    folders and the file name read as one path, so they close it. */
 .de-run-proof-dir + .de-run-proof-file { margin-inline-start: -${t.space.sm}px; }
-/* The values as one item, so the old and the new move to a second line
-   together. Its least width is 4ch of the old value and the whole new one,
-   which is what decides when it wraps. A line added or removed is new
-   content too: it is never cut beside the place, it moves under it. */
+/* The values as one item, at most a line wide: beside the place when the
+   whole row fits, else on the next line, where the old value and "→ new"
+   share a line if both fit whole, or stand one under the other. */
 .de-run-proof-change {
-  flex: 1000 1 0px; max-width: max-content;
-  display: grid; grid-template-columns: minmax(4ch, max-content) max-content; column-gap: 1ch;
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  display: flex; flex-wrap: wrap; column-gap: 1ch;
   color: ${t.color.text};
 }
-.de-run-proof-change:has(> .de-run-proof-one) { grid-template-columns: max-content; }
-.de-run-proof-old { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* Never cut beside the place; only a value longer than a whole line is, at
-   its edge (100cqi is the row's line, past the 2ch indent). */
-.de-run-proof-new { max-width: calc(100cqi - 5ch); overflow: hidden; text-overflow: ellipsis; }
-.de-run-proof-one { max-width: 100cqi; overflow: hidden; text-overflow: ellipsis; }
-/* Focused, every row whole: one run of text that wraps instead of cut, its
-   later lines under the same 2ch indent and closer than the rows are (18px
-   lines, 3px above and below, so a one-line row stays 24px). The path breaks
-   anywhere; a value breaks only where it is too long for a line. */
-.de-run-proof:focus-visible { padding-inline: ${t.space["2xs"]}px; }
-.de-run-proof:focus .de-run-proof-row { display: block; white-space: normal; text-indent: -2ch; padding-block: 3px; }
-.de-run-proof:focus .de-run-proof-row,
-.de-run-proof:focus .de-run-proof-row span { line-height: 18px; }
-.de-run-proof:focus .de-run-proof-at { overflow-wrap: anywhere; }
+/* Whole, never shrunk to fit beside anything; the edge of a line is the only
+   cut, and the card makes it in the middle before CSS would at the end. */
+.de-run-proof-old,
+.de-run-proof-new,
+.de-run-proof-one { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* Focused, every row whole: the folders and a value longer than a line break
+   where they must instead of being cut, on the same 2ch indent. */
+/* The ring's room comes out of the well's own 8px side padding, so focus
+   never narrows the rows and a row whole at rest stays whole. */
+.de-run-proof:focus-visible { padding-inline: ${t.space["2xs"]}px; margin-inline: -${t.space["2xs"]}px; }
+/* The place as one run of text on its own line, so a path that breaks goes on
+   under itself rather than as two items with the gap between them. */
+.de-run-proof:focus .de-run-proof-at { display: block; flex: 0 1 auto; min-width: 0; max-width: calc(100% + 2ch); margin-inline-start: -2ch; padding-inline-start: 2ch; text-indent: -2ch; white-space: normal; overflow-wrap: anywhere; }
+.de-run-proof:focus .de-run-proof-at > * { display: inline; margin: 0; }
+.de-run-proof:focus .de-run-proof-dir,
 .de-run-proof:focus .de-run-proof-old,
-.de-run-proof:focus .de-run-proof-new { white-space: nowrap; }
-.de-run-proof:focus .de-run-proof-one { overflow-wrap: anywhere; }
-.de-run-proof:focus .de-run-proof-row .de-run-proof-dir,
-.de-run-proof:focus .de-run-proof-row .de-run-proof-file,
-.de-run-proof:focus .de-run-proof-change,
-.de-run-proof:focus .de-run-proof-old,
-.de-run-proof:focus .de-run-proof-one,
-.de-run-proof:focus .de-run-proof-new { display: inline; margin: 0; overflow: visible; max-width: none; }
-.de-run-proof:focus .de-run-proof-change { margin-inline-start: 1ch; }
-.de-run-proof-more { color: ${t.color.textDim}; }
+.de-run-proof:focus .de-run-proof-new,
+.de-run-proof:focus .de-run-proof-one { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.de-run-proof-more { line-height: ${TARGET}px; color: ${t.color.textDim}; }
 
 /* Inside the box now, not instead of it, so it is inset from the hairline
    rather than from the panel: 16/12 are the tab's own steps, where the 20/16 it
