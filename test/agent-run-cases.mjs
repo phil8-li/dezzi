@@ -676,6 +676,112 @@ await check("the log: closed it asks nothing; open it reads the run once a secon
   assert.equal(calls.filter((call) => call.url.includes("/agent/run?id=")).length, closed, "a closed log kept asking")
 })
 
+await check("the open log never says \"No steps yet.\" while the run has an activity or a changed file (journey a, item 3)", async () => {
+  // The log's own read lags the store: the row says Done, the line says
+  // "Editing src/App.jsx", and the read still has no step.
+  const lagging = { status: 200, body: { run: { id: "run_1", state: "working", text: "", steps: [] } } }
+  const empty = () => {
+    const node = card().querySelector(".de-run-log-empty")
+    return node.hidden ? null : node.textContent
+  }
+  try {
+    await reset()
+    logReply = lagging
+    await withRun("working", { activity: "Editing src/App.jsx", files: ["src/App.jsx"] })
+    press(card().querySelector(".de-run-toggle"))
+    await wait(40)
+    assert.equal(empty(), null, "the log said No steps yet. beside an activity and a changed file")
+    assert.deepEqual([...card().querySelectorAll(".de-run-step-title")].map((node) => node.textContent), ["Editing src/App.jsx"], "the activity is not the log's step in progress")
+    assert.equal(card().querySelector(".de-run-step").dataset.deStatus, "in_progress")
+    assert.equal(card().querySelector(".de-run-step-mark"), null, "a step in progress has a mark")
+    // A changed file alone, between tool calls.
+    changes["chg-run"] = change("chg-run", "working", { run: run("working", { activity: null, files: ["src/App.jsx"] }) })
+    await wait(40)
+    tab.update()
+    await wait(20)
+    assert.equal(empty(), null, "the log said No steps yet. beside a changed file")
+    // The store moves: the log reads at once, in the same repaint, not at
+    // the next second.
+    const reads = () => calls.filter((call) => call.url.includes("/agent/run?id=")).length
+    const before = reads()
+    changes["chg-run"] = change("chg-run", "working", { run: run("working", { activity: "Reading src/a.tsx", files: ["src/App.jsx"] }) })
+    ui.setChangeStateForTest(changes["chg-run"])
+    tab.update()
+    assert.equal(reads(), before + 1, "a move in the store waited for the next read")
+    // Once the read has the step, it is the step.
+    logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "", steps: [{ id: "c1", title: "Edit src/App.jsx", kind: "edit", status: "completed", paths: [] }] } } }
+    await wait(40)
+    assert.deepEqual([...card().querySelectorAll(".de-run-step-title")].map((node) => node.textContent), ["Edit src/App.jsx"])
+    // Nothing anywhere: then, and only then, No steps yet.
+    await reset()
+    logReply = lagging
+    await withRun("starting", {})
+    press(card().querySelector(".de-run-toggle"))
+    await wait(40)
+    assert.equal(empty(), "No steps yet.")
+  } finally {
+    logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "Raised the padding.", steps: [{ id: "c1", title: "Edit src/a.tsx", kind: "edit", status: "completed", paths: [] }] } } }
+  }
+})
+
+await check("focused, the proof list keeps the 2ch continuation indent and never narrows its rows (review m2)", () => {
+  const css = String(ui.annotationsCss)
+  const rule = (selector) => [...css.matchAll(new RegExp(`(^|\\n)${selector.replace(/[.]/g, "\\.")} \\{[^}]*\\}`, "g"))].map((match) => match[0]).join("\n")
+  const at = rule(".de-run-proof:focus .de-run-proof-at")
+  assert.match(at, /padding-inline-start: 2ch/, "a wrapped path tail lands on the row's start column")
+  assert.match(at, /text-indent: -2ch/, "the place's first line is not pulled back")
+  assert.doesNotMatch(at, /flex: 1 1 100%/, "the place takes a whole line, so rows whole at rest wrap on focus")
+  assert.match(rule(".de-run-proof:focus-visible"), /margin-inline: -4px/, "the ring's padding narrows the rows")
+})
+
+await check("a log with no step yet never shows an empty well: a starting run says No steps yet. over inherited files, a later one names its files (review m3)", async () => {
+  const lagging = { status: 200, body: { run: { id: "run_1", state: "working", text: "", steps: [] } } }
+  const empty = () => {
+    const node = card().querySelector(".de-run-log-empty")
+    return node.hidden ? null : node.textContent
+  }
+  try {
+    await reset()
+    logReply = lagging
+    // A follow-up run starts with its change's earlier files and no activity.
+    await withRun("starting", { activity: "", files: ["src/App.jsx"] })
+    press(card().querySelector(".de-run-toggle"))
+    await wait(40)
+    assert.equal(card().querySelectorAll(".de-run-step").length, 0)
+    assert.equal(empty(), "No steps yet.", "a starting run's log showed an empty well")
+    // Between tool calls after a reload: files, no activity known to this card.
+    await reset()
+    logReply = lagging
+    await withRun("working", { activity: null, files: ["src/App.jsx"] })
+    press(card().querySelector(".de-run-toggle"))
+    await wait(40)
+    assert.equal(card().querySelectorAll(".de-run-step").length, 0)
+    assert.equal(empty(), "Changed App.jsx", "a working run's log showed an empty well")
+  } finally {
+    logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "Raised the padding.", steps: [{ id: "c1", title: "Edit src/a.tsx", kind: "edit", status: "completed", paths: [] }] } } }
+  }
+})
+
+await check("a new live run under an open log is read at once, even after the card had no run (review m4)", async () => {
+  await reset()
+  await withRun("working", { activity: "Editing src/a.tsx" })
+  press(card().querySelector(".de-run-toggle"))
+  await wait(40)
+  // Everything clears: no run, no card; the log stays open.
+  changes["chg-run"] = change("chg-run", "working")
+  ui.setChangeStateForTest(changes["chg-run"])
+  tab.update()
+  assert.ok(!card() || card().hidden, "the card stayed with no run")
+  const reads = () => calls.filter((call) => call.url.includes("/agent/run?id=run_2")).length
+  assert.equal(reads(), 0)
+  changes["chg-run"] = change("chg-run", "working", { run: run("working", { id: "run_2", activity: "Reading src/b.tsx" }) })
+  ui.setChangeStateForTest(changes["chg-run"])
+  tab.update()
+  assert.equal(card()?.hidden, false, "the new run has no card")
+  assert.equal(card().querySelector(".de-run-toggle").getAttribute("aria-expanded"), "true")
+  assert.ok(reads() >= 1, "the new run's log waited for its next move")
+})
+
 await check("Stop and Undo say what they leave and what they restore; a stop with no files says so", async () => {
   await reset()
   await withRun("working", { activity: "Editing src/a.tsx" })
@@ -762,8 +868,8 @@ await check("the open log shows where the agent worked and, when done, DesignLay
   // only the folders before it may, with an ellipsis.
   assert.equal(proofRows[0].querySelector(".de-run-proof-file").textContent, "App.jsx:14", "the file name and line keep their room")
   assert.equal(proofRows[0].querySelector(".de-run-proof-dir").textContent, "src/")
-  // Wave 4 UI review M4: the old value is its own part, the one that gives
-  // way; what it became is another, which never does.
+  // The old value and what it became are parts of their own, each fitted
+  // to a line on its own (round 5).
   assert.equal(proofRows[0].querySelector(".de-run-proof-old")?.textContent, "p-4", "the old value is not a part of its own")
   assert.equal(proofRows[0].querySelector(".de-run-proof-new")?.textContent, "→ p-6")
   assert.equal(proofRows[1].querySelector(".de-run-proof-old"), null, "an added line has no old value to cut")
@@ -775,11 +881,6 @@ await check("the open log shows where the agent worked and, when done, DesignLay
   assert.match(rule(".de-run-proof-dir"), /text-overflow: ellipsis/)
   assert.match(rule(".de-run-proof-row"), /font-family:[^;]*mono/i, "the proof is not in the mono")
   assert.match(rule(".de-run-proof-at"), /display: contents/, "a wrapper asks for the whole place as its minimum width")
-  assert.match(rule(".de-run-proof-old"), /text-overflow: ellipsis/, "the old value cannot give way")
-  assert.match(rule(".de-run-proof-change"), /grid-template-columns: minmax\(4ch, max-content\) max-content/, "the new value shares its room with the old one")
-  assert.match(rule(".de-run-proof-new"), /max-width: calc\(100cqi - 5ch\)/, "the new value is cut beside the place, not only at the row's edge")
-  assert.match(rule(".de-run-proof-one"), /max-width: 100cqi/, "a one-part value is cut beside the place")
-  assert.match(rule(".de-run-proof-row"), /container-type: inline-size/)
   // Minor 1: a wrapped line starts 2ch in, and the rows stand 2px apart.
   assert.match(rule(".de-run-proof-row"), /padding-inline-start: 2ch/, "a wrapped value starts on the row's own edge")
   assert.match(rule(".de-run-proof-at > :first-child"), /margin-inline-start: -2ch/)
@@ -791,7 +892,7 @@ await check("the open log shows where the agent worked and, when done, DesignLay
   assert.equal(list.getAttribute("aria-label"), "What changed")
   assert.ok(proofRows.every((row) => row.getAttribute("role") === "listitem"))
   assert.equal(card().querySelector(".de-run-proof-more").getAttribute("role"), "listitem")
-  assert.match(rule(".de-run-proof:focus .de-run-proof-row"), /white-space: normal/, "focus does not unfold the rows")
+  assert.match(rule(".de-run-proof:focus .de-run-proof-at"), /white-space: normal/, "focus does not unfold the place")
   assert.equal(card().querySelector(".de-run-proof-more").textContent, "and 7 more lines")
   // Garbage from another process is left out, never painted.
   await reset()
@@ -801,6 +902,82 @@ await check("the open log shows where the agent worked and, when done, DesignLay
   assert.equal(card().querySelector(".de-run-where").hidden, true)
   assert.equal(card().querySelector(".de-run-proof").hidden, true)
   logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "Raised the padding.", steps: [{ id: "c1", title: "Edit src/a.tsx", kind: "edit", status: "completed", paths: [] }] } } }
+})
+
+await check("a proof row keeps both values whole at 260px: the values move under the place, and only a value longer than a line is cut, in its middle (round 5)", async () => {
+  await reset()
+  const css = ui.annotationsCss
+  const rule = (selector) => [...String(css).matchAll(new RegExp(`(^|\\n)${selector.replace(/[.]/g, "\\.")} \\{[^}]*\\}`, "g"))].map((match) => match[0]).join("\n")
+  // Journey a at 260px read "font-semib… → font-bold" and "roun… → rounded-[20px]":
+  // the old value shrank to fit beside the place. Now no value shrinks.
+  assert.doesNotMatch(css, /minmax\(4ch/, "the old value still gives way to 4ch beside the place")
+  const values = rule(".de-run-proof-old,\n.de-run-proof-new,\n.de-run-proof-one")
+  assert.match(values, /flex: none/, "a value shrinks to fit beside the place")
+  assert.match(values, /max-width: 100%/, "a value runs past its line")
+  assert.match(rule(".de-run-proof-change"), /flex-wrap: wrap/, "the old value and what it became cannot stand one under the other")
+  assert.match(rule(".de-run-proof-row"), /flex-wrap: wrap/, "the values cannot move under the place")
+  // The mono reaches every part: each span carries the chrome's own font.
+  assert.match(rule(".de-run-proof-row,\n.de-run-proof-row span"), /font-family:[^;]*monospace/, "the spans draw the UI face")
+  // JSDOM lays nothing out: a mono 7px wide and a 31-character line, what
+  // Chromium measured at 260px. A value overflows its box past a whole line.
+  const CH = 7
+  const LINE = 31
+  const realBox = window.Element.prototype.getBoundingClientRect
+  const scroll = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollWidth")
+  const client = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientWidth")
+  const long = "bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-600"
+  const proof = {
+    lines: [
+      { path: "src/App.jsx", line: 5, old: "font-semibold", new: "font-bold" },
+      { path: "src/App.jsx", line: 8, old: "rounded-xl", new: "rounded-[20px]" },
+      { path: "src/components/PriceCard.tsx", line: 31, old: long, new: "bg-gradient-to-br from-sky" },
+    ],
+    moreLines: 0,
+    moreFiles: 0,
+  }
+  window.Element.prototype.getBoundingClientRect = function () {
+    const width = this.classList.contains("de-run-proof") ? 211 : this.classList.contains("de-run-proof-file") ? this.textContent.length * CH : 0
+    return { width, height: 18, top: 0, left: 0, right: width, bottom: 18, x: 0, y: 0 }
+  }
+  const isValue = (node) => node.hasAttribute?.("data-de-full")
+  Object.defineProperty(window.Element.prototype, "scrollWidth", { configurable: true, get() { return isValue(this) ? this.textContent.length * CH : 0 } })
+  Object.defineProperty(window.Element.prototype, "clientWidth", { configurable: true, get() { return isValue(this) ? Math.min(this.textContent.length, LINE) * CH : 0 } })
+  try {
+    await withRun("done", { files: ["src/App.jsx"], proof }, "done")
+    press(card().querySelector(".de-run-toggle"))
+    await wait(40)
+    const shown = [...card().querySelectorAll(".de-run-proof-row")].map((row) => [...row.querySelectorAll(".de-run-proof-old, .de-run-proof-new")].map((node) => node.textContent))
+    assert.deepEqual(shown[0], ["font-semibold", "→ font-bold"], "a value that fits a line was cut")
+    assert.deepEqual(shown[1], ["rounded-xl", "→ rounded-[20px]"], "a value that fits a line was cut")
+    assert.equal(shown[2][1], "→ bg-gradient-to-br from-sky", "a value shorter than a line was cut")
+    const cut = shown[2][0]
+    assert.equal(cut.length, LINE, "a value longer than a line is not cut to the line")
+    assert.ok(cut === "bg-gradient-to-…0 to-indigo-600" && cut.includes("…"), `not cut in the middle: ${cut}`)
+    const row = card().querySelectorAll(".de-run-proof-row")[2]
+    // Review M2: a screen reader reads one hidden full text per row, never
+    // the painted parts; no aria-label (skipped in browse mode), no title.
+    const whole = `src/components/PriceCard.tsx:31  ${long} → bg-gradient-to-br from-sky`
+    assert.equal(row.querySelector(":scope > .de-announcer")?.textContent, whole, "a screen reader hears the cut value")
+    assert.equal(row.getAttribute("aria-label"), null, "the list item's aria-label is skipped in browse mode")
+    assert.equal(row.getAttribute("title"), null, "the title is read a second time as a description")
+    assert.equal(row.getAttribute("data-de-tip"), whole, "the hover tip lost the whole row")
+    for (const part of row.querySelectorAll(".de-run-proof-at, .de-run-proof-change")) assert.equal(part.getAttribute("aria-hidden"), "true", "a painted part is read")
+    assert.match(rule(".de-run-proof-row"), /position: relative/, "the hidden text escapes the row")
+    // Focused, every row whole again.
+    const list = card().querySelector(".de-run-proof")
+    window.document.body.append(tab.node)
+    list.focus()
+    assert.equal(row.querySelector(".de-run-proof-old").textContent, long, "focus did not unfold the cut value")
+    list.blur()
+    assert.equal(row.querySelector(".de-run-proof-old").textContent, cut, "blur left the value unfolded")
+    tab.node.remove()
+  } finally {
+    window.Element.prototype.getBoundingClientRect = realBox
+    if (scroll) Object.defineProperty(window.Element.prototype, "scrollWidth", scroll)
+    else delete window.Element.prototype.scrollWidth
+    if (client) Object.defineProperty(window.Element.prototype, "clientWidth", client)
+    else delete window.Element.prototype.clientWidth
+  }
 })
 
 await check("folders that would show as a stub drop out of the proof row, and come back when there is room (wave 4 UI review, minor 1)", async () => {

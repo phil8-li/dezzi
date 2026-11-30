@@ -110,8 +110,9 @@ release announcement.
   lines added and removed once the run ends), and a done run lists up to five
   changed lines DesignLayer read from the files itself, never the agent's word
   (`src/App.jsx:14  p-4 → p-6`, "new file, 18 lines", "and 7 more lines"). In
-  a narrow panel the old value gives way first and the new one never does; Tab
-  to the lines, or click them, to read each one whole.
+  a narrow panel the values move under the place and both stay whole; only a
+  value longer than a whole line is cut, in its middle. Tab to the lines, or
+  click them, to read each one whole.
 - DesignLayer stops a run by itself when the agent says nothing for 5 minutes
   while no step is running, when it switches itself to a mode that makes
   changes without asking under **Ask each time** or **Edit files**, or after

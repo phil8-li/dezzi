@@ -45,7 +45,9 @@
  *   panel        the view fills a panel: the editor loads in it, attaches, and
  *                opens with the inspector alone.
  *   narrow       a panel as wide as a real side panel (620px): the toolbar is
- *                clear of the inspector on every load.
+ *                clear of the inspector on every load, and the inspector's
+ *                three tabs fit its 236px whole (at a count of 12 only Design
+ *                system may give way, to an ellipsis).
  *   late-host    a host that starts listening after the view has loaded: the
  *                view asks again and the panel still comes up.
  *   select       the agent calls open_design_layer with a selector: the element
@@ -893,6 +895,57 @@ async function main() {
       if (state.covered.length) throw new Fail(`load ${load + 1}: toolbar controls behind a panel: ${state.covered.join(", ")}`)
       seen.push(state.bar.join("–"))
       frames += state.painted.frames
+      /*
+       * The inspector's tabs, at the 236px a 620px panel leaves it (its 0.38
+       * share). The strip used to scroll, and here it showed "Design systen":
+       * cut mid-word at the strip's edge, with nothing to say more was there.
+       * Each tab must sit inside the strip with its whole name, the strip must
+       * not overflow, and with a two-digit count on Changes the only label
+       * allowed to give way is Design system's, and only to an ellipsis. The
+       * count is set on the attribute the stylesheet draws it from, so the box
+       * is the one a real count of 12 lays out; it is put back after.
+       */
+      const tabsRead = () =>
+        inner.evaluate(() => {
+          const strip = document.querySelector(".de-panel--right .de-tabs")
+          const panel = document.querySelector(".de-panel--right")
+          if (!strip || !panel) return null
+          const edge = strip.getBoundingClientRect()
+          return {
+            inspector: Math.round(panel.getBoundingClientRect().width),
+            strip: [strip.scrollWidth, strip.clientWidth],
+            tabs: Array.from(strip.querySelectorAll(".de-tab")).map((tab) => {
+              const box = tab.getBoundingClientRect()
+              const label = tab.querySelector(".de-tab-label") ?? tab
+              return {
+                name: tab.textContent.trim(),
+                inside: box.width > 0 && box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5,
+                whole: label.scrollWidth <= label.clientWidth && tab.scrollWidth <= tab.clientWidth,
+                ellipsis: getComputedStyle(label).textOverflow === "ellipsis",
+              }
+            }),
+          }
+        })
+      const settled = (now) => now && now.tabs.length === 3 && Math.abs(now.inspector - Math.round(PANE * 0.38)) <= 1
+      const strip = await until(tabsRead, settled, `load ${load + 1}: the inspector never settled at ${Math.round(PANE * 0.38)}px`)
+      const cut = strip.tabs.filter((tab) => !tab.inside || !tab.whole).map((tab) => tab.name)
+      if (cut.length || strip.strip[0] > strip.strip[1]) {
+        throw new Fail(`load ${load + 1}: at a ${strip.inspector}px inspector the tab strip measures ${strip.strip.join("/")} and cuts ${cut.join(", ") || "nothing"}`)
+      }
+      await inner.evaluate(() => {
+        document.querySelector(".de-panel--right #de-tab-annotations").dataset.deCount = "12"
+      })
+      await sleep(100)
+      const counted = await tabsRead()
+      await inner.evaluate(() => {
+        delete document.querySelector(".de-panel--right #de-tab-annotations").dataset.deCount
+      })
+      const lost = counted.tabs.filter((tab) =>
+        !tab.inside || (!tab.whole && (tab.name !== "Design system" || !tab.ellipsis))
+      ).map((tab) => tab.name)
+      if (lost.length || counted.strip[0] > counted.strip[1]) {
+        throw new Fail(`load ${load + 1}: with a count of 12 the tab strip measures ${counted.strip.join("/")} and cuts ${lost.join(", ")}`)
+      }
       if (load === 0) await snap(page, "narrow-load-1")
       if (load < 2) {
         // The same document again, as a page that reloads itself does.
@@ -902,7 +955,7 @@ async function main() {
         })
       }
     }
-    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads and in all ${frames} painted frames`
+    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads and in all ${frames} painted frames; the three tabs whole at a ${Math.round(PANE * 0.38)}px inspector`
   })
 
   await run("late-host", async (page) => {
