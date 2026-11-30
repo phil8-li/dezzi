@@ -15,9 +15,9 @@
  */
 
 /*
- * The browser half of `chrome.dockedPanel`: the shell writes the offset. The
- * width property is the vendor patch's (`runtime/vendor-patch.mjs` reads it
- * from the server config), so the overlay neither reads nor carries it.
+ * `chrome.dockedPanel`: the shell writes its right-hand inset to this CSS
+ * variable. It is the whole key now; the vendor patch no longer publishes a
+ * docked panel's width.
  */
 interface DockedPanelConfig {
   offsetVar: string

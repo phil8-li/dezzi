@@ -192,6 +192,15 @@ release announcement.
   from the Libraries section, the routes `/source/insert`, `/source/remove` and
   `/angular/apply`, the `tailwind.version` and `app.openQuery` config keys, and
   twelve one-off review tools under `tools/`.
+- The vendor engine no longer writes source: its socket refuses `commitBatch`,
+  `updateProperty`, `updateProperties`, `updateText`, `reorder`, `undo` and
+  `revertChanges` from any client, and `getSiblings` is answered by
+  DesignLayer's own parser, so jscodeshift never loads. Eight dead overlay
+  splices went with it, and `chrome.dockedPanel` keeps only `offsetVar` (the
+  width variable and the panel geometry keys did nothing visible; a config that
+  still sets them gets one line at start naming them). `fileStat` and
+  `discoverFile` pass the same source gate as `getSiblings`, and a
+  `discoverFile` name must be a plain identifier.
 
 ### Fixed
 

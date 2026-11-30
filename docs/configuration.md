@@ -263,9 +263,9 @@ the browser prelude; manifest and stylesheet paths remain server-side.
 If your app renders a dev-only GUI, list its selectors in
 `chrome.trustedSelectors` so the editor treats it as furniture rather than as
 something you meant to restyle. `chrome.dockedPanel` goes one step further and
-keeps the editor's inspector beside that panel instead of on top of it: the
-editor publishes the panel's width and its own offset as two CSS variables, and
-your stylesheet reads them to make room.
+keeps your panel clear of the editor's right-hand panel: the editor writes its
+inset there (a negative px value) to one CSS variable, and your stylesheet
+reads it to make room.
 
 ```css
 /* only if you set chrome.dockedPanel */
@@ -274,7 +274,7 @@ your stylesheet reads them to make room.
 }
 ```
 
-Both variable names are configurable. Leave the whole `chrome` block out if you
+The variable name is configurable (`chrome.dockedPanel.offsetVar`). Leave the whole `chrome` block out if you
 have no dev GUI — an empty selector list is legal and correct.
 
 ## Passes

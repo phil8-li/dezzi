@@ -15,9 +15,10 @@
  *
  * Arranging used to send the engine's `reorder`, which rewrote the file on the
  * spot. It writes a note now, like every other direct edit, and the agent
- * moves the element in source. The sibling lines still come from the engine's
- * `getSiblings`: they are how a move with nowhere to go is told apart from one
- * that has somewhere.
+ * moves the element in source. The sibling lines still come from the engine
+ * socket's `getSiblings`, which the launcher answers from `@babel/parser`
+ * (runtime/launcher.mjs): they are how a move with nowhere to go is told apart
+ * from one that has somewhere.
  */
 
 import { getResolver, type LayerBridge } from "./resolve"
@@ -91,7 +92,7 @@ export function arrangeRef(bridge: ArrangeBridge, element: Element): ArrangeRef 
  *
  * ── One request on the wire per bridge ─────────────────────────────────────
  *
- * The vendor server answers `getSiblings` synchronously and in request order,
+ * The launcher answers `getSiblings` synchronously and in request order,
  * and its `siblingsList` carries no correlation id. So a reply can only be
  * matched to a request by position: we keep exactly one request of ours on the
  * wire, give the next reply to it, and only then send the next queued one.

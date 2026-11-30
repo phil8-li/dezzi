@@ -30,10 +30,10 @@ export interface RewriteElementInfo {
 
 /**
  * Subset of the vendor store we rely on: the editor mirrors its own tool into
- * the vendor's once, at install. The patched store carries more (the pending
- * operations a commit would send, and the members `runtime/vendor-patch.mjs`
- * adds), but nothing in the editor writes source any more, so none of it is
- * typed here.
+ * the vendor's once, at install. The bridge hands over the vendor's own store
+ * namespace, which carries more (the pending operations a commit would send),
+ * but nothing in the editor writes source through it, and the launcher refuses
+ * every write verb on the socket, so none of it is typed here.
  */
 export interface RewriteStore {
   setActiveTool(tool: string): void
@@ -132,10 +132,10 @@ function withAngularElementInfo(bridge: RewriteBridge): RewriteBridge {
  * swap total: there is no path left that can paint the old toast by accident.
  *
  * `Object.create` rather than a spread, so the vendor's bridge stays the
- * prototype: it defines some members (`tokens`) as getters over live values,
- * and a prototype link keeps any such member live where a spread would freeze
- * it at boot. Nothing in the editor reads `tokens` today, which is why the
- * Angular wrapper above can spread; this one keeps the safer shape for free.
+ * prototype: should it ever define a member as a getter over a live value,
+ * a prototype link keeps it live where a spread would freeze it at boot. It
+ * has none today, which is why the Angular wrapper above can spread; this one
+ * keeps the safer shape for free.
  */
 function withEditorToast(bridge: RewriteBridge): RewriteBridge {
   const wrapped: RewriteBridge = Object.create(bridge)

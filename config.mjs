@@ -90,16 +90,10 @@ export const DEFAULT_CONFIG = {
     // host's dev GUI. An empty list is legal — `closest("")` throws, so the
     // patch guards on the empty string rather than calling it.
     trustedSelectors: [],
+    // The CSS variable the shell writes its right-hand inset to, so a host's
+    // own docked dev panel can move aside (src/shell/shell.ts).
     dockedPanel: {
-      selector: "",
-      fallbackSelector: "",
-      chromeSelectors: [],
       offsetVar: "--designlayer-docked-panel-offset",
-      widthVar: "--designlayer-docked-panel-width",
-      minWidth: 260,
-      maxWidth: 380,
-      gap: 12,
-      edgeGap: 8,
     },
   },
   // Other people's dev-time browser tooling, loaded beside the editor rather
@@ -209,6 +203,20 @@ function merge(base, override) {
 
 /** Longer than this and the name no longer fits a menu row beside its peers. */
 const PASS_NAME_MAX = 40
+
+/**
+ * `chrome.dockedPanel` with only the key the shell still reads. The overlay's
+ * docked-panel sizing went with its dead splices, so `selector`, `widthVar`,
+ * `minWidth` and the rest do nothing now; one line says so, because a host
+ * that still sets them would otherwise see its panel stop moving and no reason.
+ */
+export function resolveDockedPanel(value, merged, warn = (line) => console.warn(line)) {
+  const ignored = isPlainObject(value) ? Object.keys(value).filter((key) => key !== "offsetVar") : []
+  if (ignored.length) {
+    warn(`[designlayer] chrome.dockedPanel reads only offsetVar now; ignored ${ignored.join(", ")}`)
+  }
+  return Object.freeze({ offsetVar: merged.offsetVar })
+}
 
 /**
  * `passes`, checked entry by entry. A bad entry is dropped and named in one
@@ -549,10 +557,7 @@ export function resolveConfig(raw = {}, { configPath = null, cwd = process.cwd()
       // project whose page it lands on has never heard of it.
       trustedSelectors,
       trustedSelector: trustedSelectors.join(","),
-      dockedPanel: Object.freeze({
-        ...merged.chrome.dockedPanel,
-        chromeSelector: merged.chrome.dockedPanel.chromeSelectors.join(","),
-      }),
+      dockedPanel: resolveDockedPanel(raw.chrome?.dockedPanel, merged.chrome.dockedPanel),
     }),
     tailwind,
     designSystem,
@@ -681,7 +686,6 @@ export function browserPrelude(config, runtime = {}) {
       trustedSelector: config.chrome.trustedSelector,
       dockedPanel: {
         offsetVar: config.chrome.dockedPanel.offsetVar,
-        widthVar: config.chrome.dockedPanel.widthVar,
       },
     },
     tailwind: config.tailwind,

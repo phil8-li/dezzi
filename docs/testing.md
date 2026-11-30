@@ -54,14 +54,12 @@ resolving a catalog, aliases, and inspector rows. It never reads the repository
 the package sits in.
 
 The standalone test packs the package, installs it into a throwaway
-config-free Next app, and checks the isolated proxy and the vendor engine's
-write protocol in both the App and Pages Routers. It reads the Next and React
-versions from the host app, so it needs one. `node test/ui-change-cases.mjs`
-without `--offline` drives the same protocol against a running editor. No
-editor surface sends that protocol now; the two suites pin it for the vendor
-patch. The live levels use throwaway fixtures and restore the one real
-component they touch byte for byte. Ports and the API prefix come from the
-launcher's `endpoint.json`.
+config-free Next app, and checks the isolated proxy in both the App and Pages
+Routers, and that the engine socket refuses a `commitBatch` and leaves the file
+unchanged. It reads the Next and React versions from the host app, so it needs
+one. `node test/ui-change-cases.mjs` without `--offline` checks a running
+editor's route and socket handshake guards. Ports and the API prefix come from
+the launcher's `endpoint.json`.
 
 ### Agent runs
 

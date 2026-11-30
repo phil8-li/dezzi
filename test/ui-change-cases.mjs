@@ -1,19 +1,17 @@
 /**
  * End-to-end UI-change cases for DesignLayer.
  *
- * Level 1 checks the CSS -> Tailwind translation in isolation. Level 2 drives
- * the real engine over its WebSocket protocol against throwaway fixtures. Level
- * 3 does the same against a real app component and restores it byte-for-byte.
- *
- * Every case that touches a file snapshots it first and restores in a `finally`,
- * so a failure mid-run still leaves the tree exactly as it was found. Run with
- * `node cli.mjs --dev` while `node cli.mjs --dev` is up.
+ * Level 1 checks the CSS -> Tailwind translation in isolation. Levels 4 and 5
+ * check a running editor's route guards and its engine socket's handshake
+ * guard; run them while `node cli.mjs --dev` is up. (Levels 2 and 3 drove the
+ * vendor's source-write protocol; the launcher refuses it now, which
+ * test/siblings-cases.mjs pins, so they are gone and the numbering is kept.)
  *
  * Ports are read from the running launcher's `endpoint.json`, never assumed:
  * the vendor abandons 3456/3457 the moment either is busy, and a hardcoded port
  * turns every level below 1 into a silent skip.
  *
- * Usage: node designlayer/test/ui-change-cases.mjs [--offline] [--keep] [--config <path>]
+ * Usage: node designlayer/test/ui-change-cases.mjs [--offline] [--config <path>]
  */
 
 import assert from "node:assert/strict"
@@ -24,8 +22,7 @@ import { WebSocket } from "ws"
 import { loadConfig } from "../config.mjs"
 
 import { PACKAGE_DIR } from "./host.mjs"
-const FIXTURE_DIR = path.join(PACKAGE_DIR, "test/.fixtures")
-const KEEP = process.argv.includes("--keep")
+
 const OFFLINE = process.argv.includes("--offline")
 
 const configFlag = process.argv.indexOf("--config")
@@ -48,17 +45,6 @@ function endpoint() {
 const ENDPOINT = endpoint()
 const WS_URL = ENDPOINT.wsUrl
 const API = ENDPOINT.apiBase
-
-/**
- * Where Level 3 looks for a real component. A host declares its own roots; the
- * conventional `src/` keeps the case useful for a host that declares none.
- */
-function sourceRoots() {
-  const declared = config.source.roots.filter((dir) => fs.existsSync(dir))
-  if (declared.length > 0) return declared
-  const conventional = path.join(config.projectRoot, "src")
-  return fs.existsSync(conventional) ? [conventional] : []
-}
 
 let passed = 0
 let failed = 0
@@ -216,331 +202,6 @@ async function translationCases() {
   })
 }
 
-// ── engine transport ───────────────────────────────────────────────────────
-
-function connect() {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(WS_URL)
-    const timer = setTimeout(() => {
-      socket.terminate()
-      reject(new Error(`no engine on ${WS_URL} — start it with \`node cli.mjs --dev\``))
-    }, 4000)
-    socket.on("open", () => {
-      clearTimeout(timer)
-      resolve(socket)
-    })
-    socket.on("error", (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
-  })
-}
-
-function request(socket, message, expected) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`timed out waiting for ${expected}`)),
-      8000
-    )
-    const onMessage = (data) => {
-      let parsed
-      try {
-        parsed = JSON.parse(String(data))
-      } catch {
-        return
-      }
-      if (parsed.type !== expected) return
-      clearTimeout(timer)
-      socket.off("message", onMessage)
-      resolve(parsed)
-    }
-    socket.on("message", onMessage)
-    socket.send(JSON.stringify(message))
-  })
-}
-
-/** Runs `fn` with a file snapshotted, restoring the exact bytes afterwards. */
-async function withRestored(filePath, fn) {
-  const existed = fs.existsSync(filePath)
-  const original = existed ? fs.readFileSync(filePath) : null
-  try {
-    return await fn()
-  } finally {
-    if (KEEP) return
-    if (existed) fs.writeFileSync(filePath, original)
-    else fs.rmSync(filePath, { force: true })
-  }
-}
-
-const FIXTURE = `export function Fixture() {
-  return (
-    <div className="flex gap-2 p-4">
-      <span className="text-sm text-gray-500">Plain string</span>
-      <button className={\`rounded px-3 \${active ? "bg-blue-500" : ""}\`}>Template</button>
-    </div>
-  )
-}
-`
-
-async function engineCases(socket) {
-  console.log("\nLevel 2 — source writes against throwaway fixtures")
-  fs.mkdirSync(FIXTURE_DIR, { recursive: true })
-  const fixture = path.join(FIXTURE_DIR, "fixture.tsx")
-
-  await withRestored(fixture, async () => {
-    fs.writeFileSync(fixture, FIXTURE)
-
-    await checkAsync("replaces a utility in a plain string className", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: fixture,
-              line: 3,
-              col: 5,
-              tagName: "div",
-              className: "flex gap-2 p-4",
-              updates: [
-                { tailwindPrefix: "gap", tailwindToken: "6", value: "24px" },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      const after = fs.readFileSync(fixture, "utf8")
-      assert.match(after, /className="flex gap-6 p-4"/)
-      assert.doesNotMatch(after, /gap-2/)
-    })
-
-    await checkAsync("adds a utility that was not present", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: fixture,
-              line: 4,
-              col: 7,
-              tagName: "span",
-              className: "text-sm text-gray-500",
-              updates: [
-                {
-                  tailwindPrefix: "opacity",
-                  tailwindToken: null,
-                  value: "0.5",
-                },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      assert.match(fs.readFileSync(fixture, "utf8"), /opacity-\[0\.5\]/)
-    })
-
-    await checkAsync("font-size does not clobber the text colour", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: fixture,
-              line: 4,
-              col: 7,
-              tagName: "span",
-              className: "text-sm text-gray-500",
-              updates: [
-                {
-                  tailwindPrefix: "text",
-                  tailwindToken: "lg",
-                  value: "18px",
-                  classPattern:
-                    "^text-(\\[[^\\]]*(px|rem|em|ch|%)\\]|xs|sm|base|lg|[2-9]?xl)$",
-                },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      const after = fs.readFileSync(fixture, "utf8")
-      assert.match(after, /text-lg/)
-      assert.match(after, /text-gray-500/, "colour class must survive a size edit")
-    })
-
-    await checkAsync("writes into a template-literal className", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: fixture,
-              line: 5,
-              col: 7,
-              tagName: "button",
-              updates: [
-                { tailwindPrefix: "px", tailwindToken: "6", value: "24px" },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      assert.match(fs.readFileSync(fixture, "utf8"), /px-6/)
-    })
-
-    await checkAsync("removes an exact utility with an empty standalone replacement", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: fixture,
-              line: 4,
-              col: 7,
-              tagName: "span",
-              className: "text-lg text-gray-500 opacity-[0.5]",
-              updates: [
-                {
-                  tailwindPrefix: "text-gray-500",
-                  tailwindToken: "",
-                  value: "",
-                  standalone: true,
-                  classPattern: "^text-gray-500$",
-                },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      const after = fs.readFileSync(fixture, "utf8")
-      assert.doesNotMatch(after, /text-gray-500/)
-      assert.match(after, /text-lg/)
-    })
-
-    await checkAsync("rejects a path outside the project root", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "updateProperties",
-          filePath: "/etc/hosts",
-          lineNumber: 1,
-          columnNumber: 1,
-          updates: [{ tailwindPrefix: "p", tailwindToken: "4", value: "16px" }],
-        },
-        "updatePropertyComplete"
-      )
-      assert.equal(result.success, false)
-    })
-  })
-
-  if (!KEEP) fs.rmSync(FIXTURE_DIR, { recursive: true, force: true })
-}
-
-// ── Level 3: a real component, restored byte-for-byte ──────────────────────
-
-/** First JSX element in the tree with an editable plain-string className. */
-function findEditableJsx(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-    a.name.localeCompare(b.name)
-  )) {
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      const nested = findEditableJsx(full)
-      if (nested) return nested
-      continue
-    }
-    if (!entry.name.endsWith(".tsx")) continue
-
-    const source = fs.readFileSync(full, "utf8")
-    const match = /<([a-z]+) className="([^"{}]*\bp[xy]?-\d\b[^"{}]*)"/.exec(source)
-    if (!match) continue
-
-    const upTo = source.slice(0, match.index)
-    return {
-      target: full,
-      match: { tagName: match[1], className: match[2] },
-      line: upTo.split("\n").length,
-      // jscodeshift columns are 0-based from the start of the line.
-      col: match.index - (upTo.lastIndexOf("\n") + 1),
-    }
-  }
-  return null
-}
-
-async function realComponentCase(socket) {
-  console.log("\nLevel 3 — real app component, restored byte-for-byte")
-  // Any real component with a plain-string className will do; searching for one
-  // keeps the case working as the app is refactored.
-  const roots = sourceRoots()
-  let found = null
-  for (const root of roots) {
-    found = findEditableJsx(root)
-    if (found) break
-  }
-  if (!found) {
-    const where = roots.length > 0 ? roots.join(", ") : "no configured source roots"
-    console.log(`  skip (no plain-string utility className found in ${where})`)
-    return
-  }
-
-  const { target, match, line, col } = found
-  const before = fs.readFileSync(target)
-
-  await withRestored(target, async () => {
-    await checkAsync("edits a real component and reverts to identical bytes", async () => {
-      const result = await request(
-        socket,
-        {
-          type: "commitBatch",
-          operations: [
-            {
-              op: "updateClass",
-              file: target,
-              line,
-              col,
-              tagName: match.tagName,
-              className: match.className,
-              updates: [
-                { tailwindPrefix: "opacity", tailwindToken: "50", value: "0.5" },
-              ],
-            },
-          ],
-        },
-        "commitBatchComplete"
-      )
-      assert.equal(result.success, true, JSON.stringify(result.results ?? result))
-      assert.notEqual(
-        fs.readFileSync(target).toString("utf8"),
-        before.toString("utf8"),
-        "the engine reported success but the file did not change"
-      )
-    })
-  })
-
-  check("real component is byte-identical after revert", () => {
-    assert.equal(Buffer.compare(fs.readFileSync(target), before), 0)
-  })
-}
-
 // ── Level 4: server route guards ───────────────────────────────────────────
 
 /**
@@ -644,11 +305,11 @@ async function serverGuardCases() {
 }
 
 /**
- * The WebSocket carries `updateProperty` / `updateText` / `commitBatch`, all of
- * which write project source. Browsers do not apply the same-origin policy to
- * WebSockets, so without an origin check at the handshake any page in any tab
- * could open this socket and rewrite the project. Binding to loopback is not a
- * defence: the victim's own browser is on loopback.
+ * The WebSocket reads project files for the page (`getSiblings`, `fileStat`).
+ * Browsers do not apply the same-origin policy to WebSockets, so without an
+ * origin check at the handshake any page in any tab could open this socket and
+ * read the project. Binding to loopback is not a defence: the victim's own
+ * browser is on loopback. (Its write verbs are refused for every client.)
  */
 async function socketOriginCases() {
   console.log("\nLevel 5 — WebSocket handshake guard")
@@ -695,32 +356,12 @@ console.log(`Engine: ${WS_URL} — API: ${API}`)
 
 await translationCases()
 
-let socket
-if (!OFFLINE) {
-  try {
-    socket = await connect()
-  } catch (error) {
-    console.log(`\nLevel 2/3 skipped — ${error.message}`)
-  }
-} else {
-  console.log("\nLevel 2–5 skipped — --offline")
-}
-
-if (socket) {
-  try {
-    await engineCases(socket)
-    await realComponentCase(socket)
-  } finally {
-    socket.close()
-  }
-}
+if (OFFLINE) console.log("\nLevels 4–5 skipped — --offline")
 
 if (!OFFLINE) await serverGuardCases()
-// After the engine socket is closed: the vendor serves one client at a time, so
-// probing the handshake while the editor's own socket is attached would displace
-// it and leave the open page silently disconnected.
+// The vendor serves one client at a time, so probing the handshake displaces
+// the editor's own socket: run this against an editor with no page open.
 if (!OFFLINE) await socketOriginCases()
 
 console.log(`\n${passed} passed, ${failed} failed`)
-if (KEEP) console.log("--keep: fixtures and edits were NOT reverted")
 process.exit(failed === 0 ? 0 : 1)

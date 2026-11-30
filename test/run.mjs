@@ -56,7 +56,7 @@ const SUITE_DIRS = ["test", "desktop/mac/test"]
 const EXTRA = ["tools/motion-budget.mjs"]
 
 const ARGS = {
-  // Levels 2-5 drive a live editor on 3456/3457; `npm test` must not.
+  // Levels 4-5 drive a live editor on 3456/3457; `npm test` must not.
   "test/ui-change-cases": ["--offline"],
 }
 
@@ -68,7 +68,7 @@ const EXCLUDED = {
 // Checked by reading each suite: servers listen on port 0, fixtures live in
 // mkdtemp folders, and HOME (when touched) is a temp folder. Left out on
 // purpose: bundle-freshness (rebuilds and stubs dist/), start-screen (binds
-// 3455, scans machine ports, real HOME), ui-change (writes test/.fixtures),
+// 3455, scans machine ports, real HOME), ui-change (Levels 4-5 need a live editor),
 // icon-set and options (fixed folders under test/), cli, dev-flow, mcp-app,
 // mcp-hub, multi-editor, zero-config (free-port races, real HOME), updater
 // (git and builds in clones), desk (fixed sleeps against timers), the
@@ -133,7 +133,7 @@ const PARALLEL_SAFE = new Set([
   "test/token-binding-cases", "test/toolbar-cases", "test/tooltip-cases",
   "test/unified-marker-cases", "test/variant-cases",
   "test/variant-client-cases", "test/vendor-chrome-cases",
-  "test/vendor-server-patch-cases", "tools/motion-budget",
+  "test/vendor-patch-cases", "test/siblings-cases", "tools/motion-budget",
 ])
 
 const FAIL_TAIL = 80

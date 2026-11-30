@@ -1,19 +1,20 @@
 /**
- * Keeps jscodeshift out of the launch, and loads it on its first use.
+ * Keeps jscodeshift out of the launch, and out of the process.
  *
  * The vendor's `transform.js` imports jscodeshift at module scope, and its
  * `server.js` imports `transform.js` the same way, so every launch built
  * jscodeshift, recast, ast-types and their parsers before the proxy could bind:
- * ~20ms of a ~100ms launch, measured, spent on an engine that is only needed
- * when the vendor writes a change to source, which the editor no longer asks
- * it to do (edits are notes for the agent).
+ * ~20ms of a ~100ms launch, measured. Nothing calls it any more: the launcher
+ * refuses the vendor's write verbs and answers `getSiblings`, its last reader,
+ * from `@babel/parser` (runtime/launcher.mjs `routeEngineMessage`). It stays
+ * installed only because the vendor package depends on it.
  *
  * The package stays untouched on disk. While the vendor's modules load, a
  * resolve hook answers `transform.js`'s `import jscodeshift` with a stand-in:
  * a proxy whose every use — `jscodeshift.withParser(…)` is the only one there
- * is, always inside a function — requires the real module and forwards to it.
- * `require` returns the same instance to everyone, so a patch made on the real
- * module is the module the vendor uses.
+ * is, always inside a function — would require the real module and forward to
+ * it. The proxy stays as the fallback for a vendor call this package missed,
+ * so such a call degrades to a slow first use rather than a crash.
  *
  * `module.registerHooks` is Node 22.15/23.5 and later; on an older Node this
  * does nothing and jscodeshift loads with the vendor, as it always did.
