@@ -2672,10 +2672,12 @@ check("each setting's hint opens on hover of its label, with no help dot", () =>
   seedTab()
   const pane = sections().at(-1)
   assert.equal(pane.querySelector(".de-ann-help"), null, "a help dot is still drawn")
-  // Six rows; Agent may shows only while Send to names an agent.
+  // Seven rows (Send all when a note is saved is roadmap D7); Agent
+  // may shows only while Send to names an agent, and the D7 row only while
+  // Send to agent is offered.
   const rows = Array.from(pane.querySelectorAll(".de-ann-setting"))
-  assert.equal(rows.length, 6, "expected six settings")
-  assert.equal(rows.filter((row) => !row.hidden).length, 5, "expected five settings in view with no agent picked")
+  assert.equal(rows.length, 7, "expected seven settings")
+  assert.equal(rows.filter((row) => !row.hidden).length, 5, "expected five settings in view with no agent")
   for (const row of rows) {
     const label = row.querySelector(".de-ann-setting-label")
     // The detail row's control is a menu, described the same way a switch is.

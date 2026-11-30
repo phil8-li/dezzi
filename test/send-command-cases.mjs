@@ -84,7 +84,7 @@ const bundled = await build({
       export { resetSendForTest, sendState, canSend, noAgentMessage, handOver } from "./src/annotations/handover"
       export { noteMcpAgent, resetAgentRunForTest } from "./src/annotations/agent-run"
       export { resetChangeStatesForTest } from "./src/annotations/change-state"
-      export { addAnnotation, annotations, resetAnnotationsForTest } from "./src/annotations/store"
+      export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { edits, resetJournalForTest } from "./src/annotations/journal"
       export { pinNote } from "./src/annotations/actions"
       export { outboxNumbers } from "./src/annotations/output"
@@ -467,6 +467,133 @@ await check("the chord is spelled for aria-keyshortcuts per platform, off the on
   assert.equal(editor.ariaKeys("notes.send", true), "Meta+Enter")
   assert.equal(editor.ariaKeys("notes.send", false), "Control+Enter")
   assert.equal(editor.ariaKeys("no.such.command", true), "")
+})
+
+/*
+ * Roadmap D7, built on the study's reading; Phil decides. One settings row,
+ * "Send all when a note is saved", off by default: on, a note saved in the
+ * composer goes out as a press of Send to agent would, once.
+ */
+console.log("\nSend all when a note is saved (D7)")
+
+const saveNote = (box) =>
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Save note")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+
+await check("with the setting on, saving a note sends it once and stamps it; off, nothing sends", async () => {
+  reset()
+  assert.equal(editor.annotationSettings().sendOnSave, false, "the setting is on by default")
+  saveNote(composeOn(lede, "Off: only saved"))
+  await settle()
+  assert.equal(editor.annotations().length, 1)
+  assert.equal(sends().length, 0, "the setting off still sent")
+
+  reset()
+  editor.updateSettings({ sendOnSave: true })
+  saveNote(composeOn(lede, "Shorter lede"))
+  await settle()
+  assert.equal(sends().length, 1, "Save note with the setting on sent nothing, or sent twice")
+  assert.match(sends()[0].body.brief, /Shorter lede/)
+  assert.equal(editor.annotations()[0].sentIn, "chg-send-1", "the note was not stamped with the change")
+  assert.ok(toasts.includes("Queued for your agent."), `no receipt: ${toasts.join(" | ")}`)
+  // Enter saves too, and the next note goes alone: the first is settled.
+  tick()
+  composeOn(tag, "Bolder tag").querySelector("textarea").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+  await settle()
+  assert.equal(sends().length, 2, "Enter with the setting on did not send")
+  assert.match(sends()[1].body.brief, /Bolder tag/)
+  // ⌘↵ already sends: with the setting on it still sends once, not twice.
+  tick()
+  ctrlEnter(composeOn(button, "Rounder button").querySelector("textarea"))
+  await settle()
+  assert.equal(sends().length, 3, "Ctrl+Enter with the setting on sent twice or not at all")
+  assert.ok(!toasts.includes("Nothing new to send."), toasts.join(" | "))
+  editor.setState({ annotating: false })
+})
+
+await check("with no agent, the setting sends nothing", async () => {
+  reset({ agent: false })
+  editor.updateSettings({ sendOnSave: true })
+  saveNote(composeOn(lede, "Shorter lede"))
+  await settle()
+  assert.equal(editor.annotations().length, 1, "the note was not saved")
+  assert.equal(sends().length, 0)
+  assert.equal(editor.annotations()[0].sentIn, undefined, "the note was stamped sent")
+  // Send is not offered with nobody to send to, so a save says nothing either.
+  assert.deepEqual(toasts, [])
+  editor.setState({ annotating: false })
+})
+
+const SEND_ON_SAVE = "Send all when a note is saved"
+const SEND_ON_SAVE_HINT = "Saving a note sends every open note and edit, as Send to agent does."
+const sendOnSaveRow = (tab) =>
+  Array.from(tab.node.querySelectorAll(".de-ann-setting-group > .de-ann-setting")).find(
+    (row) => row.querySelector(".de-ann-setting-label")?.textContent === SEND_ON_SAVE
+  )
+
+await check("the Changes tab's settings group has the row, off by default, after Send to's rows", async () => {
+  reset()
+  const tab = editor.annotationsTab(context)
+  tab.update()
+  const rows = Array.from(tab.node.querySelectorAll(".de-ann-setting-group > .de-ann-setting"))
+  const labels = rows.map((row) => row.querySelector(".de-ann-setting-label")?.textContent)
+  // The label promises what the switch does: a save sends every open note and
+  // edit, as Send to agent does, not only the note just saved (review M2).
+  const at = labels.indexOf(SEND_ON_SAVE)
+  assert.ok(at > labels.indexOf("Send to"), `row missing or misplaced: ${labels.join(", ")}`)
+  const label = rows[at].querySelector(".de-ann-setting-label")
+  assert.equal(label.getAttribute("data-de-tip"), SEND_ON_SAVE_HINT)
+  const toggle = rows[at].querySelector('[role="switch"]')
+  assert.equal(toggle.getAttribute("aria-checked"), "false")
+  assert.equal(toggle.getAttribute("aria-label"), SEND_ON_SAVE)
+  assert.equal(toggle.getAttribute("aria-description"), SEND_ON_SAVE_HINT)
+  toggle.click()
+  assert.equal(editor.annotationSettings().sendOnSave, true)
+  tab.update()
+  assert.equal(toggle.getAttribute("aria-checked"), "true")
+  // A setting, not a second send button: the switch is the row's only control.
+  assert.deepEqual(Array.from(rows[at].querySelectorAll("button")), [toggle])
+  tab.node.remove()
+})
+
+await check("the row hides while Send to agent is not offered, as Agent may hides off an agent", async () => {
+  reset({ agent: false })
+  // A note on the list, so the action row is on the tab.
+  saveNote(composeOn(lede, "Shorter lede"))
+  editor.setState({ annotating: false })
+  const tab = editor.annotationsTab(context)
+  tab.update()
+  // The action row's one primary button is Send to agent.
+  const primaries = tab.node.querySelectorAll(".de-ann-actions .de-button--primary")
+  assert.equal(primaries.length, 1)
+  const send = primaries[0]
+  assert.equal(send.hidden, true, "Send to agent is offered with nobody to send to")
+  const row = sendOnSaveRow(tab)
+  assert.ok(row, "the row is gone from the group")
+  assert.equal(row.hidden, true, "the switch is offered while a save could send nothing")
+  // An agent arrives: Send is offered, and so is the row.
+  editor.noteMcpAgent()
+  tab.update()
+  assert.equal(send.hidden, false)
+  assert.equal(row.hidden, false, "the row stays hidden with Send offered")
+  tab.node.remove()
+})
+
+await check("a setting's name ellipsizes rather than clipping in a narrow panel", async () => {
+  reset()
+  const tab = editor.annotationsTab(context)
+  tab.update()
+  // text-overflow does not reach a flex container's bare text, so the words
+  // sit in their own box, and that box carries the ellipsis.
+  const name = sendOnSaveRow(tab).querySelector(".de-ann-setting-label > .de-ann-setting-name")
+  assert.ok(name, "the label's words have no box of their own to ellipsize")
+  assert.equal(name.textContent, SEND_ON_SAVE)
+  const rule = /\.de-ann-setting-name \{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.match(rule, /text-overflow: ellipsis/)
+  assert.match(rule, /overflow: hidden/)
+  assert.match(rule, /min-width: 0/)
+  tab.node.remove()
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

@@ -312,6 +312,18 @@ export function sendNow(options: { apiBase: string; toast: Toast }): Promise<Han
   return handOver(options)
 }
 
+/**
+ * The composer saved a note: with **Send all when a note is saved** on, it goes
+ * now, as a press of Send to agent would (`sendNow`, so the same refusals, the
+ * same receipts, the same count). Silent when nothing can go: with nobody to
+ * send to Send is not offered, so the note stays open on the list, which is
+ * what a person who could not press Send would have. Null when nothing was sent.
+ */
+export function sendSavedNote(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> | null {
+  if (!annotationSettings().sendOnSave) return null
+  return sendNow(options)
+}
+
 /** What ⌘↵ says when there is nobody to send to. */
 export function noAgentMessage(): string {
   const copy = shortcutText("notes.copy")

@@ -426,6 +426,14 @@ function seedPhase2(scene, target) {
     if (scene === "policy") updateSettings({ sendTarget: "agent:cloudcode", agentPolicy: "edits" })
     return scene === "send-menu" ? ["menu"] : []
   }
+  // Roadmap D7: the settings group with Send all when a note is saved on.
+  // An agent attached, because the row shows only while Send to agent does.
+  if (scene === "send-on-save") {
+    seedOutbox(target)
+    noteMcpAgent()
+    updateSettings({ sendOnSave: true })
+    return []
+  }
   // The action row in each label state.
   if (scene === "actions-send") {
     seedOutbox(target)

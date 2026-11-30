@@ -91,6 +91,11 @@ release announcement.
   editor, and `get_selection` returns the selected element in every agent. The
   element the designer selects is attached to their next message. See
   [docs/agent-handoff.md](docs/agent-handoff.md#the-editor-beside-the-chat).
+- A saved note can go to the agent at once. Turn on **Send all when a
+  note is saved** in the Changes tab's settings, and saving a note does what
+  **Send to agent** does: it sends every open note and edit. It is off by
+  default and shows only while **Send to agent** is offered. Roadmap D7, built
+  on the study's reading; Phil decides.
 
 - The run card shows what the agent changed. Its log opens with where the
   agent worked ("app · main · +12 −3": the repository, the branch, and the
