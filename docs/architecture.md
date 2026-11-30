@@ -4,7 +4,12 @@
 
 - **Your component source**, never for a Design panel edit: those become notes
   that your coding agent makes in code. Only an explicit write such as a lint
-  fix or a saved control default reaches a file, and only for files
+  fix, a saved control default, or **Undo** on an agent run reaches a file.
+  Undo puts back the files changed during the run (your own saves meanwhile
+  included) and deletes the files the run created, only on your click and only
+  inside the project. A file changed after the run ended is left as it is and
+  named; **Undo the rest** puts back the others (`runtime/run-checkpoint.mjs`).
+  The lint fix and the control default write only files
   that pass both the extension allowlist and a denylist you cannot widen
   (`.env*`, `*.config.*`, `node_modules`, `.git`). If `source.roots` is set,
   files outside those roots are refused as well. Lint fixes run one at a time,
@@ -22,6 +27,12 @@
   ticket an agent's panel shows an editor (see
   [The agent's panel](#the-agents-panel)). One small file that only you can
   read, made the first time a panel is opened.
+- **`~/.local/state/designlayer/runs/<run>/`** — the checkpoint of an agent run
+  DesignLayer started: the pre-run bytes of each file the run changed, kept so
+  **Undo** can put them back. While a run is saved, git writes a scratch index
+  and objects under the system temp folder (`designlayer-checkpoint-*`,
+  `designlayer-snapshot-*`), removed when the run ends; Undo writes each file
+  back through a temporary file beside it.
 - **`~/.local/state/designlayer/hub-tokens.json`** — the start screen's token
   for each editor it started, bound to that editor's project folder, so an
   editor rejoins after the start screen restarts. Mode 0600; an entry goes when

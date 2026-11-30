@@ -17,8 +17,10 @@ A visual editor that proxies a running React or Angular dev server, injects an
 editor overlay, and turns each edit into a plain-language note. It serves MCP so
 a coding agent receives the notes and makes the changes in the host app's
 source. It is also an MCP App: an agent that shows MCP apps opens the editor in
-a panel beside its chat. DesignLayer itself writes only a lint fix and a saved
-control default.
+a panel beside its chat. DesignLayer itself writes only a lint fix, a saved
+control default, and the Undo of an agent run it started: on the person's
+click, Undo puts back the files changed during the run and deletes the files
+the run created, and it leaves alone a file changed after the run ended.
 
 ## Commands
 
