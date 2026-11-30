@@ -17,6 +17,18 @@
  *   failed       {Agent} · Stopped         the run's sentence, danger     Undo
  *   undone       {Agent} · Undone          Put 2 files back.
  *
+ * ## A question at the end (decision set D8)
+ *
+ * A done run whose agent ended on a "Question:" line (`run.question`) has not
+ * finished: its change stays open, and the head says **Asking** as for a
+ * permission. The question shows in full ink under the second line, then one
+ * one-line field and **Send**: Enter sends, Escape clears, a second Escape
+ * leaves the field. Sending starts a follow-up run under the same change,
+ * which the card then shows like any run; focus moves to the head line. A
+ * refused answer keeps the words and the focus in the field. Off the Changes
+ * tab, the sticky "{Agent} is asking" toast with Show says it, as for a
+ * permission. No history, no thread: one question and its field, in this card.
+ *
  * ## Calm while it updates
  *
  * The card is built once and patched, never rebuilt: the tab repaints on every
@@ -58,12 +70,13 @@ import {
   answerPermission,
   cardRun,
   readRunLog,
+  replyToRun,
   stopRun,
   undoRun,
   undoneCount,
   type RunLog,
 } from "../../annotations/agent-run"
-import { changedFiles, knownRuns, onChangeStates, runLive, stopReason, type RunInfo, type RunProof, type RunProofLine, type RunWhere } from "../../annotations/change-state"
+import { changedFiles, knownRuns, onChangeStates, runAsking, runLive, stopReason, type RunInfo, type RunProof, type RunProofLine, type RunWhere } from "../../annotations/change-state"
 import { createArm } from "../arm"
 
 type Toast = (message: ToastMessage, kind?: ToastKind, action?: ToastAction) => void
@@ -117,9 +130,9 @@ export function elapsed(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 }
 
-/** The card's word for the run, Undone included. */
+/** The card's word for the run, Undone included, and Asking for a run that ended on a question. */
 function runWord(run: RunInfo): string {
-  return run.undo === "done" ? RUN_WORDS.undone : RUN_WORDS[run.state]
+  return run.undo === "done" ? RUN_WORDS.undone : runAsking(run) ? RUN_WORDS.permission : RUN_WORDS[run.state]
 }
 
 /** The second line, by state; `danger` when it is the run's failure. */
@@ -255,6 +268,21 @@ export function runCard(options: RunCardOptions): RunCard {
   const cancel = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => endConflict() }, ["Cancel"])
   const conflictFoot = el("div", { class: "de-run-foot", hidden: true }, [rest, cancel])
 
+  const question = el("div", { class: "de-run-question" })
+  const replyInput = el("input", {
+    class: "de-run-reply-input",
+    type: "text",
+    // The way out is an answer too: a designer happy with the result says so.
+    placeholder: "Your answer, or “go on”",
+    autocomplete: "off",
+    maxlength: 2000,
+    onkeydown: (event: Event) => onReplyKey(event as KeyboardEvent),
+    oninput: () => paint(),
+  })
+  const replyField = el("div", { class: "de-field de-run-reply-field" }, [replyInput])
+  const send = el("button", { class: "de-button de-run-btn de-run-send", type: "button", onclick: () => void sendReply() }, ["Send"])
+  const reply = el("div", { class: "de-run-reply", hidden: true }, [question, el("div", { class: "de-run-reply-row" }, [replyField, send])])
+
   const steps = el("div", { class: "de-run-steps" })
   const words = el("div", { class: "de-run-words" })
   const logEmpty = el("div", { class: "de-run-log-empty" }, ["No steps yet."])
@@ -277,7 +305,7 @@ export function runCard(options: RunCardOptions): RunCard {
    */
   const announcer = el("div", { class: "de-announcer", role: "status", "aria-live": "polite", "aria-atomic": "true" })
 
-  const node = el("div", { class: "de-run", hidden: true }, [head, line, ask, conflictFoot, log, announcer])
+  const node = el("div", { class: "de-run", hidden: true }, [head, line, reply, ask, conflictFoot, log, announcer])
 
   /* ---------- the card's own state ---------- */
 
@@ -286,6 +314,7 @@ export function runCard(options: RunCardOptions): RunCard {
   let stopping: string | null = null
   let answering: string | null = null
   let undoing = false
+  let replying = false
   let conflict: { runId: string; count: number } | null = null
   const arm = createArm()
   const activity = new Map<string, string>()
@@ -321,6 +350,46 @@ export function runCard(options: RunCardOptions): RunCard {
     if (!result.ok) {
       answering = null
       toast(result.message, "error")
+      paint()
+    }
+  }
+
+  async function sendReply(): Promise<void> {
+    const run = shown?.run
+    const text = replyInput.value.trim()
+    if (!shown || !run || !runAsking(run) || !text || replying) return
+    // The field stays focusable while it sends (read-only, not disabled): a
+    // disabled field drops focus to the page, where Backspace deletes the
+    // selected layer and letters switch tools.
+    const hadFocus = reply.contains(document.activeElement)
+    replying = true
+    paint()
+    const result = await replyToRun(apiBase, shown.changeId, run, text)
+    replying = false
+    if (result.ok) replyInput.value = ""
+    else toast(result.message, "error")
+    paint()
+    if (!hadFocus) return
+    if (result.ok) toggle.focus()
+    else replyInput.focus()
+  }
+
+  function onReplyKey(event: KeyboardEvent): void {
+    if (event.isComposing) return
+    if (event.key === "Enter") {
+      event.preventDefault()
+      void sendReply()
+    } else if (event.key === "Escape") {
+      // The field's own Escape, as in the panel's other fields: the first
+      // clears it, the next leaves it. The canvas keymap stands down in a
+      // text field, and the panel's must not take this one either.
+      event.preventDefault()
+      event.stopPropagation()
+      if (!replyInput.value) {
+        replyInput.blur()
+        return
+      }
+      replyInput.value = ""
       paint()
     }
   }
@@ -525,8 +594,12 @@ export function runCard(options: RunCardOptions): RunCard {
     }
     const { run } = shown
     const live = runLive(run)
+    // Hiding the field under the focus would drop it to the page, where the
+    // next Backspace or tool letter acts on the canvas.
+    const replyFocused = !reply.hidden && reply.contains(node.ownerDocument.activeElement)
     node.hidden = false
-    node.dataset.deRunState = run.undo === "done" ? "undone" : run.state
+    const asking = runAsking(run) ? run.question : null
+    node.dataset.deRunState = run.undo === "done" ? "undone" : asking ? "asking" : run.state
     setText(name, run.agentName)
     name.title = run.agentName
     setText(word, runWord(run))
@@ -583,8 +656,23 @@ export function runCard(options: RunCardOptions): RunCard {
     // nothing to say drops it.
     line.hidden = !second.text && !live
     // The toast's words, so the card and the toast name the state alike.
-    const urgent = run.state === "permission" ? "is asking" : second.danger ? "stopped" : null
-    setText(announcer, urgent && second.text ? `${run.agentName} ${urgent}: ${second.text}` : "")
+    const urgent = run.state === "permission" || asking ? "is asking" : second.danger ? "stopped" : null
+    const said = asking ?? second.text
+    setText(announcer, urgent && said ? `${run.agentName} ${urgent}: ${said}` : "")
+
+    // The question and its one answer field, for a done run that asked.
+    reply.hidden = !asking
+    if (replyFocused && reply.hidden) toggle.focus()
+    setText(question, asking ?? "")
+    replyInput.readOnly = replying
+    replyInput.setAttribute("aria-disabled", String(replying))
+    replyInput.setAttribute("aria-label", `Answer ${run.agentName}: ${asking ?? ""}`)
+    // Busy, Send stays focusable too (aria-disabled); `replying` ignores repeats.
+    send.disabled = !replying && !replyInput.value.trim()
+    send.setAttribute("aria-disabled", String(replying))
+    send.toggleAttribute("data-de-busy", replying)
+    setText(send, replying ? "Sending…" : "Send")
+    send.setAttribute("aria-label", replying ? `Sending the answer to ${run.agentName}` : `Send the answer to ${run.agentName}`)
 
     const request = run.state === "permission" ? run.permissions[0] : undefined
     ask.hidden = !request
@@ -613,18 +701,23 @@ export function runCard(options: RunCardOptions): RunCard {
    */
   let askedAbout: string | null = null
   function watchQuestions(): void {
-    const waiting = knownRuns().find((entry) => entry.run.state === "permission" && entry.run.permissions.length)
-    const request = waiting?.run.permissions[0]
-    const key = request && waiting ? `${waiting.run.id}:${request.requestId}` : null
+    const runs = knownRuns()
+    const permission = runs.find((entry) => entry.run.state === "permission" && entry.run.permissions.length)
+    const request = permission?.run.permissions[0]
+    // A run that ended on a question waits on the designer the same way.
+    const closing = permission ? undefined : runs.find((entry) => runAsking(entry.run))
+    const waiting = permission ?? closing
+    const description = request?.title ?? closing?.run.question ?? null
+    const key = waiting && description ? `${waiting.run.id}:${request?.requestId ?? "question"}` : null
     // Remember each run's last activity, so the card can keep it between tool calls.
     for (const entry of knownRuns()) if (entry.run.activity) activity.set(entry.run.id, entry.run.activity)
     if (key === askedAbout) return
     if (askedAbout) retract(ASK_TOAST)
     askedAbout = key
     answering = null
-    if (!key || !waiting || !request || options.inView()) return
+    if (!key || !waiting || !description || options.inView()) return
     toast(
-      { title: `${waiting.run.agentName} is asking`, description: request.title, id: ASK_TOAST, sticky: true },
+      { title: `${waiting.run.agentName} is asking`, description, id: ASK_TOAST, sticky: true },
       "info",
       { label: "Show", onClick: () => options.showTab() }
     )
@@ -641,6 +734,8 @@ export function runCard(options: RunCardOptions): RunCard {
       conflict = null
       logOf = null
       logFinalRead = null
+      // An answer typed for one run is not sent to another.
+      replyInput.value = ""
       if (stopping && stopping !== next?.run.id) stopping = null
     }
     const wasLive = runLive(shown?.run)

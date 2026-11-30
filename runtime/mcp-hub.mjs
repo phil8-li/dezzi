@@ -604,6 +604,10 @@ export function createMcpHub({
           return [200, service.stop(input.id, root)]
         case "permission":
           return [200, service.answer(input.id, root, input.requestId, input.optionId === null ? null : String(input.optionId ?? ""))]
+        case "reply": {
+          const { status = 200, ...body } = await service.reply(input.id, root, typeof input.text === "string" ? input.text : "")
+          return [status, body]
+        }
         case "undo": {
           const { status = 200, ...body } = await service.undo(input.id, root, { partial: input.partial === true })
           return [status, body]

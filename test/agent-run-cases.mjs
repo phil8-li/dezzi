@@ -51,6 +51,7 @@ let changes = {}
 let agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-run", runId: "run_1", outcome: "started" }
 let stopReply = { ok: true }
 let permissionReply = { ok: true }
+let replyReply = { ok: true, changeId: "chg-run", runId: "run_2", agentName: "CloudCode" }
 let undoReply = { ok: true, restored: ["src/a.tsx", "src/b.tsx"], skipped: [], message: "Put 2 files back." }
 let logReply = { status: 200, body: { run: { id: "run_1", state: "working", text: "Raised the padding.", steps: [{ id: "c1", title: "Edit src/a.tsx", kind: "edit", status: "completed", paths: [] }] } } }
 const calls = []
@@ -71,6 +72,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.endsWith("/agent/run/stop")) return reply(200, stopReply)
   if (url.endsWith("/agent/run/permission")) return reply(200, permissionReply)
+  if (url.endsWith("/agent/run/reply")) return reply(200, replyReply)
   if (url.endsWith("/agent/run/undo")) return reply(200, undoReply)
   if (url.includes("/agent/run?id=")) return reply(logReply.status, logReply.body)
   if (url.endsWith("/agent")) return reply(200, agentReply)
@@ -161,6 +163,7 @@ async function reset({ agents = [CLOUDCODE, JETSKI] } = {}) {
   agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-run", runId: "run_1", outcome: "started" }
   stopReply = { ok: true }
   permissionReply = { ok: true }
+  replyReply = { ok: true, changeId: "chg-run", runId: "run_2", agentName: "CloudCode" }
   undoReply = { ok: true, restored: ["src/a.tsx", "src/b.tsx"], skipped: [], message: "Put 2 files back." }
   window.localStorage.clear()
   window.document.getElementById("app").innerHTML = ""
@@ -582,7 +585,8 @@ await check("at a 200px inspector the name keeps four characters and its title, 
   // 220px of card less the 8px inset and the 1px hairline on each side.
   assert.equal(Number(query[1]), 201)
   assert.match(query[2], /\.de-run-time \{ display: none; \}/)
-  assert.match(query[2], /\.de-run:has\(\.de-run-undo--armed, \.de-run-btn\[data-de-busy\]\) :is\(\.de-run-name, \.de-run-dot\) \{ display: none; \}/)
+  // Only the head's own control: the answer's busy Send (D8) is not in that slot.
+  assert.match(query[2], /\.de-run:has\(\.de-run-undo--armed, \.de-run-controls \.de-run-btn\[data-de-busy\]\) :is\(\.de-run-name, \.de-run-dot\) \{ display: none; \}/)
 })
 
 await check("Undo is two presses: the first says what it will do, the second puts the files back and the rows say Undone", async () => {
@@ -909,6 +913,214 @@ await check("a queued run is the newest: the card says Queued while the run befo
   assert.equal(card().querySelector(".de-run-state").textContent, "Queued")
   assert.equal(card().querySelector(".de-run-line").textContent, "Waits for the run before it.")
   assert.deepEqual(words(), ["Working", "Sent"])
+})
+
+console.log("\nA question at the end of a run (decision set D8)")
+
+/** The `color` of the rule that starts with `selector` in the annotations CSS. */
+function cssRule(selector) {
+  const at = ui.annotationsCss.indexOf(`\n${selector} {`)
+  assert.ok(at !== -1, `no rule for ${selector}`)
+  return ui.annotationsCss.slice(at + 1, ui.annotationsCss.indexOf("}", at))
+}
+const cssInk = (selector) => /(?:^|[;{\s])color:\s*([^;]+);/.exec(cssRule(selector))?.[1].trim() ?? null
+
+const replyBox = () => card().querySelector(".de-run-reply")
+const replyInput = () => card().querySelector(".de-run-reply-input")
+const sendButton = () => card().querySelector(".de-run-send")
+function type(text) {
+  replyInput().value = text
+  replyInput().dispatchEvent(new window.Event("input", { bubbles: true }))
+}
+const key = (name) => replyInput().dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }))
+const QUESTION = "Should the subtitle change too?"
+/** A run that ended on a question: the server keeps its change working. */
+const asking = (extra = {}) => withRun("done", { files: ["src/a.tsx"], question: QUESTION, ...extra }, "working")
+const askToasts = () => toasts.filter(([body]) => typeof body === "object" && body.id === "designlayer-run-ask")
+
+await check("the field shows after a question and sends: the card and the rows say Asking, Enter posts the answer, the card follows the new run", async () => {
+  await reset()
+  await asking()
+  assert.equal(replyBox().hidden, false, "no answer field after a question")
+  assert.match(card().querySelector(".de-run-toggle").textContent, /CloudCode·Asking/, "the card's word is Asking, as for a permission")
+  assert.deepEqual(words(), ["Asking"], "the row's word is Asking")
+  assert.equal(rows()[0].querySelector(".de-ann-state").dataset.deState, "asking", "the row wears Working's busy sweep while it waits on the designer")
+  assert.equal(cssInk('.de-ann-state[data-de-state="asking"]'), cssInk(".de-run-question"), "the row's Asking is not in full ink, as the card head says it (wave 4 UI review, minor 4)")
+  assert.equal(card().querySelector(".de-run-question").textContent, QUESTION)
+  assert.equal(card().querySelector(".de-run-line").textContent, "Changed a.tsx", "the second line still says what changed")
+  assert.equal(card().querySelector(".de-run-undo").hidden, false, "Undo stays in its slot")
+  assert.equal(card().querySelector('[role="status"]').textContent, `CloudCode is asking: ${QUESTION}`)
+  assert.equal(replyInput().getAttribute("aria-label"), `Answer CloudCode: ${QUESTION}`)
+  // The way out without Undo shows in the field itself (wave 4 UI review, minor 10).
+  assert.equal(replyInput().getAttribute("placeholder"), "Your answer, or “go on”")
+  assert.equal(sendButton().textContent, "Send")
+  assert.equal(sendButton().disabled, true, "an empty answer could be sent")
+  assert.ok(!toasts.some(([body]) => String(typeof body === "object" ? body.title : body).includes("is done")), "a question is not done")
+  key("Enter")
+  await settle()
+  assert.equal(posted("/agent/run/reply").length, 0, "Enter on an empty field sent")
+  type("Draft")
+  key("Escape")
+  assert.equal(replyInput().value, "", "Escape did not clear the field")
+  type("Yes, the same word.")
+  assert.equal(sendButton().disabled, false)
+  window.document.body.append(tab.node)
+  replyInput().focus()
+  // The server knows the follow-up the moment it answers.
+  changes["chg-run"] = change("chg-run", "working", { run: run("working", { id: "run_2", activity: "Editing src/sub.tsx", undo: "none" }) })
+  key("Enter")
+  assert.equal(replyInput().disabled, false, "a disabled field drops focus to the page while it sends")
+  assert.equal(replyInput().readOnly, true, "the field took more typing while it sent")
+  assert.equal(window.document.activeElement, replyInput(), "focus left the field while it sent")
+  assert.deepEqual([sendButton().disabled, sendButton().getAttribute("aria-disabled"), sendButton().textContent], [false, "true", "Sending…"], "a busy Send drops focus when natively disabled")
+  await settle()
+  assert.deepEqual(posted("/agent/run/reply")[0].body, { id: "run_1", text: "Yes, the same word." })
+  tab.update()
+  assert.equal(ui.cardRun()?.run.id, "run_2", "the card did not move to the follow-up")
+  assert.equal(replyBox().hidden, true, "the field stays after the answer went")
+  assert.equal(replyInput().value, "")
+  assert.equal(window.document.activeElement, card().querySelector(".de-run-toggle"), "focus was not handed to the card")
+  await wait(40)
+  tab.update()
+  assert.equal(card().querySelector(".de-run-state").textContent, "Working")
+  assert.deepEqual(words(), ["Working"], "the row follows its change to Working")
+  // A late answer about the run that asked does not bring the question back.
+  changes["chg-run"] = change("chg-run", "working", { run: run("done", { files: ["src/a.tsx"], question: QUESTION }) })
+  await wait(40)
+  tab.update()
+  assert.equal(ui.cardRun()?.run.id, "run_2")
+  tab.node.remove()
+})
+
+await check("the whole question shows at 260px: no line clamp, no hover-only title (wave 4 UI review, M3)", async () => {
+  await reset()
+  const long = "Which red should the sale badge use, the brand red or the warning orange? The design tokens have both, and the card already uses the orange for its stock line."
+  await asking({ question: long })
+  const question = card().querySelector(".de-run-question")
+  assert.equal(question.textContent, long, "the question was cut")
+  assert.equal(question.hasAttribute("title") && question.title !== "", false, "the full question lives in a hover title, which keyboard and touch cannot reach")
+  assert.doesNotMatch(cssRule(".de-run-question"), /line-clamp|overflow:\s*hidden/, "the question is clamped")
+})
+
+await check("a permission makes the rows say Asking too, as the card does (wave 4 UI review, minor 4)", async () => {
+  await reset()
+  const request = {
+    requestId: "perm_1", title: "Run npm run lint", kind: "execute",
+    options: [{ id: "opt-a", name: "Allow", kind: "allow_once" }, { id: "opt-b", name: "Reject", kind: "reject_once" }],
+  }
+  await withRun("permission", { permissions: [request] })
+  assert.match(card().querySelector(".de-run-toggle").textContent, /CloudCode·Asking/)
+  assert.deepEqual(words(), ["Asking"], "the card says Asking while the rows say Working")
+  assert.equal(rows()[0].querySelector(".de-ann-state").dataset.deState, "asking")
+  assert.match(ui.rowView(ui.outboxItems()[0]).sentence, /^Asking\. CloudCode asks before it goes on\./)
+  assert.equal(replyBox().hidden, true, "a permission is answered with Allow and Deny, not the answer field")
+  // Answered, the run works again and so do its rows.
+  changes["chg-run"] = change("chg-run", "working", { run: run("working", { activity: "Running npm run lint" }) })
+  await wait(40)
+  tab.update()
+  assert.deepEqual(words(), ["Working"])
+})
+
+await check("a refused answer is the server's sentence in a toast; the words and the focus stay in the field; a second Escape leaves it", async () => {
+  await reset()
+  await asking({ files: [] })
+  replyReply = { ok: false, message: "CloudCode has no question waiting for an answer." }
+  type("The brand one.")
+  window.document.body.append(tab.node)
+  replyInput().focus()
+  key("Enter")
+  await settle()
+  assert.deepEqual(toasts.at(-1).slice(0, 2), ["CloudCode has no question waiting for an answer.", "error"])
+  assert.equal(replyInput().value, "The brand one.")
+  assert.equal(replyInput().readOnly, false)
+  assert.equal(window.document.activeElement, replyInput(), "focus left the field after a refusal: Backspace would reach the canvas")
+  assert.equal(ui.cardRun()?.run.id, "run_1")
+  key("Escape")
+  assert.equal(replyInput().value, "")
+  assert.equal(window.document.activeElement, replyInput(), "the first Escape only clears")
+  key("Escape")
+  assert.notEqual(window.document.activeElement, replyInput(), "a second Escape on the empty field did not leave it")
+  tab.node.remove()
+})
+
+await check("the field hiding under the focus hands it to the card, not the page (D8 re-review m1)", async () => {
+  await reset()
+  await asking()
+  window.document.body.append(tab.node)
+  replyInput().focus()
+  type("The bra")
+  // The agent settles the change over MCP while the designer types.
+  changes["chg-run"] = change("chg-run", "done", { run: run("done", { files: ["src/a.tsx"], question: null }) })
+  await wait(40)
+  tab.update()
+  assert.equal(replyBox().hidden, true)
+  assert.equal(window.document.activeElement, card().querySelector(".de-run-toggle"), "focus stayed in a hidden field: the next key reaches the canvas")
+  tab.node.remove()
+})
+
+await check("a waiting question raises the sticky '{Agent} is asking' toast with Show off the tab, and keeps its rows out of the next send", async () => {
+  await reset()
+  // Another tab in view: the editor's state outlives each case's context.
+  context.chooseMode("inspecting")
+  await asking()
+  const ask = askToasts()
+  assert.equal(ask.length, 1, "no toast while the Changes tab was out of view")
+  assert.equal(ask[0][0].title, "CloudCode is asking")
+  assert.equal(ask[0][0].description, QUESTION)
+  assert.equal(ask[0][0].sticky, true)
+  assert.equal(ask[0][2].label, "Show")
+  ask[0][2].onClick()
+  assert.equal(context.getState().inspectorTab, "annotations")
+  // A second send while the question waits: the asking row stays with its run.
+  pin("Bigger heading")
+  tab.update()
+  assert.deepEqual(ui.briefItems().map((item) => item.note.comment), ["Bigger heading"], "the asking row went into the next brief")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-two", runId: "run_9", outcome: "started" }
+  changes["chg-two"] = change("chg-two", "done", { run: run("done", { id: "run_9", files: ["src/b.tsx"] }) })
+  await sendNow()
+  await wait(40)
+  tab.update()
+  assert.ok(!posted("/agent").at(-1).body.brief.includes("Tighter gap"), "the asking row was sent again")
+  assert.ok(rows().some((row) => row.textContent.includes("Tighter gap")), "another send cleared the asking row")
+  assert.equal(ui.cardRun()?.run.id, "run_1", "a newer finished run hid the waiting question")
+  assert.equal(replyBox().hidden, false)
+})
+
+await check("no field without a Question: line, nor on a stopped, failed or undone run", async () => {
+  await reset()
+  await withRun("done", { files: ["src/a.tsx"] }, "done")
+  // The card is built once with its answer box; here it is there and hidden.
+  assert.ok(replyBox() instanceof window.HTMLElement, "the card has no answer box to hide")
+  assert.equal(replyBox().hidden, true, "a done run without a question shows a field")
+  assert.equal(card().querySelector(".de-run-question").textContent, "", "a question shows without a Question: line")
+  assert.equal(card().dataset.deRunState, "done", "the card is not in its plain done state")
+  assert.deepEqual(words(), ["Done"], "the rows do not say Done")
+  assert.equal(card().querySelector(".de-run-state").textContent, "Done")
+  assert.equal(card().querySelector('[role="status"]').textContent, "")
+  for (const [state, extra, changeState] of [["stopped", { message: "Stopped." }, "rejected"], ["failed", { message: "It broke." }, "rejected"], ["done", { undo: "done" }, "rejected"]]) {
+    changes["chg-run"] = change("chg-run", changeState, { run: run(state, { files: ["src/a.tsx"], question: "Which blue?", ...extra }) })
+    await wait(40)
+    tab.update()
+    assert.equal(replyBox().hidden, true, `${state}${extra.undo ? " (undone)" : ""} shows a field`)
+  }
+})
+
+await check("Undo of a run that asked: Undone, the question goes, and the change settling says nothing more", async () => {
+  await reset()
+  await asking()
+  const undo = card().querySelector(".de-run-undo")
+  press(undo)
+  press(undo)
+  await settle()
+  tab.update()
+  assert.deepEqual(words(), ["Undone"])
+  assert.equal(replyBox().hidden, true)
+  const before = toasts.length
+  changes["chg-run"] = change("chg-run", "rejected", { summary: "Undone.", run: run("done", { files: ["src/a.tsx"], question: null, undo: "done" }) })
+  await wait(40)
+  tab.update()
+  assert.deepEqual(toasts.slice(before), [], "the settle after Undo raised a second toast")
+  assert.deepEqual(words(), ["Undone"])
 })
 
 ui.resetChangeStatesForTest()

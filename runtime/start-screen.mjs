@@ -1015,6 +1015,7 @@ export async function createStartScreen({
     "POST /api/agent/start": async (req, res) => sendJson(res, ...(await agentRoute(req, "start", async () => (await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}))),
     "POST /api/agent/stop": async (req, res) => sendJson(res, ...(await agentRoute(req, "stop", async () => (await readJsonBody(req)) ?? {}))),
     "POST /api/agent/permission": async (req, res) => sendJson(res, ...(await agentRoute(req, "permission", async () => (await readJsonBody(req)) ?? {}))),
+    "POST /api/agent/reply": async (req, res) => sendJson(res, ...(await agentRoute(req, "reply", async () => (await readJsonBody(req)) ?? {}))),
     "POST /api/agent/undo": async (req, res) => sendJson(res, ...(await agentRoute(req, "undo", async () => (await readJsonBody(req)) ?? {}))),
     /*
      * Updates (runtime/updater.mjs). `openEditors` lets the page say what a

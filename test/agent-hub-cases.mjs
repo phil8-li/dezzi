@@ -142,6 +142,8 @@ const SCREEN_PORT = await freePort()
 // (its MAX_BODY_BYTES is 16 KB); the 100 KB case below says which it met.
 const HUB_BODY_CAP = 1024 * 1024
 const AGENT_LOG = path.join(tmp, "hub-agent-log.jsonl")
+// Present only while the D8 case runs: the fake agent reads it ahead of SCRIPT.
+const QUESTION_SCRIPT = path.join(tmp, "hub-question-script.json")
 const screen = await createStartScreen({
   host: "127.0.0.1",
   port: SCREEN_PORT,
@@ -152,7 +154,7 @@ const screen = await createStartScreen({
     file: settingFile,
     port: MCP_PORT,
     agents: AGENTS,
-    agentEnv: { ...process.env, FAKE_ACP_MODE: "mcp-http", FAKE_ACP_SCRIPT: JSON.stringify({ steps: SCRIPT }), FAKE_ACP_LOG: AGENT_LOG },
+    agentEnv: { ...process.env, FAKE_ACP_MODE: "mcp-http", FAKE_ACP_SCRIPT: JSON.stringify({ steps: SCRIPT }), FAKE_ACP_SCRIPT_FILE: QUESTION_SCRIPT, FAKE_ACP_LOG: AGENT_LOG },
     agentRuns: { stopGraceMs: 1_000, killGraceMs: 500 },
   },
 })
@@ -290,6 +292,43 @@ await check("with this editor's MCP off, a run-owned change still answers its re
   assert.equal(view.away, undefined)
   assert.equal(view.run.id, first.runId)
   await off.close()
+})
+
+await check("a reply through the hub answers the agent's Question: with a follow-up run under the same change; another folder's token cannot (D8)", async () => {
+  const relay = configureMcpControl({ port: null, hubUrl, token, isLocalRequest: () => true })
+  await relay.boot()
+  const asking = repo()
+  configureAgentControl({ hubUrl, token, projectRoot: asking })
+  const askApp = await serve(asking)
+  try {
+    fs.writeFileSync(QUESTION_SCRIPT, JSON.stringify({ steps: [{ say: "Question: Which blue?" }] }))
+    const { body } = await askApp.post("/agent", SEND)
+    assert.equal(body.ok, true, body.message)
+    const asked = await until(async () => {
+      const view = (await askApp.get(`/changes?ids=${body.changeId}`)).body.changes[0]
+      return view.run?.state === "done" && view.run.question && view.run.undo !== "saving" ? view : null
+    }, "the run to ask")
+    assert.equal(asked.run.question, "Which blue?")
+    assert.equal(asked.state, "working", "the change waits for the answer")
+    // 6,000 characters, 18 KB: past the start screen's 16 KB body, under the
+    // editor's own cap. The same sentence as the service's limit.
+    const huge = await askApp.post("/agent/run/reply", { id: body.runId, text: "\u20AC".repeat(6_000) })
+    assert.deepEqual([huge.status, huge.body.message], [400, "Keep the answer under 2000 characters."])
+    const other = screen.editorToken({ projectRoot: root })
+    const foreign = await fetch(new URL("api/agent/reply", hubUrl), { method: "POST", headers: { "content-type": "application/json", "x-designlayer-token": other }, body: JSON.stringify({ id: body.runId, text: "Mine." }) })
+    assert.deepEqual(await foreign.json(), { ok: false, message: "That run is not known here." })
+    fs.writeFileSync(QUESTION_SCRIPT, JSON.stringify({ steps: [{ say: "Used the brand blue." }] }))
+    const replied = await askApp.post("/agent/run/reply", { id: body.runId, text: "The brand one." })
+    assert.equal(replied.body.ok, true, replied.body.message)
+    assert.equal(replied.body.changeId, body.changeId)
+    const after = await settled(askApp, body.changeId)
+    assert.equal(after.run.id, replied.body.runId)
+    assert.equal(after.summary, "Used the brand blue.")
+  } finally {
+    fs.rmSync(QUESTION_SCRIPT, { force: true })
+    await askApp.close()
+    configureAgentControl({ hubUrl, token, projectRoot: root })
+  }
 })
 
 await check("Stop through the hub turns the run stopped and the change rejected", async () => {

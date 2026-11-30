@@ -526,6 +526,7 @@ Each row says what became of it, in one word after its number:
 | --- | --- |
 | **Sent** | The send left the editor. No agent has taken it yet. |
 | **Working** | An agent has it. |
+| **Asking** | The agent DesignLayer started waits on you: it asks before a step, or asks you one question before it goes on. Answer it on the run card. |
 | **Done** | The agent made it. For an edit, the page now gives what you set. |
 | **Adapted** | The agent made the edit with another value. The row says what the page gives now. |
 | **Not applied** | The agent said done, but the page still gives the old value. |
@@ -541,7 +542,7 @@ the panel:
 
 | Pin | When |
 | --- | --- |
-| The indigo disc with its number | Not sent yet, **Sent**, **Not applied**, **Rejected**, **Stopped** or **Undone**: it still needs you or an agent. |
+| The indigo disc with its number | Not sent yet, **Sent**, **Asking**, **Not applied**, **Rejected**, **Stopped** or **Undone**: it still needs you or an agent. |
 | The same disc with a turning arc around it | **Working**. With reduced motion turned on, the arc stays and does not turn. |
 | A grey disc with a check | **Done** or **Adapted**. |
 
@@ -615,6 +616,12 @@ does. Press Tab to the changed lines, or click them, to read every line whole.
 - When the agent asks before a step, the card shows its question with **Allow**
   and **Deny**. If you are on another tab, a toast tells you, and **Show** opens
   the Changes tab.
+- When the agent cannot finish without you, it ends its turn on one question.
+  The card and the rows say **Asking**, and the card shows the question with
+  one answer field. Type the answer and press Enter or **Send**: the agent goes
+  on with the same notes, and the rows say **Working** again. If the result is
+  already right, answer “go on”. Nothing else sends those notes meanwhile.
+  **Undo** puts back every run of those notes and drops the question.
 - **Undo** puts back every file changed during the run, your own saves
   meanwhile included, and deletes files created during it. Files `.gitignore`
   lists stay as they are. Press it once,

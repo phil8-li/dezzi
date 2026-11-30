@@ -96,6 +96,14 @@ release announcement.
   **Send to agent** does: it sends every open note and edit. It is off by
   default and shows only while **Send to agent** is offered. Roadmap D7, built
   on the study's reading; Phil decides.
+- An agent the editor started can ask you one question. When it cannot finish
+  without you, it ends its turn on a "Question:" line; the run card and the
+  rows say **Asking**, and the card shows the whole question with one answer
+  field. **Send** (or Enter) goes on with the same notes, in the same agent
+  session when it is still open. Rows say **Asking** for a permission
+  question too. **Undo** puts back every run of those notes as one undo. New
+  routes: `POST /agent/run/reply` and `POST /api/agent/reply`. Roadmap D8,
+  built on the study's reading; Phil decides.
 
 - The run card shows what the agent changed. Its log opens with where the
   agent worked ("app · main · +12 −3": the repository, the branch, and the

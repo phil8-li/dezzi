@@ -81,7 +81,7 @@
 import { DELETED_ATTRIBUTE } from "../core/dom"
 import type { LayerElement } from "../core/types"
 import { unhideDeleted } from "../core/withdraw"
-import { changeInFlight, changeInfo, checksLanding, itemState, landingFor, onChangeStates } from "./change-state"
+import { askedLanding, changeAsking, changeInFlight, changeInfo, checksLanding, itemState, landingFor, onChangeStates } from "./change-state"
 import { editElement, edits, findEditElement, onEditsChange, setLanding } from "./journal"
 import type { EditLanding, EditRecord } from "./types"
 
@@ -182,7 +182,11 @@ function release(edit: EditRecord): void {
 
 function phaseOf(edit: EditRecord): Phase | null {
   if (!edit.sentAt || landingFor(edit) || !checksLanding(edit)) return null
-  if (changeInFlight(edit.sentIn)) return "early"
+  // Waiting on the designer's answer (decision set D8): nothing to read yet.
+  if (changeAsking(edit.sentIn)) return null
+  // The page already shows what the run that asked wrote: only the answer's
+  // run's end says what the code gives now.
+  if (changeInFlight(edit.sentIn)) return edit.sentIn && edit.landing?.changeId === askedLanding(edit.sentIn) ? null : "early"
   const info = changeInfo(edit.sentIn)
   if (!info || (info.state !== "done" && info.state !== "rejected")) return null
   // A done edit with no landing reads "working" until this answers; a rejected
@@ -217,7 +221,10 @@ export function startLanding(): void {
   if (!installed) {
     installed = true
     // A change settling is when a done edit needs its answer: at once.
-    onChangeStates(() => schedule(0))
+    onChangeStates(() => {
+      setAsideAsked()
+      schedule(0)
+    })
     onEditsChange(() => {
       calibrate()
       schedule()
@@ -232,7 +239,20 @@ export function startLanding(): void {
 }
 
 /** One pass over every unsettled sent edit. Exported for the tests. */
+/*
+ * A landing read while a run worked says nothing once that run asks (D8):
+ * the answer's run may change the file again. It is kept, so the writer's
+ * step stays inert, under a change id that is never current.
+ */
+function setAsideAsked(): void {
+  for (const edit of edits()) {
+    const landing = landingFor(edit)
+    if (landing && edit.sentIn && changeAsking(edit.sentIn)) setLanding(edit.id, { ...landing, changeId: askedLanding(edit.sentIn) })
+  }
+}
+
 export function probeAll(now = Date.now()): void {
+  setAsideAsked()
   const live = new Set(edits().map((edit) => edit.id))
   for (const id of memory.keys()) if (!live.has(id)) memory.delete(id)
   for (const id of released.keys()) if (!live.has(id)) released.delete(id)

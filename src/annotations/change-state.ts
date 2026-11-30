@@ -132,6 +132,8 @@ export interface RunInfo {
   where: RunWhere | null
   /** Set once a run is done and its checkpoint is saved. */
   proof: RunProof | null
+  /** The agent's "Question:" line, for a done run the designer can answer (decision set D8). */
+  question: string | null
 }
 
 export interface ChangeInfo {
@@ -156,8 +158,11 @@ export interface OutsideActivity {
 /** One item's state: what the row is, before an edit's landing refines `done`. */
 export type ItemState = "unsent" | "sent" | "working" | "done" | "rejected" | "stopped" | "undone"
 
-/** What a row shows: `itemState`, with a checked edit's landing folded in. */
-export type RowState = ItemState | "adapted" | "missing"
+/**
+ * What a row shows: `itemState`, with a checked edit's landing folded in, and
+ * a working row whose run waits on the designer's answer as "asking" (D8).
+ */
+export type RowState = ItemState | "adapted" | "missing" | "asking"
 
 type Toast = (message: ToastMessage, kind?: ToastKind) => void
 
@@ -174,6 +179,8 @@ const UNDO_WORDS: readonly RunUndo[] = ["none", "saving", "ready", "unavailable"
 const QUOTE_LIMIT = 140
 
 const known = new Map<string, ChangeInfo>()
+/** Runs a reply replaced: a late answer still about one is older than the reply. */
+const replaced = new Set<string>()
 /** Changes this page load sent: a first answer of "done" for one of them is news. */
 const sentHere = new Set<string>()
 /** Runs whose Stop the person pressed: their settling says nothing more. */
@@ -283,6 +290,21 @@ export function changeInFlight(id: string | null | undefined): boolean {
 /** Is this run still going: queued, starting, working or waiting on the person? */
 export function runLive(run: RunInfo | null | undefined): boolean {
   return Boolean(run) && !FINAL_RUN.includes((run as RunInfo).state)
+}
+
+/**
+ * Did this run end on a question the designer has not answered (decision set
+ * D8)? Its change is still open: the server leaves it working until the
+ * answer's run settles it, and Undo takes the question away.
+ */
+export function runAsking(run: RunInfo | null | undefined): boolean {
+  return run?.state === "done" && Boolean(run.question) && run.undo !== "done"
+}
+
+/** Is this change waiting on the designer's answer to its run's question? */
+export function changeAsking(id: string | null | undefined): boolean {
+  const info = id ? known.get(id) : undefined
+  return Boolean(info) && (info?.state === "working" || info?.state === "sent") && runAsking(info?.run)
 }
 
 /**
@@ -452,6 +474,7 @@ export function cleanRun(value: unknown): RunInfo | null {
     undoReason: text(raw.undoReason, 300),
     where: cleanWhere(raw.where),
     proof: cleanProof(raw.proof),
+    question: text(raw.question, 300),
   }
 }
 
@@ -518,11 +541,13 @@ function apply(changes: unknown[]): void {
       info.run = { ...info.run, undo: "done" }
     }
     if (previous && JSON.stringify(previous) === JSON.stringify(info)) continue
+    if (info.run && replaced.has(info.run.id)) continue
     // A settled change does not go back to working because a stale endpoint said so.
     if (previous && settled(previous.state) && !settled(info.state)) continue
     known.set(info.id, info)
     moved = true
-    if (settled(info.state) && !settled(previous?.state) && (previous || sentHere.has(info.id))) news.push(info)
+    // A change settled by Undo (a run that asked, put back) has had its toast.
+    if (settled(info.state) && !settled(previous?.state) && (previous || sentHere.has(info.id)) && info.run?.undo !== "done") news.push(info)
   }
   if (!moved) return
   announce()
@@ -556,8 +581,31 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
       undoReason: null,
       where: null,
       proof: null,
+      question: null,
     },
     outside: null,
+  })
+  sentHere.add(changeId)
+  announce()
+  schedule()
+}
+
+/**
+ * A reply started a new run under the change that asked (decision set D8):
+ * the card shows the new run at once, and an answer still about the run that
+ * asked is ignored. A poll that already brought the new run wins.
+ */
+export function seedFollowUp(changeId: string, previousRunId: string, run: { id: string; agentId: string; agentName: string }): void {
+  replaced.add(previousRunId)
+  const info = known.get(changeId)
+  if (!info || info.run?.id !== previousRunId) return
+  known.set(changeId, {
+    ...info,
+    state: "working",
+    summary: null,
+    resolvedAt: null,
+    results: null,
+    run: { ...run, state: "queued", message: null, activity: null, startedAt: null, endedAt: null, permissions: [], files: [], undo: "none", undoReason: null, where: null, proof: null, question: null },
   })
   sentHere.add(changeId)
   announce()
@@ -661,6 +709,9 @@ export function itemState(item: OutboxItem): ItemState {
   const info = changeInfo(record.sentIn)
   // Put back by Undo: whatever the agent said, the code no longer has it.
   if (info?.run?.undo === "done") return "undone"
+  // A run that waits on the designer (D8) still owns its rows, landed or not:
+  // the answer's run may change those files again.
+  if (changeAsking(record.sentIn) || (info?.state === "working" && info.run?.state === "permission")) return "working"
   if (item.type === "edit" && landingFor(item.edit)?.kind === "exact") return "done"
   if (!info || info.state === "unknown") return "sent"
   // Queued behind another run: no agent works on it yet.
@@ -685,9 +736,16 @@ export function runStopped(run: RunInfo | null | undefined): boolean {
  * the old reading says nothing about it.
  */
 export function landingFor(edit: EditRecord): EditRecord["landing"] {
+  // A landing read before its run asked is kept under `askedLanding` (D8):
+  // set, so the writer's step stays inert, and never current.
   const landing = edit.landing
   if (!landing) return undefined
   return landing.changeId === undefined || landing.changeId === (edit.sentIn ?? null) ? landing : undefined
+}
+
+/** The `changeId` a landing gets once its change's run asks (D8): read again after the answer. */
+export function askedLanding(changeId: string): string {
+  return `${changeId}#asked`
 }
 
 /**
@@ -707,6 +765,8 @@ export function rowOpen(item: OutboxItem): boolean {
 
 export function rowState(item: OutboxItem): RowState {
   const state = itemState(item)
+  // A closing question and a permission both wait on the designer: one word.
+  if (state === "working" && (changeAsking(recordOf(item).sentIn) || changeInfo(recordOf(item).sentIn)?.run?.state === "permission")) return "asking"
   if (state !== "done" || item.type !== "edit") return state
   const kind = landingFor(item.edit)?.kind
   return kind === "adapted" || kind === "missing" ? kind : "done"
@@ -733,7 +793,8 @@ export function rowSettled(item: OutboxItem): boolean {
 export function rowInLiveRun(item: OutboxItem): boolean {
   const record = recordOf(item)
   if (!record.sentAt) return false
-  return runLive(changeInfo(record.sentIn)?.run)
+  // A run that asked still owns its rows: the answer goes on with them.
+  return runLive(changeInfo(record.sentIn)?.run) || changeAsking(record.sentIn)
 }
 
 /* ---------- the words ---------- */
@@ -748,6 +809,8 @@ export const STATE_WORDS: Record<Exclude<RowState, "unsent">, string> = {
   rejected: "Rejected",
   stopped: "Stopped",
   undone: "Undone",
+  // The run card's word for a run that waits on the designer (RUN_WORDS.permission).
+  asking: "Asking",
 }
 
 /** What a row shows of its state. */
@@ -827,6 +890,12 @@ export function rowView(item: OutboxItem): RowView {
           ? "Sent. No agent has taken it yet."
           : "Sent."
     return { state, word, detail: null, sentence }
+  }
+  if (state === "asking") {
+    const run = info?.run
+    const name = run?.agentName ?? "Your agent"
+    if (run?.state === "permission") return { state, word, detail: null, sentence: `Asking. ${name} asks before it goes on. Answer it on the card under the list.` }
+    return { state, word, detail: null, sentence: `Asking. ${name} asks: ${run?.question ?? ""} Answer it on the card under the list.` }
   }
   if (state === "working") {
     const checking = info?.state === "done" || (info?.state === "rejected" && item.type === "edit")
@@ -999,6 +1068,7 @@ export function setChangeStateForTest(
 
 export function resetChangeStatesForTest(): void {
   known.clear()
+  replaced.clear()
   notesMissing.clear()
   sentHere.clear()
   stopsAsked.clear()

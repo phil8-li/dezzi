@@ -600,7 +600,7 @@ await check("a change no run owns keeps today's words; on a run's change the age
 await check("the state words are the spec's, in one place", () => {
   assert.deepEqual(ui.STATE_WORDS, {
     sent: "Sent", working: "Working", done: "Done", adapted: "Adapted", missing: "Not applied", rejected: "Rejected",
-    stopped: "Stopped", undone: "Undone",
+    stopped: "Stopped", undone: "Undone", asking: "Asking",
   })
 })
 
