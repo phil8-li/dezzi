@@ -52,10 +52,78 @@ const MODALITY_STYLE_ID = "designlayer-focus-modality"
 const FOCUS_ATTR = "data-de-focus"
 
 let keyboard = false
+let modalityActive = false
+let shieldInstalled = false
+
+const NON_TEXT_INPUTS = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+])
+
+function isTextField(node: EventTarget | null): boolean {
+  if (!(node instanceof HTMLElement)) return false
+  if (node.isContentEditable) return true
+  if (node.tagName === "TEXTAREA") return true
+  if (node.tagName === "INPUT") {
+    return !NON_TEXT_INPUTS.has((node as HTMLInputElement).type.toLowerCase())
+  }
+  return false
+}
+
+function isProtectedChromeFocus(node: EventTarget | null): node is HTMLElement {
+  if (!(node instanceof HTMLElement)) return false
+  if (node.closest(`[${CHROME_ATTR}]`) === null) return false
+  return node.closest(".de-ann-composer") !== null || isTextField(node) || node.tagName === "SELECT"
+}
 
 /** True when the last thing the user did was a key, not a pointer. Exported for test/focus-modality-cases.mjs. */
 export function usingKeyboard(): boolean {
   return keyboard
+}
+
+/**
+ * Keeps an app's modal focus trap or popup focus-outside handler from stealing
+ * focus out of the note composer or the chrome's text fields.
+ *
+ * Modals in React and Angular apps listen on `document` or `window` in capture
+ * phase for `focusin` and pull focus back inside the modal whenever it lands
+ * outside; popovers listen for `focusin`/`focusout` to close and return focus
+ * to their trigger. Installed at module scope in `src/index.ts`, this runs
+ * ahead of both the app's `window` listeners and every `document` listener,
+ * while leaving chrome-to-chrome `focusout` untouched so the editor's own
+ * listeners still run.
+ */
+export function installChromeFocusShield(): void {
+  if (shieldInstalled) return
+  shieldInstalled = true
+
+  const onFocusIn = (event: FocusEvent): void => {
+    const target = event.composedPath?.()[0] ?? event.target
+    if (!isProtectedChromeFocus(target)) return
+    if (modalityActive && target.hasAttribute(CHROME_ATTR)) target.setAttribute(FOCUS_ATTR, "")
+    Event.prototype.stopImmediatePropagation.call(event)
+  }
+
+  const onFocusOut = (event: FocusEvent): void => {
+    const leaving = event.composedPath?.()[0] ?? event.target
+    if (leaving instanceof Element && leaving.closest(`[${CHROME_ATTR}]`) !== null) return
+    if (!isProtectedChromeFocus(event.relatedTarget)) return
+    // Stop before `document` and app containers (which dismiss popovers on
+    // focus-outside), while letting `window` capture listeners such as
+    // `canvas/text-edit.ts` still close an active inline text session.
+    Event.prototype.stopPropagation.call(event)
+  }
+
+  window.addEventListener("focusin", onFocusIn, true)
+  window.addEventListener("focusout", onFocusOut, true)
 }
 
 /**
@@ -82,6 +150,13 @@ export function focusControl(
   options: FocusOptions = {}
 ): void {
   if (!element) return
+  // Text fields always earn `:focus-visible` on pointer clicks too: Chrome
+  // honours `focusVisible: false` even on a `<textarea>`, which erased the
+  // composer's accent border the moment the field was clicked.
+  if (isTextField(element)) {
+    element.focus(options)
+    return
+  }
   const withModality: ModalityFocusOptions = { ...options, focusVisible: keyboard }
   element.focus(withModality)
 }
@@ -154,10 +229,12 @@ export function installFocusModality(): () => void {
 
   // Pointer first: nobody has touched anything yet, and a ring on whatever the
   // editor focuses at boot is the exact thing this module exists to prevent.
+  modalityActive = true
   document.documentElement.setAttribute(MODALITY_ATTR, "pointer")
   installModalityRule()
 
   return () => {
+    modalityActive = false
     window.removeEventListener("keydown", onKey, true)
     window.removeEventListener("pointerdown", onPointer, true)
     document.removeEventListener("focusin", onFocusIn, true)

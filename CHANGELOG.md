@@ -12,7 +12,22 @@ release announcement.
 
 ## [Unreleased]
 
+### Added
+
+- DesignLayer is an MCP App (SEP-1865). In a coding agent that shows MCP apps,
+  `open_design_layer` opens the editor in a panel beside the chat. **Send to
+  agent** from there posts the notes and edits in the chat as a message, with
+  no `wait_for_change` loop, and a new **Send to** setting picks the current
+  chat or a new one. The agent can open a page or select an element in the
+  editor, and `get_selection` returns the selected element in every agent. The
+  element the designer selects is attached to their next message. See
+  [docs/agent-handoff.md](docs/agent-handoff.md#the-editor-beside-the-chat).
+
 ### Changed
+
+- The editor opens with the inspector alone. The left panel (the app chooser,
+  Layers and Design options) stays closed until its toolbar button or ⇧⌘\\
+  asks for it, so the app keeps the room.
 
 - The 2026-11-09 cleanup. `npm test` runs `node test/run.mjs`: every suite runs
   to the end, each prints `ok`, `FAIL` or `skipped`, and substring filters,
@@ -45,6 +60,10 @@ release announcement.
   twelve one-off review tools under `tools/`.
 
 ### Fixed
+
+- The toolbar no longer sits under the inspector in a narrow window. Below
+  about 860px wide, most loads left its last controls behind the panel until
+  the window was resized.
 
 - A page on another localhost port can no longer queue agent work or write
   files with a plain form POST. Two quick lint fixes in one file both land.

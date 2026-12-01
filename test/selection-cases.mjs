@@ -665,6 +665,9 @@ async function canvasCases(window) {
     right: slot(),
   })
   installCanvas(context)
+  // The tree paints only while the left panel is open, and the editor opens
+  // without it (DESIGN.md, "Panels"), so the suite opens it as a designer would.
+  store.setState({ layersOpen: true })
   installLayersPanel(context)
   context.setTool("move")
 

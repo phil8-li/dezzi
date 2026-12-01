@@ -19,6 +19,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { resolveConfig } from "../config.mjs"
+import { mintTicket } from "../server/app-ticket.mjs"
 import { handoffQueue } from "../server/handoff.mjs"
 import { contentTypeRefusal } from "../server/http-json.mjs"
 import { createIconSet } from "../server/icon-set.mjs"
@@ -39,6 +40,9 @@ async function check(name, fn) {
 }
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "de-routes-"))
+// The panel ticket's secret is kept under HOME, and the state folder is read
+// per call, so the suite's secret stays out of the real one.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "de-routes-home-"))
 fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "routes-fixture" }))
 fs.mkdirSync(path.join(root, "src"))
 
@@ -290,6 +294,99 @@ await check("a window sign-in is verified against the site and stored only when 
   }
 })
 
+console.log("\nAn agent's panel around the page")
+
+const panel = await serve()
+const post = (route, body, headers = {}) =>
+  fetch(panel.at(route), { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+
+await check("the bridge opens for a ticket DesignLayer minted, and for nothing else", async () => {
+  const good = await post("/host/attach", { ticket: mintTicket() })
+  assert.equal(good.status, 200)
+  assert.deepEqual(await good.json(), { ok: true })
+  for (const ticket of ["v1.9999999999.forged.signature", "", null, 12, mintTicket({ ttlMs: -1000 })]) {
+    const refused = await post("/host/attach", { ticket })
+    assert.equal(refused.status, 403, `${String(ticket).slice(0, 24)} opened the bridge`)
+    assert.equal((await refused.json()).ok, false)
+  }
+  assert.equal((await post("/host/attach", {})).status, 403, "a request with no ticket at all opened the bridge")
+})
+
+await check("a page on another origin cannot ask on a panel's behalf", async () => {
+  // The frame's own origin is not loopback, and a sandbox with none sends
+  // "null": neither may reach the routes, so neither can test a ticket.
+  for (const origin of ["https://view.sandbox.example", "null"]) {
+    const response = await post("/host/attach", { ticket: mintTicket() }, { origin })
+    assert.equal(response.status, 403, `${origin} reached the route`)
+  }
+})
+
+await check("what the page says is selected is kept for the agent, cut to size, and cleared when it leaves", async () => {
+  assert.deepEqual(await (await fetch(panel.at("/host/state"))).json(), { state: null }, "a route table started with somebody's selection")
+  const before = Date.now()
+  const response = await post("/host/state", {
+    url: "http://localhost:3000/pricing",
+    path: "/pricing",
+    title: "Pricing",
+    selected: 2,
+    selection: "Selected in DesignLayer: h1\n**Page:** /pricing",
+    host: "antigravity",
+    notes: "three",
+    extra: { nested: true },
+  })
+  assert.equal(response.status, 200)
+  const { state } = await (await fetch(panel.at("/host/state"))).json()
+  assert.ok(state.updatedAt >= before, "the server did not stamp the report itself")
+  assert.deepEqual(
+    { ...state, updatedAt: 0 },
+    {
+      updatedAt: 0,
+      url: "http://localhost:3000/pricing",
+      path: "/pricing",
+      title: "Pricing",
+      selected: 2,
+      selection: "Selected in DesignLayer: h1\n**Page:** /pricing",
+      notes: 0,
+      edits: 0,
+      host: "antigravity",
+    },
+    "a field the page made up, or one of the wrong type, was kept"
+  )
+
+  await post("/host/state", { selection: "x".repeat(40_000), selected: -4, title: 9 })
+  const cut = (await (await fetch(panel.at("/host/state"))).json()).state
+  assert.equal(cut.selection.length, 16 * 1024, "a selection of any length was stored whole")
+  assert.equal(cut.selected, 0)
+  assert.equal(cut.title, "")
+
+  await post("/host/state", { closed: true })
+  assert.deepEqual(await (await fetch(panel.at("/host/state"))).json(), { state: null }, "a page that left is still reported")
+})
+
+await check("two route tables do not read each other's selection", async () => {
+  const other = await serve()
+  await post("/host/state", { selected: 1, selection: "one project's element" })
+  assert.deepEqual(await (await fetch(other.at("/host/state"))).json(), { state: null })
+  await other.close()
+  await post("/host/state", { closed: true })
+})
+
+await check("a send the chat carried is kept on disk and not queued for a waiting agent", async () => {
+  handoffQueue().clear()
+  const before = requestFiles(panel.config).length
+  const response = await post("/agent", { prompt: "1 note from DesignLayer", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
+  const body = await response.json()
+  assert.equal(body.ok, true)
+  assert.equal(body.outcome, "recorded")
+  assert.equal(body.changeId, null)
+  const files = requestFiles(panel.config)
+  assert.equal(files.length, before + 1, "the chat's send left no record")
+  assert.match(fs.readFileSync(path.join(requestsDir(panel.config), files.at(-1)), "utf8"), /\*\*Feedback:\*\* larger/)
+  assert.equal(handoffQueue().pending().length, 0, "an agent parked in wait_for_change would do the work the chat already has")
+})
+
+await panel.close()
+
 console.log("\nThe icon set follows its file")
 
 await check("an edited icon set is served without a restart, and an unchanged one from memory", () => {
@@ -306,6 +403,7 @@ await check("an edited icon set is served without a restart, and an unchanged on
 })
 
 fs.rmSync(root, { recursive: true, force: true })
+fs.rmSync(process.env.HOME, { recursive: true, force: true })
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
