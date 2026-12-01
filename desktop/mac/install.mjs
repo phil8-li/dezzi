@@ -3,7 +3,10 @@
 /**
  * Installs DesignLayer as a Mac app without compiling or signing anything.
  *
- *   node desktop/mac/install.mjs                 install (LaunchAgent + Chrome app) and open it
+ *   node desktop/mac/install.mjs                 install (LaunchAgent + Chrome app) and open it;
+ *                                                keeps the Electron window when that is installed
+ *   node desktop/mac/install.mjs --electron      install the Electron window in place of the Chrome app
+ *   node desktop/mac/install.mjs --chrome        go back from the Electron window to the Chrome app
  *   node desktop/mac/install.mjs --dry-run       print the plan, change nothing
  *   node desktop/mac/install.mjs --start         (re)start the desk server, reopening its editors
  *   node desktop/mac/install.mjs --stop          stop the desk server until next login/--start
@@ -15,12 +18,16 @@
  * Why this shape: nothing is compiled or signed, so the app runs without an
  * Apple Developer certificate or Gatekeeper quarantine prompts. It uses
  * Apple's launchctl/open/osascript, your existing node, and the app shim
- * Chrome writes for an installed web app.
+ * Chrome writes for an installed web app. The Electron window (--electron)
+ * downloads stock Electron at a pinned version, checks its SHA-256, and only
+ * renames it (electron-app.mjs); a Mac whose security tool blocks Electron
+ * keeps the Chrome window.
  */
 
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import readline from "node:readline"
@@ -39,6 +46,24 @@ import {
   quitProfileChrome,
   shimOpenArgs,
 } from "./chrome-pipe.mjs"
+import {
+  ELECTRON,
+  ElectronFetchError,
+  buildApp,
+  electronActivateCommand,
+  electronApp,
+  electronBinary,
+  electronDownloadUrl,
+  electronInstalled,
+  electronProfileDir,
+  electronStagingDir,
+  fetchElectron,
+  foreignAppAt,
+  installedElectronVersion,
+  quitElectronApp,
+  removeElectronFiles,
+  startCheck,
+} from "./electron-app.mjs"
 import { LABEL, buildPlist, logDir, plistPath } from "./launch-agent.mjs"
 import { TABS_KEY, isDeskTitle } from "./shell-page.mjs"
 
@@ -154,8 +179,13 @@ function plan() {
   return { nodePath, plist }
 }
 
-function preflight() {
+function preflight({ electron = false } = {}) {
   say(`  node: ${process.execPath} (${process.version})`)
+  if (electron) {
+    say(`  architecture: ${process.arch}`)
+    if (!ELECTRON.zips[process.arch]) throw new Error(`Electron for Mac comes for arm64 and x64, not ${process.arch}.`)
+    return
+  }
   const chrome = fs.existsSync(CHROME_BINARY)
   say(`  Chrome: ${chrome ? CHROME_BINARY : "NOT FOUND"}`)
   if (!chrome) throw new Error("Chrome is required: the app window is a Chrome-installed web app.")
@@ -225,13 +255,8 @@ function openAppWindow() {
 /** Opens the app the way its Dock icon does, plus APP_FEATURES (chrome-pipe.mjs shimOpenArgs). */
 const openShim = (options) => run("/usr/bin/open", shimOpenArgs(HOME), options)
 
-async function install() {
-  const total = 5
-  const p = plan()
-  step(1, total, "Preflight")
-  preflight()
-
-  step(2, total, `LaunchAgent ${LABEL}`)
+async function agentStep(n, total, p) {
+  step(n, total, `LaunchAgent ${LABEL}`)
   say(`  plist: ${plistPath(HOME)}`)
   say(`  runs:  ${p.nodePath} ${SERVER}`)
   say(`  logs:  ${LOG_FILE}`)
@@ -246,6 +271,39 @@ async function install() {
     const ss = await waitFor(async () => ((await health())?.startScreen?.ready ? (await health()).startScreen : null), 30000)
     say(ss ? `  start screen: ${ss.url} (${ss.owned ? "started by the desk" : "already running, reused"})` : "  start screen: not up yet (the desk keeps trying)")
   }
+}
+
+/**
+ * Plain install keeps the window kind that is installed; --electron and
+ * --chrome switch.
+ */
+async function install() {
+  if (args.has("--chrome")) {
+    // The Electron app goes only once the Chrome app is installed and its shim
+    // checked, so a Chrome flow that fails leaves the Mac its Electron window.
+    try {
+      await installChrome()
+    } catch (error) {
+      if (electronInstalled(HOME)) error.message += `\n  The Electron window is still installed. To stay on it: node desktop/mac/install.mjs --electron`
+      throw error
+    }
+    if (electronInstalled(HOME) || fs.existsSync(electronProfileDir(HOME))) {
+      say("\nRemove the Electron window")
+      await removeElectronApp()
+    }
+    return
+  }
+  if (args.has("--electron") || electronInstalled(HOME)) return installElectron()
+  return installChrome()
+}
+
+async function installChrome() {
+  const total = 5
+  const p = plan()
+  step(1, total, "Preflight")
+  preflight()
+
+  await agentStep(2, total, p)
 
   step(3, total, `Chrome web app (profile ${PROFILE})`)
   if (DRY) {
@@ -275,6 +333,133 @@ async function install() {
   say(`  opened ${SHIM}`)
   say(`\nInstalled. DesignLayer is in ~/Applications/Chrome Apps and can be kept in the Dock.`)
   say(`Uninstall: node ${path.join(HERE, "install.mjs")} --uninstall --yes`)
+}
+
+const ELECTRON_APP = electronApp(HOME)
+// The desk page's origin, as the Electron entry names it (no slash).
+const DESK_ORIGIN = DESK_URL.slice(0, -1)
+
+/** Says why Electron cannot run here, and what the Mac app is now. */
+function refuseElectron(check) {
+  if (check.reason === "blocked") {
+    say(`\n${check.tool} blocks Electron on this Mac: it has no allow rule.`)
+    say("To use the Electron window, ask for an allow rule for these files:")
+    for (const file of check.files) say(`  ${file.sha256}  ${file.path}`)
+  } else if (check.reason === "killed") {
+    say("\nmacOS stopped Electron when it started. A security tool on this Mac blocks it.")
+  } else {
+    say(`\nElectron did not start: ${check.detail}.`)
+  }
+  say(fs.existsSync(SHIM) ? "The Mac app keeps its Chrome window." : "Install the Chrome window with: node desktop/mac/install.mjs")
+}
+
+/**
+ * The Electron window, in an order where a refusal changes nothing: Electron
+ * is fetched and checked before the LaunchAgent or the Chrome app is touched.
+ */
+async function installElectron() {
+  const total = 7
+  const p = plan()
+  const staging = electronStagingDir(HOME)
+  const zip = ELECTRON.zips[process.arch]
+  // A re-run on the version already installed keeps it: no second download.
+  const kept = installedElectronVersion(HOME) === ELECTRON.version && electronInstalled(HOME)
+  step(1, total, "Preflight")
+  preflight({ electron: true })
+  if (foreignAppAt(HOME)) {
+    say(`\n${ELECTRON_APP} is there and this installer did not make it. Move it away, then run the installer again.`)
+    process.exitCode = 1
+    return
+  }
+
+  step(2, total, `Electron ${ELECTRON.version}`)
+  let staged = null
+  if (kept) {
+    say(`  already installed in ${ELECTRON_APP}: kept`)
+  } else if (DRY) {
+    const from = process.env.DESIGNLAYER_ELECTRON_ZIP || electronDownloadUrl(zip.name)
+    say(`  (dry run) would download ${from}`)
+    say(`  into ${staging}, check SHA-256 ${zip.sha256}, and unzip it with /usr/bin/ditto -x -k`)
+  } else {
+    try {
+      staged = await fetchElectron({ home: HOME })
+      say(`  checked and unzipped: ${staged}`)
+    } catch (error) {
+      fs.rmSync(staging, { recursive: true, force: true })
+      say(`\n${error.message}`)
+      if (!(error instanceof ElectronFetchError)) throw error
+      process.exitCode = 1
+      return
+    }
+  }
+
+  step(3, total, "Can Electron start on this Mac?")
+  if (kept) {
+    say("  it ran before: skipped")
+  } else if (DRY) {
+    say("  (dry run) would ask /usr/local/bin/santactl fileinfo about its six executables when Santa is installed,")
+    say(`  else run Electron as node (ELECTRON_RUN_AS_NODE=1) and expect ${ELECTRON.version}`)
+  } else {
+    const check = await startCheck({ app: staged })
+    if (!check.ok) {
+      fs.rmSync(staging, { recursive: true, force: true })
+      refuseElectron(check)
+      process.exitCode = 1
+      return
+    }
+    say(`  Electron answers: ${ELECTRON.version}`)
+  }
+
+  await agentStep(4, total, p)
+
+  step(5, total, `Build ${ELECTRON_APP}`)
+  if (DRY) {
+    say(`  (dry run) would move Electron.app to ${ELECTRON_APP}, name it DesignLayer in its Info.plist,`)
+    say(`  build its icon with sips and iconutil, and write Contents/Resources/app (main.mjs loads ${DESK_URL})`)
+  } else {
+    if (!(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
+    const built = await buildApp({ home: HOME, source: staged, deskUrl: DESK_ORIGIN })
+    fs.rmSync(staging, { recursive: true, force: true })
+    fs.mkdirSync(path.dirname(PROFILE), { recursive: true })
+    if (!fs.existsSync(MARKER)) fs.writeFileSync(MARKER, `${new Date().toISOString()}\n`)
+    say(`  ${built.app}${built.iconWritten ? "" : " (icon not built: it keeps Electron's)"}`)
+  }
+
+  // One DesignLayer app in the Dock. The window's tabs come back from the
+  // desk's copy, which stays in the DesignLayer folder.
+  step(6, total, "Remove the Chrome app")
+  if (DRY) {
+    say(`  (dry run) would quit it and remove ${SHIM}, its registration and the profile ${PROFILE}, if they are there`)
+  } else if (fs.existsSync(SHIM) || fs.existsSync(PROFILE)) {
+    await removeChromeApp({ wholeFolder: false })
+  } else {
+    say("  none installed")
+  }
+
+  step(7, total, "Open DesignLayer")
+  const [openCmd, openArgs] = electronActivateCommand(HOME)
+  if (DRY) {
+    say(`  (dry run) would run: ${openCmd} "${openArgs[0]}"`)
+    say("\nDry run: nothing was written, loaded or launched.")
+    return
+  }
+  run(openCmd, openArgs)
+  say(`  opened ${ELECTRON_APP}`)
+  say(`\nInstalled. DesignLayer is in ~/Applications and can be kept in the Dock.`)
+  say(`Back to the Chrome window: node ${path.join(HERE, "install.mjs")} --chrome`)
+}
+
+/** Quits and removes the Electron app and its profile (--chrome). */
+async function removeElectronApp() {
+  if (DRY) return say(`  (dry run) would quit and remove ${ELECTRON_APP} and ${electronProfileDir(HOME)}`)
+  // Only an app this installer made is signalled, as only that one is deleted.
+  if (electronInstalled(HOME) && !(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
+  sayRemoved(removeElectronFiles(HOME))
+}
+
+function sayRemoved({ removed, left }) {
+  for (const dir of removed) say(`  deleted ${dir}`)
+  for (const dir of left) say(`  left ${dir}: this installer did not make it`)
 }
 
 async function start() {
@@ -309,14 +494,19 @@ async function status() {
     if (s.detail) say(`  ${s.detail}`)
     if (s.editors?.length) say(`  editors: ${s.editors.map((e) => `${e.name ?? e.appUrl} (${e.state})`).join(", ")}`)
   }
-  const shim = checkShim()
-  say(`App shim: ${shim.exists ? SHIM : "not installed"}`)
+  if (electronInstalled(HOME)) {
+    say(`App: ${ELECTRON_APP} (Electron ${installedElectronVersion(HOME) ?? "unknown version"})`)
+  } else {
+    const shim = checkShim()
+    say(`App shim: ${shim.exists ? SHIM : "not installed"}`)
+  }
   say(`Node: ${process.execPath}`)
   say(`Logs: ${logDir(HOME)}`)
 }
 
 /** Launches the installed app over CDP and confirms a page at the desk URL with the desk's title. */
 async function verifyWindow() {
+  if (electronInstalled(HOME)) return verifyElectronWindow()
   // CDP needs to start the app's Chrome itself, so an open window is closed
   // for the check and opened again after it.
   const wasOpen = profileInUse(PROFILE)
@@ -361,17 +551,7 @@ async function verifyWindowOverCdp() {
       await sleep(2500)
       const probe = await chrome.send(
         "Runtime.evaluate",
-        {
-          expression: `JSON.stringify({
-            wco: navigator.windowControlsOverlay?.visible ?? null,
-            titlebar: navigator.windowControlsOverlay?.getTitlebarAreaRect?.().toJSON?.() ?? null,
-            displayMode: ["window-controls-overlay", "standalone", "browser"].find((m) => matchMedia("(display-mode: " + m + ")").matches),
-            tabs: [...document.querySelectorAll(".tab")].map((t) => t.querySelector(".label")?.textContent),
-            frames: [...document.querySelectorAll("iframe")].map((f) => f.src),
-            booting: !document.getElementById("boot").hidden,
-          })`,
-          returnByValue: true,
-        },
+        { expression: probeExpression(), returnByValue: true },
         10000,
         sessionId
       )
@@ -380,6 +560,151 @@ async function verifyWindowOverCdp() {
     if (!page) process.exitCode = 1
   } finally {
     await chrome.close()
+  }
+}
+
+/** What --verify-window reads inside the window; `extra` adds fields. */
+function probeExpression(extra = "") {
+  return `JSON.stringify({
+    wco: navigator.windowControlsOverlay?.visible ?? null,
+    titlebar: navigator.windowControlsOverlay?.getTitlebarAreaRect?.().toJSON?.() ?? null,
+    displayMode: ["window-controls-overlay", "standalone", "browser"].find((m) => matchMedia("(display-mode: " + m + ")").matches),
+    tabs: [...document.querySelectorAll(".tab")].map((t) => t.querySelector(".label")?.textContent),
+    frames: [...document.querySelectorAll("iframe")].map((f) => f.src),
+    booting: !document.getElementById("boot").hidden,${extra}
+  })`
+}
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+
+function getJson(url) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: 2000 }, (res) => {
+      let body = ""
+      res.on("data", (c) => (body += c))
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(body))
+        } catch {
+          resolve(null)
+        }
+      })
+    })
+    req.on("timeout", () => req.destroy())
+    req.on("error", () => resolve(null))
+  })
+}
+
+/** One page's DevTools socket: `send(method, params)` answers the reply. */
+async function pageSocket(url) {
+  const { WebSocket } = await import("ws")
+  const socket = new WebSocket(url)
+  await new Promise((resolve, reject) => {
+    socket.once("open", resolve)
+    socket.once("error", reject)
+  })
+  let nextId = 0
+  const pending = new Map()
+  socket.on("message", (data) => {
+    let message
+    try {
+      message = JSON.parse(String(data))
+    } catch {
+      return
+    }
+    pending.get(message.id)?.(message)
+    pending.delete(message.id)
+  })
+  const send = (method, params = {}, ms = 15000) =>
+    new Promise((resolve) => {
+      const id = ++nextId
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        resolve({ error: { message: `${method} timed out` } })
+      }, ms)
+      pending.set(id, (message) => {
+        clearTimeout(timer)
+        resolve(message)
+      })
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+  return { send, close: () => socket.close() }
+}
+
+/**
+ * The Electron window's check: the app started on a debugging port of its
+ * own, the page target at the desk URL found with the desk's title, and the
+ * Chrome check's probe run in it. The running app is quit first (a second
+ * instance would only hand over its command line) and opened normally after.
+ */
+async function verifyElectronWindow() {
+  if (!(await quitElectronApp(HOME))) {
+    say("The DesignLayer app did not quit. Quit it (⌘Q) and run --verify-window again.")
+    process.exitCode = 1
+    return
+  }
+  const port = await freePort()
+  const child = spawn(electronBinary(HOME), [`--remote-debugging-port=${port}`], { stdio: "ignore" })
+  child.on("error", (error) => say(`Electron did not start: ${error.message}`))
+  try {
+    const page = await waitFor(async () => {
+      const targets = (await getJson(`http://127.0.0.1:${port}/json/list`)) ?? []
+      return targets.find((t) => t.type === "page" && t.url.startsWith(DESK_URL) && isDeskTitle(t.title))
+    }, 30000)
+    for (const t of (await getJson(`http://127.0.0.1:${port}/json/list`)) ?? []) say(`  target ${t.type} ${t.url} "${t.title}"`)
+    say(page ? `Verified: Electron window shows ${page.url} titled "${page.title}".` : "NOT verified: no DesignLayer page target.")
+    if (!page) {
+      process.exitCode = 1
+      return
+    }
+    const socket = await pageSocket(page.webSocketDebuggerUrl)
+    try {
+      await sleep(2500)
+      const extra = `
+    userAgent: navigator.userAgent,
+    overlayVisible: navigator.windowControlsOverlay?.visible ?? null,
+    stripLeft: getComputedStyle(document.querySelector(".strip")).left,`
+      const probe = await socket.send("Runtime.evaluate", { expression: probeExpression(extra), returnByValue: true })
+      say(`  in-window: ${probe.result?.result?.value ?? JSON.stringify(probe.error)}`)
+      const shot = process.env.DESIGNLAYER_VERIFY_SHOT
+      if (shot) {
+        const picture = await socket.send("Page.captureScreenshot", { format: "png" })
+        if (picture.result?.data) {
+          fs.writeFileSync(shot, Buffer.from(picture.result.data, "base64"))
+          say(`  screenshot: ${shot}`)
+        } else {
+          say(`  screenshot failed: ${JSON.stringify(picture.error)}`)
+        }
+      }
+    } finally {
+      socket.close()
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM")
+      await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10000, 250)
+    }
+    await quitElectronApp(HOME)
+    const [openCmd, openArgs] = electronActivateCommand(HOME)
+    run(openCmd, openArgs, { allowFail: true })
+  }
+  if (process.exitCode) return
+  // The hand-off: the page read the user-agent token and listens as
+  // client=app, so the desk counts it among the app's windows.
+  const connected = await waitFor(async () => ((await health())?.app?.windows ?? 0) >= 1, 30000)
+  if (connected) {
+    say("  the window is connected to the desk as an app window")
+  } else {
+    say("NOT verified: the window did not connect to the desk as an app window within 30 s.")
+    process.exitCode = 1
   }
 }
 
@@ -396,7 +721,10 @@ async function uninstall() {
   const targets = [
     fs.existsSync(plistPath(HOME)) && `LaunchAgent ${plistPath(HOME)} (bootout ${DOMAIN}/${LABEL})`,
     fs.existsSync(SHIM) && `App ${SHIM} (PWA.uninstall, then delete if left)`,
-    fs.existsSync(MARKER) && `Chrome profile ${PROFILE} (created by this installer)`,
+    electronInstalled(HOME) && `App ${ELECTRON_APP} (Electron window)`,
+    fs.existsSync(electronProfileDir(HOME)) && `Electron profile ${electronProfileDir(HOME)}`,
+    fs.existsSync(electronStagingDir(HOME)) && `Electron download ${electronStagingDir(HOME)}`,
+    fs.existsSync(MARKER) && `Folder ${path.dirname(PROFILE)}: the Chrome profile, the desk's tabs and names (created by this installer)`,
   ].filter(Boolean)
   if (targets.length === 0) return say("Nothing to uninstall.")
   say("Uninstall removes:")
@@ -415,7 +743,23 @@ async function uninstall() {
   if (agentWasOwned) fs.rmSync(plistPath(HOME), { force: true })
   say("  LaunchAgent removed")
 
-  if (fs.existsSync(SHIM) || fs.existsSync(MARKER)) {
+  if (electronInstalled(HOME)) {
+    if (!(await quitElectronApp(HOME))) warn("The DesignLayer app did not quit; deleting it anyway.")
+  }
+  sayRemoved(removeElectronFiles(HOME))
+  await removeChromeApp({ wholeFolder: true })
+  say("Uninstalled.")
+}
+
+/**
+ * Removes the Chrome app this installer installed: its PWA registration, its
+ * shim and its profile. `wholeFolder` (uninstall) deletes the DesignLayer
+ * folder the installer created, the desk's tabs and names with it; switching
+ * to the Electron window deletes only the Chrome profile, so the window's
+ * tabs come back from the desk's copy.
+ */
+async function removeChromeApp({ wholeFolder }) {
+  if (fs.existsSync(SHIM) || fs.existsSync(PROFILE)) {
     // The app's Chrome has to be gone before its profile is: deleting the
     // directory under a running instance leaves an orphan with nothing on disk.
     if (profileInUse(PROFILE) && (await quitProfileChrome(PROFILE))) say("  quit the open DesignLayer app")
@@ -441,11 +785,13 @@ async function uninstall() {
     fs.rmSync(SHIM, { recursive: true, force: true })
     say(`  deleted ${SHIM}`)
   }
-  if (fs.existsSync(MARKER)) {
+  if (wholeFolder && fs.existsSync(MARKER)) {
     fs.rmSync(path.dirname(PROFILE), { recursive: true, force: true })
     say(`  deleted ${path.dirname(PROFILE)}`)
+  } else if (!wholeFolder && fs.existsSync(PROFILE)) {
+    fs.rmSync(PROFILE, { recursive: true, force: true })
+    say(`  deleted ${PROFILE}`)
   }
-  say("Uninstalled.")
 }
 
 try {

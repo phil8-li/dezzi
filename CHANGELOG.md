@@ -14,6 +14,12 @@ release announcement.
 
 ### Added
 
+- The Mac app can open in an Electron window instead of the Chrome app:
+  `node desktop/mac/install.mjs --electron` downloads Electron 45.2.3, checks
+  its SHA-256, and builds `~/Applications/DesignLayer.app`, which loads the
+  same desk page. On a Mac whose security tool blocks Electron, the installer
+  says which files need an allow rule and changes nothing; `--chrome` goes
+  back. See [desktop/mac/README.md](desktop/mac/README.md#electron-window).
 - The loop closes. Each row in the Changes tab shows what became of its send:
   **Sent**, **Working**, **Done**, **Adapted: now 24px**, **Not applied: still
   12px**, or **Rejected:** with the agent's reason, and one toast quotes the
