@@ -56,7 +56,7 @@ const SUITE_DIRS = ["test", "desktop/mac/test"]
 const EXTRA = ["tools/motion-budget.mjs"]
 
 const ARGS = {
-  // Levels 2-5 drive a live editor on 3456/3457; `npm test` must not.
+  // Levels 4-5 drive a live editor on 3456/3457; `npm test` must not.
   "test/ui-change-cases": ["--offline"],
 }
 
@@ -68,7 +68,7 @@ const EXCLUDED = {
 // Checked by reading each suite: servers listen on port 0, fixtures live in
 // mkdtemp folders, and HOME (when touched) is a temp folder. Left out on
 // purpose: bundle-freshness (rebuilds and stubs dist/), start-screen (binds
-// 3455, scans machine ports, real HOME), ui-change (writes test/.fixtures),
+// 3455, scans machine ports, real HOME), ui-change (Levels 4-5 need a live editor),
 // icon-set and options (fixed folders under test/), cli, dev-flow, mcp-app,
 // mcp-hub, multi-editor, zero-config (free-port races, real HOME), updater
 // (git and builds in clones), desk (fixed sleeps against timers), the
@@ -76,6 +76,31 @@ const EXCLUDED = {
 // (real Chrome).
 const PARALLEL_SAFE = new Set([
   "test/agent-host-cases",
+  // A temp HOME and an ephemeral loopback port.
+  "test/agent-sees-cases",
+  // Temp folders and a temp HOME only; the two process suites spawn the fake agent on stdio.
+  "test/acp-client-cases",
+  "test/agent-catalog-cases",
+  "test/agent-runs-cases",
+  "test/run-checkpoint-cases",
+  "test/run-proof-cases",
+  "test/source-locate-cases",
+  "test/change-state-cases",
+  "test/landing-cases",
+  "test/plugin-cases",
+  "test/undo-step-cases",
+  "test/prototypes-cases",
+  // Pure: no port, no folder.
+  "test/port-rebind-cases",
+  "test/toast-gallery-cases",
+  "test/agent-run-cases",
+  "test/agent-service-cases",
+  "test/agent-control-cases",
+  "test/agent-hub-cases",
+  // A temp HOME, a start screen and its hub on port 0, its own MCP setting file.
+  "test/agent-connections-cases",
+  "test/passes-cases", "test/pins-cases", "test/host-state-cases", "test/desk-origin-cases", "test/state-dir-cases", "test/dev-server-cases", "test/send-command-cases", "test/reload-cases",
+  "test/tailwind-class-cases",
   "test/angular-cases", "test/annotation-cases", "test/app-chooser-cases",
   "test/app-storage-cases", "test/app-viewport-cases",
   "test/appearance-typography-cases",
@@ -110,7 +135,7 @@ const PARALLEL_SAFE = new Set([
   "test/token-binding-cases", "test/toolbar-cases", "test/tooltip-cases",
   "test/unified-marker-cases", "test/variant-cases",
   "test/variant-client-cases", "test/vendor-chrome-cases",
-  "test/vendor-server-patch-cases", "tools/motion-budget",
+  "test/vendor-patch-cases", "test/siblings-cases", "tools/motion-budget",
 ])
 
 const FAIL_TAIL = 80

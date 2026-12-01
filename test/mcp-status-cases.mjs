@@ -22,7 +22,7 @@ import http from "node:http"
 
 import { resolveConfig } from "../config.mjs"
 import { createHandoffQueue, handoffQueue } from "../server/handoff.mjs"
-import { createMcpEndpoint } from "../server/mcp.mjs"
+import { createMcpEndpoint, createSessionRegistry } from "../server/mcp.mjs"
 import { createDesignLayerRoutes } from "../server/routes.mjs"
 
 let passed = 0
@@ -344,6 +344,29 @@ await check("GET /mcp/status answers 200 with the port it was configured with", 
 })
 
 /*
+ * A chat's send is registered so its agent can resolve it, and it is already
+ * in that agent's hands: counting it as pending would tell the designer it is
+ * waiting for an agent, and a parked wait would do the work twice.
+ */
+await check("a chat's registered change counts as neither pending nor waiting in the panel's status", async () => {
+  const shared = handoffQueue()
+  shared.clear()
+  shared.markEndpointListening()
+  const api = await statusRoute({ mcp: 5747 })
+  try {
+    shared.register({ origin: "chat", prompt: "1 note" })
+    const payload = await (await api.get()).json()
+    assert.equal(payload.pending, 0, "the chat's change was counted as waiting for an agent")
+    assert.equal(payload.waiting, 0)
+    shared.push({ origin: "prompts", prompt: "1 note" })
+    assert.equal((await (await api.get()).json()).pending, 1, "a queued send stopped counting")
+  } finally {
+    shared.clear()
+    await api.close()
+  }
+})
+
+/*
  * `shared` is what holds the Stay on between apps switch on: the start screen
  * serves MCP for every editor it runs. An editor on its own never shares it.
  */
@@ -370,6 +393,48 @@ await check("a port that never bound is reported as no URL, not a bad one", asyn
   } finally {
     await api.close()
   }
+})
+
+await check("endpointUrl names this process's endpoint only while it serves one, for a run to pass to its agent", async () => {
+  const net = await import("node:net")
+  const { createMcpControl } = await import("../server/mcp-control.mjs")
+  const port = await new Promise((resolve) => {
+    const probe = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port: free } = probe.address()
+      probe.close(() => resolve(free))
+    })
+  })
+  const control = createMcpControl({ port, isLocalRequest: () => true })
+  assert.equal(control.endpointUrl, null, "booting serves nothing yet")
+  await control.boot()
+  assert.equal(control.endpointUrl, `http://127.0.0.1:${port}/mcp`)
+  await control.close()
+  assert.equal(control.endpointUrl, null)
+  const off = createMcpControl({ port: null })
+  await off.boot()
+  assert.equal(off.endpointUrl, null)
+})
+
+await check("sessions past the cap drop the oldest idle one, never one in flight", async () => {
+  const sessions = createSessionRegistry({ maxSessions: 3, maxTerminated: 2 })
+  const busy = sessions.open()
+  const end = sessions.begin(busy)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const idleOld = sessions.open()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const idleNew = sessions.open()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const fourth = sessions.open()
+  assert.equal(sessions.size(), 3)
+  assert.ok(sessions.has(busy), "the session with a request in flight stays, though it is the oldest")
+  assert.ok(!sessions.has(idleOld), "the idle session heard from longest ago went")
+  assert.ok(sessions.has(idleNew) && sessions.has(fourth))
+  sessions.adopt("adopted-id")
+  assert.equal(sessions.size(), 3, "an adopted id makes room the same way")
+  assert.ok(sessions.has(busy))
+  end()
+  for (const id of ["a", "b", "c"]) sessions.terminate(id)
+  assert.ok(!sessions.isTerminated("a") && sessions.isTerminated("b") && sessions.isTerminated("c"), "the ended ids are bounded, oldest first")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

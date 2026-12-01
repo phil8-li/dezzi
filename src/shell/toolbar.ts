@@ -104,6 +104,8 @@ import { tipAttrs } from "../core/tooltip"
 import { tokens, type ThemeName } from "../core/tokens"
 import type { EditorContext } from "../core/context"
 import { DRAG_SLACK, installDrag } from "./drag"
+import { hostTheme, inAgentPanel, onHostBridgeChange } from "./agent-host"
+import { deskTheme, isInDesk, onDeskThemeChange } from "./desk"
 import { onInsetsChange } from "./insets"
 
 /**
@@ -274,13 +276,43 @@ const THEMES = {
 const THEME_KEY = "designlayer:theme"
 
 /**
+ * Where the editor is showing: a browser tab, a tab of the Mac app's desk, or
+ * an agent's panel.
+ *
+ * All three frame the same proxy origin, so one storage key let a press made
+ * once in any of them win in the others for good: a panel in a light agent
+ * stayed dark because of a press in a browser tab weeks ago (round 6 review
+ * M3). Each keeps its own choice now. A framed editor that is not the desk's
+ * counts as a panel before its ticket checks out, so the right choice paints
+ * from the first frame.
+ */
+type ThemeSurface = "tab" | "desk" | "panel"
+
+function themeSurface(): ThemeSurface {
+  if (inAgentPanel()) return "panel"
+  if (isInDesk()) return "desk"
+  return window.parent !== window ? "panel" : "tab"
+}
+
+/** A browser tab keeps the key it always had, so what it shows today does not change. */
+function themeKey(surface: ThemeSurface): string {
+  return surface === "tab" ? THEME_KEY : `${THEME_KEY}:${surface}`
+}
+
+/**
  * The stored choice, or null when there is not one that can be trusted. The raw
  * string "light" or "dark"; `core/prefs.ts` guards the blocked-storage throw,
  * which here would cost the whole editor rather than a theme, because this runs
  * during `installToolbar`.
  */
-function storedTheme(): ThemeName | null {
-  const raw = readPref(THEME_KEY)
+/** The OS appearance as this frame's media query reads it; null where there is none (JSDOM). */
+function systemTheme(): ThemeName | null {
+  const query = window.matchMedia?.("(prefers-color-scheme: light)")
+  return query ? (query.matches ? "light" : "dark") : null
+}
+
+function storedTheme(key = THEME_KEY): ThemeName | null {
+  const raw = readPref(key)
   return raw === "light" || raw === "dark" ? raw : null
 }
 
@@ -664,8 +696,31 @@ export function installToolbar(context: EditorContext): void {
    * with no interaction to explain the change — which is the one thing "default
    * to the current appearance" rules out. If this ever follows anything, it
    * should follow the app in the viewport, not the menu bar above it.
+   *
+   * What it does follow is the window it sits in, and only while the
+   * designer has not chosen there: the agent window around an MCP App panel
+   * (`hostTheme`), or the Mac app's desk around one of its tabs (`deskTheme`).
+   * A dark inspector in a light chat, or under a light tab strip, reads as two
+   * products. A press of the button is a choice for the surface it was made
+   * in (`themeSurface`), and it wins there from then on; following stores
+   * nothing, so a browser tab keeps opening dark. Until the desk speaks, a
+   * desk tab takes the Mac's appearance from its own frame: the desk gives its
+   * frames `color-scheme: light dark`, so the frame's media query reads the
+   * Mac's setting, and the first paint matches the strip instead of flashing
+   * the browser tab's old choice (round 6 re-review N2). Where the host has
+   * said nothing, a panel keeps the browser tab's old choice, as it did before
+   * the choices were split.
    */
-  let theme: ThemeName = storedTheme() ?? "dark"
+  /** A press this page load, for when storage is blocked and the write was dropped. */
+  let pressed: { surface: ThemeSurface; theme: ThemeName } | null = null
+  const resolveTheme = (): ThemeName => {
+    const surface = themeSurface()
+    const chosen = (pressed?.surface === surface ? pressed.theme : null) ?? storedTheme(themeKey(surface))
+    if (surface === "desk") return chosen ?? deskTheme() ?? systemTheme() ?? "dark"
+    const legacy = surface === "tab" ? null : storedTheme(THEME_KEY)
+    return chosen ?? hostTheme() ?? deskTheme() ?? legacy ?? "dark"
+  }
+  let theme: ThemeName = resolveTheme()
 
   /*
    * Sun and Moon are both mounted, and the flip crossfades between them.
@@ -704,11 +759,32 @@ export function installToolbar(context: EditorContext): void {
   }
 
   const setTheme = (next: ThemeName): void => {
+    const surface = themeSurface()
+    pressed = { surface, theme: next }
     theme = next
     applyTheme(next)
-    writePref(THEME_KEY, next)
+    writePref(themeKey(surface), next)
     paintTheme()
   }
+
+  // The panel's hello can land after the bar is up, and says it again when the
+  // host's theme changes; the desk says its scheme when the tab loads and when
+  // the Mac's appearance changes. A panel that leaves takes nothing back: the
+  // chrome stays as it is rather than flash on a frame that is going away.
+  let surfaceNow = themeSurface()
+  const follow = (): void => {
+    const surface = themeSurface()
+    const moved = surface !== surfaceNow
+    surfaceNow = surface
+    if (!moved && !hostTheme() && !deskTheme()) return
+    const next = resolveTheme()
+    if (next === theme) return
+    theme = next
+    applyTheme(next)
+    paintTheme()
+  }
+  onHostBridgeChange(follow)
+  onDeskThemeChange(follow)
 
   // Restore before anything paints. `installToolbar` runs inside the same task
   // as `mountShell`, so the attribute is on `<html>` before the first frame and

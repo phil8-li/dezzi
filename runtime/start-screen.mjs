@@ -27,12 +27,13 @@
  * runtime/start-choice.mjs.
  */
 
+import fs from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 
 import { appName, givenAppName } from "./app-name.mjs"
-import { LOOPBACK_ADDRESSES, probePort } from "./dev-server.mjs"
-import { listEditors } from "./editor-registry.mjs"
+import { LOOPBACK_ADDRESSES, probePort, stopOrphanDevServer } from "./dev-server.mjs"
+import { forgetOrphanDevServer, listEditors, listOrphanDevServers } from "./editor-registry.mjs"
 import { lastPage, rememberedPages, rememberPage } from "./last-pages.mjs"
 import { isLocalRequest } from "./loopback.mjs"
 import {
@@ -55,6 +56,14 @@ import {
   resolveProject,
 } from "./start-choice.mjs"
 import { isPlainHtmlProject } from "./project-facts.mjs"
+import {
+  archivePrototype,
+  findPrototype,
+  listPrototypes,
+  prototypeKey,
+  rememberPrototype,
+  restorePrototype,
+} from "./prototypes.mjs"
 import { startScreenPage } from "./start-screen-page.mjs"
 
 /*
@@ -84,8 +93,23 @@ const LOOPBACK = "127.0.0.1"
 export const PREFERRED_START_SCREEN_PORT = 3455
 // The only body this server accepts is three short strings.
 const MAX_BODY_BYTES = 16 * 1024
+/*
+ * A brief carried to the hub (a queued send, or a run DesignLayer starts) is
+ * the whole Changes tab in markdown, and a forensic one runs past 16 KB. The
+ * editor's own route takes 1 MB; the hub takes the same for the routes an
+ * editor relays a brief through (`/api/mcp/push`, `/api/agent/start`), and
+ * keeps the small cap for the page's forms.
+ */
+const MAX_BRIEF_BYTES = 1024 * 1024
 /** How long one app scan answers repeat asks. See `scanApps`. */
 const SCAN_REUSE_MS = 3000
+/*
+ * How long an archive waits to say whether the app still runs. A warm scan is
+ * ~50ms; one with a dev server compiling takes seconds, and the archive is
+ * done by then, so the answer says "unknown" (null) and Home's archived row
+ * says it on its next list (round 6 review S1).
+ */
+const ARCHIVE_RUNNING_MS = 800
 /** How many editors that ended are remembered, for a tab still polling one. */
 const MAX_ENDED = 50
 /** A moment for the page's next poll to see "updated" before the restart. */
@@ -109,12 +133,12 @@ function isJsonRequest(req) {
   return type === "application/json"
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, limit = MAX_BODY_BYTES) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > MAX_BODY_BYTES) throw badRequest("Request body is too large", 413)
+    if (size > limit) throw badRequest("Request body is too large", 413)
     chunks.push(chunk)
   }
   if (size === 0) return null
@@ -237,26 +261,67 @@ export async function createStartScreen({
    * scan. Tests pass their own.
    */
   deskNames = readDeskNames,
+  /*
+   * How the screen finds what is running (runtime/local-apps.mjs). Only a
+   * harness passes another: the start screen's pictures point it at servers
+   * of their own, so they do not depend on what runs on the machine.
+   */
+  scan = scanLocalApps,
+  /* How long an archive waits for the scan that says whether the app runs on; tests shorten it. */
+  archiveRunningMs = ARCHIVE_RUNNING_MS,
 } = {}) {
   if (!isLoopbackHost(host)) throw new Error(`The start screen is loopback-only and cannot bind ${host}`)
+
+  /*
+   * The chores an agent may ask the shared MCP endpoint for (the `apps` tool's
+   * list, archive, restore; server/mcp-app.mjs): this screen's own routes,
+   * asked over loopback, so an agent's archive is exactly the archive the
+   * page's menu does, the editor it stops included. A refusal keeps the
+   * route's status and sentence.
+   */
+  const chores = {
+    async ask(method, route, body) {
+      const base = ownUrl()
+      if (!base) throw badRequest("The start screen is not listening yet.", 503)
+      const response = await fetch(new URL(route, base), {
+        method,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) throw badRequest(payload?.error ?? `The start screen answered ${response.status}.`, response.status)
+      return payload
+    },
+    list: () => chores.ask("GET", "/api/apps"),
+    archive: (key) => chores.ask("POST", "/api/prototypes/archive", { key }),
+    restore: (key) => chores.ask("POST", "/api/prototypes/restore", { key }),
+  }
 
   // Imported only when asked for: it brings the MCP server and the config
   // defaults with it, which no other caller of this screen needs.
   const mcpHub = mcp
-    ? (await import("./mcp-hub.mjs")).createMcpHub({ ...mcp, isLocalRequest, log, startScreenUrl: () => ownUrl() })
+    ? (await import("./mcp-hub.mjs")).createMcpHub({ ...mcp, isLocalRequest, log, startScreenUrl: () => ownUrl(), chores })
     : null
 
   /**
-   * The hub's routes answer only an editor this screen started. The token
-   * arrives in the child's environment; a page in the browser has no way to
-   * learn it, and a custom header makes any cross-origin attempt preflight,
-   * which this server never answers.
+   * The hub's routes answer only an editor this screen started, or the
+   * screen's own tools. Each editor's token arrives in its environment, bound
+   * to its project folder (`mintEditorToken`); a page in the browser has no
+   * way to learn one, and a custom header makes any cross-origin attempt
+   * preflight, which this server never answers. `scope.root` is the folder an
+   * editor's token acts on, null for the screen's own.
    */
   function hubFor(req) {
-    if (!mcpHub || req.headers["x-designlayer-token"] !== mcpHub.token) {
-      throw badRequest("Only an editor this start screen started can use its MCP endpoint.", 403)
-    }
-    return mcpHub
+    const scope = mcpHub?.resolveToken(req.headers["x-designlayer-token"]) ?? null
+    if (!scope) throw badRequest("Only an editor this start screen started can use its MCP endpoint.", 403)
+    return { hub: mcpHub, scope }
+  }
+
+  /** One `/api/agent/*` route, checked against the token before the body is read. */
+  async function agentRoute(req, name, read) {
+    const { hub, scope } = hubFor(req)
+    return hub.agentRoute(name, await read(), scope)
   }
 
   /**
@@ -322,18 +387,54 @@ export async function createStartScreen({
       if (!isLive(record)) return false
       record.state = "stopping"
       record.reason = reason
+      // The scan kept from before the stop would still list the app as up.
+      lastScan = null
     } else if (event === "exit") {
       if (record.state === "gone") return false
-      if (record.state !== "stopping") record.reason = reason
+      const asked = record.state === "stopping"
+      if (!asked) record.reason = reason
       record.state = "gone"
+      mcpHub?.forgetEditorTokens(id)
+      // Stopped (Stop, Archive, a replacement): a supervisor that had to
+      // SIGKILL it left the dev server it started behind.
+      if (asked) stopOrphanedDevServers(record.projectRoot, record.appPort)
+      lastScan = null
     } else {
       throw new Error(`No editor transition "${event}"`)
     }
     // Bounded: one sentence per editor ever ended would grow all session.
-    const ended = [...records.values()].filter((other) => !isLive(other))
+    // Only ended ones: a stopping record dropped here would never see its exit.
+    const ended = [...records.values()].filter((other) => other.state === "gone")
     for (const old of ended.slice(0, Math.max(0, ended.length - MAX_ENDED))) records.delete(old.id)
     liveCountChanged()
     return true
+  }
+
+  /*
+   * The dev servers DesignLayer started for this app whose editor is dead
+   * (runtime/editor-registry.mjs keeps their records), stopped on Stop and
+   * Archive. Only a recorded group, and only while the record still matches
+   * it (`stopOrphanDevServer`): a dev server the designer started has no
+   * record, and is never signalled. Never throws.
+   */
+  function stopOrphanedDevServers(projectRoot, appPort) {
+    let stopped = false
+    try {
+      // Read first: the read moves a dead editor's record to the orphans.
+      readRegistry()
+      const root = realFolder(projectRoot)
+      for (const orphan of listOrphanDevServers()) {
+        if (orphan.appPort !== appPort || realFolder(orphan.projectRoot) !== root) continue
+        if (stopOrphanDevServer(orphan)) {
+          stopped = true
+          log(`[designlayer] stopped the dev server DesignLayer started for ${appName({ projectRoot })} (its editor had died)`)
+        }
+        forgetOrphanDevServer(orphan.pgid)
+      }
+    } catch (error) {
+      log(`[designlayer] could not check for a dev server left running (${error.message})`)
+    }
+    return stopped
   }
 
   // The editor address a browser is sent to: on localhost, with its page.
@@ -501,7 +602,7 @@ export async function createStartScreen({
       return Promise.resolve(lastScan.apps)
     }
     const scanPorts = [...new Set([...DEFAULT_SCAN_PORTS, ...extraPorts])]
-    scanning ??= scanLocalApps({ ports: scanPorts, discover: ownProcesses(editors), remembered: rememberedApps() })
+    scanning ??= scan({ ports: scanPorts, discover: ownProcesses(editors), remembered: rememberedApps() })
       .then((apps) => {
         lastScan = { at: Date.now(), ports: new Set(scanPorts), apps }
         return apps
@@ -511,6 +612,79 @@ export async function createStartScreen({
       })
     return scanning
   }
+
+  /*
+   * Every editor in the registry is a prototype in use, so one started from a
+   * terminal is remembered too. One started after its prototype was archived
+   * brings it back; the one running when the person archived it does not.
+   */
+  function rememberRegistry(registry) {
+    for (const entry of registry) {
+      rememberPrototype({
+        projectRoot: entry.projectRoot,
+        appPort: entry.appPort,
+        appUrl: entry.appUrl,
+        packageName: entry.packageName,
+        startedAt: entry.startedAt,
+        usedAt: Date.now(),
+      })
+    }
+  }
+
+  /** A remembered prototype as `recent` and `archived` send it, named as a running row is. */
+  function rememberedRow(record, names) {
+    return {
+      key: record.key,
+      projectRoot: record.projectRoot,
+      port: record.appPort,
+      url: record.appUrl,
+      name: appName(record),
+      givenName: givenAppName(names, record.projectRoot, record.appPort),
+      packageName: record.packageName,
+      // The script it was last started with, which the page starts it with again.
+      devScript: record.devScript,
+      lastUsedAt: record.lastUsedAt,
+      archivedAt: record.archivedAt,
+    }
+  }
+
+  /** The live editor this screen started for a prototype, or undefined. */
+  const liveFor = (key) => liveRecords().find((record) => prototypeKey(record.projectRoot, record.appPort) === key)
+  /*
+   * Whether an editor of this screen that started the app's dev server itself
+   * is stopping now: that server goes with it, so the app still answering
+   * for a moment is not one left running in a terminal.
+   */
+  const stoppingOwn = (key) =>
+    [...records.values()].some((record) => record.state === "stopping" && record.devScript && prototypeKey(record.projectRoot, record.appPort) === key)
+
+  /** Whether the app a key names answers on its port now and is not going with an editor of this screen. */
+  async function answersNow(key) {
+    if (stoppingOwn(key)) return false
+    const registry = readRegistry()
+    const apps = await scanApps().catch(() => [])
+    return apps.some((raw) => {
+      const app = projectFromEditor(raw, registry)
+      return Boolean(app.projectRoot) && prototypeKey(app.projectRoot, app.port) === key
+    })
+  }
+
+  /*
+   * The prototype a key names: remembered, or a running app on the last list
+   * that was never edited (archiving it is the first thing anyone did to it).
+   */
+  function knownPrototype(key) {
+    const remembered = findPrototype(key)
+    if (remembered) return { record: remembered, listed: null }
+    const registry = readRegistry()
+    const listed = (lastScan?.apps ?? [])
+      .map((raw) => projectFromEditor(raw, registry))
+      .find((app) => app.projectRoot && prototypeKey(app.projectRoot, app.port) === key)
+    return listed ? { record: null, listed } : null
+  }
+
+  const keyOf = (body) => (typeof body?.key === "string" ? body.key : "")
+  const unknownKey = () => badRequest("That app is not on the list any more. Reload this page to see the list again.", 404)
 
   /*
    * A choice of app: from the page's POST /api/start, or from `resume` after
@@ -531,6 +705,12 @@ export async function createStartScreen({
     // page only once the person has used it, and an app the person started
     // and stopped unused would drop off the list.
     if (appPath && isPlainHtmlProject(projectRoot, manifest)) rememberPage({ port: appPort, projectRoot, page: appPath })
+    /*
+     * Every start is a use of the prototype (runtime/prototypes.mjs), and a use
+     * takes it out of the archive, whichever surface asked: this page, the
+     * editor's app menu, the desk, an Undo, a resume after an update.
+     */
+    rememberPrototype({ projectRoot, appPort, appUrl, packageName, devScript, restore: true })
 
     /*
      * One app, one editor. A second press for an app already starting or
@@ -632,8 +812,8 @@ export async function createStartScreen({
   let page = null
 
   // Read-only and stateless, all of them, except `/api/start` and `/api/stop`
-  // — which are the point — the update, and the MCP routes at the end, which
-  // only an editor can call.
+  // — which are the point — `POST /api/agents`, the update, and the MCP
+  // routes at the end, which only an editor can call.
   const routes = {
     "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", (page ??= startScreenPage())),
     /*
@@ -645,11 +825,41 @@ export async function createStartScreen({
       const apps = await scanApps()
       const registry = readRegistry()
       const names = deskNames()
+      rememberRegistry(registry)
+      const prototypes = new Map(listPrototypes().map((record) => [record.key, record]))
+      const rows = apps.map((raw) => {
+        const app = projectFromEditor(raw, registry)
+        const key = prototypeKey(app.projectRoot, app.port)
+        return { ...app, key, givenName: givenAppName(names, app.projectRoot, app.port), editor: editorForApp(app, registry) }
+      })
+      const shown = rows.filter((row) => prototypes.get(row.key)?.archivedAt == null)
+      const running = new Set(rows.map((row) => row.key))
+      const busyPorts = new Set(rows.map((row) => row.port))
+      const records = [...prototypes.values()]
       sendJson(res, 200, {
-        apps: apps.map((raw) => {
-          const app = projectFromEditor(raw, registry)
-          return { ...app, givenName: givenAppName(names, app.projectRoot, app.port), editor: editorForApp(app, registry) }
-        }),
+        apps: shown,
+        /*
+         * Not running, so a row can start it again. A port another app answers
+         * on now is left out: its dev server could not bind there, and choosing
+         * the row would put this folder's editor in front of that app. A
+         * folder that is gone has nothing to start, and stays in the file.
+         */
+        recent: records
+          .filter((record) => record.archivedAt === null && !running.has(record.key) && !busyPorts.has(record.appPort))
+          .filter((record) => fs.existsSync(record.projectRoot))
+          .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+          .map((record) => rememberedRow(record, names)),
+        archived: records
+          .filter((record) => record.archivedAt !== null)
+          .sort((a, b) => b.archivedAt - a.archivedAt)
+          .map((record) => {
+            const row = rememberedRow(record, names)
+            if (!fs.existsSync(record.projectRoot)) return { ...row, missing: true }
+            // Archived while an editor or dev server this screen cannot stop
+            // (started in a terminal) kept it up: the row says so, since the
+            // archive alone did not stop it.
+            return running.has(record.key) && !stoppingOwn(record.key) ? { ...row, running: true } : row
+          }),
       })
     },
     /*
@@ -735,18 +945,142 @@ export async function createStartScreen({
       stops.push({ id })
       sendJson(res, 200, { ok: true })
     },
+    /*
+     * Put a prototype away: out of every list, with everything it had kept
+     * (runtime/prototypes.mjs). An editor this screen started for it stops the
+     * way Stop stops one, and the answer carries what an Undo needs to start
+     * it again. An editor started elsewhere has no way to be stopped from
+     * here, so it runs on, out of the lists.
+     */
+    "POST /api/prototypes/archive": async (req, res) => {
+      const key = keyOf(await readJsonBody(req))
+      const known = knownPrototype(key)
+      if (!known) throw unknownKey()
+      const record = archivePrototype(key, known.listed && {
+        projectRoot: known.listed.projectRoot,
+        appPort: known.listed.port,
+        appUrl: known.listed.url,
+        packageName: known.listed.packageName,
+      })
+      if (!record) throw unknownKey()
+      const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
+      const live = liveFor(key)
+      let editor = null
+      let stoppedOrphan = false
+      if (live) {
+        editor = { url: live.appUrl + (live.path ?? ""), projectRoot: live.projectRoot }
+        transition(live.id, "stop", { reason: `The editor for ${appName(live)} was stopped because the app was archived.` })
+        log(`[designlayer] archived ${name} and stopped its editor`)
+        stops.push({ id: live.id })
+      } else {
+        log(`[designlayer] archived ${name}`)
+        stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort)
+        // A scan from before the stop would still list the server just stopped.
+        if (stoppedOrphan) lastScan = null
+      }
+      /*
+       * `running`: the app still answers on its port, kept up by an editor or
+       * dev server this screen cannot stop (a terminal). The archived row says
+       * "Still running" by the same rule (GET /api/apps); a tab's menu has no
+       * row to say it in, so its toast reads this. A dev server just stopped
+       * here may answer for a moment longer, and is not one left running.
+       *
+       * The archive is done before this is asked, so the answer does not wait
+       * for a slow scan: a scan under SCAN_REUSE_MS old answers at once, and a
+       * new one gets `archiveRunningMs`, after which `running` is null
+       * (unknown) and the scan finishes for the next list (round 6 review S1:
+       * a full scan behind a slow dev server outlasted the desk's 3 s wait,
+       * and the tab said "Could not archive" for an archive that happened).
+       */
+      let timer = null
+      const running = stoppedOrphan
+        ? false
+        : await Promise.race([
+            answersNow(key),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(null), archiveRunningMs)
+            }),
+          ]).finally(() => clearTimeout(timer))
+      sendJson(res, 200, { ok: true, key, name, stopped: Boolean(live), editor, running })
+    },
+    /*
+     * Back on the lists. With `reopen`, the editor an archive stopped starts
+     * again through the same path a Start takes, with the dev script the
+     * prototype was last started with: the editor attaches to a server that
+     * already answers, and starts it when nothing does.
+     */
+    "POST /api/prototypes/restore": async (req, res) => {
+      const body = (await readJsonBody(req)) ?? {}
+      const key = keyOf(body)
+      const record = restorePrototype(key)
+      if (!record) throw unknownKey()
+      const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
+      log(`[designlayer] restored ${name}`)
+      const reopen = body.reopen && typeof body.reopen === "object" ? body.reopen : null
+      let started = null
+      if (reopen && typeof reopen.url === "string" && typeof reopen.projectRoot === "string") {
+        const choice = { url: reopen.url, projectRoot: reopen.projectRoot, devScript: record.devScript }
+        try {
+          started = startChoice(choice)
+        } catch (error) {
+          // A script renamed since is no reason to leave the app stopped.
+          if (!record.devScript || error?.statusCode !== 400) throw error
+          started = startChoice({ ...choice, devScript: null })
+        }
+      }
+      sendJson(res, 200, { ok: true, key, name, started })
+    },
+    /*
+     * The page's Agents section: which local agents DesignLayer may start,
+     * and Connect (a check that starts the agent, waits for its answer and
+     * stops it) or Disconnect. The page's own, so no token: loopback and a
+     * JSON body guard it like Start and Stop, and the body names a catalog
+     * id that the hub checks; nothing in it is run or used as a path. A
+     * screen without the hub starts no agents.
+     */
+    "GET /api/agents": async (_req, res) => sendJson(res, 200, mcpHub ? await mcpHub.agentConnections() : { agents: [] }),
+    "POST /api/agents": async (req, res) => {
+      const body = await readJsonBody(req)
+      if (!mcpHub) throw badRequest("This start screen does not start agents, so nothing was changed.", 503)
+      sendJson(res, ...(await mcpHub.connectAgent(body)))
+    },
     // "Stay on between apps": where the endpoint is, a send to record on it,
     // and the switch itself. See runtime/mcp-hub.mjs.
-    "GET /api/mcp": (req, res) => sendJson(res, 200, hubFor(req).status()),
+    "GET /api/mcp": (req, res) => {
+      const { hub, scope } = hubFor(req)
+      sendJson(res, 200, hub.status(scope))
+    },
     "POST /api/mcp/push": async (req, res) => {
-      const hub = hubFor(req)
-      sendJson(res, 200, hub.push((await readJsonBody(req)) ?? {}))
+      const { hub, scope } = hubFor(req)
+      sendJson(res, 200, hub.push((await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}, scope))
+    },
+    // The loop back to the page: a chat's send registered for its agent to
+    // resolve, and the states the editors' pages poll. See runtime/mcp-hub.mjs.
+    "POST /api/mcp/register": async (req, res) => {
+      const { hub, scope } = hubFor(req)
+      sendJson(res, 200, hub.register((await readJsonBody(req)) ?? {}, scope))
+    },
+    "GET /api/mcp/changes": (req, res, url) => {
+      const { hub, scope } = hubFor(req)
+      sendJson(res, 200, hub.changes(url.searchParams.get("ids"), url.searchParams.get("root"), scope))
     },
     "POST /api/mcp/stay": async (req, res) => {
-      const hub = hubFor(req)
-      const body = (await readJsonBody(req)) ?? {}
-      sendJson(res, 200, await hub.stay(body.on === true, Array.isArray(body.pending) ? body.pending : []))
+      const { hub, scope } = hubFor(req)
+      // The changes an editor hands over carry briefs, so the cap is a brief's.
+      const body = (await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}
+      sendJson(res, 200, await hub.stay(body.on === true, Array.isArray(body.pending) ? body.pending : [], scope))
     },
+    // Agent runs DesignLayer starts itself, held here for every editor this
+    // screen started (runtime/agent-service.mjs through runtime/mcp-hub.mjs).
+    // Each names the editor's project root; ids are in the query or the body.
+    "GET /api/agent/agents": async (req, res, url) => sendJson(res, ...(await agentRoute(req, "agents", () => Object.fromEntries(url.searchParams)))),
+    "GET /api/agent/changes": async (req, res, url) => sendJson(res, ...(await agentRoute(req, "changes", () => Object.fromEntries(url.searchParams)))),
+    "GET /api/agent/run": async (req, res, url) => sendJson(res, ...(await agentRoute(req, "run", () => Object.fromEntries(url.searchParams)))),
+    "POST /api/agent/start": async (req, res) => sendJson(res, ...(await agentRoute(req, "start", async () => (await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}))),
+    "POST /api/agent/stop": async (req, res) => sendJson(res, ...(await agentRoute(req, "stop", async () => (await readJsonBody(req)) ?? {}))),
+    "POST /api/agent/permission": async (req, res) => sendJson(res, ...(await agentRoute(req, "permission", async () => (await readJsonBody(req)) ?? {}))),
+    "POST /api/agent/reply": async (req, res) => sendJson(res, ...(await agentRoute(req, "reply", async () => (await readJsonBody(req)) ?? {}))),
+    "POST /api/agent/undo": async (req, res) => sendJson(res, ...(await agentRoute(req, "undo", async () => (await readJsonBody(req)) ?? {}))),
     /*
      * Updates (runtime/updater.mjs). `openEditors` lets the page say what a
      * restart touches. `off` means this screen was started without an
@@ -833,8 +1167,31 @@ export async function createStartScreen({
 
   return {
     url: `http://${host}:${server.address().port}`,
-    /** Handed to each editor this screen starts, so it can reach the routes above. */
+    /**
+     * The screen's own token for the hub routes above: for its in-process
+     * tools and tests, never handed to a child. An editor gets its own from
+     * `editorToken`.
+     */
     mcpToken: mcpHub?.token ?? null,
+
+    /**
+     * A token for one editor, bound to its project folder: the hub routes
+     * refuse it for any other folder. `choice.id` is the editor's id here, for
+     * an editor this screen starts (the token goes when it ends); an editor
+     * joined from elsewhere passes none, and its token goes once no editor
+     * runs for its folder. Null when this screen serves no MCP, and null
+     * when the folder cannot be read as a plain folder (the token is bound
+     * to its identity): the editor still starts, without the hub's routes.
+     */
+    editorToken(choice) {
+      if (!mcpHub) return null
+      try {
+        return mcpHub.mintEditorToken(choice.projectRoot, { editor: choice.id ?? null })
+      } catch (error) {
+        log(`[designlayer] no MCP token for ${choice.projectRoot} (${error.message})`)
+        return null
+      }
+    },
 
     /**
      * The next choice that needs a process, whenever the user makes it:
@@ -908,6 +1265,8 @@ export async function createStartScreen({
      * replacement it keeps the reason it was stopped with.
      */
     reportStopped(reason, id) {
+      // First: a record already dropped from the list still had a token.
+      mcpHub?.forgetEditorTokens(String(id))
       transition(String(id), "exit", { reason })
     },
 

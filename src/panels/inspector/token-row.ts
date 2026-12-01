@@ -60,6 +60,7 @@ import type { DesignSystemToken } from "../../core/config"
 import {
   authoredTokenMatches,
   computedTokenMatches,
+  extractCssVarNames,
   landedValue,
   normalizedCssValue,
   plainValue,
@@ -80,6 +81,8 @@ import {
 import { el } from "../../core/dom"
 import { activeDesignSystem } from "../../libraries/store"
 import type { Selection } from "../../core/types"
+import type { StyleWrite } from "../../core/writer"
+import type { EditToken } from "../../annotations/types"
 import { group, type FieldToken } from "./field"
 import { toggleTokenList, tokenField, type TokenChoice, type TokenPreview } from "./token-picker"
 import { selectionFor } from "../../core/context"
@@ -334,11 +337,25 @@ interface BuiltRow {
  * A reset the element already satisfies is left out, so picking a role on
  * plain text does not write `font-style: normal` into its source.
  */
-function neededWrites(styles: TokenStyleWrite[], target: Selection): Array<{ property: string; value: string }> {
+function neededWrites(styles: TokenStyleWrite[], target: Selection, token: DesignSystemToken): StyleWrite[] {
   const computed = getComputedStyle(target.element)
   return styles
     .filter((write) => !write.reset || computed.getPropertyValue(write.property).trim() !== write.value)
-    .map((write) => ({ property: write.property, value: landedValue(write, computed) }))
+    .map((write) => ({
+      property: write.property,
+      value: landedValue(write, computed),
+      // The note keeps which token this was, so the brief names it rather than
+      // the `var()` the preview needed. A reset is the style's silence, not the
+      // token, so it carries none.
+      ...(write.reset ? {} : { token: editToken(write, token) }),
+    }))
+}
+
+/** The token as the note remembers it: its name, its variable and its literal. */
+function editToken(write: TokenStyleWrite, token: DesignSystemToken): EditToken {
+  const cssVar = extractCssVarNames(write.value)[0] ?? token.cssVar ?? null
+  const value = write.fallback ?? (write.value.includes("var(") ? "" : write.value)
+  return { name: tokenDisplayName(token), cssVar, value, utility: token.cssUtility ?? null }
 }
 
 function build(context: SectionContext, spec: RowSpec, hidePreview = false): BuiltRow {
@@ -369,7 +386,7 @@ function build(context: SectionContext, spec: RowSpec, hidePreview = false): Bui
       const token = tokens.find((entry) => entry.id === id)
       const styles = writes.get(id)
       if (!token || !styles?.length) return
-      context.writer.applyStyles(spec.target, neededWrites(styles, spec.target), `Apply ${tokenDisplayName(token)}`)
+      context.writer.applyStyles(spec.target, neededWrites(styles, spec.target, token), `Apply ${tokenDisplayName(token)}`)
       context.invalidate()
     },
     // The one declaration this axis owns, written straight. It becomes a note
@@ -536,7 +553,7 @@ export function fieldToken(
             if (!token || !styles?.length) return
             context.writer.applyStyles(
               context.selection,
-              neededWrites(styles, context.selection),
+              neededWrites(styles, context.selection, token),
               `Apply ${tokenDisplayName(token)}`
             )
             context.invalidate()

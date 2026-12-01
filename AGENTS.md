@@ -17,8 +17,10 @@ A visual editor that proxies a running React or Angular dev server, injects an
 editor overlay, and turns each edit into a plain-language note. It serves MCP so
 a coding agent receives the notes and makes the changes in the host app's
 source. It is also an MCP App: an agent that shows MCP apps opens the editor in
-a panel beside its chat. DesignLayer itself writes only a lint fix and a saved
-control default.
+a panel beside its chat. DesignLayer itself writes only a lint fix, a saved
+control default, and the Undo of an agent run it started: on the person's
+click, Undo puts back the files changed during the run and deletes the files
+the run created, and it leaves alone a file changed after the run ended.
 
 ## Commands
 
@@ -53,8 +55,9 @@ browser tab before you say it works.
 | `config.mjs` | config defaults, discovery, resolution, host detection |
 | `build.mjs` | bundles `src/` to `dist/designlayer.js`, `dist/toaster.js`, `dist/tokens.mjs` |
 | `designlayer.config.example.mjs` | every config key, commented |
-| `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1` |
-| `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue in `handoff.mjs`), the MCP App (`mcp-app.mjs`, its panel document in `mcp-app-view.mjs`), the `/agent` handoff, library readers, source lookups for React and Angular |
+| `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1`, the agent runner (`acp-client`, `agent-runs`, `run-checkpoint`, `agent-catalog`, `agent-service`, `agent-connections`), the apps list (`prototypes.mjs`) |
+| `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue and change states in `handoff.mjs`), the MCP App (`mcp-app.mjs`, its panel document in `mcp-app-view.mjs`), the `/agent` handoff and the run routes (`agent-control.mjs`), library readers, source lookups for React (`source-locate.mjs`) and Angular |
+| `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `designlayer` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
 | `tools/` | generators (`build-icons`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
@@ -93,6 +96,31 @@ File list (`src/` by folder): [docs/architecture.md](docs/architecture.md#layout
 - **Every route is loopback-only.** Add a route as a branch inside `route()` in
   `server/routes.mjs`: the `isLocalRequest` guard and the JSON content-type
   check run before it. Keep the guard in `server/mcp.mjs`.
+
+## The budget
+
+A new feature fits nine limits. `test/budget-cases.mjs` counts limits 1, 3, 4
+and 5 against `tools/budget.json`; `tools/motion-budget.mjs` checks limit 6
+against `bundleGzipBytes`. A count must equal its record. Over it, remove
+something, or raise the record in the same change with the reason in its `why`
+(`bundleWhy` for limit 6). Under it, lower the record in the same change.
+
+1. No new runtime dependency.
+2. No new long-lived process. A child that dies with its owner is allowed.
+3. No new tab, panel or toolbar button (DESIGN.md, Design tab).
+4. No new MCP tool without merging one. The cap is 11 tools, today's count
+   (raised from 6 to 8 on Nov 29 2026; the record says why).
+5. No new route path without a caller in the editor, the start screen, the
+   desk or DesignLayer's own MCP endpoint.
+6. The editor script grows at most 4% gzip per phase.
+7. One writer of project source: the agent, plus the exceptions "What this is"
+   names.
+8. DesignLayer writes no new file outside the state folder or the project's
+   `stateDir`.
+9. A new state is one plain word in an existing row. No chip, badge or color
+   role without a DESIGN.md rule (DESIGN.md, Send to agent).
+
+One in, one out: a change that adds a module names what it removes.
 
 ## Style
 

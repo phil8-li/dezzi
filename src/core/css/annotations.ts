@@ -96,6 +96,15 @@ const COMPOSER = nest({ of: ".de-ann-composer", outer: t.radius["3xl"], inset: t
  * decision: the card's corner and the button's corner stay parallel.
  */
 const ITEM = nest({ of: ".de-ann-item", outer: t.radius["3xl"], inset: t.space.sm, hairline: 1 })
+/**
+ * The run card wears the row card's frame: same corner, inset and hairline,
+ * because it is the same weight of thing in the same column. Its corner
+ * children (the Stop or Undo \`.de-button\`, the log box) sit at the nest's
+ * inner corner, 16 − 8 = 8.
+ */
+const RUN = nest({ of: ".de-run", outer: t.radius["3xl"], inset: t.space.sm, hairline: 1 })
+/** The run card's content width at a 220px card, below which its clock goes. */
+const RUN_TIME_FLOOR = 220 - 2 * (t.space.sm + 1)
 
 /**
  * How much the pin grows when the panel points at it.
@@ -161,6 +170,9 @@ const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${t.color.accentHalo}
 const LAYER_Z = 2147483100
 const COMPOSER_Z = 2147483260
 
+/** The pin's 1px outer edge in the fixed canvas-ring white: the disc shows on its own indigo. */
+const PIN_EDGE = `0 0 0 1px ${t.color.focusHalo}`
+
 export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-layer { position: fixed; inset: 0; pointer-events: none; z-index: ${LAYER_Z}; }
 
@@ -178,6 +190,11 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * than as a ring drawn on top of it. The outer \`0 2px 6px\` cast is what lifts it
  * off the page.
  *
+ * Round 6 adds one 1px edge OUTSIDE it, in the fixed canvas-ring white
+ * (\`focusHalo\`): over an element in the pin's own indigo the disc vanished and
+ * only its numeral showed. A shadow, not a border, so the disc keeps its 22px
+ * box; on a white page the edge melts into the page.
+ *
  * The layer is \`pointer-events: none\` so the app underneath stays usable, so
  * the marker has to switch them back on for itself. It is the only thing in
  * here that takes a pointer.
@@ -190,7 +207,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   border: none; border-radius: 50%;
   background: ${t.color.accentSurface};
   color: ${t.color.onAccent};
-  box-shadow: ${t.shadow.marker};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker};
   /* The caption rung at the strong weight: the pin's numeral is a label read at
      a glance, and it keeps one width as the count grows (tabular figures). */
   font-family: inherit; font-size: ${t.type.caption}; font-weight: ${t.type.weightSection};
@@ -294,7 +311,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
      ring's inner tone is the dark one. */
   outline: 2px solid ${t.color.focusCore};
   outline-offset: 2px;
-  box-shadow: ${t.shadow.marker}, 0 0 0 6px ${t.color.focusHalo};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker}, 0 0 0 6px ${t.color.focusHalo};
 }
 
 /*
@@ -321,8 +338,74 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-marker--active {
   z-index: 1;
   transform: scale(${ACTIVE_SCALE});
-  box-shadow: ${t.shadow.marker}, 0 0 0 2px ${t.color.bg}, 0 0 0 4px ${t.color.text};
+  box-shadow: ${PIN_EDGE}, ${t.shadow.marker}, 0 0 0 2px ${t.color.bg}, 0 0 0 4px ${t.color.text};
 }
+
+/*
+ * WHAT BECAME OF THE SEND, ON THE PIN: three looks, and no more (\`canvas.ts\`
+ * reads them off the row's state). Open is the rule above, unchanged.
+ *
+ * WORKING adds one quiet moving mark: an arc of the pin's own fill turning
+ * round it, 2px off its edge, so the disc and its numeral stay exactly as
+ * they were (no colour change). Reduced motion stops it, below, and keeps
+ * it: a still quarter arc, so the state never rides on motion alone.
+ *
+ * FINISHED (Done, Adapted) is one full look against the open one, not a
+ * lighter step of it: a 22px disc cannot carry a tone ramp. A neutral grey
+ * mixed from the two fixed canvas-ring roles, so it is the same in both
+ * themes, at a lightness between the two themes' open pins: its edge reads on
+ * a light page (5.8:1) and on a dark one (3.1:1) about as well as the open
+ * pin's does, and what drops is the hue, which is what the eye counts as
+ * loud. The check in place of the numeral is the channel that survives a grey
+ * display. White on it is 5.8:1. Measured in test/contrast-sweep-cases.mjs.
+ */
+.de-ann-marker[data-de-pin="working"]::after {
+  content: "";
+  position: absolute; inset: -5px;
+  border-radius: 50%;
+  /*
+   * The arc is 2px of the pin's indigo, 2px off the disc, with ONE 1px edge
+   * of the fixed canvas-ring white (\`focusHalo\`) along its outer side only:
+   * over an indigo element (journey c's box) the indigo alone vanished, and
+   * the white edge is what shows there. Two rings of one gradient cut to a
+   * quarter by a conic mask, so the edge is exactly 1px everywhere; four
+   * stacked drop shadows thickened its corners and made the arc read as a
+   * hollow white tube. Static paint on the element that turns: the frame
+   * cost is the transform's alone. On a white page the edge melts and the
+   * indigo arc is the mark.
+   */
+  background: radial-gradient(circle closest-side, transparent 12.5px, ${t.color.accentSurface} 13px 14.5px, ${t.color.focusHalo} 15px 15.5px, transparent 16px);
+  -webkit-mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
+  mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
+  animation: de-ann-pin-turn calc(${t.duration.reveal} * 5) linear infinite;
+  pointer-events: none;
+}
+@keyframes de-ann-pin-turn { to { transform: rotate(1turn); } }
+.de-ann-marker[data-de-pin="finished"] {
+  background: color-mix(in srgb, ${t.color.focusCore} 64%, ${t.color.focusHalo});
+  color: ${t.color.onAccent};
+}
+.de-ann-marker[data-de-pin="finished"] > svg { display: block; margin: 0 auto; }
+/*
+ * NOT FOUND ON THIS PAGE: a note whose element the page no longer has (or has
+ * twice) keeps its pin at the spot it was dropped on, drawn as a place held
+ * open rather than a thing on the page: a white disc inside a dashed indigo
+ * ring, its number in indigo, no cast, so it sits flat instead of lifting off.
+ * Not a fourth look of the send (a finished one keeps its check, a working one
+ * its arc), and not a fade: at half strength the numeral fell to 1.5:1 on a
+ * white page. Indigo on the white disc is 6.7:1 in light and 5:1 in dark, and
+ * the white disc and its ring hold on any page. The ring sits outside the
+ * disc, so a two-digit number does not touch it. The tooltip says "Not found
+ * on this page."; the row says "Not found". Focus keeps its own ring (the
+ * outline is shared).
+ */
+.de-ann-marker[data-de-missing="true"] {
+  background: ${t.color.focusHalo};
+  color: ${t.color.accentSurface};
+}
+.de-ann-marker[data-de-missing="true"]:not(:focus-visible) { outline: 2px dashed ${t.color.accentSurface}; outline-offset: 0; }
+/* The row-hover rings are shadows, and they stay; only the cast goes. */
+.de-ann-marker[data-de-missing="true"]:not(:focus-visible):not(.de-ann-marker--active) { box-shadow: none; }
 
 /*
  * The composer, anchored to the pin that opened it.
@@ -404,6 +487,22 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-composer-text:focus-visible { background: ${t.color.fieldHover}; border-color: ${t.color.accent}; }
 .de-ann-composer-text::placeholder { color: ${t.color.textDim}; }
 .de-ann-composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: ${t.space["2xs"]}px; }
+/*
+ * "⌘↵ to send now": one quiet line at the start of the actions row, on the
+ * field's text axis (its 8px pad and 1px edge), only while a send can go.
+ * It widens the card rather than wrapping, so the buttons never move down.
+ */
+.de-ann-composer-hint {
+  margin-right: auto;
+  padding: 0 ${t.space.sm}px;
+  /* The field's hairline: the hint's first glyph sits on the field's text axis. */
+  border-left: 1px solid transparent;
+  color: ${t.color.textDim};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingRow};
+  white-space: nowrap;
+}
+.de-ann-composer-hint[hidden] { display: none; }
 
 /*
  * The drag rectangle, while it is being dragged.
@@ -532,7 +631,8 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * two menus end on one edge and are one width.
  */
 .de-ann-detail > .de-select-shell,
-.de-ann-send-to > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
+.de-ann-send-to > .de-select-shell,
+.de-ann-policy > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
 
 /*
  * THE LIST, with nothing around it.
@@ -669,6 +769,66 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   line-height: ${t.type.leadingFlush};
 }
 /*
+ * WHAT BECAME OF THE SEND: a plain word after the disc, in the panel's 12px
+ * text. No chip, no fill, no outline and no second disc — the disc and the pin
+ * stay one object in every state. The ink carries the state with the word, so
+ * colour is never alone: dim while it is out, success when it is done, the
+ * muted rung for a change the code made differently, danger for one the code
+ * does not show or the agent refused (\`dangerText\`: the dark \`danger\` is
+ * under 4.5:1 on a card).
+ *
+ * A short fact the state owes (what the page gives now, the agent's reason)
+ * follows the word on the same line in the dim rung and is cut short, so a row
+ * stays two lines; the long form is the row's tooltip. Row leading, so the
+ * line is the disc's height and the head does not grow.
+ */
+.de-ann-state-line {
+  display: flex; align-items: baseline; min-width: 0;
+  /* With the head's gap, 8px from the disc: the word reads with it. */
+  margin-left: ${t.space["2xs"]}px;
+  overflow: hidden; white-space: nowrap;
+  line-height: ${t.type.leadingRow};
+}
+.de-ann-state { flex: none; color: ${t.color.textDim}; }
+.de-ann-state[data-de-state="done"] { color: ${t.color.success}; }
+.de-ann-state[data-de-state="adapted"] { color: ${t.color.textMuted}; }
+/* The run waits on the designer (D8): full ink, as the card head says it. */
+.de-ann-state[data-de-state="asking"] { color: ${t.color.text}; }
+.de-ann-state[data-de-state="missing"],
+.de-ann-state[data-de-state="rejected"] { color: ${t.color.dangerText}; }
+/* An unsent edit on a shared component: the warning ink the line under the
+   row used, now in the head's free slot. A plain fact ("Used in 6 places"),
+   not a state word, so it gives way with an ellipsis as a fact does. */
+.de-ann-state[data-de-state="shared"] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: ${t.color.lintWarning}; }
+.de-ann-state-detail {
+  min-width: 0;
+  overflow: hidden; text-overflow: ellipsis;
+  color: ${t.color.textDim};
+}
+/*
+ * Adapted's fact ("now 24px (spacing/6)") one rung below the word. The word is
+ * the muted rung and the fact the dim one, and in dark those are 75% and 70%
+ * white: one grey to the eye, so the line read as a single run with no word in
+ * it (roadmap O9). The disabled rung still clears 4.5:1 on the card, at rest
+ * and hovered (contrast-sweep-cases).
+ */
+.de-ann-state[data-de-state="adapted"] + .de-ann-state-detail { color: ${t.color.textDisabled}; }
+/*
+ * Working moves: the chrome's one "busy" sweep (\`.de-button[data-de-busy]\`
+ * in css/lint.ts, where this selector joins that rule so it costs no second
+ * infinite animation) passes over the word. Reduced motion keeps the word and
+ * drops the sweep (in this sheet's reduced-motion block, below).
+ */
+/* The sweep runs under the letters, not across them, so the word stays legible
+   mid-pass: its own stacking context, and the band one layer down. */
+.de-ann-state[data-de-state="working"] { position: relative; overflow: hidden; isolation: isolate; }
+.de-ann-item .de-ann-state[data-de-state="working"]::after { z-index: -1; }
+/*
+ * A finished row reads quieter than an open one: its sentence takes the dim
+ * rung, so the eye goes to what is still owed.
+ */
+.de-ann-item[data-de-state="done"] .de-ann-item-line { color: ${t.color.textDim}; }
+/*
  * One line, ellipsised, whole value in the \`title\`. A note can be a paragraph
  * and an edit's value can be a four-part box-shadow; either one wrapping in a
  * 260px panel turns a scannable list into a wall.
@@ -715,35 +875,6 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * is the \`title\` of the line above it.
  */
 .de-ann-item-line { color: ${t.color.text}; }
-/*
- * THE SHARED-COMPONENT CAUTION, and it is amber rather than red.
- *
- * Nothing is wrong. The edit is valid, it will apply cleanly, and for a design
- * system component changing every instance is very often exactly what the
- * designer means. What they cannot see from the page is the SCOPE, so this
- * reports scope — and a red line reporting a correct operation trains people to
- * ignore red lines.
- *
- * Amber is the same hue the audit spends on "a warning the page still renders",
- * which is precisely this situation: this needs your attention before you
- * press the button.
- */
-.de-ann-item-shared {
-  margin-top: ${t.space["3xs"]}px;
-  color: ${t.color.lintWarning};
-  /*
-   * The one child of an edit row allowed to WRAP.
-   *
-   * .de-ann-item-body > * sets nowrap and an ellipsis on every child,
-   * which is right for the row's one line — whole value in the title
-   * attribute. This is a sentence, and a sentence clipped at
-   * "…used in 13 other pla…" has lost the number, which is the only part of
-   * it anybody needs. It gets two lines instead.
-   */
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 
 
 /*
@@ -892,6 +1023,251 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   }
 }
 
+/*
+ * THE RUN CARD (roadmap phase 2): the agent DesignLayer started, under the
+ * list and above the action row. One card of the rows' own family — the
+ * frame, the 12px text, a 24px head line — and nothing a chat would draw.
+ *
+ * The head line is a disclosure (the chevron leads it, in the 16px column
+ * the rows' numbered disc takes, so the agent's name starts where a row's
+ * state word does), then the elapsed time in tabular figures, then ONE slot
+ * for the control: Stop while the run goes, Undo after. The second line is
+ * the agent's live activity, quieter than the name. In the live states it
+ * keeps its height even when empty, so the card does not breathe between
+ * tool calls; see \`run-card.ts\`.
+ */
+.de-run {
+  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
+  /* On the list's column, and the list's 12px step to the buttons under it. */
+  margin: 0 ${GUTTER}px ${t.space.md}px;
+  padding: ${RUN.padding};
+  border: ${RUN.hairline}px solid ${t.color.border};
+  border-radius: ${RUN.outer};
+  background: ${t.color.bgRaised};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingRow};
+  color: ${t.color.text};
+  /* The head line answers its own width (below). */
+  container: de-run / inline-size;
+}
+.de-run[hidden],
+.de-run [hidden] { display: none; }
+.de-run-head { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; min-width: 0; }
+.de-run-toggle {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: ${t.space["2xs"]}px;
+  height: ${TARGET}px; margin: 0; padding: 0;
+  border: none; border-radius: ${RUN.radius};
+  background: none; color: ${t.color.text};
+  font: inherit; text-align: start;
+  cursor: pointer;
+}
+.de-run-toggle:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
+.de-run-chevron {
+  flex: none;
+  width: ${INDEX}px; height: ${INDEX}px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: ${t.color.textDim};
+  transition: transform ${t.duration.reveal} ${t.easeReveal}, color ${t.duration.hover} ${t.ease};
+}
+.de-run--open .de-run-chevron { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+  .de-run-toggle:hover .de-run-chevron { color: ${t.color.text}; }
+}
+/* 4px past the chevron's gap, as a row's state word sits past its disc, so
+   the agent's name starts on the rows' word column. Four characters at
+   least: at the inspector's 200px floor the name fell to a bare "C" with no
+   ellipsis. The full name is its title. */
+.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.de-run-dot,
+.de-run-state { flex: none; color: ${t.color.textDim}; }
+.de-run[data-de-run-state="done"] .de-run-state { color: ${t.color.success}; }
+/* Working moves under the shared busy sweep (css/lint.ts), as a row's does. */
+.de-run[data-de-run-state="working"] .de-run-state,
+.de-run[data-de-run-state="starting"] .de-run-state { position: relative; overflow: hidden; isolation: isolate; }
+.de-run .de-run-state::after { z-index: -1; }
+/* The question is the one live state the designer must act on. */
+.de-run[data-de-run-state="permission"] .de-run-state,
+.de-run[data-de-run-state="asking"] .de-run-state { color: ${t.color.text}; }
+.de-run-time { flex: none; color: ${t.color.textDim}; }
+/*
+ * Short of room the elapsed time goes first: a card under 220px wide (its
+ * content box is the card less the inset and hairline on each side). The name
+ * and the state word say more, and Send to names the agent as well.
+ */
+@container de-run (max-width: ${RUN_TIME_FLOOR - 1}px) {
+  .de-run-time { display: none; }
+  /*
+   * A control that says more than one word ("Undo 2 files?", "Stopping…",
+   * "Undoing…") needs the name's room for those few seconds, or the state word
+   * runs under it. The name comes back when the control is one word again;
+   * the toggle's and the control's names still carry the agent.
+   */
+  .de-run:has(.de-run-undo--armed, .de-run-controls .de-run-btn[data-de-busy]) :is(.de-run-name, .de-run-dot) { display: none; }
+}
+.de-run-controls { flex: none; display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; }
+/*
+ * The card's buttons stand in the field well. The panel's button fill
+ * (\`bgHover\`) is the card's own ground in dark, so a Stop drawn with it was a
+ * word with no button around it; the well is one step under the card in both
+ * themes, as a field on the panel is.
+ */
+.de-run .de-button { padding: 0 ${t.space.sm}px; }
+.de-run .de-run-btn:not([disabled]) { background: ${t.color.field}; color: ${t.color.text}; }
+@media (hover: hover) and (pointer: fine) {
+  .de-run .de-run-btn:not([disabled]):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
+}
+.de-run .de-run-btn[disabled] { background: ${t.color.field}; }
+/* Armed says what the next press costs in words, and in the danger ink. */
+.de-run .de-run-btn.de-run-undo--armed { color: ${t.color.dangerText}; }
+.de-run-line {
+  /* One line of the card's text (12px at row leading), kept when empty. */
+  min-height: ${t.type.leadingRow}em;
+  color: ${t.color.textMuted};
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* A question or a failure may need its second line; never a third. */
+.de-run-line--two {
+  white-space: normal;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.de-run-line--danger { color: ${t.color.dangerText}; }
+/* The agent's question is what the person must read: full ink. */
+.de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
+.de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
+/*
+ * The agent's closing question (decision set D8): full ink like a permission
+ * question and whole (the server caps it at 300 characters), because it is
+ * what the designer must read before answering; then one answer field in the
+ * card's field well and Send beside it.
+ */
+.de-run-reply { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
+.de-run-question { color: ${t.color.text}; overflow-wrap: anywhere; }
+.de-run-reply-row { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-width: 0; }
+.de-run-reply-field { flex: 1 1 auto; min-width: 0; }
+.de-run-reply-field input { padding: 0 ${t.space.sm}px; }
+.de-run-send { flex: none; }
+/*
+ * The log: an inset tonal block inside the card (no card in a card), at the
+ * nest's inner corner, scrolling past about ten rows.
+ */
+.de-run-log {
+  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
+  max-height: 240px; overflow: auto;
+  margin-top: ${t.space["2xs"]}px;
+  padding: ${t.space["2xs"]}px ${t.space.sm}px;
+  border-radius: ${RUN.radius};
+  background: ${t.color.field};
+}
+.de-run-steps { display: flex; flex-direction: column; }
+.de-run-step { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; min-width: 0; }
+/*
+ * Cut in the middle: the path before the last "/" gives way first, and the
+ * file name after it only once the path is down to a couple of characters,
+ * because a path differs at its end. The whole title is the row's tooltip.
+ */
+.de-run-step-title { flex: 1 1 auto; min-width: 0; display: flex; white-space: nowrap; color: ${t.color.textMuted}; }
+.de-run-step-lead,
+.de-run-step-tail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.de-run-step-lead { flex: 0 1000 auto; min-width: 2ch; }
+.de-run-step-tail { flex: 0 1 auto; }
+.de-run-step-mark { flex: none; display: inline-flex; color: ${t.color.textDim}; }
+.de-run-step[data-de-status="failed"] .de-run-step-mark { color: ${t.color.dangerText}; }
+.de-run-words {
+  padding: ${t.space["2xs"]}px 0;
+  color: ${t.color.text};
+  line-height: ${t.type.leadingBody};
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.de-run-log-empty { padding: ${t.space["2xs"]}px 0; color: ${t.color.textDim}; }
+/* Where the agent worked: one dim line, the log's first, in the empty line's ink. */
+.de-run-where {
+  /* A flex child of the scrolling well: without this it shrinks to a sliver. */
+  flex: none;
+  padding: ${t.space["2xs"]}px 0;
+  color: ${t.color.textDim};
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/*
+ * Proof DesignLayer read from the checkpoint, one row per changed line, all
+ * in the system mono: the place in the steps' muted ink, the values at full
+ * ink, because they are what changed. "File.tsx:14" is what tells two rows
+ * apart, so it never gives way. The old value and what it became are the
+ * evidence as a pair, so neither gives way beside the place: each shows whole
+ * wherever it fits a line. The row wraps instead: the values move under the
+ * place, then "→ new" under the old value, each later line indented 2ch so it
+ * does not read as a row of its own. Only a value longer than a whole line is
+ * cut, in its middle (run-card.ts, fitProof). The folders give way to the
+ * values and drop out whole rather than show as "s…". A row's lines stand
+ * 18px apart, 3px above and below, so a one-line row is 24px; rows stand 2px
+ * apart. Focused, the list unfolds every row whole.
+ */
+.de-run-proof { flex: none; display: flex; flex-direction: column; gap: ${t.space["3xs"]}px; border-radius: ${t.radius.xs}; }
+/* Outside the rows, inside the well's own 4px / 8px padding, so the ring
+   covers no text and the well's scroll does not clip it. */
+.de-run-proof:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
+.de-run-proof-row {
+  /* One font and one line height for every part, so their tops line up; a
+     baseline would follow the folders' empty spacer instead. */
+  display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: ${t.space.sm}px;
+  min-height: ${TARGET}px; min-width: 0; overflow: hidden; white-space: nowrap;
+  padding-block: 3px;
+  /* Holds the row's hidden full text (.de-announcer) inside the row. */
+  position: relative;
+  font-family: ${t.font.mono}; font-size: ${t.type.caption};
+  /* A wrapped line starts 2ch in; the first item pulls line one back. */
+  padding-inline-start: 2ch;
+}
+.de-run-proof-at > :first-child { margin-inline-start: -2ch; }
+/* Every part names the mono itself: \`el()\` stamps \`data-designlayer\` on each
+   span, and the chrome's own font is declared there, which beats an
+   inherited one, so the spans drew the UI face. */
+.de-run-proof-row,
+.de-run-proof-row span { line-height: 18px; font-family: ${t.font.mono}; }
+/* The place's two parts are the row's own items, so each gets its own share:
+   a wrapper would ask for the whole place as its width. */
+.de-run-proof-at { display: contents; }
+.de-run-proof-dir,
+.de-run-proof-file { color: ${t.color.textMuted}; }
+/* Grown from nothing, up to its own text, so the folders get what the values
+   leave on the place's line. Where that is under 5ch (four characters and the
+   ellipsis), the card drops them (run-card.ts, fitProof) rather than show "s…". */
+.de-run-proof-dir { flex: 1 1 0px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+.de-run-proof-row[data-de-folders="none"] .de-run-proof-dir { display: none; }
+.de-run-proof-row[data-de-folders="none"] .de-run-proof-file { margin-inline-start: -2ch; }
+.de-run-proof-file { flex: none; }
+/* The gap is a column gap so values on a second line start at the indent; the
+   folders and the file name read as one path, so they close it. */
+.de-run-proof-dir + .de-run-proof-file { margin-inline-start: -${t.space.sm}px; }
+/* The values as one item, at most a line wide: beside the place when the
+   whole row fits, else on the next line, where the old value and "→ new"
+   share a line if both fit whole, or stand one under the other. */
+.de-run-proof-change {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  display: flex; flex-wrap: wrap; column-gap: 1ch;
+  color: ${t.color.text};
+}
+/* Whole, never shrunk to fit beside anything; the edge of a line is the only
+   cut, and the card makes it in the middle before CSS would at the end. */
+.de-run-proof-old,
+.de-run-proof-new,
+.de-run-proof-one { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* Focused, every row whole: the folders and a value longer than a line break
+   where they must instead of being cut, on the same 2ch indent. */
+/* The ring's room comes out of the well's own 8px side padding, so focus
+   never narrows the rows and a row whole at rest stays whole. */
+.de-run-proof:focus-visible { padding-inline: ${t.space["2xs"]}px; margin-inline: -${t.space["2xs"]}px; }
+/* The place as one run of text on its own line, so a path that breaks goes on
+   under itself rather than as two items with the gap between them. */
+.de-run-proof:focus .de-run-proof-at { display: block; flex: 0 1 auto; min-width: 0; max-width: calc(100% + 2ch); margin-inline-start: -2ch; padding-inline-start: 2ch; text-indent: -2ch; white-space: normal; overflow-wrap: anywhere; }
+.de-run-proof:focus .de-run-proof-at > * { display: inline; margin: 0; }
+.de-run-proof:focus .de-run-proof-dir,
+.de-run-proof:focus .de-run-proof-old,
+.de-run-proof:focus .de-run-proof-new,
+.de-run-proof:focus .de-run-proof-one { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.de-run-proof-more { line-height: ${TARGET}px; color: ${t.color.textDim}; }
+
 /* Inside the box now, not instead of it, so it is inset from the hairline
    rather than from the panel: 16/12 are the tab's own steps, where the 20/16 it
    carried were sized for an empty state that owned the whole pane. */
@@ -921,7 +1297,10 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * keeps the bin away from Send.
  */
 .de-ann-ctas {
-  display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: ${t.space.sm}px;
+  /* The gap is the floor, not the spacing: \`space-between\` keeps the bin
+     away from Send whenever the labels leave room, and at the longest label
+     (5.5) the 4px floor is what lets both pills stay whole. */
+  display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: ${t.space["2xs"]}px;
   padding: 0 ${GUTTER}px ${SECTION_GAP}px;
 }
 .de-ann > .de-section:has(> .de-section-fold > .de-section-body > .de-ann-list) { border-bottom: 0; }
@@ -939,8 +1318,52 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  */
 .de-ann-tools { display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; }
 .de-ann-tools .de-mini { width: ${TARGET}px; height: ${TARGET}px; }
-.de-ann-actions { display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; margin-left: auto; }
+.de-ann-actions { display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; margin-left: auto; min-width: 0; }
 .de-ann-actions button { white-space: nowrap; }
+/*
+ * Both pills whole at ${t.size.inspectorWidth}px in every label state (roadmap phase 2, 5.5).
+ *
+ * "Nothing new to send" is the longest label, and at the family's 12px side
+ * padding the row needed ${52 + 8 + 142 + 4 + 52}px of the ${t.size.inspectorWidth - 2 * GUTTER} it has: Copy, last
+ * on the line, was cut by the panel edge. The two pills here take \`space.sm\`
+ * a side and the row's gap floor is 4px, which buys the 20px, and Copy never
+ * shrinks. Below the default
+ * width (the seam drags to 200px) the primary label is the one that gives,
+ * with an ellipsis, so Copy is never the control the edge cuts.
+ */
+.de-ann-actions .de-button { padding: 0 ${t.space.sm}px; }
+.de-ann-actions .de-button:not(.de-button--primary) { flex: none; }
+.de-ann-actions .de-button--primary {
+  display: block; min-width: 0;
+  line-height: ${t.size.rowHeight}px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+/*
+ * THE COUNT ON SEND (roadmap 2.1): how many rows the press adds, after the
+ * label as "(5)", in the tabular figures every chrome element inherits
+ * (css/base.ts sets them once on the root). The parentheses keep it out of the
+ * name: a bare "Send to agent 5" read as agent number five. Drawn here from
+ * \`data-de-count\` rather than written into the label, so the label's words
+ * and text never change. It sits at the end edge in room the button keeps for
+ * it (\`--de-count-w\`, one \`ch\` per digit plus the parentheses, set beside the number), so
+ * when a narrow panel squeezes the button the label gives with its ellipsis
+ * and the count stays whole. Its alt text is empty, so the button's name stays
+ * "Send to agent"; assistive tech reads the count in the button's
+ * description (\`aria-description\`, the tooltip's sentence). The first
+ * \`content\` is for browsers without CSS alt text, which drop the second
+ * declaration whole. "Send to agent" and "(99)" stay under the ${142}px
+ * "Nothing new to send" takes at ${t.size.inspectorWidth}px, which never
+ * shows a count.
+ */
+.de-ann-actions .de-button--primary[data-de-count] {
+  position: relative;
+  padding-right: calc(${t.space.sm}px + ${t.space["2xs"]}px + var(--de-count-w, calc(1ch + 0.7em)));
+}
+.de-ann-actions .de-button--primary[data-de-count]::after {
+  content: "(" attr(data-de-count) ")";
+  content: "(" attr(data-de-count) ")" / "";
+  position: absolute; top: 0; right: ${t.space.sm}px;
+}
 /* No agent yet: Send to agent leaves. An author \`display\` beats [hidden]. */
 .de-ann-actions button[hidden] { display: none; }
 /*
@@ -1202,6 +1625,8 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   font-size: ${t.type.body};
   transition: color ${t.duration.hover} ${t.ease};
 }
+/* The words, in their own box so a name too long for the slot ends in "…". */
+.de-ann-setting-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /*
  * \`.de-ann-setting-label > label\` STOOD HERE and has nothing left to style.
  *
@@ -1340,6 +1765,10 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * base.ts that these answer carries one.
  */
 @media (prefers-reduced-motion: reduce) {
+  /* "Working" keeps its word and loses the sweep, on a row and on the run card. */
+  .de-ann-item .de-ann-state[data-de-state="working"]::after,
+  .de-run.de-run[data-de-run-state] .de-run-state::after { content: none; }
+  .de-run-chevron { transition: none; }
   /*
    * The pin keeps its colour change and loses the grow, on hover and while its
    * row is pointed at. Zeroing only the transition left the pin jumping to 1.1
@@ -1350,6 +1779,13 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   .de-ann-marker:hover,
   .de-ann-marker--active { transform: none; }
   .de-ann-marker--arriving { animation: none; }
+  /*
+   * The working pin keeps its arc and stops it: a still quarter arc 2px off
+   * the disc. Removing the arc left a Working pin painted exactly like an open
+   * one, so the state rode on motion alone; reduced motion takes the turning,
+   * never the truth.
+   */
+  .de-ann-marker[data-de-pin="working"]::after { animation: none; }
   /*
    * The switch keeps its fill and gives up the slide: the knob is simply
    * already at the other end, and nothing under a press squeezes.

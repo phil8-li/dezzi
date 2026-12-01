@@ -1,0 +1,40 @@
+{
+  "about": "The countable limits of the bloat budget (AGENTS.md, The budget). test/budget-cases.mjs fails when a count differs from its max. To raise a max, change it here in the same change as the addition and write why; when a count drops, lower the max in the same change. Recorded on the wave-4B integration tree, Nov 28 2026.",
+  "limits": {
+    "dependencies": {
+      "max": 9,
+      "what": "direct runtime dependencies in package.json",
+      "why": "Limit 1: no new runtime dependency. Nine at HEAD and today."
+    },
+    "mcpTools": {
+      "max": 11,
+      "what": "tools in the MCP endpoint's tools/list",
+      "why": "Limit 4 caps tools at 11, raised from 6 to 8 on Nov 29 2026 (Phil left the call to the build lead, who kept every tool): the queue's four, update_change, list_unsent, select_element, propose_options, apps (decision set D4 merged four app chores into it), and the MCP App's two."
+    },
+    "toolbarButtons": {
+      "max": 9,
+      "what": "buttons in the editor toolbar's group",
+      "why": "Limit 3: no new toolbar button. Nine at HEAD and today."
+    },
+    "inspectorTabs": {
+      "max": 3,
+      "what": "inspector tabs (Design, Changes, Design system)",
+      "why": "Limit 3, and DESIGN.md (Design tab): three tabs, no Prototype tab."
+    },
+    "leftTabs": {
+      "max": 2,
+      "what": "left panel tabs (Layers, Design options)",
+      "why": "Limit 3: no new tab. Two at HEAD and today."
+    },
+    "editorRoutes": {
+      "max": 38,
+      "what": "distinct editor route paths in server/routes.mjs",
+      "why": "Limit 5: no route without a caller. 26 at HEAD; the agent run, source locate, changes and MCP App host routes brought it to 37, each with a caller (POST /host/commands is called by DesignLayer's own MCP endpoint, server/mcp-app.mjs). Decision set D8 adds POST /agent/run/reply (38), called by the run card's answer field (src/annotations/agent-run.ts replyToRun)."
+    },
+    "hubRoutes": {
+      "max": 26,
+      "what": "METHOD /path keys in the start screen's route table, runtime/start-screen.mjs",
+      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller. Decision set D8 adds POST /api/agent/reply (24), called by an editor's relay (server/agent-control.mjs reply). The local agents build adds GET /api/agents and POST /api/agents (26), called by the Agents section of the start screen page (runtime/start-screen-page.mjs) to list, connect and disconnect local agents."
+    }
+  }
+}

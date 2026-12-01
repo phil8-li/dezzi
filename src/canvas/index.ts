@@ -204,6 +204,27 @@ export function installCanvas(context: EditorContext): void {
    * release with no drag in between is a click, and selects just that member.
    */
   let heldClick: { target: LayerElement; hit: Element | null } | null = null
+
+  /*
+   * A press on the canvas takes the keyboard back from the chrome.
+   *
+   * While the editor owns input, the vendor's guard cancels every `mousedown`
+   * aimed at the app, and moving focus is that event's default action. So
+   * after a click on the Design tab, a toolbar button or a field, focus stayed
+   * there through the canvas click that followed, and Delete, the arrows and
+   * Escape went to that control: `ownsCanvasKeys` reads them as pressed inside
+   * the chrome and leaves them alone. Blurring does what the cancelled default
+   * would have done, and a field's blur commits what was typed in it, as
+   * clicking away from any field does. Only chrome focus is let go: the app's
+   * own field or the page's text editor keeps the caret it has.
+   */
+  const releaseChromeFocus = () => {
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement || active instanceof SVGElement)) return
+    if (active === document.body || !isChrome(active)) return
+    active.blur()
+  }
+
   onDragStart(() => {
     heldClick = null
   })
@@ -212,6 +233,7 @@ export function installCanvas(context: EditorContext): void {
     heldClick = null
     if (isChrome(event.target)) return
     if (!selectionOwnsInput()) return
+    releaseChromeFocus()
     // Right-click belongs to the layer-stack menu, which selects for itself.
     if (event.button !== 0) return
 
@@ -382,10 +404,9 @@ export function installCanvas(context: EditorContext): void {
     }
 
     if (action === "deselect") {
-      // Cancelled even though keydown has no default to cancel, because
-      // `defaultPrevented` is how the shell's Escape fallback is told the key
-      // was spent: it collapses the editor only on a press nothing else took,
-      // and a deselect that stayed silent would deselect and collapse at once.
+      // Cancelled even though keydown has no default to cancel: the press is
+      // spent, so no other Escape handler (a close, an overlay) also acts on
+      // it after the deselect.
       //
       // A held drag, sweep or spacing drag takes Escape first: it is put back
       // and the selection stays, as in Figma.

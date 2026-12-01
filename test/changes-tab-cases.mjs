@@ -57,7 +57,19 @@ Object.defineProperty(window.navigator, "clipboard", {
 // offers "Send to agent" once one has connected — or rejects when it is null.
 const AGENT_ATTACHED = { url: "http://127.0.0.1:5747/mcp", listening: true, agents: 1, waiting: 1 }
 let mcpStatus = AGENT_ATTACHED
+/** What `GET /agent/agents` answers; null for an older server (no route). */
+let installed = null
+/** What `GET /component/usage` answers; null for the dead route. */
+let usage = null
 globalThis.fetch = async (input) => {
+  if (String(input).includes("/component/usage?") && usage) {
+    const payload = usage
+    return { ok: true, status: 200, json: async () => payload }
+  }
+  if (String(input).endsWith("/agent/agents") && installed) {
+    const payload = { agents: installed }
+    return { ok: true, status: 200, json: async () => payload }
+  }
   if (String(input).endsWith("/mcp/status") && mcpStatus) {
     const payload = mcpStatus
     return { ok: true, status: 200, json: async () => payload }
@@ -75,6 +87,7 @@ const bundled = await build({
       export { addAnnotation, annotations, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief } from "./src/annotations/output"
       export { sendState, resetSendForTest } from "./src/annotations/handover"
+      export { resetAgentRunForTest } from "./src/annotations/agent-run"
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { withdrawEdit } from "./src/core/withdraw"
       export { resetComponentUsageForTest } from "./src/core/component-usage"
@@ -139,6 +152,8 @@ let bridge
 let tab
 
 function reset() {
+  // The MCP latch is the page load's; each case is a new page load.
+  ui.resetAgentRunForTest()
   ui.resetJournalForTest()
   ui.resetAnnotationsForTest()
   ui.resetComponentUsageForTest()
@@ -309,6 +324,45 @@ await check("an edit row is a note: a disc and a sentence, no state badge", asyn
   }
 })
 
+/*
+ * Roadmap item 7: the shared-component warning used to arrive after the first
+ * paint as a third line under the edit's sentence, so the row grew under the
+ * reader's eye. Now the short fact fills the head line's free slot, which is
+ * there from the first paint, and the full sentence rides in the tooltip.
+ */
+await check("an edit on a component used in 6 places keeps its line count when the count lands, and says where it is used without hover", async () => {
+  reset()
+  usage = { name: "Fixture", count: 6, truncated: false, refused: "" }
+  try {
+    const element = mount('<button class="btn">Go</button>')
+    ui.createWriter(bridge).applyStyles(selectionOf(element), [{ property: "width", value: "200px" }], "Width")
+    await settle()
+    // This harness has no React bridge to name the component on capture.
+    ui.edits()[0].target.componentName = "Fixture"
+    tab.update()
+    const shape = (row) => ({
+      parts: Array.from(row.children).map((node) => node.className),
+      body: row.querySelector(".de-ann-item-body").children.length,
+    })
+    const before = shape(tab.node.querySelector(".de-ann-item--edit"))
+    // The lookup lands and the tab repaints itself.
+    await settle()
+    await settle()
+    const row = tab.node.querySelector(".de-ann-item--edit")
+    assert.deepEqual(shape(row), before, "the row changed shape when the count landed")
+    assert.equal(row.querySelector(".de-ann-item-shared"), null, "the warning is a line of its own again")
+    const head = row.querySelector(".de-ann-item-head")
+    // A plain fact in the send-state slot, not a state word: "Shared" read as
+    // "shared with the agent" (wave 4 UI review, minor 3).
+    assert.equal(head.querySelector(".de-ann-state")?.textContent, "Used in 6 places", "the row does not say it is used elsewhere without hover")
+    assert.equal(head.querySelector(".de-ann-state")?.dataset.deState, "shared")
+    assert.equal(head.querySelector(".de-ann-state-detail"), null, "the fact reads as a state word and its detail")
+    assert.match(row.querySelector(".de-ann-item-line").title, /Fixture is used in 5 other places\. This changes all of them\./)
+  } finally {
+    usage = null
+  }
+})
+
 await check("Send to agent posts every note and edit, and sends no commit to the source writer", async () => {
   const real = globalThis.fetch
   const posted = []
@@ -386,7 +440,7 @@ const UNDELIVERED = "No agent is attached over MCP, so nothing was edited. The b
 const comments = () => ui.annotations().map((note) => note.comment)
 
 await check("a queued send stamps every item, and the button then has nothing new to send", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-1" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-1" }))
   try {
     reset()
     pin("First")
@@ -418,7 +472,7 @@ await check("a queued send stamps every item, and the button then has nothing ne
 })
 
 await check("the button is disabled while a send is out, and a second press posts nothing", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your coding agent — it was waiting.", outcome: "delivered", changeId: "chg-2" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your agent — it was waiting.", outcome: "delivered", changeId: "chg-2" }))
   try {
     reset()
     pin("Once")
@@ -444,7 +498,7 @@ await check("the button is disabled while a send is out, and a second press post
 })
 
 await check("Clear on send removes only the items the brief carried", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-3" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-3" }))
   try {
     reset()
     ui.updateSettings({ clearOnCopy: true })
@@ -477,7 +531,7 @@ await check("Clear on send removes only the items the brief carried", async () =
  * went out again as new work on the next send.
  */
 await check("a route change while a send is out still stamps and clears the page that was sent", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your coding agent — it was waiting.", outcome: "delivered", changeId: "chg-route" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your agent — it was waiting.", outcome: "delivered", changeId: "chg-route" }))
   const stored = (pathname) => JSON.parse(window.localStorage.getItem(`designlayer.annotations.app:${pathname}`) ?? "[]")
   try {
     reset()
@@ -542,7 +596,7 @@ await check("an undelivered send clears nothing, stamps nothing, and adds only t
 })
 
 await check("a reply from a server without outcome reads as queued", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent." }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes." }))
   try {
     reset()
     pin("Older server")
@@ -577,7 +631,7 @@ await check("a refused send fails, keeps the list, and the button comes back", a
 })
 
 await check("a completion for a send that was superseded is ignored", async () => {
-  const agent = fakeAgent(() => ({ ok: true, message: "Queued for your coding agent.", outcome: "queued", changeId: "chg-5" }))
+  const agent = fakeAgent(() => ({ ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", outcome: "queued", changeId: "chg-5" }))
   try {
     reset()
     ui.updateSettings({ clearOnCopy: true })
@@ -643,6 +697,23 @@ await check("an endpoint that is not running says the start screen's reason when
     )
   } finally {
     mcpStatus = AGENT_ATTACHED
+  }
+})
+
+await check("an installed agent is someone to send to: with nothing attached the button is there, and its tooltip names the agent", async () => {
+  mcpStatus = { ...AGENT_ATTACHED, agents: 0, waiting: 0 }
+  installed = [{ id: "agy", name: "Antigravity" }]
+  try {
+    reset()
+    await settle()
+    pin("Tighten this")
+    tab.update()
+    assert.deepEqual(ctaLabels(), ["Send to agent", "Copy"])
+    assert.equal(primary().hidden, false)
+    assert.equal(primary().title, "Send every note and edit to Antigravity, 1 to send (Ctrl+Enter)", "the tooltip names the target, the chord that sends from anywhere and the count")
+  } finally {
+    mcpStatus = AGENT_ATTACHED
+    installed = null
   }
 })
 

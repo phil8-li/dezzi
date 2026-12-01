@@ -47,6 +47,15 @@ import { startScreenStyle } from "../runtime/start-screen-style.mjs"
 import { tokens } from "../dist/tokens.mjs"
 import { PREFERRED_START_SCREEN_PORT, createStartScreen } from "../runtime/start-screen.mjs"
 
+/*
+ * The whole suite runs under a HOME of its own: a Start remembers the
+ * prototype it starts (runtime/prototypes.mjs), and pages and port pairs are
+ * written there too, so none of it lands in the real state folder.
+ */
+const REAL_HOME = process.env.HOME
+const SUITE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-start-home-")))
+process.env.HOME = SUITE_HOME
+
 let passed = 0
 let failed = 0
 
@@ -795,7 +804,13 @@ await check("the editor is handed the tab's name beside its folder name, looked 
   let given = "Studio · main"
   // The launcher's runtime reads it per request, as a getter.
   const runtime = { proxyPort: 4567, appPort: 3041, get givenName() { return given } }
-  assert.deepEqual(read(runtime), { url: "http://127.0.0.1:3041", name: path.basename(dir), givenName: "Studio · main" })
+  // `project` and `formerUrls` file notes by the project folder (src/core/app-scope.ts); the
+  // names are what this case is about.
+  const { project, formerUrls, ...names2 } = read(runtime)
+  assert.deepEqual(names2, { url: "http://127.0.0.1:3041", name: path.basename(dir), givenName: "Studio · main" })
+  assert.match(project, /^project-[0-9a-f]{16}$/, "the page was not told which project it shows")
+  assert.ok(!JSON.stringify(read(runtime)).includes(dir), "the page was told the project's path")
+  assert.deepEqual(formerUrls, ["http://127.0.0.1:3041"])
   given = "Studio · checkout"
   assert.equal(read(runtime).givenName, "Studio · checkout", "a rename waited for the editor to restart")
 })
@@ -836,6 +851,61 @@ await check("the card names the app being edited by its folder, and the pick is 
     // whoever goes past the card is adding another app, not reopening this one.
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
     assert.match($("apps-note").textContent, /Picked vision for you/)
+  } finally {
+    dom.window.close()
+  }
+})
+
+// The review's picture: the row said "Checkout · cart flow" after a rename on
+// Home, and the line under the list still said "Picked checkout-redesign for
+// you." Both now read the one label.
+await check("a rename on Home repaints the 'Picked … for you.' line with the new name", async () => {
+  const dom = new JSDOM(startScreenPage(), { runScripts: "outside-only", url: "http://localhost:3455/" })
+  // Inside the Mac app's Home tab, where Rename app… is offered.
+  dom.window.name = "designlayer-desk:home"
+  Object.defineProperty(dom.window.location, "ancestorOrigins", { value: ["http://localhost:3454"] })
+  dom.window.fetch = async (target) => {
+    const url = new URL(target, "http://localhost:3455")
+    const body =
+      url.pathname === "/api/status"
+        ? { ready: false, editing: null, stopped: null, editors: [] }
+        : url.pathname === "/api/apps"
+          ? {
+              apps: [
+                { port: 3000, url: "http://127.0.0.1:3000", title: "Studio", projectRoot: "/work/checkout-redesign", key: "/work/checkout-redesign|3000", packageName: "studio", editor: null },
+                { port: 3041, url: "http://127.0.0.1:3041", title: "Studio", projectRoot: "/work/header", key: "/work/header|3041", packageName: "studio", editor: null },
+              ],
+            }
+          : url.pathname === "/api/project"
+            ? { project: { path: url.searchParams.get("path"), name: path.basename(url.searchParams.get("path")), exists: true, isDirectory: true, hasPackageJson: true, packageName: "studio", hasReact: true, devScripts: ["dev"], framework: "vite", hostFramework: "react" } }
+            : {}
+    return { ok: true, status: 200, json: async () => body }
+  }
+  try {
+    dom.window.eval(/<script type="module">([\s\S]*)<\/script>/.exec(startScreenPage())[1])
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const doc = dom.window.document
+    const $ = (id) => doc.getElementById(id)
+    assert.equal($("apps-note").textContent, "Picked checkout-redesign for you.")
+    const picked = $("apps").querySelector('[data-port="3000"]')
+    const row = [...$("apps").children].find((item) => item.contains(picked))
+    row.querySelector(".app-more").click()
+    const rename = [...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…")
+    assert.ok(rename, "no Rename app… in the Mac app's Home")
+    rename.click()
+    const field = row.querySelector(".app-rename")
+    field.value = "Checkout · cart flow"
+    field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.equal(row.querySelector(".app-name").textContent, "Checkout · cart flow")
+    assert.equal($("apps-note").textContent, "Picked Checkout · cart flow for you.", "the line kept the folder's name")
+    // A note that says something else is left alone.
+    $("apps-note").textContent = "Could not check what is running."
+    row.querySelector(".app-more").click()
+    ;[...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…").click()
+    const again = row.querySelector(".app-rename")
+    again.value = "Checkout"
+    again.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.equal($("apps-note").textContent, "Could not check what is running.")
   } finally {
     dom.window.close()
   }
@@ -1015,6 +1085,7 @@ console.log("\nPicking a row")
  * to be coaxed into producing: an app whose source folder nobody can work out.
  */
 const CLIENT = /<script type="module">([\s\S]*)<\/script>/.exec(startScreenPage())[1]
+const STATUS = Symbol("status")
 
 /*
  * `routes` answers a path from a function of the URL and the parsed request
@@ -1051,6 +1122,8 @@ async function mountPage(apps, projects, folders = {}, routes = {}, before = () 
               : url.pathname === "/api/app-folder"
                 ? { project: folders[new URL(url.searchParams.get("url")).port] ?? null }
                 : null
+    // A route answers another status with `{ [STATUS]: 502, body }`.
+    if (body && body[STATUS]) return { ok: body[STATUS] < 400, status: body[STATUS], json: async () => body.body }
     return { ok: body !== null, status: body === null ? 404 : 200, json: async () => body }
   }
   dom.window.eval(CLIENT)
@@ -1934,7 +2007,7 @@ await check("the list is one choice, not a row of independent switches", async (
     const $ = (id) => dom.window.document.getElementById(id)
     assert.equal($("apps").getAttribute("role"), "radiogroup")
     assert.equal($("apps").getAttribute("aria-labelledby"), "apps-label")
-    const rows = [...$("apps").children]
+    const rows = [...$("apps").querySelectorAll(".app")]
     for (const row of rows) {
       assert.equal(row.getAttribute("role"), "radio")
       // `aria-pressed` announced "toggle button, pressed" — a promise of
@@ -1954,7 +2027,7 @@ await check("arrowing the list moves the choice, not just the cursor", async () 
   const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
-    const rows = [...$("apps").children]
+    const rows = [...$("apps").querySelectorAll(".app")]
     rows[0].focus()
     rows[0].dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
@@ -2870,7 +2943,7 @@ await check("the folder always belongs to the row that is checked, whatever orde
   try {
     await new Promise((resolve) => setTimeout(resolve, 300))
     const $ = (id) => dom.window.document.getElementById(id)
-    const [alpha, beta] = [...$("apps").children]
+    const [alpha, beta] = [...$("apps").querySelectorAll(".app")]
     alpha.click()
     await new Promise((resolve) => setTimeout(resolve, 1))
     beta.click()
@@ -2975,8 +3048,1561 @@ await check("an answer after lost contact clears it, and the next wait starts cl
   }
 })
 
+// ── Recent and archived apps (runtime/prototypes.mjs) ───────────────────────
+
+console.log("\nRecent and archived apps: the routes")
+
+const { findPrototype, prototypeKey, rememberPrototype, archivePrototype } = await import("../runtime/prototypes.mjs")
+const { registryDir } = await import("../runtime/editor-registry.mjs")
+
+/** A screen whose scan answers `rows()`, under a HOME of its own. */
+async function withListedScreen(rows, run) {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({}),
+    scan: async () => rows(),
+  })
+  const get = async () => (await json(`${screen.url}/api/apps`)).body
+  const post = (route, body) =>
+    json(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  try {
+    await run({ screen, get, post })
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+}
+
+const listed = (dir, port) => ({ port, url: `http://127.0.0.1:${port}`, title: "Proto", projectRoot: dir, packageName: "fixture-app" })
+
+await check("every listed app carries its prototype key, and an archived one leaves the list", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [listed(dir, 3101)], async ({ get, post }) => {
+    const first = await get()
+    assert.equal(first.apps[0].key, `${dir}|3101`)
+    assert.deepEqual(first.recent, [])
+    assert.deepEqual(first.archived, [])
+
+    // Running, never edited: archiving it is the first thing anyone did to it.
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3101` })
+    assert.equal(archived.status, 200)
+    // Still answering on its port, so the answer says so, as the archived row
+    // does: a tab's menu toasts it (desk), having no row to show it in.
+    assert.deepEqual(archived.body, { ok: true, key: `${dir}|3101`, name: path.basename(dir), stopped: false, editor: null, running: true })
+
+    const after = await get()
+    assert.deepEqual(after.apps, [], "an archived app is still on the running list")
+    assert.equal(after.archived.length, 1)
+    const row = after.archived[0]
+    assert.deepEqual(Object.keys(row).sort(), [
+      "archivedAt", "devScript", "givenName", "key", "lastUsedAt", "name", "packageName", "port", "projectRoot", "running", "url",
+    ])
+    // Still answering on its port: the archive did not stop it.
+    assert.equal(row.running, true)
+    assert.equal(row.name, path.basename(dir))
+    assert.equal(row.port, 3101)
+    assert.equal(typeof row.archivedAt, "number")
+
+    const restored = await post("/api/prototypes/restore", { key: `${dir}|3101` })
+    assert.equal(restored.status, 200)
+    assert.equal(restored.body.started, null)
+    assert.equal((await get()).apps.length, 1)
+  })
+})
+
+await check("Recent is what was edited and is not running, newest first", async () => {
+  const running = reactProject()
+  const older = reactProject()
+  const newer = reactProject()
+  const gone = reactProject()
+  const sharesPort = reactProject()
+  await withListedScreen(() => [listed(running, 3101)], async ({ get, post }) => {
+    rememberPrototype({ projectRoot: running, appPort: 3101, usedAt: 4000 })
+    rememberPrototype({ projectRoot: older, appPort: 3102, devScript: "dev", usedAt: 1000 })
+    rememberPrototype({ projectRoot: newer, appPort: 3103, usedAt: 2000 })
+    rememberPrototype({ projectRoot: gone, appPort: 3104, usedAt: 3000 })
+    // Another folder's app answers on this one's port now.
+    rememberPrototype({ projectRoot: sharesPort, appPort: 3101, usedAt: 5000 })
+    fs.rmSync(gone, { recursive: true, force: true })
+    const answer = await get()
+    assert.deepEqual(answer.recent.map((row) => row.projectRoot), [newer, older])
+    assert.equal(answer.recent[1].devScript, "dev")
+    assert.equal(answer.recent[1].url, "http://127.0.0.1:3102")
+    assert.equal(answer.recent[1].archivedAt, null)
+
+    // A folder that is gone stays in the file, and says so once archived.
+    assert.ok(findPrototype(`${gone}|3104`))
+    await post("/api/prototypes/archive", { key: `${gone}|3104` })
+    const [missing] = (await get()).archived
+    assert.equal(missing.projectRoot, gone)
+    assert.equal(missing.missing, true)
+  })
+})
+
+await check("archiving an app whose editor this screen started stops it, and the undo starts it with its dev script", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    const started = await post("/api/start", { url: "http://127.0.0.1:3105/pricing", projectRoot: dir, devScript: "dev" })
+    assert.equal(started.status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportReady("http://127.0.0.1:3470", null, choice.id)
+
+    const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3105) })
+    assert.equal(archived.body.stopped, true)
+    assert.equal(archived.body.running, false, "an app whose editor and dev server this screen stops was said to run on")
+    assert.deepEqual(archived.body.editor, { url: "http://127.0.0.1:3105/pricing", projectRoot: dir })
+    assert.deepEqual(await screen.nextStop(), { id: choice.id })
+    assert.deepEqual((await json(`${screen.url}/api/status`)).body.editors, [])
+
+    const undone = await post("/api/prototypes/restore", { key: prototypeKey(dir, 3105), reopen: archived.body.editor })
+    assert.equal(undone.status, 200)
+    assert.ok(undone.body.started.id)
+    const again = await screen.nextChoice()
+    assert.equal(again.appPort, 3105)
+    assert.equal(again.devScript, "dev", "the undo started the app without the script it was started with")
+    assert.equal(findPrototype(prototypeKey(dir, 3105)).archivedAt, null)
+  })
+})
+
+/*
+ * Round 6 review S1: the archive cleared the scan it had and ran a whole new
+ * one before it answered, so one slow dev server held the answer for seconds,
+ * past the desk's wait, and the tab said "Could not archive" for an archive
+ * that happened. A slow scan now leaves `running` unknown (null); a fresh one
+ * still answers it at once.
+ */
+await check("an archive answers within a second behind a slow scan, saying running is unknown; a fresh scan still says it", async () => {
+  const dir = reactProject()
+  let slowScan = true
+  const rows = () => new Promise((resolve) => setTimeout(() => resolve([listed(dir, 3109)]), slowScan ? 2000 : 0))
+  await withListedScreen(rows, async ({ get, post }) => {
+    rememberPrototype({ projectRoot: dir, appPort: 3109, usedAt: 1000 })
+    const started = Date.now()
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3109` })
+    const took = Date.now() - started
+    assert.equal(archived.status, 200)
+    assert.ok(took < 1500, `the archive waited ${took} ms for the scan`)
+    assert.equal(archived.body.running, null, "a scan that had not answered was taken as an answer")
+    // Restored, then archived again right after a list: that scan answers.
+    assert.equal((await post("/api/prototypes/restore", { key: `${dir}|3109` })).status, 200)
+    slowScan = false
+    await new Promise((resolve) => setTimeout(resolve, 2100))
+    await get()
+    slowScan = true
+    const again = Date.now()
+    const second = await post("/api/prototypes/archive", { key: `${dir}|3109` })
+    assert.ok(Date.now() - again < 500, "an archive with a fresh scan at hand waited for a new one")
+    assert.equal(second.body.running, true)
+  })
+})
+
+await check("a start of an archived app restores it", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    const key = rememberPrototype({ projectRoot: dir, appPort: 3106, usedAt: 1000 }).key
+    archivePrototype(key, null, { at: 2000 })
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3106", projectRoot: dir, devScript: null })).status, 200)
+    await screen.nextChoice()
+    assert.equal(findPrototype(key).archivedAt, null)
+  })
+})
+
+await check("an editor started in a terminal is remembered; archived, it runs on out of the list until started again", async () => {
+  const dir = reactProject()
+  await withListedScreen(() => [listed(dir, 3107)], async ({ get, post }) => {
+    const entry = (startedAt) => {
+      fs.mkdirSync(registryDir(), { recursive: true })
+      fs.writeFileSync(
+        path.join(registryDir(), "3480.json"),
+        JSON.stringify({ proxyPort: 3480, wsPort: 3481, appPort: 3107, appUrl: "http://127.0.0.1:3107", projectRoot: dir, packageName: "fixture-app", url: "http://127.0.0.1:3480", apiPrefix: "/__designlayer", pid: process.pid, startedAt })
+      )
+    }
+    entry(Date.now() - 10_000)
+    const first = await get()
+    assert.ok(findPrototype(`${dir}|3107`), "an editor in the registry was not remembered")
+    assert.equal(first.apps[0].editor.id, null)
+
+    const archived = await post("/api/prototypes/archive", { key: `${dir}|3107` })
+    assert.equal(archived.body.stopped, false, "an editor this screen did not start was reported stopped")
+    // Journey b: a tab's menu has no archived row to say it in, so the answer does.
+    assert.equal(archived.body.running, true, "the archive's answer does not say the app runs on")
+    const away = await get()
+    assert.deepEqual(away.apps, [])
+    assert.equal(away.archived[0].running, true, "the archived row does not say it still runs (O5)")
+
+    // Started again from the terminal: a use, so it is back.
+    entry(Date.now() + 1000)
+    const back = await get()
+    assert.equal(back.apps.length, 1)
+    assert.deepEqual(back.archived, [])
+  })
+})
+
+await check("archiving an app whose editor was killed outright stops the dev server DesignLayer started, and leaves one the designer started (4.3)", async () => {
+  const { spawn } = await import("node:child_process")
+  const dir = reactProject()
+  const idle = (label) => spawn(process.execPath, ["-e", `setInterval(() => {}, 1000) // ${label}`], { detached: true, stdio: "ignore" })
+  const ours = idle("designlayer-started")
+  const theirs = idle("designer-started")
+  const startedAt = Date.now()
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await withListedScreen(() => [], async ({ post }) => {
+      rememberPrototype({ projectRoot: dir, appPort: 3109, appUrl: "http://127.0.0.1:3109", packageName: "fixture-app" })
+      // The editor's entry as a SIGKILL leaves it: a dead pid, and the group it started.
+      fs.mkdirSync(registryDir(), { recursive: true })
+      const dead = 2 ** 30
+      fs.writeFileSync(
+        path.join(registryDir(), "3490.json"),
+        JSON.stringify({ proxyPort: 3490, wsPort: 3491, appPort: 3109, appUrl: "http://127.0.0.1:3109", projectRoot: dir, pid: dead, startedAt, devServer: { pgid: ours.pid, script: "dev", startedAt } })
+      )
+      // A record that names the designer's process but a start it never had: a reused pid.
+      fs.writeFileSync(
+        path.join(registryDir(), "3492.json"),
+        JSON.stringify({ proxyPort: 3492, wsPort: 3493, appPort: 3109, appUrl: "http://127.0.0.1:3109", projectRoot: dir, pid: dead, startedAt, devServer: { pgid: theirs.pid, script: "dev", startedAt: startedAt - 3_600_000 } })
+      )
+      const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3109) })
+      assert.equal(archived.status, 200)
+      const deadline = Date.now() + 5000
+      while (!gone(ours.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(gone(ours.pid), true, "the dev server DesignLayer started is still running")
+      assert.equal(gone(theirs.pid), false, "a process whose start does not match the record was signalled")
+    })
+  } finally {
+    for (const child of [ours, theirs]) {
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+})
+
+await check("archiving an app whose editor and dev server this screen started never says it still runs in a terminal (review M4)", async () => {
+  const dir = reactProject()
+  let up = true
+  await withListedScreen(() => (up ? [listed(dir, 3111)] : []), async ({ screen, get, post }) => {
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3111", projectRoot: dir, devScript: "dev" })).status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportReady("http://127.0.0.1:3472", null, choice.id)
+    assert.equal((await get()).apps.length, 1, "the scan is kept for a few seconds from here")
+    const archived = await post("/api/prototypes/archive", { key: prototypeKey(dir, 3111) })
+    assert.equal(archived.body.stopped, true)
+    // Still stopping, and its dev server still answering for a moment.
+    const stopping = await get()
+    assert.equal(stopping.archived[0].running, undefined, "an app this screen is stopping was said to run in a terminal")
+    // Gone, and the dev server with it: the scan from before the stop is not reused.
+    up = false
+    screen.reportStopped("stopped", choice.id)
+    assert.equal((await get()).archived[0].running, undefined)
+  })
+})
+
+await check("an editor stopped while fifty others end still drops its token when it exits (review m2)", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, deskNames: () => ({}), scan: async () => [], mcp: { file: path.join(process.env.HOME, "mcp.json"), port: await freePort() } })
+  const post = (route, body) => json(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  try {
+    const dir = reactProject()
+    assert.equal((await post("/api/start", { url: "http://127.0.0.1:3200", projectRoot: dir, devScript: null })).status, 200)
+    const slow = await screen.nextChoice()
+    const token = screen.editorToken(slow)
+    assert.equal((await post("/api/stop", { id: slow.id })).status, 200)
+    for (let index = 1; index <= 50; index += 1) {
+      assert.equal((await post("/api/start", { url: `http://127.0.0.1:${3200 + index}`, projectRoot: dir, devScript: null })).status, 200)
+      screen.reportStopped("crashed", (await screen.nextChoice()).id)
+    }
+    screen.reportStopped("stopped", slow.id)
+    const status = await fetch(`${screen.url}/api/mcp`, { headers: { "x-designlayer-token": token } })
+    assert.equal(status.status, 403, "the slow editor's token outlived it")
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+})
+
+await check("an unknown key is a 404 with a sentence, and the routes take JSON only", async () => {
+  await withListedScreen(() => [], async ({ screen, post }) => {
+    for (const route of ["/api/prototypes/archive", "/api/prototypes/restore"]) {
+      const unknown = await post(route, { key: "/nowhere|1" })
+      assert.equal(unknown.status, 404)
+      assert.match(unknown.body.error, /^[A-Z].+\.$/)
+      const plain = await fetch(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" })
+      assert.equal(plain.status, 415)
+      assert.equal((await fetch(`${screen.url}${route}`)).status, 405)
+    }
+  })
+})
+
+console.log("\nRecent and archived apps: the page")
+
+const keyed = ROWS.map((row) => ({ ...row, key: `${row.projectRoot ?? ""}|${row.port}` }))
+const recentRow = (index, extra = {}) => ({
+  key: `/p/proto-${index}|${3200 + index}`,
+  projectRoot: `/p/proto-${index}`,
+  port: 3200 + index,
+  url: `http://127.0.0.1:${3200 + index}`,
+  name: `proto-${index}`,
+  givenName: null,
+  packageName: `proto-${index}`,
+  devScript: null,
+  lastUsedAt: 100 - index,
+  archivedAt: null,
+  ...extra,
+})
+const ARCHIVED_ROW = { ...recentRow(9), key: "/p/old|3301", projectRoot: "/p/old", port: 3301, name: "old", givenName: "Old · main", archivedAt: 5, missing: true }
+
+await check("Recent lists stopped apps under the running ones, says they are not running, and shows six until asked", async () => {
+  const recent = Array.from({ length: 8 }, (_, index) => recentRow(index))
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent, archived: [] }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    assert.equal($("recent-section").hidden, false)
+    // The heading says "not running" once; the rows do not repeat it on screen.
+    assert.equal($("recent-label").textContent.replace(/\s+/g, " "), "Recent · Not running now")
+    assert.equal($("recent-label").querySelector('[aria-hidden="true"]').textContent, "·")
+    assert.equal($("recent").getAttribute("role"), "radiogroup")
+    const items = [...$("recent").children]
+    assert.equal(items.length, 6)
+    assert.equal(items[0].querySelector(".app-name").textContent, "proto-0")
+    assert.equal(items[0].querySelector(".app-idle"), null, "a recent row repeats Not running on screen")
+    // A screen reader still hears it, in the radio's own name.
+    assert.equal(items[0].querySelector(".app .sr-only").textContent, ", not running")
+    assert.equal(items[0].querySelector(".app-port").parentElement, items[0].querySelector(".app"), "the port left the row's box")
+    assert.equal(items[0].querySelector(".app").getAttribute("role"), "radio")
+    assert.equal($("recent-all").hidden, false)
+    assert.equal($("recent-all").textContent, "Show all")
+    $("recent-all").click()
+    assert.equal($("recent").children.length, 8)
+    assert.equal($("recent-all").hidden, true)
+    assert.equal(dom.window.document.activeElement, $("recent").children[6].querySelector(".app"))
+    // One choice across the screen: the running app boot picked stays the only one checked.
+    assert.equal(dom.window.document.querySelectorAll('[aria-checked="true"]').length, 1)
+    assert.equal($("archived-section").hidden, true, "an empty archive drew its drawer")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Archived arrives closed with its count, opens for the session, and lists Restore per app", async () => {
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    assert.equal($("archived-section").hidden, false)
+    assert.match($("archived-toggle").textContent, /Archived apps\s*1/)
+    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "false")
+    assert.equal($("archived").hidden, true)
+    $("archived-toggle").click()
+    assert.equal($("archived").hidden, false)
+    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "true")
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.archived-open"), "1")
+    const item = $("archived").children[0]
+    assert.equal(item.querySelector(".app-name").textContent, "Old · main")
+    assert.equal(item.querySelector(".app-idle").textContent, "Folder missing")
+    assert.equal(item.querySelector("button").textContent, "Restore")
+    assert.equal(item.querySelector("button").className, "row-restore")
+    assert.equal(item.lastElementChild, item.querySelector("button"), "Restore is not in the trailing slot")
+    assert.equal(item.querySelector("button").getAttribute("aria-label"), "Restore Old · main")
+    assert.equal(item.querySelector('[role="radio"]'), null, "an archived app is offered as a choice")
+  } finally {
+    dom.window.close()
+  }
+  // Opened before in this session: it opens again.
+  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    assert.equal(again.window.document.getElementById("archived").hidden, false)
+  } finally {
+    again.window.close()
+  }
+})
+
+await check("an archived app still running in a terminal says so in the row's state word, not in a line under its name (O5)", async () => {
+  const running = { ...recentRow(7), key: "/p/live|3302", projectRoot: "/p/live", port: 3302, name: "live", archivedAt: 6, running: true }
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [running, { ...recentRow(8), key: "/p/idle|3303", archivedAt: 4 }] }),
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const [live, idle] = [...dom.window.document.getElementById("archived").children]
+    assert.equal(live.querySelector(".app-idle").textContent, "Still running")
+    assert.equal(live.querySelector(".app-idle").nextElementSibling, live.querySelector(".app-port"), "the word sits before the port")
+    assert.equal(live.lastElementChild, live.querySelector(".row-restore"), "Restore keeps the trailing slot")
+    assert.equal(idle.querySelector(".app-idle"), null, "an archived app that is not running says it is")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("each row has one More button, named for its app, that opens a menu with Archive", async () => {
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [recentRow(0)], archived: [] }),
+  })
+  try {
+    const { document, KeyboardEvent } = dom.window
+    const $ = (id) => document.getElementById(id)
+    const items = [...document.querySelectorAll(".app-item")]
+    assert.equal(items.length, 3)
+    for (const item of items) assert.equal(item.querySelectorAll(".app-more").length, 1)
+    const more = items[0].querySelector(".app-more")
+    assert.equal(more.getAttribute("aria-label"), "More actions for host app")
+    assert.equal(more.getAttribute("aria-haspopup"), "menu")
+    assert.equal(more.tabIndex, 0, "the More button is not a Tab stop")
+    assert.equal(items[2].querySelector(".app-more").getAttribute("aria-label"), "More actions for proto-0")
+
+    more.click()
+    assert.equal($("row-menu").hidden, false)
+    assert.equal(more.getAttribute("aria-expanded"), "true")
+    const [archive] = [...$("row-menu").children]
+    assert.equal(archive.getAttribute("role"), "menuitem")
+    assert.equal(archive.textContent, "Archive app", "Home's menu names the action as the tab menu does")
+    assert.equal(document.activeElement, archive)
+    // Opening the menu chose nothing.
+    assert.equal($("url").value, "http://127.0.0.1:3000")
+
+    archive.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    assert.equal($("row-menu").hidden, true)
+    assert.equal(more.getAttribute("aria-expanded"), "false")
+    assert.equal(document.activeElement, more)
+
+    more.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    assert.equal($("row-menu").hidden, false)
+    document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }))
+    assert.equal($("row-menu").hidden, true, "a press outside left the menu open")
+
+    // An app whose folder nobody knows is not a prototype: Archive stays, disabled.
+    items[1].querySelector(".app-more").click()
+    assert.equal($("row-menu").children[0].getAttribute("aria-disabled"), "true")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Archive acts at once, moves the choice on, and its toast's Undo starts the stopped editor again", async () => {
+  let archivedNow = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => (archivedNow ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7 }] } : { apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => {
+      archivedNow = true
+      return { ok: true, key: body.key, name: "host app", stopped: true, editor: { url: "http://127.0.0.1:3000/pricing", projectRoot: KNOWN } }
+    },
+    "/api/prototypes/restore": (_url, body) => {
+      archivedNow = false
+      return { ok: true, key: body.key, name: "host app", started: { ok: true, id: "e5" } }
+    },
+  })
+  try {
+    const { document, KeyboardEvent } = dom.window
+    const $ = (id) => document.getElementById(id)
+    assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
+    $("apps").children[0].querySelector(".app-more").click()
+    $("row-menu").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/archive").body, { key: `${KNOWN}|3000` })
+    assert.deepEqual([...$("apps").children].map((item) => item.dataset.port), ["3001"])
+    assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3001", "the choice stayed on an archived app")
+    assert.equal($("url").value, "http://127.0.0.1:3001")
+    assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"))
+    assert.equal($("archived-count").textContent, "1")
+
+    assert.equal($("toast").getAttribute("role"), "status")
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
+    const undo = $("toast").querySelector("button")
+    assert.equal(undo.textContent, "Undo")
+    undo.click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/restore").body, {
+      key: `${KNOWN}|3000`,
+      reopen: { url: "http://127.0.0.1:3000/pricing", projectRoot: KNOWN },
+    })
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Restored host app.")
+    assert.equal($("toast").querySelector("button"), null, "a restore offered an undo")
+    assert.equal($("apps").children.length, 2)
+    assert.equal($("archived-section").hidden, true)
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    assert.equal($("toast").children.length, 0, "Escape left the toast up")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("an app archived while something else keeps it up says Still running at once, without a reload (O5)", async () => {
+  // The server's answer after the archive: the row is archived and still
+  // answers on its port, because an editor this screen did not start keeps it up.
+  let archivedNow = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => (archivedNow
+      ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7, running: true }] }
+      : { apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => {
+      archivedNow = true
+      return { ok: true, key: body.key, name: "host app", stopped: false, editor: null }
+    },
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const { document } = dom.window
+    const $ = (id) => document.getElementById(id)
+    $("apps").children[0].querySelector(".app-more").click()
+    $("row-menu").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const row = $("archived").children[0]
+    assert.ok(row, "the archived app has no row")
+    assert.equal(row.querySelector(".app-idle")?.textContent, "Still running", "the archived row is silent until a reload")
+    assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"), "the refresh took focus off the next row's More")
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.", "the refresh dropped the toast")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a recent row is chosen like a running one, and Start editing starts its dev server with its script", async () => {
+  const proto = { ...recentRow(1), devScript: "start" }
+  const said = { ...projectSaid("/p/proto-1"), devScripts: ["dev", "start"] }
+  const dom = await mountPage([], { "/p/proto-1": said }, {}, {
+    "/api/apps": () => ({ apps: [], recent: [proto], archived: [] }),
+    "/api/start": () => ({ ok: true, id: "e7", existing: false, replaced: null, url: null }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    // Nothing is picked for you when nothing runs: a pick here would arm a dev server.
+    assert.equal($("url").value, "")
+    assert.equal($("apps-note").textContent, "No dev server is running.")
+    assert.ok($("form").classList.contains("has-apps"))
+    $("recent").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal($("url").value, "http://127.0.0.1:3201")
+    assert.equal($("folder-path").value, "/p/proto-1")
+    assert.equal($("recent").querySelector(".app").getAttribute("aria-checked"), "true")
+    assert.equal($("hint").textContent, "Runs npm run start, then opens the editor.")
+    await pressStart(dom, 80)
+    const start = dom.requests.find((request) => request.path === "/api/start")
+    assert.deepEqual(start.body, { url: "http://127.0.0.1:3201", projectRoot: "/p/proto-1", devScript: "start" })
+    assert.equal($("progress-text").textContent, "Starting your app…")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Restore in Archived puts the app back and says so", async () => {
+  let restored = false
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: restored ? [recentRow(9)] : [], archived: restored ? [] : [ARCHIVED_ROW] }),
+    "/api/prototypes/restore": (_url, body) => {
+      restored = true
+      return { ok: true, key: body.key, name: "Old · main", started: null }
+    },
+  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    const before = dom.requests.filter((request) => request.path === "/api/apps").length
+    $("archived").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/restore").body, { key: "/p/old|3301" })
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Restored Old · main.")
+    assert.equal($("archived-section").hidden, true)
+    assert.equal($("recent").children.length, 1)
+    assert.ok(dom.requests.filter((request) => request.path === "/api/apps").length > before, "the lists were not asked for again")
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * An archive from a tab's menu happens in the desk. Home in the same window
+ * kept the app under Running apps until it acted itself, while the server
+ * already listed it as archived (and still running). The desk now says so,
+ * and a Home tab coming back to the front asks too, at most every 1.5 s.
+ */
+await check("Home's lists follow an archive done in the desk, and a Home tab coming back asks again", async () => {
+  let archivedNow = false
+  let slow = 0
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": async () => {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, slow))
+      return archivedNow ? { apps: keyed.slice(1), recent: [], archived: [{ ...keyed[0], archivedAt: 7, running: true }] } : { apps: keyed, recent: [], archived: [] }
+    },
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    const ports = () => [...$("apps").children].map((item) => item.dataset.port)
+    const asked = () => dom.requests.filter((request) => request.path === "/api/apps").length
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(ports(), ["3000", "3001"])
+    archivedNow = true
+    // From anywhere but the desk, nothing is asked.
+    const said = (origin) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:apps" }, origin }))
+    const first = asked()
+    said("http://localhost:9999")
+    await settle()
+    assert.equal(asked(), first, "a message from another origin refreshed the lists")
+    said(DESK)
+    await settle()
+    assert.deepEqual(ports(), ["3001"], "the app archived in the desk is still under Running apps")
+    assert.equal($("archived-count").textContent, "1")
+    assert.equal($("archived-section").hidden, false)
+
+    // Back to the front: one ask per 1.5 s, however many focus events come.
+    archivedNow = false
+    const before = asked()
+    window.dispatchEvent(new window.Event("focus"))
+    await settle()
+    assert.equal(asked(), before, "a focus right after a refresh asked again")
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    window.dispatchEvent(new window.Event("focus"))
+    window.dispatchEvent(new window.Event("focus"))
+    window.document.dispatchEvent(new window.Event("visibilitychange"))
+    await settle()
+    assert.equal(asked(), before + 1)
+    assert.deepEqual(ports(), ["3000", "3001"], "an Undo done in the desk did not bring the app back")
+
+    // A row's menu keeps its row: no refresh while it is open, nor one that
+    // was out when it opened (a click into the frame focuses it first).
+    archivedNow = true
+    const more = $("apps").children[0].querySelector(".app-more")
+    more.click()
+    said(DESK)
+    await settle()
+    assert.deepEqual(ports(), ["3000", "3001"], "the lists changed under an open menu")
+    assert.equal($("row-menu").hidden, false)
+    more.click()
+    assert.equal($("row-menu").hidden, true)
+    slow = 60
+    said(DESK)
+    more.click()
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    assert.deepEqual(ports(), ["3000", "3001"], "an answer that landed under an open menu was taken")
+    assert.equal($("row-menu").hidden, false)
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * Journey b: in the Mac app the desk draws its own toasts at the same foot of
+ * the window, and the desk's drew over Home's, 35 px apart. The newer one
+ * replaces the older: Home tells the desk when it shows one, and drops its
+ * own when the desk says it shows one.
+ */
+await check("in the Mac app, Home and the desk show one toast between them: the newer replaces the older", async () => {
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => ({ ok: true, key: body.key, name: "host app", stopped: false, editor: null, running: false }),
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    $("apps").children[0].querySelector(".app-more").click()
+    ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
+    const told = sent.filter((entry) => entry.message.type === "designlayer-desk:toast")
+    assert.equal(told.length, 1, "the desk was not told Home shows a toast")
+    assert.equal(told[0].target, DESK)
+    // When it showed, so the desk can tell which of two is newer (round 6 review S2).
+    const { shownAt } = told[0].message
+    assert.ok(Number.isFinite(shownAt), "Home's message does not say when its toast showed")
+    assert.equal(told[0].message.action, true, "Home did not say its toast carries an Undo")
+    const said = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin }))
+    said({ shownAt: shownAt + 50 }, "http://localhost:9999")
+    assert.ok($("toast").firstChild, "a message from another origin dropped Home's toast")
+    // The desk's toast showed before Home's, and its message crossed Home's:
+    // Home's is the newer one and stays, and Home answers once so the desk
+    // drops its own (review S2: crossing messages dropped both).
+    said({ shownAt: shownAt - 50, action: true })
+    assert.ok($("toast").firstChild, "an older desk toast dropped Home's newer one")
+    const replies = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.reply === true)
+    assert.equal(replies.length, 1, "Home did not answer for the toast it kept")
+    assert.equal(replies[0].message.shownAt, shownAt)
+    // An answer is never answered: no loop.
+    said({ shownAt: shownAt - 40, action: true, reply: true })
+    assert.equal(sent.filter((entry) => entry.message.reply === true).length, 1, "Home answered an answer")
+    // A newer desk toast with nothing to press does not take the Undo's place (m4).
+    said({ shownAt: shownAt + 30, action: false })
+    assert.ok($("toast").firstChild, "a newer plain desk toast dropped Home's Undo")
+    said({ shownAt: shownAt + 50, action: true })
+    assert.equal($("toast").children.length, 0, "Home's toast stayed under the desk's newer one")
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * Round 6 re-review N1: Home set its hold for the desk's Undo on every message
+ * with an action, before it knew whose toast stayed, and an Undo that lost
+ * quietly never said "gone". So the desk's Undo, then a newer Undo on Home,
+ * then Home's Undo pressed: "Restored …" waited behind a toast already gone.
+ */
+await check("in the Mac app, a hold for the desk's Undo never outlives it: Restored shows at once, and a plain toast after crossing Undos", async () => {
+  const sent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [], archived: [] }),
+    "/api/prototypes/archive": (_url, body) => ({ ok: true, key: body.key, name: "host app", stopped: false, editor: null, running: false }),
+    "/api/prototypes/restore": (_url, body) => ({ ok: true, key: body.key, name: "host app" }),
+  }, deskFrame(sent))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    const said = (data) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin: DESK }))
+    const text = () => $("toast").querySelector(".toast-text")?.textContent
+    const archiveFirst = async () => {
+      $("apps").children[0].querySelector(".app-more").click()
+      ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    // 1. The desk's Undo is up (it archived a tab), and Home has no toast.
+    said({ shownAt: Date.now(), action: true })
+    // Within its six seconds, Home archives an app: Home's newer Undo stays.
+    await archiveFirst()
+    assert.equal(text(), "Archived host app.")
+    // Pressing Home's Undo shows what it did at once, not behind a hold.
+    $("toast").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(text(), "Restored host app.", "Restored waited behind the desk's Undo that Home's newer Undo replaced")
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    // 2. Crossing Undos: Home's shows, then the desk's older one arrives.
+    // Home's stays, and a plain toast after it shows. This frame's monotonic
+    // clock lags the wall clock, as one does after the Mac slept (N7).
+    Object.defineProperty(window.performance, "timeOrigin", { value: 1, configurable: true })
+    window.performance.now = () => 1
+    await archiveFirst()
+    const mine = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.action === true).at(-1).message.shownAt
+    // Stamped with the wall clock every frame shares (re-review N7).
+    assert.ok(Math.abs(mine - Date.now()) < 5000, "Home's stamp is not the wall clock")
+    said({ shownAt: mine - 30, action: true })
+    assert.equal(text(), "Archived host app.", "an older desk Undo dropped Home's")
+    $("toast").querySelector("button").click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(text(), "Restored host app.", "a plain toast waited after crossing Undos")
+    // 3. An Undo that loses quietly to the desk's newer one still says "gone".
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await archiveFirst()
+    const gone = () => sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.gone === true).length
+    const before = gone()
+    said({ shownAt: Date.now() + 1000, action: true })
+    assert.equal($("toast").children.length, 0)
+    assert.equal(gone(), before + 1, "an Undo that lost quietly did not say gone")
+    // 4. A page that unloads with its Undo up says "gone".
+    said({ gone: true })
+    await archiveFirst()
+    const unloading = gone()
+    window.dispatchEvent(new window.Event("pagehide"))
+    assert.equal(gone(), unloading + 1, "a page that unloaded with its Undo up did not say gone")
+  } finally {
+    dom.window.close()
+  }
+})
+
+/*
+ * Journey b: the start screen was dark whatever the Mac was set to
+ * (`color-scheme: dark` and nothing else), so a light system got the dark
+ * screen. It follows the system now, with the chrome's own light column, and
+ * its words are measured on their grounds in both themes.
+ */
+await check("the start screen follows the Mac's light or dark appearance, and its words clear 4.5:1 in both", async () => {
+  const { themeDeclarations } = await import("../dist/tokens.mjs")
+  const { parseColor, ratio, over, themeBlock } = await import("../tools/contrast.mjs")
+  assert.match(startScreenPage(), /<meta name="color-scheme" content="light dark">/)
+  const css = startScreenStyle()
+  assert.match(css, /:root \{\s*color-scheme: light dark;/)
+  const at = css.indexOf("@media (prefers-color-scheme: light)")
+  assert.notEqual(at, -1, "the start screen has no light theme")
+  const block = css.slice(at, css.indexOf("}", at))
+  assert.match(block, /color-scheme: light;/)
+  for (const line of themeDeclarations("light", "").split("\n")) assert.ok(block.includes(line), `the light theme lacks ${line}`)
+  const aliases = themeBlock(css.replace(/\/\*[\s\S]*?\*\//g, ""), ":root")
+  const lightRoles = new Map(themeDeclarations("light", "").split("\n").map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(": ") + 2, -1)]))
+  for (const [name, theme] of [["dark", aliases], ["light", new Map([...aliases, ...lightRoles])]]) {
+    const c = (value) => {
+      const parsed = parseColor(value, theme)
+      assert.ok(parsed, `${name}: cannot resolve ${value}`)
+      return parsed
+    }
+    const page = c("var(--bg-sunken)")
+    const fill = (value) => over(c(value), page)
+    const pairs = [
+      ["var(--text)", "var(--bg-sunken)"], ["var(--text)", "var(--bg)"], ["var(--text-muted)", "var(--bg)"],
+      ["var(--text-dim)", "var(--bg)"], ["var(--text-dim)", "var(--field)"], ["var(--text-muted)", "var(--row-selected)"],
+      ["var(--text)", "var(--bg-raised)"], ["var(--accent-text)", "var(--bg-raised)"], ["var(--accent-text)", "var(--bg-raised-hover)"],
+      ["var(--on-accent)", "var(--accent-surface)"], ["var(--on-accent)", "var(--accent-surface-hover)"],
+    ]
+    for (const [ink, ground] of pairs) {
+      const under = fill(ground)
+      const measured = ratio(over(c(ink), under), under)
+      assert.ok(measured >= 4.5, `${name}: ${ink} on ${ground} is ${measured}:1`)
+    }
+  }
+})
+
+// ── Agents (GET and POST /api/agents, CONTRACT.md of the local-agents build) ──
+
+console.log("\nAgents: the page")
+
+/** Every state of the contract's table, in catalog order; two missing, for the line's order. */
+const AGENT_ROWS = [
+  { id: "agy", name: "Antigravity", state: "connected", command: "agy", version: "1.4.2", needs: null },
+  { id: "gemini", name: "Gemini CLI", state: "off", command: "gemini", version: null, needs: null },
+  { id: "cursor", name: "Cursor", state: "missing", command: "agent", version: null, needs: null },
+  { id: "codex", name: "Codex", state: "missing", command: "codex-acp", version: null, needs: null },
+  {
+    id: "claude", name: "Claude Code", state: "adapter", command: "claude-agent-acp", version: null,
+    needs: { cli: "claude", package: "@agentclientprotocol/claude-agent-acp" },
+  },
+]
+
+/*
+ * The two routes, canned. A GET answers the rows; a POST goes to `answer`,
+ * which by default connects or disconnects as the server would. Every POST
+ * body lands in `posts`.
+ */
+function agentRoutes(rows = AGENT_ROWS, answer = null) {
+  const server = { rows: rows.map((row) => ({ ...row })), posts: [], answer }
+  server.route = async (_url, sent) => {
+    if (!sent) return { agents: server.rows.map((row) => ({ ...row })) }
+    server.posts.push(sent)
+    if (server.answer) return server.answer(sent)
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = sent.connected ? "connected" : "off"
+    return { ok: true, agent: { ...row } }
+  }
+  return server
+}
+const mountAgents = (server, before = () => {}) =>
+  mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/agents": server ? server.route : () => null }, before)
+const openAgents = (window) => window.sessionStorage.setItem("designlayer.start.agents-open", "1")
+const agentParts = (dom) => {
+  const $ = (id) => dom.window.document.getElementById(id)
+  const row = (id) => $("agents").querySelector(`[data-id="${id}"]`)
+  return {
+    $,
+    row,
+    word: (id) => row(id).querySelector(".agent-state").textContent,
+    button: (id) => row(id).querySelector("button"),
+  }
+}
+const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
+/** A promise and its resolve, for an answer the case lets out when it chooses. */
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+await check("Agents is not on the screen with no agents, on a 404 from an older server, or with no answer", async () => {
+  for (const route of [() => ({ agents: [] }), () => null, () => { throw new Error("offline") }]) {
+    const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/agents": route })
+    try {
+      const { $ } = agentParts(dom)
+      assert.ok(dom.requests.some((request) => request.path === "/api/agents"), "the page never asked for the agents")
+      assert.equal($("agents-section").hidden, true)
+      // And says nothing about it: no error line anywhere on the screen.
+      assert.equal($("agents-error").hidden, true)
+      assert.ok([...dom.window.document.querySelectorAll('[role="alert"]')].every((node) => node.hidden), "a missing agents route raised an error")
+    } finally {
+      dom.window.close()
+    }
+  }
+})
+
+await check("Agents arrives closed after the form, its count the connected agents, and opens for the session", async () => {
+  const dom = await mountAgents(agentRoutes())
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-section").hidden, false)
+    assert.equal($("agents-section").closest("form"), null, "the agents are inside the form's lists")
+    assert.equal($("form").nextElementSibling, $("agents-section"), "Agents does not stand right after the form")
+    assert.equal($("agents-toggle").className, "disclosure", "not the Archived apps control")
+    assert.equal($("agents-toggle").getAttribute("aria-expanded"), "false")
+    assert.equal($("agents-body").hidden, true)
+    // One agent of five is connected: the count says so, in words.
+    assert.equal($("agents-count").textContent, "1 connected")
+    const asked = dom.requests.filter((request) => request.path === "/api/agents").length
+    $("agents-toggle").click()
+    assert.equal($("agents-body").hidden, false)
+    assert.equal($("agents-toggle").getAttribute("aria-expanded"), "true")
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "1")
+    await settle()
+    assert.equal(dom.requests.filter((request) => request.path === "/api/agents").length, asked + 1, "opening did not read the list again")
+    $("agents-toggle").click()
+    assert.equal($("agents-body").hidden, true)
+    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "0")
+  } finally {
+    dom.window.close()
+  }
+  const again = await mountAgents(agentRoutes(), openAgents)
+  try {
+    assert.equal(again.window.document.getElementById("agents-body").hidden, false, "opened in this session, it arrived closed")
+  } finally {
+    again.window.close()
+  }
+})
+
+await check("rows are only for agents with an action: Connected with Disconnect, Not connected with Connect", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    // Two of the five agents can be acted on; the other three have no row.
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["agy", "gemini"], "not the actionable agents in the server's order")
+    assert.deepEqual([...$("agents").children].map((item) => item.querySelector(".agent-name").textContent), ["Antigravity", "Gemini CLI"])
+    assert.equal(word("agy"), "Connected")
+    assert.equal(button("agy").textContent, "Disconnect")
+    assert.equal(word("gemini"), "Not connected")
+    assert.equal(button("gemini").textContent, "Connect")
+    for (const item of $("agents").children) {
+      // Name, word, and the one button every row has.
+      assert.deepEqual([...item.children].map((part) => part.className), ["agent-name", "agent-state", "row-action"])
+      assert.equal(item.querySelector("svg, img, .badge, .chip"), null, "a state drew more than a word")
+    }
+    assert.equal($("agents").hidden, false)
+    // The version, quietly, on the word; none without one.
+    assert.equal(row("agy").querySelector(".agent-state").title, "Antigravity 1.4.2")
+    assert.equal(row("gemini").querySelector(".agent-state").hasAttribute("title"), false)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Connect says Checking…, takes one press, then patches the row and keeps focus on its button", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "connected"
+    row.version = "0.9.0"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    const connect = button("gemini")
+    connect.focus()
+    connect.click()
+    await settle()
+    assert.equal(word("gemini"), "Checking…")
+    assert.equal(row("gemini").getAttribute("aria-busy"), "true")
+    assert.equal(connect.getAttribute("aria-disabled"), "true")
+    assert.equal(connect.disabled, false, "a checking button left the Tab order")
+    assert.equal(connect.textContent, "Connect")
+    assert.equal(dom.window.document.activeElement, connect)
+    connect.click()
+    connect.click()
+    await settle()
+    assert.equal(server.posts.length, 1, "a second press sent a second connect")
+    assert.deepEqual(server.posts[0], { id: "gemini", connected: true })
+    gate.resolve()
+    await settle()
+    assert.equal(word("gemini"), "Connected")
+    assert.equal(row("gemini").hasAttribute("aria-busy"), false)
+    assert.equal(button("gemini"), connect, "the button was replaced, not patched")
+    assert.equal(connect.textContent, "Disconnect")
+    assert.equal(connect.getAttribute("aria-label"), "Disconnect Gemini CLI")
+    assert.equal(connect.hasAttribute("aria-disabled"), false)
+    assert.equal(dom.window.document.activeElement, connect, "focus left the button")
+    assert.equal(row("gemini").querySelector(".agent-state").title, "Gemini CLI 0.9.0")
+    assert.equal($("agents-count").textContent, "2 connected")
+    assert.equal($("agents-error").hidden, true)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a failed Connect shows the server's sentence in the section's one error line and puts the row back", async () => {
+  let failWith = "Gemini CLI did not answer in 15 seconds."
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    if (sent.id === "agy") return { ok: true, agent: { ...server.rows[0], state: "off" } }
+    if (failWith === null) throw new Error("offline")
+    return { [STATUS]: 502, body: { error: failWith, agent: { ...server.rows[1] } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    button("gemini").focus()
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").getAttribute("role"), "alert")
+    assert.equal($("agents-error").className, "error")
+    assert.equal($("agents-error").textContent, "Gemini CLI did not answer in 15 seconds.")
+    assert.equal($("agents-error").hidden, false)
+    assert.equal(word("gemini"), "Not connected")
+    assert.equal(button("gemini").textContent, "Connect")
+    assert.equal(button("gemini").hasAttribute("aria-disabled"), false)
+    assert.equal(dom.window.document.activeElement, button("gemini"))
+    assert.equal(dom.window.document.querySelectorAll("#agents-section .error").length, 1, "more than one error line")
+    // The next failure replaces the line rather than adding one.
+    failWith = "Gemini CLI is not an ACP agent."
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Gemini CLI is not an ACP agent.")
+    // A network failure says what the page says everywhere else for it.
+    failWith = null
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Lost contact with the editor. Check the terminal it is running in, then reload this page.")
+    assert.equal(word("gemini"), "Not connected")
+    // A press on another row clears it.
+    button("agy").click()
+    assert.equal($("agents-error").hidden, true)
+    assert.equal($("agents-error").textContent, "")
+    // A success leaves it clear.
+    await settle()
+    assert.equal($("agents-error").hidden, true)
+    assert.equal(word("agy"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Disconnect patches the row in place, with no confirmation", async () => {
+  const server = agentRoutes()
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    const disconnect = button("agy")
+    disconnect.focus()
+    disconnect.click()
+    await settle()
+    assert.deepEqual(server.posts, [{ id: "agy", connected: false }])
+    assert.equal(word("agy"), "Not connected")
+    assert.equal(button("agy"), disconnect)
+    assert.equal(disconnect.textContent, "Connect")
+    assert.equal(disconnect.getAttribute("aria-label"), "Connect Antigravity")
+    assert.equal(dom.window.document.activeElement, disconnect)
+    assert.equal($("agents-count").textContent, "0 connected")
+    assert.equal(dom.window.document.querySelector('[role="dialog"]:not([hidden])'), null)
+    assert.equal($("toast").textContent, "", "a disconnect toasted")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("under the list: the adapter's command, then one line for every agent not installed, then the help", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $ } = agentParts(dom)
+    const notes = [...$("agents-notes").children]
+    assert.equal($("agents-notes").hidden, false)
+    assert.deepEqual(notes.map((note) => note.textContent), [
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Cursor, Codex.",
+    ])
+    assert.equal(notes[0].querySelector("code").textContent, "npm install -g @agentclientprotocol/claude-agent-acp")
+    assert.equal(notes[1].querySelector("code"), null, "the missing line is not plain text")
+    assert.ok(notes.every((note) => note.classList.contains("note")))
+    // Order in the body: list, error line, notes, help.
+    assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes", "agents-help"])
+    assert.equal($("agents-help").textContent, "DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.")
+  } finally {
+    dom.window.close()
+  }
+  // Every agent installed and usable: no notes at all.
+  const none = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 2)), openAgents)
+  try {
+    assert.equal(none.window.document.getElementById("agents-notes").hidden, true)
+    assert.equal(none.window.document.getElementById("agents-notes").children.length, 0)
+  } finally {
+    none.window.close()
+  }
+  // Missing agents only, no adapter: the one line alone, still in order.
+  const missingOnly = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 4)), openAgents)
+  try {
+    assert.deepEqual([...missingOnly.window.document.getElementById("agents-notes").children].map((note) => note.textContent), [
+      "Not installed on this Mac: Cursor, Codex.",
+    ])
+  } finally {
+    missingOnly.window.close()
+  }
+})
+
+await check("with nothing to act on, the list draws nothing and the notes and help still show", async () => {
+  const dom = await mountAgents(agentRoutes(AGENT_ROWS.slice(2)), openAgents)
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-section").hidden, false, "a server that listed agents drew no section")
+    assert.equal($("agents").children.length, 0)
+    assert.equal($("agents").hidden, true, "an empty list still draws its box")
+    assert.equal($("agents-count").textContent, "0 connected")
+    assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Cursor, Codex.",
+    ])
+    assert.equal($("agents-help").hidden, false)
+    // The style hides a [hidden] list outright, so it leaves no gap in the column.
+    assert.match(startScreenStyle(), /\[hidden\] \{ display: none !important; \}/)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a row whose answer says the agent is gone leaves the list, the notes follow, and focus goes to the Agents control", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "missing"
+    return { [STATUS]: 409, body: { error: `${row.name} is not installed on this Mac.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    button("gemini").focus()
+    button("gemini").click()
+    await settle()
+    assert.equal(row("gemini"), null, "a row with no action stayed")
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["agy"])
+    assert.equal(dom.window.document.activeElement, $("agents-toggle"), "focus fell to the page")
+    assert.equal($("agents-error").textContent, "Gemini CLI is not installed on this Mac.")
+    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: Gemini CLI, Cursor, Codex.")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a refresh that finds a missing agent connected adds its row and shortens the line, without moving focus", async () => {
+  const server = agentRoutes()
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    button("agy").focus()
+    server.rows[2].state = "connected"
+    // Past the lists' one-ask-per-1.5 s gap, then back to the front.
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    window.dispatchEvent(new window.Event("focus"))
+    await settle(60)
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["agy", "gemini", "cursor"])
+    assert.equal(word("cursor"), "Connected")
+    assert.equal(button("cursor").textContent, "Disconnect")
+    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: Codex.")
+    assert.equal($("agents-count").textContent, "2 connected")
+    assert.equal(window.document.activeElement, button("agy"), "a refresh moved focus")
+    assert.equal($("agents-body").hidden, false)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("assistive technology hears the disclosure, each button with its agent, and nothing else in a row is a Tab stop", async () => {
+  const dom = await mountAgents(agentRoutes(), openAgents)
+  try {
+    const { $, button } = agentParts(dom)
+    const toggle = $("agents-toggle")
+    assert.equal(toggle.tagName, "BUTTON")
+    assert.equal(toggle.getAttribute("aria-controls"), "agents-body")
+    assert.ok($("agents-body").contains($("agents")))
+    assert.equal($("agents").getAttribute("aria-label"), "Agents")
+    assert.equal(button("agy").getAttribute("aria-label"), "Disconnect Antigravity")
+    assert.equal(button("gemini").getAttribute("aria-label"), "Connect Gemini CLI")
+    // Tab order through the section: the disclosure, then each row button in order.
+    const stops = [...$("agents-section").querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
+      .filter((node) => node.getAttribute("tabindex") !== "-1" && !node.disabled)
+    assert.deepEqual(stops, [toggle, button("agy"), button("gemini")])
+    // The state word is text in the row, not a name tucked into an attribute.
+    assert.equal($("agents").children[0].querySelector(".agent-state").getAttribute("aria-hidden"), null)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a refresh on focus patches rows in place, keeps focus and the open section, and leaves a checking row alone", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "connected"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    const connect = button("gemini")
+    const cloudItem = $("agents").children[0]
+    connect.focus()
+    connect.click()
+    await settle()
+    assert.equal(word("gemini"), "Checking…")
+    // Meanwhile Antigravity was disconnected elsewhere, and the server already
+    // reports Gemini CLI connected; the window comes back to the front.
+    server.rows[0].state = "off"
+    server.rows[1].state = "connected"
+    const asked = () => dom.requests.filter((request) => request.path === "/api/agents").length
+    const before = asked()
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    window.dispatchEvent(new window.Event("focus"))
+    await settle(60)
+    assert.equal(asked(), before + 1, "a focus did not read the agents again")
+    assert.equal($("agents").children[0], cloudItem, "a refresh rebuilt the rows")
+    assert.equal(word("agy"), "Not connected")
+    assert.equal(button("agy").textContent, "Connect")
+    assert.equal(word("gemini"), "Checking…", "a refresh interrupted a row that is checking")
+    assert.equal(connect.getAttribute("aria-disabled"), "true")
+    assert.equal(window.document.activeElement, connect, "a refresh moved focus")
+    assert.equal($("agents-body").hidden, false, "a refresh closed the section")
+    gate.resolve()
+    await settle()
+    assert.equal(word("gemini"), "Connected")
+    assert.equal(window.document.activeElement, connect)
+  } finally {
+    dom.window.close()
+  }
+})
+
+/** Past the lists' one-ask-per-1.5 s gap, then back to the front: one more read of the agents. */
+async function refocus(window) {
+  await new Promise((resolve) => setTimeout(resolve, 1600))
+  window.dispatchEvent(new window.Event("focus"))
+  await settle(60)
+}
+
+await check("the count says what it counts, in sight: Agents 1 connected, and 0 connected when none", async () => {
+  const dom = await mountAgents(agentRoutes())
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("agents-toggle").textContent.trim(), "Agents 1 connected", "no space, or the words are not in the control")
+    assert.equal($("agents-toggle").querySelector(".sr-only"), null, "a hidden word stayed in the control")
+    assert.equal($("agents-count").className, "disclosure-count")
+  } finally {
+    dom.window.close()
+  }
+  const none = await mountAgents(agentRoutes(AGENT_ROWS.slice(1)))
+  try {
+    assert.equal(none.window.document.getElementById("agents-toggle").textContent.trim(), "Agents 0 connected")
+  } finally {
+    none.window.close()
+  }
+})
+
+await check("a screen reader hears the check: each button is described by its state word, and one status node says start and success", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    if (sent.connected) await gate.promise
+    row.state = sent.connected ? "connected" : "off"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    const status = $("agents-status")
+    assert.equal(status.getAttribute("role"), "status")
+    assert.ok(status.classList.contains("sr-only"))
+    assert.ok($("agents-section").contains(status))
+    assert.equal(status.textContent, "", "the status node did not start empty")
+    for (const id of ["agy", "gemini"]) {
+      assert.equal(row(id).querySelector(".agent-state").id, `agent-state-${id}`)
+      assert.equal(button(id).getAttribute("aria-describedby"), `agent-state-${id}`)
+    }
+    button("gemini").click()
+    await settle()
+    assert.equal(status.textContent, "Checking Gemini CLI…")
+    assert.equal(dom.window.document.getElementById(button("gemini").getAttribute("aria-describedby")).textContent, "Checking…")
+    assert.equal(row("gemini").getAttribute("aria-busy"), "true")
+    gate.resolve()
+    await settle()
+    assert.equal(status.textContent, "Gemini CLI connected.")
+    assert.equal(status.childNodes.length, 1, "the status node was added to, not replaced")
+    button("agy").click()
+    await settle()
+    assert.equal(status.textContent, "Antigravity disconnected.")
+  } finally {
+    dom.window.close()
+  }
+  // A failure is said by the alert, so the status node is quiet.
+  const failing = await mountAgents(agentRoutes(AGENT_ROWS, (sent) => ({ [STATUS]: 502, body: { error: "Gemini CLI did not answer in 15 seconds.", agent: { ...AGENT_ROWS[1] } } })), openAgents)
+  try {
+    const { $, button } = agentParts(failing)
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-status").textContent, "")
+    assert.equal($("agents-error").textContent, "Gemini CLI did not answer in 15 seconds.")
+  } finally {
+    failing.window.close()
+  }
+})
+
+await check("the error line goes when the section closes, even after the last row left on a 409", async () => {
+  const server = agentRoutes([AGENT_ROWS[1], AGENT_ROWS[2]], (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "missing"
+    return { [STATUS]: 409, body: { error: `${row.name} is not installed on this Mac.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, button } = agentParts(dom)
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents").children.length, 0, "the last row stayed")
+    assert.equal($("agents-error").textContent, "Gemini CLI is not installed on this Mac.")
+    // A read that changes nothing about Gemini CLI leaves the line.
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false, "a read with Gemini CLI still missing cleared the line")
+    $("agents-toggle").click()
+    assert.equal($("agents-error").hidden, true, "closing the section left the line")
+    assert.equal($("agents-error").textContent, "")
+    $("agents-toggle").click()
+    await settle()
+    assert.equal($("agents-error").hidden, true, "the line came back on opening")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("the error line goes when a read shows its agent in another state, or not listed, and stays while nothing changed", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    return { [STATUS]: 502, body: { error: `${row.name} did not answer in 15 seconds.`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    button("gemini").focus()
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Gemini CLI did not answer in 15 seconds.")
+    // Another agent changed; Gemini CLI did not: the line stays.
+    server.rows[0].state = "off"
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false, "a read that changed nothing about Gemini CLI cleared the line")
+    // Gemini CLI fixed in a terminal: the refresh shows it Connected, and the red line goes.
+    server.rows[1].state = "connected"
+    await refocus(window)
+    assert.equal(word("gemini"), "Connected")
+    assert.equal($("agents-error").hidden, true, "Connected drew under a line that says it failed")
+    assert.equal(window.document.activeElement, button("gemini"))
+    // An agent that is no longer listed takes its line with it.
+    server.rows[1].state = "off"
+    await refocus(window)
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").hidden, false)
+    server.rows.splice(1, 1)
+    await refocus(window)
+    assert.equal($("agents-error").hidden, true, "the line outlived its agent")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("the lost-contact line goes when a read of the list answers again", async () => {
+  let down = false
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => {
+    if (down) throw new TypeError("Failed to fetch")
+    return route(url, sent)
+  }
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $, word, button } = agentParts(dom)
+    down = true
+    button("gemini").click()
+    await settle()
+    assert.equal($("agents-error").textContent, "Lost contact with the editor. Check the terminal it is running in, then reload this page.")
+    // Still down: a read with no answer leaves the line and the rows.
+    await refocus(window)
+    assert.equal($("agents-error").hidden, false)
+    down = false
+    await refocus(window)
+    assert.equal($("agents-error").hidden, true, "contact came back and the line stayed")
+    assert.equal(word("gemini"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a GET that lands after a press's answer, or after a newer GET, is dropped", async () => {
+  const gates = []
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => {
+    if (sent || !gates.length) return route(url, sent)
+    // The snapshot is the server's state when asked, answered when let out.
+    const answer = await route(url, sent)
+    await gates.shift().promise
+    return answer
+  }
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, word, button } = agentParts(dom)
+    // A slow read asked with Gemini CLI off; then Connect answers Connected.
+    const slow = deferred()
+    gates.push(slow)
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    button("gemini").click()
+    await settle()
+    assert.equal(word("gemini"), "Connected")
+    slow.resolve()
+    await settle()
+    assert.equal(word("gemini"), "Connected", "a read asked before the press undid its answer")
+    // A slow read asked with Antigravity connected, then a newer one after it disconnected elsewhere.
+    const older = deferred()
+    gates.push(older)
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    server.rows[0].state = "off"
+    $("agents-toggle").click()
+    $("agents-toggle").click()
+    await settle()
+    assert.equal(word("agy"), "Not connected")
+    older.resolve()
+    await settle()
+    assert.equal(word("agy"), "Not connected", "an older read landed over a newer one")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a failed read after a good one keeps the rows, the section and its count, and says nothing", async () => {
+  let failing = false
+  const server = agentRoutes()
+  const route = server.route
+  server.route = async (url, sent) => (failing ? null : route(url, sent))
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { window } = dom
+    const { $ } = agentParts(dom)
+    failing = true
+    await refocus(window)
+    assert.ok(dom.requests.filter((request) => request.path === "/api/agents").length >= 2)
+    assert.equal($("agents-section").hidden, false)
+    assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["agy", "gemini"])
+    assert.equal($("agents-count").textContent, "1 connected")
+    assert.equal($("agents-error").hidden, true)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Agents is hidden on the Continue editing card and back with Open another app", async () => {
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/agents": agentRoutes().route,
+    "/api/status": () => statusOf([SHOP]),
+  })
+  try {
+    const { $ } = agentParts(dom)
+    assert.equal($("current").hidden, false, "the card is not up")
+    assert.equal($("agents-section").hidden, true, "the agents stood beside the card")
+    $("current-change").click()
+    await settle()
+    assert.equal($("form").hidden, false)
+    assert.equal($("agents-section").hidden, false, "Open another app did not bring the agents back")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a Disconnect still out keeps Connected, never Checking…, and takes no second press", async () => {
+  const gate = deferred()
+  const server = agentRoutes(AGENT_ROWS, async (sent) => {
+    await gate.promise
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "off"
+    return { ok: true, agent: { ...row } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, word, button } = agentParts(dom)
+    const disconnect = button("agy")
+    disconnect.click()
+    await settle()
+    assert.equal(word("agy"), "Connected")
+    assert.equal(row("agy").hasAttribute("aria-busy"), false)
+    assert.equal(disconnect.getAttribute("aria-disabled"), "true")
+    assert.equal($("agents-status").textContent, "")
+    disconnect.click()
+    gate.resolve()
+    await settle()
+    assert.equal(server.posts.length, 1, "a second press sent a second disconnect")
+    assert.equal(word("agy"), "Not connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a 409 that says the agent needs its adapter takes the row away and shows its install note", async () => {
+  const server = agentRoutes(AGENT_ROWS, (sent) => {
+    const row = server.rows.find((entry) => entry.id === sent.id)
+    row.state = "adapter"
+    row.needs = { cli: "gemini", package: "@example/gemini-acp" }
+    return { [STATUS]: 409, body: { error: `${row.name} needs its adapter. Install it with: npm install -g @example/gemini-acp`, agent: { ...row } } }
+  })
+  const dom = await mountAgents(server, openAgents)
+  try {
+    const { $, row, button } = agentParts(dom)
+    button("gemini").focus()
+    button("gemini").click()
+    await settle()
+    assert.equal(row("gemini"), null)
+    assert.equal(dom.window.document.activeElement, $("agents-toggle"))
+    assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
+      "Gemini CLI needs its adapter: npm install -g @example/gemini-acp",
+      "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
+      "Not installed on this Mac: Cursor, Codex.",
+    ])
+    assert.equal($("agents-error").textContent, "Gemini CLI needs its adapter. Install it with: npm install -g @example/gemini-acp")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("Agents shows only on the chooser, never over the wait, and is back with the chooser", async () => {
+  const server = agentRoutes()
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/agents": server.route,
+    "/api/start": () => ({ ok: true, id: "e9", existing: false, replaced: null, url: null }),
+    "/api/status": () => ({ ready: false, editing: null, stopped: null, editors: [] }),
+  })
+  try {
+    const { $ } = agentParts(dom)
+    const face = () => dom.window.document.querySelector("main").dataset.face
+    // The first paint is the chooser before any face is set.
+    assert.equal($("form").hidden, false)
+    assert.equal($("agents-section").hidden, false)
+    await pressStart(dom, 100)
+    assert.equal(face(), "waiting")
+    assert.equal($("agents-section").hidden, true, "the agents stayed up over the wait")
+    $("waiting-back").click()
+    await settle()
+    assert.equal(face(), "chooser")
+    assert.equal($("agents-section").hidden, false)
+    // The served script parses as the browser receives it (no backslash lost).
+    assert.doesNotThrow(() => new Function(CLIENT))
+    assert.ok(CLIENT.includes("Checking…"))
+  } finally {
+    dom.window.close()
+  }
+})
+
 app.close()
 for (const dir of temporary) fs.rmSync(dir, { recursive: true, force: true })
+fs.rmSync(SUITE_HOME, { recursive: true, force: true })
+if (REAL_HOME === undefined) delete process.env.HOME
+else process.env.HOME = REAL_HOME
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

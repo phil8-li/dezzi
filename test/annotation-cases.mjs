@@ -206,6 +206,7 @@ const bundled = await build({
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
       export { DEFAULT_SETTINGS, OUTPUT_DETAILS } from "./src/annotations/types"
       export { annotationsCss } from "./src/core/css/annotations"
+      export { noteMissing, noteMissingMatches } from "./src/annotations/change-state"
       // The sheet that used to silently outrank the swap crossfade. Exported so
       // the relationship between the two can be asserted rather than described.
       export { iconsCss } from "./src/core/css/icons"
@@ -1040,7 +1041,7 @@ check("the four detail levels mean four different things", () => {
   assert.ok(!briefs.compact.includes("**Location:**"), "compact printed the location")
   assert.ok(!briefs.compact.includes("**Viewport:**"), "compact printed the viewport")
   assert.ok(briefs.compact.includes("**URL:** http://localhost/"), "compact lost the localhost URL")
-  assert.match(briefs.compact, /^1\. \*\*button "Save"\*\* \(src\/components\/card\.tsx:42:1\): /m)
+  assert.match(briefs.compact, /^1\. \*\*button "Save"\*\* \(src\/components\/card\.tsx:42:1, not checked\): /m)
 
   assert.ok(briefs.standard.includes("**Location:**"), "standard lost the location")
   assert.ok(briefs.standard.includes("**Source:**"), "standard lost the source line")
@@ -1128,7 +1129,8 @@ check("a note reads exactly as Agentation would copy it", () => {
       "",
       '### 1. button "Save"',
       "**Location:** #app > .panel > .row > .btn",
-      "**Source:** src/components/card.tsx:42:1",
+      // The path came off the component stack and no locator checked it.
+      "**Source:** src/components/card.tsx:42:1 (from the component stack, not checked: confirm before you edit there)",
       "**React:** <Toolbar> <SaveButton>",
       "**Feedback:** This button is doing too much",
     ].join("\n")
@@ -1147,7 +1149,7 @@ check("compact is Agentation's one line per note, and says nothing else", () => 
       "**App:** app on localhost",
       "**URL:** http://localhost/",
       "",
-      '1. **button "Save"** (src/components/card.tsx:42:1): Too loud',
+      '1. **button "Save"** (src/components/card.tsx:42:1, not checked): Too loud',
     ].join("\n")
   )
 })
@@ -1350,7 +1352,28 @@ const context = editor.createContext(
   },
   slots
 )
+/*
+ * The canvas's watch on the whole page (wave 4 spec review, minor 10): every
+ * observer of the document's structure the install makes, and whether it is
+ * watching now. Wrapped around the install only, so no other observer counts.
+ */
+const pageWatches = new Set()
+const RealObserver = window.MutationObserver
+class CountedObserver extends RealObserver {
+  observe(target, options) {
+    if (target === window.document.documentElement && options?.subtree && options?.childList) pageWatches.add(this)
+    return super.observe(target, options)
+  }
+  disconnect() {
+    pageWatches.delete(this)
+    return super.disconnect()
+  }
+}
+window.MutationObserver = CountedObserver
+globalThis.MutationObserver = CountedObserver
 editor.installAnnotations(context)
+window.MutationObserver = RealObserver
+globalThis.MutationObserver = RealObserver
 const layer = slots.overlay.querySelector(".de-ann-layer")
 
 /** What the app hears. One entry per event that got past the editor. */
@@ -1512,6 +1535,38 @@ await checkAsync("a pin carries the note's number and can be clicked through an 
   assert.match(editor.annotationsCss, /\.de-ann-marker \{[^}]*pointer-events: auto/s)
 })
 
+check("the working arc carries a light edge, so it shows over an accent-coloured element (round 6, journey c item 3)", () => {
+  const rule = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.ok(rule, "no working arc")
+  // The arc is the pin's own indigo; over an indigo box only an edge of
+  // another tone tells it apart, and only along the arc, never the circle.
+  assert.match(rule, /background:\s*radial-gradient\([^;]*var\(--de-color-focus-halo[^;]*\);/, "the arc has no light edge of its own")
+  assert.match(rule, /\bmask:\s*conic-gradient\(/, "the edge rings the whole circle, not the arc")
+  assert.doesNotMatch(rule, /box-shadow:/, "a box shadow rings the whole circle, not the arc")
+  // Still one moving property: the edge is static on the element that turns.
+  assert.doesNotMatch(rule, /transition:/)
+  assert.match(rule, /animation:[^;]*de-ann-pin-turn/)
+})
+
+check("the working arc has ONE clean 1px edge, not stacked drop shadows (round 6 review m2)", () => {
+  const rule = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  // Four drop shadows each shadowed the one before: thick corners, a hollow tube.
+  assert.doesNotMatch(rule, /drop-shadow\(/, "the arc's edge is still stacked drop shadows")
+  // One edge band on the arc's outer side: one halo stop pair, 1px wide.
+  const halo = rule.match(/var\(--de-color-focus-halo[^)]*\)\s*([\d.]+)px\s*([\d.]+)px/)
+  assert.ok(halo, "no halo band in the arc")
+  assert.equal(Number(halo[2]) - Number(halo[1]) <= 1, true, "the halo band is wider than 1px")
+})
+
+check("every pin disc carries a 1px white edge, so an indigo pin shows on an indigo element (round 6 review m2)", () => {
+  const base = /\.de-ann-marker\s*\{([^}]*)\}/.exec(editor.annotationsCss)?.[1] ?? ""
+  assert.match(base, /box-shadow:\s*0 0 0 1px var\(--de-color-focus-halo/, "the open pin has no edge of its own")
+  for (const selector of [/\.de-ann-marker:focus-visible\s*\{([^}]*)\}/, /\.de-ann-marker--active\s*\{([^}]*)\}/]) {
+    const rule = selector.exec(editor.annotationsCss)?.[1] ?? ""
+    assert.match(rule, /box-shadow:\s*0 0 0 1px var\(--de-color-focus-halo/, `${selector} drops the pin's edge`)
+  }
+})
+
 /*
  * A rehydrated note goes back onto its element, and it MUST.
  *
@@ -1567,9 +1622,11 @@ await checkAsync("an unresolvable note is retried at most every 500ms, or when t
   const stray = note(null, "Gone", { target: { ...editor.describeElement(lede), selector: "#gone-for-good" } })
   stray.element = null
   const doc = window.document
-  const original = doc.querySelector
+  // `querySelectorAll`: a note re-finds its element only when the selector
+  // names exactly one node with its text (`uniqueMatch`).
+  const original = doc.querySelectorAll
   let tries = 0
-  doc.querySelector = function query(selector) {
+  doc.querySelectorAll = function query(selector) {
     if (selector === "#gone-for-good") tries += 1
     return original.call(this, selector)
   }
@@ -1584,7 +1641,7 @@ await checkAsync("an unresolvable note is retried at most every 500ms, or when t
     await settle()
     assert.equal(tries, before + 1, "a change to the notes did not retry at once")
   } finally {
-    doc.querySelector = original
+    doc.querySelectorAll = original
   }
 })
 
@@ -2350,6 +2407,27 @@ check("the stylesheet gives the two list actions a group of their own", () => {
   assert.match(editor.annotationsCss, /\.de-ann-ctas \{[^}]*flex-wrap: nowrap/)
 })
 
+check("the action row keeps both pills whole at 260px: tight side padding, Copy never shrinks, the primary label gives first", () => {
+  // Roadmap phase 2, 5.5: "Nothing new to send" pushed Copy past the panel edge.
+  assert.match(editor.annotationsCss, /\.de-ann-actions \.de-button \{[^}]*padding: 0 8px/)
+  assert.match(editor.annotationsCss, /\.de-ann-actions \.de-button:not\(\.de-button--primary\) \{[^}]*flex: none/)
+  assert.match(editor.annotationsCss, /\.de-ann-actions \.de-button--primary \{[^}]*text-overflow: ellipsis/)
+  assert.match(editor.annotationsCss, /\.de-ann-ctas \{[^}]*gap: 4px/)
+})
+
+check("the run card wears the row card's frame: the same corner, inset and hairline", () => {
+  const rule = (selector) => new RegExp(`\\n${selector.replace(/[.[\]]/g, "\\$&")} \\{([^}]*)\\}`).exec(editor.annotationsCss)?.[1] ?? ""
+  const item = rule(".de-ann-item")
+  const card = rule(".de-run")
+  for (const property of ["padding", "border-radius", "background"]) {
+    const read = (body) => new RegExp(`${property}: ([^;]+);`).exec(body)?.[1]
+    assert.ok(read(card), `the run card sets no ${property}`)
+    assert.equal(read(card), read(item), `the run card's ${property} is not the row's`)
+  }
+  // Its log box sits at the nest's inner corner.
+  assert.match(editor.annotationsCss, /\.de-run-log \{[^}]*border-radius: 8px/)
+})
+
 check("the copy mark crossfades in a box the row never learns about", () => {
   /*
    * THE BOX IS THE POINT, not the transition.
@@ -2472,7 +2550,8 @@ check("the pin's edge is an inset shadow, not a border", () => {
     /box-shadow:[^;]*inset 0 0 0 1px/,
     "the pin lost the inset hairline that draws its edge"
   )
-  assert.match(marker[1], /box-shadow:\s*0 2px 6px/, "the pin's cast is no longer the tight one")
+  // Round 6 review m2: one 1px white edge outside, then the tight cast.
+  assert.match(marker[1], /box-shadow:\s*0 0 0 1px var\([^)]*\), 0 2px 6px/, "the pin's cast is no longer the tight one")
 })
 
 check("every marker state keeps the pin's shadow, so a hover does not change it", () => {
@@ -2626,8 +2705,12 @@ check("each setting's hint opens on hover of its label, with no help dot", () =>
   seedTab()
   const pane = sections().at(-1)
   assert.equal(pane.querySelector(".de-ann-help"), null, "a help dot is still drawn")
+  // Seven rows (Send all when a note is saved is roadmap D7); Agent
+  // may shows only while Send to names an agent, and the D7 row only while
+  // Send to agent is offered.
   const rows = Array.from(pane.querySelectorAll(".de-ann-setting"))
-  assert.equal(rows.length, 5, "expected five settings")
+  assert.equal(rows.length, 7, "expected seven settings")
+  assert.equal(rows.filter((row) => !row.hidden).length, 5, "expected five settings in view with no agent")
   for (const row of rows) {
     const label = row.querySelector(".de-ann-setting-label")
     // The detail row's control is a menu, described the same way a switch is.
@@ -2865,6 +2948,37 @@ check("an Angular host is told to look for Angular components", () => {
   assert.ok(!angularBrief.includes("**React:**"), "an Angular brief named React")
 })
 
+
+check("an Angular path comes from its own resolver, so it prints plainly", () => {
+  angularEditor.resetAnnotationsForTest()
+  angularEditor.updateSettings({ outputDetail: "standard" })
+  angularEditor.setState({
+    selection: [
+      {
+        element: saveButton,
+        tagName: "button",
+        componentName: "ShellComponent",
+        source: { filePath: "src/app/shell.component.html", lineNumber: 7, columnNumber: 3, componentName: "ShellComponent" },
+        key: "fixture",
+      },
+    ],
+  })
+  try {
+    angularEditor.addAnnotation({
+      kind: "element",
+      comment: "Whose file is this?",
+      url: window.location.href,
+      rect: { x: 10, y: 20, width: 120, height: 40 },
+      target: angularEditor.describeElement(saveButton),
+      selectedText: null,
+      element: saveButton,
+    })
+    assert.match(angularEditor.buildAnnotationBrief(), /^\*\*Source:\*\* src\/app\/shell\.component\.html:7:3$/m)
+  } finally {
+    angularEditor.setState({ selection: [] })
+    angularEditor.resetAnnotationsForTest()
+  }
+})
 
 /* ── Annotating the editor itself ────────────────────────────────────────── */
 
@@ -3133,6 +3247,459 @@ await checkAsync("the scope does not survive a restart", async () => {
     "a stored editor scope came back on the next load, with no control left to leave it by"
   )
   window.localStorage.clear()
+})
+
+// ── Who wrote it, and where ────────────────────────────────────────────────
+
+console.log("\nThe owner and the source locator's answer")
+
+/*
+ * A React 19 development fiber, as `core/react-owner.ts` reads one: the owner
+ * chain on `_debugOwner`, and on `_debugStack` the JSX call's stack, whose
+ * first frame below `jsxDEV` is the owner's render in the served module.
+ */
+function writtenIn(element, owners, servedFile = "/src/cards/BillingCards.tsx") {
+  let owner = null
+  for (const name of [...owners].reverse()) owner = { type: { displayName: name }, _debugOwner: owner }
+  element.__reactFiber$test = {
+    _debugOwner: owner,
+    _debugStack: {
+      stack: `Error: react-stack-top-frame\n    at exports.jsxDEV (http://localhost/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=1:197:25)\n    at ${owners[0]} (http://localhost${servedFile}:29:19)\n    at renderWithHooks (http://localhost/node_modules/.vite/deps/react-dom_client.js?v=1:4422:19)`,
+    },
+  }
+  return element
+}
+
+/** A fetch that answers the locator route, and remembers what it was asked. */
+function answerLocator(answer) {
+  const asked = []
+  globalThis.fetch = async (url, init) => {
+    // Only the locator's calls count. The store mirrors notes to
+    // `/storage` on a debounce of its own, and under load that write lands
+    // inside a case that is counting lookups.
+    if (!String(url).endsWith("/source/locate")) return { ok: true, json: async () => ({ ok: true }) }
+    asked.push({ url: String(url), body: JSON.parse(init.body) })
+    return { ok: true, json: async () => answer }
+  }
+  return asked
+}
+
+const answered = async () => {
+  for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+/*
+ * Before a case counts requests: a lookup an earlier case started leaves on a
+ * timer, and under load (the suite runs beside others) that timer can fire
+ * after this case has swapped `fetch` for its recorder.
+ */
+const drained = answered
+
+/** A card body written in InvoiceCard and rendered inside CardFrame. */
+function cardBody() {
+  const body = window.document.createElement("article")
+  body.className = "px-5 pt-1 pb-2"
+  window.document.getElementById("app").append(body)
+  COMPONENTS.ARTICLE = { componentName: "CardFrame", stack: [{ componentName: "InvoiceCard" }, { componentName: "App" }] }
+  return writtenIn(body, ["InvoiceCard", "App"])
+}
+
+await checkAsync("a note names its owner at once, and its file and line when the locator answers exact", async () => {
+  reset()
+  editor.updateSettings({ outputDetail: "standard" })
+  const body = cardBody()
+  await drained()
+
+  const asked = answerLocator({ confidence: "exact", file: "src/cards/BillingCards.tsx", line: 93, column: 7, owner: "InvoiceCard", candidates: [] })
+  try {
+    note(body, "More room at the bottom")
+    // Copied before the answer: what the page knew, and no file.
+    const early = editor.buildAnnotationBrief()
+    assert.ok(early.includes("**React:** <App> <InvoiceCard> <CardFrame>, written in <InvoiceCard>"), early)
+    assert.ok(!early.includes("**Source:**"), "a source was printed before anything answered")
+    await answered()
+    assert.equal(asked.length, 1, "the locator was not asked exactly once")
+    assert.equal(asked[0].url, "/__designlayer/source/locate")
+    assert.deepEqual(asked[0].body.owners, ["InvoiceCard", "App"])
+    assert.equal(asked[0].body.file, "/src/cards/BillingCards.tsx", "React 19's served file did not reach the locator")
+    assert.deepEqual(asked[0].body.classes, ["px-5", "pt-1", "pb-2"])
+    const brief = editor.buildAnnotationBrief()
+    assert.ok(brief.includes("**Source:** src/cards/BillingCards.tsx:93:7"), brief)
+    // Stored, so a reload keeps it.
+    const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY))
+    assert.equal(stored[0].target.filePath, "src/cards/BillingCards.tsx")
+    assert.equal(stored[0].target.owner, "InvoiceCard")
+  } finally {
+    body.remove()
+    delete COMPONENTS.ARTICLE
+    delete globalThis.fetch
+  }
+})
+
+await checkAsync("an edit's brief names the owner and its file, says the shell is not the place, and lists the file first", async () => {
+  reset()
+  editor.updateSettings({ outputDetail: "standard" })
+  const body = cardBody()
+  answerLocator({ confidence: "exact", file: "src/cards/BillingCards.tsx", line: 93, column: 7, owner: "InvoiceCard", candidates: [] })
+  try {
+    editor.recordEdit({ property: "padding-bottom", from: "8px", to: "16px", element: body })
+    await answered()
+    const item = briefItem(editor.buildAnnotationBrief(), 1)
+    assert.equal(
+      item.trim(),
+      [
+        "### 1. article",
+        "**Location:** #app > .px-5",
+        "**Source:** src/cards/BillingCards.tsx:93:7",
+        "**React:** <CardFrame>, written in <InvoiceCard>",
+        "**Change:** Change the bottom padding to 16px (was 8px)",
+        "**Instructions:**",
+        "- Set `padding-bottom: 16px` on this element. It is `8px` now.",
+        "- Tailwind: replace `pb-2` with `pb-4`.",
+        "- Edit the JSX of <InvoiceCard> that renders this element, in `src/cards/BillingCards.tsx:93`.",
+        "- <InvoiceCard> passes this element into <CardFrame>. Change it where <InvoiceCard> writes it, not in <CardFrame>, which other elements share.",
+      ].join("\n")
+    )
+    assert.equal(editor.edits()[0].target.filePath, "src/cards/BillingCards.tsx", "the record does not carry the file the handoff lists first")
+  } finally {
+    body.remove()
+    delete COMPONENTS.ARTICLE
+    delete globalThis.fetch
+  }
+})
+
+await checkAsync("a likely answer prints a probable source, never a Source line", async () => {
+  reset()
+  editor.updateSettings({ outputDetail: "standard" })
+  const body = cardBody()
+  answerLocator({
+    confidence: "likely",
+    file: null,
+    line: null,
+    column: null,
+    owner: "InvoiceCard",
+    candidates: [{ file: "src/a/Card.tsx", line: 4 }, { file: "src/b/Card.tsx", line: 9 }],
+  })
+  try {
+    note(body, "Too tight")
+    await answered()
+    const brief = editor.buildAnnotationBrief()
+    assert.ok(!brief.includes("**Source:**"), brief)
+    assert.ok(
+      brief.includes("**Probable source:** `src/a/Card.tsx:4` or `src/b/Card.tsx:9` (not certain: check which one writes this element)"),
+      brief
+    )
+  } finally {
+    body.remove()
+    delete COMPONENTS.ARTICLE
+    delete globalThis.fetch
+  }
+})
+
+/*
+ * A path read off the component stack (the owner-stack resolver behind a
+ * selection, or the first project frame of the fiber) is a guess until the
+ * locator checks it. Printed as a plain **Source:** it read as the place.
+ */
+await checkAsync("a stack-frame path the locator did not confirm is marked not checked", async () => {
+  reset()
+  editor.updateSettings({ outputDetail: "standard" })
+  await drained()
+  answerLocator({ confidence: "none", file: null, line: null, column: null, owner: null, candidates: [] })
+  try {
+    selectWithSource(saveButton, "/Users/someone/app/src/components/card.tsx", 42)
+    note(saveButton, "Too loud")
+    await answered()
+    const brief = editor.buildAnnotationBrief()
+    assert.match(
+      brief,
+      /^\*\*Source:\*\* src\/components\/card\.tsx:42:1 \(from the component stack, not checked: confirm before you edit there\)$/m,
+      brief
+    )
+    assert.ok(!/^\*\*Source:\*\* src\/components\/card\.tsx:42:1$/m.test(brief), "an unchecked path printed as the source")
+    editor.updateSettings({ outputDetail: "compact" })
+    assert.match(editor.buildAnnotationBrief(), /\(src\/components\/card\.tsx:42:1, not checked\): Too loud/)
+  } finally {
+    editor.updateSettings({ outputDetail: "standard" })
+    delete globalThis.fetch
+  }
+})
+
+await checkAsync("an element React did not render asks nothing", async () => {
+  reset()
+  await drained()
+
+  const asked = answerLocator({ confidence: "none", file: null, line: null, column: null, owner: null })
+  try {
+    note(lede, "No fiber here")
+    editor.recordEdit({ property: "padding", from: "16px", to: "24px", element: lede })
+    await answered()
+    assert.equal(asked.length, 0)
+    assert.ok(!editor.buildAnnotationBrief().includes("written in"))
+  } finally {
+    delete globalThis.fetch
+  }
+})
+
+/*
+ * Roadmap 1.10: a rehydrated note reattached to the first node its selector
+ * named, whatever that node said, and a note whose element was gone sat at its
+ * stored rect looking like any other pin. Now it reattaches only to a unique
+ * match with its captured text, and once the page has settled a miss is said
+ * on the pin, on the row and in the brief.
+ */
+console.log("\nA note whose element is gone (stale mark)")
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+/*
+ * The canvas marks a note only once the page has settled: 2 s after the load
+ * or route change, the page's own nodes still for 1 s, and two misses 1 s
+ * apart. A frame afterwards paints the pin.
+ */
+const VERDICT_MS = 3800
+const pinFor = (record) => layer.querySelector(`.de-ann-marker[data-note="${record.id}"]`)
+
+await checkAsync("the page watch and its clock run only while a note waits to be found", async () => {
+  seedTab()
+  enterAnnotating(false)
+  await sleep(400)
+  assert.equal(pageWatches.size, 0, "an editor with no notes watches every node the app writes")
+  const probe = window.document.createElement("p")
+  probe.id = "watch-probe"
+  probe.textContent = "Here"
+  lede.after(probe)
+  try {
+    // A note on its element has nothing to wait for.
+    note(probe, "On its element")
+    await sleep(400)
+    assert.equal(pageWatches.size, 0, "a note on its own element started the page watch")
+    // The element leaves the page: the cheap look at each note's element
+    // starts the watch again, without a route change.
+    probe.remove()
+    await sleep(400)
+    assert.equal(pageWatches.size, 1, "a note whose element left did not start the page watch")
+    // Back again: found, and the watch stops.
+    lede.after(probe)
+    await sleep(800)
+    assert.equal(editor.noteMissing(editor.annotations()[0].id), false)
+    assert.equal(pageWatches.size, 0, "the watch outlived the last note that waited")
+  } finally {
+    probe.remove()
+    seedTab()
+  }
+})
+
+await checkAsync("a note whose element's words changed stays on it when its selector names only that node", async () => {
+  seedTab()
+  enterAnnotating(false)
+  const probe = window.document.createElement("p")
+  probe.className = "words-probe"
+  probe.textContent = "Rename this"
+  lede.after(probe)
+  try {
+    const record = note(probe, "Call it Save")
+    await settle()
+    assert.doesNotMatch(record.target.selector, /nth-/, "the fixture's selector counts siblings")
+    // After a reload the record has no node, and the agent did what the note
+    // asked: the words on the one node the selector names are new.
+    record.element = null
+    probe.textContent = "Save"
+    window.dispatchEvent(new window.Event("scroll"))
+    await settle()
+    assert.equal(record.element, probe, "the note left the only node its selector names because its words changed")
+    await sleep(VERDICT_MS)
+    assert.equal(editor.noteMissing(record.id), false, "a note on its own element was marked Not found")
+  } finally {
+    probe.remove()
+  }
+})
+
+await checkAsync("a note whose sibling-counting selector now names a node with other text reads Not on page, and the mark comes off", async () => {
+  seedTab()
+  enterAnnotating(false)
+  const probe = window.document.createElement("p")
+  probe.className = "stale-probe"
+  probe.textContent = "Plan details"
+  lede.after(probe)
+  try {
+    const record = note(probe, "Tighten this")
+    await settle()
+    assert.ok(record.target.selector, "nothing was captured to re-find the element with")
+    // A list item named by position: once the code drops one, the position
+    // names the next item, and only the text tells them apart.
+    const index = Array.from(probe.parentElement.children).filter((node) => node.tagName === "P").indexOf(probe) + 1
+    record.target.selector = `p:nth-of-type(${index})`
+    record.element = null
+    probe.textContent = "Billing history"
+    await sleep(VERDICT_MS)
+    window.dispatchEvent(new window.Event("scroll"))
+    await settle()
+    assert.equal(record.element, null, "the note re-attached to a node with other text")
+    const marker = pinFor(record)
+    assert.ok(marker, "the missing note lost its pin")
+    assert.equal(marker.dataset.deMissing, "true", "the pin does not look missing")
+    // At the stored rect: on its first line, or half off its corner when it
+    // shares the spot with another pin and has no gutter (round 6 review M1).
+    assert.ok(Math.abs(Number.parseFloat(marker.style.top) - 20) <= 11, `the pin left the stored rect: top ${marker.style.top}`)
+    assert.match(marker.title, /Not found on this page\./)
+    tab.update()
+    const row = noteRows().find((node) => node.textContent.includes("Tighten this"))
+    assert.ok(row, "no row for the note")
+    // One plain word pair, which a 260px row does not cut.
+    assert.equal(row.querySelector(".de-ann-state")?.textContent, "Not on page")
+    assert.match(row.querySelector(".de-ann-item-line").title, /Not found on this page: the element it was written about is gone\./)
+    assert.match(editor.buildAnnotationBrief(), /\(not found on the page after a reload\)/)
+    // The words come back: the next try finds it and every mark comes off.
+    probe.textContent = "Plan details"
+    await sleep(600)
+    window.dispatchEvent(new window.Event("scroll"))
+    await settle()
+    assert.equal(record.element, probe, "the element came back and the note did not find it")
+    assert.equal(marker.dataset.deMissing, undefined, "the pin still looks missing")
+    tab.update()
+    const again = noteRows().find((node) => node.textContent.includes("Tighten this"))
+    assert.equal(again.querySelector(".de-ann-state"), null, "the row still says Not found")
+    assert.doesNotMatch(editor.buildAnnotationBrief(), /not found on the page/)
+  } finally {
+    probe.remove()
+  }
+})
+
+await checkAsync("two nodes with the note's selector and text: the note takes neither, and its tooltip says why", async () => {
+  seedTab()
+  enterAnnotating(false)
+  const first = window.document.createElement("p")
+  first.className = "twin-probe"
+  first.textContent = "Same words"
+  lede.after(first)
+  try {
+    const record = note(first, "Which one?")
+    await settle()
+    record.element = null
+    // The selector named one node when the note was made; now it names two
+    // with the same words, and the first is not more likely than the second.
+    const twin = first.cloneNode(true)
+    first.after(twin)
+    record.target.selector = "p.twin-probe"
+    await sleep(VERDICT_MS)
+    window.dispatchEvent(new window.Event("scroll"))
+    await settle()
+    assert.equal(record.element, null, "the note took the first of two identical nodes")
+    assert.equal(editor.noteMissingMatches(record.id), 2)
+    tab.update()
+    const row = noteRows().find((node) => node.textContent.includes("Which one?"))
+    assert.equal(row.querySelector(".de-ann-state")?.textContent, "Not on page")
+    assert.match(row.querySelector(".de-ann-item-line").title, /2 places match it with the same text/)
+    assert.doesNotMatch(row.querySelector(".de-ann-item-line").title, /is gone/)
+    twin.remove()
+  } finally {
+    first.remove()
+  }
+})
+
+await checkAsync("an element the app renders 3 s after load, while the page is still building, never marks its note", async () => {
+  /*
+   * The page here is never still for the canvas's QUIET_MS (1 s): a spinner
+   * swaps a node every 100 ms. Under a loaded machine one sleep can last
+   * longer than that, and then the page really was still for a second, so a
+   * mark would be right. Such a run proves nothing either way: it is counted
+   * as void and run again (three tries), and a run whose gaps all stayed
+   * under the window is judged in full.
+   */
+  const QUIET_MS = 1000
+  const STALL_MS = QUIET_MS - 150
+  let verdict = null
+  for (let attempt = 0; attempt < 3 && !verdict; attempt += 1) {
+    seedTab()
+    enterAnnotating(false)
+    const record = note(null, "Late card", {
+      target: { ...editor.describeElement(lede), selector: "#late-probe", text: "Arrives late" },
+    })
+    record.element = null
+    // A route that loads its data: a spinner swaps nodes until the card lands.
+    // The verdict waits for the page, not for a clock started at the route.
+    const spinner = window.document.createElement("div")
+    lede.after(spinner)
+    window.dispatchEvent(new window.PopStateEvent("popstate"))
+    let marked = false
+    let stalled = false
+    // `performance`: this suite's `Date` is a fixed clock.
+    const started = performance.now()
+    let last = started
+    let late = null
+    try {
+      while (performance.now() - started < 3000) {
+        spinner.replaceChildren(window.document.createElement("span"))
+        const now = performance.now()
+        if (now - last >= STALL_MS) stalled = true
+        last = now
+        window.dispatchEvent(new window.Event("scroll"))
+        await sleep(100)
+        if (editor.noteMissing(record.id)) marked = true
+      }
+      late = window.document.createElement("p")
+      late.id = "late-probe"
+      late.textContent = "Arrives late"
+      spinner.replaceWith(late)
+      if (performance.now() - last >= STALL_MS) stalled = true
+      // Found within the canvas's next tries; waited for, not slept past.
+      const landed = performance.now()
+      while (record.element !== late && performance.now() - landed < 3000) await sleep(50)
+      if (editor.noteMissing(record.id)) marked = true
+      if (!stalled) verdict = { marked, found: record.element === late }
+    } finally {
+      late?.remove()
+      spinner.remove()
+    }
+  }
+  assert.ok(verdict, "three runs in a row stalled past the quiet window; the machine is too loaded to judge")
+  assert.equal(verdict.marked, false, "the note read Not on page while the page was still building")
+  assert.equal(verdict.found, true, "the note did not find the element once it rendered")
+})
+
+await checkAsync("a marked note keeps its mark across a route change until a try finds it (no off-then-on)", async () => {
+  seedTab()
+  enterAnnotating(false)
+  const record = note(null, "Still gone", {
+    target: { ...editor.describeElement(lede), selector: "#never-probe", text: "Never" },
+  })
+  record.element = null
+  await sleep(VERDICT_MS)
+  assert.equal(editor.noteMissing(record.id), true, "the fixture's note was never marked")
+  // Back on the route: the first tries fall inside the settle time again.
+  window.dispatchEvent(new window.PopStateEvent("popstate"))
+  for (let i = 0; i < 8; i += 1) {
+    window.dispatchEvent(new window.Event("scroll"))
+    await sleep(150)
+    assert.equal(editor.noteMissing(record.id), true, "the mark went off on a route change while the element was still gone")
+  }
+})
+
+await checkAsync("with the pins hidden, the row and the brief still follow the page", async () => {
+  seedTab()
+  enterAnnotating(false)
+  const probe = window.document.createElement("p")
+  probe.id = "hidden-pins-probe"
+  probe.textContent = "Hide me"
+  const record = note(null, "Pins are off", {
+    target: { ...editor.describeElement(lede), selector: "#hidden-pins-probe", text: "Hide me" },
+  })
+  record.element = null
+  editor.updateSettings({ hideUntilRestart: true })
+  try {
+    assert.equal(editor.markersVisible(), false, "the fixture did not hide the pins")
+    await sleep(VERDICT_MS)
+    tab.update()
+    assert.equal(editor.noteMissing(record.id), true, "a note that went missing while the pins were hidden was never marked")
+    assert.match(editor.buildAnnotationBrief(), /\(not found on the page after a reload\)/)
+    // The element comes back while the pins are still hidden.
+    lede.after(probe)
+    await sleep(800)
+    assert.equal(editor.noteMissing(record.id), false, "the mark stayed after the element came back with the pins hidden")
+    assert.doesNotMatch(editor.buildAnnotationBrief(), /not found on the page/)
+  } finally {
+    editor.updateSettings({ hideUntilRestart: false })
+    probe.remove()
+  }
 })
 
 fs.rmSync(bundleDir, { recursive: true, force: true })

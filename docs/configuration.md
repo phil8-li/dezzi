@@ -25,6 +25,8 @@ The settings most likely to matter:
   Tailwind aliases back to those tokens.
 - **`icons`** — your icon set, so a selected `<svg>` names itself and the
   inspector can offer the other drawings as variants.
+- **`passes`** — your team's own one-click requests, listed under
+  **Ask agent** after the built-in ones. See [Passes](#passes).
 - **`source.roots`** — the directories DesignLayer may read and write for the
   browser (lint fixes, saved control defaults). Empty means the project root.
   It does not limit your coding agent.
@@ -261,9 +263,9 @@ the browser prelude; manifest and stylesheet paths remain server-side.
 If your app renders a dev-only GUI, list its selectors in
 `chrome.trustedSelectors` so the editor treats it as furniture rather than as
 something you meant to restyle. `chrome.dockedPanel` goes one step further and
-keeps the editor's inspector beside that panel instead of on top of it: the
-editor publishes the panel's width and its own offset as two CSS variables, and
-your stylesheet reads them to make room.
+keeps your panel clear of the editor's right-hand panel: the editor writes its
+inset there (a negative px value) to one CSS variable, and your stylesheet
+reads it to make room.
 
 ```css
 /* only if you set chrome.dockedPanel */
@@ -272,8 +274,46 @@ your stylesheet reads them to make room.
 }
 ```
 
-Both variable names are configurable. Leave the whole `chrome` block out if you
+The variable name is configurable (`chrome.dockedPanel.offsetVar`). Leave the whole `chrome` block out if you
 have no dev GUI — an empty selector list is legal and correct.
+
+## Passes
+
+A pass is a request a designer makes often, written once: **Ask agent** in the
+canvas's right-click menu and in the Design tab's layer header lists them, and
+a pick adds a note with the pass's prompt on each selected layer. The note is
+an ordinary note: it sits in the Changes tab, and it goes to the agent with the
+next send (the toast's **Send** does that at once).
+
+Five passes are built in: **Polish**, **Tidy spacing**, **Use design tokens**,
+**Check accessibility** and **Improve copy**. `passes` adds yours after them:
+
+```js
+// designlayer.config.mjs
+export default {
+  passes: [
+    {
+      name: "Match our card pattern",
+      prompt:
+        "Rebuild this as our Card component (src/components/ui/card.tsx): CardHeader for the title " +
+        "row, CardContent for the body, CardFooter for actions. Keep the content and what it does; " +
+        "drop the one-off padding, border and shadow classes the Card already provides.",
+    },
+  ],
+}
+```
+
+- **`name`** is the menu row and the toast ("Match our card pattern added to
+  Changes"). Keep it short: 40 characters at most.
+- **`prompt`** is the note the agent receives. The Changes row shows its first
+  line, so start with what the request is, then say what must not change.
+- An entry with the same name as a built-in pass (case ignored) takes that
+  pass's place in the list, so a team can write its own **Polish**.
+- `passes: false` removes both **Ask agent** menus.
+
+An entry without a name or a prompt, a name over 40 characters, or a repeated
+name is skipped, and the editor prints one `[designlayer] ignored …` line at
+start naming each one. The editor still starts.
 
 ## Companions
 

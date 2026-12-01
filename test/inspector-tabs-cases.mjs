@@ -179,6 +179,19 @@ const bridge = {
     pageToViewport: (x, y) => ({ x, y }),
   },
 }
+/*
+ * JSDOM has no ResizeObserver and lays nothing out. A stand-in that remembers
+ * who watches which node lets a case set a label's widths and then fire the
+ * observer, as a real resize would.
+ */
+const watchers = new Map()
+globalThis.ResizeObserver = window.ResizeObserver = class {
+  constructor(callback) { this.callback = callback }
+  observe(node) { watchers.set(node, [...(watchers.get(node) ?? []), this.callback]) }
+  unobserve() {}
+  disconnect() {}
+}
+const resized = (node) => (watchers.get(node) ?? []).forEach((callback) => callback([]))
 const right = slot()
 const context = editor.createContext(bridge, {
   overlay: slot(),
@@ -546,7 +559,7 @@ await check("the clipboard write happens in the click task, before any await", (
   assert.ok(!written.includes("/Users/someone"), "the brief carried an absolute path")
   // The brief is in Agentation's format, so its source line is `**Source:**`,
   // cut to the file's `src/` tail.
-  assert.match(written, /^\*\*Source:\*\* src\/components\/card\.tsx:42$/m, "the note lost its source line")
+  assert.match(written, /^\*\*Source:\*\* src\/components\/card\.tsx:42 \(from the component stack, not checked: confirm before you edit there\)$/m, "the note lost its source line")
 })
 
 await check("Copy and Send to agent are bare labels, so the four controls share one line", () => {
@@ -643,16 +656,56 @@ await check("the right panel's body stops scrolling — its pane does that now",
 })
 
 /*
- * The strip kept its scroller when it lost a tab, and that is not an oversight.
+ * The inspector's strip fits instead of scrolling; the left panel's still scrolls.
  *
- * It was added because four icon-and-label tabs measured 3px inside a 260px
- * panel. Three of them fit that width easily — but the panel is draggable now,
- * down to a 200px minimum, which is well short of what the strip measures. So
- * the overflow the scroller answers went from a backstop nobody would hit to
- * an everyday state, and deleting it along with the fourth tab would leave a
- * narrowed inspector with a tab hanging past the edge and no way to reach it.
+ * The scroller was kept for the narrow inspector, and it is what drew the bug:
+ * at the 236px a 620px agent side panel leaves the inspector, the strip ran
+ * past its edge and showed "Design systen", cut mid-word, with no ellipsis and
+ * no sign the strip scrolled. JSDOM lays nothing out, so the widths are
+ * measured in Chrome by the `narrow` scenario of `tools/mcp-app-e2e.mjs`;
+ * these cases hold the parts that make that measurement come out right.
  */
-await check("a narrowed panel can still reach every tab — the strip scrolls", () => {
+await check("each inspector tab's name sits in its own box, so only the name can take an ellipsis", () => {
+  for (const tab of tabs()) {
+    const label = tab.querySelector(":scope > .de-tab-label")
+    assert.ok(label, `${tab.textContent.trim()} has no label box`)
+    // The name is still the tab's whole text: the count is drawn by ::after.
+    assert.equal(label.textContent, tab.textContent)
+  }
+  assert.match(
+    editor.shellCss,
+    /\.de-tab-label\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/s
+  )
+})
+
+await check("a cut tab name is the tab's tooltip, and a whole one has none", () => {
+  const tab = tabNamed("Design system")
+  const label = tab.querySelector(".de-tab-label")
+  const widths = (scroll, client) => {
+    Object.defineProperty(label, "scrollWidth", { configurable: true, get: () => scroll })
+    Object.defineProperty(label, "clientWidth", { configurable: true, get: () => client })
+    resized(label)
+  }
+  widths(85, 32)
+  assert.equal(tab.getAttribute("title"), "Design system")
+  widths(85, 85)
+  assert.equal(tab.hasAttribute("title"), false, "a whole name still carries a tooltip")
+  // The accessible name stays the text, whole, whatever the strip shows.
+  assert.equal(tab.textContent, "Design system")
+  delete label.scrollWidth
+  delete label.clientWidth
+})
+
+await check("the inspector's strip never scrolls, and only Design system gives way", () => {
+  assert.match(editor.shellCss, /\.de-panel--right \.de-tabs\s*\{[^}]*overflow:\s*clip/s)
+  assert.match(editor.shellCss, /\.de-panel--right \.de-tab:last-of-type\s*\{[^}]*flex-shrink:\s*1/s)
+  assert.equal(tabs().at(-1).textContent, "Design system")
+  // The pills tighten before any label is cut, by width and by count.
+  assert.match(editor.shellCss, /@container de-inspector-tabs \(width < 232px\)/)
+  assert.match(editor.shellCss, /@container de-inspector-tabs \(width < 264px\)\s*\{[^}]*data-de-count/s)
+})
+
+await check("the left panel's strip keeps its scroller", () => {
   assert.match(editor.shellCss, /\.de-tabs\s*\{[^}]*overflow-x:\s*auto/s)
 })
 

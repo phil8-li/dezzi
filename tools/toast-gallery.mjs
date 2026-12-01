@@ -18,6 +18,10 @@
  *
  *   node tools/toast-gallery.mjs          # build .demos/toasts/index.html
  *   node tools/toast-gallery.mjs --open   # and open it
+ *
+ * The catalog and its drift check are exported (`EVENTS`, `SILENT`,
+ * `catalogProblems`), so `test/toast-gallery-cases.mjs` runs the check with the
+ * suite: the gallery broke once (a moved handover toast) and no test saw it.
  */
 
 import { build } from "esbuild"
@@ -35,17 +39,25 @@ const OUT = path.join(ROOT, ".demos", "toasts")
  * `find` is a fragment of the call site's source text, checked below. `message`
  * is a representative rendering of it, with the template holes filled in.
  */
-const EVENTS = [
+export const EVENTS = [
   {
     group: "Handoff to the agent",
     items: [
       { event: "Copy notes and edits (Changes tab Copy, or the shortcut)", message: "Copied 2 notes and 1 edit", kind: "info", source: "src/annotations/handover.ts", find: "toast(`Copied ${summary}`)" },
       { event: "Copy with nothing in the outbox", message: "Nothing to copy. Pin a note or make an edit first.", kind: "info", source: "src/annotations/handover.ts", find: "Nothing to copy. Pin a note or make an edit first." },
-      { event: "Send to agent, agent was waiting", message: "Delivered to your coding agent — it was waiting and is starting a new session for this.", kind: "info", source: "server/agent.mjs", find: "Delivered to your coding agent" },
-      { event: "Send to agent, agent attached but busy", message: "Queued for your coding agent. It starts a new session for this the next time the agent calls wait_for_change.", kind: "info", source: "server/agent.mjs", find: "Queued for your coding agent." },
+      { event: "Send to New chat, an agent was waiting", message: "Delivered to your agent — it was waiting and is starting a new chat for this.", kind: "info", source: "server/agent.mjs", find: "Delivered to your agent — it was waiting and is starting a new chat for this." },
+      { event: "Send to New chat, no agent waiting (busy, or none attached yet)", message: "Queued for a new chat. Your agent starts it the next time it checks for new notes.", kind: "info", source: "server/agent.mjs", find: "Queued for a new chat. Your agent starts it the next time it checks for new notes." },
+      { event: "Send to Current chat over MCP, an agent was waiting", message: "Delivered to your agent — it was waiting.", kind: "info", source: "server/agent.mjs", find: ": \"Delivered to your agent — it was waiting.\"" },
+      { event: "Send to Current chat over MCP, no agent waiting (busy, or none attached yet)", message: "Queued. Your agent picks this up the next time it checks for new notes.", kind: "info", source: "server/agent.mjs", find: "Queued. Your agent picks this up the next time it checks for new notes." },
       { event: "Send to agent, no agent attached", message: "No agent is attached over MCP, so nothing was edited. The brief is saved to the handoff file.", kind: "info", source: "server/agent.mjs", find: "No agent is attached over MCP, so nothing was edited." },
       { event: "Send to agent, start screen not answering", message: "The start screen isn’t answering, so no agent got this and nothing was edited. The brief is saved to the handoff file.", kind: "info", source: "server/agent.mjs", find: "The start screen isn’t answering" },
-      { event: "Send with nothing left for the agent", message: "Nothing to send", kind: "info", source: "src/annotations/handover.ts", find: 'toast("Nothing to send")' },
+      { event: "Send with every item already sent (button, ⌘↵ or a toast's Send)", message: "Nothing new to send.", kind: "info", source: "src/annotations/handover.ts", find: '"Nothing new to send."' },
+      { event: "Send with nothing in the outbox (⌘↵)", message: "Nothing to send. Pin a note or make an edit first.", kind: "info", source: "src/annotations/handover.ts", find: '"Nothing to send. Pin a note or make an edit first."' },
+      { event: "Copy with every item answered by the agent", message: "Nothing to copy. Your agent answered every item.", kind: "info", source: "src/annotations/handover.ts", find: '"Nothing to copy. Your agent answered every item."' },
+      { event: "Send (⌘↵) with no agent connected", message: "Nothing sent: no agent is connected. Press ⌥⌘C to copy the notes, then paste them into your agent’s chat.", kind: "info", source: "src/annotations/handover.ts", find: "Nothing sent: no agent is connected. Press ${copy} to copy the notes" },
+      { event: "Send into the chat beside the canvas", message: "Sent to the current chat.", kind: "info", source: "src/annotations/handover.ts", find: '"Sent to the current chat."' },
+      { event: "Send to a new chat the agent could not start", message: "Sent to the current chat. This agent can’t start a new one from the panel.", kind: "info", source: "src/annotations/handover.ts", find: "This agent can’t start a new one from the panel." },
+      { event: "Send from a panel that cannot post", message: "This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat.", kind: "info", source: "src/annotations/handover.ts", find: "so the brief is on the clipboard. Paste it into the chat." },
       { event: "Send, server unreachable", message: "Could not reach the agent. Check that designlayer is running, then send again (Failed to fetch).", kind: "error", source: "src/ai/transport.ts", find: "Could not reach the agent. Check" },
       { event: "Send, agent route answers with an error", message: "The agent route returned an error (500). Check the designlayer terminal, then send again.", kind: "error", source: "src/ai/transport.ts", find: "The agent route returned an error (" },
       { event: "Copy the MCP address", message: { title: "Copied the MCP address", description: "Paste it into your agent’s MCP settings." }, kind: "info", source: "src/panels/inspector/tab-annotations.ts", find: 'title: "Copied the MCP address"' },
@@ -53,10 +65,41 @@ const EVENTS = [
     ],
   },
   {
+    group: "What became of a send (roadmap phase 1 and 2)",
+    items: [
+      { event: "The agent finished every item", message: { title: "Gemini CLI is done with 2 notes and 1 edit", description: "“Raised the card padding to p-6.”" }, kind: "info", source: "src/annotations/change-state.ts", find: "is done with ${whole}" },
+      { event: "The agent rejected every item", message: { title: "Your agent rejected 1 note", description: "“The brand palette has no blue.”" }, kind: "error", source: "src/annotations/change-state.ts", find: "rejected ${whole}" },
+      { event: "The agent did some and rejected some", message: "Your agent is done: 2 done, 1 rejected", kind: "error", source: "src/annotations/change-state.ts", find: "is done: ${done} done, ${rejected} rejected" },
+      { event: "A run the person stopped, after it changed files", message: { title: "Gemini CLI stopped", description: "It changed PriceCard.tsx and tokens.css before it stopped. Undo on the card puts them back." }, kind: "info", source: "src/annotations/change-state.ts", find: "before it stopped. Undo on the card puts them back." },
+      { event: "A run that needs a sign-in", message: { title: "Gemini CLI needs you to sign in", description: "Run gemini in a terminal once, then send again." }, kind: "error", source: "src/annotations/change-state.ts", find: "needs you to sign in" },
+      { event: "Run card: the agent asks while the Changes tab is not in view", message: { title: "Gemini CLI is asking", description: "Run npm run lint -- --fix src/components/PriceCard.tsx" }, kind: "info", action: "Show", source: "src/panels/inspector/run-card.ts", find: "title: `${waiting.run.agentName} is asking`" },
+      { event: "Run card: Undo put the files back", message: { title: "Put 2 files back", description: "The notes stay on the list, so you can send them again." }, kind: "info", source: "src/panels/inspector/run-card.ts", find: "title: `Put ${plural(count, \"file\")} back`" },
+      { event: "Run card: Undo, some files changed since", message: { title: "Put 1 file back", description: "1 file changed after the run, so they stay as they are. The notes stay on the list." }, kind: "info", source: "src/panels/inspector/run-card.ts", find: "changed after the run, so they stay as they are. The notes stay on the list." },
+      { event: "Run card: Stop, Allow/Deny or Undo refused by the server", message: "Some files changed after this run, so nothing was undone.", kind: "error", source: "src/panels/inspector/run-card.ts", find: "toast(result.message, \"error\")" },
+      { event: "Unsent edits that could not be put back after a reload", message: "2 edits could not be put back after the page reloaded.", kind: "error", source: "src/annotations/actions.ts", find: "could not be put back after the page reloaded." },
+      { event: "An outside agent's options for an element not on this page", message: "Your agent sent options for .pricing-card, which is not on this page.", kind: "info", source: "src/annotations/options.ts", find: "which is not on this page.`" },
+      { event: "An outside agent asks to select an element not on this page", message: "Your agent asked to select .pricing-card, which is not on this page.", kind: "info", source: "src/shell/agent-host.ts", find: "Your agent asked to select ${command.selector}, which is not on this page." },
+      { event: "An outside agent asks to open another page over unsent edits", message: { title: "Your agent asked to open /pricing", description: "Send or discard your unsent edits first. Opening another page loses them." }, kind: "info", source: "src/shell/agent-host.ts", find: "Send or discard your unsent edits first. Opening another page loses them." },
+    ],
+  },
+  {
+    group: "Ask agent: passes and the layer header",
+    items: [
+      { event: "Run a pass from the layer header or the canvas menu", message: "Added “Check accessibility” to Changes", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "const added = `Added “${title}” to Changes`" },
+      { event: "Run a pass on several layers", message: "Added “Check accessibility” to Changes for 3 layers", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "`${added} for ${filed} layers`" },
+      { event: "Layer header: copy the element's name", message: "Copied PriceCard", kind: "info", source: "src/panels/inspector/section-layer-header.ts", find: "editor.toast(`Copied ${view.label}`)" },
+      { event: "Layer header: copy a source path", message: "Copied path to PriceCard", kind: "info", source: "src/panels/inspector/section-layer-header.ts", find: "editor.toast(`Copied path to ${kind.label}`)" },
+      { event: "Layer header: no source file to copy", message: "No source file found for PriceCard", kind: "error", source: "src/panels/inspector/section-layer-header.ts", find: "`No source file found for ${kind.label}`" },
+      { event: "Layer header: copy the classes", message: "Copied classes", kind: "info", source: "src/panels/inspector/section-layer-header.ts", find: 'editor.toast("Copied classes")' },
+    ],
+  },
+  {
     group: "Clipboard",
     items: [
       { event: "Copy a source path", message: "Source path copied", kind: "info", source: "src/panels/inspector/section-classes.ts", find: '"Source path copied"' },
       { event: "Copy a library snippet", message: "Copied the Button snippet", kind: "info", source: "src/libraries/snippet.ts", find: "`Copied the ${name} snippet`" },
+      { event: "Copy as code from the layer menu", message: "Copied JSX", kind: "info", source: "src/canvas/layer-menu.ts", find: "`Copied ${codeView?.label ?? \"code\"}`" },
+      { event: "Copy classes from the layer menu", message: "Copied classes", kind: "info", source: "src/canvas/layer-menu.ts", find: '"Copied classes"' },
       { event: "Any copy refused by both the Clipboard API and the copy command", message: "Could not copy to the clipboard. Try again", kind: "error", source: "src/core/clipboard.ts", find: "Could not copy to the clipboard. Try again" },
     ],
   },
@@ -94,6 +137,10 @@ const EVENTS = [
       { event: "Switch apps with unsent changes (first click)", message: { title: "Switching discards 2 unsent changes", description: "Click again to go to Docs site anyway." }, kind: "info", source: "src/panels/app-chooser.ts", find: "Click again to go to ${label} anyway.`" },
       { event: "Switch apps", message: "Starting Docs site…", kind: "info", source: "src/panels/app-chooser.ts", find: "`Starting ${label}\\u2026`" },
       { event: "Switch to an app that stopped", message: "Docs site is no longer running. Start it again, or choose another app.", kind: "error", source: "src/panels/app-chooser.ts", find: "is no longer running. Start it again, or choose another app.`" },
+      { event: "Open in the Mac app, its window took the page", message: "Opened in the Mac app. You can close this tab.", kind: "info", source: "src/panels/mac-app.ts", find: '"Opened in the Mac app. You can close this tab."' },
+      { event: "Open in the Mac app, window still starting", message: "Opening the Mac app… This page opens there once its window is up.", kind: "info", source: "src/panels/mac-app.ts", find: '"Opening the Mac app… This page opens there once its window is up."' },
+      { event: "Open in the Mac app, refused", message: "The Mac app could not open this page. It refused the request.", kind: "error", source: "src/panels/mac-app.ts", find: "`The Mac app could not open this page. ${answer.message ?? \"It refused the request\"}.`" },
+      { event: "Open in the Mac app, not running", message: "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the DesignLayer folder, then try again.", kind: "error", source: "src/panels/mac-app.ts", find: '"Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the DesignLayer folder, then try again."' },
       { event: "Add a design library", message: "Added Acme UI", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Added ${library.name}`" },
       { event: "Remove a design library", message: "Removed Acme UI", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Removed ${library.name}`" },
       { event: "Sign in to a library site", message: "Signed in to figma.com", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Signed in to ${answer.origin ?? \"that site\"}`" },
@@ -116,7 +163,7 @@ const EVENTS = [
 ]
 
 /** Direct manipulation. `find` is where the (now absent) toast used to be. */
-const SILENT = [
+export const SILENT = [
   { event: "Edit a style in the inspector (fill, spacing, radius, size…)", source: "src/core/writer.ts", find: "applyStyles(selection, writes, summary" },
   { event: "Change classes, a variant or a token", source: "src/core/writer.ts", find: "applyClasses(selection, write, summary)" },
   { event: "Edit text in place", source: "src/core/writer.ts", find: "applyText(selection, text)" },
@@ -134,7 +181,8 @@ const SILENT = [
 
 /* ---------- 1. the catalog must match the code ---------- */
 
-function verify() {
+/** Every entry whose `find` is no longer in its `source`; empty when the page matches the code. */
+export function catalogProblems() {
   const problems = []
   const cache = new Map()
   const read = (file) => {
@@ -152,8 +200,13 @@ function verify() {
     const line = text ? text.slice(0, text.indexOf(entry.find)).split("\n").length : 0
     entry.where = `${entry.source}:${line}`
   }
+  return problems
+}
+
+function verify() {
+  const problems = catalogProblems()
   if (problems.length) throw new Error(`The catalog drifted from the code:\n  ${problems.join("\n  ")}`)
-  const count = all.length - SILENT.length
+  const count = EVENTS.reduce((n, group) => n + group.items.length, 0)
   console.log(`Verified  ${count} toasting events and ${SILENT.length} silent ones against source`)
 }
 
@@ -347,10 +400,13 @@ document.addEventListener("click", (event) => {
 `
 }
 
-verify()
-const script = await bundle()
-fs.mkdirSync(OUT, { recursive: true })
-const file = path.join(OUT, "index.html")
-fs.writeFileSync(file, page(script))
-console.log(`Page      ${pathToFileURL(file).href}`)
-if (process.argv.includes("--open")) execFileSync("open", [file])
+// The page is built only when this file is run, not when a suite imports it.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  verify()
+  const script = await bundle()
+  fs.mkdirSync(OUT, { recursive: true })
+  const file = path.join(OUT, "index.html")
+  fs.writeFileSync(file, page(script))
+  console.log(`Page      ${pathToFileURL(file).href}`)
+  if (process.argv.includes("--open")) execFileSync("open", [file])
+}

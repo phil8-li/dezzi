@@ -512,8 +512,12 @@ check("every line-height in the shipped stylesheet is one of the type scale's le
    * a 14px-tall outlined chip. Both centre their single line by being exactly
    * one line tall, which is a geometry decision and not a reading one — routing
    * either through a unitless role would resize the chip.
+   *
+   * `.de-ann-actions .de-button--primary` is the Changes tab's Send pill, which
+   * is `display: block` so its label can take an ellipsis at narrow widths; a
+   * block button centres its one line by being exactly `size.rowHeight` tall.
    */
-  const BOX_HEIGHT = new Set(["18px", "14px"])
+  const BOX_HEIGHT = new Set(["18px", "14px", `${chrome.tokens.size.rowHeight}px`])
 
   const offenders = new Map()
   for (const match of chrome.shellCss.matchAll(/(?:^|[;{\s])line-height:\s*([^;}]+)/g)) {

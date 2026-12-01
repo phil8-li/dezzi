@@ -39,11 +39,10 @@
  * `tab-design-system.ts` documents why it deliberately does not repaint when
  * the selection moves.
  *
- * `css/inspector.ts` keeps the strip a scroller, and it has to be: "Design
- * system" is a two-word label and the seam drags down to `inspectorMinWidth`,
- * which is 200px. `show()` below carries the other half, scrolling the
- * chosen tab into view so the keyboard path never depends on a scrollbar that
- * is deliberately not drawn.
+ * The strip does not scroll: "Design system" is a two-word label and the seam
+ * drags down to `inspectorMinWidth`, which is 200px, so `css/inspector.ts`
+ * tightens the pills first and then ends that one label in an ellipsis. A tab
+ * is never out of view, so `show()` has nothing to scroll into view.
  */
 
 import { registerCommand } from "../../core/commands"
@@ -51,7 +50,6 @@ import { onAnnotationsChange } from "../../annotations/store"
 import { onEditsChange } from "../../annotations/journal"
 import { owedCount } from "../../annotations/output"
 import { clear, el } from "../../core/dom"
-import { smoothScroll } from "../../core/motion"
 import { holdScroll } from "../../core/scroll"
 import { installTabPill } from "../../core/travelling-surface"
 import { focusControl } from "../../core/focus"
@@ -390,9 +388,27 @@ export function installInspector(editor: EditorContext): void {
     )
   })
 
+  /*
+   * A name the strip cut ("Design s…", "De…" beside "Design") gets its whole
+   * self as the tab's tooltip, which `core/tooltip.ts` opens on hover and on
+   * keyboard focus alike; a whole name gets none, since a tip that repeats the
+   * label is noise. Measured by a ResizeObserver on the label, as
+   * `titleTruncated` in `panels/controls.ts` does for option names, so it is
+   * right for whatever width the seam was dragged to.
+   */
+  function titleWhenCut(button: HTMLElement, label: HTMLElement): void {
+    const sync = (): void => {
+      if (label.scrollWidth > label.clientWidth) button.title = label.textContent ?? ""
+      else button.removeAttribute("title")
+    }
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(sync).observe(label)
+    sync()
+  }
+
   const strip = el("div", { class: "de-tabs", role: "tablist", "aria-label": "Inspector views" })
   const pill = installTabPill(strip)
   for (const definition of tabs) {
+    const label = el("span", { class: "de-tab-label" }, [definition.label])
     const button = el(
       "button",
       {
@@ -404,8 +420,12 @@ export function installInspector(editor: EditorContext): void {
         "aria-selected": String(definition.id === activeTab().id),
         onclick: () => select(definition.id),
       },
-      [definition.label]
+      /* The name in its own box, so a narrow strip can end it in an ellipsis
+         while the count beside it (drawn by the button's ::after) stays whole.
+         The button's text is still exactly the name. */
+      [label]
     )
+    titleWhenCut(button, label)
     buttons.set(definition.id, button)
     strip.append(button)
     if (definition.id === "annotations") installChangeCount(button, definition.label)
@@ -448,30 +468,7 @@ export function installInspector(editor: EditorContext): void {
       const panel = panels.get(definition.id)
       if (panel) panel.hidden = !selected
     }
-    /*
-     * The strip scrolls and draws no scrollbar, so the chosen tab has to bring
-     * itself into view or there is no way to know another one is out there.
-     * Three tabs clear the panel's mounted width — but the seam is draggable
-     * down to `inspectorMinWidth`, which is 200px and a good 50 short of what
-     * the strip measures, so the overflow is an everyday state now rather than
-     * the backstop it was when the width was fixed.
-     *
-     * `nearest` on both axes, and the inline half is the one that matters: a
-     * `center` would slide the strip on every switch even when nothing was ever
-     * off screen, which is motion answering a click that needed none. The block
-     * half is `nearest` for a stricter reason — the strip lives inside the
-     * panel body, and asking to scroll it vertically would drag the whole right
-     * panel to put a 34px landmark where the browser thinks it belongs.
-     *
-     * Guarded, because JSDOM does not implement it and the tab suite drives
-     * this function directly; an unguarded call would make every tab-switch
-     * case fail on a method that has nothing to do with what they assert.
-     */
-    const button = buttons.get(id)
-    button?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: smoothScroll() })
-    // After the scroll: the pill reads content-relative offsets, and a strip
-    // that just scrolled is a different layout from the one measured before it.
-    pill.track(button)
+    pill.track(buttons.get(id))
     tabs.find((definition) => definition.id === id)?.tab.update()
     // That was the repaint any off-screen write was owed.
     stale = false

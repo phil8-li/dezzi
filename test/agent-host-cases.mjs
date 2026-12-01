@@ -91,7 +91,10 @@ Object.defineProperty(window.navigator, "clipboard", {
   },
   configurable: true,
 })
-window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
+// A desk is named so the desk-tab theme cases can frame the editor in one;
+// no other case names its frame the desk's way, so none is in the desk.
+const DESK = "http://localhost:3454"
+window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" }, deskUrl: DESK }
 globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
 
 /** What the panel stand-in was posted, and at which origin it was aimed. */
@@ -120,10 +123,16 @@ function deliver(data, { source = panel, origin = PANEL_ORIGIN } = {}) {
 let attach = 200
 /** What `/host/state` answers. */
 let stateStatus = 200
-let agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+let agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", changeId: "chg-1", outcome: "queued" }
+/** What a chat send's record answers, or a promise of it (a slow server). */
+let chatReply = { ok: true, message: "saved", outcome: "recorded" }
 let mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
 const requests = []
 const beacons = []
+/** Commands the server hands the next poll, the polls the page opened, and its answers. */
+const pollQueue = []
+const polls = []
+const answers = []
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input)
@@ -135,8 +144,31 @@ globalThis.fetch = async (input, init = {}) => {
     return reply(attach, attach === 200 ? { ok: true } : { ok: false, message: "refused" })
   }
   if (url.endsWith("/host/state")) return reply(stateStatus, { ok: stateStatus === 200 })
-  if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? { ok: true, message: "saved", outcome: "recorded" } : agentReply)
+  if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? await chatReply : agentReply)
+  if (url.includes("/changes?ids=")) return reply(404, { ok: false })
   if (url.endsWith("/mcp/status")) return reply(200, mcpStatus)
+  // The command channel: a poll waits a moment for `pollQueue`, and an abort ends it.
+  if (url.includes("/host/commands?")) {
+    return new Promise((resolve, reject) => {
+      const record = { open: true, aborted: false }
+      polls.push(record)
+      const finish = () => {
+        record.open = false
+        resolve(reply(200, { commands: pollQueue.splice(0) }))
+      }
+      const timer = setTimeout(finish, pollQueue.length ? 0 : 30)
+      init.signal?.addEventListener("abort", () => {
+        clearTimeout(timer)
+        record.open = false
+        record.aborted = true
+        reject(new Error("aborted"))
+      })
+    })
+  }
+  if (url.endsWith("/host/commands/answer")) {
+    answers.push(body)
+    return reply(200, { ok: true })
+  }
   throw new Error(`no route for ${url} in this harness`)
 }
 Object.defineProperty(window.navigator, "sendBeacon", {
@@ -152,14 +184,17 @@ const bundled = await build({
   stdin: {
     contents: `
       export * as host from "./src/shell/agent-host"
+      export * as desk from "./src/shell/desk"
       export { createContext } from "./src/core/context"
       export { getState, setState } from "./src/core/store"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
-      export { addAnnotation, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
+      export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, buildSelectionBrief } from "./src/annotations/output"
       export { chatPrompt, handOver, hasUnsent, resetSendForTest, sendState, sendTarget, sessionPrompt } from "./src/annotations/handover"
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { resetHistory } from "./src/core/history"
+      export { pendingOptions, resetOptionsForTest } from "./src/annotations/options"
+      export { installToolbar } from "./src/shell/toolbar"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -211,13 +246,18 @@ function reset({ framed = true } = {}) {
   toPanel.length = 0
   requests.length = 0
   beacons.length = 0
+  pollQueue.length = 0
+  polls.length = 0
+  answers.length = 0
+  ui.resetOptionsForTest()
   toasts.length = 0
   copied.length = 0
   navigations.length = 0
   scrolled.length = 0
   attach = 200
   stateStatus = 200
-  agentReply = { ok: true, message: "Queued for your coding agent.", changeId: "chg-1", outcome: "queued" }
+  agentReply = { ok: true, message: "Queued. Your agent picks this up the next time it checks for new notes.", changeId: "chg-1", outcome: "queued" }
+  chatReply = { ok: true, message: "saved", outcome: "recorded" }
   mcpStatus = { url: null, listening: false, agents: 0, waiting: 0 }
   frame(framed ? panel : null)
   context = ui.createContext(makeBridge(), { overlay: null, toolbar: null, left: null, right: null })
@@ -466,6 +506,49 @@ await check("with a panel, the brief goes into the chat as the designer's messag
   assert.equal(filed[0].body.sessionPrompt, undefined)
 })
 
+await check("a chat send registers a change: the message ends with the server's resolve note, and the items carry its id", async () => {
+  reset()
+  await attachPanel()
+  note()
+  const resolveNote = 'This is DesignLayer change chg-chat-1. When the work is done, call the DesignLayer MCP tool resolve_change with id "chg-chat-1".'
+  chatReply = { ok: true, message: "The brief is saved to the handoff file.", handoffPath: "/tmp/x.md", changeId: "chg-chat-1", outcome: "recorded", resolveNote }
+  const brief = ui.buildAnnotationBrief()
+  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await settle()
+  const [request] = posted(HOST_MESSAGES.send)
+  assert.ok(request, "the message never reached the chat")
+  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}\n\n---\n\n${resolveNote}`)
+  deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
+  const result = await sending
+  assert.equal(result.changeId, "chg-chat-1")
+  assert.equal(ui.annotations()[0].sentIn, "chg-chat-1", "the note carries no change id, so its result can never come back")
+  assert.equal(ui.annotations()[0].sentAs, 1)
+  assert.deepEqual(toasts, [["Sent to the current chat.", undefined]], "the receipt changed")
+})
+
+await check("a record that takes longer than 1.5 s does not hold the send: it goes without an id", async () => {
+  reset()
+  await attachPanel()
+  note()
+  let release
+  chatReply = new Promise((resolve) => {
+    release = () => resolve({ ok: true, message: "saved", changeId: "chg-late", outcome: "recorded", resolveNote: "late" })
+  })
+  const brief = ui.buildAnnotationBrief()
+  const started = Date.now()
+  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await new Promise((resolve) => setTimeout(resolve, 1700))
+  const [request] = posted(HOST_MESSAGES.send)
+  assert.ok(request, "the send waited on its record past 1.5 s")
+  assert.ok(Date.now() - started < 2500)
+  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}`, "a late note reached the chat")
+  deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
+  await sending
+  release()
+  assert.equal(ui.annotations()[0].sentIn, null)
+  assert.ok(ui.annotations()[0].sentAt, "the chat took it, so it is still sent")
+})
+
 await check("what the chat took is stamped sent, so the button has nothing new to offer", () => {
   // Carried over from the case above. The tab disables Send to agent on this.
   assert.equal(ui.hasUnsent(), false, "the same work would go out again as if it were new")
@@ -549,7 +632,7 @@ await check("without a panel the send goes to the queue: a new session by defaul
   assert.equal(filed.body.via, undefined)
   assert.equal(filed.body.sessionPrompt, `/goal get those done: ${brief}`)
   assert.equal(toPanel.length, 0)
-  assert.match(toasts.at(-1)[0], /^Queued for your coding agent\./)
+  assert.match(toasts.at(-1)[0], /^Queued\. Your agent picks this up the next time it checks for new notes\./)
 })
 
 await check("in a panel that may not post, the send is queued and the designer is told to paste it", async () => {
@@ -573,10 +656,10 @@ await check("in a panel that may not post, the send is queued and the designer i
   // An agent that WAS waiting has it, and the server's own words say so.
   reset()
   await attachPanel(HELLO_NO_CHAT)
-  agentReply = { ok: true, message: "Delivered to your coding agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
+  agentReply = { ok: true, message: "Delivered to your agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
   note()
   await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
-  assert.match(toasts.at(-1)[0], /^Delivered to your coding agent — it was waiting\. Also copied to the clipboard\.$/)
+  assert.match(toasts.at(-1)[0], /^Delivered to your agent — it was waiting\. Also copied to the clipboard\.$/)
 })
 
 await check("picked for the current chat, the queue is sent no session prompt: that is how it says do it here", async () => {
@@ -762,6 +845,111 @@ await check("a command that arrives before the editor has mounted is run when it
   assert.equal(ui.getState().selection[0]?.element, window.document.querySelector(".cta"))
 })
 
+// ------------------------------------------------- commands without a panel
+
+console.log("\nCommands without a panel")
+
+/** Makes the page ask mcp/status now rather than in four seconds (after the first ask has landed). */
+const recheck = async () => {
+  await settle(20)
+  window.document.dispatchEvent(new window.Event("visibilitychange"))
+  await settle(20)
+}
+const openPolls = () => polls.filter((poll) => poll.open).length
+
+await check("the page keeps a command poll open only while an agent is attached", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(20)
+  assert.equal(polls.length, 0, "the page polled with no agent attached")
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  assert.equal(openPolls(), 1, "an attached agent did not open the poll")
+  await settle(80)
+  assert.ok(polls.length >= 2, "a poll that answered was not followed by the next")
+  assert.equal(openPolls(), 1, "more than one poll was open at once")
+  mcpStatus = { ...mcpStatus, agents: 0 }
+  await recheck()
+  await settle(60)
+  assert.equal(openPolls(), 0, "the poll stayed open after the agent left")
+  assert.ok(polls.some((poll) => poll.aborted), "the open poll was not ended when the agent left")
+})
+
+await check("a command from the poll runs once, even when the panel sends it too, and is answered once", async () => {
+  reset()
+  await attachPanel()
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  const button = window.document.querySelector(".cta")
+  pollQueue.push({ id: "cmd-7", kind: "select", selector: ".cta" })
+  await settle(60)
+  command({ id: "cmd-7", kind: "select", selector: ".cta" })
+  await settle(20)
+  assert.deepEqual(scrolled, [button], "the same command ran twice")
+  assert.deepEqual(answers, [{ id: "cmd-7", result: { found: true, page: "/pricing?plan=pro" } }])
+  pollQueue.push({ id: "cmd-8", kind: "select", selector: ".missing" })
+  await settle(60)
+  assert.deepEqual(answers.at(-1), { id: "cmd-8", result: { found: false, page: "/pricing?plan=pro" } })
+})
+
+await check("a page change the agent asks for is answered, refused while edits are unsent", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  ui.recordEdit({ element: window.document.getElementById("title"), property: "color", from: "black", to: "red" })
+  pollQueue.push({ id: "cmd-9", kind: "navigate", path: "/checkout" })
+  await settle(60)
+  assert.deepEqual(answers.at(-1), { id: "cmd-9", result: { ok: false, page: "/pricing?plan=pro", reason: "unsent" } })
+  assert.equal(navigations.length, 0)
+})
+
+await check("options from the poll show on the page, and the pick is the answer", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  mcpStatus = { ...mcpStatus, agents: 1 }
+  await recheck()
+  pollQueue.push({
+    id: "cmd-10",
+    kind: "propose",
+    selector: "#title",
+    change: "chg-1-abc",
+    options: [
+      { name: "Roomy", styles: { padding: "24px" } },
+      { name: "Compact", styles: { padding: "8px" } },
+    ],
+  })
+  await settle(60)
+  const bar = window.document.querySelector(".de-agent-options")
+  assert.ok(bar, "no options bar")
+  assert.equal(ui.pendingOptions("chg-1-abc"), 2, "the change's row cannot tell options are waiting")
+  bar.querySelector('[data-de-option="1"]').click()
+  await settle(20)
+  const last = answers.at(-1)
+  assert.equal(last.id, "cmd-10")
+  assert.equal(last.result.picked, "Compact")
+  assert.deepEqual(last.result.edit.map((change) => [change.property, change.to]), [["padding", "8px"]])
+  assert.equal(ui.pendingOptions("chg-1-abc"), 0)
+})
+
+await check("the report says what is unsent, as the next brief, after a burst of changes settles", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  requests.length = 0
+  note("Make the heading larger")
+  note("Tighten the button")
+  await settle(120)
+  assert.equal(requests.filter((request) => request.url.endsWith("/host/state")).length, 0, "the unsent report did not wait for the burst to settle")
+  await settle(260)
+  const reports = requests.filter((request) => request.url.endsWith("/host/state"))
+  assert.equal(reports.length, 1, `${reports.length} reports for one burst`)
+  assert.equal(reports[0].body.unsent.count, 2)
+  assert.match(reports[0].body.unsent.brief, /### 2\./)
+  assert.match(reports[0].body.unsent.brief, /Tighten the button/)
+})
+
 // ----------------------------------------------------------- the Changes tab
 
 console.log("\nThe Changes tab")
@@ -816,6 +1004,241 @@ await check("in a panel that may not post, the button is still there and the men
   await attachPanel(HELLO_NO_CHAT)
   assert.equal(button.hidden, false, "an agent's own panel is an agent to send to, chat or no chat")
   assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "new")
+})
+
+// -------------------------------------------------------------- the host's theme
+
+console.log("\nThe host's theme")
+
+/*
+ * Journey (c), item 1: in a light agent the panel opened with a dark inspector
+ * and toolbar until the designer pressed the theme button. The panel's hello
+ * carries the host's theme; the chrome follows it while the designer has not
+ * chosen, and a choice still wins and is kept.
+ */
+const themeOf = () => window.document.documentElement.getAttribute("data-de-theme")
+
+/** The toolbar on a fresh page, with its own slot, as `index.ts` mounts it. */
+function mountToolbar() {
+  const slot = window.document.createElement("div")
+  slot.setAttribute("data-designlayer", "")
+  window.document.body.append(slot)
+  const bar = ui.createContext(makeBridge(), { overlay: null, toolbar: slot, left: null, right: null })
+  ui.installToolbar(bar)
+  const button = () => [...slot.querySelectorAll("button")].find((node) => /Switch to (light|dark) mode/.test(node.getAttribute("aria-label") ?? ""))
+  return { slot, button }
+}
+
+await check("the host's theme is read from the panel's hello, and only once the ticket checks out", async () => {
+  reset()
+  ui.host.listenForAgentHost()
+  // A ticket the server refuses: its theme is never taken, even once the
+  // check has had its turn (round 6 review S5: the case asserted before the
+  // check could run, so it passed on timing alone).
+  attach = 403
+  deliver({ ...HELLO, theme: "light" })
+  await settle()
+  assert.equal(ui.host.hostBridge().kind, "refused")
+  assert.equal(ui.host.hostTheme(), null, "a theme was taken from a panel whose ticket was refused")
+  attach = 200
+  deliver({ ...HELLO, ticket: "v1.9999999999.second.mac", theme: "light" })
+  await settle()
+  assert.equal(ui.host.hostTheme(), "light")
+  deliver({ ...HELLO, theme: "nonsense" })
+  await settle()
+  assert.equal(ui.host.hostTheme(), null, "a theme the editor has no palette for was taken")
+})
+
+await check("a refused panel's light theme leaves the chrome as it was", async () => {
+  reset()
+  window.document.documentElement.removeAttribute("data-de-theme")
+  const { slot } = mountToolbar()
+  attach = 403
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(ui.host.hostBridge().kind, "refused")
+  assert.equal(themeOf(), "dark", "a panel whose ticket was refused set the chrome's theme")
+  slot.remove()
+})
+
+await check("in a light host the chrome opens light, with no press of the theme button", async () => {
+  reset()
+  window.document.documentElement.removeAttribute("data-de-theme")
+  const { slot, button } = mountToolbar()
+  assert.equal(themeOf(), "dark", "a browser tab with no choice opens dark, as before")
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light", "the chrome stayed dark in a light host")
+  assert.equal(button().getAttribute("aria-label"), "Switch to dark mode", "the button still offers the theme the chrome was already in")
+  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the host stored a choice nobody made")
+  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), null, "following the host stored a choice nobody made")
+  // The host's own switch arrives as one more hello.
+  deliver({ ...HELLO, theme: "dark" })
+  await settle()
+  assert.equal(themeOf(), "dark", "the chrome did not follow the host's change")
+  slot.remove()
+})
+
+await check("a press of the theme button wins over the host and is kept", async () => {
+  reset()
+  const { slot, button } = mountToolbar()
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light")
+  button().click()
+  assert.equal(themeOf(), "dark")
+  // Kept for the panel: a browser tab's choice is its own (round 6 review M3).
+  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), "dark")
+  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "a press in the panel became the browser tab's choice")
+  deliver({ ...HELLO, theme: "light" })
+  await settle()
+  assert.equal(themeOf(), "dark", "the host's theme overrode the designer's choice")
+  slot.remove()
+  // The next load: the stored choice, not the host's theme.
+  ui.host.resetAgentHostForTest()
+  frame(panel)
+  const again = mountToolbar()
+  await attachPanel({ ...HELLO, ticket: "v1.9999999999.other.mac", theme: "light" })
+  assert.equal(themeOf(), "dark", "a stored choice lost to the host on the next load")
+  again.slot.remove()
+})
+
+/*
+ * Round 6 review M3: the choice was one key for the editor's origin, which a
+ * browser tab, a desk tab and an agent panel all share, so a press made once
+ * in a browser tab won in every panel for good.
+ */
+await check("a choice made in a browser tab does not stop the panel following a light host", async () => {
+  reset()
+  window.localStorage.setItem("designlayer:theme", "dark")
+  const { slot } = mountToolbar()
+  await attachPanel({ ...HELLO, theme: "light" })
+  assert.equal(themeOf(), "light", "a browser tab's old choice beat the agent's light window")
+  slot.remove()
+})
+
+await check("a plain browser tab still opens on its own stored choice", async () => {
+  reset({ framed: false })
+  window.localStorage.setItem("designlayer:theme", "light")
+  const { slot } = mountToolbar()
+  assert.equal(themeOf(), "light", "a browser tab lost the choice it had before the split")
+  window.localStorage.setItem("designlayer:theme", "dark")
+  slot.remove()
+  const again = mountToolbar()
+  assert.equal(themeOf(), "dark")
+  again.slot.remove()
+})
+
+/*
+ * Round 6 review M2: on a light Mac the desk's strip and Home turned light and
+ * every editor tab stayed dark. The desk posts its scheme
+ * (desktop/mac/shell-page.mjs, checked in desk-cases); the editor follows it
+ * while nobody chose a theme in a desk tab, by the host theme's path.
+ */
+const deskWindow = { postMessage() {} }
+function inDesk() {
+  reset({ framed: false })
+  ui.desk.resetDeskThemeForTest()
+  window.name = "designlayer-desk:1"
+  frame(deskWindow)
+}
+function leaveDesk() {
+  window.name = ""
+  ui.desk.resetDeskThemeForTest()
+  frame(null)
+}
+let followingDesk = false
+const deskSays = (theme, { source = deskWindow, origin = DESK } = {}) => {
+  if (!followingDesk) {
+    ui.desk.followDeskName()
+    followingDesk = true
+  }
+  deliver({ type: "designlayer-desk:theme", theme }, { source, origin })
+}
+
+await check("an editor in a desk tab follows the desk's light or dark, and stores nothing", async () => {
+  inDesk()
+  try {
+    const { slot, button } = mountToolbar()
+    assert.equal(themeOf(), "dark", "a desk tab opened light before the desk said anything")
+    deskSays("light")
+    assert.equal(themeOf(), "light", "the editor stayed dark under a light desk")
+    assert.equal(button().getAttribute("aria-label"), "Switch to dark mode")
+    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), null, "following the desk stored a choice")
+    assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the desk stored a choice")
+    deskSays("dark")
+    assert.equal(themeOf(), "dark", "the editor did not follow the Mac turning dark")
+    slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+await check("only the desk around the frame sets its theme: another origin or window is ignored", async () => {
+  inDesk()
+  try {
+    const { slot } = mountToolbar()
+    deskSays("light", { origin: "http://localhost:3999" })
+    assert.equal(themeOf(), "dark", "a page on another port set the editor's theme")
+    deskSays("light", { source: { postMessage() {} } })
+    assert.equal(themeOf(), "dark", "a window that does not frame the editor set its theme")
+    slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+await check("in a desk tab, a press there wins over the desk; a browser tab's choice does not", async () => {
+  inDesk()
+  try {
+    window.localStorage.setItem("designlayer:theme", "dark")
+    const first = mountToolbar()
+    deskSays("light")
+    assert.equal(themeOf(), "light", "a browser tab's choice beat the desk")
+    first.button().click()
+    assert.equal(themeOf(), "dark")
+    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), "dark", "the desk tab's choice was not kept for desk tabs")
+    deskSays("dark")
+    deskSays("light")
+    assert.equal(themeOf(), "dark", "the desk overrode a choice made in a desk tab")
+    first.slot.remove()
+    // The next load keeps it.
+    ui.desk.resetDeskThemeForTest()
+    const again = mountToolbar()
+    deskSays("light")
+    assert.equal(themeOf(), "dark", "a desk tab's stored choice lost to the desk on the next load")
+    again.slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
+/*
+ * Round 6 re-review N2: until the desk's message came, a desk tab painted the
+ * browser tab's old choice, or dark, so on a light Mac every load flashed dark.
+ * The desk frames its tabs with `color-scheme: light dark`, so the frame's own
+ * media query already reads the Mac's appearance for the first paint.
+ */
+await check("a desk tab paints the Mac's appearance before the desk speaks, not a browser tab's old choice", async () => {
+  inDesk()
+  const media = (light) => (query) => ({ matches: query === "(prefers-color-scheme: light)" ? light : false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
+  const had = Object.getOwnPropertyDescriptor(window, "matchMedia")
+  try {
+    window.localStorage.setItem("designlayer:theme", "dark")
+    Object.defineProperty(window, "matchMedia", { value: media(true), configurable: true, writable: true })
+    const first = mountToolbar()
+    assert.equal(themeOf(), "light", "a desk tab on a light Mac painted dark before the desk spoke")
+    first.slot.remove()
+    window.localStorage.setItem("designlayer:theme", "light")
+    window.matchMedia = media(false)
+    const second = mountToolbar()
+    assert.equal(themeOf(), "dark", "a desk tab on a dark Mac painted a browser tab's light choice")
+    // The desk's word still wins once it comes.
+    deskSays("light")
+    assert.equal(themeOf(), "light")
+    second.slot.remove()
+  } finally {
+    if (had) Object.defineProperty(window, "matchMedia", had)
+    else delete window.matchMedia
+    leaveDesk()
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

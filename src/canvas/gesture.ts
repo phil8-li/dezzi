@@ -168,7 +168,7 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
 
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return
-    // Spent, so the shell's Escape fallback does not also collapse the editor.
+    // Spent, so no other Escape handler (a deselect, a close) also acts on it.
     event.preventDefault()
     cancel("escape")
   }

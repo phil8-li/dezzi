@@ -6,7 +6,8 @@
  * module wires both in.
  *
  * The patches fix defects in the pinned vendor build — an unauthenticated
- * all-interfaces bind, a `content-length` + `transfer-encoding` conflict
+ * all-interfaces bind, source-writing socket verbs nothing should send, a
+ * `content-length` + `transfer-encoding` conflict
  * browsers reject, React 19's percent-encoded owner-stack paths, and a health
  * check that walks away from a dev server whose app is throwing or still
  * compiling. None of them know anything about the host app, so they ship
@@ -28,6 +29,8 @@ import {
   stripFrameBlockingResponseHeaders,
   rewriteOverlayInjection,
 } from "./board-frame.mjs"
+import { PLUGINS, hostParse } from "../server/babel.mjs"
+import { jsxSiblings } from "../server/react-source.mjs"
 import { appName, givenAppName } from "./app-name.mjs"
 import { ensureCurrentChromeBundle } from "./bundle-stamp.mjs"
 import { chooserUrlFromEnv, isLoopbackOrigin } from "./chooser-url.mjs"
@@ -45,10 +48,10 @@ import {
   packageNameOf,
 } from "./project-facts.mjs"
 import { patchProxyRetries } from "./proxy-retry.mjs"
+import { resolveEditableSource } from "./source-guard.mjs"
 import { writeFileAtomic } from "./state-dir.mjs"
 import { patchOverlay } from "./vendor-patch.mjs"
 import { deferVendorTransform } from "./vendor-lazy.mjs"
-import { installVendorServerPatch } from "./vendor-server-patch.mjs"
 // Required, not imported: an ES import of `node:http` reads its lazy getters
 // and loads undici (~8ms) on the launch path. See runtime/start-screen.mjs.
 const http = createRequire(import.meta.url)("node:http")
@@ -291,19 +294,32 @@ async function loadRoutes(config) {
  * When the start screen this editor came from already serves it ("Stay on
  * between apps"), nothing binds here; `server/mcp-control.mjs` relays instead.
  */
-async function startMcpEndpoint(config, runtime) {
+async function startMcpEndpoint(config, runtime, hubToken = null) {
   const port = typeof config.ports?.mcp === "number" ? config.ports.mcp : null
   try {
-    const [{ configureMcpControl }, { isLocalRequest }] = await Promise.all([
+    const [{ configureMcpControl }, { isLocalRequest }, { configureAgentControl, shutdownAgentControl }] = await Promise.all([
       import("../server/mcp-control.mjs"),
       import("../server/routes.mjs"),
+      import("../server/agent-control.mjs"),
     ])
+    // Where this editor's agent runs live: the start screen it came from, else
+    // here. Fixed at launch; an agent held here dies with this process, killed
+    // at once from the exit hooks (which cannot wait).
+    configureAgentControl({
+      hubUrl: runtime.chooserUrl,
+      token: hubToken,
+      projectRoot: config.projectRoot,
+    })
+    onExit(() => {
+      void shutdownAgentControl({ immediate: true })
+    })
     const control = configureMcpControl({
       port,
       // The chooser this editor came from serves the shared endpoint, when it
       // does. Read once at launch (see `runtime` in `launch`).
       hubUrl: runtime.chooserUrl,
-      token: process.env.DESIGNLAYER_MCP_TOKEN || null,
+      token: hubToken,
+      projectRoot: config.projectRoot,
       isLocalRequest,
     })
     // Bound (or relayed) before anything reads it: the route that records a
@@ -352,6 +368,209 @@ function decodeSourcePath(value) {
 }
 
 /**
+ * The vendor socket's message types that write project source.
+ *
+ * The editor sends none of them: an edit is a note for the coding agent, and
+ * DesignLayer's own writes go through its routes. But the vendor still obeys
+ * them, and the handshake guard lets a client with no Origin header through
+ * (any local process), so they were a second, unreviewed writer. Refused before
+ * the vendor's listener sees them.
+ */
+export const VENDOR_WRITE_VERBS = new Set([
+  "reorder",
+  "undo",
+  "updateProperty",
+  "updateProperties",
+  "updateText",
+  "commitBatch",
+  "revertChanges",
+])
+
+/**
+ * What a `discoverFile` component name may be before the vendor sees it: a
+ * plain identifier. The vendor puts the name first in `grep`'s argv (no `-e`,
+ * no `--`, so `-f/some/file` is an option) and pastes it unescaped into six
+ * `RegExp`s it runs synchronously on every matching line, so anything else is
+ * an injected flag or a pattern that can stall the editor. React component
+ * names are identifiers; `$` is left out because it is an anchor in both.
+ */
+const ENGINE_COMPONENT_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
+/** Longer than any real source path, short enough to bound the gate's work. */
+const MAX_ENGINE_PATH_LENGTH = 4096
+/** A generated or vendored monster is not parsed on the socket's thread. */
+const MAX_ENGINE_SOURCE_BYTES = 2_000_000
+
+function engineSourcePath(config, filePath) {
+  if (typeof filePath !== "string" || filePath.length > MAX_ENGINE_PATH_LENGTH) return null
+  return resolveEditableSource(config, decodeSourcePath(filePath))
+}
+
+/**
+ * The vendor's `fileStat` answer, through the same gate as `getSiblings`. The
+ * vendor's own gate is lexical (no deny list, no realpath), so it reported the
+ * size and time of `.env` files and of symlink targets outside the project.
+ * The editor never sends it; the answer keeps the vendor's shape anyway.
+ */
+export function statEngineSource(config, filePath) {
+  const empty = { type: "fileStatResult", filePath, mtime: 0, size: 0 }
+  try {
+    const absolute = engineSourcePath(config, filePath)
+    if (!absolute) return empty
+    const stat = fs.statSync(absolute)
+    return stat.isFile() ? { ...empty, mtime: stat.mtimeMs, size: stat.size } : empty
+  } catch {
+    return empty
+  }
+}
+
+/**
+ * A `discoverFileResult` the vendor sends back, with a path outside the
+ * editable source (a barrel's `from "../../…"` the vendor follows without a
+ * root check) turned into `null`, the vendor's own "not found".
+ */
+export function gateDiscoveredFile(config, data) {
+  if (typeof data !== "string" || !data.startsWith('{"type":"discoverFileResult"')) return data
+  try {
+    const message = JSON.parse(data)
+    if (message.filePath === null || engineSourcePath(config, message.filePath)) return data
+    return JSON.stringify({ ...message, filePath: null })
+  } catch {
+    return data
+  }
+}
+
+/**
+ * The vendor's `getSiblings` answer, from this package's own parser: the
+ * children of the JSX element opening on `parentLine` in `filePath`, or `[]`
+ * for anything that cannot be answered (a path outside the editable source,
+ * an unreadable or unparseable file, no element on that line), as the vendor
+ * answered.
+ *
+ * The vendor parsed with jscodeshift, the one thing that still loaded it.
+ * `@babel/parser` reads the same tree, and the path goes through the gate
+ * every other source route uses.
+ */
+export function readSiblings(config, filePath, parentLine) {
+  if (!Number.isInteger(parentLine) || parentLine < 1) return []
+  try {
+    const absolute = engineSourcePath(config, filePath)
+    if (!absolute) return []
+    if (fs.statSync(absolute).size > MAX_ENGINE_SOURCE_BYTES) return []
+    const source = fs.readFileSync(absolute, "utf8")
+    const ast = hostParse(config.projectRoot)(source, { sourceType: "module", plugins: PLUGINS, errorRecovery: true })
+    return jsxSiblings(ast, parentLine) ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * What happens to one message on the engine socket before the vendor sees it:
+ * `{ refuse }` for a write verb, `{ drop }` for a message the vendor's
+ * listener would throw on, `{ reply }` for `getSiblings` and `fileStat`
+ * (answered here, through the editable-source gate, synchronously, so replies
+ * keep the order the client matches them by) and for a `discoverFile` whose
+ * name is not an identifier (see ENGINE_COMPONENT_NAME), and
+ * `{ forward }` for everything else, with React 19's percent-encoded source
+ * paths decoded first — the vendor otherwise reads an encoded absolute path as
+ * relative and prepends the project root twice.
+ *
+ * The vendor reads `msg.type` outside its own try, and `fileStat` trims
+ * `msg.filePath` unchecked, so `null` or a `fileStat` without a string path
+ * threw from a socket listener: an uncaught exception that ended the editor.
+ */
+export function routeEngineMessage(config, data) {
+  let text
+  let message
+  try {
+    text = String(data)
+    message = JSON.parse(text)
+  } catch {
+    return { forward: data }
+  }
+  if (message === null) return { drop: "null message" }
+  if (typeof message !== "object") return { forward: data }
+  if (VENDOR_WRITE_VERBS.has(message.type)) return { refuse: message.type }
+  if (message.type === "getSiblings") {
+    return {
+      reply: {
+        type: "siblingsList",
+        siblings: readSiblings(config, message.filePath, message.parentLine),
+      },
+    }
+  }
+  if (message.type === "fileStat") {
+    if (typeof message.filePath !== "string") return { drop: "fileStat without a path" }
+    return { reply: statEngineSource(config, message.filePath) }
+  }
+  if (message.type === "discoverFile" && !(typeof message.componentName === "string" && ENGINE_COMPONENT_NAME.test(message.componentName))) {
+    // Answered as the vendor answers a name it cannot find, so a caller
+    // waiting on this name stops waiting now rather than at its timeout.
+    const componentName = typeof message.componentName === "string" ? message.componentName : ""
+    return { reply: { type: "discoverFileResult", componentName, filePath: null } }
+  }
+  if (!text.includes("%")) return { forward: data }
+  message.filePath = decodeSourcePath(message.filePath)
+  message.file = decodeSourcePath(message.file)
+  return { forward: Buffer.from(JSON.stringify(message)) }
+}
+
+/**
+ * Puts `routeEngineMessage` in front of the `message` listeners of every
+ * connection `WebSocketServer` accepts, which is how it reaches the vendor's:
+ * the vendor registers its listener with `ws.on("message", …)` on the socket
+ * its server hands to `connection`, and `handleUpgrade` hands it over first.
+ * Write verbs stop here, `getSiblings` and `fileStat` are answered here, the
+ * rest reach the listener with their paths decoded, and the socket's `send`
+ * gates the path in a `discoverFileResult`. Returns the removal.
+ *
+ * Per accepted socket, not on `WebSocket.prototype`: the vendor's server is the
+ * only one in the editor process, while client sockets (the library sign-in's
+ * CDP connection, server/cdp-browser.mjs) share the class and must keep their
+ * messages unparsed and unanswered.
+ */
+export function routeEngineSocket(WebSocketServer, config, { verbose = false } = {}) {
+  const originalHandleUpgrade = WebSocketServer.prototype.handleUpgrade
+  WebSocketServer.prototype.handleUpgrade = function routedEngineUpgrade(request, socket, head, callback) {
+    return originalHandleUpgrade.call(this, request, socket, head, (client, ...rest) => {
+      routeSocketMessages(client, config, verbose)
+      return callback(client, ...rest)
+    })
+  }
+  return () => {
+    WebSocketServer.prototype.handleUpgrade = originalHandleUpgrade
+  }
+}
+
+function routeSocketMessages(socket, config, verbose) {
+  const originalSend = socket.send
+  socket.send = function sendGatedEngineMessage(data, ...args) {
+    return originalSend.call(this, gateDiscoveredFile(config, data), ...args)
+  }
+  const originalOn = socket.on
+  socket.on = socket.addListener = function onRoutedEngineMessage(event, listener) {
+    if (event !== "message") return originalOn.call(this, event, listener)
+
+    return originalOn.call(this, event, function routedMessage(data, ...args) {
+      const route = routeEngineMessage(config, data)
+      if (route.refuse) {
+        if (verbose) console.warn(`[designlayer] Refused '${route.refuse}' on the engine socket: edits are notes`)
+        return
+      }
+      if (route.drop) {
+        if (verbose) console.warn(`[designlayer] Dropped a malformed engine message (${route.drop})`)
+        return
+      }
+      if (route.reply) {
+        if (this.readyState === this.OPEN) this.send(JSON.stringify(route.reply))
+        return
+      }
+      return listener.call(this, route.forward, ...args)
+    })
+  }
+}
+
+/**
  * Where this editor is, said in two places: the endpoint file inside the
  * project it edits (`<project>/.local/designlayer/endpoint.json`, read by the
  * harness and by tools that know the project), and the registry entry every
@@ -382,6 +601,7 @@ function publishEndpoint(config, runtime) {
     // Where this editor's own routes are, for the process that serves MCP and
     // asks it what is selected (server/editor-directory.mjs).
     apiPrefix: config.apiPrefix,
+    devServer: runtime.devServer ?? null,
   })
   if (!endpointPublished) {
     endpointPublished = true
@@ -435,7 +655,9 @@ function removeOwnEndpointFile(file) {
  *
  *   listening --stop message-->  closing: MCP control closed, bounded by
  *                                `shutdownMcpControl` (parked waits answered
- *                                "endpoint_closing", connections closed)
+ *                                "endpoint_closing", connections closed), and
+ *                                the agents this editor holds ended, bounded
+ *                                by `shutdownAgentControl`
  *   closing   --stop message-->  closing (ignored)
  *   closing   --closed or bound--> process.exit(0): the exit hooks withdraw
  *                                the registry entry and the endpoint file
@@ -453,8 +675,12 @@ function listenForSupervisorStop() {
   process.on("message", (message) => {
     if (message?.type !== "stop" || closing) return
     closing = true
-    import("../server/mcp-control.mjs")
-      .then(({ shutdownMcpControl }) => shutdownMcpControl())
+    // The agents this editor holds get their turn to end (cancel, then kill)
+    // while the endpoint closes; the exit hooks kill whatever is left.
+    Promise.all([
+      import("../server/mcp-control.mjs").then(({ shutdownMcpControl }) => shutdownMcpControl()),
+      import("../server/agent-control.mjs").then(({ shutdownAgentControl }) => shutdownAgentControl()),
+    ])
       .catch(() => {})
       .finally(() => process.exit(0))
   })
@@ -475,7 +701,7 @@ let stopListening = false
  * not the endpoint file: that write goes into the project folder, which is not
  * always a folder this process is allowed to write to.
  */
-export async function launch(config, { appPort, host, open, verbose = false, onReady = () => {} }) {
+export async function launch(config, { appPort, host, open, verbose = false, onReady = () => {}, devServer = null, hubToken = null }) {
   // Before `onReady` can fire: the supervisor sends its stop message only to
   // an editor that said it is ready.
   listenForSupervisorStop()
@@ -491,8 +717,8 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
   // lazily on the first request it was an uncaught throw mid-page-load.
   const patchedOverlay = patchOverlay(fs.readFileSync(vendor.overlay, "utf8"), config)
 
-  // The WebSocket patch below rewrites `WebSocket.prototype.on`, which only
-  // reaches the vendor if both resolve to the SAME `ws` instance. Resolve it
+  // The patches below rewrite `WebSocketServer.prototype.handleUpgrade`, which
+  // only reaches the vendor if both resolve to the SAME `ws` instance. Resolve it
   // through the vendor so a nested install cannot silently split them.
   let wsSpecifier = "ws"
   try {
@@ -505,8 +731,6 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
   // alongside it: neither depends on the other or on any patch below, and the
   // proxy cannot bind until both are in.
   const [wsModule, routes] = await Promise.all([import(wsSpecifier), loadRoutes(config)])
-  const WebSocket = wsModule.WebSocket ?? wsModule.default?.WebSocket ?? wsModule.default
-  if (!WebSocket?.prototype) throw new Error(`Could not load 'ws' from ${wsSpecifier}`)
   const WebSocketServer =
     wsModule.WebSocketServer ??
     wsModule.Server ??
@@ -522,7 +746,6 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
   const originalCreateServer = http.createServer
   const originalListen = net.Server.prototype.listen
   const originalWriteHead = http.ServerResponse.prototype.writeHead
-  const originalWebSocketOn = WebSocket.prototype.on
   const originalHandleUpgrade = WebSocketServer.prototype.handleUpgrade
 
   // Read once, at launch, and carried in `runtime` beside the ports: the
@@ -536,6 +759,9 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     // Set only once the MCP endpoint has actually bound, so the endpoint file
     // never advertises a URL nothing is serving.
     mcpPort: null,
+    // The dev server this process started (runtime/dev-server.mjs), named in
+    // the registry entry so a start screen can stop it after a hard kill.
+    devServer,
     chooserUrl: chooserUrlFromEnv(),
     // A Mac app installed after this launch shows up at the next one, the same
     // bargain the chooser URL makes.
@@ -557,9 +783,9 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
 
   // The vendor constructs its WebSocketServer with no `verifyClient`, and the
   // browser same-origin policy does not cover WebSockets: any page in any tab
-  // could open `ws://127.0.0.1:<wsPort>` and send `updateProperty` /
-  // `commitBatch`, which write project source. Binding to loopback does not
-  // help — the victim's own browser is on loopback.
+  // could open `ws://127.0.0.1:<wsPort>` and read project files through it.
+  // Binding to loopback does not help — the victim's own browser is on
+  // loopback. (The verbs that write source are refused outright, below.)
   //
   // The handshake is the only chokepoint the vendor leaves reachable, so the
   // origin is checked there. `undefined` passes (non-browser clients send no
@@ -580,50 +806,14 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     return originalHandleUpgrade.call(this, request, socket, head, callback)
   }
 
-  // React 19 owner stacks URL-encode spaces in absolute source paths. Normalize
-  // only path-bearing editor messages before React Rewrite applies its existing
-  // project-root validation; otherwise it treats the encoded absolute path as a
-  // relative path and prepends the workspace twice.
-  //
-  // A message with no `%` anywhere has nothing to decode, so it reaches the
-  // vendor untouched rather than paying a parse and re-serialize first — a
-  // `commitBatch` can be large, and the vendor parses it again regardless.
-  WebSocket.prototype.on = function onNormalizedEditorMessage(event, listener) {
-    if (event !== "message") {
-      return originalWebSocketOn.call(this, event, listener)
-    }
+  routeEngineSocket(WebSocketServer, config, { verbose })
 
-    return originalWebSocketOn.call(this, event, function normalizedMessage(data, ...args) {
-      const text = String(data)
-      if (!text.includes("%")) return listener.call(this, data, ...args)
-      try {
-        const message = JSON.parse(text)
-        if (message && typeof message === "object") {
-          message.filePath = decodeSourcePath(message.filePath)
-          message.file = decodeSourcePath(message.file)
-          if (Array.isArray(message.operations)) {
-            message.operations = message.operations.map((operation) => ({
-              ...operation,
-              file: decodeSourcePath(operation?.file),
-            }))
-          }
-          data = Buffer.from(JSON.stringify(message))
-        }
-      } catch {
-        // Non-JSON WebSocket traffic is unrelated to editor source operations.
-      }
-
-      return listener.call(this, data, ...args)
-    })
-  }
-
-  // Two elements edited in one commit must each keep their own updates (see
-  // vendor-server-patch.mjs). Before anything imports the vendor's batch writer.
-  installVendorServerPatch()
-
-  // jscodeshift loads on the first write instead of with the vendor (see
-  // vendor-lazy.mjs) — installed before anything imports the vendor's
-  // transform, and removed once the vendor has loaded.
+  // The vendor's `transform.js` imports jscodeshift, and nothing calls it any
+  // more: `getSiblings` is answered above and the write verbs are refused. The
+  // stand-in (see vendor-lazy.mjs) keeps it from loading with the vendor; it
+  // stays installed as the vendor's dependency until the vendor itself goes.
+  // Installed before anything imports the vendor's transform, and removed once
+  // the vendor has loaded.
   const releaseTransformHook = deferVendorTransform(vendor.entry)
 
   // The published proxy buffers Next's streamed HTML, sets Content-Length, but
@@ -708,7 +898,9 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
           // names the ports by counting `http.Server`s, so a third server bound
           // before the proxy would be recorded as the proxy and the editor would
           // open on an MCP endpoint. By this line both numbers are already taken.
-          void startMcpEndpoint(config, runtime)
+          // The token is an argument, never in `runtime` (the prelude reads
+          // that) nor in process.env (see takeHubToken in cli.mjs).
+          void startMcpEndpoint(config, runtime, hubToken)
           // Both ports are in the prelude now, so the body the first page will
           // ask for is final: build and compress it while nobody is waiting —
           // which is a beat from now, not this instant, when the readiness

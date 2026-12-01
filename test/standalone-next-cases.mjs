@@ -87,13 +87,20 @@ async function waitFor(url, timeoutMs = 30_000) {
   throw lastError ?? new Error(`Timed out waiting for ${url}`)
 }
 
-async function commitClass(wsPort, file, source) {
+/**
+ * The engine socket refuses the vendor's source writes: a `commitBatch` gets no
+ * answer and the file keeps its bytes. A `ping` sent after it is answered, so
+ * the socket was alive and read past the refused message; the grace period
+ * after the `pong` covers the vendor's queued (asynchronous) writer.
+ */
+async function refusesCommit(wsPort, file, source) {
   const lines = source.split("\n")
   const index = lines.findIndex((line) => line.includes("<section"))
   assert.notEqual(index, -1)
   const socket = new WebSocket(`ws://127.0.0.1:${wsPort}`)
-  const message = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Source write timed out")), 5_000)
+  const seen = []
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("No pong from the engine socket")), 5_000)
     socket.on("open", () => {
       socket.send(JSON.stringify({
         type: "commitBatch",
@@ -107,18 +114,21 @@ async function commitClass(wsPort, file, source) {
           updates: [{ tailwindPrefix: "p", tailwindToken: "6", value: "24px" }],
         }],
       }))
+      socket.send(JSON.stringify({ type: "ping" }))
     })
     socket.on("message", (data) => {
       const next = JSON.parse(String(data))
-      if (next.type !== "commitBatchComplete") return
+      seen.push(next.type)
+      if (next.type !== "pong") return
       clearTimeout(timer)
-      resolve(next)
+      resolve()
     })
     socket.on("error", reject)
   })
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
   socket.close()
-  assert.equal(message.success, true, JSON.stringify(message))
-  assert.match(fs.readFileSync(file, "utf8"), /bg-slate-900 p-6/)
+  assert.ok(!seen.includes("commitBatchComplete"), `the vendor answered the write: ${seen.join(", ")}`)
+  assert.equal(fs.readFileSync(file, "utf8"), source, "the refused commit changed the file")
 }
 
 async function verifyRouter(name, sourceFile) {
@@ -146,11 +156,11 @@ async function verifyRouter(name, sourceFile) {
     const file = path.join(fixture, sourceFile)
     const original = fs.readFileSync(file, "utf8")
     try {
-      await commitClass(wsPort, file, original)
+      await refusesCommit(wsPort, file, original)
     } finally {
       fs.writeFileSync(file, original)
     }
-    console.log(`ok   ${name}: isolated proxy and source write`)
+    console.log(`ok   ${name}: isolated proxy, source write refused`)
   } catch (error) {
     const output = [next.output, editor?.output].filter(Boolean).join("\n")
     throw new Error(`${error instanceof Error ? error.message : error}\n${output}`)

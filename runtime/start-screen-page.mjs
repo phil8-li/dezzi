@@ -43,6 +43,13 @@ const el = {
   current: $("current"), currentName: $("current-name"), editors: $("editors"),
   currentChange: $("current-change"),
   chooseTitle: $("choose-title"), stopped: $("stopped"),
+  recentSection: $("recent-section"), recent: $("recent"), recentAll: $("recent-all"),
+  archivedSection: $("archived-section"), archivedToggle: $("archived-toggle"),
+  archivedCount: $("archived-count"), archived: $("archived"),
+  agentsSection: $("agents-section"), agentsToggle: $("agents-toggle"), agentsCount: $("agents-count"),
+  agentsBody: $("agents-body"), agents: $("agents"), agentsError: $("agents-error"), agentsNotes: $("agents-notes"),
+  agentsStatus: $("agents-status"),
+  menu: $("row-menu"), toast: $("toast"),
 }
 
 /*
@@ -57,6 +64,15 @@ const FOLDER_HELP = el.folderHelp.textContent
 const WAITING_NOTE = el.waitingNote.textContent
 
 let apps = []      // written only by setApps
+// Prototypes edited before that are not running now, newest first, and the
+// archived ones (runtime/prototypes.mjs). Written only by setLists.
+let recent = []
+let archived = []
+// Every recent row, past the first few. Not kept: a reload starts short again.
+let recentAll = false
+// The row the person (or boot) chose, by prototype key. Two rows can share a
+// port (a stopped prototype and another folder's), so the port alone cannot say.
+let chosenKey = null
 let root = null   // { path, info } — the folder the editor will write source into
 let devScript = null
 // A Start's request is in flight: the button is disabled for it.
@@ -120,6 +136,7 @@ function setFace(next) {
   el.current.hidden = next !== "card"
   el.waiting.hidden = next !== "waiting" && next !== "lost"
   el.progress.classList.toggle("progress--stalled", next === "lost")
+  paintAgentsSection()
 }
 
 /*
@@ -374,19 +391,39 @@ function hintFor(app) {
   return "Runs npm run " + devScript + ", then opens the editor."
 }
 
+/*
+ * Which row the fields describe: the row chosen, while the address is still on
+ * its port, else the running app on the typed port.
+ */
+function checkedItem() {
+  const port = portOf(el.url.value.trim())
+  if (port === null) return null
+  const items = [...el.apps.children, ...el.recent.children]
+  if (chosenKey !== null) {
+    const chosen = items.find((item) => item.dataset.key === chosenKey && Number(item.dataset.port) === port)
+    if (chosen) return chosen
+  }
+  return [...el.apps.children].find((item) => Number(item.dataset.port) === port) ?? null
+}
+
 function render() {
   const app = matchedApp()
-  for (const row of el.apps.children) {
-    const checked = app !== null && Number(row.dataset.port) === app.port
-    row.setAttribute("aria-checked", String(checked))
-    // Roving tabindex: the group is ONE tab stop, not one per detected app, and
-    // the stop is on the chosen row so Tab lands where the eye already is.
-    row.tabIndex = checked ? 0 : -1
-  }
-  // Nothing checked yet — the first row still has to be reachable, or the group
-  // is a set of controls Tab cannot get into at all.
-  if (el.apps.children.length && !el.apps.querySelector('[aria-checked="true"]')) {
-    el.apps.children[0].tabIndex = 0
+  const checkedOne = checkedItem()
+  for (const list of [el.apps, el.recent]) {
+    const rows = [...list.children]
+    for (const item of rows) {
+      const row = item.querySelector(".app")
+      const checked = item === checkedOne
+      row.setAttribute("aria-checked", String(checked))
+      // Roving tabindex: the group is ONE tab stop, not one per detected app, and
+      // the stop is on the chosen row so Tab lands where the eye already is.
+      row.tabIndex = checked ? 0 : -1
+    }
+    // Nothing checked yet — the first row still has to be reachable, or the group
+    // is a set of controls Tab cannot get into at all.
+    if (rows.length && !list.querySelector('[aria-checked="true"]')) {
+      rows[0].querySelector(".app").tabIndex = 0
+    }
   }
   // The field is never written from here — it is the one control the user types
   // into, and render() runs on every keystroke.
@@ -482,12 +519,295 @@ function adoptProject(token, project) {
 
 /*
  * The one writer of the list of running apps: the rows, and whether the
- * screen offers the list as the first of two ways in (\`.has-apps\`).
+ * screen offers the lists as the first of two ways in (\`.has-apps\`).
  */
 function setApps(list) {
   apps = list
-  el.apps.replaceChildren(...apps.map(appRow))
-  el.form.classList.toggle("has-apps", apps.length > 0)
+  el.apps.replaceChildren(...apps.map((app) => appRow(app, "running")))
+  el.form.classList.toggle("has-apps", apps.length > 0 || recent.length > 0)
+}
+
+/** How many recent rows show before Show all. */
+const RECENT_SHOWN = 6
+
+/*
+ * The one writer of Recent and Archived. Archived opens and closes for the
+ * session (\`ARCHIVED_OPEN\`), and arrives closed: it is the drawer things are
+ * put away in, never the task.
+ */
+function setLists(nextRecent, nextArchived) {
+  recent = nextRecent
+  archived = nextArchived
+  const shown = recentAll ? recent : recent.slice(0, RECENT_SHOWN)
+  el.recent.replaceChildren(...shown.map((app) => appRow(app, "recent")))
+  el.recentSection.hidden = recent.length === 0
+  el.recentAll.hidden = shown.length === recent.length
+  el.recentAll.setAttribute("aria-label", "Show all " + recent.length + " recent apps")
+  el.archivedSection.hidden = archived.length === 0
+  el.archivedCount.textContent = String(archived.length)
+  el.archived.replaceChildren(...archived.map(archivedRow))
+  showArchived(archived.length > 0 && archivedOpen())
+  el.form.classList.toggle("has-apps", apps.length > 0 || recent.length > 0)
+}
+
+const ARCHIVED_OPEN = "designlayer.start.archived-open"
+function archivedOpen() {
+  try {
+    return sessionStorage.getItem(ARCHIVED_OPEN) === "1"
+  } catch {
+    return false
+  }
+}
+function showArchived(open) {
+  el.archived.hidden = !open
+  el.archivedToggle.setAttribute("aria-expanded", String(open))
+}
+el.archivedToggle.addEventListener("click", () => {
+  const open = el.archived.hidden
+  try {
+    sessionStorage.setItem(ARCHIVED_OPEN, open ? "1" : "0")
+  } catch {
+    /* a closed drawer next time is all this costs */
+  }
+  showArchived(open)
+})
+el.recentAll.addEventListener("click", () => {
+  recentAll = true
+  // The first row Show all revealed takes focus, since the control is gone.
+  const first = el.recent.children[RECENT_SHOWN]
+  setLists(recent, archived)
+  render()
+  const next = el.recent.children[RECENT_SHOWN]
+  if (next) next.querySelector(".app").focus()
+  else if (first) first.querySelector(".app").focus()
+})
+
+/*
+ * AGENTS: the local CLI agents DesignLayer may start for Send to agent
+ * (runtime/agent-catalog.mjs), from GET /api/agents. A disclosure built as
+ * Archived apps is: closed on arrival, open or closed for the session, its
+ * count the connected agents so a closed section still says something. It is
+ * not a list of apps, so it stands after the form. The server answered no
+ * agent, a 404 from an older server, or no answer: no section, and no error.
+ *
+ * A row is only for an agent the designer can act on: a name, one state word
+ * and its button, Connect or Disconnect. An agent that is not installed, or
+ * needs its adapter, never changes from here, so it has no row: those facts
+ * are lines under the list (\`paintAgentsSection\`). A press is one POST; the
+ * row is patched in place from the answer, so focus stays on the button. A
+ * connect can take 15 s: the row says Checking… meanwhile, and its button
+ * keeps focus and its Tab stop but takes no second press (aria-disabled and a
+ * guard, never disabled). Each button is described by its row's state word,
+ * so focus on a checking row says Checking…; the section's status node says
+ * a check start and a success (a failure is said by the error line).
+ *
+ * A failed press puts the server's sentence in the section's one error line,
+ * which remembers what it is about (\`agentsErrorAbout\`) and goes when that is
+ * gone: at the next press, when the section closes, when a read shows that
+ * agent in another state or not at all, and, for lost contact, when a read
+ * answers again.
+ */
+const AGENT_WORDS = { connected: "Connected", off: "Not connected" }
+const AGENT_ACTIONS = { connected: "Disconnect", off: "Connect" }
+const AGENTS_OPEN = "designlayer.start.agents-open"
+// Every agent the server listed, in its order; written by setAgents and by a press's answer.
+let agents = []
+// Has GET /api/agents ever answered with a list: until then a failure hides the section.
+let agentsLoaded = false
+// Ids whose POST is out, and of those the connects (the rows that say Checking…).
+const agentBusy = new Set()
+const agentChecking = new Set()
+// What the error line is about: null, { lost: true }, or { id, state } (the
+// agent's state when the line was written).
+let agentsErrorAbout = null
+// Which GET is the latest. A press's answer takes the next number too, so a
+// list asked for before the answer cannot land after it and undo it.
+let agentsAsk = 0
+
+function agentsOpen() {
+  try {
+    return sessionStorage.getItem(AGENTS_OPEN) === "1"
+  } catch {
+    return false
+  }
+}
+function showAgents(open) {
+  el.agentsBody.hidden = !open
+  el.agentsToggle.setAttribute("aria-expanded", String(open))
+}
+function setAgentsError(message, about) {
+  show(el.agentsError, message)
+  agentsErrorAbout = message === "" ? null : about
+}
+/** Said once by the status node: its text is replaced, never added to. */
+function sayAgents(message) {
+  el.agentsStatus.textContent = message
+}
+el.agentsToggle.addEventListener("click", () => {
+  const open = el.agentsBody.hidden
+  // Closed, the section's failure is over: nothing under it is on screen.
+  if (!open) setAgentsError("", null)
+  try {
+    sessionStorage.setItem(AGENTS_OPEN, open ? "1" : "0")
+  } catch {
+    /* a closed section next time is all this costs */
+  }
+  showAgents(open)
+  if (open) refreshAgents()
+})
+
+/** The section's own parts besides the rows: shown or not, the count, the notes. */
+function paintAgentsSection() {
+  el.agentsSection.hidden = face !== "chooser" || agents.length === 0
+  el.agents.hidden = el.agents.children.length === 0
+  const connected = agents.filter((agent) => agent.state === "connected").length
+  el.agentsCount.textContent = connected + " connected"
+  // An agent whose adapter is missing says how to install it, as text that
+  // can be selected and copied: the command is the whole answer.
+  const notes = agents.filter((agent) => agent.state === "adapter" && agent.needs && agent.needs.package).map((agent) => {
+    const note = document.createElement("p")
+    note.className = "note agent-note"
+    const command = document.createElement("code")
+    command.textContent = "npm install -g " + agent.needs.package
+    note.append(agent.name + " needs its adapter: ", command)
+    return note
+  })
+  // The agents not on this Mac, together in one line.
+  const missing = agents.filter((agent) => agent.state === "missing").map((agent) => agent.name)
+  if (missing.length) {
+    const line = document.createElement("p")
+    line.className = "note"
+    line.textContent = "Not installed on this Mac: " + missing.join(", ") + "."
+    notes.push(line)
+  }
+  el.agentsNotes.replaceChildren(...notes)
+  el.agentsNotes.hidden = notes.length === 0
+}
+
+function agentRow(agent) {
+  const item = document.createElement("li")
+  item.className = "agent-item"
+  item.dataset.id = agent.id
+  const name = document.createElement("span")
+  name.className = "agent-name"
+  const word = document.createElement("span")
+  word.className = "agent-state"
+  word.id = "agent-state-" + agent.id
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = "row-action"
+  button.setAttribute("aria-describedby", word.id)
+  button.addEventListener("click", () => pressAgent(item.dataset.id))
+  item.append(name, word, button)
+  paintAgentRow(item, agent)
+  return item
+}
+
+function paintAgentRow(item, agent) {
+  const checking = agentChecking.has(agent.id)
+  if (checking) item.setAttribute("aria-busy", "true")
+  else item.removeAttribute("aria-busy")
+  item.querySelector(".agent-name").textContent = agent.name
+  const word = item.querySelector(".agent-state")
+  word.textContent = checking ? "Checking…" : AGENT_WORDS[agent.state]
+  // The version is a quiet fact, there for whoever hovers the word.
+  if (agent.version && !checking) word.title = agent.name + " " + agent.version
+  else word.removeAttribute("title")
+  const button = item.querySelector("button")
+  button.textContent = AGENT_ACTIONS[agent.state]
+  button.setAttribute("aria-label", AGENT_ACTIONS[agent.state] + " " + agent.name)
+  if (agentBusy.has(agent.id)) button.setAttribute("aria-disabled", "true")
+  else button.removeAttribute("aria-disabled")
+}
+
+const agentItem = (id) => [...el.agents.children].find((item) => item.dataset.id === id) ?? null
+
+/*
+ * The one writer of the rows. The same rows in the same order are patched
+ * where they are, so a refresh moves no focus and closes nothing; otherwise
+ * they are drawn again and focus goes back to the button it was on. A row
+ * whose button had focus and that is gone hands focus to the section's
+ * control rather than to the page.
+ */
+function drawAgentRows() {
+  const rows = agents.filter((agent) => AGENT_ACTIONS[agent.state])
+  const items = [...el.agents.children]
+  const same = items.length === rows.length && rows.every((agent, index) => items[index].dataset.id === agent.id)
+  if (same) rows.forEach((agent, index) => paintAgentRow(items[index], agent))
+  else {
+    const focused = el.agents.contains(document.activeElement) ? document.activeElement.closest(".agent-item") : null
+    el.agents.replaceChildren(...rows.map(agentRow))
+    if (focused) {
+      const again = agentItem(focused.dataset.id)
+      if (again) again.querySelector("button").focus()
+      else el.agentsToggle.focus()
+    }
+  }
+  paintAgentsSection()
+}
+
+/** A row whose press is out keeps what it shows; the press's answer patches it. */
+function setAgents(list) {
+  const fresh = list.filter((agent) => agent && typeof agent.id === "string" && typeof agent.name === "string")
+  agents = fresh.map((agent) => (agentBusy.has(agent.id) ? agents.find((old) => old.id === agent.id) ?? agent : agent))
+  drawAgentRows()
+}
+
+/** The list again, from the server. Read at boot, on opening, and with the lists' refresh. */
+async function refreshAgents() {
+  const ask = ++agentsAsk
+  const response = await fetch("/api/agents", { cache: "no-store" }).catch(() => null)
+  const data = response && response.ok ? await response.json().catch(() => null) : null
+  if (ask !== agentsAsk) return
+  // A failed read after a good one keeps the rows on screen: a refresh never
+  // takes the section away from someone using it.
+  if (!data || !Array.isArray(data.agents)) return
+  const first = !agentsLoaded
+  agentsLoaded = true
+  // The error line goes once the read shows its cause is gone.
+  const about = agentsErrorAbout
+  if (about) {
+    const now = about.lost ? null : data.agents.find((agent) => agent && agent.id === about.id)
+    if (about.lost || !now || now.state !== about.state) setAgentsError("", null)
+  }
+  setAgents(data.agents)
+  if (first) showAgents(agentsOpen())
+}
+
+async function pressAgent(id) {
+  const before = agents.find((agent) => agent.id === id)
+  if (!before || agentBusy.has(id) || !AGENT_ACTIONS[before.state]) return
+  const connected = before.state !== "connected"
+  // A new press starts over: the last failure is about another moment.
+  setAgentsError("", null)
+  agentBusy.add(id)
+  if (connected) {
+    agentChecking.add(id)
+    sayAgents("Checking " + before.name + "…")
+  } else sayAgents("")
+  const item = agentItem(id)
+  if (item) paintAgentRow(item, before)
+  const response = await fetch("/api/agents", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, connected }),
+  }).catch(() => null)
+  const data = response ? await response.json().catch(() => null) : null
+  agentBusy.delete(id)
+  agentChecking.delete(id)
+  agentsAsk += 1
+  // The server's row wins, whatever the status; with none, what it was. A row
+  // that says the agent is gone (a 409 after an uninstall) leaves the list.
+  const row = data && data.agent && data.agent.id === id ? data.agent : before
+  agents = agents.map((agent) => (agent.id === id ? row : agent))
+  drawAgentRows()
+  // A failure is said by the error line (role="alert"), so the status node is quiet.
+  if (response && response.ok) sayAgents(row.name + (connected ? " connected." : " disconnected."))
+  else sayAgents("")
+  if (!response) setAgentsError(LOST_CONTACT, { lost: true })
+  else if (!response.ok) {
+    setAgentsError((data && data.error) || "Something went wrong (HTTP " + response.status + "). Reload this page and try again.", { id, state: row.state })
+  }
 }
 
 /*
@@ -501,11 +821,20 @@ function setApps(list) {
  *
  * It stays a \`<button>\` element under the role so the press, the focus ring and
  * the disabled handling all remain the platform's.
+ *
+ * Beside it, never inside it (a button cannot hold a button), sits the row's
+ * More button. The item around the two takes the click, so a press anywhere on
+ * the row but More chooses it.
  */
-function appRow(app) {
+function appRow(app, kind) {
+  const item = document.createElement("div")
+  item.className = "app-item"
+  item.dataset.port = String(app.port)
+  item.dataset.key = app.key || ""
   const row = document.createElement("button")
   row.type = "button"
   row.className = "app"
+  // On the radio too, so the checked row says its own port.
   row.dataset.port = String(app.port)
   row.setAttribute("role", "radio")
   row.setAttribute("aria-checked", "false")
@@ -558,10 +887,620 @@ function appRow(app) {
     open.textContent = "Editing"
     row.append(open)
   }
+  /*
+   * A recent row is not running: Start on it starts its dev server, which no
+   * running row does. The Recent heading says it once for the eye ("Not
+   * running now"); six rows repeating it was noise. The row still says it to a
+   * screen reader, in its accessible name, because a reader that lands on one
+   * row with arrow keys may never hear the heading.
+   */
+  if (kind === "recent") {
+    const idle = document.createElement("span")
+    idle.className = "sr-only"
+    idle.textContent = ", not running"
+    row.append(idle)
+  }
   row.append(port)
-  row.addEventListener("click", () => chooseApp(app))
-  return row
+  item.append(row, moreButton(app))
+  item.addEventListener("click", (event) => {
+    if (event.target.closest(".app-more, .app-rename")) return
+    chooseApp(app)
+  })
+  return item
 }
+
+/*
+ * THE ROW'S ACTIONS, one More button per row. A list, so a later change adds
+ * Duplicate as one more entry here. \`enabled\` keeps an action that cannot
+ * apply to a row in its place, disabled, rather than gone. Rename app… is only in
+ * the Mac app: the desk keeps app names (desktop/mac/desk-server.mjs), so a
+ * browser tab has nowhere to put one.
+ */
+const ROW_ACTIONS = [
+  ...(IN_DESK
+    ? [{ id: "rename", label: "Rename app…", enabled: (app) => Boolean(app.key && app.projectRoot), run: (app) => renameApp(app) }]
+    : []),
+  {
+    id: "archive",
+    // The tab menu's label too: the two menus name the pair the same way.
+    label: "Archive app",
+    // A prototype is a folder and a port; an app whose folder nobody can work
+    // out is not one, so there is nothing to put away.
+    enabled: (app) => Boolean(app.key && app.projectRoot),
+    run: (app) => archiveApp(app),
+  },
+]
+
+const SVG = "http://www.w3.org/2000/svg"
+/** Phosphor's DotsThree, regular, the More glyph every surface of the product uses. */
+function dotsIcon() {
+  const svg = document.createElementNS(SVG, "svg")
+  svg.setAttribute("viewBox", "0 0 256 256")
+  svg.setAttribute("width", "16")
+  svg.setAttribute("height", "16")
+  svg.setAttribute("aria-hidden", "true")
+  svg.setAttribute("fill", "currentColor")
+  for (const cx of [60, 128, 196]) {
+    const dot = document.createElementNS(SVG, "circle")
+    dot.setAttribute("cx", String(cx))
+    dot.setAttribute("cy", "128")
+    dot.setAttribute("r", "16")
+    svg.append(dot)
+  }
+  return svg
+}
+
+function moreButton(app) {
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = "app-more"
+  button.setAttribute("aria-label", "More actions for " + appName(app))
+  button.setAttribute("aria-haspopup", "menu")
+  button.setAttribute("aria-expanded", "false")
+  button.append(dotsIcon())
+  button.addEventListener("click", (event) => {
+    event.stopPropagation()
+    if (menuFor === button) closeMenu(true)
+    else openMenu(button, app)
+  })
+  button.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+    event.preventDefault()
+    openMenu(button, app, event.key === "ArrowUp" ? -1 : 0)
+  })
+  return button
+}
+
+/*
+ * THE MENU. One element for every row, placed in the card rather than in the
+ * row: the lists scroll, and a menu inside a scroller is cut off at its edge.
+ * It opens under its button, end-aligned to it, and above it when there is no
+ * room under it inside the card. A press outside, Escape, Tab or a scroll
+ * closes it; a resize moves it with its button.
+ */
+let menuFor = null
+function openMenu(button, app, focusIndex = 0) {
+  closeMenu(false)
+  menuFor = button
+  button.setAttribute("aria-expanded", "true")
+  el.menu.setAttribute("aria-label", "Actions for " + appName(app))
+  el.menu.replaceChildren(
+    ...ROW_ACTIONS.map((action) => {
+      const item = document.createElement("button")
+      item.type = "button"
+      item.className = "menu-item"
+      item.setAttribute("role", "menuitem")
+      item.tabIndex = -1
+      item.dataset.action = action.id
+      item.textContent = action.label
+      if (!action.enabled(app)) item.setAttribute("aria-disabled", "true")
+      item.addEventListener("click", () => {
+        if (item.getAttribute("aria-disabled") === "true") return
+        closeMenu(true)
+        action.run(app)
+      })
+      return item
+    })
+  )
+  el.menu.hidden = false
+  placeMenu(button)
+  const items = [...el.menu.children]
+  const target = items[(focusIndex + items.length) % items.length]
+  if (target) target.focus()
+}
+
+function placeMenu(button) {
+  const card = main.getBoundingClientRect()
+  const at = button.getBoundingClientRect()
+  const width = el.menu.offsetWidth
+  const height = el.menu.offsetHeight
+  const gap = 4
+  const inset = 8
+  const left = Math.max(inset, Math.min(at.right - card.left - width, card.width - width - inset))
+  let top = at.bottom - card.top + gap
+  if (top + height > card.height - inset) top = at.top - card.top - gap - height
+  el.menu.style.left = left + "px"
+  el.menu.style.top = Math.max(inset, top) + "px"
+}
+
+function closeMenu(restoreFocus) {
+  if (!menuFor) return
+  const button = menuFor
+  menuFor = null
+  el.menu.hidden = true
+  el.menu.replaceChildren()
+  button.setAttribute("aria-expanded", "false")
+  if (restoreFocus && button.isConnected) button.focus()
+}
+
+el.menu.addEventListener("keydown", (event) => {
+  const items = [...el.menu.children]
+  const from = items.indexOf(document.activeElement)
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+  if (step !== undefined) {
+    event.preventDefault()
+    items[(from + step + items.length) % items.length].focus()
+  } else if (event.key === "Home" || event.key === "End") {
+    event.preventDefault()
+    items[event.key === "Home" ? 0 : items.length - 1].focus()
+  } else if (event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    closeMenu(true)
+  } else if (event.key === "Tab") {
+    // Back on its button, so the browser's own Tab carries on from there.
+    closeMenu(true)
+  }
+})
+document.addEventListener("pointerdown", (event) => {
+  if (!menuFor || el.menu.contains(event.target) || menuFor.contains(event.target)) return
+  closeMenu(false)
+})
+for (const list of [el.apps, el.recent]) list.addEventListener("scroll", () => closeMenu(false))
+// A resize moves the card under the menu, so the menu follows its button.
+window.addEventListener("resize", () => {
+  if (menuFor) placeMenu(menuFor)
+})
+
+/*
+ * An archived app's row: its name, its port, and Restore. Not a radio: an
+ * archived app is put away, and choosing it is restoring it first.
+ */
+function archivedRow(app) {
+  const item = document.createElement("li")
+  item.className = "archived-item"
+  item.dataset.key = app.key
+  const name = document.createElement("span")
+  name.className = "app-name"
+  name.textContent = appName(app)
+  name.title = appName(app)
+  item.append(name)
+  /*
+   * One quiet word before the port, where the row says what is true of it
+   * now. No line under the name: list rows carry none. Still running: the
+   * archive could not stop an editor or dev server something else keeps up
+   * (a terminal, a task, another DesignLayer); the port beside it says where,
+   * so the word names no cause it cannot know.
+   */
+  const state = app.missing ? "Folder missing" : app.running ? "Still running" : null
+  if (state) {
+    const word = document.createElement("span")
+    word.className = "app-idle"
+    word.textContent = state
+    item.append(word)
+  }
+  const port = document.createElement("span")
+  port.className = "app-port"
+  port.textContent = ":" + app.port
+  // In the trailing slot every row reserves (a running row's More sits
+  // there), so this row's port lines up with the ports above it.
+  const restore = document.createElement("button")
+  restore.type = "button"
+  restore.className = "row-restore"
+  restore.textContent = "Restore"
+  restore.setAttribute("aria-label", "Restore " + appName(app))
+  restore.addEventListener("click", () => restoreApp(app, null, restore))
+  item.append(port, restore)
+  return item
+}
+
+/** POSTs JSON to this screen: the answer, or \`{ error }\` with the sentence to show. */
+async function post(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }).catch(() => null)
+  if (!response) return { error: LOST_CONTACT }
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    return { error: (data && data.error) || "Something went wrong (HTTP " + response.status + "). Reload this page and try again." }
+  }
+  return data || {}
+}
+
+/** Every row on the two lists, in reading order: \`[{ app, kind, item }]\`. */
+function listedRows() {
+  const pair = (node, kind, list) => [...node.children].map((item, index) => ({ app: list[index], kind, item }))
+  return [...pair(el.apps, "running", apps), ...pair(el.recent, "recent", recent)]
+}
+
+/*
+ * ARCHIVE acts at once, with no confirmation: it is undone from the toast, and
+ * Restore in Archived undoes it later. The row leaves both lists, the choice
+ * moves to the next row when it was on this one, and focus goes to that row's
+ * More button, the control the person was using.
+ */
+async function archiveApp(app) {
+  const rows = listedRows()
+  const at = rows.findIndex((row) => row.app === app)
+  if (at === -1) return
+  const wasChosen = rows[at].item.querySelector(".app").getAttribute("aria-checked") === "true"
+  const data = await post("/api/prototypes/archive", { key: app.key })
+  if (data.error) {
+    showToast(data.error)
+    return
+  }
+  // The next row on the same list, else the one before it, else any row left.
+  const sameList = (row) => row && row.kind === rows[at].kind
+  const next = sameList(rows[at + 1]) ? rows[at + 1] : sameList(rows[at - 1]) ? rows[at - 1] : rows.find((row, index) => index !== at) ?? null
+  setApps(apps.filter((other) => other.key !== app.key))
+  setLists(
+    recent.filter((other) => other.key !== app.key),
+    [{ ...app, editor: null, archivedAt: Date.now() }, ...archived.filter((other) => other.key !== app.key)]
+  )
+  if (!apps.length) show(el.appsNote, "No dev server is running.")
+  if (wasChosen) {
+    if (next) chooseApp(next.app)
+    else forgetChoice()
+  }
+  render()
+  const landing = next && [...listedRows()].find((row) => row.app === next.app)
+  if (landing) landing.item.querySelector(".app-more").focus()
+  else el.url.focus()
+  const name = data.name || appName(app)
+  const reopen = data.stopped ? data.editor : null
+  showToast("Archived " + name + ".", { label: "Undo", name, run: () => restoreApp(app, reopen) })
+  // Only the server knows whether the app still answers on its port (an
+  // editor this screen did not start keeps it up), and the archived row must
+  // say Still running now, at the moment the person believes it stopped.
+  await refreshLists()
+}
+
+/*
+ * RENAME, in the Mac app: the row's name turns into a field in place, as a
+ * tab's name does. Enter or a click elsewhere saves, Escape lets it go, and
+ * an empty name, or the folder's own, gives the row its folder name back. The
+ * desk keeps the name, as it keeps a tab's (designlayer-desk:rename), so the
+ * tab strip, the editor and the brief follow; this row shows it at once. The
+ * field lies over the name rather than in it: the row is a button, and a
+ * field inside a button takes neither clicks nor spaces as a field should.
+ */
+function renameApp(app) {
+  const row = listedRows().find((entry) => entry.app === app)
+  const target = deskOrigin()
+  if (!row || !target) return
+  const name = row.item.querySelector(".app-name")
+  const at = name.getBoundingClientRect()
+  const base = row.item.getBoundingClientRect()
+  const field = document.createElement("input")
+  field.className = "app-rename"
+  field.value = appName(app)
+  field.maxLength = 80
+  field.spellcheck = false
+  field.placeholder = folderOf(app) || ""
+  field.setAttribute("aria-label", "App name")
+  field.style.left = at.left - base.left - 5 + "px"
+  field.style.top = at.top - base.top + at.height / 2 - 12 + "px"
+  field.style.width = at.width + 10 + "px"
+  let done = false
+  const finish = (save) => {
+    if (done) return
+    done = true
+    const hadFocus = document.activeElement === field
+    field.remove()
+    name.classList.remove("renaming")
+    if (save) {
+      const value = field.value.trim().slice(0, 80)
+      const folder = folderOf(app)
+      const given = value && value !== folder ? value : null
+      if (given !== (app.givenName || null)) {
+        // The line under the list names the app the screen picked through the
+        // same label; it kept the old name after a rename while the row
+        // showed the new one.
+        const picked = "Picked " + appLabel(app) + " for you."
+        app.givenName = given
+        if (el.appsNote.textContent === picked) show(el.appsNote, "Picked " + appLabel(app) + " for you.")
+        // Under the row's own folder spelling, the one this screen reads names
+        // back with (givenAppName) and the editor registry gives its tab; the
+        // key is the real folder, which differs for a folder reached by a symlink.
+        window.parent.postMessage({ type: "designlayer-desk:rename", app: app.projectRoot + "|" + app.port, name: given || "", folder }, target)
+        name.textContent = appName(app)
+        name.title = appName(app)
+        row.item.querySelector(".app-more").setAttribute("aria-label", "More actions for " + appName(app))
+      }
+    }
+    if (hadFocus) row.item.querySelector(".app-more").focus()
+  }
+  // Keys typed here are the field's: not the list's arrows, nor the form's Enter.
+  field.addEventListener("keydown", (event) => {
+    event.stopPropagation()
+    if (event.key === "Enter") {
+      event.preventDefault()
+      finish(true)
+    } else if (event.key === "Escape") {
+      event.preventDefault()
+      finish(false)
+    }
+  })
+  field.addEventListener("blur", () => finish(true))
+  name.classList.add("renaming")
+  row.item.append(field)
+  field.focus()
+  field.select()
+}
+
+/** The fields emptied, when the chosen row went and no row is left to take it. */
+function forgetChoice() {
+  nextLookup()
+  chosenKey = null
+  root = null
+  devScript = null
+  rootFor = null
+  el.url.value = ""
+  el.path.value = ""
+  show(el.appsNote, apps.length ? "" : "No dev server is running.")
+}
+
+/*
+ * RESTORE, from Archived or from an Undo. \`reopen\` starts the editor an
+ * archive stopped. The lists are asked for again afterwards, because only the
+ * server knows whether the app is running now.
+ */
+async function restoreApp(app, reopen, button) {
+  if (button) button.disabled = true
+  const data = await post("/api/prototypes/restore", reopen ? { key: app.key, reopen } : { key: app.key })
+  if (data.error) {
+    if (button) button.disabled = false
+    showToast(data.error)
+    return
+  }
+  const focusedHere = button && button === document.activeElement
+  const after = button ? button.closest("li").nextElementSibling ?? button.closest("li").previousElementSibling : null
+  setLists(recent, archived.filter((other) => other.key !== app.key))
+  showToast("Restored " + (data.name || appName(app)) + ".")
+  if (focusedHere) (after ? after.querySelector("button") : el.archivedToggle.hidden ? el.url : el.archivedToggle).focus()
+  await refreshLists()
+}
+
+/**
+ * The three lists again, from the server, keeping the choice. \`busy\` says,
+ * when the answer lands, that the person is in the middle of something the
+ * new rows would take away; the answer is then dropped.
+ */
+async function refreshLists(busy = () => false) {
+  const data = await askServer("/api/apps", el.appsError)
+  if (!data || busy()) return false
+  const focused = document.activeElement
+  const keep = focused && focused.closest ? focused.closest(".app-item") : null
+  const keepKey = keep ? keep.dataset.key : null
+  const keepMore = Boolean(focused && focused.classList && focused.classList.contains("app-more"))
+  setApps(data.apps || [])
+  setLists(data.recent || [], data.archived || [])
+  if (apps.length) show(el.appsNote, el.appsNote.textContent === "No dev server is running." ? "" : el.appsNote.textContent)
+  else show(el.appsNote, "No dev server is running.")
+  render()
+  if (keepKey !== null) {
+    const again = [...listedRows()].find((row) => row.item.dataset.key === keepKey)
+    if (again) again.item.querySelector(keepMore ? ".app-more" : ".app").focus()
+  }
+  return true
+}
+
+/*
+ * The lists follow what was done elsewhere. An archive, an Undo, a restore or
+ * a rename from a tab's menu happens in the desk, not here, and this screen
+ * kept listing the app under Running apps until it acted itself. The desk
+ * says so (designlayer-desk:apps); a window or tab coming back says nothing,
+ * so focus and visibility ask too, at most once in REFRESH_GAP_MS. No poll:
+ * the screen asks only when something may have changed. A refresh gives way
+ * while the person is in a row's menu or renaming one, also when that began
+ * while the answer was out (a click into the frame focuses it, then opens a
+ * menu): new rows would leave the menu acting on a row that is gone.
+ */
+const REFRESH_GAP_MS = 1500
+let refreshedAt = Date.now()
+const listBusy = () => !el.menu.hidden || Boolean(document.querySelector(".app-rename"))
+async function refreshSoon(force) {
+  if (listBusy()) return
+  const now = Date.now()
+  if (!force && now - refreshedAt < REFRESH_GAP_MS) return
+  refreshedAt = now
+  // An agent installed or connected elsewhere shows up on the same occasions.
+  refreshAgents()
+  // A dropped answer is no refresh: the next focus asks again.
+  if (!(await refreshLists(listBusy))) refreshedAt = 0
+}
+window.addEventListener("message", (event) => {
+  const data = event.data
+  if (!data || (data.type !== "designlayer-desk:apps" && data.type !== "designlayer-desk:toast")) return
+  if (!IN_DESK || event.origin !== deskOrigin()) return
+  // The desk showed a toast of its own, or answers for the one it shows: one
+  // of the two stays (deskToast).
+  if (data.type === "designlayer-desk:toast") deskToast(data)
+  else refreshSoon(true)
+})
+window.addEventListener("focus", () => refreshSoon(false))
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshSoon(false)
+})
+
+/*
+ * THE TOAST, one at a time, at the foot of the window: what an action did,
+ * and its Undo. About six seconds, paused while the pointer or the focus is on
+ * it, and Escape dismisses it. The region is in the document from the first
+ * paint, so the sentence is announced when it lands.
+ */
+const TOAST_MS = 6000
+let toastTimer = 0
+let toastLeft = TOAST_MS
+let toastSince = 0
+let toastHeld = { pointer: false, focus: false }
+/*
+ * One toast in the Mac app's window between this page and the desk. Each
+ * tells the other when it shows one, with when it showed (shownAt) and
+ * whether it has an action, and one of the two stays: the one with an action
+ * when only one has it, so a newer plain toast never drops an Undo (round 6
+ * review m4), else the newer, by each side's stamp (review S2: two messages
+ * that crossed dropped both). The plain one an Undo beat waits, and shows
+ * when the Undo goes ("gone"). The winner answers once (reply), so the loser
+ * goes on both sides even when the messages crossed.
+ *
+ * The hold for the desk's Undo (deskActionUntil) is set only while that Undo
+ * is the toast on screen, an Undo that goes always says "gone", even one a
+ * newer toast replaced or one on a page that unloads, and the hold lasts one
+ * toast plus a margin: a hold that outlived its toast swallowed every toast
+ * after it, "Restored …" included (round 6 re-review N1). Stamps use the wall
+ * clock every frame shares; a frame's monotonic clock stops in sleep (N7).
+ */
+let toastHasAction = false
+let toastShownAt = 0
+let toastMessage = null
+let deskActionUntil = 0
+let waitingToast = null
+const ACTION_HOLD_MAX = 15000
+const clock = () => Date.now()
+
+function tellDeskToast(fact) {
+  const desk = deskOrigin()
+  if (desk) window.parent.postMessage({ type: "designlayer-desk:toast", ...fact }, desk)
+}
+
+function deskToast(data) {
+  if (data.gone) {
+    deskActionUntil = 0
+    showWaitingToast()
+    return
+  }
+  const theirs = { shownAt: Number.isFinite(data.shownAt) ? data.shownAt : Infinity, action: data.action === true }
+  const hold = theirs.action ? Date.now() + ACTION_HOLD_MAX : 0
+  if (!el.toast.firstChild) {
+    deskActionUntil = hold
+    return
+  }
+  const mine = { shownAt: toastShownAt, action: toastHasAction }
+  // A tie goes to the desk, as the desk counts it.
+  const deskWins = theirs.action !== mine.action ? theirs.action : theirs.shownAt >= mine.shownAt
+  if (deskWins) {
+    deskActionUntil = hold
+    if (theirs.action && !mine.action) waitingToast = toastMessage
+    dismissToast(true)
+  } else {
+    // Mine stays and the desk's goes, so nothing of the desk's holds the place.
+    deskActionUntil = 0
+    if (!data.reply) tellDeskToast({ ...mine, reply: true })
+  }
+}
+
+function showWaitingToast() {
+  if (waitingToast === null || toastHasAction || Date.now() < deskActionUntil) return
+  const message = waitingToast
+  waitingToast = null
+  showToast(message)
+}
+
+function showToast(message, action = null) {
+  if (!action && ((toastHasAction && el.toast.firstChild) || Date.now() < deskActionUntil)) {
+    waitingToast = message
+    return
+  }
+  // A new Undo is newer than the desk's, so the desk's goes and holds nothing;
+  // a newer one of the desk's says so after this (re-review N1).
+  if (action) deskActionUntil = 0
+  waitingToast = null
+  clearTimeout(toastTimer)
+  const box = document.createElement("div")
+  box.className = "toast"
+  const words = document.createElement("span")
+  words.className = "toast-text"
+  words.textContent = message
+  box.append(words)
+  if (action) {
+    const undo = document.createElement("button")
+    undo.type = "button"
+    undo.className = "toast-action"
+    undo.textContent = action.label
+    undo.setAttribute("aria-label", action.label + " archiving " + action.name)
+    undo.addEventListener("click", async () => {
+      undo.disabled = true
+      // The Undo is spent: what it says next takes the place at once.
+      toastHasAction = false
+      tellDeskToast({ gone: true })
+      await action.run()
+    })
+    box.append(undo)
+  }
+  box.addEventListener("pointerenter", () => holdToast("pointer", true))
+  box.addEventListener("pointerleave", () => holdToast("pointer", false))
+  box.addEventListener("focusin", () => holdToast("focus", true))
+  box.addEventListener("focusout", (event) => {
+    if (!box.contains(event.relatedTarget)) holdToast("focus", false)
+  })
+  const hadFocus = el.toast.contains(document.activeElement)
+  el.toast.replaceChildren(box)
+  document.body.classList.add("has-toast")
+  toastHeld = { pointer: false, focus: false }
+  toastLeft = TOAST_MS
+  toastHasAction = Boolean(action)
+  toastShownAt = clock()
+  toastMessage = action ? null : message
+  runToast()
+  if (hadFocus) el.url.focus()
+  // In the Mac app the desk draws its toasts at the same foot of the window,
+  // and two at once overlapped: the newer one replaces the older, both ways.
+  tellDeskToast({ shownAt: toastShownAt, action: Boolean(action) })
+}
+
+function runToast() {
+  clearTimeout(toastTimer)
+  toastSince = Date.now()
+  toastTimer = setTimeout(dismissToast, toastLeft)
+}
+
+function holdToast(why, on) {
+  if (!el.toast.firstChild) return
+  const held = toastHeld.pointer || toastHeld.focus
+  toastHeld[why] = on
+  const holding = toastHeld.pointer || toastHeld.focus
+  if (holding && !held) {
+    clearTimeout(toastTimer)
+    toastLeft = Math.max(1000, toastLeft - (Date.now() - toastSince))
+  } else if (!holding && held) runToast()
+}
+
+// quiet: the desk's toast took the place. The desk still hears "gone" for an
+// Undo, so a hold it set for it never outlives it.
+function dismissToast(quiet = false) {
+  clearTimeout(toastTimer)
+  if (!el.toast.firstChild) return
+  const hadFocus = el.toast.contains(document.activeElement)
+  const hadAction = toastHasAction
+  toastHasAction = false
+  el.toast.replaceChildren()
+  document.body.classList.remove("has-toast")
+  if (hadFocus) el.url.focus()
+  if (hadAction) tellDeskToast({ gone: true })
+  if (!quiet) showWaitingToast()
+}
+
+// A page that unloads with its Undo up takes the Undo with it.
+window.addEventListener("pagehide", () => {
+  if (toastHasAction && el.toast.firstChild) tellDeskToast({ gone: true })
+})
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !menuFor && el.toast.firstChild) dismissToast()
+})
 
 /*
  * Arrow keys move the choice, which is what a radiogroup owes a keyboard.
@@ -572,20 +1511,24 @@ function appRow(app) {
  * browser: one stop in, one stop out, which is the whole point of the roving
  * tabindex \`render()\` maintains.
  */
-el.apps.addEventListener("keydown", (event) => {
-  const rows = [...el.apps.children]
-  const from = rows.indexOf(event.target)
-  if (from === -1) return
-  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
-  let to = -1
-  if (step !== undefined) to = (from + step + rows.length) % rows.length
-  else if (event.key === "Home") to = 0
-  else if (event.key === "End") to = rows.length - 1
-  else return
-  event.preventDefault()
-  rows[to].focus()
-  rows[to].click()
-})
+function arrowKeys(list) {
+  list.addEventListener("keydown", (event) => {
+    const rows = [...list.querySelectorAll(".app")]
+    const from = rows.indexOf(event.target)
+    if (from === -1) return
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+    let to = -1
+    if (step !== undefined) to = (from + step + rows.length) % rows.length
+    else if (event.key === "Home") to = 0
+    else if (event.key === "End") to = rows.length - 1
+    else return
+    event.preventDefault()
+    rows[to].focus()
+    rows[to].click()
+  })
+}
+arrowKeys(el.apps)
+arrowKeys(el.recent)
 
 /*
  * The row says nothing about where its source is, so whatever folder is in the
@@ -631,14 +1574,24 @@ async function chooseApp(app) {
   // A path in the field is the page the user asked for, and it is theirs to
   // keep as long as it is a page of the app being clicked. Row to row it is a
   // page of the app they just left, so it goes with the origin.
-  if (matchedApp() !== app) el.url.value = app.url
+  const same = apps.includes(app)
+    ? matchedApp() === app
+    : chosenKey === app.key && portOf(el.url.value.trim()) === app.port
+  if (!same) el.url.value = app.url
+  chosenKey = app.key ?? null
   rootFor = portOf(app.url)
+  // A recent row is not running, whatever an earlier typed address found.
+  if (!apps.includes(app)) upFor = null
   if (app.projectRoot) {
     const token = nextLookup()
     const data = await askServer("/api/project?path=" + encodeURIComponent(app.projectRoot), el.folderError)
     // Another row, a typed folder, or a typed address took over meanwhile.
     if (token !== lookup) return false
-    if (data) adoptProject(token, data.project)
+    if (data && adoptProject(token, data.project) && app.devScript && data.project.devScripts.includes(app.devScript)) {
+      // Started again the way DesignLayer last started it.
+      devScript = app.devScript
+      el.script.value = devScript
+    }
   } else forgetProject(app)
   render()
   return true
@@ -730,6 +1683,7 @@ el.path.addEventListener("input", () => {
 
 el.url.addEventListener("input", () => {
   clearErrors()
+  chosenKey = null
   render()
   clearTimeout(addressTyping)
   addressTyping = setTimeout(followAddress, ${TYPING_MS})
@@ -1211,6 +2165,7 @@ async function boot() {
    */
   const scanned = data !== null
   setApps((data && data.apps) || [])
+  setLists((data && data.recent) || [], (data && data.archived) || [])
   /*
    * THE SECOND WAY IN IS ONLY AN ALTERNATIVE WHEN THERE IS A FIRST.
    *
@@ -1421,6 +2376,7 @@ update.apply.addEventListener("click", async () => {
 
 pollUpdate()
 boot()
+refreshAgents()
 `
 
 export function startScreenPage() {
@@ -1429,7 +2385,7 @@ export function startScreenPage() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <title>Open an app · designlayer</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <style>${startScreenStyle()}</style>
@@ -1495,11 +2451,33 @@ export function startScreenPage() {
       fills; below them it is a shortcut nobody finds until they have already
       done the work by hand.
     -->
-    <div class="section">
-      <h2 class="label" id="apps-label">Running apps</h2>
-      <div class="apps" id="apps" role="radiogroup" aria-labelledby="apps-label"></div>
-      <p class="note" id="apps-note" role="status">Looking for dev servers…</p>
-      <p class="error" id="apps-error" role="alert" hidden></p>
+    <div class="lists">
+      <div class="section">
+        <h2 class="label" id="apps-label">Running apps</h2>
+        <div class="apps" id="apps" role="radiogroup" aria-labelledby="apps-label"></div>
+        <p class="note" id="apps-note" role="status">Looking for dev servers…</p>
+        <p class="error" id="apps-error" role="alert" hidden></p>
+      </div>
+      <!--
+        Apps edited before that are not running now (runtime/prototypes.mjs).
+        A row is chosen as a running one is, and Start editing then starts its
+        dev server. The first few show; Show all shows the rest.
+      -->
+      <div class="section" id="recent-section" hidden>
+        <h2 class="label" id="recent-label">Recent<span class="label-qualifier"> <span aria-hidden="true">·</span> Not running now</span></h2>
+        <div class="apps" id="recent" role="radiogroup" aria-labelledby="recent-label"></div>
+        <button type="button" class="text-button" id="recent-all" hidden>Show all</button>
+      </div>
+      <!--
+        What was put away, last and closed: a drawer, never the task. Its
+        count is on the control, so a closed drawer still says what is in it.
+      -->
+      <div class="section" id="archived-section" hidden>
+        <button type="button" class="disclosure" id="archived-toggle" aria-expanded="false" aria-controls="archived">
+          <span class="disclosure-caret" aria-hidden="true"></span>Archived apps<span class="disclosure-count" id="archived-count"></span>
+        </button>
+        <ul class="archived" id="archived" aria-label="Archived apps" hidden></ul>
+      </div>
     </div>
 
     <!--
@@ -1552,6 +2530,24 @@ export function startScreenPage() {
     </div>
   </form>
 
+  <!--
+    The local CLI agents DesignLayer may start for Send to agent; see
+    \`refreshAgents\`. Not an app, so outside the form's lists, and closed on
+    arrival as Archived apps is. Hidden until the server answers with agents.
+  -->
+  <div class="section" id="agents-section" hidden>
+    <button type="button" class="disclosure" id="agents-toggle" aria-expanded="false" aria-controls="agents-body">
+      <span class="disclosure-caret" aria-hidden="true"></span>Agents <span class="disclosure-count" id="agents-count"></span>
+    </button>
+    <p class="sr-only" id="agents-status" role="status"></p>
+    <div class="agents-body" id="agents-body" hidden>
+      <ul class="agents" id="agents" aria-label="Agents"></ul>
+      <p class="error" id="agents-error" role="alert" hidden></p>
+      <div class="agents-notes" id="agents-notes" hidden></div>
+      <p class="note" id="agents-help">DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.</p>
+    </div>
+  </div>
+
   <div class="waiting" id="waiting" hidden>
     <!--
       A heading, and focusable, because the form that held focus is hidden the
@@ -1600,7 +2596,12 @@ export function startScreenPage() {
       <button type="button" class="ghost" id="update-apply">Update and restart</button>
     </div>
   </section>
+
+  <!-- The rows' More menu, one for every row; see \`openMenu\`. -->
+  <div class="menu" id="row-menu" role="menu" hidden></div>
 </main>
+<!-- What an action did, and its Undo; see \`showToast\`. -->
+<div class="toast-region" id="toast" role="status" aria-live="polite"></div>
 <script type="module">${CLIENT}</script>
 </body>
 </html>

@@ -19,13 +19,17 @@
  * a bridge (the vendored React Rewrite engine) and a page to select in.
  */
 
-import { recordEdit } from "../src/annotations/journal"
-import { addAnnotation } from "../src/annotations/store"
+import { setChangeStateForTest, setNoteMissing } from "../src/annotations/change-state"
+import { updateSettings } from "../src/annotations/store"
+import { markEditsSent, recordEdit, setLanding } from "../src/annotations/journal"
+import { addAnnotation, markNotesSent } from "../src/annotations/store"
 import { createContext } from "../src/core/context"
 import { shellCss } from "../src/core/css"
 import { el } from "../src/core/dom"
 import { tokens } from "../src/core/tokens"
 import { installInspector } from "../src/panels/inspector/index"
+import { installAnnotations } from "../src/annotations/canvas"
+import { noteMcpAgent } from "../src/annotations/agent-run"
 
 const SOURCE_FILE = "app/(marketing)/pricing/page.tsx"
 
@@ -73,6 +77,489 @@ function seedOutbox(target) {
     element: target,
     written: false,
   })
+}
+
+/**
+ * One row in every state a send can end in, for the Changes tab's pictures:
+ * unsent, Sent, Working, Done, Adapted, Not applied and Rejected, in that
+ * order. `?scene=states`. The states are put in place with the change-state
+ * test seam, so no server is involved; the words and the ink are the shipped
+ * ones.
+ */
+function seedStates(target) {
+  const rect = target.getBoundingClientRect()
+  const note = (comment) =>
+    addAnnotation({
+      kind: "element",
+      comment,
+      url: location.href,
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      target: { selector: "section.pricing-card", componentName: "PricingCard", tagName: "section", filePath: SOURCE_FILE, lineNumber: 24 },
+      selectedText: null,
+      element: target,
+    })
+  const at = "2026-11-25T18:00:00.000Z"
+  const sendNote = (record, id) => markNotesSent([record.id], at, id, undefined, new Map([[record.id, 1]]))
+  const sendEdit = (record, id) => markEditsSent([record.id], at, id, new Map([[record.id, 1]]))
+
+  note("The price needs more room above the button.")
+  sendNote(note("Spacing between the price and the CTA looks tight at 390px."), "chg-sent")
+  sendEdit(recordEdit({ property: "gap", from: "8px", to: "16px", element: target }), "chg-working")
+  sendNote(note("This card should use the elevated surface token, not a hand-rolled shadow."), "chg-done")
+  const adapted = recordEdit({ property: "padding-left", from: "16px", to: "20px", element: target })
+  sendEdit(adapted, "chg-adapted")
+  const missing = recordEdit({ property: "border-radius", from: "12px", to: "16px", element: document.body })
+  sendEdit(missing, "chg-missing")
+  sendNote(note("Use the brand blue for the heading."), "chg-rejected")
+
+  setChangeStateForTest({ id: "chg-sent", state: "sent" })
+  setChangeStateForTest({ id: "chg-working", state: "working" })
+  setChangeStateForTest({ id: "chg-done", state: "done", summary: "Swapped the shadow for the shadow-elevated token." })
+  setChangeStateForTest({ id: "chg-adapted", state: "done", summary: "Used pl-6, the nearest step on the spacing scale." })
+  setChangeStateForTest({ id: "chg-missing", state: "done", summary: "Set rounded-2xl on the card." })
+  setChangeStateForTest({
+    id: "chg-rejected",
+    state: "rejected",
+    summary: "The brand palette has no blue; left the heading as it is.",
+  })
+  setLanding(adapted.id, { kind: "adapted", now: "24px" })
+  setLanding(missing.id, { kind: "missing", now: "12px" })
+}
+
+/**
+ * `?scene=not-found` (roadmap 1.10): the states rows, then a note whose
+ * element the page no longer has, unsent, and a sent one, as the canvas marks
+ * them once the route has settled. The canvas is not mounted in a panel
+ * scene, so the mark is put in place with the same setter it uses.
+ */
+function seedNotFound(target) {
+  seedStates(target)
+  const rect = target.getBoundingClientRect()
+  const gone = (comment) =>
+    addAnnotation({
+      kind: "element",
+      comment,
+      url: location.href,
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      target: { selector: "#harness-gone", componentName: "PromoBanner", tagName: "aside", filePath: SOURCE_FILE, lineNumber: 40 },
+      selectedText: null,
+      element: null,
+    })
+  const unsent = gone("Drop the promo banner's border.")
+  const sent = gone("The banner's close button needs a label.")
+  markNotesSent([sent.id], "2026-11-25T18:00:00.000Z", "chg-gone", undefined, new Map([[sent.id, 1]]))
+  setChangeStateForTest({ id: "chg-gone", state: "sent" })
+  setNoteMissing(unsent.id, 0)
+  setNoteMissing(sent.id, 0)
+  // Item 7 of the wave-4 ui lane: an unsent edit on a component used in 6
+  // places says "Used in 6 places" in its head line (no server here, so
+  // the usage route is answered in its shape).
+  const real = window.fetch.bind(window)
+  window.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes("/component/usage?")) {
+      const name = new URL(url, location.href).searchParams.get("name")
+      return new Response(JSON.stringify({ name, count: 6, truncated: false, refused: "" }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return real(input, init)
+  }
+  const shared = recordEdit({ property: "opacity", from: "1", to: "0.9", element: target })
+  if (shared?.target) shared.target.componentName = "PricingCard"
+}
+
+/* ---------- roadmap wave 3: the pins' three looks over a light and a dark page ---------- */
+
+/**
+ * `?scene=pins`: two small product pages side by side, one light and one dark,
+ * each with a pin in every look a send can give it: open (unsent, and
+ * Rejected), working (Working) and finished (Done, and an Adapted edit). The
+ * pins are the shipped canvas layer (`installAnnotations`) over real
+ * elements; the states come from the change-state test seam. The board is
+ * shot instead of the panel (`#harness-pins`), once per editor theme.
+ */
+function buildPinBoard() {
+  const board = document.createElement("div")
+  board.id = "harness-pins"
+  // Two columns, so the round-6 indigo page takes a second row and the board
+  // still fits beside a 260px inspector.
+  board.setAttribute("style", "display:grid;grid-template-columns:repeat(2,max-content);gap:24px;padding:32px;width:max-content;font-family:ui-sans-serif, system-ui, sans-serif")
+  const pages = {}
+  for (const tone of ["light", "dark"]) {
+    const dark = tone === "dark"
+    const ink = dark ? "#f2f4f7" : "#0c1014"
+    const muted = dark ? "#9aa3ad" : "#5f6670"
+    const page = document.createElement("div")
+    page.setAttribute(
+      "style",
+      `width:340px;padding:36px 24px 24px;border-radius:12px;background:${dark ? "#0f1115" : "#ffffff"};box-shadow:0 1px 3px rgba(0,0,0,0.12);color:${ink}`
+    )
+    const heading = document.createElement("h2")
+    heading.textContent = "Plans for every team"
+    heading.setAttribute("style", "margin:0 0 6px;font-size:20px;font-weight:650")
+    const lede = document.createElement("p")
+    lede.textContent = "Start free. Upgrade when your team grows."
+    lede.setAttribute("style", `margin:0 0 28px;font-size:13px;color:${muted}`)
+    const row = document.createElement("div")
+    row.setAttribute("style", "display:flex;gap:12px")
+    const plan = (name, price, accent) => {
+      const card = document.createElement("div")
+      card.setAttribute(
+        "style",
+        `flex:1;padding:24px 16px 16px;border-radius:12px;background:${dark ? "#1b1f26" : "#f4f6f8"};${accent ? `outline:2px solid ${dark ? "#7c93ff" : "#2f56c4"}` : ""}`
+      )
+      const title = document.createElement("div")
+      title.textContent = name
+      title.setAttribute("style", `font-size:12px;color:${muted}`)
+      const amount = document.createElement("div")
+      amount.textContent = price
+      amount.setAttribute("style", "margin:8px 0 16px;font-size:24px;font-weight:650")
+      const cta = document.createElement("button")
+      cta.type = "button"
+      cta.textContent = "Choose"
+      cta.setAttribute(
+        "style",
+        `width:100%;height:32px;border:0;border-radius:8px;background:${accent ? (dark ? "#7c93ff" : "#2f56c4") : dark ? "#2a303a" : "#e3e7ec"};color:${accent ? (dark ? "#0f1115" : "#fff") : ink};font:inherit;font-size:13px`
+      )
+      card.append(title, amount, cta)
+      return { card, amount, cta }
+    }
+    const starter = plan("Starter", "$0", false)
+    const team = plan("Team", "$12", true)
+    row.append(starter.card, team.card)
+    page.append(heading, lede, row)
+    board.append(page)
+    pages[tone] = { heading, lede, starter, team }
+  }
+  // Round 6: a page in the pin's own indigo (journey c's box), where the
+  // working arc used to vanish: one working pin and one open pin on it.
+  const accent = document.createElement("div")
+  accent.setAttribute("style", "width:220px;padding:36px 24px 24px;border-radius:12px;background:#4a5df9;color:#ffffff")
+  const accentHeading = document.createElement("h2")
+  accentHeading.textContent = "Pro plan"
+  accentHeading.setAttribute("style", "margin:0 0 6px;font-size:20px;font-weight:650")
+  const accentLede = document.createElement("p")
+  accentLede.textContent = "Plans scale with your team."
+  accentLede.setAttribute("style", "margin:0;font-size:13px")
+  accent.append(accentHeading, accentLede)
+  board.append(accent)
+  pages.accent = { heading: accentHeading, lede: accentLede }
+  // Round 6 review M1: a nav whose links sit 8px apart and a button pair 8px
+  // apart, where a pin in the gutter used to land on the left neighbour.
+  const bar = document.createElement("div")
+  bar.setAttribute("style", "width:340px;padding:20px 24px;border-radius:12px;background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.12);color:#0c1014;display:grid;gap:20px")
+  const nav = document.createElement("nav")
+  nav.setAttribute("style", "display:flex;gap:8px;font-size:13px")
+  const links = ["Overview", "Pricing", "Docs", "Blog"].map((name) => {
+    const link = document.createElement("a")
+    link.href = "#"
+    link.textContent = name
+    link.setAttribute("style", "color:#0c1014;text-decoration:none;line-height:20px")
+    nav.append(link)
+    return link
+  })
+  const pair = document.createElement("div")
+  pair.setAttribute("style", "display:flex;gap:8px")
+  const [cancel, save] = ["Cancel", "Save"].map((name) => {
+    const action = document.createElement("button")
+    action.type = "button"
+    action.textContent = name
+    action.setAttribute("style", `height:32px;padding:0 14px;border:0;border-radius:8px;font:inherit;font-size:13px;background:${name === "Save" ? "#2f56c4" : "#e3e7ec"};color:${name === "Save" ? "#fff" : "#0c1014"}`)
+    pair.append(action)
+    return action
+  })
+  bar.append(nav, pair)
+  board.append(bar)
+  pages.bar = { pricing: links[1], docs: links[2], cancel, save }
+  return { board, pages }
+}
+
+function seedPins(pages) {
+  const at = "2026-11-26T10:00:00.000Z"
+  const note = (element, comment) => {
+    const rect = element.getBoundingClientRect()
+    return addAnnotation({
+      kind: "element",
+      comment,
+      url: location.href,
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      target: { selector: "h2", componentName: "Pricing", tagName: element.tagName.toLowerCase(), filePath: SOURCE_FILE, lineNumber: 12 },
+      selectedText: null,
+      element,
+    })
+  }
+  for (const tone of ["light", "dark"]) {
+    const page = pages[tone]
+    // Open: unsent.
+    note(page.heading, "Tighten the heading to 18px.")
+    // Working.
+    const working = note(page.starter.amount, "Use the display type style for prices.")
+    markNotesSent([working.id], at, `chg-pins-working-${tone}`, undefined, new Map([[working.id, 1]]))
+    setChangeStateForTest({ id: `chg-pins-working-${tone}`, state: "working" })
+    // Finished: Done.
+    const done = note(page.team.amount, "Make the Team price the accent colour.")
+    markNotesSent([done.id], at, `chg-pins-done-${tone}`, undefined, new Map([[done.id, 1]]))
+    setChangeStateForTest({ id: `chg-pins-done-${tone}`, state: "done", summary: "Set text-primary on the Team price." })
+    // Open: Rejected.
+    const rejected = note(page.starter.cta, "Make Choose a link, not a button.")
+    markNotesSent([rejected.id], at, `chg-pins-rejected-${tone}`, undefined, new Map([[rejected.id, 1]]))
+    setChangeStateForTest({ id: `chg-pins-rejected-${tone}`, state: "rejected", summary: "A link would break the checkout form." })
+    // Finished: an Adapted edit.
+    const adapted = recordEdit({ property: "padding-left", from: "16px", to: "20px", element: page.team.cta })
+    markEditsSent([adapted.id], at, `chg-pins-adapted-${tone}`, new Map([[adapted.id, 1]]))
+    setChangeStateForTest({ id: `chg-pins-adapted-${tone}`, state: "done" })
+    setLanding(adapted.id, { kind: "adapted", now: "24px", changeId: `chg-pins-adapted-${tone}` })
+    // Not found on this page (roadmap 1.10): a note whose selector names
+    // nothing now. The canvas marks it once the page has settled (about 3.5 s), so
+    // the driver waits before it shoots a pins scene.
+    const lede = page.lede.getBoundingClientRect()
+    addAnnotation({
+      kind: "element",
+      comment: "Say who the free plan is for.",
+      url: location.href,
+      rect: { x: lede.right - 40, y: lede.y + window.scrollY, width: 40, height: lede.height },
+      target: { selector: `#harness-gone-${tone}`, componentName: "Pricing", tagName: "p", filePath: SOURCE_FILE, lineNumber: 14, text: "" },
+      selectedText: null,
+      element: null,
+    })
+  }
+  // Round 6: working and open pins on the indigo page.
+  const working = note(pages.accent.heading, "Tighten the heading to 18px.")
+  markNotesSent([working.id], at, "chg-pins-working-accent", undefined, new Map([[working.id, 1]]))
+  setChangeStateForTest({ id: "chg-pins-working-accent", state: "working" })
+  note(pages.accent.lede, "Say who it is for.")
+  // Round 6 review M1: pins on the second link and the second button, two on
+  // Save to show the fan stays in its own column.
+  note(pages.bar.pricing, "Rename to Plans.")
+  note(pages.bar.save, "Say Save changes.")
+  note(pages.bar.save, "Make it the only filled button.")
+  // Round 6 re-review N3: a third on Save went up onto the nav row; it goes on
+  // along Save's top now.
+  note(pages.bar.save, "Round its corners to 6px.")
+}
+
+/* ---------- roadmap phase 2: the run card, Send to, the action row ---------- */
+
+const RUN_FILES = ["src/components/PriceCard.tsx", "src/styles/tokens.css"]
+
+/** The editor's run routes, answered in the contract's shapes (no server here). */
+function stubRunRoutes(logOf) {
+  const real = window.fetch.bind(window)
+  window.fetch = async (input, init) => {
+    const url = String(input)
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+    if (url.endsWith("/agent/agents")) {
+      return json(200, { agents: [{ id: "gemini", name: "Gemini CLI" }, { id: "claude", name: "Claude Code" }] })
+    }
+    if (url.includes("/changes?ids=")) return json(404, { error: "harness" })
+    if (url.includes("/agent/run?id=")) return json(200, { run: logOf() })
+    if (url.endsWith("/agent/run/undo")) {
+      return json(200, {
+        ok: false, reason: "changed-since", message: "Some files changed after this run, so nothing was undone.",
+        conflicts: [{ path: RUN_FILES[0], why: "edited" }], restored: [],
+      })
+    }
+    // A send that never answers, so the button stays "Sending…" for the picture.
+    if (url.endsWith("/agent")) return new Promise(() => {})
+    return real(input, init)
+  }
+}
+
+/** Three rows, all sent in one change, as a run's send leaves them. */
+function seedRunRows(target, changeId) {
+  const rect = target.getBoundingClientRect()
+  const at = "2026-11-26T09:00:00.000Z"
+  const note = addAnnotation({
+    kind: "element",
+    comment: "The price needs more room above the button.",
+    url: location.href,
+    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    target: { selector: "section.pricing-card", componentName: "PricingCard", tagName: "section", filePath: SOURCE_FILE, lineNumber: 24 },
+    selectedText: null,
+    element: target,
+  })
+  const gap = recordEdit({ property: "gap", from: "8px", to: "16px", element: target })
+  const pad = recordEdit({ property: "padding-left", from: "16px", to: "24px", element: target })
+  markNotesSent([note.id], at, changeId, undefined, new Map([[note.id, 1]]))
+  markEditsSent([gap.id, pad.id], at, changeId, new Map([[gap.id, 2], [pad.id, 3]]))
+  return [gap, pad]
+}
+
+/** The `run` of 3.3 for one card state. */
+function runFor(state, extra = {}) {
+  const live = ["queued", "starting", "working", "permission"].includes(state)
+  return {
+    id: "run_harness", agentId: "gemini", agentName: "Gemini CLI", state,
+    message: null, activity: null,
+    startedAt: Date.now() - 42_000, endedAt: live ? null : Date.now(),
+    permissions: [], files: [], undo: live ? "none" : "ready", undoReason: null,
+    where: { repo: "acme-web", branch: "main", added: live ? null : 12, removed: live ? null : 3 },
+    proof: state === "done" ? {
+      lines: [
+        { path: "src/components/PriceCard.tsx", line: 14, old: "p-4", new: "p-6" },
+        { path: "src/components/PriceCard.tsx", line: 22, old: "gap-2", new: "gap-4" },
+        { path: "src/features/checkout/summary/OrderSummaryPanel.tsx", line: 118, old: "16px", new: "24px" },
+        { path: "src/components/PriceCard.tsx", line: 31, old: null, new: "<Badge tone=\"sale\" />" },
+        { path: "src/components/Badge.tsx", change: "created", lines: 18 },
+      ],
+      moreLines: 7, moreFiles: 0,
+    } : null,
+    ...extra,
+  }
+}
+
+const RUN_SCENES = {
+  "run-queued": () => ({ change: "working", run: runFor("queued") }),
+  "run-starting": () => ({ change: "working", run: runFor("starting") }),
+  "run-working": () => ({ change: "working", run: runFor("working", { activity: "Editing src/components/PriceCard.tsx" }) }),
+  "run-permission": () => ({
+    change: "working",
+    run: runFor("permission", {
+      permissions: [{
+        requestId: "perm_1", title: "Run npm run lint -- --fix src/components/PriceCard.tsx", kind: "execute",
+        options: [{ id: "opt-a", name: "Allow", kind: "allow_once" }, { id: "opt-b", name: "Reject", kind: "reject_once" }],
+      }],
+    }),
+  }),
+  "run-done": () => ({ change: "done", summary: "Raised the card padding to p-6 and set the gap to gap-4.", run: runFor("done", { files: RUN_FILES }) }),
+  "run-done-many": () => ({ change: "done", run: runFor("done", { files: [...RUN_FILES, "src/app/page.tsx", "src/lib/price.ts"] }) }),
+  "run-done-none": () => ({ change: "done", run: runFor("done", { files: [], undo: "none" }) }),
+  "run-saving": () => ({ change: "done", run: runFor("done", { files: RUN_FILES, undo: "saving" }) }),
+  "run-stopped": () => ({ change: "rejected", summary: "Stopped.", run: runFor("stopped", { files: RUN_FILES, message: "Stopped." }) }),
+  "run-failed": () => ({
+    change: "rejected",
+    run: runFor("failed", { files: [], undo: "none", message: "Gemini CLI closed before it finished. Its last words were: connection reset by peer." }),
+  }),
+  "run-signin": () => ({
+    change: "rejected",
+    run: runFor("needs-sign-in", { files: [], undo: "none", message: "Gemini CLI needs you to sign in. Run gemini in a terminal once, then send again." }),
+  }),
+  "run-undone": () => ({ change: "done", run: runFor("done", { files: RUN_FILES, undo: "done" }) }),
+  "run-armed": () => ({ change: "done", run: runFor("done", { files: RUN_FILES }), press: ["undo"] }),
+  "run-conflict": () => ({ change: "done", run: runFor("done", { files: RUN_FILES }), press: ["undo", "undo"] }),
+  "run-log": () => ({
+    change: "working",
+    run: runFor("working", { activity: "Running npm test" }),
+    press: ["toggle"],
+  }),
+  "run-log-done": () => ({ change: "done", run: runFor("done", { files: RUN_FILES }), press: ["toggle"] }),
+  // Round 5: the proof rows of journey a at 260px (font-semibold → font-bold,
+  // rounded-xl → rounded-[20px]), a value longer than a line, and a line added.
+  "run-proof": () => ({
+    change: "done",
+    run: runFor("done", {
+      files: ["src/App.jsx", "src/components/PriceCard.tsx"],
+      where: { repo: "my-app", branch: "main", added: 4, removed: 3 },
+      proof: {
+        lines: [
+          { path: "src/App.jsx", line: 5, old: "font-semibold", new: "font-bold" },
+          { path: "src/App.jsx", line: 8, old: "rounded-xl", new: "rounded-[20px]" },
+          { path: "src/components/PriceCard.tsx", line: 31, old: "bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-600", new: "bg-gradient-to-br from-sky-400 to-violet-700" },
+          { path: "src/components/PriceCard.tsx", line: 40, old: null, new: "<Badge tone=\"sale\" />" },
+        ],
+        moreLines: 0, moreFiles: 0,
+      },
+    }),
+    press: ["toggle"],
+  }),
+  // Round 5: the log open on a working run whose file already changed, while
+  // the log's own read has no step yet (journey a, "No steps yet.").
+  "run-log-lag": () => ({
+    change: "working",
+    run: runFor("working", { activity: "Editing src/App.jsx", files: ["src/App.jsx"], where: { repo: "my-app", branch: "main", added: null, removed: null } }),
+    log: { ...HARNESS_LOG, state: "working", text: "", steps: [], files: [] },
+    press: ["toggle"],
+  }),
+  // The same run stopped after its step, the log open on what it did.
+  "run-log-stopped": () => ({
+    change: "rejected",
+    summary: "Stopped.",
+    run: runFor("stopped", { files: ["src/App.jsx"], message: "Stopped.", where: { repo: "my-app", branch: "main", added: 1, removed: 1 } }),
+    log: { ...HARNESS_LOG, state: "stopped", text: "", steps: [{ id: "c1", title: "Edit src/App.jsx", kind: "edit", status: "completed", paths: [] }], files: ["src/App.jsx"] },
+    press: ["toggle"],
+  }),
+  "run-stopped-none": () => ({ change: "rejected", summary: "Stopped.", run: runFor("stopped", { files: [], undo: "none", message: "Stopped." }) }),
+  "run-stopped-silent": () => ({ change: "rejected", summary: "Stopped: Gemini CLI said nothing for 5 minutes.", run: runFor("stopped", { files: RUN_FILES, message: "Stopped: Gemini CLI said nothing for 5 minutes." }) }),
+  // Decision set D8: a done run that ended on a "Question:" line; its change stays open.
+  "run-question": () => ({
+    change: "working",
+    run: runFor("done", { files: RUN_FILES, question: "Should the sale badge use the brand red or the warning orange? The design tokens have both." }),
+  }),
+  // Round 6 (journey a item 5): the same with its log open, whose words end
+  // on the question line: the question shows once, in order.
+  "run-question-log": () => ({
+    change: "working",
+    run: runFor("done", { files: ["src/App.jsx"], where: { repo: "app", branch: "main", added: 1, removed: 1 }, proof: null, question: "Should the tile match the box's 20px radius too?" }),
+    log: { ...HARNESS_LOG, text: "I can round the box.\n\nQuestion: Should the tile match the box's 20px radius too?", steps: [], files: ["src/App.jsx"] },
+    press: ["toggle"],
+  }),
+  // Round 6 (journey a item 4): a stopped run whose edits the page already
+  // shows: the rows keep Done and say it was before the stop.
+  "run-stopped-landed": () => ({
+    change: "rejected",
+    summary: "Stopped.",
+    landed: true,
+    run: runFor("stopped", { files: ["src/App.jsx"], message: "Stopped." }),
+  }),
+}
+
+const HARNESS_LOG = {
+  id: "run_harness", agentId: "gemini", agentName: "Gemini CLI", state: "done", message: null, startedAt: 0, endedAt: 0,
+  text: "Raised the card padding to p-6 and set the gap between the price and the button to gap-4. The left padding now uses pl-6, the nearest step on the spacing scale.",
+  steps: [
+    { id: "c1", title: "Read src/components/PriceCard.tsx", kind: "read", status: "completed", paths: [] },
+    { id: "c2", title: "Edit src/components/PriceCard.tsx", kind: "edit", status: "completed", paths: [] },
+    { id: "c3", title: "Edit src/styles/tokens.css", kind: "edit", status: "completed", paths: [] },
+    { id: "c4", title: "Run npm run lint", kind: "execute", status: "failed", paths: [] },
+    { id: "c5", title: "Run npm test", kind: "execute", status: "in_progress", paths: [] },
+  ],
+  permissions: [], files: RUN_FILES, undo: "ready", undoReason: null,
+}
+
+/**
+ * Seeds one Phase 2 scene. Returns what to press once the Changes tab shows,
+ * as card control names (`toggle`, `undo`) or `send`.
+ */
+function seedPhase2(scene, target) {
+  const run = RUN_SCENES[scene]
+  const spec = run?.()
+  stubRunRoutes(() => spec?.log ?? HARNESS_LOG)
+  if (spec) {
+    const edits = seedRunRows(target, "chg-run")
+    setChangeStateForTest({ id: "chg-run", state: spec.change, summary: spec.summary ?? null, run: spec.run })
+    // The page checks a done edit itself; here it is told it landed, so the
+    // rows show what a landed run leaves.
+    if (spec.change === "done" || spec.landed) for (const edit of edits) setLanding(edit.id, { kind: "exact", changeId: "chg-run" })
+    return spec.press ?? []
+  }
+  // Send to with two agents, and the Agent may row under it.
+  if (scene === "send-menu" || scene === "policy") {
+    seedOutbox(target)
+    if (scene === "policy") updateSettings({ sendTarget: "agent:gemini", agentPolicy: "edits" })
+    return scene === "send-menu" ? ["menu"] : []
+  }
+  // Roadmap D7: the settings group with Send all when a note is saved on.
+  // An agent attached, because the row shows only while Send to agent does.
+  if (scene === "send-on-save") {
+    seedOutbox(target)
+    noteMcpAgent()
+    updateSettings({ sendOnSave: true })
+    return []
+  }
+  // The action row in each label state.
+  if (scene === "actions-send") {
+    seedOutbox(target)
+    return []
+  }
+  if (scene === "actions-sending") {
+    seedOutbox(target)
+    return ["send"]
+  }
+  if (scene === "actions-nothing") {
+    seedRunRows(target, "chg-run")
+    setChangeStateForTest({ id: "chg-run", state: "working", run: runFor("working", { activity: "Reading src/components/PriceCard.tsx" }) })
+    return []
+  }
+  return null
 }
 
 /**
@@ -346,9 +833,30 @@ export function mount(options = {}) {
   // list already populated rather than repainted into by a later announce —
   // which is the state a screenshot should show and the one a count is read
   // from.
-  seedOutbox(fixture.target)
+  let presses = []
+  let pinBoard = null
+  if (options.scene === "pins" || options.scene === "pins-composer") {
+    pinBoard = buildPinBoard()
+    stage.prepend(pinBoard.board)
+    document.body.append(slots.overlay)
+    seedPins(pinBoard.pages)
+  } else if (options.scene === "states") seedStates(fixture.target)
+  else if (options.scene === "not-found") seedNotFound(fixture.target)
+  else {
+    const phase2 = options.scene ? seedPhase2(options.scene, fixture.target) : null
+    if (phase2) presses = phase2
+    else seedOutbox(fixture.target)
+  }
 
   installInspector(editor)
+  if (pinBoard) installAnnotations(editor)
+  if (pinBoard && options.scene === "pins-composer") {
+    // An agent attached, so a send can go and the composer shows its hint.
+    noteMcpAgent()
+    window.dispatchEvent(new CustomEvent("designlayer:annotation-compose", { detail: { element: pinBoard.pages.light.lede } }))
+    const field = document.querySelector(".de-ann-composer-text")
+    if (field) field.value = "Say who it is for: “Free for up to 3 people.”"
+  }
   // `?select=` names a reference state; anything else gets the historical button.
   // A comma list selects several, the first as primary, the way shift-click does.
   const picks = String(options.select ?? "").split(",").map((key) => fixture[key]).filter(Boolean)
@@ -444,9 +952,35 @@ export function mount(options = {}) {
     return folded
   }
 
+  /**
+   * The scene's presses, once the Changes tab shows: open the log, arm Undo,
+   * press Send, or open Send to as a list so the picture shows its options
+   * (a native menu draws outside the page and never reaches a screenshot).
+   */
+  const afterShow = async () => {
+    const pane = rightPanel.querySelector("#de-tabpanel-annotations")
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 120))
+    for (const press of presses) {
+      await pause()
+      if (press === "toggle") pane.querySelector(".de-run-toggle")?.click()
+      if (press === "undo") pane.querySelector(".de-run-undo")?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+      if (press === "send") pane.querySelector(".de-ann-ctas .de-button--primary")?.click()
+      if (press === "menu") {
+        const menu = pane.querySelector(".de-ann-send-to select")
+        if (menu) {
+          menu.size = menu.options.length + 1
+          menu.style.height = "auto"
+        }
+      }
+    }
+    await pause()
+    return presses
+  }
+
   return {
     panel: rightPanel,
     editor,
+    afterShow,
     applyTheme,
     collapse,
     contentHeight,
@@ -512,7 +1046,9 @@ export function measure(panel) {
         hiddenPane: within(node, "[hidden]"),
       },
       classes: node.getAttribute("class") ? node.getAttribute("class").split(/\s+/) : [],
-      text: own.slice(0, 60),
+      // An inspector tab keeps its name in a .de-tab-label span, so its own
+      // text is empty; the tab's whole text is its name.
+      text: (own || (node.classList.contains("de-tab") ? (node.textContent ?? "").trim() : "")).slice(0, 60),
       attrs: {
         type: node.getAttribute("type"),
         role: node.getAttribute("role"),

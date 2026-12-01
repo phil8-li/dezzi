@@ -666,10 +666,23 @@ ${HOVER} { .de-lint-ignored-row > .de-button:not(.de-button--primary, .de-button
  * yet" without anything travelling.
  */
 .de-button[data-de-busy] { position: relative; overflow: hidden; }
-.de-button[data-de-busy]::after {
+/* The Changes tab's "Working" word shares this sweep: one busy vocabulary,
+   and no second infinite animation against the motion budget. */
+.de-button[data-de-busy]::after,
+.de-ann-state[data-de-state="working"]::after,
+.de-run[data-de-run-state="working"] .de-run-state::after,
+.de-run[data-de-run-state="starting"] .de-run-state::after {
   content: "";
   position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, ${t.color.borderStrong}, transparent);
+  /*
+   * The band is the surface's own ink at a low share, as the note above says,
+   * not a role of its own. It was \`borderStrong\`, the panel's outer edge at
+   * ink 26% in light, and passing under a quiet word it read as a grey block
+   * rather than as motion (roadmap O9). At 14% of the ink it is a light pass
+   * in light and about as quiet as before in dark, on a button and on a word
+   * alike, since each brings its own ink. Measured in contrast-sweep-cases.
+   */
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, currentColor 14%, transparent), transparent);
   animation: de-lint-sweep calc(${t.duration.reveal} * 6) linear infinite;
   pointer-events: none;
 }

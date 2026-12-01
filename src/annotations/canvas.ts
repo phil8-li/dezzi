@@ -35,9 +35,15 @@ import {
   setMarkerLayer,
   updateSettings,
 } from "./store"
-import { pinNote, rewriteNote } from "./actions"
-import { editElement, onEditsChange } from "./journal"
+import { pinNote, restoreAfterReload, rewriteNote } from "./actions"
+import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
+import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
+import { canSend, onSendChange, requestSend, sendSavedNote } from "./handover"
+import { onAgentRunChange } from "./agent-run"
+import { onHostBridgeChange } from "../shell/agent-host"
+import { SHORTCUTS, isMac, matchShortcut, shortcutText } from "../core/keymap"
+import { icon } from "../core/icons"
 import { describeElement, outboxItems, outboxNumbers } from "./output"
 import type { AnnotationKind, AnnotationRect, AnnotationRecord, EditRecord, OutboxItem } from "./types"
 
@@ -89,6 +95,41 @@ const BLEED = 32
 const HOVER_EVENT = "designlayer:annotation-hover"
 const MARKER_HOVER_EVENT = "designlayer:marker-hover"
 const EDIT_EVENT = "designlayer:annotation-edit"
+/**
+ * Another surface asks for a new note on an element: `{ element: Element }`.
+ * The canvas menu's and the layer header's **Add a note…** send it. The
+ * composer opens on the element exactly as a click in Notes mode would, with
+ * no mode change, and the note is saved the same way (`pinNote`).
+ */
+const COMPOSE_EVENT = "designlayer:annotation-compose"
+
+/**
+ * What a pin says of its item's send: three looks, and no more, read off the
+ * row's own state (`rowView`, the one reader), so the page and the Changes tab
+ * cannot tell one item two ways.
+ *
+ *   open      unsent, Sent, Not applied, Rejected, Stopped, Undone: the pin as it always was
+ *   working   Working: the same pin, one ring turning round it (reduced motion: none)
+ *   finished  Done, Adapted: a quiet neutral pin with a check
+ *
+ * Sent stays open on purpose: no agent has it yet, and the row's word already
+ * says so. Not applied and Rejected stay open because they still ask for the
+ * designer; a quieter pin would tell them the work is over.
+ */
+type PinLook = "open" | "working" | "finished"
+
+function pinLook(state: RowState): PinLook {
+  if (state === "working") return "working"
+  if (state === "done" || state === "adapted") return "finished"
+  return "open"
+}
+
+/** The accessible name and the tooltip: the item's words, then its state sentence. */
+function withState(words: string, sentence: string | null): string {
+  if (!sentence) return words
+  const stop = /[.!?…]$/.test(words.trim()) ? "" : "."
+  return `${words}${stop} ${sentence}`
+}
 
 /** The pin the panel is pointing at. The look belongs to `css/annotations`. */
 const MARKER_ACTIVE = "de-ann-marker--active"
@@ -106,6 +147,29 @@ const MARKER_ARRIVING = "de-ann-marker--arriving"
 const ARRIVE_MS = (): number =>
   prefersReducedMotion() ? 0 : Number.parseFloat(tokens.duration.reveal)
 
+/**
+ * The pin's look and what it shows, written only on change: this runs every
+ * frame of a scroll.
+ *
+ * A finished pin shows a check in place of its number. At 22px a numeral in a
+ * quieter fill still reads as "item 3, open"; the check reads as done before
+ * the colour does, and it is the non-colour channel that keeps finished and
+ * open apart on a grey display. The number stays in the pin's name and on the
+ * row, and pointing at the pin still lights the row.
+ */
+function paintLook(marker: HTMLButtonElement, look: PinLook, label: string): void {
+  const wanted = look === "open" ? undefined : look
+  if (marker.dataset.dePin !== wanted) {
+    if (wanted) marker.dataset.dePin = wanted
+    else delete marker.dataset.dePin
+  }
+  const shows = look === "finished" ? "check" : label
+  if (marker.dataset.deShows === shows) return
+  marker.dataset.deShows = shows
+  if (look === "finished") marker.replaceChildren(icon("Check", tokens.icon.inline))
+  else marker.textContent = label
+}
+
 /** A viewport-space box: what a gesture produced and what the composer anchors to. */
 interface Box {
   left: number
@@ -120,6 +184,16 @@ interface Point {
   top: number
 }
 
+/** Where a pin is anchored, and the live element when there is one to measure. */
+interface Anchor extends Point {
+  element?: Element
+  /** The box's right edge, where the gutter is in right-to-left text and where a fan wraps. */
+  right?: number
+}
+
+/** How long a measured gutter is trusted while its element keeps its size. */
+const ROOM_MS = 500
+
 /**
  * One pin as `paint` decided it, before any of it is written to a node.
  *
@@ -130,11 +204,14 @@ interface Point {
 interface Pin {
   id: string
   kind: "note" | "edit"
+  look: PinLook
   label: string
   /** The accessible name, which carries the number and says which kind it is. */
   name: string
   /** The tooltip: a note's own words, an edit's change. */
   title: string
+  /** A note whose element is not on the page: its pin sits at the stored rect, muted. */
+  missing: boolean
   left: number
   top: number
 }
@@ -145,6 +222,228 @@ interface Pin {
  */
 const FAN_GAP = 2
 
+/**
+ * Where the `slot`th pin on an element whose box starts at `anchor` sits.
+ *
+ * A pin anchored ON the element's corner covered its first letters (journey
+ * a read the heading "Pro plan" as "o plan"), and the text is what the note
+ * is about. So a pin sits in the gutter left of the element, centred on its
+ * first line, 2px off its edge, and the pins that share the element fan
+ * outward from there while the gutter has room.
+ *
+ * The gutter is bounded by what sits left of the element (`pinRoom`), not
+ * only by the canvas: a pin over the previous nav link's last letters reads
+ * as that link's pin, which is worse than covering its own. Where there is
+ * no clean gutter, the pin takes the element's outside top-left corner, at
+ * least half off its box (clear of it when the space above is empty), and
+ * moved left into what gutter there is, so it covers a few pixels of the
+ * first glyph rather than half a disc (round 6 re-review N4). The rest fan
+ * right along its top edge, inside the element's own column. A row that
+ * reaches the element's right edge wraps to a row above only while that row
+ * stays below whatever sits above the element (`headroom`): a third pin on
+ * a narrow button under a nav landed on a nav link and read as its pin
+ * (re-review N3). Past that the pins go on along the top edge, right of the
+ * column, up to the next thing on that line (`reach`), and only then down
+ * over the element's own box: on its own text, never on a neighbour. Never
+ * up past the canvas's top, never left past the docked panel nor right past
+ * the right one (round 6 review S3). In right-to-left text all of it
+ * mirrors: the gutter is right of the element, where its first line starts.
+ */
+export function pinSlot(
+  anchor: Point & { right?: number },
+  edges: { left: number; top: number; right?: number },
+  slot: number,
+  room: PinRoom = OPEN_ROOM
+): Point {
+  if (room.rtl) {
+    // Mirror x, place as left-to-right, mirror back.
+    const right = anchor.right ?? anchor.left
+    const mirrored = pinSlot(
+      { left: -right, top: anchor.top, right: -anchor.left },
+      { left: -(edges.right ?? Number.POSITIVE_INFINITY), top: edges.top, right: -edges.left },
+      slot,
+      { ...room, rtl: false }
+    )
+    return { left: -mirrored.left - MARKER, top: mirrored.top }
+  }
+  const step = MARKER + FAN_GAP
+  const maxLeft = Math.max(edges.left, (edges.right ?? Number.POSITIVE_INFINITY) - MARKER)
+  const clampX = (x: number): number => Math.min(maxLeft, Math.max(edges.left, x))
+  // The gutter ends at the canvas edge or at whatever sits left of the
+  // element, whichever is nearer: a pin past either reads as the
+  // neighbour's (round 6 review M1, nav links 8px apart).
+  const limit = Math.max(edges.left, anchor.left - room.gutter)
+  const roomLeft = Math.max(0, Math.floor((anchor.left - limit) / step))
+  const line = Math.max(edges.top, anchor.top + room.line - MARKER / 2)
+  if (slot < roomLeft) return { left: clampX(anchor.left - (slot + 1) * step), top: line }
+  // No clean gutter: the outside top-left corner, half off the box, as a
+  // comment pin sits, and the rest fan right along the top edge, inside the
+  // element's own column.
+  // It rises further, up to clear of the box, while the space above is
+  // empty, so a pin on a bare nav link sits over the link, not on its first
+  // letters.
+  const rest = slot - roomLeft
+  // With a gutter too narrow for a pin, the corner pin moves into it, 2px
+  // still on the box at least, so less of the first glyph is covered.
+  const corner0 = room.gutter > 0 && room.gutter < step ? anchor.left - MARKER + 2 : anchor.left - MARKER / 2
+  const start = clampX(roomLeft > 0 ? anchor.left : Math.max(limit, corner0))
+  const columnEnd = Math.min(maxLeft, Math.max(start, (anchor.right ?? Number.POSITIVE_INFINITY) - MARKER))
+  const perRow = Math.max(1, Math.floor((columnEnd - start) / step) + 1)
+  const rise = Math.min(step, Math.max(MARKER / 2, room.headroom))
+  const corner = Math.max(edges.top, anchor.top - rise)
+  // Rows above the corner row, each clear of what sits above the element.
+  const ceiling = Math.max(edges.top, anchor.top - room.headroom)
+  const rowsUp = Math.max(0, Math.floor((corner - ceiling) / step))
+  const inColumn = perRow * (rowsUp + 1)
+  if (rest < inColumn) return { left: start + (rest % perRow) * step, top: corner - Math.floor(rest / perRow) * step }
+  // On along the top edge, right of the column, to the next thing on the line.
+  const over = rest - inColumn
+  const firstRight = start + perRow * step
+  const rightEnd = Math.min(maxLeft, (anchor.right ?? anchor.left) + (room.reach ?? Number.POSITIVE_INFINITY) - MARKER)
+  const onRight = Math.max(0, Math.floor((rightEnd - firstRight) / step) + 1)
+  if (over < onRight) return { left: firstRight + over * step, top: corner }
+  // Last: down over the element's own box.
+  const down = over - onRight
+  return { left: start + (down % perRow) * step, top: corner + (Math.floor(down / perRow) + 1) * step }
+}
+
+/**
+ * What an element leaves its pin: `gutter`, the free width left of its box
+ * before a neighbour or the edge of a painted container; `line`, the
+ * distance from its top to the middle of its first line.
+ */
+export interface PinRoom {
+  gutter: number
+  line: number
+  /** Right-to-left text: the first line starts at the right edge, and the gutter is there. */
+  rtl?: boolean
+  /** The free height above the box before content or a painted container's edge. */
+  headroom: number
+  /** The free width right of the box, along its top edge, before a neighbour or a painted container's edge. */
+  reach?: number
+}
+
+/** A box with nothing measured: an unbounded gutter, a pin on its top edge's line. */
+const OPEN_ROOM: PinRoom = { gutter: Number.POSITIVE_INFINITY, line: MARKER / 2, headroom: MARKER / 2 }
+
+/** How many earlier siblings one level of the walk looks at, so a long list costs a bounded read. */
+const ROOM_SIBLINGS = 24
+
+const px = (value: string): number => {
+  const parsed = Number.parseFloat(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/** Whether a container draws an edge a pin must not cross: a fill, a border, an outline or a shadow. */
+function paintsEdge(style: CSSStyleDeclaration): boolean {
+  const fill = style.backgroundColor
+  const filled = Boolean(fill) && fill !== "transparent" && !/rgba\([^)]*,\s*0\)$/.test(fill)
+  return (
+    filled ||
+    (Boolean(style.backgroundImage) && style.backgroundImage !== "none") ||
+    px(style.borderLeftWidth) > 0 ||
+    (Boolean(style.outlineStyle) && style.outlineStyle !== "none" && px(style.outlineWidth) > 0) ||
+    (Boolean(style.boxShadow) && style.boxShadow !== "none")
+  )
+}
+
+/**
+ * The room `element` leaves a pin, measured from its box and its neighbours.
+ *
+ * Walks up from the element. At each level, an earlier sibling (or run of
+ * text) whose box overlaps the pin's line and ends left of the element
+ * bounds the gutter at its right edge: that is the previous link in a nav,
+ * the previous button in a pair, the previous cell. A container that paints
+ * an edge stops the walk at its inner edge, so a pin stays inside the card
+ * its element belongs to. The first line's middle is the box's middle for a
+ * one-line box (a button centres its label), else the padding plus half a
+ * line.
+ *
+ * In right-to-left text the first line starts at the right edge, and the
+ * element before it in a line sits to its right: the walk reads every box
+ * mirrored (x negated), so the same rules measure the gutter on the right.
+ */
+export function pinRoom(element: Element, box: { left: number; top: number; height: number; right?: number }): PinRoom {
+  const style = getComputedStyle(element)
+  const rtl = style.direction === "rtl"
+  type Edges = { left: number; right: number; top: number; bottom: number; width: number; height: number }
+  const flip = (b: Edges): Edges => (rtl ? { ...b, left: -b.right, right: -b.left, top: b.top, bottom: b.bottom, width: b.width, height: b.height } : b)
+  const rect = rtl ? { left: -(box.right ?? box.left), top: box.top, height: box.height } : box
+  const rectRight = rtl ? -box.left : box.right ?? box.left
+  const padTop = px(style.paddingTop) + px(style.borderTopWidth)
+  const padBottom = px(style.paddingBottom) + px(style.borderBottomWidth)
+  const lineHeight = px(style.lineHeight) || px(style.fontSize) * 1.2 || MARKER
+  const content = rect.height - padTop - padBottom
+  const line = content < lineHeight * 1.5 ? rect.height / 2 : padTop + lineHeight / 2
+  const bandTop = rect.top + line - MARKER / 2
+  const bandBottom = bandTop + MARKER
+  let limit = Number.NEGATIVE_INFINITY
+  let ceiling = Number.NEGATIVE_INFINITY
+  let rightLimit = Number.POSITIVE_INFINITY
+  // The line pins run along right of the column: the box's top edge, half a pin
+  // above and below it.
+  const topBand = [rect.top - MARKER, rect.top + MARKER / 2]
+  const considerRight = (seen: Edges) => {
+    const box = flip(seen)
+    if (box.width <= 0 || box.height <= 0) return
+    if (box.bottom <= topBand[0] || box.top >= topBand[1]) return
+    if (box.left < rectRight - 0.5) return
+    rightLimit = Math.min(rightLimit, box.left)
+  }
+  // The column a corner pin rises in: half off the box to its first pins.
+  const columnLeft = rect.left - MARKER / 2
+  const columnRight = rect.left + MARKER * 2
+  const consider = (seen: Edges) => {
+    const box = flip(seen)
+    if (box.width <= 0 || box.height <= 0) return
+    if (box.bottom <= rect.top + 0.5) {
+      if (box.right > columnLeft && box.left < columnRight) ceiling = Math.max(ceiling, box.bottom)
+      return
+    }
+    if (box.bottom <= bandTop || box.top >= bandBottom) return
+    if (box.right > rect.left + 0.5) return
+    limit = Math.max(limit, box.right)
+  }
+  let node: Element = element
+  while (node.parentElement && node !== document.body) {
+    let sibling = node.previousSibling
+    for (let seen = 0; sibling && seen < ROOM_SIBLINGS; seen += 1, sibling = sibling.previousSibling) {
+      if (sibling instanceof Element) {
+        if (sibling.closest("[data-designlayer]")) continue
+        consider(sibling.getBoundingClientRect())
+        // An inline run that wraps ends left of the element on its last line
+        // only, which its whole box hides.
+        const lines = sibling.getClientRects?.() ?? []
+        if (lines.length > 1) for (const line of Array.from(lines)) consider(line)
+      } else if (sibling.nodeType === Node.TEXT_NODE && sibling.textContent?.trim()) {
+        const range = document.createRange()
+        range.selectNodeContents(sibling)
+        // jsdom draws no text; a browser measures each line of the run.
+        if (typeof range.getClientRects === "function") for (const line of Array.from(range.getClientRects())) consider(line)
+      }
+    }
+    let next = node.nextSibling
+    for (let seen = 0; next && seen < ROOM_SIBLINGS; seen += 1, next = next.nextSibling) {
+      if (!(next instanceof Element) || next.closest("[data-designlayer]")) continue
+      considerRight(next.getBoundingClientRect())
+      const lines = next.getClientRects?.() ?? []
+      if (lines.length > 1) for (const line of Array.from(lines)) considerRight(line)
+    }
+    const parent: Element = node.parentElement
+    if (parent === document.body || parent === document.documentElement) break
+    const parentStyle = getComputedStyle(parent)
+    if (paintsEdge(parentStyle)) {
+      const edge = flip(parent.getBoundingClientRect())
+      limit = Math.max(limit, edge.left + px(rtl ? parentStyle.borderRightWidth : parentStyle.borderLeftWidth))
+      rightLimit = Math.min(rightLimit, edge.right - px(rtl ? parentStyle.borderLeftWidth : parentStyle.borderRightWidth))
+      ceiling = Math.max(ceiling, edge.top + px(parentStyle.borderTopWidth))
+      break
+    }
+    node = parent
+  }
+  return { gutter: rect.left - limit, line, headroom: rect.top - ceiling, reach: rightLimit - rectRight, ...(rtl ? { rtl } : {}) }
+}
+
 /** One completed gesture, before the user has said anything about it. */
 interface Gesture {
   kind: AnnotationKind
@@ -154,6 +453,27 @@ interface Gesture {
   selectedText: string | null
 }
 
+
+/** One composer at a time, so its hint can carry one id. */
+const COMPOSER_HINT_ID = "de-ann-composer-hint"
+
+/**
+ * A command's chord as `aria-keyshortcuts` spells it ("Meta+Enter" on a Mac,
+ * "Control+Enter" elsewhere), read off the one keymap as the printed label
+ * is; "" for a command no row binds.
+ */
+export function ariaKeys(command: string, mac = isMac()): string {
+  const chord = SHORTCUTS.find((entry) => entry.command === command)?.chord
+  const key = chord?.key ?? chord?.code
+  if (!chord || !key) return ""
+  const parts: string[] = []
+  if (chord.ctrl || (!mac && chord.mod)) parts.push("Control")
+  if (chord.alt) parts.push("Alt")
+  if (chord.shift) parts.push("Shift")
+  if (mac && chord.mod) parts.push("Meta")
+  parts.push(key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1))
+  return parts.join("+")
+}
 
 export function installAnnotations(context: EditorContext): void {
   installChromeFocusShield()
@@ -438,6 +758,7 @@ export function installAnnotations(context: EditorContext): void {
 
     const close = (): void => {
       releaseHold()
+      stopHint()
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
       if (composer) playExit(composer)
@@ -446,13 +767,20 @@ export function installAnnotations(context: EditorContext): void {
       dismiss = () => {}
     }
 
-    const save = (): void => {
+    const save = (): boolean => {
       const comment = text.value.trim()
       // An empty note is the user changing their mind mid-gesture, which is the
       // same thing as cancelling — and a pin with nothing to say would be one
       // more marker on the page that an agent has to be told to ignore.
       if (comment) commit(comment)
       close()
+      return Boolean(comment)
+    }
+    // Enter and Save note alike: a saved note goes out at once while Send
+    // all when a note is saved is on (`sendSavedNote` reads it, silent when
+    // Send could not go).
+    const saveAndMaybeSend = (): void => {
+      if (save()) void sendSavedNote({ apiBase: context.apiBase, toast: (message, kind) => context.toast(message, kind) })
     }
 
     /**
@@ -473,15 +801,55 @@ export function installAnnotations(context: EditorContext): void {
       // Enter saves and Shift+Enter is the newline, not the other way round:
       // almost every note is one line, and every comment box the designer has
       // ever used has already trained this pair.
-      if (event.key !== "Enter" || event.shiftKey) return
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
       event.preventDefault()
+      // ⌘↵ (Ctrl+Enter) saves, then sends the list with this note on it, as
+      // Send to agent would. The keymap's own row says which chord it is, so
+      // the composer and the shortcuts sheet cannot name two keys. With nobody
+      // to send to, the note is saved and that is the whole press, plus one
+      // toast per page saying how to send.
+      const sendToo = matchShortcut(event)?.command === "notes.send"
+      if (!sendToo) return saveAndMaybeSend()
       save()
+      void requestSend({
+        apiBase: context.apiBase,
+        toast: (message, kind) => context.toast(message, kind),
+        fromComposer: true,
+      })
     })
 
     text.addEventListener("input", () => {
       grow()
       if (card) settle(card)
     })
+
+    /*
+     * One quiet line beside the buttons, and only while a send can go: the
+     * same test the Send to agent button and the ⌘↵ command read
+     * (`canSend`), asked as "with this note added". Repainted while the card
+     * is open, because an agent can attach or a send finish under it.
+     */
+    const chord = shortcutText("notes.send")
+    const hint = el("span", { class: "de-ann-composer-hint", id: COMPOSER_HINT_ID }, [`${chord} to send now`])
+    // The line is visual; while it shows, the field names it and the chord
+    // too, so a screen reader hears what a sighted person reads beside it.
+    const keys = ariaKeys("notes.send")
+    const paintHint = (): void => {
+      const show = Boolean(chord) && canSend({ adding: true })
+      if (hint.hidden === show) hint.hidden = !show
+      if (show) {
+        text.setAttribute("aria-describedby", COMPOSER_HINT_ID)
+        if (keys) text.setAttribute("aria-keyshortcuts", keys)
+      } else {
+        text.removeAttribute("aria-describedby")
+        text.removeAttribute("aria-keyshortcuts")
+      }
+    }
+    paintHint()
+    const hintStops = [onSendChange(paintHint), onAgentRunChange(paintHint), onHostBridgeChange(paintHint)]
+    const stopHint = (): void => {
+      for (const stop of hintStops.splice(0)) stop()
+    }
 
     const card = el(
       "div",
@@ -497,8 +865,9 @@ export function installAnnotations(context: EditorContext): void {
       [
         text,
         el("div", { class: "de-ann-composer-actions" }, [
+          hint,
           el("button", { class: "de-button", type: "button", onclick: close }, ["Cancel"]),
-          el("button", { class: "de-button de-button--primary", type: "button", onclick: save }, [
+          el("button", { class: "de-button de-button--primary", type: "button", onclick: saveAndMaybeSend }, [
             "Save note",
           ]),
         ]),
@@ -644,7 +1013,7 @@ export function installAnnotations(context: EditorContext): void {
     if (!outbox) {
       const items = outboxItems()
       const elements = new Map<string, Element | null>()
-      for (const item of items) if (item.type === "edit") elements.set(item.edit.id, editElement(item.edit.id))
+      for (const item of items) if (item.type === "edit") elements.set(item.edit.id, editShownOn(item.edit.id))
       outbox = {
         items,
         numbers: outboxNumbers(items),
@@ -656,7 +1025,12 @@ export function installAnnotations(context: EditorContext): void {
   }
   const liveEditElement = (id: string): Element | null => {
     const element = cached().elements.get(id)
-    return element?.isConnected ? element : null
+    if (element?.isConnected) return element
+    // An edit restored after a reload finds its element again by selector
+    // (`editShownOn`, throttled there), and the framework may render it late.
+    const found = editShownOn(id)
+    if (found) cached().elements.set(id, found)
+    return found
   }
 
   /*
@@ -689,7 +1063,7 @@ export function installAnnotations(context: EditorContext): void {
        * be looked at or changed again.
        */
       if (marker.dataset.kind === "edit") {
-        const element = editElement(id)
+        const element = editElement(id) ?? editShownOn(id)
         if (element?.isConnected) context.select(element)
         return
       }
@@ -741,15 +1115,18 @@ export function installAnnotations(context: EditorContext): void {
    * is re-derived after a reload.
    */
   const reattach = (note: AnnotationRecord): Element | null => {
-    const selector = note.target?.selector
-    if (!selector) return null
-    let found: Element | null = null
-    try {
-      found = document.querySelector(selector)
-    } catch {
-      // A selector the page can no longer parse is a miss, not a crash.
-      found = null
-    }
+    const target = note.target
+    if (!target?.selector) return null
+    /*
+     * The edits' rule (`uniqueMatch`) with the notes' allowance
+     * (`findNoteElement`): one node the selector names that still shows the
+     * captured text, never the first of several; or the only node a selector
+     * that counts no siblings names, when the words on it changed. A pin on the
+     * wrong one of two identical cards claims a note about something nobody
+     * pointed at; a missing mark says what is true.
+     */
+    const { element: found, matches } = findNoteElement(target.selector, target.text, targetable)
+    lastMatches.set(note.id, matches)
     // Re-attach only to something the CURRENT scope would let you annotate.
     //
     // The rule used to be "never the editor's own chrome", on the grounds that
@@ -761,9 +1138,108 @@ export function installAnnotations(context: EditorContext): void {
     // In editor scope a panel is the legitimate subject, so a note about one
     // re-finds it after a reload instead of falling back to its captured box
     // and drifting the moment the panel is resized.
-    note.element = targetable(found) ? found : null
+    note.element = found
     return note.element
   }
+  /** How many nodes showed each note's text at its last try (see `findNoteElement`). */
+  const lastMatches = new Map<string, number>()
+
+  /*
+   * WHEN A MISS MEANS THE ELEMENT IS GONE. A reload drops every node and the
+   * framework renders the page over the next moments, and data can arrive
+   * seconds after the route, so a miss says nothing while the page is still
+   * being built. The verdict waits for the page, not a timer: the document has
+   * loaded, `SETTLE_MS` have passed since the load or the route change, and
+   * the page's own nodes have held still for `QUIET_MS` (editor chrome does
+   * not count). Then a note must miss twice, `CONFIRM_MS` apart, before it is
+   * marked (`setNoteMissing`): its pin stays at the stored rect in the muted
+   * look and its row says so. A miss while the page is moving changes no mark,
+   * so a note already marked keeps its mark across a route change until a try
+   * finds the element, rather than flickering off and on. A region is a box on
+   * the page by design and is never missing.
+   *
+   * It runs on its own clock (`judgeNotes`), not in the pin layout: with pins
+   * hidden, the audit layer in charge or the editor standing down, the row and
+   * the brief still answer "is this element here?" the way the page does.
+   *
+   * The clock and the page watch run only while a note waits to be found (no
+   * live element, or marked): a document-wide observer fires on every node an
+   * app writes, and an editor whose notes all sit on their elements has no
+   * question to ask. The route poll's cheap look at each note's element
+   * (`armJudge`) starts them again when an element leaves the page.
+   */
+  const SETTLE_MS = 2000
+  const QUIET_MS = 1000
+  const CONFIRM_MS = 1000
+  const JUDGE_MS = 250
+  let routeAt = performance.now()
+  let pageMovedAt = performance.now()
+  const firstMiss = new Map<string, number>()
+  const findable = (note: AnnotationRecord): boolean => note.kind !== "region" && Boolean(note.target?.selector)
+  const pageObserver =
+    typeof MutationObserver === "function"
+      ? new MutationObserver((records) => {
+          for (const record of records) {
+            const node = record.target instanceof Element ? record.target : record.target.parentElement
+            if (node && !node.closest("[data-designlayer]")) {
+              pageMovedAt = performance.now()
+              return
+            }
+          }
+        })
+      : null
+  // Structure only: a ticking clock rewrites a text node every second, and
+  // that is not the page still being built.
+  const waitsToBeFound = (note: AnnotationRecord): boolean => findable(note) && !note.element?.isConnected
+  let judgeTimer: ReturnType<typeof setInterval> | null = null
+  const armJudge = (): void => {
+    if (judgeTimer || !annotations().some(waitsToBeFound)) return
+    // Unwatched until now, so the page may have moved a moment ago: an element
+    // leaving the page is itself a move. The verdict waits QUIET_MS from here.
+    pageMovedAt = performance.now()
+    firstMiss.clear()
+    pageObserver?.observe(document.documentElement, { childList: true, subtree: true })
+    judgeTimer = setInterval(judgeNotes, JUDGE_MS)
+    ;(judgeTimer as unknown as { unref?: () => void }).unref?.()
+  }
+  const disarmJudge = (): void => {
+    if (!judgeTimer) return
+    clearInterval(judgeTimer)
+    judgeTimer = null
+    pageObserver?.disconnect()
+  }
+  const judgeNotes = (): void => {
+    const now = performance.now()
+    const settled =
+      document.readyState === "complete" && now - routeAt >= SETTLE_MS && now - pageMovedAt >= QUIET_MS
+    for (const note of annotations()) {
+      if (!findable(note)) {
+        setNoteMissing(note.id, null)
+        continue
+      }
+      // The pin layout's throttle too (`attempted`): one query per note per
+      // `REATTACH_MS`, whichever of the two asks first.
+      let live = note.element?.isConnected ? note.element : null
+      if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
+        attempted.set(note.id, now)
+        live = reattach(note)
+      }
+      if (live) {
+        firstMiss.delete(note.id)
+        setNoteMissing(note.id, null)
+        continue
+      }
+      if (!settled) {
+        firstMiss.delete(note.id)
+        continue
+      }
+      const first = firstMiss.get(note.id)
+      if (first === undefined) firstMiss.set(note.id, now)
+      else if (now - first >= CONFIRM_MS) setNoteMissing(note.id, lastMatches.get(note.id) ?? 0)
+    }
+    if (!annotations().some(waitsToBeFound)) disarmJudge()
+  }
+  armJudge()
 
   /**
    * Where a note's pin goes this frame, before it is fanned out or culled.
@@ -776,7 +1252,7 @@ export function installAnnotations(context: EditorContext): void {
    * positioned out of view is still in the tab order and Tab would walk pins
    * nobody can see.
    */
-  const noteAnchor = (note: AnnotationRecord, now: number): Point => {
+  const noteAnchor = (note: AnnotationRecord, now: number): Anchor => {
     let live = note.element?.isConnected ? note.element : null
     if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
       attempted.set(note.id, now)
@@ -786,7 +1262,9 @@ export function installAnnotations(context: EditorContext): void {
       live && live.isConnected
         ? live.getBoundingClientRect()
         : { left: note.rect.x - window.scrollX, top: note.rect.y - window.scrollY }
-    return { left: rect.left, top: rect.top }
+    return live && live.isConnected && "right" in rect
+      ? { left: rect.left, top: rect.top, right: rect.right, element: live }
+      : { left: rect.left, top: rect.top }
   }
 
   /**
@@ -798,11 +1276,26 @@ export function installAnnotations(context: EditorContext): void {
    * a pin at a remembered coordinate would claim a change on whatever now sits
    * there.
    */
-  const editAnchor = (edit: EditRecord): Point | null => {
+  const editAnchor = (edit: EditRecord): Anchor | null => {
     const live = liveEditElement(edit.id)
     if (!live) return null
     const rect = live.getBoundingClientRect()
-    return { left: rect.left, top: rect.top }
+    return { left: rect.left, top: rect.top, right: rect.right, element: live }
+  }
+
+  /**
+   * The room each pinned element leaves, kept between frames: a scroll moves
+   * an element and its neighbours together, so the walk re-runs only when
+   * the element's size changes or the reading is older than `ROOM_MS`.
+   */
+  const rooms = new WeakMap<Element, { width: number; height: number; at: number; room: PinRoom }>()
+  const roomOf = (element: Element, now: number): PinRoom => {
+    const rect = element.getBoundingClientRect()
+    const known = rooms.get(element)
+    if (known && known.width === rect.width && known.height === rect.height && now - known.at < ROOM_MS) return known.room
+    const room = pinRoom(element, rect)
+    rooms.set(element, { width: rect.width, height: rect.height, at: now, room })
+    return room
   }
 
   const inView = (point: Point): boolean =>
@@ -823,8 +1316,8 @@ export function installAnnotations(context: EditorContext): void {
    * would put a 2 on the page for the item the panel calls 3, and "fix 3" would
    * name two different things depending on where the designer was looking.
    *
-   * Pins that share an anchor fan out to the right, one pin and `FAN_GAP`
-   * apart, in outbox order. Several edits on one element — or a note and the
+   * Pins that share an anchor fan out, one pin and `FAN_GAP` apart, in
+   * outbox order, outward from the element (`pinSlot`). Several edits on one element — or a note and the
    * edit it prompted — all anchor at the element's top-left, and stacked
    * exactly they read as ONE pin whose number is whichever was painted last:
    * the others are on the page and cannot be seen, pointed at or clicked. The
@@ -836,24 +1329,32 @@ export function installAnnotations(context: EditorContext): void {
     const taken = new Map<string, number>()
     const pins: Pin[] = []
     const now = performance.now()
+    // Read once per frame, before any write: the canvas's left edge moves when
+    // a panel opens or the editor hides.
+    const edges = items.length ? { ...bounds(), top: 0 } : null
     for (const item of items) {
       const anchor = item.type === "note" ? noteAnchor(item.note, now) : editAnchor(item.edit)
-      if (!anchor) continue
+      if (!anchor || !edges) continue
       const key = `${Math.round(anchor.left)},${Math.round(anchor.top)}`
       const slot = taken.get(key) ?? 0
       taken.set(key, slot + 1)
       if (!inView(anchor)) continue
+      // Beside the element, never on it, so the pin hides none of its text.
+      const spot = pinSlot(anchor, edges, slot, anchor.element ? roomOf(anchor.element, now) : undefined)
+      // The spot is what shows: an anchor in view can put its pin out of it.
+      if (!inView(spot)) continue
       const id = item.type === "note" ? item.note.id : item.edit.id
       const label = String(numbers.get(id) ?? pins.length + 1)
-      const left = anchor.left + slot * (MARKER + FAN_GAP)
-      if (item.type === "note") {
-        const words = item.note.comment
-        pins.push({ id, kind: "note", label, name: `Note ${label}: ${words}`, title: words, left, top: anchor.top })
-      } else {
-        // The same sentence as the edit's row, so the pin reads as its note.
-        const words = editNoteText(item.edit)
-        pins.push({ id, kind: "edit", label, name: `Note ${label}: ${words}`, title: words, left, top: anchor.top })
-      }
+      // The row's state, read the row's way: the tooltip adds the sentence the
+      // row's tooltip has ("Done. Raised the card padding.").
+      const view = rowView(item)
+      const look = pinLook(view.state)
+      // An edit's words are its row's sentence, so the pin reads as its note.
+      const words = item.type === "note" ? item.note.comment : editNoteText(item.edit)
+      const missing = item.type === "note" && noteMissing(id)
+      const said = withState(words, missing ? NOT_FOUND_SENTENCE : view.sentence)
+      const full = missing && view.sentence ? `${said} ${view.sentence}` : said
+      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left: spot.left, top: spot.top })
     }
     return pins
   }
@@ -936,7 +1437,11 @@ export function installAnnotations(context: EditorContext): void {
       } else if (marker.dataset.note !== undefined) {
         delete marker.dataset.note
       }
-      if (marker.textContent !== pin.label) marker.textContent = pin.label
+      paintLook(marker, pin.look, pin.label)
+      if ((marker.dataset.deMissing === "true") !== pin.missing) {
+        if (pin.missing) marker.dataset.deMissing = "true"
+        else delete marker.dataset.deMissing
+      }
       if (marker.title !== pin.title) marker.title = pin.title
       // Compared on its own rather than riding on `title`: the name carries the
       // number, and a note renumbered by an edit undone before it keeps its
@@ -1351,8 +1856,28 @@ export function installAnnotations(context: EditorContext): void {
     if (note) reopen(note)
   }
 
+  /**
+   * A new note on an element another surface names (`COMPOSE_EVENT`). The
+   * same `capture` a click in Notes mode makes, so the target is described
+   * now and the note is saved through `pinNote`; nothing about the mode
+   * changes. A menu item sends this from inside its own click, and the menu
+   * then closes and may hand focus back to its trigger, so the field takes
+   * focus again once that click is over.
+   */
+  const onCompose = (event: Event): void => {
+    const element = (event as CustomEvent<{ element?: unknown }>).detail?.element
+    if (!(element instanceof Element) || !element.isConnected || !editorOwnsInput()) return
+    capture({ kind: "element", box: boxOf(element.getBoundingClientRect()), element, selectedText: null })
+    const card = composer
+    setTimeout(() => {
+      if (!card || composer !== card || card.contains(document.activeElement)) return
+      card.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")?.focus({ preventScroll: true })
+    }, 0)
+  }
+
   window.addEventListener(HOVER_EVENT, onPanelHover)
   window.addEventListener(EDIT_EVENT, onPanelEdit)
+  window.addEventListener(COMPOSE_EVENT, onCompose)
 
   // Capture, because `scroll` does not bubble: a note pinned inside a scrolling
   // panel would otherwise only be repositioned when the window itself moved.
@@ -1372,12 +1897,16 @@ export function installAnnotations(context: EditorContext): void {
     pagePath = window.location.pathname
     followPage()
     attempted.clear()
+    routeAt = performance.now()
+    firstMiss.clear()
+    armJudge()
     wake()
   }
   window.addEventListener("popstate", onRoute)
   window.addEventListener("hashchange", onRoute)
   const routeTimer = setInterval(() => {
     if (window.location.pathname !== pagePath) onRoute()
+    else armJudge()
   }, 250)
   // Under Node (the test runner) an interval keeps the process alive.
   ;(routeTimer as unknown as { unref?: () => void }).unref?.()
@@ -1385,6 +1914,7 @@ export function installAnnotations(context: EditorContext): void {
   const onNotes = (): void => {
     outbox = null
     attempted.clear()
+    armJudge()
     wake()
   }
   const stopNotes = onAnnotationsChange(onNotes)
@@ -1395,6 +1925,8 @@ export function installAnnotations(context: EditorContext): void {
     wake()
   })
   const stopSettings = onSettingsChange(wake)
+  // A pin's look follows its row's state, which moves with the poller.
+  const stopStates = onChangeStates(wake)
   const stopLayer = onMarkerLayerChange(wake)
   const unsubscribe = context.subscribe((next, previous) => {
     // Every input of the stand-down gate, `canvasView` included: the board
@@ -1440,16 +1972,19 @@ export function installAnnotations(context: EditorContext): void {
   })
 
   function teardown(): void {
+    disarmJudge()
     dismiss()
     unsubscribe()
     stopNotes()
     stopEdits()
     stopSettings()
+    stopStates()
     stopLayer()
     window.removeEventListener("pointerdown", shieldComposerPointer, true)
     window.removeEventListener("mousedown", shieldComposerPointer, true)
     window.removeEventListener(HOVER_EVENT, onPanelHover)
     window.removeEventListener(EDIT_EVENT, onPanelEdit)
+    window.removeEventListener(COMPOSE_EVENT, onCompose)
     window.removeEventListener("scroll", wake, true)
     window.removeEventListener("resize", wake)
     window.removeEventListener("pointerdown", wake, true)
@@ -1463,6 +1998,13 @@ export function installAnnotations(context: EditorContext): void {
     // row whose pin no longer exists to un-light it.
     reportMarkerHover(null)
   }
+
+  /*
+   * A full reload of this same page (an agent's change can cause one) brings
+   * the journal back: sent edits as rows, unsent ones where the page still
+   * gives what they were made against. `actions.ts` owns the rule.
+   */
+  restoreAfterReload({ toast: (message, kind) => context.toast(message, kind) })
 
   schedule()
   window.addEventListener("beforeunload", () => {

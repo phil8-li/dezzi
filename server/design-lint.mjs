@@ -63,6 +63,7 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
+import { agentEnv } from "../runtime/agent-runs.mjs"
 import { httpError as badRequest } from "../runtime/http-error.mjs"
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
 
@@ -542,6 +543,9 @@ function runToolInChild(toolId, projectRoot) {
       child = spawn(process.execPath, [self, CHILD_FLAG, toolId, projectRoot], {
         cwd: projectRoot,
         stdio: ["ignore", "pipe", "pipe"],
+        // The child loads the project's ESLint and Stylelint configs and
+        // plugins: project code, which gets no hub token or agent secret.
+        env: agentEnv(process.env),
       })
     } catch (error) {
       resolve({ error: error?.message ?? `${toolId} could not be started` })

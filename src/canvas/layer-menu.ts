@@ -15,16 +15,25 @@
  * items with no command: copy needs the click's user activation, and no key is
  * bound to either.
  *
+ * The second entry, **Ask agent**, is the other submenu: the passes
+ * (`annotations/passes.ts`), then **Add a note…**. It sits right under the
+ * stack, above every direct edit, because asking the agent is this product's
+ * main verb and the two submenus belong together at the top: the first says
+ * which layer, the second what to ask about it. Picking a pass files a note on
+ * every selected layer; the menu never edits the page itself here.
+ *
  * The menu is one of three states, moved only by `setMenu()`:
  *
  *   closed  --right-click on the canvas (selection owns input)---------> open
- *   open    --hover, click or ArrowRight on "Select layer"--------------> submenu
+ *   open    --hover, click or ArrowRight on a submenu's trigger---------> submenu
  *   submenu --hover a sibling item, ArrowLeft or Escape-----------------> open
+ *   submenu --hover the other submenu's trigger-------------------------> submenu (the other one)
  *   open | submenu --Escape, Tab, outside press, scroll, blur, an item
  *                    click, the editor standing down or hiding----------> closed
  *   open | submenu --sibling reply, or the selection's commands landing--> same state, rows rebuilt
  */
 
+import { composeNote, passList, runPass } from "../annotations/passes"
 import { arrangeRef, canArrange, siblingLines, type ArrangeMove } from "../core/arrange"
 import { copyText, COPY_REFUSED } from "../core/clipboard"
 import { hasCommand, runCommand } from "../core/commands"
@@ -71,8 +80,14 @@ export function installLayerMenu(context: EditorContext): void {
     "aria-label": "Select layer",
     style: "display:none",
   })
-  // The stack card lives inside the action card, so one `contains` answers
-  // "was this click outside the menu" for both.
+  const askMenu = el("div", {
+    class: "de-layer-menu de-ctx-submenu de-ctx-submenu--ask",
+    role: "menu",
+    "aria-label": "Ask agent",
+    style: "display:none",
+  })
+  // Both submenu cards live inside the action card, so one `contains` answers
+  // "was this click outside the menu" for all three.
   const menu = el(
     "div",
     {
@@ -81,22 +96,29 @@ export function installLayerMenu(context: EditorContext): void {
       "aria-label": "Layer actions",
       style: "display:none",
     },
-    [submenu]
+    [submenu, askMenu]
   )
+  const submenus: HTMLElement[] = [submenu, askMenu]
   context.slots.overlay.append(menu)
 
   let state: MenuState = "closed"
   let returnFocus: HTMLElement | null = null
   let trigger: HTMLButtonElement | null = null
+  let askTrigger: HTMLButtonElement | null = null
+  /** Which submenu card is showing, while the state is "submenu". */
+  let openSub: HTMLElement | null = null
   let stack: LayerElement[] = []
+
+  const triggerOf = (card: HTMLElement | null) => (card === submenu ? trigger : card === askMenu ? askTrigger : null)
 
   /**
    * The one writer. The cards' `display` follows the state rather than being
    * read back as it, and each edge does its own housekeeping here.
    */
-  const setMenu = (next: MenuState) => {
+  const setMenu = (next: MenuState, card: HTMLElement | null = null) => {
     const previous = state
-    if (next === previous) return
+    const previousCard = openSub
+    if (next === previous && (next !== "submenu" || card === previousCard)) return
     state = next
     if (next === "closed") {
       /*
@@ -109,15 +131,17 @@ export function installLayerMenu(context: EditorContext): void {
       playExit(menu)
       menu.style.display = "none"
     }
-    if (previous === "submenu") {
-      submenu.style.display = "none"
-      while (submenu.firstChild) submenu.removeChild(submenu.firstChild)
-      trigger?.setAttribute("aria-expanded", "false")
+    if (previous === "submenu" && previousCard) {
+      previousCard.style.display = "none"
+      while (previousCard.firstChild) previousCard.removeChild(previousCard.firstChild)
+      triggerOf(previousCard)?.setAttribute("aria-expanded", "false")
+      openSub = null
       context.setState({ hovered: null })
     }
-    if (next === "submenu") {
-      submenu.style.display = "block"
-      trigger?.setAttribute("aria-expanded", "true")
+    if (next === "submenu" && card) {
+      card.style.display = "block"
+      triggerOf(card)?.setAttribute("aria-expanded", "true")
+      openSub = card
     }
     if (previous === "closed") menu.style.display = "block"
   }
@@ -127,7 +151,7 @@ export function installLayerMenu(context: EditorContext): void {
   }
 
   const clearItems = () => {
-    for (const child of Array.from(menu.children)) if (child !== submenu) child.remove()
+    for (const child of Array.from(menu.children)) if (!submenus.includes(child as HTMLElement)) child.remove()
   }
 
   const close = (restoreFocus = false) => {
@@ -135,6 +159,7 @@ export function installLayerMenu(context: EditorContext): void {
     setMenu("closed")
     clearItems()
     trigger = null
+    askTrigger = null
     stack = []
     // Row hover writes `hovered`, and the pointer can leave via the menu
     // closing rather than via a `pointermove` over the canvas. Without this the
@@ -201,11 +226,56 @@ export function installLayerMenu(context: EditorContext): void {
     if (options.shortcut) {
       node.append(el("span", { class: "de-ctx-shortcut", "aria-hidden": "true" }, [options.shortcut]))
     }
-    // Hovering a sibling closes the stack, as a native submenu does.
+    // Hovering a sibling closes the open submenu, as a native submenu does.
     node.addEventListener("pointerenter", () => {
-      if (node !== trigger) closeSubmenu()
+      if (node !== triggerOf(openSub)) closeSubmenu()
       if (enabled) focusControl(node)
     })
+    return node
+  }
+
+  /** A row inside the Ask agent card: the context menu's row, acting on pick. */
+  const askRow = (label: string, run: () => void) => {
+    const node = el(
+      "button",
+      { class: "de-ctx-item", type: "button", role: "menuitem", tabindex: "-1" },
+      [el("span", { class: "de-ctx-label" }, [label])]
+    )
+    node.addEventListener("pointerenter", () => focusControl(node))
+    node.addEventListener("click", () => {
+      close(true)
+      run()
+    })
+    return node
+  }
+
+  /** The selected layers a pass files on, read when it runs. */
+  const selectedElements = () => context.getState().selection.map((entry) => entry.element)
+
+  const fillAsk = () => {
+    const passes = passList() ?? []
+    for (const pass of passes) {
+      askMenu.append(askRow(pass.name, () => runPass(pass, selectedElements(), (...args) => context.toast(...args))))
+    }
+    askMenu.append(separator())
+    askMenu.append(
+      askRow("Add a note…", () => {
+        const primary = context.primarySelection()
+        if (primary) composeNote(primary.element)
+      })
+    )
+  }
+
+  const submenuTrigger = (label: string, card: HTMLElement, enabled = true) => {
+    const node = item(label, { enabled })
+    node.classList.add("de-ctx-item--submenu")
+    node.setAttribute("aria-haspopup", "menu")
+    node.setAttribute("aria-expanded", String(state === "submenu" && openSub === card))
+    node.append(
+      el("span", { class: "de-ctx-chevron", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)])
+    )
+    node.addEventListener("pointerenter", () => openSubmenu(card, false))
+    node.addEventListener("click", () => openSubmenu(card, true))
     return node
   }
 
@@ -335,16 +405,15 @@ export function installLayerMenu(context: EditorContext): void {
     const before = Array.from(menu.querySelectorAll(":scope > .de-ctx-item"))
     const focused = before.indexOf(document.activeElement as Element)
     clearItems()
-    trigger = item("Select layer")
-    trigger.classList.add("de-ctx-item--submenu")
-    trigger.setAttribute("aria-haspopup", "menu")
-    trigger.setAttribute("aria-expanded", String(state === "submenu"))
-    trigger.append(
-      el("span", { class: "de-ctx-chevron", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)])
-    )
-    trigger.addEventListener("pointerenter", () => openSubmenu(false))
-    trigger.addEventListener("click", () => openSubmenu(true))
+    trigger = submenuTrigger("Select layer", submenu)
     menu.insertBefore(trigger, submenu)
+    // `passes: false` in the project's config takes the whole group away.
+    askTrigger = null
+    if (passList()) {
+      askTrigger = submenuTrigger("Ask agent", askMenu, context.getState().selection.length > 0)
+      menu.insertBefore(separator(), submenu)
+      menu.insertBefore(askTrigger, submenu)
+    }
 
     // One repaint per build: the reply fills the memo, so the build it causes
     // reads the lines and arms no new callback. The menu may have closed while
@@ -363,24 +432,26 @@ export function installLayerMenu(context: EditorContext): void {
     if (focused >= 0 && after[focused]) focusControl(after[focused])
   }
 
-  const openSubmenu = (focusFirst: boolean) => {
-    if (state === "closed" || !trigger) return
-    if (state === "open") {
-      for (const element of stack) submenu.append(stackRow(element))
-      setMenu("submenu")
-      submenu.style.left = "0px"
-      submenu.style.top = "0px"
+  const openSubmenu = (card: HTMLElement, focusFirst: boolean) => {
+    const opener = triggerOf(card)
+    if (state === "closed" || !opener || opener.getAttribute("aria-disabled") === "true") return
+    if (openSub !== card) {
+      if (card === submenu) for (const element of stack) submenu.append(stackRow(element))
+      else fillAsk()
+      setMenu("submenu", card)
+      card.style.left = "0px"
+      card.style.top = "0px"
       const menuRect = menu.getBoundingClientRect()
-      const triggerRect = trigger.getBoundingClientRect()
-      const rect = submenu.getBoundingClientRect()
+      const triggerRect = opener.getBoundingClientRect()
+      const rect = card.getBoundingClientRect()
       const limits = bounds()
       const left = place(menuRect.right, rect.width, limits.left, limits.right, menuRect.left)
       const top = place(triggerRect.top - SUBMENU_INSET, rect.height, limits.top, limits.bottom)
       // Positioned inside the outer card, so the offsets are relative to it.
-      submenu.style.left = `${left - menuRect.left}px`
-      submenu.style.top = `${top - menuRect.top}px`
+      card.style.left = `${left - menuRect.left}px`
+      card.style.top = `${top - menuRect.top}px`
     }
-    if (focusFirst) focusRow(submenuRows(), 0)
+    if (focusFirst) focusRow(submenuRows(card), 0)
   }
 
   const onContextMenu = (event: MouseEvent) => {
@@ -447,8 +518,8 @@ export function installLayerMenu(context: EditorContext): void {
       (node) => node.getAttribute("aria-disabled") !== "true"
     )
 
-  const submenuRows = (): HTMLButtonElement[] =>
-    Array.from(submenu.querySelectorAll<HTMLButtonElement>(".de-layer-menu-row"))
+  const submenuRows = (card: HTMLElement | null): HTMLButtonElement[] =>
+    card ? Array.from(card.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) : []
 
   const focusRow = (rows: HTMLButtonElement[], index: number) => {
     if (!rows.length) return
@@ -469,18 +540,22 @@ export function installLayerMenu(context: EditorContext): void {
     "keydown",
     (event) => {
       if (state === "closed") return
-      const inSubmenu = submenu.contains(document.activeElement)
-      const rows = inSubmenu ? submenuRows() : menuItems()
+      const inSubmenu = Boolean(openSub?.contains(document.activeElement))
+      const rows = inSubmenu ? submenuRows(openSub) : menuItems()
       const index = rows.indexOf(document.activeElement as HTMLButtonElement)
       if (event.key === "Escape" && !inSubmenu) close(true)
       else if ((event.key === "Escape" || event.key === "ArrowLeft") && inSubmenu) {
+        const opener = triggerOf(openSub)
         closeSubmenu()
-        focusControl(trigger)
+        focusControl(opener)
       } else if (event.key === "ArrowDown") focusRow(rows, index + 1)
       else if (event.key === "ArrowUp") focusRow(rows, index < 0 ? -1 : index - 1)
       else if (event.key === "Home") focusRow(rows, 0)
       else if (event.key === "End") focusRow(rows, rows.length - 1)
-      else if (event.key === "ArrowRight" && document.activeElement === trigger) openSubmenu(true)
+      else if (event.key === "ArrowRight" && document.activeElement === trigger) openSubmenu(submenu, true)
+      else if (event.key === "ArrowRight" && askTrigger && document.activeElement === askTrigger) {
+        openSubmenu(askMenu, true)
+      }
       else if (event.key === "Tab") close(true)
       else if ((event.key === "Enter" || event.key === " ") && index >= 0) rows[index].click()
       else return

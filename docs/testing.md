@@ -54,14 +54,31 @@ resolving a catalog, aliases, and inspector rows. It never reads the repository
 the package sits in.
 
 The standalone test packs the package, installs it into a throwaway
-config-free Next app, and checks the isolated proxy and the vendor engine's
-write protocol in both the App and Pages Routers. It reads the Next and React
-versions from the host app, so it needs one. `node test/ui-change-cases.mjs`
-without `--offline` drives the same protocol against a running editor. No
-editor surface sends that protocol now; the two suites pin it for the vendor
-patch. The live levels use throwaway fixtures and restore the one real
-component they touch byte for byte. Ports and the API prefix come from the
-launcher's `endpoint.json`.
+config-free Next app, and checks the isolated proxy in both the App and Pages
+Routers, and that the engine socket refuses a `commitBatch` and leaves the file
+unchanged. It reads the Next and React versions from the host app, so it needs
+one. `node test/ui-change-cases.mjs` without `--offline` checks a running
+editor's route and socket handshake guards. Ports and the API prefix come from
+the launcher's `endpoint.json`.
+
+### Agent runs
+
+The run suites (`agent-runs`, `agent-service`, `agent-control`, `agent-hub`)
+start `test/fixtures/fake-acp-agent.mjs`, a scripted ACP agent, through the
+`agents` table that the registry and the service accept. They use free ports
+and a temporary `HOME`, and they start no real agent.
+
+`tools/agent-run-smoke.mjs` checks the whole contract over HTTP with the fake
+agent (the default) or a real one (`--agent gemini`, `--agent claude`). It
+makes a throwaway git project and starts an owner process with a temporary
+`HOME`. Use `--hub` for a start screen's hub, `--short-path` for the Mac app's
+short `PATH`, and `--ask` to make the agent ask before a shell command.
+
+`DESIGNLAYER_AGENT_HOME` is the seam for a tool that moves `HOME`. When it is
+set, the agent gets it as `HOME`, and DesignLayer looks for the agent's program
+under it. So DesignLayer's own state stays in the temporary folder, and a real
+agent still finds its sign-in. Set it to your real home, for example
+`DESIGNLAYER_AGENT_HOME=$HOME`, before the tool moves `HOME`.
 
 ## Real-browser tools
 

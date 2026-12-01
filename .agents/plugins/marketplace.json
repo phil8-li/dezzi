@@ -1,0 +1,20 @@
+{
+  "name": "designlayer",
+  "interface": {
+    "displayName": "DesignLayer"
+  },
+  "plugins": [
+    {
+      "name": "designlayer",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

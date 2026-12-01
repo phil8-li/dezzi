@@ -92,6 +92,46 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
 }
 .de-tabs::-webkit-scrollbar { display: none; }
 /*
+ * THE INSPECTOR'S STRIP FITS INSTEAD OF SCROLLING (the left panel's keeps the
+ * scroller above).
+ *
+ * The scroller hid the problem rather than answering it. In a coding agent's
+ * 620px side panel the inspector is 236px, and the strip came out cut mid-word
+ * ("Design systen"), with no ellipsis and nothing to say the strip scrolled; at
+ * the default 260px any count on Changes scrolled the strip and cut Design's
+ * pill at the start edge. Measured with the chrome's face (SF Pro), the three
+ * labels are 40 + 51 + 85px and a two-digit count is 25px more: 201px of ink,
+ * already wider than the 199px a 200px inspector gives its strip. So no spacing
+ * can keep all three whole at the narrowest width; two steps get as close as
+ * a small change can, and an ellipsis is the floor below them.
+ *
+ * Step one, the pills tighten from the \`sm\` inset to \`2xs\` when the full
+ * inset would not fit: below 232px of strip with no count (the three labels at
+ * 8px each side and two 4px gaps measure 231.7px), below 264px with a count (a
+ * "99+" adds 31px). The strip keeps its \`md\` ends, so the first pill still
+ * lines up with the app name, and the 4px gap stays (labels 12px apart). That
+ * fits the default 260px with a two-digit count, and 236px with none.
+ *
+ * Step two, only Design system gives way, and its label ends in an ellipsis.
+ * Design and Changes, the two views of the selection, keep their whole names
+ * and the count; a two-word label cut to "Design sy…" still names itself,
+ * where three cut labels name nothing. Its accessible name is its text, whole.
+ * \`clip\`, not \`hidden\`, so no \`scrollIntoView\` can scroll the strip.
+ */
+.de-panel--right .de-tabs {
+  overflow: clip;
+  container: de-inspector-tabs / inline-size;
+}
+.de-panel--right .de-tab { min-width: 0; }
+.de-panel--right .de-tab:last-of-type { flex-shrink: 1; }
+.de-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container de-inspector-tabs (width < 232px) {
+  .de-panel--right .de-tab { padding: 0 ${t.space["2xs"]}px; }
+}
+@container de-inspector-tabs (width < 264px) {
+  .de-tabs:has(> .de-tab[data-de-count]) .de-tab { padding: 0 ${t.space["2xs"]}px; }
+}
+/*
  * ONE PILL, WHICH MOVES.
  *
  * The selected tab used to paint its own \`bgHover\` surface, which meant the
@@ -374,7 +414,8 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
   display: flex; align-items: center; gap: ${t.space.sm}px;
   margin-inline-end: ${(t.size.rowHeight - t.size.miniSize) / 2}px;
 }
-.de-layerhead-more[aria-expanded="true"] { background: ${t.color.bgHover}; }
+.de-layerhead-more[aria-expanded="true"],
+.de-layerhead-ask[aria-expanded="true"] { background: ${t.color.bgHover}; }
 /* Under its trigger and aligned to the trigger's end edge. The card and its
    rows are the canvas layer menu's (\`.de-layer-menu\` in css/layers.ts), so
    the chrome keeps one menu look; only placement and the shortcut column are
@@ -384,6 +425,11 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
   top: calc(50% + ${t.size.miniSize / 2 + t.space["2xs"]}px);
   inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2}px;
   outline: none;
+}
+/* Ask agent's card ends under its own trigger, one mini button and one gap
+   in from More actions. */
+.de-layerhead-menu--ask {
+  inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2 + t.size.miniSize + t.space.sm}px;
 }
 .de-layerhead-menu .de-layerhead-menu-row {
   display: flex; align-items: center; justify-content: space-between; gap: ${t.space.lg}px;

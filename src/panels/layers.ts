@@ -85,7 +85,7 @@ export function sidewaysScroll(
 
 /**
  * Where a row sits in its JSX: its own line, and the component line it sits
- * in. The vendor's `getSiblings` answers from the parent half, and the drop
+ * in. The socket's `getSiblings` answers from the parent half, and the drop
  * line names a sibling by its `fromLine`; nothing on the page moves.
  */
 interface DragRef { filePath: string; fromLine: number; parentPath: string; parentLine: number }
@@ -1035,8 +1035,9 @@ export function installLayersPanel(context: EditorContext): void {
    *   any      --drop / dragend anywhere / next dragstart--> idle
    *
    * `startDrag` and `endDrag` are the only writers of `drag` and
-   * `stopSiblings`. Drop lines come from the vendor's `getSiblings`, the only
-   * thing that knows the real JSX sibling list; the line under the drop names
+   * `stopSiblings`. Drop lines come from the engine socket's `getSiblings`
+   * (answered by the launcher from the file's JSX), the only thing that knows
+   * the real JSX sibling list; the line under the drop names
    * the sibling the layer goes in front of, so dropping below a row targets
    * the next sibling instead.
    *

@@ -551,6 +551,19 @@ export const SHORTCUTS: readonly Shortcut[] = [
     figma: "Copy properties (⌥⌘C)",
     group: "Edit",
   },
+  /*
+   * Not Figma's: Figma has no agent. ⌘↵ is what a comment box, a chat and
+   * every prompt field the designer uses already mean by "send", which is the
+   * whole reason for it. Like every row it stays out of text fields; the note
+   * composer hears it itself, saves the note it holds, then runs this.
+   */
+  {
+    command: "notes.send",
+    chord: { key: "enter", mod: true },
+    label: "Send notes and edits to your agent",
+    figma: "None: ⌘↵ sends in comment boxes and chats",
+    group: "Edit",
+  },
 
   /* ── Help ───────────────────────────────────────────────────────────────── */
   {
@@ -635,6 +648,8 @@ export function chordLabel(chord: Chord, mac = isMac()): string {
   // its forward delete is ⌦ and is not on the keyboard most designers own.
   if (mac && chord.key === "backspace") name = "Delete"
   if (mac && chord.key === "delete") name = "⌦"
+  // The Mac prints Return as a mark beside its other marks: ⌘↵, ⇧↵.
+  if (mac && chord.key === "enter") name = "↵"
   const parts: string[] = []
   if (mac) {
     if (chord.ctrl) parts.push("⌃")
@@ -769,34 +784,6 @@ export function historyAction(event: KeyboardEvent): "undo" | "redo" | null {
 }
 
 /**
- * Escape's last meaning: stand the editor down to the disc.
- *
- * Escape is not a chord this table can own, because it is already the canvas's
- * deselect and every overlay's close. It is one key with an ESCALATING meaning
- * — close what is open, then clear what is selected, then collapse — and the
- * order is the whole feature: a key that collapsed the editor while a note
- * editor was up, or while something was selected, would be a key nobody could
- * use to deselect. So this answers only the question "is this press a candidate
- * for the last step", and the caller in `shell/shortcuts.ts` is what makes it
- * last: it listens on the BUBBLE phase, after every capture listener in the
- * editor has had the key, and stands down if any of them took it.
- *
- * Two gates of its own, and they are the same two the table's rows get:
- *
- *   - **A collapsed editor does not answer it.** Escape belongs to the page
- *     once the editor is a disc, exactly like the bare letters — and unlike ⌘.
- *     it is a key a prototype reasonably owns, so there is no `everywhere`
- *     exception here and never should be.
- *   - **Text entry is never ours.** Escape in a field reverts the field, which
- *     is `panels/inspector/field.ts`'s business and not a reason to collapse.
- */
-export function isCollapseFallback(event: KeyboardEvent, chromeHidden: boolean): boolean {
-  if (chromeHidden) return false
-  if (isTextEntryEvent(event)) return false
-  return event.key === "Escape"
-}
-
-/**
  * Both delete keys, which is what every editor on this platform accepts.
  *
  * Backspace is the one people actually press on a Mac keyboard, where the key
@@ -821,7 +808,11 @@ function isDeleteKey(event: KeyboardEvent): boolean {
 export function canvasAction(event: KeyboardEvent): CanvasAction | null {
   if (event.key === "Escape") return "deselect"
   if (isDeleteKey(event)) return "delete"
-  if (event.key === "Enter") return event.shiftKey ? "select-parent" : "select-child"
+  // ⌘↵ (Ctrl+Enter) is the send, a table row of its own, never a child select.
+  if (event.key === "Enter") {
+    if (event.metaKey || event.ctrlKey || event.altKey) return null
+    return event.shiftKey ? "select-parent" : "select-child"
+  }
   if (event.key === "Tab") return event.shiftKey ? "prev-sibling" : "next-sibling"
   if (event.key in NUDGE) return "nudge"
   return null

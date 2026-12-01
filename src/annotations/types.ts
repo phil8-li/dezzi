@@ -105,6 +105,29 @@ export interface AnnotationTarget {
    * host is neither, or when the setting that gathers it is off.
    */
   components: string[]
+  /*
+   * WHO WROTE IT, and where, as far as the editor could tell. Optional: a
+   * target stored by an older build, an Angular target and a plain HTML page
+   * have none of these.
+   */
+  /**
+   * The component whose JSX wrote this element: React's owner, which is not
+   * always the nearest component above it. An element passed as `children`
+   * into a shell is written in the component that passed it.
+   */
+  owner?: string | null
+  /** The owner chain, innermost first ("" for an anonymous component). */
+  owners?: string[]
+  /**
+   * How sure `filePath` is, once the source locator answered (see
+   * `annotations/locate.ts`). `exact` sets `filePath`; `likely` leaves it null
+   * and lists `sourceCandidates`, so no guess is ever printed as the source.
+   */
+  sourceConfidence?: "exact" | "likely" | "none"
+  /** Ranked guesses for a `likely` answer, at most three, project-relative. */
+  sourceCandidates?: Array<{ file: string; line: number | null }>
+  /** Where the element's text is written as a literal, for a text edit. */
+  textSources?: Array<{ file: string; line: number }>
 }
 
 /**
@@ -151,6 +174,12 @@ export interface AnnotationRecord {
   sentAt?: string
   sentIn?: string | null
   /**
+   * The item's number in the brief that carried it (the `N` of its `### N.`).
+   * Kept because row numbers shift when an earlier row leaves, and an agent's
+   * per-item results name the number it read.
+   */
+  sentAs?: number
+  /**
    * The live node, for painting only, and never persisted.
    *
    * Held so the marker can follow an element that moves — a sticky header, an
@@ -190,6 +219,65 @@ export interface EditRecord {
   /** As on `AnnotationRecord`: set by a send that reached the queue, unset by a later change to the row. */
   sentAt?: string
   sentIn?: string | null
+  /** As on `AnnotationRecord`. */
+  sentAs?: number
+  /**
+   * The design token the designer picked for this value, when they picked one.
+   * The brief tells the agent to use the token, not the literal `to`. A later
+   * plain edit of the same property clears it.
+   */
+  token?: EditToken
+  /**
+   * How wide the app was laid out (the canvas, in CSS pixels) when the edit
+   * was made. The brief says so when that is below one of the project's
+   * breakpoints, since the change may be meant for that size only.
+   */
+  pageWidth?: number
+  /**
+   * What the code gave once the editor checked (`annotations/landing.ts`), set
+   * only for a sent edit. Not a step on the undo timeline: it records what
+   * happened in the source, which Cmd+Z cannot take back.
+   */
+  landing?: EditLanding
+  /**
+   * The code had this property inline before the preview, as the writer saw
+   * it at the first write of the row. Then the inline value on the element
+   * cannot be taken for the preview, and the landing check never removes it.
+   */
+  fromInline?: boolean
+}
+
+/** A design token bound to an edit's value. */
+export interface EditToken {
+  /** The name the panel shows, e.g. `radius/sm`. */
+  name: string
+  /** `--radius-sm`, when the token is a CSS variable. */
+  cssVar: string | null
+  /** The literal the token stands for, e.g. `8px`. */
+  value: string
+  /** The utility class the design system names for it, when it names one. */
+  utility: string | null
+}
+
+/**
+ * What the code gives after a send, against what the preview showed.
+ *
+ *   exact      the code gives the previewed value
+ *   adapted    the code gives another value (`now`)
+ *   missing    the code still gives the old value (`now`)
+ *   unchecked  the element could not be found to check: Done on the agent's word
+ */
+export interface EditLanding {
+  kind: "exact" | "adapted" | "missing" | "unchecked"
+  /** What the page gives now, in the edit's own terms (a CSS value, a text, a move). */
+  now?: string
+  /**
+   * The change this landing was read for. A row sent again (after a stopped
+   * or undone run) is a new request, and a landing read for the old change
+   * says nothing about it; `landingFor` reads only the current one. Missing
+   * on a landing read before this field existed, which counts as current.
+   */
+  changeId?: string | null
 }
 
 /**
@@ -262,6 +350,21 @@ export interface AnnotationSettings {
    */
   sendTarget: SendTarget | null
   /**
+   * What an agent DesignLayer starts may do without asking (`via: "run"`):
+   * read and edit files in the project (`edits`, the default), ask before
+   * each step (`ask`), or anything (`all`). Read only while Send to is an
+   * agent; the setting row shows only then.
+   */
+  agentPolicy: AgentPolicy
+  /**
+   * Send all when a note is saved (roadmap D7, built on the study's reading; Phil
+   * decides). Off by default. On, a note saved in the composer goes out as a
+   * press of Send to agent would (`sendSavedNote` in `handover.ts`), so the
+   * answer to "right away or together?" is given once, here, and the panel
+   * keeps one Send.
+   */
+  sendOnSave: boolean
+  /**
    * WHAT a click annotates: the app under the editor, or the editor itself.
    *
    * `"app"` is every note this lane was built for, and the default.
@@ -294,11 +397,25 @@ export interface AnnotationSettings {
 /** Which product a note is about. See `AnnotationSettings.scope`. */
 type AnnotationScope = "app" | "editor"
 
-/** Where a send goes: the chat the agent is in, or one it starts for it. */
-export type SendTarget = "current" | "new"
+/**
+ * Where a send goes: the chat the agent is in, one it starts for it, or an
+ * agent DesignLayer starts itself (`agent:` and the catalog id, roadmap
+ * phase 2).
+ */
+export type SendTarget = "current" | "new" | `agent:${string}`
+
+/** What a started agent may do without asking. See `AnnotationSettings.agentPolicy`. */
+export type AgentPolicy = "ask" | "edits" | "all"
+
+/** The three policies, in the order the setting offers them (the default first). */
+export const AGENT_POLICIES: ReadonlyArray<{ id: AgentPolicy; label: string }> = [
+  { id: "edits", label: "Edit files" },
+  { id: "ask", label: "Ask each time" },
+  { id: "all", label: "Do anything" },
+]
 
 /** The two targets, in the order the setting offers them. */
-export const SEND_TARGETS: ReadonlyArray<{ id: SendTarget; label: string }> = [
+export const SEND_TARGETS: ReadonlyArray<{ id: "current" | "new"; label: string }> = [
   { id: "current", label: "Current chat" },
   { id: "new", label: "New chat" },
 ]
@@ -316,6 +433,8 @@ export const DEFAULT_SETTINGS: AnnotationSettings = {
   blockPageInteractions: true,
   // Unpicked: see `AnnotationSettings.sendTarget`.
   sendTarget: null,
+  agentPolicy: "edits",
+  sendOnSave: false,
 }
 
 /** The four detail levels, in the order the setting offers them. */

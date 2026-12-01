@@ -26,6 +26,7 @@ import { rememberedProxyPorts } from "../runtime/editor-ports.mjs"
 import { listEditors } from "../runtime/editor-registry.mjs"
 import { lastPage } from "../runtime/last-pages.mjs"
 import { readDeskNames } from "../runtime/mac-desk.mjs"
+import { archiveFilter } from "../runtime/prototypes.mjs"
 import { realRoot } from "../runtime/state-dir.mjs"
 
 /** How long an editor gets to say what is selected. It is a read of memory. */
@@ -86,6 +87,7 @@ const folded = (value) => String(value ?? "").trim().toLowerCase()
  * @param {() => string|null} [options.startScreenUrl] where the start screen is, when one runs
  * @param {typeof fetch} [options.fetchImpl]
  * @param {() => number[]} [options.rememberedPorts] proxy ports apps were given before
+ * @param {() => (entry: object) => boolean} [options.archived] whether an editor is an archived prototype
  */
 export function createEditorDirectory({
   editors = listEditors,
@@ -93,6 +95,7 @@ export function createEditorDirectory({
   startScreenUrl = () => chooserUrlFromEnv(),
   fetchImpl = (...args) => fetch(...args),
   rememberedPorts = rememberedProxyPorts,
+  archived = archiveFilter,
 } = {}) {
   /** Every editor running now, oldest first, as the tools and the panel name them. */
   function list() {
@@ -108,10 +111,19 @@ export function createEditorDirectory({
     } catch {
       names = {}
     }
+    // An archived prototype is out of the panel's list and the tools' choice,
+    // as it is out of every other list (runtime/prototypes.mjs). An editor
+    // started after the archive is a use of it, and is listed.
+    let hidden = () => false
+    try {
+      hidden = archived()
+    } catch {
+      hidden = () => false
+    }
     const found = []
     for (const entry of running) {
       const origin = originOf(entry?.url)
-      if (!entry || typeof entry.proxyPort !== "number" || !origin) continue
+      if (!entry || typeof entry.proxyPort !== "number" || !origin || hidden(entry)) continue
       const projectRoot = typeof entry.projectRoot === "string" && entry.projectRoot ? entry.projectRoot : null
       const appPort = typeof entry.appPort === "number" ? entry.appPort : null
       const folder = appName({ projectRoot, packageName: entry.packageName })

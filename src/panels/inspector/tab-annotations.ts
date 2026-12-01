@@ -42,35 +42,56 @@ import {
   onSettingsChange,
   updateSettings,
 } from "../../annotations/store"
-import { onEditsChange } from "../../annotations/journal"
+import { onEditsChange, removeEdit } from "../../annotations/journal"
+import { NOT_FOUND_SENTENCE, NOT_FOUND_WORDS, noteMissing, notFoundReason, onChangeStates, rowFinished, rowView, startChangeStates } from "../../annotations/change-state"
+import { startLanding } from "../../annotations/landing"
+import { OPTIONS_EVENT } from "../../annotations/options"
 import { clearNotesStep, deleteNote, undoNoteStep } from "../../annotations/actions"
 import {
+  agentPolicy,
+  canSend,
   copyHandover,
-  handOver,
   hasUnsent,
+  unsentCount,
   needsAgent,
   onSendChange,
+  sendNow,
+  sendReachable,
   sendState,
   sendTarget,
+  targetAgent,
+  targetName,
 } from "../../annotations/handover"
+import { shortcutText } from "../../core/keymap"
+import {
+  installedAgents,
+  mcpAgentSeen,
+  noteMcpAgent,
+  onAgentRunChange,
+  refreshAgents,
+} from "../../annotations/agent-run"
 import { COPY_REFUSED, copyText } from "../../core/clipboard"
-import { onComponentUsageChange, sharedComponentWarning } from "../../core/component-usage"
+import { onComponentUsageChange, sharedComponentPlaces, sharedComponentWarning } from "../../core/component-usage"
 import { withdrawEdit } from "../../core/withdraw"
 import { editNoteText } from "../../annotations/edit-words"
 import { outboxItems, outboxNumbers } from "../../annotations/output"
 import {
+  AGENT_POLICIES,
   OUTPUT_DETAILS,
   SEND_TARGETS,
+  type AgentPolicy,
   type AnnotationRecord,
   type AnnotationTarget,
   type EditRecord,
+  type OutboxItem,
   type OutputDetail,
   type SendTarget,
 } from "../../annotations/types"
 import type { EditorContext } from "../../core/context"
-import { inAgentPanel, onHostBridgeChange } from "../../shell/agent-host"
+import { onHostBridgeChange } from "../../shell/agent-host"
 import { createArm } from "../arm"
 import { section, selectField } from "./field"
+import { runCard } from "./run-card"
 import type { InspectorTab } from "./index"
 import { tokens } from "../../core/tokens"
 import { plural } from "../../core/format"
@@ -109,6 +130,14 @@ import { plural } from "../../core/format"
  * rather than "Remove".
  */
 const DROP_EDIT = "Discard edit (reverts the page)"
+
+/**
+ * The same cross once a send carried the edit. It must not revert: the agent
+ * may have landed the change, and the old value written back would hide what
+ * the code gives (`core/withdraw.ts`). So it takes the row off the list and
+ * the writer's preview off the page, and the page shows what the code gives.
+ */
+const REMOVE_SENT_EDIT = "Remove from list (takes the preview off)"
 
 /**
  * The consequence, said on the button. A delete is a step on the editor's one
@@ -173,12 +202,23 @@ function noteWord(count: number): string {
  * it reverts on its own (`panels/arm.ts`, `ARMED_MS`): an armed button that
  * stayed armed would let a click ten minutes later empty the list without a word.
  */
+/**
+ * What the clear control takes: every note, and the edits that are finished
+ * (Done, Adapted). An open edit stays, because taking it off withdraws a
+ * change; a finished one is a receipt and leaves without touching the page.
+ */
+function clearWhat(notes: number, finished: number): string {
+  const parts = [notes ? `all ${noteWord(notes)}` : null, finished ? plural(finished, "done edit") : null]
+  return parts.filter(Boolean).join(" and ")
+}
+
 const CLEAR = {
-  label: (count: number) =>
-    count ? `Delete all ${noteWord(count)} (keeps edits)` : "Delete all notes",
+  label: (count: number, finished = 0) =>
+    finished ? `Delete ${clearWhat(count, finished)}` : count ? `Delete all ${noteWord(count)} (keeps edits)` : "Delete all notes",
   // The armed state names the outcome of the NEXT click rather than asking a
   // question and answering it.
-  prompt: (count: number) => `Click again to delete all ${noteWord(count)}`,
+  prompt: (count: number, finished = 0) =>
+    finished ? `Click again to delete ${clearWhat(count, finished)}` : `Click again to delete all ${noteWord(count)}`,
 } as const
 
 /**
@@ -301,38 +341,53 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     if (primaryButton.textContent !== text) primaryButton.textContent = text
   }
 
-  /**
-   * Has an agent completed an MCP handshake during this page load?
-   *
-   * Latched rather than live: an agent that drops off mid-session is still
-   * configured, and the queue holds a send until it comes back. Before the
-   * first handshake there is nobody to send to, so the button never offers it.
+  /*
+   * Whether there is anyone to send to, and whether a send can go now, are
+   * answered in `annotations/handover.ts` (`sendReachable`, `canSend`): the
+   * ⌘↵ command and the composer's hint ask the same two questions, and a
+   * second copy of either here is how the key and the button would come to
+   * disagree.
    */
-  let agentReady = false
-
-  /**
-   * Is there an agent to send to? One that has connected over MCP, or the
-   * one whose panel this editor is in: there the send goes into the chat
-   * (`shell/agent-host.ts`), or says to paste it there when the panel may not
-   * post, whatever the endpoint's session count says about an agent that has
-   * been quiet for a while.
-   */
-  function agentReachable(): boolean {
-    return agentReady || inAgentPanel()
-  }
-
-  /** Can the button send right now? Only when something on the list is new. */
-  function canSend(): boolean {
-    return agentReachable() && sendState().kind !== "sending" && hasUnsent()
-  }
-
   function paintPrimary(): void {
     const sending = sendState().kind === "sending"
     // With no agent connected there is nobody to send to, so the button leaves
     // rather than sitting disabled beside Copy, which still works.
-    primaryButton.hidden = !sending && !agentReachable()
+    primaryButton.hidden = !sending && !sendReachable()
+    // A save can send only what Send can, so the switch shows only beside it.
+    sendOnSave.row.hidden = primaryButton.hidden
     primaryButton.disabled = !canSend()
-    primaryButton.title = "Send every note and edit to your agent"
+    // Named for where the send goes, so a started agent is named before it
+    // starts, and the chord that does the same from anywhere in the editor.
+    const chord = shortcutText("notes.send")
+    /*
+     * THE COUNT: how many rows this press adds, painted after the label as
+     * "(5)". The label itself never changes by count or by target, so every
+     * reader of the words reads the same words; the number is drawn by the
+     * stylesheet from `data-de-count` (css/annotations.ts) and is not part of
+     * the button's text or name. Assistive tech gets it in the description:
+     * `aria-description` carries the tooltip's sentence, count included
+     * (the description outranks `title`, so the two are the same words). None
+     * at 0, which "Nothing new to send" already says, and none while
+     * "Sending…".
+     */
+    const count = sending ? 0 : unsentCount()
+    const said = count > 0 ? `, ${count} to send` : ""
+    const tip = `Send every note and edit to ${targetName()}${said}${chord ? ` (${chord})` : ""}`
+    primaryButton.title = tip
+    if (count > 0) primaryButton.setAttribute("aria-description", tip)
+    else primaryButton.removeAttribute("aria-description")
+    const digits = count > 0 ? String(count) : null
+    if ((primaryButton.dataset.deCount ?? null) !== digits) {
+      if (digits) {
+        primaryButton.dataset.deCount = digits
+        // The digits (one `ch` each, tabular) and the two parentheses, which
+        // are narrower than a digit: about 0.35em each in the system face.
+        primaryButton.style.setProperty("--de-count-w", `calc(${digits.length}ch + 0.7em)`)
+      } else {
+        delete primaryButton.dataset.deCount
+        primaryButton.style.removeProperty("--de-count-w")
+      }
+    }
     // Every item already went out: a second press would hand the agent the
     // same work as if it were new. The disabled button says so; a new note or
     // a changed row brings "Send to agent" back.
@@ -344,20 +399,27 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * button is disabled for as long as the state says "sending".
    */
   async function finish(): Promise<void> {
-    if (!canSend()) return
-    const result = await handOver({
+    await sendNow({
       apiBase: editor.apiBase,
       toast: (message, kind) => editor.toast(message, kind),
     })
-    // A send that reached the route changes what the MCP section reports (a
-    // change waiting, an agent working on it), so it looks again now rather
-    // than on the next throttled render.
-    if (result.sent && !result.stale) {
+  }
+  /*
+   * A send that reached the route changes what the MCP section reports (a
+   * change waiting, an agent working on it), so it looks again now rather
+   * than on the next throttled render. Read off the send machine rather than
+   * off this button's own press, because ⌘↵ and a toast's Send send too.
+   */
+  let lastSend = sendState()
+  onSendChange(() => {
+    const now = sendState()
+    if (now !== lastSend && now.kind === "sent" && lastSend.kind === "sending") {
       mcpCheckedAt = 0
       refreshMcpSoon()
     }
-  }
-  onSendChange(() => paintPrimary())
+    lastSend = now
+    paintPrimary()
+  })
   // A panel attaching is an agent arriving, and it moves the unpicked target.
   onHostBridgeChange(() => {
     paintPrimary()
@@ -426,20 +488,28 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    */
   const arm = createArm()
   let noteCount = 0
+  /** Finished edits (Done, Adapted), which the clear control takes too. */
+  let finishedEdits: EditRecord[] = []
 
   const clearAll = el("button", {
     class: "de-mini de-mini--danger",
     type: "button",
     onclick: (event: Event) => {
       // `disabled` stops a pointer, not a dispatched event.
-      if (!noteCount) return
+      if (!noteCount && !finishedEdits.length) return
       if (arm.target() === clearAll) {
         // The second click of a double-click is the arming gesture, not the
         // confirmation; it used to pass the confirm and empty the list.
         if (arm.repeats(clearAll, event)) return
         arm.disarm()
+        // Finished edits leave like a sent row's cross: no revert, no step.
+        const finished = finishedEdits.length
+        for (const edit of finishedEdits) removeEdit(edit.id)
         const cleared = clearNotesStep()
-        if (!cleared) return
+        if (!cleared) {
+          if (finished) editor.toast(`Took ${plural(finished, "done edit")} off the list`)
+          return
+        }
         editor.toast(`Deleted ${noteWord(cleared.count)}`, "info", {
           label: "Undo",
           onClick: () => undoNoteStep(cleared.step),
@@ -453,20 +523,21 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       // The words live in the toast because the control is a glyph. The default
       // rung, not `error`: an error card stays until dismissed and would outlive
       // the six-second arming window it describes; `info` ends inside it.
-      editor.toast(CLEAR.prompt(noteCount))
+      editor.toast(CLEAR.prompt(noteCount, finishedEdits.length))
     },
   })
 
   function paintClear(): void {
     const armed = arm.target() === clearAll
-    clearAll.disabled = noteCount === 0
+    const finished = finishedEdits.length
+    clearAll.disabled = noteCount === 0 && finished === 0
     // Armed changes the drawing as well as the fill. Colour alone is the one
     // channel nothing in this tab is allowed to carry a state on — and a danger
     // tint on a button that already goes danger on hover says nothing anyway.
     setGlyph(
       clearAll,
       armed ? "Check" : "Trash",
-      armed ? CLEAR.prompt(noteCount) : CLEAR.label(noteCount)
+      armed ? CLEAR.prompt(noteCount, finished) : CLEAR.label(noteCount, finished)
     )
     clearAll.classList.toggle("de-ann-clear--armed", armed)
   }
@@ -523,6 +594,51 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     onCommit: (value: string) => updateSettings({ sendTarget: value as SendTarget }),
   })
   const targetControl = targetSelect.querySelector("select") as HTMLSelectElement
+
+  /*
+   * The installed agents lead the same menu: one setting row, never a second
+   * send button. Their names come from the server (`GET /agent/agents`) and
+   * can change while the tab is open (an agent installed in another window),
+   * so the options are rebuilt when the list does, not when the tab renders.
+   * A rule (`<hr>`) parts the agents from the two chats where the platform
+   * draws one.
+   */
+  let targetsDrawn = ""
+  function paintTargets(): void {
+    const agents = installedAgents()
+    const key = agents.map((agent) => `${agent.id}=${agent.name}`).join("|")
+    if (key === targetsDrawn) return
+    targetsDrawn = key
+    const chats = SEND_TARGETS.map((target) => el("option", { value: target.id }, [target.label]))
+    const named = agents.map((agent) => el("option", { value: `agent:${agent.id}` }, [agent.name]))
+    targetControl.replaceChildren(...named, ...(named.length ? [el("hr", {})] : []), ...chats)
+  }
+
+  /*
+   * WHAT A STARTED AGENT MAY DO, as one more row of the same kind, right
+   * under Send to and only while Send to names an agent: it is a question
+   * about that agent and means nothing for a chat. Edit files is the default.
+   */
+  const policySelect = selectField({
+    id: "annotations.agent-policy",
+    label: "Agent may",
+    value: agentPolicy(),
+    options: AGENT_POLICIES.map((policy) => ({ value: policy.id, label: policy.label })),
+    onCommit: (value: string) => updateSettings({ agentPolicy: value as AgentPolicy }),
+  })
+  const policyControl = policySelect.querySelector("select") as HTMLSelectElement
+  const POLICY_HINTS: Record<AgentPolicy, string> = {
+    // Option B of roadmap O11: DesignLayer answers only the asks that reach it,
+    // so a step the agent's own settings already allow is never asked.
+    edits: "Reads and edits source files in this project without asking. Asks before it runs a command or edits a config, package or dot file. The agent’s own settings win: a step they already allow never asks here.",
+    // Only the steps that reach DesignLayer: one the agent's own settings
+    // allow is never asked, so "every step" alone promised more than it does.
+    ask: "Asks before every step that reaches DesignLayer, edits included.",
+    all: "Edits files and runs commands without asking.",
+  }
+  for (const [index, policy] of AGENT_POLICIES.entries()) {
+    policyControl.options[index]?.setAttribute("title", POLICY_HINTS[policy.id])
+  }
   /*
    * The hint per option, which the strip carried in each segment's `title`.
    * `<option>` is the one element whose `title` the platform menu actually
@@ -561,7 +677,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * `switchRow` and the Show pins row.
    */
   function hintedLabel(text: string, hint: string): HTMLElement {
-    return el("span", { class: "de-ann-setting-label", [TIP_ATTR]: hint, [TIP_WRAP_ATTR]: "" }, [text])
+    // The words get a box of their own: `text-overflow` does not reach a flex
+    // container's bare text, so without it a long name clips mid-letter.
+    return el("span", { class: "de-ann-setting-label", [TIP_ATTR]: hint, [TIP_WRAP_ATTR]: "" }, [
+      el("span", { class: "de-ann-setting-name" }, [text]),
+    ])
   }
 
   /**
@@ -662,8 +782,14 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   formatControl.setAttribute("aria-description", BRIEF_DETAIL_HINT)
   // What the two words on the menu cannot say: who starts the new chat, and
   // what happens with an agent that has no way to.
-  const SEND_TO_HINT = "A new chat needs an agent that can start one. Any other agent uses the current chat."
+  const SEND_TO_HINT =
+    "An agent’s name starts that agent in this project for each send. A new chat needs an agent that can start one."
   targetControl.setAttribute("aria-description", SEND_TO_HINT)
+  // The default's meaning, which the two words on the menu cannot say.
+  const POLICY_HINT = "Edit files: the agent reads and edits source files in this project without asking. It asks before it runs a command or edits a config, package or dot file. The agent’s own settings win: a step they already allow never asks here."
+  policyControl.setAttribute("aria-description", POLICY_HINT)
+  const policyRow = el("div", { class: "de-ann-setting de-ann-policy" }, [hintedLabel("Agent may", POLICY_HINT), policySelect])
+  policyRow.hidden = true
   const hideMarkers = switchControl("Show pins", (value) =>
     updateSettings({ hideUntilRestart: !value })
   )
@@ -674,6 +800,15 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // that the edits go too, and that a refused clipboard keeps the list.
     "Clears edits too, once the copy or send succeeds.",
     (value) => updateSettings({ clearOnCopy: value })
+  )
+  // Roadmap D7, built on the study's reading; Phil decides. The answer to
+  // "right away or together?" is a setting, not a second send button.
+  // The label says "all" because a save sends what a press of Send
+  // does: every open note and edit, not only the note just saved.
+  const sendOnSave = switchRow(
+    "Send all when a note is saved",
+    "Saving a note sends every open note and edit, as Send to agent does.",
+    (value) => updateSettings({ sendOnSave: value })
   )
   const blockInteractions = switchRow(
     "Block page interactions",
@@ -966,9 +1101,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
         paintMcp({ kind: "on", working: !(status.waiting > 0) })
       }
       // The first handshake is what makes "Send to agent" worth offering.
-      if (!agentReady && status.url && status.listening && status.agents > 0) {
-        agentReady = true
+      if (!mcpAgentSeen() && status.url && status.listening && status.agents > 0) {
+        noteMcpAgent()
         paintPrimary()
+        syncSettings()
       }
     } catch {
       if (request !== mcpRequest) return
@@ -1020,6 +1156,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
         formatSelect,
       ]),
       el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Send to", SEND_TO_HINT), targetSelect]),
+      policyRow,
+      sendOnSave.row,
       el("div", { class: "de-ann-setting" }, [
         // Stated forward to match the switch. The hint carries the half the
         // label cannot: that turning it off is scoped to this page load.
@@ -1058,6 +1196,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // boolean property would leave behind.
     clearOnCopy.toggle.setAttribute("aria-checked", String(current.clearOnCopy))
     blockInteractions.toggle.setAttribute("aria-checked", String(current.blockPageInteractions))
+    sendOnSave.toggle.setAttribute("aria-checked", String(current.sendOnSave))
 
     /*
      * The chosen level, painted onto the menu rather than across four segments.
@@ -1074,8 +1213,12 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       : OUTPUT_DETAILS[0].id
     if (formatControl.value !== level) formatControl.value = level
     // The target in force, not the stored pick: unpicked, it follows the panel.
+    paintTargets()
     const target = sendTarget()
     if (targetControl.value !== target) targetControl.value = target
+    policyRow.hidden = !targetAgent(target)
+    const policy = agentPolicy()
+    if (policyControl.value !== policy) policyControl.value = policy
   }
 
   /* ---------- the section ---------- */
@@ -1122,6 +1265,21 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     "Paste into your agent’s MCP settings. It stays the same across restarts."
   )
   const settingsSection = section("Settings", settings)
+
+  /*
+   * THE RUN CARD, for the agent DesignLayer started: under the list, above
+   * the action row (`run-card.ts`). It stays when the list empties (Clear on
+   * copy or send), because then it is the only place the run is told.
+   */
+  const card = runCard({
+    apiBase: editor.apiBase,
+    toast: (message, kind, action) => editor.toast(message, kind, action),
+    inView: () => {
+      const state = editor.getState()
+      return state.inspectorOpen && !state.chromeHidden && state.inspectorTab === "annotations"
+    },
+    showTab: () => editor.setState({ inspectorOpen: true, inspectorTab: "annotations" }),
+  })
 
   const node = el("div", { class: "de-ann" }, [
     empty,
@@ -1173,6 +1331,62 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   }
 
   /**
+   * WHAT BECAME OF THE SEND, as a plain word after the disc.
+   *
+   * No chip, no fill, no outline and no second disc: the disc and the pin are
+   * one object and stay as they are in every state. The word is the panel's
+   * 12px text in its state's ink; a short fact the state owes (what the page
+   * gives now, the agent's reason) follows it on the same line, dimmer and cut
+   * short, so the row stays two lines. Its long form is the row's tooltip.
+   * Every word comes from `rowView`, the one owner of a row's state.
+   */
+  function stateHead(item: OutboxItem, index: number, sharedPlaces = ""): HTMLElement {
+    const view = rowView(item)
+    const head = el("div", { class: "de-ann-item-head" }, [el("span", { class: "de-ann-index" }, [String(index)])])
+    /*
+     * A note whose element is not on the page says so in the same slot, in
+     * the head line every row already has, so the row keeps its two lines. An
+     * unsent note has no state word, and the fact takes the word's place; a
+     * sent one keeps its word and the fact follows it, as any fact does.
+     */
+    const missing = item.type === "note" && noteMissing(item.note.id)
+    /*
+     * An unsent edit on a component used elsewhere says so in the same free
+     * slot ("Used in 5 places"), visible without hover: the one fact
+     * the preview cannot show. The slot exists from the first paint, so the
+     * answer landing later fills it without adding a line. Once a state word
+     * takes the slot the edit has gone out, and the fact stays in the tooltip.
+     */
+    if (!view.word && !missing && sharedPlaces) {
+      head.append(
+        el("span", { class: "de-ann-state-line" }, [
+          el("span", { class: "de-ann-state", "data-de-state": "shared" }, [sharedPlaces]),
+        ])
+      )
+      return head
+    }
+    if (!view.word && !missing) return head
+    const sentence = missing ? `${NOT_FOUND_SENTENCE}${view.sentence ? ` ${view.sentence}` : ""}` : (view.sentence ?? "")
+    const mark = el("span", { class: "de-ann-state-line", title: sentence }, [
+      view.word
+        ? el("span", { class: "de-ann-state", "data-de-state": view.state }, [view.word])
+        : el("span", { class: "de-ann-state", "data-de-state": "not-found" }, [NOT_FOUND_WORDS]),
+    ])
+    const detail = view.word && missing ? NOT_FOUND_WORDS.toLowerCase() : view.detail
+    if (detail) mark.append(el("span", { class: "de-ann-state-detail" }, [`: ${detail}`]))
+    head.append(mark)
+    return head
+  }
+
+  /** The row's tooltip: its long form, then the state as a sentence. */
+  function rowTitle(lines: string[], item: OutboxItem): string {
+    const sentence = rowView(item).sentence
+    const reason = item.type === "note" ? notFoundReason(item.note.id) : null
+    const missing = reason ? [reason] : []
+    return [...lines, ...missing, ...(sentence ? [sentence] : [])].join("\n")
+  }
+
+  /**
    * One note, as a row you can act on without acting on the rest.
    *
    * TWO ACTIONS, WHERE THERE WERE THREE. The tick is gone.
@@ -1195,6 +1409,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    */
   function noteRow(note: AnnotationRecord, index: number): HTMLElement {
     const subject = noteSubject(note)
+    const item: OutboxItem = { type: "note", at: 0, note }
+    const state = rowView(item).state
 
     /*
      * A bin rather than a cross, which the edit row keeps.
@@ -1280,15 +1496,14 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       [icon("Pencil", tokens.icon.marker)]
     )
     return trackHover(
-      el("div", { class: "de-ann-item de-ann-item--note" }, [
+      el("div", { class: "de-ann-item de-ann-item--note", "data-de-state": state }, [
         /*
          * No "Note" chip: the row carries a numbered disc matching its pin, and
          * its line is a sentence somebody typed. An edit row has the same disc
-         * and a sentence the editor wrote.
+         * and a sentence the editor wrote. After a send, the state follows the
+         * disc as a word (`stateHead`).
          */
-        el("div", { class: "de-ann-item-head" }, [
-          el("span", { class: "de-ann-index" }, [String(index)]),
-        ]),
+        stateHead(item, index),
         /*
          * ONE LINE: what the designer wrote, and nothing under it.
          *
@@ -1305,7 +1520,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
          * copy an agent reads, and it was never this line.
          */
         el("div", { class: "de-ann-item-body" }, [
-          el("div", { class: "de-ann-item-line", title: `${note.comment}\n${subject}` }, [
+          el("div", { class: "de-ann-item-line", title: rowTitle([note.comment, subject], item) }, [
             note.comment,
           ]),
         ]),
@@ -1326,19 +1541,26 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   function editRow(edit: EditRecord, index: number): HTMLElement {
     const change = editNoteText(edit)
     const where = whereOf(edit.target)
+    const item: OutboxItem = { type: "edit", at: 0, edit }
+    const state = rowView(item).state
+    // Before a send the cross withdraws the edit; after one it only takes the
+    // row off the list (`core/withdraw.ts` holds the rule).
+    const dropLabel = edit.sentAt ? REMOVE_SENT_EDIT : DROP_EDIT
     // Asked for every edit row; answered for the few whose component the server
     // finds in more than one place. The first call per component starts a
     // lookup and returns nothing, and the subscription below repaints when it
-    // lands — a render cannot wait on a project walk.
+    // lands — a render cannot wait on a project walk. It goes in the row's
+    // tooltip and, short, in the head line's free slot; never as a line of its own.
     const shared = sharedComponentWarning(edit.target?.componentName ?? "")
+    const sharedPlaces = sharedComponentPlaces(edit.target?.componentName ?? "")
 
     const remove = el(
       "button",
       {
         class: "de-mini de-mini--danger",
         type: "button",
-        "data-de-tip": DROP_EDIT,
-        "aria-label": DROP_EDIT,
+        "data-de-tip": dropLabel,
+        "aria-label": dropLabel,
         /*
          * ANY ROW, IN ANY ORDER — and this is why that is safe.
          *
@@ -1372,11 +1594,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     return trackHover(
       el(
         "div",
-        { class: "de-ann-item de-ann-item--edit" },
+        { class: "de-ann-item de-ann-item--edit", "data-de-state": state },
         [
-          el("div", { class: "de-ann-item-head" }, [
-            el("span", { class: "de-ann-index" }, [String(index)]),
-          ]),
+          stateHead(item, index, sharedPlaces),
           el("div", { class: "de-ann-item-body" }, [
             /*
              * The element this changed rides in the TOOLTIP, for the reason the
@@ -1384,23 +1604,17 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
              * sentence does not name the thing it happened to, so the tooltip
              * does real work here.
              */
-            el("div", { class: "de-ann-item-line", title: `${change}\n${where}` }, [change]),
             /*
-             * THE BLAST RADIUS, said before the send rather than discovered
-             * after it.
-             *
-             * Only for a component the server found in more than one place, so
-             * the ordinary row stays silent — a caution on every row is
-             * wallpaper, and wallpaper does not get read. This is the one fact
-             * about an edit that the preview cannot show: the page in front of
-             * the designer looks identical whether this button is used once or
-             * forty times.
-             *
-             * It is a line in the row and not a dialog. Nothing has been sent
-             * yet — the button that sends it is under the list — so there is
-             * nothing to interrupt, only something to know before pressing it.
+             * THE BLAST RADIUS ("Button is used in 4 other places. This changes
+             * all of them.") rides in the tooltip with the element. It was a
+             * third line under the sentence, and it arrived after the first
+             * paint (the count is a project walk), so the row grew under the
+             * reader's eye: a row keeps its line count in every state. A line
+             * reserved on every edit row would cost every row a line for a
+             * rare fact. The short form shows in the head line (`stateHead`)
+             * until the edit is sent; the brief tells the agent the same.
              */
-            shared ? el("div", { class: "de-ann-item-shared" }, [shared]) : null,
+            el("div", { class: "de-ann-item-line", title: rowTitle([change, where, ...(shared ? [shared] : [])], item) }, [change]),
           ]),
           el("div", { class: "de-ann-item-actions" }, [remove]),
         ]
@@ -1435,11 +1649,13 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     copyButton.disabled = !filled
     paintPrimary()
 
-    // Notes only, because clear-all is notes only.
+    // Notes, and the edits that are finished: an open edit is a change, and
+    // the clear control never withdraws one.
     noteCount = items.reduce((total, item) => total + (item.type === "note" ? 1 : 0), 0)
+    finishedEdits = items.flatMap((item) => (item.type === "edit" && rowFinished(item) ? [item.edit] : []))
     // An armed bin over a list whose last note just went would sit waiting to
     // delete nothing. The arm goes with the notes it was counting.
-    if (!noteCount) arm.disarm()
+    if (!noteCount && !finishedEdits.length) arm.disarm()
     paintClear()
 
     syncSettings()
@@ -1469,8 +1685,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * because each block goes in before a sibling already in the column.
      */
     const shown = filled
+    const running = card.update()
     place(ctas, shown, mcpSection)
-    place(outboxSection, shown, inColumn(ctas) ? ctas : mcpSection)
+    place(card.node, running, inColumn(ctas) ? ctas : mcpSection)
+    place(outboxSection, shown, inColumn(card.node) ? card.node : inColumn(ctas) ? ctas : mcpSection)
     place(empty, !shown, node.firstChild)
     // Last: the release measures the rebuilt column.
     hold.release()
@@ -1527,6 +1745,19 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   onAnnotationsChange(repaint)
   onEditsChange(repaint)
   onSettingsChange(repaint)
+  // What became of each send: the poller asks only while a send is in flight,
+  // and the landing probe only while a sent edit is unsettled. Both are idle
+  // otherwise, for the reason the MCP poll below gives.
+  onChangeStates(repaint)
+  // An outside agent's options bar: the row says how many wait while it is up.
+  window.addEventListener(OPTIONS_EVENT, repaint)
+  // The installed agents, read now and whenever the window comes back: an
+  // agent installed in another window shows up in Send to on return.
+  onAgentRunChange(repaint)
+  void refreshAgents(editor.apiBase)
+  window.addEventListener("focus", () => void refreshAgents(editor.apiBase))
+  startChangeStates({ apiBase: editor.apiBase, toast: (message, kind) => editor.toast(message, kind) })
+  startLanding()
   // A usage answer arriving is the only thing that can add a warning line to a
   // row that is already on screen; nothing else in the tab knows it happened.
   onComponentUsageChange(repaint)

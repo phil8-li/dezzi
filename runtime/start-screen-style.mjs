@@ -15,9 +15,9 @@
  * this is the one place that has to say what to do about it.
  */
 
-let tokens
+let tokens, themeDeclarations
 try {
-  ;({ tokens } = await import("../dist/tokens.mjs"))
+  ;({ tokens, themeDeclarations } = await import("../dist/tokens.mjs"))
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
   throw new Error("designlayer: the token bundle is missing — run `npm run build` in the package")
@@ -25,10 +25,29 @@ try {
 
 const { color, radius, shadow, font, type, ease, duration, cornerShape } = tokens
 
+/*
+ * The screen follows the Mac's appearance. Every alias below names a chrome
+ * token, `var(--de-color-…, <dark value>)`, so dark is what paints when
+ * nothing says otherwise; on a light system the chrome's own light column
+ * (src/core/tokens.ts, the editor's light theme, with its measured ratios) is
+ * declared under the aliases and every rule follows. The editor keeps its own
+ * toggle: it is a frame around someone else's app, and this screen is not.
+ */
+function lightTheme() {
+  if (typeof themeDeclarations !== "function") return ""
+  return `
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+${themeDeclarations("light", "    ")}
+  }
+}`
+}
+
 export function startScreenStyle() {
   return `
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   --bg: ${color.bg};
   --bg-sunken: ${color.bgSunken};
   --border: ${color.border};
@@ -37,6 +56,8 @@ export function startScreenStyle() {
   --text-muted: ${color.textMuted};
   --text-dim: ${color.textDim};
   --accent: ${color.accent};
+  /* The accent rung measured for text on a panel ground: the toast's Undo. */
+  --accent-text: ${color.accentText};
   /*
    * The TEXT rung of the accent fill: the button carries a word, so it owes
    * 4.5:1 rather than the 3:1 a glyph owes. With the kit's indigo one rung
@@ -51,6 +72,11 @@ export function startScreenStyle() {
   --row-selected: ${color.rowSelected};
   --danger: ${color.danger};
   --bg-hover: ${color.bgHover};
+  /* The menu and the toast float over the card, a step up from it. */
+  --bg-raised: ${color.bgRaised};
+  --bg-raised-hover: ${color.bgRaisedHover};
+  --text-disabled: ${color.textDisabled};
+  --shadow-popover: ${shadow.popover};
   /*
    * The kit's radius ladder, by role. Fields and the buttons beside them
    * share ONE corner, 12 — the same proportion the editor's 8px controls keep
@@ -62,6 +88,11 @@ export function startScreenStyle() {
   --radius-button: var(--radius-field);
   --radius-row: ${radius.lg};
   --radius-card: ${radius["3xl"]};
+  /* A menu and its items, concentric: 16 outside, 6 in, 10 on an item. The
+     More button in a 12px row, inset 4, takes the 8 rung the same way. */
+  --radius-menu: ${radius["3xl"]};
+  --radius-menu-item: ${radius.md};
+  --radius-inset: ${radius.sm};
   --corner: ${cornerShape};
   --shadow: ${shadow.float};
   --font: ${font.ui};
@@ -126,6 +157,7 @@ export function startScreenStyle() {
   .pulse { corner-shape: round; }
 }
 [hidden] { display: none !important; }
+${lightTheme()}
 
 /*
  * THE CARD MOVED DOWN A RUNG, AND EVERY INK ON IT GOT LEGIBLE.
@@ -217,6 +249,8 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow);
+  /* The rows' menu is placed against the card, never inside a list that scrolls. */
+  position: relative;
 }
 
 /*
@@ -548,7 +582,319 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
 .app-check { flex: none; width: 1em; color: var(--accent); visibility: hidden; }
 .app[aria-checked="true"] .app-check { visibility: visible; }
 .app-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Renaming a row (Rename app… in the Mac app): a field over the name, ringed in
+   the accent, as the Mac app's tab rename is. */
+.app-name.renaming { visibility: hidden; }
+.app-rename {
+  position: absolute;
+  z-index: 1;
+  height: 24px;
+  padding: 0 4px;
+  font: inherit;
+  color: var(--text);
+  background: var(--field);
+  border: 0;
+  border-radius: var(--radius-inset);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .app-port { font-family: var(--mono); font-size: var(--size-label); color: var(--text-muted); }
+
+/*
+ * THE LISTS: running apps, Recent, and Archived, one group of answers with a
+ * smaller step between them than between the card's groups, so they read as
+ * three parts of the first answer rather than three more answers.
+ */
+.lists { display: flex; flex-direction: column; gap: 20px; }
+
+/*
+ * A row and its More button. The button sits inside the row's box, end-aligned
+ * and inset 4px, in a slot the row always reserves, so the port never moves
+ * when it shows. It shows on hover, on keyboard focus anywhere in the row, and
+ * while its menu is open; it is always a Tab stop, and always shown where
+ * there is no hover.
+ */
+.app-item { position: relative; }
+/*
+ * THE TRAILING SLOT, one width for every row kind on the page: a running or
+ * recent row puts More (28px) at its end, an archived row puts Restore there.
+ * Restore does not fit 28px, so the slot is Restore's width for every row,
+ * and the port column stays one column down all three lists. The port ends
+ * 8px before the slot; the slot ends 4px inside the row's outer edge.
+ */
+.lists { --row-slot: 60px; }
+.app-item > .app { padding-inline-end: calc(var(--row-slot) + 11px); }
+.app-more {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 4px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-inset);
+  opacity: 0;
+  transition: opacity var(--hover) var(--ease), background-color var(--hover) var(--ease), color var(--hover) var(--ease);
+}
+.app-item:hover .app-more,
+.app-item:has(:focus-visible) .app-more,
+.app-more[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .app-more { opacity: 1; } }
+@media (hover: hover) and (pointer: fine) {
+  .app-more:hover { color: var(--text); background: var(--bg-hover); }
+}
+.app-more[aria-expanded="true"] { color: var(--text); background: var(--bg-hover); }
+/* An archived app's state word, quiet, before the port: the archived name's
+   own ink, never brighter than it. */
+.app-idle { flex: none; font-size: var(--size-label); color: var(--text-muted); }
+.archived-item > .app-idle { color: inherit; }
+
+/* Show all: a quiet text control, no bigger than the list it extends. */
+.text-button {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0;
+  font-size: var(--size-label);
+  color: var(--text-muted);
+  background: none;
+  border: 0;
+  transition: color var(--hover) var(--ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .text-button:hover { color: var(--text); }
+}
+
+/*
+ * Archived apps: the drawer's control reads as the lists' headings do, with a
+ * caret and the count, and its rows as the app rows' outline without their
+ * fill, because an archived app is listed, not chosen.
+ */
+.disclosure {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0;
+  font-size: var(--size-label);
+  font-weight: var(--weight-section);
+  color: var(--text-dim);
+  background: none;
+  border: 0;
+  transition: color var(--hover) var(--ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .disclosure:hover { color: var(--text); }
+}
+.disclosure-caret {
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px;
+  border-inline-end: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--hover) var(--ease);
+}
+.disclosure[aria-expanded="true"] .disclosure-caret { transform: rotate(45deg) translate(-1px, -1px); }
+.disclosure-count { font-weight: var(--weight-body); color: var(--text-muted); }
+.archived {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 306px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.archived-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-height);
+  padding-inline: 12px 3px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+}
+/* The name starts where a row's name does, past the check's slot. */
+.archived-item > .app-name { padding-inline-start: calc(1em + 8px); }
+/*
+ * Restore takes the trailing slot: the row's 1px edge plus 3px puts it 4px
+ * inside, as More is, and the 8px gap before it puts the port where a running
+ * row's port is. A text button as tall as More, its ink the row's, its plate
+ * only on hover.
+ */
+.row-restore, .row-action {
+  flex: none;
+  width: var(--row-slot);
+  height: 28px;
+  padding: 0 8px;
+  font-size: var(--size-label);
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-inset);
+  transition: background-color var(--hover) var(--ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .row-restore:hover, .row-action:not([aria-disabled="true"]):hover { background: var(--bg-hover); }
+}
+.row-restore:active, .row-action:not([aria-disabled="true"]):active { transform: scale(0.98); }
+
+/*
+ * Agents: the local CLI agents, a disclosure built as Archived apps is, after
+ * the form. Its rows are the archived rows' outline and height, one per agent
+ * the designer can act on: the name, one quiet state word, and the button in
+ * the trailing slot, Disconnect's width (the longest label it holds), so the
+ * words and the buttons are each one column. No icon, chip or colour for a
+ * state: the word says it. The rest are lines under the list.
+ */
+.agents-body { display: flex; flex-direction: column; gap: 8px; }
+.agents {
+  --row-slot: 80px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-height);
+  padding-inline: 12px 3px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+}
+.agent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-state { flex: none; font-size: var(--size-label); color: var(--text-muted); }
+/* Checking: the button keeps its place and its focus, and says it is resting. */
+.row-action[aria-disabled="true"] { color: var(--text-disabled); cursor: default; }
+/* The notes keep the body's step, so every part under the list is 8px from the next. */
+.agents-notes { display: flex; flex-direction: column; gap: 8px; }
+/* The install command, to select and copy, in the code face the field uses.
+   An inline block, so it moves to a line of its own whole rather than split
+   at a space, and breaks inside only where even that line is too short. */
+.agent-note code { display: inline-block; max-width: 100%; font-family: var(--mono); font-size: var(--size-label); overflow-wrap: anywhere; }
+
+/* The Recent heading's qualifier: said once for the list, in the dim ink. */
+.label-qualifier { font-weight: var(--weight-body); color: var(--text-muted); }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
+ * THE MENU, one for every row: the chrome's menu (16px corner, 6px in, 10px
+ * items) on the raised ground, with the popover cast.
+ */
+.menu {
+  position: absolute;
+  z-index: 10;
+  min-width: 160px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border-radius: var(--radius-menu);
+  box-shadow: var(--shadow-popover);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  font-size: var(--size-body);
+  text-align: start;
+  color: var(--text);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-menu-item);
+}
+.menu-item:hover, .menu-item:focus { background: var(--bg-raised-hover); outline: none; }
+.menu-item[aria-disabled="true"] { color: var(--text-disabled); background: none; cursor: default; }
+.menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+
+/*
+ * THE TOAST, at the foot of the window and centred, over everything: one at a
+ * time, a sentence and its action. The region spans the window and takes no
+ * pointer, so only the toast itself is in the way.
+ */
+/* Room under the card while a toast is up, so scrolling to the end shows the
+   whole card above it rather than the button under it. */
+body.has-toast { padding-bottom: 96px; }
+.toast-region {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 24px;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  padding-inline: 16px;
+  pointer-events: none;
+}
+/*
+ * One rhythm by ink, as the editor's toast (src/core/css/toast.ts) sets it:
+ * the sentence starts 16px in; Undo is a text button with 8px of padding and
+ * no edge, 8px after the sentence and 8px before the card's end, so the
+ * sentence-to-Undo gap and the Undo-to-edge gap are 16px as well. Its 24px
+ * box bleeds 4px into the 12px padding, as the editor's does, so a one-line
+ * toast is 40px.
+ */
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  max-width: 480px;
+  padding: 12px 16px;
+  line-height: var(--leading-row);
+  font-size: var(--size-body);
+  color: var(--text);
+  background: var(--bg-raised);
+  border-radius: var(--radius-menu);
+  box-shadow: var(--shadow-popover);
+  animation: toast-in var(--hover) var(--ease);
+}
+.toast:has(.toast-action) { padding-inline-end: 8px; }
+.toast-text { min-width: 0; overflow-wrap: anywhere; }
+.toast-action {
+  flex: none;
+  height: 24px;
+  margin-block: -4px;
+  padding: 0 8px;
+  font-size: var(--size-body);
+  font-weight: var(--weight-value);
+  color: var(--accent-text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-inset);
+  transition: background-color var(--hover) var(--ease);
+}
+/* The card is the raised ground, so the hover is the raised hover rung. */
+@media (hover: hover) and (pointer: fine) {
+  .toast-action:hover { background: var(--bg-raised-hover); }
+}
+.toast-action:active { transform: scale(0.98); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 /* An app that already has an editor: a word, so it does not rest on colour. */
 .app-open {
   flex: none;

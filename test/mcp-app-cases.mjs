@@ -40,7 +40,7 @@ const { mintTicket, ticketKeyFile, verifyTicket } = await import("../server/app-
 const { createEditorDirectory } = await import("../server/editor-directory.mjs")
 const { createHandoffQueue } = await import("../server/handoff.mjs")
 const { createMcpEndpoint } = await import("../server/mcp.mjs")
-const { APP_MIME_TYPE, APP_URI, clientShowsApps, createMcpApp } = await import("../server/mcp-app.mjs")
+const { APP_MIME_TYPE, APP_URI, LAUNCH_STATUSES, clientShowsApps, createMcpApp } = await import("../server/mcp-app.mjs")
 const { APP_PROTOCOL_VERSION, HOST_MESSAGES, appViewDocument, appViewScript } = await import("../server/mcp-app-view.mjs")
 
 let passed = 0
@@ -313,12 +313,66 @@ await check("initialize declares resources, and tells each kind of agent what co
   assert.match(plain.result.instructions, /open_design_layer/)
 })
 
+/*
+ * The server half of a send from the panel: the page posts the brief to
+ * `/agent` with `via: "chat"`, gets a change id and a note, and puts both in
+ * the chat. The agent in that chat is told to resolve by the id the message
+ * names, and its resolve settles the change the designer is watching.
+ */
+await check("an agent with the panel is told to resolve the change id a send names, and its resolve settles it", async () => {
+  const shows = await sessionWith(UI_CAPABILITIES)
+  assert.match(shows.result.instructions, /Each send names its change id: when the work is done, call resolve_change with that id/)
+  assert.match(shows.result.instructions, /designer sees each change's resolution and summary/)
+  const before = reports
+  reports = { 3458: { updatedAt: 900 } }
+  const opened = (await call("open_design_layer", {}, shows.sessionId)).content[0].text
+  reports = before
+  assert.match(opened, /names its change id: call resolve_change with that id/)
+
+  const { createAgent } = await import("../server/agent.mjs")
+  const { handoffQueue } = await import("../server/handoff.mjs")
+  const shared = handoffQueue()
+  shared.clear()
+  shared.markEndpointListening()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "de-chat-send-"))
+  try {
+    const agent = createAgent({ projectRoot: root, stateDir: path.join(root, ".local", "designlayer") })
+    const sent = await agent.runAgent({ prompt: "1 note from DesignLayer", origin: "prompts", brief: "### 1. Heading\n**Feedback:** larger", via: "chat" })
+    assert.equal(sent.outcome, "recorded")
+    assert.ok(sent.changeId)
+    // What the page appends to the chat message carries the id and the tool.
+    assert.ok(sent.resolveNote.includes(`"${sent.changeId}"`))
+    assert.match(sent.resolveNote, /resolve_change/)
+    // The chat's agent reaches the same queue through this process's endpoint.
+    const chatQueue = createMcpEndpoint({ queue: shared, isLocalRequest: () => true, version: "test", app })
+    const chatServer = await chatQueue.listen(0)
+    try {
+      const at = `http://127.0.0.1:${chatServer.address().port}/mcp`
+      const resolve = await fetch(at, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "resolve_change", arguments: { id: sent.changeId, summary: "Made the heading larger." } } }),
+      })
+      const answer = JSON.parse((await resolve.json()).result.content[0].text)
+      assert.equal(answer.ok, true, "the chat's agent could not resolve the change its message named")
+      assert.equal(answer.state, "done")
+      assert.equal(shared.states([sent.changeId])[0].summary, "Made the heading larger.")
+    } finally {
+      await new Promise((resolve) => chatServer.close(resolve))
+    }
+  } finally {
+    shared.markEndpointStopped()
+    shared.clear()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 await check("tools/list offers the panel to every client, with the metadata a host reads", async () => {
   const { sessionId } = await sessionWith({})
   const tools = (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, sessionId)).body.result.tools
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["wait_for_change", "list_changes", "get_change", "resolve_change", "open_design_layer", "get_selection"]
+    ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"]
   )
   const open = tools.find((tool) => tool.name === "open_design_layer")
   assert.equal(open._meta.ui.resourceUri, APP_URI)
@@ -335,8 +389,8 @@ await check("tools/list offers the panel to every client, with the metadata a ho
 
 await check("resources/list names the panel, and templates answer empty", async () => {
   const list = (await rpc({ jsonrpc: "2.0", id: 3, method: "resources/list" })).body.result.resources
-  assert.equal(list.length, 1)
-  assert.equal(list[0].uri, APP_URI)
+  assert.equal(list.filter((resource) => resource.mimeType === APP_MIME_TYPE).length, 1, "one panel")
+  assert.equal(list[0].uri, APP_URI, "the panel comes first")
   assert.equal(list[0].mimeType, "text/html;profile=mcp-app")
   assert.equal(list[0]._meta.ui.prefersBorder, false)
   const templates = await rpc({ jsonrpc: "2.0", id: 4, method: "resources/templates/list" })
@@ -376,6 +430,268 @@ await check("a URI that is not the panel's is MCP's resource-not-found", async (
     const response = await rpc({ jsonrpc: "2.0", id: 8, method: "resources/read", params: { uri } })
     assert.equal(response.body.error.code, -32002, `${uri} was not refused as not found`)
   }
+})
+
+// ------------------------------------------------- the design-system files
+
+const PROJECTS = fs.mkdtempSync(path.join(os.tmpdir(), "de-design-system-"))
+const project = (name, files = {}) => {
+  const root = path.join(PROJECTS, name)
+  fs.mkdirSync(root, { recursive: true })
+  for (const [relative, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true })
+    fs.writeFileSync(path.join(root, relative), body)
+  }
+  return root
+}
+const GLOBALS_CSS = ":root {\n  --background: oklch(1 0 0);\n  --foreground: oklch(0.145 0 0);\n  --primary: #2563eb;\n  --radius: 0.625rem;\n}\n.dark { --background: #0a0a0a; }\n"
+const withRules = project("with-rules", { "DESIGN.md": "# Rules\n\nUse 8px spacing.\n" })
+const tokensOnly = project("tokens-only", { "package.json": "{}", "app/globals.css": GLOBALS_CSS })
+const bare = project("bare")
+fs.writeFileSync(path.join(PROJECTS, "secret.md"), "# not this project's\n")
+const linkedOut = project("linked-out")
+fs.symlinkSync(path.join(PROJECTS, "secret.md"), path.join(linkedOut, "DESIGN.md"))
+const long = project("long", { "DESIGN.md": `# Long\n${"Use the scale.\n".repeat(30_000)}` })
+const DESIGN_REGISTRY = [withRules, tokensOnly, bare, linkedOut, long].map((projectRoot, index) => ({
+  proxyPort: 3480 + index * 2, appPort: 4000 + index, appUrl: `http://127.0.0.1:${4000 + index}`, projectRoot,
+  packageName: "template", url: `http://localhost:${3480 + index * 2}`, startedAt: index, pid: 10 + index,
+}))
+const designApp = createMcpApp({ directory: directoryOf({ editors: () => DESIGN_REGISTRY }), version: "test" })
+const designUri = (root) => designApp.resources().find((resource) => resource.title === `${path.basename(root)} design system`)?.uri
+/** A one-app endpoint over one project, its registry handed in. */
+const designOf = (projectRoot, extra = {}) => {
+  const editors = [{ ...DESIGN_REGISTRY[0], projectRoot, ...extra }]
+  const one = createMcpApp({ directory: directoryOf({ editors: () => editors }), version: "test" })
+  return { app: one, read: async () => (await one.read(one.resources()[1].uri)).contents[0].text }
+}
+
+await check("resources/list names each open app's design-system file, and read returns its DESIGN.md", async () => {
+  const listed = designApp.resources()
+  assert.equal(listed[0].uri, APP_URI)
+  const files = listed.slice(1)
+  assert.equal(files.length, DESIGN_REGISTRY.length, "one design-system file per open app")
+  for (const file of files) {
+    assert.match(file.uri, /^designlayer:\/\/apps\/[^/]+\/design-system$/)
+    assert.equal(file.mimeType, "text/markdown")
+  }
+  const read = await designApp.read(designUri(withRules))
+  assert.deepEqual(read.contents, [{ uri: designUri(withRules), mimeType: "text/markdown", text: "# Rules\n\nUse 8px spacing.\n" }])
+  // And over the wire, on the endpoint an agent talks to.
+  const wire = await createMcpEndpoint({ queue: createHandoffQueue(), isLocalRequest: () => true, version: "test", app: designApp }).listen(0)
+  try {
+    const response = await fetch(`http://127.0.0.1:${wire.address().port}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: designUri(withRules) } }),
+    })
+    assert.match((await response.json()).result.contents[0].text, /Use 8px spacing/)
+  } finally {
+    wire.close()
+  }
+})
+
+await check("the design-system file is keyed by the key the apps tool lists for the app, typed as is or encoded", async () => {
+  const { prototypeKey } = await import("../runtime/prototypes.mjs")
+  const files = designApp.resources().slice(1)
+  const keys = DESIGN_REGISTRY.map((entry) => prototypeKey(entry.projectRoot, entry.appPort))
+  assert.deepEqual(files.map((file) => file.uri), keys.map((key) => `designlayer://apps/${encodeURIComponent(key)}/design-system`), "keyed as apps (action list) keys the app")
+  const listAppsKey = prototypeKey(withRules, DESIGN_REGISTRY[0].appPort)
+  for (const uri of [`designlayer://apps/${listAppsKey}/design-system`, `designlayer://apps/${encodeURIComponent(listAppsKey)}/design-system`]) {
+    assert.match((await designApp.read(uri))?.contents[0].text ?? "", /Use 8px spacing/, `${uri} was not read`)
+  }
+  // The editor's own key, as open_design_layer returns it, names the same file.
+  const editorKey = directoryOf({ editors: () => DESIGN_REGISTRY }).list()[0].key
+  assert.match((await designApp.read(`designlayer://apps/${editorKey}/design-system`)).contents[0].text, /Use 8px spacing/)
+})
+
+await check("the design-system files come from the apps handed in, never from the editor registry", async () => {
+  const registry = createEditorDirectory({
+    editors: () => {
+      throw new Error("the live editor registry was read")
+    },
+    deskNames: () => ({}),
+    startScreenUrl: () => null,
+    rememberedPorts: () => [],
+  })
+  const handed = createMcpApp({ directory: registry, version: "test", openApps: () => directoryOf({ editors: () => [DESIGN_REGISTRY[0]] }).list() })
+  const listed = handed.resources()
+  assert.deepEqual(listed.map((resource) => resource.title), ["DesignLayer", "with-rules design system"])
+  assert.match((await handed.read(listed[1].uri)).contents[0].text, /Use 8px spacing/)
+  const none = createMcpApp({ directory: registry, version: "test", openApps: () => [] })
+  assert.deepEqual(none.resources().map((resource) => resource.uri), [APP_URI])
+})
+
+await check("with no DESIGN.md, the read is a summary of the detected tokens, and with none it says so", async () => {
+  const summary = (await designApp.read(designUri(tokensOnly))).contents[0].text
+  assert.match(summary, /^# Design system: tokens-only/)
+  assert.match(summary, /no DESIGN\.md/)
+  assert.match(summary, /Detected from: `app\/globals\.css`/)
+  assert.match(summary, /- `--primary`: `#2563eb`/)
+  assert.match(summary, /- `--background`: `#0a0a0a`/, "the later declaration wins, as in the cascade")
+  assert.equal(summary.match(/--background/g).length, 1, "a token is named once")
+  const none = (await designApp.read(designUri(bare))).contents[0].text
+  assert.match(none, /detected no design tokens/)
+})
+
+await check("a summary never names a source that gave no token, and points a Tailwind v3 project at its config", async () => {
+  const v3 = project("tw-v3", { "tailwind.config.ts": "export default { theme: { extend: { colors: { brand: '#f00' } } } }\n", "app/globals.css": "@tailwind base;\nbody { margin: 0 }\n" })
+  const said = await designOf(v3).read()
+  assert.doesNotMatch(said, /These are the design tokens DesignLayer detected/, "a summary with no tokens claims some")
+  assert.doesNotMatch(said, /Detected from/, "a file that gave no token is named as a source")
+  assert.match(said, /scale is in `tailwind\.config\.ts`: read it/)
+  // A stylesheet linked outside the project gives nothing, and is not named.
+  fs.writeFileSync(path.join(PROJECTS, "outside.css"), ":root { --leaked: #123456; }\n")
+  const linkedCss = project("linked-css", { "package.json": "{}" })
+  fs.mkdirSync(path.join(linkedCss, "app"))
+  fs.symlinkSync(path.join(PROJECTS, "outside.css"), path.join(linkedCss, "app", "globals.css"))
+  const out = await designOf(linkedCss).read()
+  assert.doesNotMatch(out, /leaked|globals\.css/, "a stylesheet outside the project shows in the summary")
+  assert.match(out, /detected no design tokens/)
+})
+
+await check("a DESIGN.md that is there but not served is not reported as missing", async () => {
+  const linked = (await designApp.read(designUri(linkedOut))).contents[0].text
+  assert.doesNotMatch(linked, /There is no DESIGN\.md/)
+  assert.match(linked, /DESIGN\.md is not shown: it links outside the project/)
+})
+
+await check("a summary's values cannot break out of their Markdown code spans", async () => {
+  const sneaky = project("sneaky", { "app/globals.css": ":root { --font: `SF Pro`, sans-serif; --note: a\\\n`b`; }\n" })
+  const said = await designOf(sneaky, { packageName: "sneaky" }).read()
+  const line = said.split("\n").find((entry) => entry.startsWith("- `--font`"))
+  assert.equal(line, "- `--font`: `'SF Pro', sans-serif`")
+  for (const entry of said.split("\n").filter((row) => row.startsWith("- `"))) {
+    assert.equal(entry.match(/`/g).length, 4, `${entry} breaks its code spans`)
+  }
+})
+
+await check("a design-system file is read only inside its project, bounded, and never by a path from the client", async () => {
+  const linked = (await designApp.read(designUri(linkedOut))).contents[0].text
+  assert.doesNotMatch(linked, /not this project's/, "a DESIGN.md linked outside the project was served")
+  const cut = (await designApp.read(designUri(long))).contents[0].text
+  assert.ok(Buffer.byteLength(cut) < 260 * 1024, `a long DESIGN.md came back whole: ${Buffer.byteLength(cut)} bytes`)
+  assert.match(cut, /longer than 256 KB/)
+  for (const uri of [
+    "designlayer://apps/000000000000/design-system",
+    `designlayer://apps/${path.join(PROJECTS, "with-rules")}/design-system`,
+    `designlayer://apps/${encodeURIComponent(`${path.join(PROJECTS, "secret.md")}|4000`)}/design-system`,
+    "designlayer://apps/../../etc/passwd/design-system",
+    "designlayer://apps/%E0%A4%A/design-system",
+    `${designUri(withRules)}/../../secret.md`,
+    `file://${path.join(withRules, "DESIGN.md")}`,
+  ]) {
+    assert.equal(await designApp.read(uri), null, `${uri} was read`)
+  }
+  // An app with no project folder has nothing to read and is not listed.
+  const folderless = createMcpApp({ directory: directoryOf({ editors: () => [{ ...DESIGN_REGISTRY[0], projectRoot: null }] }), version: "test" })
+  assert.equal(folderless.resources().length, 1)
+})
+
+await check("no file outside the project is opened, not even to be checked after", async () => {
+  fs.writeFileSync(path.join(PROJECTS, "outside-tokens.css"), ":root { --outside: #654321; --more: 1px; }\n")
+  const root = project("reads-out", { "package.json": "{}" })
+  fs.mkdirSync(path.join(root, "app"))
+  fs.symlinkSync(path.join(PROJECTS, "outside-tokens.css"), path.join(root, "app", "globals.css"))
+  fs.writeFileSync(path.join(root, "src.css"), "x")
+  const opened = []
+  const spied = ["openSync", "readFileSync"]
+  const originals = spied.map((name) => fs[name])
+  spied.forEach((name, index) => {
+    fs[name] = function (file, ...rest) {
+      if (typeof file === "string") opened.push(file)
+      return originals[index].call(this, file, ...rest)
+    }
+  })
+  try {
+    await designOf(root).read()
+  } finally {
+    spied.forEach((name, index) => {
+      fs[name] = originals[index]
+    })
+  }
+  const real = fs.realpathSync.native(root)
+  const outside = opened.filter((file) => {
+    try {
+      return path.relative(real, fs.realpathSync.native(file)).startsWith("..")
+    } catch {
+      return false
+    }
+  })
+  assert.deepEqual(outside, [], "a file outside the project was opened")
+})
+
+await check("a DESIGN.md or components.json that links to .env, .git or node_modules inside the project is never served (security M2)", async () => {
+  const secrets = {
+    ".env.local": "SECRET_KEY=env-local-secret\n--leak: env;\n",
+    ".git/config": "[core]\n\tsecret = git-config-secret\n--leak: git;\n",
+    "node_modules/pkg/notes.md": "# node-modules-secret\n",
+    "node_modules/pkg/theme.css": ":root { --leak: node-modules-secret; }\n",
+    ".env.css": ":root { --leak: env-css-secret; }\n",
+  }
+  for (const [index, target] of [".env.local", ".git/config", "node_modules/pkg/notes.md", ".ENV.local"].entries()) {
+    const root = project(`linked-to-${index}`, secrets)
+    if (target === ".ENV.local") fs.renameSync(path.join(root, ".env.local"), path.join(root, ".ENV.local"))
+    fs.symlinkSync(path.join(root, target), path.join(root, "DESIGN.md"))
+    const said = await designOf(root).read()
+    assert.doesNotMatch(said, /secret/i, `DESIGN.md linked to ${target} was served`)
+    assert.match(said, /DESIGN\.md is not shown/)
+  }
+  // components.json names the entry stylesheet; it must still be a
+  // stylesheet, outside .env, .git and node_modules, linked or not.
+  for (const [index, declared] of [".env.local", ".git/config", "node_modules/pkg/theme.css", ".env.css", "linked.css"].entries()) {
+    const root = project(`components-to-${index}`, { ...secrets, "components.json": JSON.stringify({ tailwind: { css: declared } }) })
+    if (declared === "linked.css") fs.symlinkSync(path.join(root, ".env.local"), path.join(root, "linked.css"))
+    const said = await designOf(root).read()
+    assert.doesNotMatch(said, /secret|--leak/i, `components.json naming ${declared} was served`)
+  }
+  // An @import into node_modules is a denied path too.
+  const imports = project("imports-denied", { ...secrets, "app/globals.css": "@import \"../node_modules/pkg/theme.css\";\n:root { --ok: 1px; }\n" })
+  const said = await designOf(imports).read()
+  assert.match(said, /--ok/)
+  assert.doesNotMatch(said, /secret|--leak/)
+})
+
+await check("token detection stays linear on hostile stylesheets, so an MCP read cannot hold the server (security M2)", async () => {
+  // Small ones first: the old pattern took 2.5 to 7 s on each (cubic and
+  // quadratic), so the case fails there before it reaches the large ones,
+  // which it would not finish at all.
+  const hostile = [
+    `:root { --foo:${" ".repeat(2_000)}!`,
+    `${"--a:".repeat(20_000)}{`,
+    `:root { --x: 1; }\n${"--b: ".repeat(20_000)}`,
+    `:root { --foo:${" ".repeat(400_000)}!`,
+    `${"--a:".repeat(100_000)}{`,
+    "/*".repeat(200_000),
+    `:root { --x: 1; }\n${"--b: ".repeat(80_000)}`,
+  ]
+  for (const [index, css] of hostile.entries()) {
+    const root = project(`hostile-${index}`, { "package.json": "{}", "app/globals.css": css })
+    const started = performance.now()
+    await designOf(root).read()
+    const took = performance.now() - started
+    assert.ok(took < 1_000, `hostile stylesheet ${index} took ${Math.round(took)} ms`)
+  }
+  // The scan still reads what the regex read.
+  const shapes = project("shapes", { "app/globals.css": ":root{--a:1px;--b : 2px ;\n  --c:\n  3px\n}\n/* --hidden: 9px; */\n.x { --d: calc(1px + 2px) }\n--open: 4px" })
+  const read = await designOf(shapes).read()
+  for (const line of ["- `--a`: `1px`", "- `--b`: `2px`", "- `--c`: `3px`", "- `--d`: `calc(1px + 2px)`"]) assert.ok(read.split("\n").includes(line), `${line} missing from:\n${read}`)
+  assert.doesNotMatch(read, /--hidden|--open/)
+})
+
+await check("a project named in another case reads its own DESIGN.md, and design.md is not DESIGN.md", async () => {
+  const caseless = fs.existsSync(PROJECTS.toUpperCase()) || fs.existsSync(path.join(PROJECTS, "WITH-RULES"))
+  if (!caseless) {
+    console.log("       (case-sensitive volume: the case half is not exercised here)")
+  } else {
+    const mixed = project("MixedCase", { "docs/DESIGN.md": "# Linked inside\n" })
+    fs.symlinkSync(path.join(mixed, "docs", "DESIGN.md"), path.join(mixed, "DESIGN.md"))
+    const said = await designOf(path.join(PROJECTS, "mixedcase")).read()
+    assert.equal(said, "# Linked inside\n", "an in-project DESIGN.md was refused for the case of its folder")
+  }
+  const lower = project("lower-name", { "design.md": "# lowercase, not the file\n" })
+  const said = await designOf(lower).read()
+  assert.doesNotMatch(said, /lowercase, not the file/, "design.md was served as DESIGN.md")
+  assert.match(said, /There is no DESIGN\.md/)
 })
 
 await check("open_design_layer says where the editor is, by what the agent can show", async () => {
@@ -447,6 +763,37 @@ await check("with no editor running, the answer points at the start screen", asy
   assert.equal(result.structuredContent.directory.defaultKey, null)
 })
 
+await check("open_design_layer reports a launch status for each case: inline, host-required, unknown, no-app, failed", async () => {
+  assert.deepEqual([...LAUNCH_STATUSES], ["inline", "host-required", "unknown", "no-app", "failed"])
+  reports = { 3458: { updatedAt: 900 } }
+  const launchOf = (result) => result.structuredContent?.launch
+  assert.deepEqual(launchOf(await app.call("open_design_layer", {}, { showsApps: true })), { status: "inline", address: "http://localhost:3458" })
+  // Every status that names an editor names the page too: the address is the one to open.
+  for (const showsApps of [true, false, null]) {
+    assert.equal(launchOf(await app.call("open_design_layer", { page: "/plans" }, { showsApps })).address, "http://localhost:3458/plans", `showsApps ${showsApps}`)
+  }
+  assert.deepEqual(launchOf(await app.call("open_design_layer", { page: "/plans" }, { showsApps: false })), {
+    status: "host-required",
+    address: "http://localhost:3458/plans",
+  })
+  assert.deepEqual(launchOf(await app.call("open_design_layer", {}, { showsApps: null })), { status: "unknown", address: "http://localhost:3458" })
+  // Over the wire too: a session with no initialize is a client nobody knows.
+  assert.equal(launchOf(await call("open_design_layer", {})).status, "unknown")
+
+  const empty = createMcpApp({ directory: directoryOf({ editors: () => [] }), version: "test" })
+  assert.deepEqual(launchOf(await empty.call("open_design_layer", {}, { showsApps: true })), { status: "no-app", address: "http://localhost:3455" })
+  const nothing = createMcpApp({ directory: directoryOf({ editors: () => [], startScreenUrl: () => null }), version: "test" })
+  assert.deepEqual(launchOf(await nothing.call("open_design_layer", {}, { showsApps: false })), { status: "no-app", address: null })
+
+  for (const args of [{ app: "storefront" }, { page: "pricing" }]) {
+    const refused = await app.call("open_design_layer", args, { showsApps: true })
+    assert.equal(refused.isError, true)
+    assert.deepEqual(launchOf(refused), { status: "failed", address: null }, `${JSON.stringify(args)} has no failed status`)
+    assert.ok(JSON.parse(refused.content[0].text).code, "the failure's body is unchanged")
+  }
+  reports = {}
+})
+
 await check("get_selection returns the page's own words for what is selected", async () => {
   reports = {
     3458: { updatedAt: 900, url: "http://localhost:3000/pricing", selected: 1, selection: "Selected in DesignLayer: button \"Start trial\"\n**Page:** /pricing\n\n### 1. button \"Start trial\"\n**Source:** src/Hero.tsx:42" },
@@ -465,6 +812,29 @@ await check("get_selection returns the page's own words for what is selected", a
   reports = {}
   assert.match((await call("get_selection", { app: "pricing" })).content[0].text, /no page open there/)
   assert.equal((await call("get_selection", { app: "storefront" })).isError, true)
+})
+
+await check("outside a panel, a selector is selected through the editor's own command route", async () => {
+  // open_design_layer's select needs the panel; select_element does not.
+  reports = { 3458: { updatedAt: 900, url: "http://localhost:3000/pricing", path: "/pricing" } }
+  const posted = []
+  const outside = createMcpApp({
+    directory: directoryOf(),
+    version: "test",
+    fetchImpl: async (url, init) => {
+      posted.push({ url: String(url), body: JSON.parse(init.body) })
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: "cmd-1", answered: true, result: { found: true, page: "/pricing" }, listening: true }) }
+    },
+  })
+  const opened = await outside.call("open_design_layer", { select: ".cta" }, { showsApps: false })
+  assert.match(opened.content[0].text, /call select_element with it/)
+  const result = await outside.call("select_element", { selector: ".cta" }, { showsApps: false })
+  assert.equal(result.isError, undefined)
+  assert.deepEqual(result.structuredContent, { ok: true, found: true, page: "/pricing" })
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].url, "http://127.0.0.1:3458/__designlayer/host/commands", "the command went somewhere other than the chosen editor")
+  assert.deepEqual(posted[0].body.command, { kind: "select", selector: ".cta" })
+  reports = {}
 })
 
 await check("the panel's tools sit behind the same guard as the rest", async () => {
@@ -722,6 +1092,37 @@ await check("the ticket goes to the editor's origin and nowhere else", async () 
   view.close()
 })
 
+/*
+ * Journey (c), item 1: the editor in a light agent stayed dark. The hello is
+ * how the editor hears about its host, so it carries the host's theme, and a
+ * change of theme is said with one more hello.
+ */
+await check("the hello carries the host's theme, and a change of theme is said with another", async () => {
+  const view = await mount({ context: { theme: "light" } })
+  await view.attach()
+  await tick(450)
+  assert.ok(view.hellos().length >= 1)
+  for (const hello of view.hellos()) assert.equal(hello.message.theme, "light", "a hello left out the host's theme")
+  const count = view.hellos().length
+  view.notify("ui/notifications/host-context-changed", { theme: "dark" })
+  await tick(5)
+  assert.equal(view.hellos().length, count + 1, "the editor was not told the host's theme changed")
+  assert.equal(view.hellos().at(-1).message.theme, "dark")
+  assert.equal(view.hellos().at(-1).origin, "http://localhost:3458")
+  // Another kind of change is not a reason to say hello again.
+  view.notify("ui/notifications/host-context-changed", { containerDimensions: { height: 700 } })
+  await tick(5)
+  assert.equal(view.hellos().length, count + 1)
+  view.close()
+})
+
+await check("a host that says no theme, or one the editor has no palette for, says null", async () => {
+  const view = await mount({ context: { theme: "sepia" } })
+  await view.attach()
+  assert.equal(view.hellos().at(-1).message.theme, null)
+  view.close()
+})
+
 await check("with no ticket to show it says nothing to the editor", async () => {
   const view = await mount({ ticket: null })
   view.fromEditor({ type: HOST_MESSAGES.probe })
@@ -763,6 +1164,24 @@ await check("a call that names another app moves the frame there, with its page"
   })
   await tick(5)
   assert.equal(view.frame.getAttribute("src"), "http://localhost:3460/guide")
+  view.close()
+})
+
+await check("a refused call leaves the frame where it is", async () => {
+  const view = await mount()
+  await view.attach()
+  view.notify("ui/notifications/tool-result", {
+    content: [],
+    structuredContent: { target: { key: "bbb" }, page: "/guide", select: null, directory: { ...DIRECTORY, at: 2_000 } },
+  })
+  await tick(5)
+  view.notify("ui/notifications/tool-result", {
+    content: [{ type: "text", text: "{}" }],
+    isError: true,
+    structuredContent: { launch: { status: "failed", address: null } },
+  })
+  await tick(5)
+  assert.equal(view.frame.getAttribute("src"), "http://localhost:3460/guide", "a failure moved the frame")
   view.close()
 })
 
@@ -1161,5 +1580,6 @@ await check("the block's colours follow the host, and fall back to the chrome's 
 })
 
 fs.rmSync(HOME, { recursive: true, force: true })
+fs.rmSync(PROJECTS, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

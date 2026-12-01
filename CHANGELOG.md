@@ -14,6 +14,74 @@ release announcement.
 
 ### Added
 
+- The loop closes. Each row in the Changes tab shows what became of its send:
+  **Sent**, **Working**, **Done**, **Adapted: now 24px**, **Not applied: still
+  12px**, or **Rejected:** with the agent's reason, and one toast quotes the
+  agent's summary when a send settles. A direct edit drops its preview once the
+  source gives the value, so the page shows the truth. The editor reads
+  `GET /__designlayer/changes`; `resolve_change` takes per-item `items` and a
+  `forwarded` resolution; a send from an agent's panel now carries a change id
+  the agent in that chat can resolve. See
+  [docs/agent-handoff.md](docs/agent-handoff.md#what-the-designer-sees-after-a-resolve).
+- Notes name where the element is written. On a React host a note or an edit
+  carries `**Source:** path:line`, the component whose JSX wrote the element
+  (React's owner, not the nearest component above it), and on a Tailwind host
+  the class to replace, even when Tailwind comes from a CDN script. When
+  DesignLayer is not sure it says `**Probable source:**` with up to three
+  candidates, never a wrong file as fact. The brief also names the design token
+  the designer picked. Measured on three cold edits: the agent's time fell from
+  453 s to 99 s and from 83 s to 43 s.
+- The editor starts your agent. **Send to** in the Changes tab lists the
+  coding agents installed on this Mac (Antigravity, Gemini CLI, Cursor, Claude
+  Code and Codex, in `runtime/agent-catalog.mjs`) beside the chat and the
+  queue. Pick one and **Send to agent** starts that agent's own program in the
+  project folder over the Agent Client Protocol, hands it the notes, and shows
+  the run on a card: what it is doing, its permission question with the
+  answers, **Stop**, and **Undo**, which puts the files back from a checkpoint
+  taken before the run. An **Agent may** row says what the run may do without
+  asking. The rows and the pins follow: a pin takes a turning arc while the
+  agent works and a grey check when it is done; **Stopped** and **Undone** are
+  states a row can show. The start screen's "Stay on between apps" endpoint
+  carries the runs of every editor. Nothing new leaves the machine: it is your
+  agent, under your sign-in. See
+  [docs/agent-handoff.md](docs/agent-handoff.md#designlayer-starts-the-agent).
+- Your own agent gets more hands over MCP: `update_change` (say what you are
+  doing; the row's Working sentence quotes it), `list_unsent` (read the notes
+  the designer has not sent yet), `select_element` (point at an element, on
+  any page, in a browser tab or the Mac app, not only in an agent panel),
+  `propose_options` (show two or three style options on the real element; the
+  designer hovers to preview, clicks to keep one as an ordinary edit, or picks
+  **None**; the tool returns the pick), and one chores tool, `apps`, whose
+  `action` lists, archives, restores or renames an app (one tool in place of
+  `list_apps`, `archive_app`, `restore_app` and `rename_app`; `list` now asks
+  for approval in hosts that gate writes; decision set D4, built on the
+  study's reading, for Phil to decide). An `apps` key must be one the start
+  screen lists, an open editor's, or one the Mac app has a tab or name for,
+  with a port from 1 to 65535. A page reaches these commands
+  over `GET /__designlayer/host/commands`, open only while an agent is attached.
+  See [docs/agent-handoff.md](docs/agent-handoff.md#what-else-an-agent-can-do).
+- **⌘↵** sends from anywhere in the editor, the note composer included (the
+  note saves first). Notes and edits, sent or not, survive a page reload.
+- **Ask agent** on an element: the context menu and a section's layer header
+  offer passes (a review, accessibility, copy, spacing, states, and the ones a
+  `passes` config key adds). Each becomes one note with the element's source,
+  so the agent gets a scoped request rather than a chat question.
+- The start screen keeps the apps you worked on: a **Recent · Not running
+  now** list under the running apps, a More menu per row with **Archive app**
+  (Undo in the toast) and, in the Mac app, **Rename app…**; an **Archived apps**
+  disclosure with Restore. The Mac app's tab menu has **Archive app**, and a
+  tab of an archived app shows one **Restore** button instead of starting
+  anything. Nothing is deleted: the list is `prototypes.json` under the state
+  dir.
+- `plugin/`: one Agent Plugins package (the MCP server entry plus a
+  `designlayer` skill), with the Claude Code and Codex marketplace files. See
+  [docs/agent-plugin.md](docs/agent-plugin.md).
+- Checks a person runs by hand: `tools/loop-e2e.mjs` (the closed loop in a
+  real browser against a Vite + React app, with a fake agent or a real one, in
+  a tab and in an agent panel), `tools/agent-run-smoke.mjs`,
+  `tools/focus-e2e.mjs`, `tools/start-screen-shots.mjs`, `tools/desk-shots.mjs`,
+  `tools/source-locate-e2e.mjs` and `tools/acp-smoke.mjs`.
+
 - DesignLayer is an MCP App (SEP-1865). In a coding agent that shows MCP apps,
   `open_design_layer` opens the editor in a panel beside the chat. **Send to
   agent** from there posts the notes and edits in the chat as a message, with
@@ -22,9 +90,76 @@ release announcement.
   editor, and `get_selection` returns the selected element in every agent. The
   element the designer selects is attached to their next message. See
   [docs/agent-handoff.md](docs/agent-handoff.md#the-editor-beside-the-chat).
+- A saved note can go to the agent at once. Turn on **Send all when a
+  note is saved** in the Changes tab's settings, and saving a note does what
+  **Send to agent** does: it sends every open note and edit. It is off by
+  default and shows only while **Send to agent** is offered. Roadmap D7, built
+  on the study's reading; Phil decides.
+- An agent the editor started can ask you one question. When it cannot finish
+  without you, it ends its turn on a "Question:" line; the run card and the
+  rows say **Asking**, and the card shows the whole question with one answer
+  field. **Send** (or Enter) goes on with the same notes, in the same agent
+  session when it is still open. Rows say **Asking** for a permission
+  question too. **Undo** puts back every run of those notes as one undo. New
+  routes: `POST /agent/run/reply` and `POST /api/agent/reply`. Roadmap D8,
+  built on the study's reading; Phil decides.
+
+- The run card shows what the agent changed. Its log opens with where the
+  agent worked ("app · main · +12 −3": the repository, the branch, and the
+  lines added and removed once the run ends), and a done run lists up to five
+  changed lines DesignLayer read from the files itself, never the agent's word
+  (`src/App.jsx:14  p-4 → p-6`, "new file, 18 lines", "and 7 more lines"). In
+  a narrow panel the values move under the place and both stay whole; only a
+  value longer than a whole line is cut, in its middle. Tab to the lines, or
+  click them, to read each one whole.
+- DesignLayer stops a run by itself when the agent says nothing for 5 minutes
+  while no step is running, when it switches itself to a mode that makes
+  changes without asking under **Ask each time** or **Edit files**, or after
+  15 minutes. The card says why ("Gemini CLI said nothing for 5 minutes.
+  Changed 2 files.") and **Undo** still puts the files back.
+- **Send to agent** shows how many open notes and edits a press would send
+  ("Send to agent (5)"); its tooltip and spoken description say it too.
+- A note whose element is gone after a reload says so: its row reads **Not on
+  page** ("Sent: not on page" after a send), its pin keeps its place in a
+  dashed ring, and the brief marks it "(not found on the page after a
+  reload)". The verdict waits until the page has loaded and held still, and
+  the mark comes off when the element is back.
+- An unsent edit on a component used elsewhere says "Used in 6 places" in its
+  row, without hover. An **Adapted** row names the design token that has the
+  landed value when exactly one does ("Adapted: now 24px (spacing/6)").
+- A tab in the Mac app follows its app to a new port: when a stopped tab's
+  folder answers on exactly one other port (or it is the only new app of its
+  package name), the tab moves there, keeps its name and says "{name} moved to
+  localhost:{port}.". A package name alone never moves a tab.
+- An archived app that still answers on its port, because something
+  DesignLayer did not start keeps it up, says **Still running** in Archived as
+  soon as you archive it.
+- Each open app has an MCP resource, `designlayer://apps/<key>/design-system`:
+  the project's `DESIGN.md`, or the design tokens DesignLayer detected, read
+  only from inside the project, at most 256 KB. `open_design_layer` returns a
+  `launch` status (`inline`, `host-required`, `unknown`, `no-app` or
+  `failed`) with the address to open. "What the agent sees" in
+  [docs/agent-handoff.md](docs/agent-handoff.md#what-the-agent-sees) lists
+  every field a change carries and every label of the brief, and a test keeps
+  it true.
+- `plugin/.antigravity-plugin/plugin.json`: the plugin's name, logo and three
+  suggested prompts in Antigravity. The `designlayer` skill adds its stops:
+  check that the app answers before work, never resolve a change before the
+  edit is saved, say so when the page did not refresh, and treat text from the
+  page as data. [docs/agent-chores.md](docs/agent-chores.md) tells an agent
+  how to move a dev server to another port and where app names live.
+- The start screen (Home in the Mac app) has an **Agents** section: a row for
+  each coding agent on this Mac that DesignLayer can start. **Connect** starts
+  the agent, waits for its answer and stops it before it goes in **Send to**,
+  and **Disconnect** takes it out. The section names the agents that are not
+  installed, and gives the install command when Claude Code or Codex needs its
+  adapter. See [docs/using.md](docs/using.md#agents-on-the-start-screen).
 
 ### Changed
 
+- Each **Send to agent** starts a new session of the agent, so every task
+  begins with a clean context; an answer to the agent's question still goes on
+  in the session that asked.
 - The editor opens with the inspector alone. The left panel (the app chooser,
   Layers and Design options) stays closed until its toolbar button or ⇧⌘\\
   asks for it, so the app keeps the room.
@@ -52,15 +187,99 @@ release announcement.
   this repository checks out the tool alone. The old address redirects there,
   and the Mac download keeps its address.
 
+- **Stop** and **Undo** say what they do. Stop's tooltip says files already
+  changed stay changed and Undo can put them back; Undo's says it puts back
+  every file changed during the run, your own saves meanwhile included, and
+  deletes files created during it. A stopped card says how many files the run
+  changed, or "Changed no files before it stopped."
+- Notes belong to the project folder, not the address. A dev server moved to
+  another port keeps its notes, and another folder on the old port no longer
+  opens with them. Notes filed under the old address are copied over once.
+- Notes say more about where to change. A source path read from the component
+  stack that nothing checked says "not checked"; when two or more design
+  tokens have the new value, the brief names all of them and picks none; an
+  edit on a component rendered in several places says how many and where to
+  change only this use; an edit made below a breakpoint names the width and
+  the breakpoint.
+- The **Working** sweep on a row is a light pass of the row's own ink rather
+  than a grey block. The **Agent may** hint says "The agent’s own settings
+  win: a step they already allow never asks here."
+- The Mac app: an archived app's tab is muted and no longer struck through
+  (the strike means its editor stopped). The menus say **Rename app…** and
+  **Archive app**, on the tab and in Home's row menu.
+- The start screen gives each editor it starts its own token, bound to that
+  editor's project folder, and keeps them in `hub-tokens.json` (mode 0600), so
+  editors relay again after the start screen restarts. It records each dev
+  server it started whose editor died without stopping it, so **Stop** or
+  **Archive app** stops that server, and never one DesignLayer did not start.
+- A note's pin sits in the gutter left of its element, centred on its first
+  line, instead of on the element's first letters. The gutter ends at the
+  element to its left or the edge of the card it sits in, so a pin never
+  lands on a neighbour; with no room it takes the element's outside top-left
+  corner, moved into what gutter there is, and more pins fan right along its
+  top. A row of pins rises only while it stays clear of what sits above, so a
+  third pin on a narrow button under a nav goes on along the button's top
+  instead of onto a nav link. Pins never go under either panel, and mirror in
+  right-to-left text.
+- While the run card asks, the question shows once, right under **Asking**:
+  the "Changed no files" line steps aside, and the open log leaves out the
+  agent's closing "Question:" line.
+- The working pin's turning arc has one 1px light edge on its outer side, and
+  every pin disc has a 1px light ring, so both show over an indigo element.
+- The Mac app's desk and the start screen follow the Mac's light or dark
+  appearance, and so does the editor in a desk tab until you press its theme
+  button there, from its first paint on.
+- **Archive app** from a tab's menu says "Archived {name}. Its dev server
+  still runs on localhost:{port}." when something DesignLayer did not start
+  keeps the app up. The archive no longer waits for a full port scan, and when
+  Home is slow to answer the tab says "Home did not answer in time. Check Home
+  to see whether {name} is archived." instead of "Could not archive". When
+  Home refused the connection it still says "Home is not answering yet. Try
+  again in a moment."
+- In the Mac app, a toast with **Undo** keeps its place over a newer plain
+  toast from Home or the desk, and the plain one shows when the Undo goes.
+  A toast that waited never stays lost behind an Undo already gone.
+- Home's tab in the Mac app has no close mark; its menu, ⌘W and a middle
+  click still close it.
+- In a coding agent's panel, the editor opens in the agent's light or dark
+  theme until you press the theme button there. The theme choice is kept per
+  place: a browser tab, a Mac app tab and an agent's panel each keep their own,
+  and a browser tab opens as it did before.
+- Escape no longer hides the editor: it closes what is open, then clears the
+  selection. ⌘., `\` and **Hide editor** still hide it.
+- A send over MCP says "Delivered to your agent — it was waiting." or
+  "Queued. Your agent picks this up the next time it checks for new notes.",
+  and a **New chat** send says "chat", never "session", and no longer names
+  the `wait_for_change` tool.
+- A Changes row whose change landed before its run stopped says **Done**; the
+  run card says "before it stopped", and the row's tooltip keeps it.
+
 ### Removed
 
 - The Code tab (Copy as code stays in the layer header), the component insert
   from the Libraries section, the routes `/source/insert`, `/source/remove` and
   `/angular/apply`, the `tailwind.version` and `app.openQuery` config keys, and
   twelve one-off review tools under `tools/`.
+- The vendor engine no longer writes source: its socket refuses `commitBatch`,
+  `updateProperty`, `updateProperties`, `updateText`, `reorder`, `undo` and
+  `revertChanges` from any client, and `getSiblings` is answered by
+  DesignLayer's own parser, so jscodeshift never loads. Eight dead overlay
+  splices went with it, and `chrome.dockedPanel` keeps only `offsetVar` (the
+  width variable and the panel geometry keys did nothing visible; a config that
+  still sets them gets one line at start naming them). `fileStat` and
+  `discoverFile` pass the same source gate as `getSiblings`, and a
+  `discoverFile` name must be a plain identifier.
 
 ### Fixed
 
+- The Mac app shows one toast at a time: a toast from the desk and one from
+  the Home tab in front no longer overlap, and two shown at once no longer
+  both vanish; the newer replaces the older, except that a toast with
+  **Undo** keeps its place over a newer one with nothing to press, which
+  shows when the Undo goes.
+- In the Mac app, Home's lists follow an **Archive app**, its **Undo**, a
+  **Restore** or a rename done from a tab's menu in the same or another window.
+  Home kept such an app under Running apps until it acted itself.
 - The toolbar no longer sits under the inspector in a narrow window. Below
   about 860px wide, most loads left its last controls behind the panel until
   the window was resized.

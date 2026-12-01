@@ -14,7 +14,8 @@
  */
 
 import { setGivenAppName } from "../core/app-name"
-import { config, readLoopbackOrigin } from "../core/config"
+import { config } from "../core/config"
+import type { ThemeName } from "../core/tokens"
 
 /**
  * What the desk names each tab's frame, followed by the tab's id.
@@ -44,6 +45,34 @@ export const DESK_KEY_MESSAGE = "designlayer-desk:key"
  * string.
  */
 export const DESK_NAME_MESSAGE = "designlayer-desk:name"
+
+/**
+ * The `type` of the message the desk posts with its own scheme, "light" or
+ * "dark": the Mac's appearance, which the desk's tab strip follows. Sent when
+ * the frame says what it shows and again when the appearance changes, so the
+ * editor under a light strip is not a dark slab (round 6 review M2). The
+ * toolbar follows it while the designer has not chosen a theme in a desk tab
+ * (`deskTheme`). desktop/mac/shell-page.mjs spells the same string.
+ */
+export const DESK_THEME_MESSAGE = "designlayer-desk:theme"
+
+/** The desk's scheme as it last said it; null outside the desk and before it speaks. */
+let deskScheme: ThemeName | null = null
+const deskThemeListeners = new Set<() => void>()
+
+export function deskTheme(): ThemeName | null {
+  return deskScheme
+}
+
+export function onDeskThemeChange(listener: () => void): () => void {
+  deskThemeListeners.add(listener)
+  return () => deskThemeListeners.delete(listener)
+}
+
+/** Test seam: forget what the desk said. */
+export function resetDeskThemeForTest(): void {
+  deskScheme = null
+}
 
 /**
  * The `type` of the message this editor posts with one of the desk's tab keys
@@ -119,15 +148,16 @@ function deskOrigins(): string[] {
 /**
  * Whether a message from `origin` may speak for the desk.
  *
- * The configured desk origins when the prelude names a desk, the same rule
- * `deskOrigin` applies to messages going the other way. With no desk named
- * (an editor process started without the Mac app's plist) any loopback page
- * still qualifies, as before: the only thing the desk ever sends here is the
- * way-back key, and ⌘. has to keep working from the Mac app's tab strip.
+ * The configured desk origins, the same rule `deskOrigin` applies to messages
+ * going the other way. With no desk named (an editor process started without
+ * the Mac app's plist) nothing qualifies. Trusting any loopback page there let
+ * a page on another port (the unproxied dev server, any local server) frame the
+ * editor and drive its keymap; only desktop/mac/shell-page.mjs sends these
+ * messages, and it is a desk the prelude names. The MCP App's panel sends none:
+ * it reaches the editor through its ticket (server/app-ticket.mjs).
  */
 export function isDeskOrigin(origin: string): boolean {
-  const desks = deskOrigins()
-  return desks.length ? desks.includes(origin) : readLoopbackOrigin(origin) !== null
+  return deskOrigins().includes(origin)
 }
 
 /**
@@ -160,9 +190,10 @@ export function tellDesk(name: string | null, page: string, win: Window = window
 }
 
 /**
- * Takes the tab name the desk sends (`DESK_NAME_MESSAGE`). Only from the
- * window this one is framed in, and only from the desk's origin: the same
- * rule as the keys the desk hands over (`shell/way-back.ts`).
+ * Takes the tab name (`DESK_NAME_MESSAGE`) and the scheme
+ * (`DESK_THEME_MESSAGE`) the desk sends. Only from the window this one is
+ * framed in, and only from the desk's origin: the same rule as the keys the
+ * desk hands over (`shell/way-back.ts`).
  */
 export function followDeskName(win: Window = window): void {
   win.addEventListener("message", (event: MessageEvent) => {
@@ -170,6 +201,13 @@ export function followDeskName(win: Window = window): void {
     const data: unknown = event.data
     if (typeof data !== "object" || data === null) return
     const message = data as Record<string, unknown>
+    if (message.type === DESK_THEME_MESSAGE) {
+      const scheme = message.theme === "light" || message.theme === "dark" ? message.theme : null
+      if (!scheme || scheme === deskScheme) return
+      deskScheme = scheme
+      for (const listener of [...deskThemeListeners]) listener()
+      return
+    }
     if (message.type !== DESK_NAME_MESSAGE) return
     setGivenAppName(typeof message.name === "string" ? message.name.slice(0, 80) : null)
   })

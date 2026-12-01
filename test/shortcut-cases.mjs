@@ -896,22 +896,21 @@ check("a chord whose lane is not mounted leaves the key to the page", () => {
 // ── Escape, and the order it means things in ───────────────────────────────
 
 /*
- * One key, three meanings, and the ORDER is the feature. A press that collapsed
- * the editor while a sheet was up, or while something was selected, would take
- * away the two things Escape is for. Each case below is one step of the ladder,
- * and the last one is the rung a designer asked for: with nothing left to
- * dismiss, Escape stands the editor down to the disc.
+ * One key, two meanings, and the ORDER is the feature: close what is open,
+ * then clear what is selected. Escape never hides the editor (journey c, round
+ * 6: a second Escape after a deselect took the whole editor away); hiding is
+ * ⌘., \ or Hide editor. Each case below is one step of the ladder.
  */
-console.log("\nEscape escalates: close, deselect, collapse")
+console.log("\nEscape escalates: close, deselect")
 
 const cta = () => window.document.getElementById("cta")
 
-check("with nothing left to dismiss, Escape collapses the editor", () => {
+check("with nothing left to dismiss, Escape leaves the editor up", () => {
   context.setChromeHidden(false)
   store.setState({ selection: [], scope: null })
   const event = from(cta())
-  assert.equal(context.getState().chromeHidden, true, "Escape did not stand the editor down")
-  assert.equal(event.defaultPrevented, true, "the press must be marked as spent")
+  assert.equal(context.getState().chromeHidden, false, "Escape hid the editor")
+  assert.equal(event.defaultPrevented, false, "a press nothing took is left to the page")
   context.setChromeHidden(false)
 })
 
@@ -925,9 +924,9 @@ check("Escape deselects first, and the editor stays up", () => {
     false,
     "one press deselected AND collapsed — the ladder has no rungs"
   )
-  // And the next one, with nothing left, does collapse.
+  // And the next one, with nothing left, still leaves the editor up.
   from(cta())
-  assert.equal(context.getState().chromeHidden, true)
+  assert.equal(context.getState().chromeHidden, false, "a second Escape hid the editor")
   context.setChromeHidden(false)
 })
 
@@ -968,8 +967,62 @@ check("a collapsed editor gives Escape back to the page", () => {
 check("the way back is still ⌘., and Escape is not a second one", () => {
   const survivors = SHORTCUTS.filter((shortcut) => shortcut.everywhere)
   assert.deepEqual(survivors.map((shortcut) => shortcut.command), ["chrome.toggle"])
-  assert.equal(keymap.isCollapseFallback(press({ key: "Escape" }), true), false)
-  assert.equal(keymap.isCollapseFallback(press({ key: "Escape" }), false), true)
+})
+
+// ── A canvas press takes the keyboard back ─────────────────────────────────
+
+/*
+ * While the editor owns input the vendor cancels every press aimed at the app,
+ * so the browser never moves focus off the chrome control clicked before it.
+ * jsdom moves no focus on a press either, which is what lets these cases stand
+ * for the browser: whatever focus the canvas press leaves is the canvas's
+ * doing. The real-browser check is `node tools/focus-e2e.mjs`.
+ */
+console.log("\nA canvas press takes the keyboard back")
+
+// A whole click, so the press does not leave a marquee sweep held open. The
+// click selects what it lands on, and a selection left behind keeps the
+// selection painter polling, so this suite would never exit.
+const pointerdown = (target) => {
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0 }
+  target.dispatchEvent(new window.PointerEvent("pointerdown", init))
+  target.dispatchEvent(new window.PointerEvent("pointerup", init))
+  store.clearSelection()
+}
+const chromeButton = () => toolbarSlot.querySelector("button")
+
+check("after a click on a chrome control, a canvas press gives Delete to the canvas", () => {
+  context.setMode("inspecting")
+  const button = chromeButton()
+  button.focus()
+  assert.equal(window.document.activeElement, button)
+  pointerdown(cta())
+  assert.notEqual(window.document.activeElement, button, "focus stayed on the chrome control")
+  // The canvas cancels Delete whenever it takes the key, selection or not
+  // (Backspace is also the browser's back key), so a cancelled press is the
+  // canvas answering it. Nothing is selected, so nothing is deleted here;
+  // `tools/focus-e2e.mjs` checks the deletion itself.
+  const event = from(window.document.activeElement, { key: "Delete" })
+  assert.equal(event.defaultPrevented, true, "Delete went to the chrome control, not the canvas")
+})
+
+check("a canvas press leaves the app's own field its caret", () => {
+  context.setMode("inspecting")
+  const field = window.document.getElementById("field")
+  field.focus()
+  pointerdown(cta())
+  assert.equal(window.document.activeElement, field)
+  field.blur()
+})
+
+check("in interactive mode a canvas press leaves focus to the browser", () => {
+  context.setMode("interactive")
+  const button = chromeButton()
+  button.focus()
+  pointerdown(cta())
+  assert.equal(window.document.activeElement, button, "the editor moved focus while the app has the pointer")
+  button.blur()
+  context.setMode("inspecting")
 })
 
 // ── The platform ───────────────────────────────────────────────────────────

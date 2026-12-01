@@ -41,21 +41,33 @@
  * nothing, is `failed`, with nothing stamped sent. A send the chat did not
  * take is not handed to the queue behind the designer's back: the chat may
  * have it after all, and an agent would then do the work twice.
+ *
+ * ## A third way: DesignLayer starts the agent (roadmap phase 2)
+ *
+ * With **Send to** set to an installed agent (`agent:claude`), the send
+ * asks the editor to start that agent for it (`via: "run"`). Nothing goes on
+ * the clipboard: there is no chat to paste into. The server's `started` is
+ * read like `delivered` (items stamped with the change id), and a refusal
+ * (not installed, the start screen away) stamps nothing and clears nothing.
+ * What the run does next comes back on the change (`change-state.ts`) and on
+ * the card under the list (`agent-run.ts`).
  */
 
 import { appDisplayName } from "../core/app-name"
 import { isProjectSourcePath } from "../core/bridge"
 import { COPY_REFUSED, copyText } from "../core/clipboard"
+import { shortcutText } from "../core/keymap"
 import type { ToastMessage } from "../core/toast"
 import { recordChatSend, requestAgent } from "../ai/transport"
 import type { AgentOutcome, AgentRequest } from "../core/types"
-import { plural } from "../core/format"
 import { canSendToChat, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
 import { removeNotesStep } from "./actions"
+import { agentName, agentsListed, installedAgents, mcpAgentSeen } from "./agent-run"
+import { rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent } from "./change-state"
 import { edits, markEditsSent, removeEdit } from "./journal"
-import { buildAnnotationBrief, outboxId, outboxItems } from "./output"
-import { annotationSettings, annotationsAt, markNotesSent, notesPageKey } from "./store"
-import type { OutboxItem, SendTarget } from "./types"
+import { buildAnnotationBrief, outboxId, outboxItems, outboxSummary } from "./output"
+import { annotationSettings, annotationsAt, markNotesSent, notesPageKey, removeAnnotations } from "./store"
+import { AGENT_POLICIES, type AgentPolicy, type OutboxItem, type SendTarget } from "./types"
 
 type Toast = (message: ToastMessage, kind?: "info" | "error") => void
 
@@ -80,21 +92,67 @@ export function sessionPrompt(brief: string): string {
  * so it is a sentence they could have typed and not a command for one agent:
  * `/goal` means something in one harness and is noise in the rest.
  */
-export function chatPrompt(brief: string): string {
-  return `Make these changes from DesignLayer:\n\n${brief}`
+export function chatPrompt(brief: string, resolveNote: string | null = null): string {
+  const message = `Make these changes from DesignLayer:\n\n${brief}`
+  // The server's own words, after a rule, so the agent in the chat can tell
+  // DesignLayer it is done and the row can say so.
+  return resolveNote ? `${message}\n\n---\n\n${resolveNote}` : message
 }
 
 /**
- * Where the next send goes: the chat the agent is in, or a new one.
+ * What the next brief carries: every item the agent has not answered. An
+ * unsent item, and (marked "Sent before") one still sent or working. An item
+ * that is done or rejected stays on the list as a receipt and is left out,
+ * and so is one a run DesignLayer started is still on: that run answers it.
+ */
+export function briefItems(items: OutboxItem[] = outboxItems()): OutboxItem[] {
+  return items.filter((item) => !rowSettled(item) && !rowInLiveRun(item))
+}
+
+/** Each item's number in a brief built from `items`: the `N` of its `### N.`. */
+function briefNumbers(items: OutboxItem[]): Map<string, number> {
+  return new Map(items.map((item, index) => [outboxId(item), index + 1]))
+}
+
+/** The catalog id in an `agent:` target, or null for a chat target. */
+export function targetAgent(target: SendTarget): string | null {
+  return target.startsWith("agent:") ? target.slice("agent:".length) || null : null
+}
+
+/**
+ * Where the next send goes: the chat the agent is in, a new one, or an
+ * installed agent DesignLayer starts.
  *
- * The designer's pick when there is one. Unpicked, it follows where the editor
- * is: beside a chat, into that chat; in a window of its own, a new session,
- * which is what a send to a waiting agent has always asked for.
+ * The designer's pick when there is one, and an agent pick only while that
+ * agent is installed (before the first answer about installed agents, the
+ * pick is taken on trust; the server refuses an agent that is gone). Unpicked:
+ *
+ *   beside a chat that can post ---------------------> Current chat
+ *   an agent attached over MCP during this page load -> New chat (what a send to a waiting agent asks for)
+ *   an installed agent --------------------------------> the first one
+ *   none of these -------------------------------------> New chat
  */
 export function sendTarget(): SendTarget {
   const picked = annotationSettings().sendTarget
   if (picked === "current" || picked === "new") return picked
-  return canSendToChat() ? "current" : "new"
+  const agent = typeof picked === "string" ? targetAgent(picked as SendTarget) : null
+  if (agent && (!agentsListed() || agentName(agent))) return picked as SendTarget
+  if (canSendToChat()) return "current"
+  if (mcpAgentSeen()) return "new"
+  const first = installedAgents()[0]
+  return first ? `agent:${first.id}` : "new"
+}
+
+/** What a started agent may do, as the setting says it, read defensively. */
+export function agentPolicy(): AgentPolicy {
+  const stored = annotationSettings().agentPolicy
+  return AGENT_POLICIES.some((policy) => policy.id === stored) ? stored : "edits"
+}
+
+/** Who a send goes to, as the button's tooltip names it. */
+export function targetName(target: SendTarget = sendTarget()): string {
+  const agent = targetAgent(target)
+  return agent ? (agentName(agent) ?? "your agent") : "your agent"
 }
 
 /**
@@ -136,17 +194,6 @@ function unpostedReceipt(copied: boolean): string {
     : "This panel can’t post in your agent’s chat. Press Copy, then paste the brief into the chat."
 }
 
-/** "3 notes and 2 edits", with whichever half is zero left out. */
-function outboxSummary(items: OutboxItem[]): string {
-  const notes = items.filter((item) => item.type === "note").length
-  const edits = items.length - notes
-  return [
-    notes ? plural(notes, "note") : null,
-    edits ? plural(edits, "edit") : null,
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" and ")
-}
 
 /**
  * The files the agent should open first, filtered through `isProjectSourcePath`
@@ -191,10 +238,11 @@ function clearIfAsked(items: OutboxItem[], page: string): void {
  * contradicts; a refusal also comes back through `onRefused`.
  */
 export function copyHandover(toast: Toast, onRefused?: () => void): boolean {
-  const items = outboxItems()
+  const listed = outboxItems()
+  const items = briefItems(listed)
   const page = notesPageKey()
   if (!items.length) {
-    toast("Nothing to copy. Pin a note or make an edit first.")
+    toast(listed.length ? "Nothing to copy. Your agent answered every item." : "Nothing to copy. Pin a note or make an edit first.")
     return false
   }
   const summary = outboxSummary(items)
@@ -215,17 +263,111 @@ export function needsAgent(items: OutboxItem[] = outboxItems()): boolean {
   return items.length > 0
 }
 
-/** Has a send that reached the queue already carried this item? */
-function wasSent(item: OutboxItem): boolean {
-  return Boolean(item.type === "note" ? item.note.sentAt : item.edit.sentAt)
+/**
+ * Is there anything a send would add? With every item already sent, a second
+ * press would hand the agent the same work again as if it were new. A row
+ * whose run stopped or was undone is work again (`rowOpen`).
+ */
+export function hasUnsent(items: OutboxItem[] = outboxItems()): boolean {
+  return items.some(rowOpen)
+}
+
+/** How many rows a send would add (`hasUnsent`, counted): the number on Send. */
+export function unsentCount(items: OutboxItem[] = outboxItems()): number {
+  return items.filter(rowOpen).length
 }
 
 /**
- * Is there anything a send would add? With every item already sent, a second
- * press would hand the agent the same work again as if it were new.
+ * Is there anyone to send to? An agent that attached over MCP during this
+ * page load (latched in `agent-run.ts`: one that drops off is still
+ * configured, and the queue holds a send until it comes back), the agent
+ * whose panel this editor is in (the send goes into its chat, or says to
+ * paste it there), or an installed agent the target names, which DesignLayer
+ * starts itself.
  */
-export function hasUnsent(items: OutboxItem[] = outboxItems()): boolean {
-  return items.some((item) => !wasSent(item))
+export function sendReachable(): boolean {
+  const agent = targetAgent(sendTarget())
+  return mcpAgentSeen() || inAgentPanel() || Boolean(agent && agentName(agent))
+}
+
+/**
+ * THE one answer to "can a send go now?", read by the Send to agent button,
+ * the ⌘↵ command (`notes.send`) and the composer's hint, so the three cannot
+ * disagree. Someone to send to, no send already out, and something new on the
+ * list. `adding` is the composer's case: the note being typed is new work the
+ * moment it is saved, so the list need not hold any yet.
+ */
+export function canSend(options: { adding?: boolean } = {}): boolean {
+  return sendReachable() && send.kind !== "sending" && (options.adding === true || hasUnsent())
+}
+
+/**
+ * A press of Send to agent, from wherever it came: the button, ⌘↵, a toast's
+ * **Send**. Refuses exactly as the button does (`canSend`), and sends exactly
+ * as it does (`handOver`), synchronously up to the first wait so a clipboard
+ * write still has the press's activation. Null when nothing was sent.
+ */
+export function sendNow(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> | null {
+  if (!canSend()) return null
+  return handOver(options)
+}
+
+/**
+ * The composer saved a note: with **Send all when a note is saved** on, it goes
+ * now, as a press of Send to agent would (`sendNow`, so the same refusals, the
+ * same receipts, the same count). Silent when nothing can go: with nobody to
+ * send to Send is not offered, so the note stays open on the list, which is
+ * what a person who could not press Send would have. Null when nothing was sent.
+ */
+export function sendSavedNote(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> | null {
+  if (!annotationSettings().sendOnSave) return null
+  return sendNow(options)
+}
+
+/** What ⌘↵ says when there is nobody to send to. */
+export function noAgentMessage(): string {
+  const copy = shortcutText("notes.copy")
+  return `Nothing sent: no agent is connected. Press ${copy} to copy the notes, then paste them into your agent’s chat.`
+}
+
+/** Has the composer already said `noAgentMessage` on this page? */
+let toldNoAgent = false
+
+/**
+ * A send asked for by a key or another surface rather than by the button:
+ * ⌘↵ (`notes.send`), the composer's ⌘↵ after it saved its note, a toast's
+ * **Send** (`designlayer:send-request`). It sends exactly as the button does
+ * (`sendNow`); what it adds is words for a press the button could not have
+ * taken, because a disabled or absent button explains itself and a key does
+ * not.
+ *
+ *   can send ----------------------------> the send, with the button's own toasts
+ *   a send is out -----------------------> nothing (the button says Sending…)
+ *   nobody to send to -------------------> `noAgentMessage`; from the composer once per page,
+ *                                          since the note it saved is the answer to the press
+ *   nothing new on the list -------------> the button's own words, as a toast
+ */
+export function requestSend(options: { apiBase: string; toast: Toast; fromComposer?: boolean }): Promise<HandoverResult> | null {
+  const sending = sendNow(options)
+  if (sending) return sending
+  if (send.kind === "sending") return null
+  if (!sendReachable()) {
+    if (options.fromComposer && toldNoAgent) return null
+    if (options.fromComposer) toldNoAgent = true
+    options.toast(noAgentMessage())
+    return null
+  }
+  options.toast(nothingToSend())
+  return null
+}
+
+/**
+ * Why a press sent nothing, in the button's words: everything on the list went
+ * already, or the list is empty and says how to fill it. One owner, so a send
+ * refused from `handOver` itself reads as the button's refusal does.
+ */
+function nothingToSend(items: OutboxItem[] = outboxItems()): string {
+  return needsAgent(items) ? "Nothing new to send." : "Nothing to send. Pin a note or make an edit first."
 }
 
 /** What an item asks for, to tell whether it changed while a send was out. */
@@ -268,6 +410,7 @@ function moveSend(next: SendState): void {
 /** Test seam: back to idle, so a reply still in flight is stale. */
 export function resetSendForTest(): void {
   send = { kind: "idle" }
+  toldNoAgent = false
 }
 
 /** What one press of "Send to agent" came to. */
@@ -293,16 +436,32 @@ interface HandoverResult {
  * brief was built on, not the page on screen now; edits live in one journal
  * for the whole document.
  */
-function stampSent(words: Map<string, string>, page: string, at: string, changeId: string | null): void {
+function stampSent(
+  words: Map<string, string>,
+  numbers: Map<string, number>,
+  page: string,
+  at: string,
+  changeId: string | null
+): void {
   const current: OutboxItem[] = [
     ...annotationsAt(page).map((note): OutboxItem => ({ type: "note", at: 0, note })),
     ...edits().map((edit): OutboxItem => ({ type: "edit", at: 0, edit })),
   ]
+  /*
+   * A finished row (Done, Adapted) leaves on the next send that reaches an
+   * agent: it is a receipt the designer has seen, and the new send is the
+   * moment the list turns to new work. Taken off like a sent row's ✕, so the
+   * page keeps what the code gives and no old value is written back.
+   */
+  const finished = current.filter((item) => !words.has(outboxId(item)) && rowFinished(item))
   const carried = current.filter((item) => words.get(outboxId(item)) === itemWords(item))
   const carriedIds = carried.map(outboxId)
-  markNotesSent(carriedIds, at, changeId, page)
-  markEditsSent(carriedIds, at, changeId)
+  markNotesSent(carriedIds, at, changeId, page, numbers)
+  markEditsSent(carriedIds, at, changeId, numbers)
+  removeAnnotations(finished.filter((item) => item.type === "note").map(outboxId), page)
+  for (const item of finished) if (item.type === "edit") removeEdit(item.edit.id)
   clearIfAsked(carried, page)
+  trackSent(changeId)
 }
 
 /**
@@ -313,16 +472,17 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   const { apiBase, toast } = options
   const nothing: HandoverResult = { sent: false, ok: true, outcome: null, changeId: null, itemIds: [], stale: false }
   if (send.kind === "sending") return nothing
-  const items = outboxItems()
+  const items = briefItems()
   // The page these notes are filed under. The reply can land after a router's
   // `pushState` moved the document, and the notes to stamp are this page's.
   const page = notesPageKey()
   if (!needsAgent(items)) {
-    toast("Nothing to send")
+    toast(nothingToSend(items))
     return nothing
   }
   const brief = buildAnnotationBrief(items)
   const itemIds = items.map(outboxId)
+  const numbers = briefNumbers(items)
   // What each item said when the brief was built. An edit record is mutated
   // in place by a collapse, so its words are copied now, not read later.
   const words = new Map(items.map((item) => [outboxId(item), itemWords(item)]))
@@ -350,12 +510,57 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
     return now.kind !== "sending" || now.token !== token
   }
 
+  const agentId = targetAgent(target)
+  if (agentId) {
+    /*
+     * DesignLayer starts the agent. No clipboard: the agent reads the brief
+     * from the request, and there is no chat to paste into. The server's own
+     * sentence is the receipt, whatever it is.
+     */
+    const response = await requestAgent(apiBase, { ...request, via: "run", agentId, policy: agentPolicy() })
+    const started = response.ok && response.outcome === "started"
+    const changeId = started ? (response.changeId ?? null) : null
+    const result: HandoverResult = {
+      sent: true,
+      ok: started,
+      outcome: started ? "started" : null,
+      changeId,
+      itemIds,
+      stale: false,
+    }
+    if (superseded()) return { ...result, stale: true }
+    if (!started) {
+      // An answer that is ok but not a start came from a server that does
+      // not know `via: "run"`: it queued the brief, and no agent was started.
+      const reason = response.ok
+        ? "This editor can’t start an agent yet. The brief is saved to the handoff file. Update DesignLayer, then send again."
+        : response.message
+      toast(reason, "error")
+      moveSend({ kind: "failed", reason })
+      return result
+    }
+    toast(response.message)
+    const at = new Date().toISOString()
+    if (changeId && response.runId) {
+      seedRun(changeId, { id: response.runId, agentId, agentName: agentName(agentId) ?? "Your agent" })
+    }
+    stampSent(words, numbers, page, at, changeId)
+    moveSend({ kind: "sent", at, outcome: "started", changeId })
+    return result
+  }
+
   if (throughChat) {
-    // The durable copy, beside the message and not ahead of it: the chat
-    // does not wait on a file.
-    recordChatSend(apiBase, request)
-    const sent = await sendToChat(chatPrompt(brief), target)
-    const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId: null, itemIds, stale: false }
+    /*
+     * The record first, because it names the change the chat message has to
+     * carry for the loop to close. It is a loopback call and gets 1.5 s; past
+     * that, or from a server too old to register one, the message goes
+     * without an id and the rows say Sent and nothing more.
+     */
+    const record = await recordChatSend(apiBase, request)
+    if (superseded()) return { ...nothing, sent: false, stale: true }
+    const sent = await sendToChat(chatPrompt(brief, record.resolveNote), target)
+    const changeId = sent.ok ? record.changeId : null
+    const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId, itemIds, stale: false }
     if (superseded()) return { ...result, stale: true }
     if (!sent.ok) {
       const reason = chatRefusal(sent, target)
@@ -365,8 +570,8 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
     }
     toast(chatReceipt(target, sent.target))
     const at = new Date().toISOString()
-    stampSent(words, page, at, null)
-    moveSend({ kind: "sent", at, outcome: "delivered", changeId: null })
+    stampSent(words, numbers, page, at, changeId)
+    moveSend({ kind: "sent", at, outcome: "delivered", changeId })
     return result
   }
 
@@ -415,7 +620,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   const at = new Date().toISOString()
   // Undelivered reached nobody: nothing is stamped "sent" and nothing is
   // cleared, so the list is still there to send once an agent attaches.
-  if (outcome !== "undelivered") stampSent(words, page, at, changeId)
+  if (outcome !== "undelivered") stampSent(words, numbers, page, at, changeId)
   moveSend({ kind: "sent", at, outcome, changeId })
   return result
 }

@@ -1017,7 +1017,7 @@ async function interactionFlows(page, cdp) {
    */
   const selectForEdit = async (selector) => {
     for (let attempt = 0; ; attempt++) {
-      await page.locator('.de-panel--right .de-tab:text-is("Design")').click({ timeout: 2000 }).catch(() => {})
+      await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Design"))').click({ timeout: 2000 }).catch(() => {})
       await select(selector)
       const input = page.locator('input[data-de-field="type.size"]').first()
       try {
@@ -1033,8 +1033,8 @@ async function interactionFlows(page, cdp) {
   /** Back to a known state: editor shown, Inspect tool, nothing focused or open. */
   const resetChrome = async () => {
     await page.evaluate(() => document.activeElement?.blur?.())
-    // Escape with nothing selected stands the editor down to the disc, so
-    // whatever these two leave behind, the disc brings the editor back.
+    // Two Escapes close what is open and clear the selection; Escape never
+    // hides the editor, but if a run left it hidden, the disc brings it back.
     await page.keyboard.press("Escape")
     await page.keyboard.press("Escape")
     await sleep(500)
@@ -1094,7 +1094,7 @@ async function interactionFlows(page, cdp) {
       await select('[data-testid="card-2"] h3')
       for (let r = 0; r < RUNS; r++) {
         for (const name of ["Changes", "Design system", "Design"]) {
-          right.push((await timedClick(`.de-panel--right .de-tab:text-is("${name}")`)).latency)
+          right.push((await timedClick(`.de-panel--right .de-tab:has(> .de-tab-label:text-is("${name}"))`)).latency)
         }
         for (const name of ["Design options", "Layers"]) {
           left.push((await timedClick(`.de-panel--left .de-tab:text-is("${name}")`)).latency)
@@ -1239,7 +1239,7 @@ async function interactionFlows(page, cdp) {
         await input.fill(r % 2 ? "18" : "20")
         await input.press("Enter")
         await sleep(300)
-        await page.locator('.de-panel--right .de-tab:text-is("Changes")').click()
+        await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Changes"))').click()
         const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*Send to agent\s*$/ }).first()
         await button.waitFor({ state: "visible", timeout: 5000 })
         await sleep(200)
@@ -1258,7 +1258,7 @@ async function interactionFlows(page, cdp) {
         written.push(wroteAt === null ? NaN : performance.timeOrigin + wroteAt - clickedAt)
         panels.push((await settleAfterInput(page, 400, 10000, "panels")).latency)
         settled.push((await settleAfterInput(page, 400, 10000)).latency)
-        await page.locator('.de-panel--right .de-tab:text-is("Design")').click()
+        await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Design"))').click()
         await resetChrome()
       }
       record("send.clickToHandoffWritten", written)
@@ -1303,7 +1303,7 @@ async function interactionFlows(page, cdp) {
       // move, then undone so the next run starts from the same page.
       const perMove = []
       for (let r = 0; r < RUNS; r++) {
-        // From a known chrome: Escape with nothing selected collapses the editor.
+        // From a known chrome: nothing open, nothing selected, the editor shown.
         await resetChrome()
         const box = await page.locator('[data-testid="card-2"]').first().boundingBox()
         const x = box.x + 30
@@ -1529,7 +1529,7 @@ async function toastAfterSend(page, size) {
   await input.fill(size)
   await input.press("Enter")
   await sleep(300)
-  await page.locator('.de-panel--right .de-tab:text-is("Changes")').click({ timeout: 5000 })
+  await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Changes"))').click({ timeout: 5000 })
   const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*Send to agent\s*$/ }).first()
   await button.waitFor({ state: "visible", timeout: 5000 })
   await sleep(300)
@@ -1560,7 +1560,7 @@ async function toastAfterSend(page, size) {
     .then(async (handle) => (await handle.jsonValue()).ms)
     .catch(() => NaN)
   await sleep(600)
-  await page.locator('.de-panel--right .de-tab:text-is("Design")').click({ timeout: 5000 })
+  await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Design"))').click({ timeout: 5000 })
   await sleep(300)
   return ms
 }

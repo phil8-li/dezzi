@@ -66,6 +66,7 @@ const bundled = await build({
         resolveElementSource,
         resetSourceResolutionCache,
       } from "./src/core/bridge"
+      export { componentTypeName, reactOwnerFacts, reactStackFile, stackFileOf } from "./src/core/react-owner"
       export { createWriter } from "./src/core/writer"
       export { createContext } from "./src/core/context"
       export { getState, subscribe } from "./src/core/store"
@@ -350,6 +351,62 @@ await check("AS-18 edits send the server nothing: no commit and no rehearsal of 
   // Edits are notes for the agent now, so the editor never writes them and
   // has no commit to rehearse.
   assert.deepEqual(bridge.sent, [])
+})
+
+console.log("\nWho wrote it: React's owner, read off the fiber")
+
+/*
+ * The shapes below are what React put on a host fiber in a Vite dev build,
+ * observed in Chromium on 2026-11-25 (React 18.3.1 and 19.3.0): see the header
+ * of src/core/react-owner.ts.
+ */
+await check("React 19: the owner chain and the served file of the owner's JSX", async () => {
+  const element = window.document.createElement("div")
+  const app = { type: function App() {}, _debugOwner: null }
+  element.__reactFiber$abc = {
+    _debugOwner: { type: function InvoiceCard() {}, _debugOwner: app },
+    _debugStack: {
+      stack: [
+        "Error: react-stack-top-frame",
+        "    at exports.jsxDEV (http://127.0.0.1:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=1:197:25)",
+        "    at InvoiceCard (http://127.0.0.1:5173/src/Cards.jsx:16:28)",
+        "    at Object.react_stack_bottom_frame (http://127.0.0.1:5173/node_modules/.vite/deps/react-dom_client.js?v=1:14180:12)",
+      ].join("\n"),
+    },
+  }
+  assert.deepEqual(module_.reactOwnerFacts(element), { owners: ["InvoiceCard", "App"], debugSource: null })
+  assert.equal(module_.reactStackFile(element), "/src/Cards.jsx")
+})
+
+await check("React 18: the owner chain and the element's own _debugSource", async () => {
+  const element = window.document.createElement("div")
+  element.__reactFiber$abc = {
+    _debugOwner: { type: function InvoiceCard() {}, _debugOwner: null },
+    _debugSource: { fileName: "/Users/me/app/src/Cards.jsx", lineNumber: 11, columnNumber: 7 },
+  }
+  assert.deepEqual(module_.reactOwnerFacts(element), {
+    owners: ["InvoiceCard"],
+    debugSource: { filePath: "/Users/me/app/src/Cards.jsx", lineNumber: 11, columnNumber: 7 },
+  })
+})
+
+await check("names look through forwardRef and memo, and an anonymous component is empty", async () => {
+  function Fancy() {}
+  assert.equal(module_.componentTypeName({ $$typeof: Symbol.for("react.forward_ref"), render: Fancy }), "Fancy")
+  assert.equal(module_.componentTypeName({ $$typeof: Symbol.for("react.memo"), type: { render: Fancy } }), "Fancy")
+  assert.equal(module_.componentTypeName({ displayName: "Button", render: () => null }), "Button")
+  assert.equal(module_.componentTypeName({ $$typeof: Symbol.for("react.memo"), type: (() => () => null)() }), "")
+})
+
+await check("a stack frame in a chunk or a dependency names no file", async () => {
+  const frames = (url) => `Error\n    at exports.jsxDEV (http://x/node_modules/.vite/deps/react_jsx-dev-runtime.js:1:1)\n    at Card (${url}:3:4)`
+  assert.equal(module_.stackFileOf(frames("http://localhost:3000/_next/static/chunks/app_page_abc._.js")), null)
+  assert.equal(module_.stackFileOf(frames("http://localhost:5173/node_modules/.vite/deps/lib.js")), null)
+  assert.equal(module_.stackFileOf(frames("http://localhost:5173/src/components/Card.tsx?t=123")), "/src/components/Card.tsx")
+})
+
+await check("a node React did not render has no owner facts", async () => {
+  assert.equal(module_.reactOwnerFacts(window.document.createElement("div")), null)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

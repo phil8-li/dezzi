@@ -32,8 +32,13 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 
+import { KNOWN_AGENTS } from "../runtime/agent-catalog.mjs"
+import { PERMISSION_POLICIES } from "../runtime/agent-runs.mjs"
 import { appName } from "../runtime/app-name.mjs"
+import { httpError } from "../runtime/http-error.mjs"
+import { agentControl } from "./agent-control.mjs"
 import { mcpControl } from "./mcp-control.mjs"
+import { resolveNoteFor } from "./mcp.mjs"
 
 /**
  * The selected element, in the host's own vocabulary.
@@ -85,9 +90,41 @@ function slugify(value) {
   return slug || "request"
 }
 
-async function writeHandoff(config, prompt, request) {
+/** How many request files the folder keeps; the oldest beyond it are removed after each write. */
+export const MAX_REQUEST_FILES = 200
+
+/*
+ * The folder holds every brief the designer sent, prompts and notes and the
+ * selected markup, so it is 0700 and each file 0600: under the usual 022
+ * umask both were readable by every account on the machine. A chmod that
+ * fails (a read-only or foreign file system) is not an error.
+ */
+async function requestsFolder(config) {
   const requestsDir = path.join(config.stateDir, "requests")
-  await fs.mkdir(requestsDir, { recursive: true })
+  await fs.mkdir(requestsDir, { recursive: true, mode: 0o700 })
+  await fs.chmod(requestsDir, 0o700).catch(() => {})
+  return requestsDir
+}
+
+/*
+ * Only the newest MAX_REQUEST_FILES files stay. The names start with an ISO
+ * stamp, so their order is the order they were written; only `.md` files are
+ * counted, and a file that will not go is left for the next write.
+ */
+async function pruneRequests(requestsDir) {
+  let names
+  try {
+    names = (await fs.readdir(requestsDir)).filter((name) => name.endsWith(".md")).sort()
+  } catch {
+    return
+  }
+  for (const name of names.slice(0, Math.max(0, names.length - MAX_REQUEST_FILES))) {
+    await fs.rm(path.join(requestsDir, name), { force: true }).catch(() => {})
+  }
+}
+
+async function writeHandoff(config, prompt, request) {
+  const requestsDir = await requestsFolder(config)
   const stamp = new Date().toISOString().replace(/[:.]/g, "-")
   const file = path.join(requestsDir, `${stamp}-${slugify(prompt)}.md`)
 
@@ -116,29 +153,19 @@ async function writeHandoff(config, prompt, request) {
     "",
   ].join("\n")
 
-  await fs.writeFile(file, body, "utf8")
+  await fs.writeFile(file, body, { encoding: "utf8", mode: 0o600 })
+  await pruneRequests(requestsDir)
   const handoffPath = path.relative(config.projectRoot, file)
 
-  // A send the agent's panel carries into the chat itself (server/mcp-app.mjs)
-  // owes the record and nothing more. Queueing it as well would hand an agent
-  // parked in `wait_for_change` the work the chat was just given.
-  if (request?.via === "chat") {
-    return { ok: true, message: "The brief is saved to the handoff file.", handoffPath, changeId: null, outcome: "recorded" }
-  }
-
-  // The queue is in-memory and the push is the optional half of the handoff: a
-  // failure there must not cost the designer the brief already written to disk.
-  // Whichever process serves MCP holds the queue — this editor, or the start
-  // screen when MCP stays on between apps — and `deliver` asks the right one.
   const sessionPrompt = typeof request?.sessionPrompt === "string" ? request.sessionPrompt : ""
-  const sent = await mcpControl().deliver({
+  const change = {
     // "prompts" is the only surface that files these, and saying so is not a
     // formality: it tells the agent the intent is already written in `brief`
     // rather than something it has to ask about. Anything else reaching this
     // route is a bare POST with no outbox behind it, and `handoffQueue` calls
     // that "unknown" — which is the true answer, and better than inheriting
-    // the name of a panel that no longer exists.
-    origin: request?.origin === "prompts" ? "prompts" : undefined,
+    // the name of a panel that no longer exists. A chat's send says "chat".
+    origin: request?.via === "chat" ? "chat" : request?.via === "run" ? "run" : request?.origin === "prompts" ? "prompts" : undefined,
     prompt,
     brief: typeof request?.brief === "string" ? request.brief : "",
     // Built by the browser, which owns the prefix. A bare POST without one
@@ -156,7 +183,65 @@ async function writeHandoff(config, prompt, request) {
     // The name the editor shows, which is the Mac app's tab name when the
     // person gave one (src/core/app-name.ts), else the folder.
     app: sentAppName(request) ?? appName({ projectRoot: config.projectRoot }),
-  })
+  }
+
+  /*
+   * A send the agent's panel carries into the chat itself (server/mcp-app.mjs)
+   * is registered, not queued: queueing it would hand an agent parked in
+   * `wait_for_change` the work the chat was just given. Registered, it has an
+   * id the chat's agent resolves (the page appends `resolveNote` to the
+   * message), so the designer sees it settle like any other send. With no
+   * endpoint to register on, the chat still gets the brief, without an id.
+   */
+  if (request?.via === "chat") {
+    let changeId = null
+    try {
+      changeId = (await mcpControl().register({ ...change, sessionPrompt: "" })).changeId ?? null
+    } catch {
+      changeId = null
+    }
+    return {
+      ok: true,
+      message: "The brief is saved to the handoff file.",
+      handoffPath,
+      changeId,
+      outcome: "recorded",
+      resolveNote: changeId ? resolveNoteFor(changeId) : null,
+    }
+  }
+
+  /*
+   * A send DesignLayer works itself: the change is registered (born taken)
+   * where this editor's runs live and an agent the person installed is
+   * started on it (server/agent-control.mjs). A run accepted and then failing
+   * is reported on the change, not here; only a run that never started is a
+   * refusal, with the brief already safe in the handoff file.
+   */
+  if (request?.via === "run") {
+    const started = await agentControl(config.projectRoot).start({
+      change: { ...change, sessionPrompt: "" },
+      agentId: request.agentId,
+      policy: request.policy ?? "edits",
+      prompt,
+      brief: change.brief,
+    })
+    if (started.status === 400) throw httpError(started.message, 400)
+    if (!started.ok) return { ok: false, message: started.message, ...(typeof started.code === "string" ? { code: started.code, next: started.next ?? null } : {}) }
+    return {
+      ok: true,
+      message: `Sent to ${started.agentName}.`,
+      handoffPath,
+      changeId: started.changeId,
+      runId: started.runId,
+      outcome: "started",
+    }
+  }
+
+  // The queue is in-memory and the push is the optional half of the handoff: a
+  // failure there must not cost the designer the brief already written to disk.
+  // Whichever process serves MCP holds the queue — this editor, or the start
+  // screen when MCP stays on between apps — and `deliver` asks the right one.
+  const sent = await mcpControl().deliver(change)
 
   return {
     ok: true,
@@ -192,8 +277,17 @@ async function writeHandoff(config, prompt, request) {
  * clipboard."). When the start screen is the one not answering, it says that
  * rather than blaming a missing agent that may be attached and waiting.
  *
- * The "new session" half is said only for a send that asks for one; a bare
+ * The "new chat" half is said only for a send that asks for one; a bare
  * POST carries no session prompt.
+ *
+ * Each sentence is true for every target the send could have gone to (round 6
+ * review m1). "Queued" means nobody was waiting: whichever agent asks next
+ * takes the brief, which may be a chat that does not exist yet, so it names
+ * no chat. "Delivered" from a panel that cannot post may have reached a
+ * terminal agent, not the chat beside the panel, so it names the agent only.
+ * The designer's words are "agent" and "chat", never "session", and not the
+ * tool's name. "Checks for new notes", not "asks for changes", which read as the
+ * agent asking the designer (round 6 re-review N6).
  */
 function handoffMessage({ outcome, cause, newSession }) {
   if (outcome === "undelivered") {
@@ -203,12 +297,12 @@ function handoffMessage({ outcome, cause, newSession }) {
   }
   if (outcome === "delivered") {
     return newSession
-      ? "Delivered to your coding agent — it was waiting and is starting a new session for this."
-      : "Delivered to your coding agent — it was waiting."
+      ? "Delivered to your agent — it was waiting and is starting a new chat for this."
+      : "Delivered to your agent — it was waiting."
   }
   return newSession
-    ? "Queued for your coding agent. It starts a new session for this the next time the agent calls wait_for_change."
-    : "Queued for your coding agent. It picks this up the next time it calls wait_for_change."
+    ? "Queued for a new chat. Your agent starts it the next time it checks for new notes."
+    : "Queued. Your agent picks this up the next time it checks for new notes."
 }
 
 /** The app's name as the editor sent it, on one line and at most 80 characters, or null. */
@@ -233,6 +327,16 @@ export function createAgent(config) {
     async runAgent(request) {
       const prompt = typeof request?.prompt === "string" ? request.prompt.trim() : ""
       if (!prompt) return { ok: false, message: "Nothing to hand over." }
+      if (request.via === "run") {
+        // Checked before anything is written: the id picks a program from the
+        // catalog, and no string from the request is ever run.
+        if (typeof request.agentId !== "string" || !KNOWN_AGENTS.some((agent) => agent.id === request.agentId)) {
+          throw httpError("DesignLayer does not know that agent.", 400)
+        }
+        if (request.policy !== undefined && !PERMISSION_POLICIES.includes(request.policy)) {
+          throw httpError("Choose what the agent may do: ask, edits or all.", 400)
+        }
+      }
 
       return writeHandoff(config, prompt, request)
     },

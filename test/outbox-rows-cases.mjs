@@ -77,8 +77,9 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
       export { addAnnotation, resetAnnotationsForTest } from "./src/annotations/store"
-      export { clearEdits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
+      export { clearEdits, edits, markEditsSent, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { buildAnnotationBrief } from "./src/annotations/output"
+      export { setChangeStateForTest, resetChangeStatesForTest } from "./src/annotations/change-state"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -100,6 +101,10 @@ const {
   recordEdit,
   resetJournalForTest,
   buildAnnotationBrief,
+  edits,
+  markEditsSent,
+  setChangeStateForTest,
+  resetChangeStatesForTest,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
@@ -445,6 +450,35 @@ await check("SW-14 Copy writes the brief for the rows on screen, and writes it s
   assert.equal(copied, buildAnnotationBrief())
   assert.match(copied, /transform/, "the row is on screen and the brief does not mention it")
   assert.match(copied, /None of them is in the source yet/, "an edit is the work, and must read as it")
+})
+
+await check("SW-15 a row whose run stopped says Stopped, and its cross takes it off the list without writing the old value back", async () => {
+  reset()
+  const element = mount('<div class="card">Card</div>')
+  createWriter(panel.bridge ?? makeBridge()).applyStyles(selectionFor(element), [{ property: "width", value: "120px" }], "Width")
+  const [edit] = edits()
+  markEditsSent([edit.id], "2026-11-26T09:00:00.000Z", "chg-stop", new Map([[edit.id, 1]]))
+  setChangeStateForTest({
+    id: "chg-stop",
+    state: "rejected",
+    summary: "Stopped.",
+    run: {
+      id: "run_9", agentId: "agy", agentName: "Antigravity", state: "stopped", message: "Stopped.", activity: null,
+      startedAt: 1, endedAt: 2, permissions: [], files: [], undo: "none", undoReason: null,
+    },
+  })
+  tab.update()
+  const row = rows()[0]
+  assert.equal(row.querySelector(".de-ann-state").textContent, "Stopped")
+  const cross = row.querySelector(".de-mini--danger")
+  assert.equal(cross.getAttribute("aria-label"), "Remove from list (takes the preview off)")
+  element.style.width = "96px" // what the code gives now
+  click(cross)
+  await settle()
+  assert.equal(rows().length, 0, "the stopped row stayed on the list")
+  assert.notEqual(element.style.width, "", "the cross reverted the page")
+  assert.notEqual(element.style.width, "80px")
+  resetChangeStatesForTest()
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

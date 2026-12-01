@@ -12,11 +12,24 @@
  *
  *   ready        { url }      the editor is up; url is the start screen's, with its landing page
  *   starting     { id }       asked for, not up yet; the window asks again with the id
+ *   moved        { app, address }  nothing answers on the app's port, and the app answers on
+ *                             another one (runtime/port-rebind.mjs, strong or medium): `app` is
+ *                             the tab's app now; the window takes it and asks again
  *   not-running  { address }  nothing answers on the app's port: nothing was started
  *   other-app    { address }  another folder has the port: its app answers there, or a live
  *                             editor is on it; nothing was started
  *   failed       { message? } the start screen refused, or the editor stopped while starting
  *   unavailable               no start screen to ask (HTTP 503); the window asks again later
+ *
+ * A dead port is not the end of the ask. A dev script edited to another port
+ * leaves the tab on the old one, so the start screen's list of running apps
+ * is read first, and the tab follows its app when the matcher is sure: its own
+ * folder on one new port that is no other app of that folder (no tab holds it,
+ * no record names it), or, when its folder was renamed, the only new app of
+ * its package name in a folder DesignLayer has never seen, with no other stale
+ * tab of that name. A package name alone never moves a tab, since copies of
+ * one template share it. The list is read at most once per
+ * `appsTtlMs` (it scans ports), so a window asking every 2 s costs one scan.
  *
  * The port is probed before anything starts so the window can ask every poll
  * for free while the app is down: an editor spawned against a dead port only
@@ -37,10 +50,14 @@
  * otherwise the ask goes on as one without an id.
  */
 
+import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 
 import { loopbackHostFor } from "../../runtime/dev-server.mjs"
+import { rememberedApps } from "../../runtime/editor-ports.mjs"
+import { matchMovedApp } from "../../runtime/port-rebind.mjs"
+import { listPrototypes, prototypeKey } from "../../runtime/prototypes.mjs"
 import { portOfOrigin, realFolder } from "../../runtime/start-choice.mjs"
 
 const LOOPBACK = "127.0.0.1"
@@ -64,11 +81,26 @@ export function parseApp(value) {
 }
 
 /**
+ * The start screen's key for a tab's app (runtime/prototypes.mjs): the real
+ * folder and the port. A tab keeps its app as the editor registry spelled it,
+ * which is the folder as the editor was given it; an editor the start screen
+ * started was given the real folder, so the two agree, but one started in a
+ * terminal through a symlink (macOS's /tmp is one) does not.
+ */
+export function appKey(value) {
+  const app = parseApp(value)
+  return app.error ? app : { key: prototypeKey(app.folder, app.port), folder: app.folder, port: app.port }
+}
+
+/**
  * One JSON request to the start screen. Resolves { status, body } (body null
  * when it is not JSON), or null when nothing answered within `timeoutMs`: a
- * start screen that hangs must not hang the window's ask.
+ * start screen that hangs must not hang the window's ask. With
+ * `reportTimeout`, a timeout resolves { timedOut: true } instead, so a caller
+ * can tell a screen that took the ask and went quiet from one that refused
+ * the connection (round 6 re-review N5); other failures still resolve null.
  */
-function callJson(url, { method = "GET", body, timeoutMs }) {
+export function callJson(url, { method = "GET", body, timeoutMs, reportTimeout = false }) {
   return new Promise((resolve) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
     const headers = payload ? { "content-type": "application/json", "content-length": String(payload.byteLength) } : {}
@@ -84,13 +116,59 @@ function callJson(url, { method = "GET", body, timeoutMs }) {
       })
       res.on("error", () => resolve(null))
     })
-    req.on("timeout", () => req.destroy())
+    req.on("timeout", () => {
+      if (reportTimeout) resolve({ timedOut: true })
+      req.destroy()
+    })
     req.on("error", () => resolve(null))
     req.end(payload)
   })
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** The package name in a folder's package.json, or null. */
+function packageNameOf(folder) {
+  try {
+    const name = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf8"))?.name
+    return typeof name === "string" && name ? name : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Every app DesignLayer has a record of, `{ folder, port, packageName }` each:
+ * Home's remembered apps (runtime/prototypes.mjs), which keep the package name
+ * after the folder is gone, and the ports editors were given
+ * (runtime/editor-ports.mjs). Read from this machine's state, as the start
+ * screen reads it.
+ */
+export function knownApps() {
+  const apps = listPrototypes().map((record) => ({ folder: realFolder(record.projectRoot), port: record.appPort, packageName: record.packageName }))
+  for (const { folder, port } of rememberedApps()) if (folder) apps.push({ folder: realFolder(folder), port, packageName: null })
+  return apps
+}
+
+// The start screen's last list of running apps, per start screen address.
+const appLists = new Map()
+
+/** The start screen's running apps, `{ folder, port, packageName }` each, or [] when it does not say. */
+async function runningApps(screenUrl, { timeoutMs, ttlMs }) {
+  const kept = appLists.get(screenUrl)
+  if (kept && Date.now() - kept.at < ttlMs) return kept.rows
+  const listed = await callJson(`${screenUrl}/api/apps`, { timeoutMs })
+  const apps = listed?.status === 200 && Array.isArray(listed.body?.apps) ? listed.body.apps : []
+  const rows = apps
+    .filter((row) => row && Number.isInteger(row.port))
+    .map((row) => ({
+      folder: realFolder(row.projectRoot),
+      port: row.port,
+      packageName: typeof row.packageName === "string" && row.packageName ? row.packageName : null,
+    }))
+  appLists.set(screenUrl, { at: Date.now(), rows })
+  return rows
+}
 
 /**
  * Answers one ask: `{ status, body }` for the route to send.
@@ -102,7 +180,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * it answers "starting": most editors are up within a few seconds, and
  * answering at once would cost the window a poll or two of "Starting…".
  */
-export async function startEditor(body, { screenUrl, liveEditors = [], probe = loopbackHostFor, wait = {}, timeoutMs = 3000 } = {}) {
+export async function startEditor(body, { screenUrl, liveEditors = [], tabApps = [], known = knownApps, probe = loopbackHostFor, wait = {}, timeoutMs = 3000, appsTtlMs = 5000 } = {}) {
   const ask = body && typeof body === "object" ? body : {}
   const app = parseApp(ask.app)
   if (app.error) return { status: 400, body: { error: app.error } }
@@ -137,9 +215,27 @@ export async function startEditor(body, { screenUrl, liveEditors = [], probe = l
     }
   }
 
+  // The app on another port, when the matcher is sure, else null. A tab's
+  // package name is the one remembered for its app first: a renamed folder
+  // has no package.json left to read. The list of running apps can be 5 s
+  // old, so the port it names is probed before the tab is sent there.
+  async function moved() {
+    const candidates = await runningApps(screenUrl, { timeoutMs, ttlMs: appsTtlMs })
+    if (candidates.length === 0) return null
+    const records = typeof known === "function" ? known() : known
+    const named = new Map(records.filter((r) => r && r.packageName).map((r) => [`${r.folder}|${r.port}`, r.packageName]))
+    const describe = (folderPath, port) => ({ folder: folderPath, port, packageName: named.get(`${folderPath}|${port}`) ?? packageNameOf(folderPath) })
+    const tabs = [...new Set(tabApps)].map(parseApp).filter((t) => !t.error).map((t) => describe(realFolder(t.folder), t.port))
+    const match = matchMovedApp({ tab: { ...describe(folder, app.port), folderExists: fs.existsSync(folder) }, candidates, tabs, known: records })
+    if (!match.automatic || !(await probe(match.port))) return null
+    // The tab's own spelling of its folder when it is the same folder.
+    const movedFolder = match.folder === folder ? app.folder : match.folder
+    return answer({ state: "moved", app: `${movedFolder}|${match.port}`, address: `localhost:${match.port}` })
+  }
+
   async function start() {
     const address = `localhost:${app.port}`
-    if (!(await probe(app.port))) return answer({ state: "not-running", address })
+    if (!(await probe(app.port))) return (await moved()) ?? answer({ state: "not-running", address })
 
     if (liveEditors.some((e) => e && e.appPort === app.port && realFolder(e.projectRoot) !== folder)) return answer({ state: "other-app", address })
 

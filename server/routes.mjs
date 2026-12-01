@@ -33,14 +33,19 @@ import { createAuthStore } from "./library-auth.mjs"
 import { completeSignIn, createBrowserSignIn } from "./library-signin.mjs"
 import { createLibraryStore } from "./libraries.mjs"
 import { fetchLibraryUrl } from "./library-url.mjs"
+import { agentControl } from "./agent-control.mjs"
+import { CHANGE_IDS_REFUSAL, parseChangeIds } from "./handoff.mjs"
 import { mcpControl } from "./mcp-control.mjs"
 import { createOptionsStore, normalizeOptionSet } from "./options-store.mjs"
 import { createPageCatalog } from "./pages.mjs"
+import { createSourceLocator } from "./source-locate.mjs"
 import { createVariantCatalog } from "./variants.mjs"
 
 export { isLocalRequest }
 
 const MAX_BODY_BYTES = 1024 * 1024
+/** The longest one POST /host/commands holds its caller: under a client's 60 s abort. */
+const MAX_COMMAND_WAIT_MS = 58_000
 // Option keys are `Component:line:step/step/…` — `elementKey()` joins up to six
 // DOM steps with `/`, so the separator has to be legal or every real element is
 // refused. The key is only ever an object key in one JSON file, never a path,
@@ -387,6 +392,81 @@ function angularRoutes({ angular, framework }, rest, req, res, url) {
   throw badRequest(`No designlayer route for ${req.method} ${url.pathname}`, 404)
 }
 
+const RUN_ID = /^run_[a-z0-9]{1,20}_[a-f0-9]{1,20}$/
+const REQUEST_ID = /^perm_\d{1,9}$/
+
+/** A run id from a request, or a 404 refusal: nothing else reaches the agent control. */
+function runIdOf(value) {
+  if (typeof value !== "string" || !RUN_ID.test(value)) throw badRequest("No run with that id is known here.", 404)
+  return value
+}
+
+/**
+ * The runs DesignLayer starts itself (contract 3.1, 3.4 to 3.7), answered by
+ * whichever process holds this editor's runs (`agentControl()`). Each acts
+ * only on runs of this editor's project folder. Returns null when no route
+ * matched.
+ */
+async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
+  const control = agentControl(projectRoot)
+  if (rest === "/agent/agents" && req.method === "GET") {
+    sendJson(res, 200, { agents: await control.agents() })
+    return true
+  }
+  if (rest === "/agent/run" && req.method === "GET") {
+    const id = searchParams.get("id")
+    const view = typeof id === "string" && RUN_ID.test(id) ? await control.runLog(id) : null
+    if (!view) {
+      sendJson(res, 404, { error: "No run with that id is known here." })
+      return true
+    }
+    sendJson(res, 200, { run: view })
+    return true
+  }
+  if (rest === "/agent/run/stop" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    if (typeof body.id !== "string" || !RUN_ID.test(body.id)) {
+      sendJson(res, 200, { ok: false, message: "That run is not known here." })
+      return true
+    }
+    sendJson(res, 200, await control.stop(body.id))
+    return true
+  }
+  if (rest === "/agent/run/permission" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    const optionId = body.optionId === null ? null : typeof body.optionId === "string" && body.optionId.length <= 200 ? body.optionId : undefined
+    if (typeof body.id !== "string" || !RUN_ID.test(body.id) || typeof body.requestId !== "string" || !REQUEST_ID.test(body.requestId) || optionId === undefined) {
+      sendJson(res, 200, { ok: false, message: "That question was already answered." })
+      return true
+    }
+    sendJson(res, 200, await control.answer(body.id, body.requestId, optionId))
+    return true
+  }
+  if (rest === "/agent/run/reply" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    if (typeof body.id !== "string" || !RUN_ID.test(body.id) || typeof body.text !== "string") {
+      sendJson(res, 200, { ok: false, message: "That run is not known here." })
+      return true
+    }
+    // Far past the service's own limit, and past what the start screen reads:
+    // refused here, so both placements answer alike.
+    if (body.text.length > 8_000) {
+      sendJson(res, 400, { ok: false, message: "Keep the answer under 2000 characters." })
+      return true
+    }
+    const { status = 200, ...answer } = await control.reply(body.id, body.text)
+    sendJson(res, status, answer)
+    return true
+  }
+  if (rest === "/agent/run/undo" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    const { status = 200, ...answer } = await control.undo(runIdOf(body.id), body.partial === true)
+    sendJson(res, status, answer)
+    return true
+  }
+  return null
+}
+
 async function route(deps, req, res, url) {
   const { store, defaults, agent, icons, variants, pages, usage, apps, prefix, mcpPort, host } = deps
   const { pathname, searchParams } = url
@@ -469,6 +549,19 @@ async function route(deps, req, res, url) {
   // lets a designer edit a shared one. Read-only, and loopback-only like every
   // other route: it walks the whole project, which is precisely the capability
   // the guard exists to keep on this machine.
+  /*
+   * Where a React element is written: the page sends what it read off the
+   * element (owner chain, tag, classes, text) when a note or an edit is made,
+   * and the answer is stored on the record for the brief. Read-only and
+   * loopback-only; the locator reads only files `isEditableSourcePath`
+   * accepts, and answers within its own time budget.
+   */
+  if (rest === "/source/locate" && req.method === "POST") {
+    if (deps.framework !== "react") throw badRequest("This project is not a React host", 409)
+    sendJson(res, 200, await deps.locator.locate((await readJsonBody(req)) ?? {}))
+    return
+  }
+
   if (rest === "/component/usage" && req.method === "GET") {
     const found = await usage.read(searchParams.get("name") ?? "", searchParams.get("definedIn") ?? "")
     sendJson(res, 200, found)
@@ -575,6 +668,23 @@ async function route(deps, req, res, url) {
     return
   }
 
+  const run = await agentRunRoutes(rest, req, res, searchParams, deps.projectRoot)
+  if (run !== null) return run
+
+  /*
+   * The state of the changes this page sent: sent, working, done, rejected,
+   * or unknown for an id the endpoint does not hold (a restart). Answered by
+   * whichever process holds the queue (`mcpControl().changes`), and 200 even
+   * when none does: "the queue is away" is every id unknown, never a 5xx the
+   * page would read as a broken server.
+   */
+  if (rest === "/changes" && req.method === "GET") {
+    const ids = parseChangeIds(searchParams.get("ids"))
+    if (!ids) throw badRequest(CHANGE_IDS_REFUSAL)
+    sendJson(res, 200, { changes: await mcpControl().changes(ids) })
+    return
+  }
+
   /*
    * The agent's panel around this page (server/mcp-app.mjs).
    *
@@ -604,6 +714,39 @@ async function route(deps, req, res, url) {
   if (rest === "/host/state" && req.method === "POST") {
     host.write(await readJsonBody(req))
     sendJson(res, 200, { ok: true })
+    return
+  }
+
+  /*
+   * Commands from an outside agent to this page (server/host-state.mjs). The
+   * page long-polls GET while an agent is attached and answers each command
+   * it ran; the MCP endpoint, in this process or the start screen, POSTs a
+   * command and waits for that answer. `wait` is capped by the store.
+   */
+  if (rest === "/host/commands" && req.method === "GET") {
+    const wait = Number(searchParams.get("wait"))
+    const closed = new AbortController()
+    res.once("close", () => closed.abort())
+    const commands = await host.poll(Number.isFinite(wait) && wait >= 0 ? wait : undefined, closed.signal)
+    if (!res.writableEnded && !closed.signal.aborted) sendJson(res, 200, { commands })
+    return
+  }
+
+  if (rest === "/host/commands/answer" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    sendJson(res, 200, { ok: host.answer(body.id, body.result) })
+    return
+  }
+
+  // `{ command, waitMs }` queues one and waits; `{ wait: id, waitMs }` waits
+  // again for one queued earlier (a proposal outlives one tool call).
+  if (rest === "/host/commands" && req.method === "POST") {
+    const body = (await readJsonBody(req)) ?? {}
+    const waitMs = Math.min(Math.max(Number(body.waitMs) || 0, 0), MAX_COMMAND_WAIT_MS)
+    const id = typeof body.wait === "string" ? body.wait : host.enqueue(body.command)
+    if (!id) throw badRequest("A command needs a kind, and fits in 32 KB.")
+    const result = await host.waitFor(id, waitMs)
+    sendJson(res, 200, { ok: true, id, answered: result !== null, result, listening: host.pageListening() })
     return
   }
 
@@ -669,6 +812,7 @@ export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}
   const apps = createAppSwitcher()
   const angular = createAngularSource(config)
   const framework = config.host?.framework ?? "react"
+  const locator = createSourceLocator(config)
   const deps = {
     store,
     defaults,
@@ -684,7 +828,10 @@ export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}
     apps,
     angular,
     framework,
+    locator,
     prefix,
+    // Whose runs this editor's run routes may name; never read from a request.
+    projectRoot: config.projectRoot,
     mcpPort: config.ports?.mcp ?? null,
     // Per route table, not per process: two suites building routes for two
     // projects must not read each other's selection.

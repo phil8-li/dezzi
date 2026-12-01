@@ -34,22 +34,19 @@
  * whose lane is not mounted has to fall through to the page rather than being
  * eaten by an editor that cannot act on it.
  *
- * ## The one other listener, and why it is not a chord
+ * ## Escape does not hide the editor
  *
- * Escape collapses the editor, and it is the LAST thing Escape means: it closes
- * an overlay first, clears the selection second, and only stands the editor
- * down on a press nothing else took. That cannot be a row dispatched from the
- * table — the table is matched at capture, which is the earliest anything sees
- * a key, and this step is defined by being the latest. So it has a listener of
- * its own on the bubble phase at the bottom of `installShortcuts`. The rule it
- * asks is still the keymap's (`isCollapseFallback`); only the timing differs.
+ * Escape closes an overlay and clears the selection, and that is all. It used
+ * to take one more step and collapse the editor on a press nothing else took,
+ * which a designer pressing Escape twice to "get out" met by accident: the
+ * second press took the whole editor away. Hiding is a choice with keys of its
+ * own (⌘. and `\`, both rows of the table) and the bar's Hide editor.
  */
 
 import {
   POINTER_HINTS,
   SHORTCUTS,
   chordLabel,
-  isCollapseFallback,
   isMac,
   shortcutFor,
   type Shortcut,
@@ -61,6 +58,7 @@ import { el } from "../core/dom"
 import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
+import { requestSend } from "../annotations/handover"
 import { createWriter } from "../core/writer"
 import { editorMode, type EditorMode } from "../core/store"
 import { tokens } from "../core/tokens"
@@ -79,6 +77,9 @@ import type { EditorContext } from "../core/context"
  * and not worth coupling two panels to avoid.
  */
 const restoreDisplay = new WeakMap<Element, string>()
+
+/** Another surface asking for a send (no detail): a toast's **Send**, a menu. */
+const SEND_REQUEST_EVENT = "designlayer:send-request"
 
 export function installShortcuts(context: EditorContext): void {
   const resolver = getResolver(context.bridge)
@@ -254,6 +255,22 @@ export function installShortcuts(context: EditorContext): void {
   registerCommand("arrange.backward", move("backward"))
   registerCommand("arrange.back", move("back"))
 
+  /* ── Edit: the send ─────────────────────────────────────────────────────── */
+
+  /*
+   * ⌘↵ does what Send to agent does, from anywhere a key reaches this
+   * listener, through the same owner (`requestSend` in annotations/handover).
+   * Another surface asks for the same send with `designlayer:send-request` on
+   * `window` (a toast's **Send**), so it carries the same refusals and words;
+   * the event is dispatched inside that click, which keeps the clipboard's
+   * activation for a send to the queue.
+   */
+  const send = (): void => {
+    void requestSend({ apiBase: context.apiBase, toast: (message, kind) => context.toast(message, kind) })
+  }
+  registerCommand("notes.send", send)
+  window.addEventListener(SEND_REQUEST_EVENT, send)
+
   /* ── Help ───────────────────────────────────────────────────────────────── */
 
   registerCommand("help.shortcuts", () => panel.toggle())
@@ -287,44 +304,6 @@ export function installShortcuts(context: EditorContext): void {
     },
     true
   )
-
-  /*
-   * Escape, once nothing else wants it, collapses the editor.
-   *
-   * The second listener in a file whose header says there is one, and the
-   * exception is the point: this is not dispatching a chord from the table, it
-   * is answering a key AFTER the table has. Escape is the canvas's deselect,
-   * every overlay's close and the note editor's cancel, and it is also the key
-   * a designer presses to get the editor out of the way. Those four only
-   * coexist as an escalation — close, then deselect, then collapse — and an
-   * escalation needs a step that runs last.
-   *
-   * **Bubble phase on `window` is what "last" means here.** Every other
-   * keyboard listener in the editor is registered at capture on `window`, which
-   * for a key pressed at a focused element runs before the event has reached a
-   * single other node; the bubble phase on `window` is the final hop of the
-   * same dispatch. So this sees the press after the sheet, the layer menu, the
-   * token picker, the app chooser, the insert drag and the canvas lane have all
-   * had it — whichever of them happen to be mounted, and without this file
-   * holding a list of them. A capture listener here would need exactly that
-   * list, and would be wrong the first time somebody added a seventh surface.
-   *
-   * **`defaultPrevented` is the handshake.** Two things can happen upstream: a
-   * modal surface stops propagation and the event never arrives here at all, or
-   * a lane consumes the key in place — the canvas clearing a selection — and
-   * marks it. Either way the press was spent and the editor stays up. Nothing
-   * new is asked of those lanes beyond cancelling the event they answered,
-   * which is what a handler that acted should do anyway.
-   *
-   * Through `chrome.hide` rather than `setChromeHidden`, so this, the `\` key
-   * and the toolbar's own switch cannot come to mean three different things.
-   */
-  window.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented) return
-    if (!isCollapseFallback(event, context.getState().chromeHidden)) return
-    if (!runCommand("chrome.hide")) return
-    event.preventDefault()
-  })
 }
 
 /* ═════════════════════════════ the sheet ══════════════════════════════════ */

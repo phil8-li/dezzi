@@ -15,9 +15,9 @@
  */
 
 /*
- * The browser half of `chrome.dockedPanel`: the shell writes the offset. The
- * width property is the vendor patch's (`runtime/vendor-patch.mjs` reads it
- * from the server config), so the overlay neither reads nor carries it.
+ * `chrome.dockedPanel`: the shell writes its right-hand inset to this CSS
+ * variable. It is the whole key now; the vendor patch no longer publishes a
+ * docked panel's width.
  */
 interface DockedPanelConfig {
   offsetVar: string
@@ -165,6 +165,19 @@ export interface DesignLayerConfig {
    * the app under the overlay.
    */
   deskUrl: string | null
+  /**
+   * The project's own passes (`passes` in designlayer.config.mjs), added after
+   * the built-in ones in `annotations/passes.ts`, or false when the project
+   * turned the feature off. The built-in list is not carried: it is the
+   * bundle's, so a stale prelude cannot hold an old copy of it.
+   */
+  passes: PassConfig[] | false
+}
+
+/** One project pass: a menu name and the note it files. */
+export interface PassConfig {
+  name: string
+  prompt: string
 }
 
 
@@ -190,6 +203,18 @@ interface AppConfig {
    * before `name` (src/core/app-name.ts).
    */
   givenName: string | null
+  /**
+   * The project the notes are filed under: a hash of its real folder, never the
+   * folder itself, or null from a server that does not send one
+   * (src/core/app-scope.ts).
+   */
+  project: string | null
+  /**
+   * The app addresses this project's notes were filed under before they were
+   * filed by project, for the one-time copy into its bucket. Empty when there
+   * is nothing to copy from.
+   */
+  formerUrls: string[]
 }
 
 /**
@@ -267,7 +292,7 @@ function emptyDesignSystem(
 const FALLBACK: DesignLayerConfig = {
   apiBase: "/__designlayer",
   chooserUrl: null,
-  app: { url: null, name: null, givenName: null },
+  app: { url: null, name: null, givenName: null, project: null, formerUrls: [] },
   chrome: {
     trustedSelector: "",
     dockedPanel: {
@@ -300,6 +325,7 @@ const FALLBACK: DesignLayerConfig = {
   host: { framework: "react", tailwind: true },
   boardFrames: true,
   deskUrl: null,
+  passes: [],
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -379,7 +405,7 @@ function readLoopbackUrl(value: unknown): string | null {
  * trailing slash, and an origin compared against `http://127.0.0.1:3000` or
  * joined to a path must not carry one.
  *
- * Exported for `shell/way-back.ts`, which takes keys only from a loopback page.
+ * Exported for the shell, which trusts a loopback page only.
  */
 export function readLoopbackOrigin(value: unknown): string | null {
   const checked = readLoopbackUrl(value)
@@ -402,6 +428,14 @@ function readApp(value: unknown): AppConfig {
     url: readLoopbackOrigin(value.url),
     name: typeof value.name === "string" && value.name.length > 0 ? value.name : null,
     givenName: typeof value.givenName === "string" && value.givenName.trim() ? value.givenName.trim() : null,
+    // Goes into a storage key as it is, so only the shape the server writes.
+    project: typeof value.project === "string" && /^project-[0-9a-f]{8,64}$/.test(value.project) ? value.project : null,
+    formerUrls: Array.isArray(value.formerUrls)
+      ? value.formerUrls
+          .slice(0, 20)
+          .map(readLoopbackOrigin)
+          .filter((url): url is string => url !== null)
+      : [],
   }
 }
 
@@ -428,6 +462,23 @@ function readHost(value: unknown): HostConfig {
     // have Tailwind before now.
     tailwind: value.tailwind !== false,
   }
+}
+
+/**
+ * Checked again on this side, entry by entry: the server already dropped bad
+ * entries with a startup message, and a prelude from elsewhere must not put a
+ * nameless row in a menu. Anything but an array or an explicit false is "none".
+ */
+export function readPasses(value: unknown): PassConfig[] | false {
+  if (value === false) return false
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) =>
+    isRecord(entry) &&
+    typeof entry.name === "string" && entry.name.trim() &&
+    typeof entry.prompt === "string" && entry.prompt.trim()
+      ? [{ name: entry.name.trim(), prompt: entry.prompt.trim() }]
+      : []
+  )
 }
 
 function read(): DesignLayerConfig {
@@ -482,6 +533,7 @@ function read(): DesignLayerConfig {
     host: readHost(raw.host),
     boardFrames: raw.boardFrames === true,
     deskUrl: readLoopbackOrigin(raw.deskUrl),
+    passes: readPasses(raw.passes),
   }
 }
 

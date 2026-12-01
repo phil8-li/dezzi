@@ -16,8 +16,23 @@
  *
  * "Stay on between apps" is the older half: with it on, the screen serves from
  * boot, before any editor exists. Editors reach the endpoint through three
- * token-guarded start screen routes (see `runtime/start-screen.mjs`) by way of
+ * token-guarded start screen routes, plus two for change states (register a chat's send, read states) (see `runtime/start-screen.mjs`) by way of
  * `server/mcp-control.mjs`.
+ *
+ * It also holds the agent runs of every editor it started ("Send to" an agent
+ * DesignLayer starts itself): one agent service (`runtime/agent-service.mjs`)
+ * over this hub's own queue, for the life of the screen, reached through the
+ * token-guarded `/api/agent/*` routes (`agentRoute`). A run outlives the
+ * editor that started it, the way the endpoint does; the agents end with the
+ * screen (`close` kills them at once, synchronously, so an exit hook that
+ * calls it leaves none behind). `changes` answers `run` beside each change a
+ * run owns.
+ *
+ * The same service answers the start screen page's Agents section, through
+ * two page routes that need no token (`agentConnections`, `connectAgent`):
+ * which agents may be started, and Connect (a check, then the record) or
+ * Disconnect. The page names an agent by catalog id only; nothing it sends is
+ * run or used as a path.
  *
  * The setting lives here, in one small file outside any project: it belongs to
  * the machine's start screen, not to an app, and it has to be read before any
@@ -44,7 +59,7 @@
  * and the editors both said was off.
  */
 
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -52,10 +67,35 @@ import path from "node:path"
 import { DEFAULT_CONFIG } from "../config.mjs"
 import { writeFileAtomic } from "./state-dir.mjs"
 import { createEditorDirectory } from "../server/editor-directory.mjs"
-import { createHandoffQueue } from "../server/handoff.mjs"
+import { CHANGE_ID, CHANGE_IDS_REFUSAL, changeStateView, createHandoffQueue, parseChangeIds } from "../server/handoff.mjs"
 import { httpError as refusal } from "./http-error.mjs"
 import { closeEndpoint, openEndpoint } from "../server/mcp.mjs"
 import { createMcpApp } from "../server/mcp-app.mjs"
+import { createAgentService } from "./agent-service.mjs"
+import { listEditors } from "./editor-registry.mjs"
+import { nativeRoot } from "./run-checkpoint.mjs"
+
+const UNKNOWN_ROOT = "No editor runs for that project folder, so the start screen will not act on it."
+const OTHER_ROOT = "This editor's token is for another project folder, so the start screen will not act on that one."
+const SHARED_STAY = "Another project's editor or changes use this MCP address, so it stays on."
+const AGENT_BODY = "Send { id, connected } to connect or disconnect an agent."
+
+/*
+ * A token minted for an editor that has not published itself to the registry
+ * yet (its dev server is still compiling) is kept this long before a prune may
+ * drop it. Past it, a token whose folder no editor runs for is gone.
+ */
+const TOKEN_GRACE_MS = 5 * 60_000
+/** How often a token check may also prune the map: a prune reads the registry. */
+const PRUNE_EVERY_MS = 30_000
+const TOKEN_PATTERN = /^[0-9a-f]{48}$/
+/** More editors than any one machine runs: a longer file is not one this screen wrote. */
+const MAX_KEPT_TOKENS = 256
+
+const newToken = () => randomBytes(24).toString("hex")
+const digest = (value) => createHash("sha256").update(String(value)).digest()
+/** Compared as digests, so the time a refusal takes says nothing about how much of a token matched. */
+const sameToken = (presented, known) => timingSafeEqual(digest(presented), digest(known))
 
 /** Long enough for an editor to let the port go; see `openEndpoint`. */
 const MOVE_RETRY_MS = 1500
@@ -76,12 +116,49 @@ export function createMcpHub({
    * (server/mcp-app.mjs).
    */
   startScreenUrl = () => null,
+  /** For tests: a fixed agent table and registry options for the agent service. */
+  agents = null,
+  agentRuns = {},
+  agentEnv = process.env,
+  /** For tests: the connected-agents record (runtime/agent-connections.mjs); by default the state folder's. */
+  agentConnectionsFile = null,
+  /**
+   * The start screen's own app operations (list, archive, restore), which
+   * the chore tools call (`server/mcp-app.mjs`). The screen builds them; a
+   * hub without them refuses those tools as an editor's endpoint does.
+   */
+  chores = null,
+  /**
+   * The project roots an editor on this machine runs for: the only roots the
+   * token's holder may start, read, stop, answer or undo a run in. By default
+   * the live editor registry (`runtime/editor-registry.mjs`), which every
+   * editor this screen starts publishes itself to. The token sits in each
+   * editor's environment, so one leak must not reach every folder on disk.
+   */
+  projectRoots = () => listEditors().map((entry) => entry.projectRoot),
+  /**
+   * Where the editor tokens are kept between start screens, beside the
+   * setting file: an editor outlives the screen that started it (one joined
+   * from a terminal, or a screen restarted under it), and it keeps the token it
+   * was started with.
+   */
+  tokenFile = path.join(path.dirname(file), "hub-tokens.json"),
+  now = Date.now,
 } = {}) {
-  /** What an editor this start screen spawned shows to use the routes below. */
-  const token = randomBytes(24).toString("hex")
+  /*
+   * Two kinds of token. The screen's own (`token`) never leaves this process:
+   * the screen's chores and in-process tools use it, and it reaches any folder
+   * an editor runs for, as the one shared token did. Each editor gets its own,
+   * bound to its project folder (`mintEditorToken`), so a token read out of
+   * one editor's environment acts on that folder and no other.
+   */
+  const token = newToken()
+  /** token -> { root (nativeRoot), mintedAt, editor (the screen's editor id, or null) } */
+  const editorTokens = loadTokens()
+  let prunedAt = 0
   const queue = createHandoffQueue()
   /** The editor as an MCP App, over every editor on this machine. */
-  const app = createMcpApp({ directory: createEditorDirectory({ startScreenUrl }) })
+  const app = createMcpApp({ directory: createEditorDirectory({ startScreenUrl }), chores })
   /** The bound endpoint, or null. Written only by `host` and `letGo`. */
   let server = null
   /** The bind in flight, so two callers never open two servers. */
@@ -92,8 +169,180 @@ export function createMcpHub({
   let closed = false
   /** Live editors (starting or ready), as the start screen last reported. */
   let editors = 0
+  /**
+   * Set at boot when editors of the screen before kept their tokens: they
+   * relay here though this screen started none of them, so the endpoint is
+   * served for them as for its own (`boot`, `status`). Cleared by a stay-off.
+   */
+  let carried = false
   /** Why the last bind failed, for an editor to show; null once one succeeds. */
   let reason = null
+  /** The runs of every editor this screen started; see the top of this file. */
+  const service = createAgentService({
+    queue,
+    endpoint: () => (server ? `http://127.0.0.1:${port}/mcp` : null),
+    env: agentEnv,
+    agents,
+    runs: agentRuns,
+    connectionsFile: agentConnectionsFile,
+    log,
+  })
+
+  /** Whether `root` is one an editor on this machine runs for; see `projectRoots`. */
+  function knownRoot(root) {
+    const wanted = nativeRoot(root)
+    if (!wanted) return false
+    let roots
+    try {
+      roots = [...(projectRoots() ?? [])]
+    } catch {
+      return false
+    }
+    return roots.some((known) => typeof known === "string" && known && nativeRoot(known) === wanted)
+  }
+
+  /*
+   * Which folder a token's root names right now, as `dev:ino`, or null when
+   * that path is no longer a plain folder that is its own real path. A token
+   * holds the identity of the folder it was minted for: if the folder is
+   * replaced by a link to another project, or by another folder moved into
+   * its place, the same path names something else, and the token must not
+   * follow it there (security review B2). The root is never re-resolved into
+   * a new answer; it is only checked to still be what it was.
+   */
+  function folderIdentity(root) {
+    try {
+      const stat = fs.lstatSync(root)
+      if (!stat.isDirectory() || fs.realpathSync.native(root) !== root) return null
+      return `${stat.dev}:${stat.ino}`
+    } catch {
+      return null
+    }
+  }
+
+  /** The scopes `resolveToken` handed out, and the folder identity each was minted for. */
+  const scopeIdentity = new WeakMap()
+
+  /*
+   * The kept map, or an empty one. A file another account could have written
+   * or read (group or other bits, another owner, a symlink) is not trusted:
+   * its tokens would be ones somebody else knows.
+   */
+  function loadTokens() {
+    const map = new Map()
+    let fd = null
+    try {
+      // Opened once, without following a link, and checked through that one
+      // handle: a check by path and a read by path can meet two files.
+      fd = fs.openSync(tokenFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || (stat.mode & 0o077) !== 0) return map
+      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return map
+      const saved = JSON.parse(fs.readFileSync(fd, "utf8"))
+      for (const entry of Array.isArray(saved?.editors) ? saved.editors.slice(-MAX_KEPT_TOKENS) : []) {
+        if (!TOKEN_PATTERN.test(entry?.token ?? "") || typeof entry.root !== "string" || !path.isAbsolute(entry.root)) continue
+        const mintedAt = Number.isFinite(entry.mintedAt) ? entry.mintedAt : 0
+        // A file from before identities were kept: the folder as it is now,
+        // which is what the old screen trusted too.
+        const identity = typeof entry.identity === "string" ? entry.identity : folderIdentity(entry.root)
+        if (!identity) continue
+        // The editor ids belonged to the screen that wrote the file.
+        map.set(entry.token, { root: entry.root, identity, mintedAt, editor: null })
+      }
+    } catch {
+      // No file yet, a link, or one that does not parse: no editor to honour.
+    } finally {
+      if (fd !== null) fs.closeSync(fd)
+    }
+    return map
+  }
+
+  function saveTokens() {
+    const editors = [...editorTokens].map(([value, entry]) => ({ token: value, root: entry.root, identity: entry.identity, mintedAt: entry.mintedAt }))
+    try {
+      writeFileAtomic(tokenFile, `${JSON.stringify({ editors })}\n`, { mode: 0o600 })
+    } catch (error) {
+      log(`[designlayer] could not save the editor tokens (${error.message})`)
+    }
+  }
+
+  /*
+   * Drops each token whose folder no live editor runs for, once it is past its
+   * grace. A token the screen minted for an editor it still runs is kept until
+   * the screen forgets it (`forgetEditorTokens`).
+   */
+  function pruneTokens() {
+    prunedAt = now()
+    let live
+    try {
+      live = new Set([...(projectRoots() ?? [])].filter((root) => typeof root === "string" && root).map(nativeRoot))
+    } catch {
+      return
+    }
+    let changed = false
+    for (const [value, entry] of editorTokens) {
+      if (entry.editor !== null || live.has(entry.root) || now() - entry.mintedAt < TOKEN_GRACE_MS) continue
+      editorTokens.delete(value)
+      changed = true
+    }
+    if (changed) saveTokens()
+  }
+  if (editorTokens.size > 0) pruneTokens()
+
+  /**
+   * What a presented token may act on: `{ root: null }` for the screen's own
+   * (any folder an editor runs for), `{ root }` for an editor's, or null for
+   * a token this screen does not know.
+   */
+  function resolveToken(presented) {
+    if (typeof presented !== "string" || presented.length === 0) return null
+    if (sameToken(presented, token)) return { root: null }
+    if (now() - prunedAt >= PRUNE_EVERY_MS) pruneTokens()
+    let found = null
+    // Every entry is compared, so the answer takes as long whichever matched.
+    for (const [value, entry] of editorTokens) if (sameToken(presented, value) && !found) found = entry
+    if (!found) return null
+    const scope = { root: found.root }
+    scopeIdentity.set(scope, found.identity)
+    return scope
+  }
+
+  /*
+   * An editor's scope, refused unless its folder is still the very folder the
+   * token was minted for. A scope not handed out by `resolveToken` has no
+   * identity and is refused too.
+   */
+  function checkScope(scope) {
+    const identity = scopeIdentity.get(scope)
+    if (!identity || folderIdentity(scope.root) !== identity) throw refusal(UNKNOWN_ROOT, 403)
+  }
+
+  /**
+   * The folder a request from `scope` acts on. The screen's own token acts on
+   * what it names; an editor's acts on its own folder, and naming another is
+   * refused.
+   *
+   * An editor's answer is always the folder the token was minted for, never
+   * the path the caller sent: that path could be a link the caller re-points
+   * at another project between this check and the run that uses it.
+   */
+  function scopedRoot(scope, asked) {
+    const named = typeof asked === "string" && asked ? asked : null
+    if (!scope?.root) return named
+    checkScope(scope)
+    if (named && nativeRoot(named) !== scope.root) throw refusal(OTHER_ROOT, 403)
+    return scope.root
+  }
+
+  /** An editor's own folder, checked as `scopedRoot` checks it and still run by a live editor. */
+  function liveScope(scope) {
+    if (!scope?.root) return
+    checkScope(scope)
+    if (!knownRoot(scope.root)) throw refusal(UNKNOWN_ROOT, 403)
+  }
+
+  /** Whether the queued change `entry` belongs to `root` (a native root). One with no folder belongs to none. */
+  const ofRoot = (entry, root) => typeof entry?.projectRoot === "string" && entry.projectRoot !== "" && nativeRoot(entry.projectRoot) === root
 
   function readSetting() {
     try {
@@ -122,7 +371,8 @@ export function createMcpHub({
     const promise = (async () => {
       let bound
       try {
-        bound = await openEndpoint({ queue, isLocalRequest, port, retryMs, app })
+        // A change a run of this hub owns reports itself; update_change leaves it be.
+        bound = await openEndpoint({ queue, isLocalRequest, port, retryMs, app, runOwns: (id) => service.changes([id]).has(id) })
       } catch (error) {
         reason = error?.code === "EADDRINUSE" ? `Another program is using port ${port}.` : error.message
         throw refusal(reason, 409)
@@ -150,10 +400,9 @@ export function createMcpHub({
     const current = server
     server = null
     if (current) await closeEndpoint(current, queue)
-    const handed = queue.handOff()
-    // Resolved ones stay with nobody: the agent already finished them.
-    queue.clear()
-    return handed
+    // Every change, settled ones too: the editor that takes the port answers
+    // the page's state reads for them from now on.
+    return queue.handOff()
   }
 
   /**
@@ -166,8 +415,8 @@ export function createMcpHub({
    * starts at most one quick attempt, and `starting` tells the editor to wait
    * for it.
    */
-  function status() {
-    if (editors > 0 && !server && !opening && !closed) {
+  function status(scope = null) {
+    if ((editors > 0 || carried) && !server && !opening && !closed) {
       // Not logged: editors read status every few seconds, and `reason` carries it.
       host(0).catch(() => {})
     }
@@ -183,11 +432,44 @@ export function createMcpHub({
       port: server ? port : null,
       reason: server ? null : reason,
       ...queue.snapshot(),
+      // An editor's count is of its own folder's changes: the others' are not its business.
+      ...(scope?.root ? { pending: queue.list("pending").filter((entry) => ofRoot(entry, scope.root)).length } : {}),
     }
   }
 
   return {
     token,
+
+    /**
+     * A token for one editor this screen starts (or one an embedder joins to
+     * it), bound to `projectRoot`'s real folder. `editor` is the screen's id
+     * for it: the token is dropped when that editor ends. Kept on disk so a
+     * screen started again still accepts it.
+     */
+    mintEditorToken(projectRoot, { editor = null } = {}) {
+      const root = nativeRoot(projectRoot)
+      if (!root || !path.isAbsolute(root)) throw new Error("An editor token needs the editor's project folder.")
+      // Bound at mint time to the folder's real path and identity.
+      const identity = folderIdentity(root)
+      if (!identity) throw new Error("An editor token needs the editor's project folder.")
+      const value = newToken()
+      editorTokens.set(value, { root, identity, mintedAt: now(), editor: editor === null ? null : String(editor) })
+      saveTokens()
+      return value
+    },
+
+    /** Drops the tokens minted for the screen's editor `editor`, which has ended. */
+    forgetEditorTokens(editor) {
+      let changed = false
+      for (const [value, entry] of editorTokens) {
+        if (entry.editor === null || entry.editor !== String(editor)) continue
+        editorTokens.delete(value)
+        changed = true
+      }
+      if (changed) saveTokens()
+    },
+
+    resolveToken,
 
     get hosting() {
       return server !== null
@@ -195,9 +477,16 @@ export function createMcpHub({
 
     /** Serve from the start, when the setting was left on. Never throws. */
     async boot() {
-      if (!readSetting()) return
+      /*
+       * An editor kept from the screen before (its token survived the prune
+       * above) relays to this one at once, so the endpoint is served for it
+       * as it was, whatever the setting says. The retry covers the old
+       * screen still letting the port go.
+       */
+      carried = editorTokens.size > 0
+      if (!readSetting() && !carried) return
       try {
-        await host(0)
+        await host(readSetting() ? 0 : MOVE_RETRY_MS)
       } catch (error) {
         log(`[designlayer] MCP not on between apps (${error.message}) — the start screen tries again when an app starts`)
       }
@@ -230,18 +519,136 @@ export function createMcpHub({
      * locally. A change that already has an id — one the editor queued before
      * it knew this screen hosts — keeps it.
      */
-    push(input) {
+    push(input, scope = null) {
       if (!server) throw refusal("MCP isn’t on between apps right now.", 409)
+      liveScope(scope)
+      if (scope?.root) input = { ...input, projectRoot: scopedRoot(scope, input?.projectRoot) }
       const waiting = queue.waiting
       const listening = queue.endpointListening
       let id
-      if (typeof input?.id === "string" && input.id && !queue.get(input.id)) {
+      // An id the queue would mint keeps it (adopt reads the change like a
+      // push); any other id is a new change.
+      if (typeof input?.id === "string" && CHANGE_ID.test(input.id) && !queue.get(input.id)) {
         queue.adopt([input])
         id = input.id
       } else {
         id = queue.push(input).id
       }
       return { id, waiting, listening }
+    },
+
+    /**
+     * A send the agent's panel put into its chat, registered so that chat's
+     * agent can resolve it by id (`queue.register`). Refused like `push` when
+     * the port is not served here: nothing could resolve it.
+     */
+    register(input, scope = null) {
+      if (!server) throw refusal("MCP isn’t on between apps right now.", 409)
+      liveScope(scope)
+      if (scope?.root) input = { ...input, projectRoot: scopedRoot(scope, input?.projectRoot) }
+      return { id: queue.register(input ?? {}).id }
+    },
+
+    /**
+     * The state of each change an editor's page asks about, in its order, from
+     * the `ids` query value. An id this queue does not hold is "unknown".
+     * With `root` (the editor's project folder), a change of another project
+     * is "unknown" too, and a run of another project is not shown: one
+     * editor's page cannot read another project's runs by guessing ids. A
+     * root no editor runs for is refused, as on the agent routes.
+     */
+    changes(raw, root = null, scope = null) {
+      const ids = parseChangeIds(raw)
+      if (!ids) throw refusal(CHANGE_IDS_REFUSAL, 400)
+      root = scopedRoot(scope, root)
+      if (root !== null && !knownRoot(root)) throw refusal(UNKNOWN_ROOT, 403)
+      const folder = root === null ? null : nativeRoot(root)
+      const owned = service.changes(ids, root)
+      // A change with no folder belongs to no editor's scope, as in `ofRoot`.
+      const ofScope = (id) => !folder || ofRoot(queue.get(id), folder)
+      return { changes: queue.states(ids).map((view) => owned.get(view.id) ?? (ofScope(view.id) ? view : changeStateView(view.id))) }
+    },
+
+    /**
+     * One `/api/agent/*` route for an editor this screen started: `name` and
+     * the query or body as `input`. Answers `[status, body]`. The project root
+     * is the editor's own (it sends its config's), so a run of another
+     * project is unknown here.
+     */
+    async agentRoute(name, input = {}, scope = null) {
+      const asked = typeof input.root === "string" ? input.root : typeof input.projectRoot === "string" ? input.projectRoot : null
+      let root
+      try {
+        root = scopedRoot(scope, asked)
+      } catch (error) {
+        return [error.statusCode ?? 403, { error: error.message }]
+      }
+      if (name !== "agents" && root && !knownRoot(root)) return [403, { error: UNKNOWN_ROOT }]
+      switch (name) {
+        case "agents":
+          return [200, { agents: await service.agents().catch(() => []) }]
+        case "start": {
+          const change = input.change && typeof input.change === "object" ? input.change : {}
+          const answer = await service.start({
+            projectRoot: root,
+            // The change is queued for the run's folder, whatever folder it names.
+            change: root ? { ...change, projectRoot: root } : change,
+            agentId: input.agentId,
+            policy: input.policy ?? "edits",
+            prompt: typeof input.change?.prompt === "string" ? input.change.prompt : "",
+            brief: typeof input.change?.brief === "string" ? input.change.brief : "",
+          })
+          const { status = 200, ...body } = answer
+          return [status, body]
+        }
+        case "changes": {
+          const ids = parseChangeIds(input.ids)
+          if (!ids || !root) return [400, { error: CHANGE_IDS_REFUSAL }]
+          return [200, { changes: [...service.changes(ids, root).values()] }]
+        }
+        case "run": {
+          const view = service.runLog(input.id, root)
+          return view ? [200, { run: view }] : [404, { error: "No run with that id is known here." }]
+        }
+        case "stop":
+          return [200, service.stop(input.id, root)]
+        case "permission":
+          return [200, service.answer(input.id, root, input.requestId, input.optionId === null ? null : String(input.optionId ?? ""))]
+        case "reply": {
+          const { status = 200, ...body } = await service.reply(input.id, root, typeof input.text === "string" ? input.text : "")
+          return [status, body]
+        }
+        case "undo": {
+          const { status = 200, ...body } = await service.undo(input.id, root, { partial: input.partial === true })
+          return [status, body]
+        }
+        default:
+          return [404, { error: "No such agent route." }]
+      }
+    },
+
+    /** `GET /api/agents` of the start screen page: a row per catalog agent (runtime/agent-connections.mjs). */
+    async agentConnections() {
+      return { agents: await service.connections().catch(() => []) }
+    },
+
+    /**
+     * `POST /api/agents` of the start screen page, `{ id, connected }` and
+     * nothing else. Answers `[status, body]`: 200 `{ ok, agent }`, else
+     * `{ error }` and, once the id is known, the agent's row.
+     */
+    async connectAgent(body) {
+      const valid =
+        body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).every((key) => key === "id" || key === "connected") && typeof body.id === "string" && typeof body.connected === "boolean"
+      if (!valid) return [400, { error: AGENT_BODY }]
+      const answer = body.connected ? await service.connect(body.id) : await service.disconnect(body.id)
+      if (answer.ok) return [200, { ok: true, agent: answer.agent }]
+      return [answer.status ?? 500, answer.agent ? { error: answer.message, agent: answer.agent } : { error: answer.message }]
+    },
+
+    /** For tests: the agent service this hub holds. */
+    get agentService() {
+      return service
     },
 
     /**
@@ -253,9 +660,40 @@ export function createMcpHub({
      * back for the editor to serve. Off is refused while editors share the
      * endpoint: moving it into one of them would cut off the rest.
      */
-    async stay(on, pending = []) {
+    async stay(on, pending = [], scope = null) {
+      liveScope(scope)
       if (!on && editors > 0) {
         throw refusal("Every app you start from the start screen shares this MCP address, so it stays on.", 409)
+      }
+      if (on && scope?.root) {
+        /*
+         * An editor hands over its own changes only: each is put in its
+         * folder, and an id the queue already holds for another folder is
+         * not overwritten, since that would forge or take another project's
+         * change.
+         */
+        pending = pending.map((entry) => (entry && typeof entry === "object" ? { ...entry, projectRoot: scopedRoot(scope, entry.projectRoot) } : entry))
+        for (const entry of pending) {
+          const held = typeof entry?.id === "string" ? queue.get(entry.id) : null
+          if (held && !ofRoot(held, scope.root)) throw refusal(OTHER_ROOT, 403)
+        }
+      }
+      if (!on && scope?.root) {
+        /*
+         * Off closes the one endpoint every project shares and hands every
+         * change back to the caller. An editor may do that only when it is
+         * the one project here: no other folder runs an editor, and no
+         * change of another folder waits in the queue.
+         */
+        let roots
+        try {
+          roots = [...(projectRoots() ?? [])].filter((known) => typeof known === "string" && known).map(nativeRoot)
+        } catch {
+          roots = null
+        }
+        if (!roots || roots.some((known) => known !== scope.root) || queue.list("all").some((entry) => !ofRoot(entry, scope.root))) {
+          throw refusal(SHARED_STAY, 409)
+        }
       }
       if (on) {
         await host(MOVE_RETRY_MS)
@@ -264,12 +702,15 @@ export function createMcpHub({
         return status()
       }
       writeSetting(false)
+      carried = false
       const handed = await letGo()
       return { ...status(), handed }
     },
 
     close() {
       closed = true
+      // First and synchronously: this runs from exit hooks, which cannot wait.
+      service.close({ immediate: true })
       return letGo()
     },
   }

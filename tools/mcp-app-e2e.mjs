@@ -6,6 +6,7 @@
  *   node tools/mcp-app-e2e.mjs
  *   node tools/mcp-app-e2e.mjs --hub               # MCP served by a start screen
  *   node tools/mcp-app-e2e.mjs --only send-new
+ *   node tools/mcp-app-e2e.mjs --only panel,narrow  # several, in their usual order
  *   node tools/mcp-app-e2e.mjs --headed --keep     # leave it up to look at
  *   node tools/mcp-app-e2e.mjs --shots             # a picture of each scenario
  *
@@ -44,7 +45,12 @@
  *   panel        the view fills a panel: the editor loads in it, attaches, and
  *                opens with the inspector alone.
  *   narrow       a panel as wide as a real side panel (620px): the toolbar is
- *                clear of the inspector on every load.
+ *                clear of the inspector on every load, and the inspector's
+ *                three tabs fit its 236px whole (at a count of 12 only Design
+ *                system may give way, to an ellipsis).
+ *   light-host   the same panel in a light agent: the chrome opens light with
+ *                no press, follows the host's switch, and once the designer
+ *                presses the theme button that choice wins, over a reload too.
  *   late-host    a host that starts listening after the view has loaded: the
  *                view asks again and the panel still comes up.
  *   select       the agent calls open_design_layer with a selector: the element
@@ -85,7 +91,7 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".harness", "mcp-app-e2e")
 const SCENARIOS = [
-  "panel", "narrow", "late-host", "select", "context", "send-current", "send-new", "no-chat", "navigate", "inline", "policy", "blocked",
+  "panel", "narrow", "light-host", "late-host", "select", "context", "send-current", "send-new", "no-chat", "navigate", "inline", "policy", "blocked",
   "opaque", "hostile", "tab",
 ]
 const APP_URI = "ui://designlayer/editor.html"
@@ -93,15 +99,18 @@ const NOTE = "Make the heading larger"
 
 const args = process.argv.slice(2)
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
-const only = option("--only")
+// A comma list runs those scenarios in their usual order, which is how a
+// failure that needs an earlier scenario is narrowed down.
+const only = option("--only")?.split(",").filter(Boolean) ?? null
 const sdkDir = option("--sdk")
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
 const hubMode = args.includes("--hub")
 const shots = args.includes("--shots")
 
-if (only && !SCENARIOS.includes(only)) {
-  console.error(`unknown scenario "${only}"; one of ${SCENARIOS.join(", ")}`)
+const unknown = only?.find((name) => !SCENARIOS.includes(name))
+if (unknown) {
+  console.error(`unknown scenario "${unknown}"; one of ${SCENARIOS.join(", ")}`)
   process.exit(2)
 }
 
@@ -252,7 +261,8 @@ async function startEditor(app, home, hub = null) {
       HOME: home,
       DESIGNLAYER_DESK_LABEL: "",
       DESIGNLAYER_CHOOSER_URL: hub ? hub.url : "",
-      DESIGNLAYER_MCP_TOKEN: hub ? hub.token : "",
+      // Its own token, bound to its folder, as an editor the screen starts gets.
+      DESIGNLAYER_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: app.site }) : "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -545,11 +555,14 @@ async function startHost() {
         ? `<script src="/sdk.js"></script><script>(${sdkHostScript.toString()})(${JSON.stringify(options)})</script>`
         : `<script>(${hostScript.toString()})(${JSON.stringify(options)})</script>`
       pages.set(id, `<!doctype html>
-<html><head><meta charset="utf-8"><title>mcp-app-e2e host</title>
+<html class="${options.context?.theme === "light" ? "light" : ""}"><head><meta charset="utf-8"><title>mcp-app-e2e host</title>
 <style>
   html, body { height: 100%; margin: 0; background: #0b0b0c; color: #ddd; font: 13px system-ui; }
   body { display: grid; grid-template-columns: 360px 1fr; }
   #chat { padding: 16px; border-right: 1px solid #222; overflow: auto; }
+  /* The host in the theme it tells the view, so a picture shows the pair. */
+  html.light, html.light body { background: #fff; color: #222; }
+  html.light #chat { border-right-color: #ddd; }
   #pane { min-width: 0; min-height: 0; overflow: auto; }
   #panel { display: block; width: 100%; height: ${height}; border: 0; }
 </style></head>
@@ -686,7 +699,7 @@ async function snap(page, name) {
 }
 
 async function run(name, body) {
-  if (only && only !== name) return
+  if (only && !only.includes(name)) return
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   const problems = []
@@ -786,15 +799,73 @@ async function main() {
     return `editor ready in the panel after ${ready} ms`
   })
 
-  await run("narrow", async (page) => {
+  await run("narrow", async (page, context) => {
     // A side panel, not a window. Antigravity's is 620px on a 1512px screen,
     // and at that width a bar centred on the window reaches under the
     // inspector unless it is clamped. The clamp once ran only on the bar's
     // first box, which is empty, and lost that race on most loads.
     const PANE = 620
+    /*
+     * Judged on what is PAINTED, every frame from the first.
+     *
+     * The bar is clamped by a ResizeObserver, which the browser runs after a
+     * frame's layout and before its paint. A read from outside lands between
+     * tasks, and one that lands after the bar gained its width but before that
+     * frame's observers ran sees the unclamped stylesheet position, which is
+     * never drawn. This check used to read the first box that had controls and
+     * failed on exactly that: whenever the editor booted fast enough (a warm
+     * editor, after an earlier scenario) the read fell inside the one frame.
+     *
+     * The sample is taken INSIDE the rendering step, from an observer that is
+     * the last one the browser calls before it paints. A task queued from
+     * requestAnimationFrame looked equivalent and was not: any task that ran
+     * before it saw a layout no frame had drawn. The toolbar is filled in such
+     * a task (it installs after `await hydrated` in `src/index.ts`, which can
+     * resolve after the root is shown), so on a loaded machine about one boot
+     * in five sampled the filled bar at the stylesheet spot, a frame before its
+     * first observer report clamped it and before it was ever painted. A new
+     * observer is made every frame because observers are called in the order
+     * they were made: a fresh one comes after the bar's own, so it reads the
+     * box that frame paints. Its first report of `<html>` always arrives, so
+     * no element of ours is put into the editor's document.
+     */
+    await context.addInitScript(() => {
+      if (window.top === window) return
+      const painted = { frames: 0, under: [] }
+      window.__barFrames = painted
+      const sample = () => {
+        const bar = document.querySelector(".de-toolbar")
+        if (!bar || !bar.querySelector("button")) return
+        const rect = bar.getBoundingClientRect()
+        if (!rect.width) return
+        painted.frames += 1
+        const style = document.documentElement.style
+        const left = parseFloat(style.getPropertyValue("--de-bar-left")) || 0
+        const right = parseFloat(style.getPropertyValue("--de-bar-right")) || 0
+        if (rect.left >= left && rect.right <= window.innerWidth - right) return
+        const shown = getComputedStyle(bar)
+        if (painted.under.length < 5) {
+          painted.under.push({
+            bar: [Math.round(rect.left), Math.round(rect.right)],
+            inspector: window.innerWidth - right,
+            opacity: Number(shown.opacity),
+            visible: shown.visibility === "visible",
+          })
+        }
+      }
+      let last = null
+      const tick = () => {
+        last?.disconnect()
+        last = new ResizeObserver(sample)
+        last.observe(document.documentElement)
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
     await page.setViewportSize({ width: 360 + PANE, height: 900 })
     await open(page)
     const seen = []
+    let frames = 0
     for (let load = 0; load < 3; load += 1) {
       const { view, inner } = await framesOf(page, editor)
       await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
@@ -821,10 +892,21 @@ async function main() {
             right: parseFloat(style.getPropertyValue("--de-right")) || 0,
             bar: [Math.round(rect.left), Math.round(rect.right)],
             controls: bar.querySelectorAll("button").length,
+            // Fully faded in: the editor's arrival is over, so the box is the
+            // settled one and the press test below hits what a designer would.
+            shown: getComputedStyle(bar).opacity === "1",
+            painted: window.__barFrames ?? null,
             covered,
           }
         })
-      const state = await until(read, (now) => now.controls > 0 && now.bar[1] > now.bar[0], "the toolbar never drew")
+      const state = await until(read, (now) => now.controls > 0 && now.bar[1] > now.bar[0] && now.shown, "the toolbar never drew")
+      if (!state.painted?.frames) throw new Fail(`load ${load + 1}: no painted frame of the toolbar was seen`)
+      if (state.painted.under.length) {
+        const [first] = state.painted.under
+        throw new Fail(
+          `load ${load + 1}: a painted frame had the toolbar at ${first.bar.join("–")} with the inspector at ${first.inspector} (opacity ${first.opacity}; ${state.painted.under.length} such frames)`
+        )
+      }
       if (state.window !== PANE) throw new Fail(`the panel is ${state.window}px wide, not ${PANE}`)
       if (state.left !== 0 || state.right <= 0) throw new Fail(`a narrow panel opens with panels ${state.left}/${state.right}`)
       if (state.bar[0] < 0 || state.bar[1] > state.window - state.right) {
@@ -832,6 +914,59 @@ async function main() {
       }
       if (state.covered.length) throw new Fail(`load ${load + 1}: toolbar controls behind a panel: ${state.covered.join(", ")}`)
       seen.push(state.bar.join("–"))
+      frames += state.painted.frames
+      /*
+       * The inspector's tabs, at the 236px a 620px panel leaves it (its 0.38
+       * share). The strip used to scroll, and here it showed "Design systen":
+       * cut mid-word at the strip's edge, with nothing to say more was there.
+       * Each tab must sit inside the strip with its whole name, the strip must
+       * not overflow, and with a two-digit count on Changes the only label
+       * allowed to give way is Design system's, and only to an ellipsis. The
+       * count is set on the attribute the stylesheet draws it from, so the box
+       * is the one a real count of 12 lays out; it is put back after.
+       */
+      const tabsRead = () =>
+        inner.evaluate(() => {
+          const strip = document.querySelector(".de-panel--right .de-tabs")
+          const panel = document.querySelector(".de-panel--right")
+          if (!strip || !panel) return null
+          const edge = strip.getBoundingClientRect()
+          return {
+            inspector: Math.round(panel.getBoundingClientRect().width),
+            strip: [strip.scrollWidth, strip.clientWidth],
+            tabs: Array.from(strip.querySelectorAll(".de-tab")).map((tab) => {
+              const box = tab.getBoundingClientRect()
+              const label = tab.querySelector(".de-tab-label") ?? tab
+              return {
+                name: tab.textContent.trim(),
+                inside: box.width > 0 && box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5,
+                whole: label.scrollWidth <= label.clientWidth && tab.scrollWidth <= tab.clientWidth,
+                ellipsis: getComputedStyle(label).textOverflow === "ellipsis",
+              }
+            }),
+          }
+        })
+      const settled = (now) => now && now.tabs.length === 3 && Math.abs(now.inspector - Math.round(PANE * 0.38)) <= 1
+      const strip = await until(tabsRead, settled, `load ${load + 1}: the inspector never settled at ${Math.round(PANE * 0.38)}px`)
+      const cut = strip.tabs.filter((tab) => !tab.inside || !tab.whole).map((tab) => tab.name)
+      if (cut.length || strip.strip[0] > strip.strip[1]) {
+        throw new Fail(`load ${load + 1}: at a ${strip.inspector}px inspector the tab strip measures ${strip.strip.join("/")} and cuts ${cut.join(", ") || "nothing"}`)
+      }
+      await inner.evaluate(() => {
+        document.querySelector(".de-panel--right #de-tab-annotations").dataset.deCount = "12"
+      })
+      await sleep(100)
+      const counted = await tabsRead()
+      await inner.evaluate(() => {
+        delete document.querySelector(".de-panel--right #de-tab-annotations").dataset.deCount
+      })
+      const lost = counted.tabs.filter((tab) =>
+        !tab.inside || (!tab.whole && (tab.name !== "Design system" || !tab.ellipsis))
+      ).map((tab) => tab.name)
+      if (lost.length || counted.strip[0] > counted.strip[1]) {
+        throw new Fail(`load ${load + 1}: with a count of 12 the tab strip measures ${counted.strip.join("/")} and cuts ${lost.join(", ")}`)
+      }
+      if (load === 0) await snap(page, "narrow-load-1")
       if (load < 2) {
         // The same document again, as a page that reloads itself does.
         await inner.evaluate(() => {
@@ -840,7 +975,78 @@ async function main() {
         })
       }
     }
-    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads`
+    return `toolbar at ${seen[0]} of ${PANE}px, clear of the inspector on ${seen.length} loads and in all ${frames} painted frames; the three tabs whole at a ${Math.round(PANE * 0.38)}px inspector`
+  })
+
+  await run("light-host", async (page) => {
+    // Journey (c): a light agent's panel opened with a dark inspector and
+    // toolbar until the designer pressed the theme button.
+    const PANE = 620
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 360 + PANE, height: 900 })
+    await open(page, { options: { context: { theme: "light" } } })
+    let { view, inner } = await framesOf(page, editor)
+    await booted(inner)
+    await bridgeOpen(view)
+    const themeOf = (frame) => frame.evaluate(() => document.documentElement.getAttribute("data-de-theme"))
+    const button = (frame) => frame.locator('[data-designlayer] .de-toolbar button[aria-label^="Switch to"]')
+    await until(() => themeOf(inner), (theme) => theme === "light", "the editor stayed dark in a light host")
+    const offered = await button(inner).getAttribute("aria-label")
+    if (offered !== "Switch to dark mode") throw new Fail(`in light, the theme button offers "${offered}"`)
+    const stored = await inner.evaluate(() => [localStorage.getItem("designlayer:theme"), localStorage.getItem("designlayer:theme:panel")])
+    if (stored.some((value) => value !== null)) throw new Fail(`following the host stored a choice (${stored.join(", ")})`)
+    await sleep(700)
+    await snap(page, "light-host-load-1")
+    // Journey (c), item 4, in the same panel: Escape twice after a selection
+    // clears it and leaves the editor up, where the second press used to hide it.
+    await inner.locator("#lede").click()
+    await until(() => inner.evaluate(() => document.querySelector(".de-announcer")?.textContent ?? ""), (text) => /selected/i.test(text), "a click on the canvas selected nothing")
+    for (let press = 0; press < 2; press += 1) {
+      await page.keyboard.press("Escape")
+      await sleep(300)
+    }
+    const hiddenNow = await inner.evaluate(() => document.documentElement.classList.contains("designlayer-chrome-hidden"))
+    if (hiddenNow) throw new Fail("a second Escape hid the editor")
+    await snap(page, "light-host-escape-twice")
+    // The inspector at its 260px default, in a panel wide enough to give it that.
+    await page.setViewportSize({ width: 360 + 1000, height: 900 })
+    await until(
+      () => inner.evaluate(() => Math.round(document.querySelector(".de-panel--right")?.getBoundingClientRect().width ?? 0)),
+      (width) => width === 260,
+      "the inspector did not settle at 260px in a wide panel"
+    )
+    await sleep(400)
+    await snap(page, "light-host-inspector-260")
+    await page.setViewportSize({ width: 360 + PANE, height: 900 })
+    // The host's own switch, both ways.
+    await page.evaluate(() => window.__host.contextChanged({ theme: "dark" }))
+    await until(() => themeOf(inner), (theme) => theme === "dark", "the editor did not follow the host to dark")
+    await page.evaluate(() => window.__host.contextChanged({ theme: "light" }))
+    await until(() => themeOf(inner), (theme) => theme === "light", "the editor did not follow the host back to light")
+    // A press is a choice: it wins over the host, and over a reload.
+    await button(inner).click()
+    await until(() => themeOf(inner), (theme) => theme === "dark", "the theme button did not switch to dark")
+    await page.evaluate(() => window.__host.contextChanged({ theme: "light" }))
+    await sleep(500)
+    if ((await themeOf(inner)) !== "dark") throw new Fail("the host's theme overrode the designer's choice")
+    // The panel keeps its own choice; a browser tab's stays its own (round 6 review M3).
+    const kept = await inner.evaluate(() => [localStorage.getItem("designlayer:theme:panel"), localStorage.getItem("designlayer:theme")])
+    if (kept[0] !== "dark" || kept[1] !== null) throw new Fail(`a press in the panel was kept as ${kept.join(" / ")}, not for the panel alone`)
+    await inner.evaluate(() => {
+      window.__before = true
+      window.location.reload()
+    })
+    ;({ view, inner } = await framesOf(page, editor))
+    await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
+      throw new Fail("the editor did not boot after the reload")
+    })
+    await bridgeOpen(view)
+    await sleep(700)
+    if ((await themeOf(inner)) !== "dark") throw new Fail("after a reload the host's theme beat the designer's stored choice")
+    await page.setViewportSize({ width: 360 + 1000, height: 900 })
+    await sleep(600)
+    await snap(page, "light-host-chosen-dark-260")
+    return "light with no press, followed the host both ways, and a press of the theme button won over the host and a reload"
   })
 
   await run("late-host", async (page) => {
@@ -942,11 +1148,16 @@ async function main() {
     if (!text.includes(`**URL:** http://localhost:${app.port}`)) throw new Fail("the brief does not name the app by its own address")
     if (message._meta) throw new Fail("a send for the current chat asked for a new one")
     await until(() => toastsIn(inner), (toasts) => toasts.some((toast) => toast.includes("Sent to the current chat.")), "the editor did not say where the send went")
-    // The record on disk, and nothing left for a waiting agent.
+    // The record on disk, and nothing left for a waiting agent: the chat's
+    // send is registered as "taken" (so the agent in that chat can resolve
+    // it, and the page can show it settle), never queued as pending.
     const requests = path.join(app.site, ".local", "designlayer", "requests")
     await until(() => (fs.existsSync(requests) ? fs.readdirSync(requests) : []), (files) => files.length === 1, "the send left no record on disk")
-    const queued = JSON.parse((await client.call("list_changes", { status: "all" })).content[0].text)
+    const queued = JSON.parse((await client.call("list_changes", {})).content[0].text)
     if (queued.count !== 0) throw new Fail(`the chat's send was also queued for wait_for_change (${queued.count})`)
+    const all = JSON.parse((await client.call("list_changes", { status: "all" })).content[0].text)
+    if (all.count !== 1 || all.changes[0].status !== "taken") throw new Fail(`the chat's send was not registered as taken (${JSON.stringify(all.changes.map((c) => c.status))})`)
+    if (!text.includes(`This is DesignLayer change ${all.changes[0].id}`)) throw new Fail("the chat message does not name the change id to resolve")
     await until(
       () => inner.locator(".de-ann-actions .de-button--primary").textContent(),
       (label) => label === "Nothing new to send",

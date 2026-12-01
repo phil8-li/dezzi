@@ -1,0 +1,414 @@
+/**
+ * The agent's work shows on the pins (roadmap wave 3, K1), and another surface
+ * can open the composer on an element (K3).
+ *
+ * A pin reads the state its row shows (`rowView`, the one reader), in three
+ * looks and no more: open (unsent, Sent, Not applied, Rejected, Stopped,
+ * Undone), working (one turning arc, still under reduced motion, no colour
+ * change) and finished (Done, Adapted: a neutral disc with a check). Its
+ * tooltip and name add the row's state sentence. A click and the hover link
+ * between pin and row do what they always did.
+ *
+ * `designlayer:annotation-compose` with `{ element }` opens the composer on
+ * that element exactly as a click in Notes mode would, with no mode change.
+ *
+ * Usage: node test/pins-cases.mjs
+ */
+
+import assert from "node:assert/strict"
+import { JSDOM } from "jsdom"
+
+import { PACKAGE_DIR } from "./host.mjs"
+
+const MARKUP = `<!doctype html><html><body><main id="app">
+  <button class="btn" type="button">Save</button>
+  <p id="lede" class="lede">Orders and invoices now live in one workspace.</p>
+  <span id="tag" class="tag">New</span>
+</main></body></html>`
+
+const dom = new JSDOM(MARKUP, { pretendToBeVisual: true, url: "http://localhost/" })
+const { window } = dom
+
+/** The hit stack a gesture sees; jsdom has no `elementsFromPoint` of its own. */
+window.document.elementsFromPoint = () => window.__stack ?? []
+
+/**
+ * Every element at its own corner, so pins on different elements cannot share
+ * a coordinate by accident and the collision case measures the fan-out alone.
+ */
+const CORNERS = new Map()
+window.Element.prototype.getBoundingClientRect = function box() {
+  const [left, top] = CORNERS.get(this) ?? [0, 0]
+  return { x: left, y: top, left, top, right: left + 120, bottom: top + 40, width: 120, height: 40 }
+}
+globalThis.DOMMatrixReadOnly = class {
+  constructor() {
+    this.m41 = 0
+    this.m42 = 0
+  }
+}
+for (const key of [
+  "window", "document", "navigator", "Node", "Element", "HTMLElement", "SVGElement",
+  "SVGSVGElement", "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "PointerEvent",
+  "getComputedStyle",
+]) {
+  Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+}
+// A frame is a macrotask here, so a settle is a known number of ticks.
+globalThis.requestAnimationFrame = (fn) => setTimeout(() => fn(0), 0)
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id)
+window.requestAnimationFrame = globalThis.requestAnimationFrame
+window.cancelAnimationFrame = globalThis.cancelAnimationFrame
+globalThis.fetch = async () => {
+  throw new Error("no server in this harness")
+}
+
+const { build } = await import("esbuild")
+const bundled = await build({
+  stdin: {
+    contents: `
+      export { installAnnotations } from "./src/annotations/canvas"
+      export { addAnnotation, annotations, markNotesSent, resetAnnotationsForTest } from "./src/annotations/store"
+      export { edits, markEditsSent, setLanding, resetJournalForTest } from "./src/annotations/journal"
+      export { setChangeStateForTest, resetChangeStatesForTest, noteStopAsked } from "./src/annotations/change-state"
+      export { pinNote } from "./src/annotations/actions"
+      export { outboxNumbers } from "./src/annotations/output"
+      export { undo, resetHistory } from "./src/core/history"
+      export { createWriter } from "./src/core/writer"
+      export { createContext } from "./src/core/context"
+      export { getState, setState, elementKey } from "./src/core/store"
+      export { annotationsCss } from "./src/core/css/annotations"
+    `,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  logLevel: "silent",
+})
+const editor = await import(
+  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
+)
+
+/**
+ * A frozen clock, installed after the build. The outbox orders notes and edits
+ * by `createdAt`, and at millisecond resolution two items made in one task tie
+ * — a numbering test that cannot fail. `tick()` is how a case says time passed.
+ */
+const RealDate = Date
+let clock = RealDate.parse("2026-03-01T09:00:00.000Z")
+globalThis.Date = class extends RealDate {
+  constructor(...args) {
+    super(...(args.length ? args : [clock]))
+  }
+  static now() {
+    return clock
+  }
+}
+const tick = (ms = 1000) => {
+  clock += ms
+}
+
+const settle = async () => {
+  for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+let passed = 0
+let failed = 0
+async function check(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`  FAIL ${name}\n       ${error.message}`)
+  }
+}
+
+// ── The editor ─────────────────────────────────────────────────────────────
+
+/** Just enough vendor store for the writer to queue a style and undo it. */
+const bridge = {
+  store: {
+    setActiveTool() {},
+    onStateChange() {},
+    getCanvasTransform: () => ({ x: 0, y: 0, scale: 1 }),
+    viewportToPage: (x, y) => ({ x, y }),
+    pageToViewport: (x, y) => ({ x, y }),
+  },
+  elementInfo: () => null,
+  async elementSourceAsync() {
+    return null
+  },
+  async discoverFile() {
+    return null
+  },
+  send() {},
+  subscribe: () => () => {},
+  toast() {},
+}
+
+const slots = {
+  overlay: window.document.createElement("div"),
+  toolbar: window.document.createElement("div"),
+  left: window.document.createElement("div"),
+  right: window.document.createElement("div"),
+}
+for (const slot of Object.values(slots)) {
+  slot.setAttribute("data-designlayer", "")
+  window.document.body.append(slot)
+}
+const context = editor.createContext(bridge, slots)
+editor.installAnnotations(context)
+const writer = editor.createWriter(bridge)
+const layer = slots.overlay.querySelector(".de-ann-layer")
+
+const $ = (selector) => window.document.querySelector(selector)
+const button = $(".btn")
+const lede = $("#lede")
+const tag = $("#tag")
+CORNERS.set(button, [10, 10])
+CORNERS.set(lede, [10, 100])
+CORNERS.set(tag, [10, 200])
+
+function reset() {
+  editor.resetChangeStatesForTest()
+  editor.resetAnnotationsForTest()
+  editor.resetJournalForTest()
+  editor.resetHistory()
+  editor.setState({ selection: [], annotating: false })
+  window.localStorage.clear()
+  // The writer paints inline styles and a reset journal does not take them
+  // back: a second "opacity: 0.5" on an element still at 0.5 is no edit at all.
+  for (const element of [button, lede, tag]) element.removeAttribute("style")
+}
+
+/** The painted pins, in the order the pool drew them. */
+const pins = () =>
+  Array.from(layer.querySelectorAll(".de-ann-marker")).filter((pin) => pin.style.display !== "none")
+
+/** A note through the real gesture: annotate mode, click, type, Save. */
+function noteOn(element, comment) {
+  editor.setState({ annotating: true })
+  window.__stack = [element]
+  const fire = (type) =>
+    element.dispatchEvent(
+      new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 30, clientY: 30 })
+    )
+  fire("pointerdown")
+  fire("pointerup")
+  const box = window.document.querySelector(".de-ann-composer")
+  assert.ok(box, "no composer opened for the note")
+  box.querySelector("textarea").value = comment
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Save note")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  editor.setState({ annotating: false })
+}
+
+/** An edit through the writer, so it is on the timeline exactly as a control's is. */
+function editOn(element, property, value) {
+  writer.applyStyles(
+    {
+      element,
+      tagName: element.tagName.toLowerCase(),
+      componentName: "Fixture",
+      source: null,
+      key: editor.elementKey(element, "Fixture", 0),
+    },
+    [{ property, value }],
+    `Set ${property}`
+  )
+}
+
+
+const CHANGE = "chg-pins-1"
+
+/** A note on `element`, filed straight in the store and sent in CHANGE as item `number`. */
+function sentNote(element, comment, number = 1) {
+  const note = editor.addAnnotation({
+    kind: "element",
+    comment,
+    url: window.location.href,
+    rect: { x: 0, y: 0, width: 10, height: 10 },
+    target: null,
+    selectedText: null,
+    element,
+  })
+  editor.markNotesSent([note.id], new Date().toISOString(), CHANGE, undefined, new Map([[note.id, number]]))
+  return note
+}
+
+const pinFor = (id) => pins().find((pin) => pin.dataset.item === id)
+
+console.log("\nThree looks, read off the row's state")
+
+await check("an unsent and a Sent pin keep today's look: no state mark, the number", async () => {
+  reset()
+  noteOn(button, "Tighter gap")
+  await settle()
+  const [open] = pins()
+  assert.equal(open.dataset.dePin, undefined)
+  assert.equal(open.textContent, "1")
+  const note = sentNote(lede, "Bigger title", 2)
+  editor.setChangeStateForTest({ id: CHANGE, state: "sent" })
+  await settle()
+  const sent = pinFor(note.id)
+  assert.equal(sent.dataset.dePin, undefined, "Sent is not work in progress: no agent has it yet")
+  assert.equal(sent.textContent, "2")
+})
+
+await check("a Working row's pin takes the working look, number and fill unchanged", async () => {
+  reset()
+  const note = sentNote(button, "Tighter gap")
+  editor.setChangeStateForTest({ id: CHANGE, state: "working" })
+  await settle()
+  const pin = pinFor(note.id)
+  assert.equal(pin.dataset.dePin, "working")
+  assert.equal(pin.textContent, "1", "the working pin lost its number")
+  assert.match(pin.title, /^Tighter gap\. Working\. Your agent has it\.$/)
+})
+
+await check("a Done row's pin is finished: a check in place of the number, the number kept in its name", async () => {
+  reset()
+  const note = sentNote(button, "Raise the card padding")
+  editor.setChangeStateForTest({ id: CHANGE, state: "done", summary: "Raised the card padding." })
+  await settle()
+  const pin = pinFor(note.id)
+  assert.equal(pin.dataset.dePin, "finished")
+  assert.equal(pin.textContent, "", "a finished pin still prints its number")
+  assert.ok(pin.querySelector("svg"), "a finished pin shows no check")
+  assert.equal(pin.title, "Raise the card padding. Done. Raised the card padding.")
+  assert.equal(pin.getAttribute("aria-label"), "Note 1: Raise the card padding. Done. Raised the card padding.")
+})
+
+await check("an Adapted edit's pin is finished; Not applied stays open", async () => {
+  reset()
+  editOn(lede, "opacity", "0.5")
+  editOn(tag, "opacity", "0.4")
+  const [adapted, missing] = editor.edits()
+  editor.markEditsSent([adapted.id, missing.id], new Date().toISOString(), CHANGE, new Map([[adapted.id, 1], [missing.id, 2]]))
+  editor.setChangeStateForTest({ id: CHANGE, state: "done" })
+  editor.setLanding(adapted.id, { kind: "adapted", now: "0.6", changeId: CHANGE })
+  editor.setLanding(missing.id, { kind: "missing", now: "1", changeId: CHANGE })
+  await settle()
+  assert.equal(pinFor(adapted.id).dataset.dePin, "finished")
+  assert.match(pinFor(adapted.id).title, /Adapted\. Now 60%\. You set 50%\./)
+  assert.equal(pinFor(missing.id).dataset.dePin, undefined, "Not applied still asks for the designer")
+  assert.equal(pinFor(missing.id).textContent, "2")
+})
+
+await check("Rejected and Stopped rows keep the open pin", async () => {
+  reset()
+  const rejected = sentNote(button, "Make it red")
+  editor.setChangeStateForTest({ id: CHANGE, state: "rejected", summary: "Red fails contrast." })
+  await settle()
+  assert.equal(pinFor(rejected.id).dataset.dePin, undefined)
+  assert.match(pinFor(rejected.id).title, /Rejected\. Red fails contrast\./)
+  editor.resetChangeStatesForTest()
+  editor.setChangeStateForTest({
+    id: CHANGE,
+    state: "rejected",
+    run: { id: "run_1", agentId: "agy", agentName: "Antigravity", state: "failed", message: "The agent quit.", activity: null, startedAt: 1, endedAt: 2, permissions: [], files: [], undo: "none", undoReason: null },
+  })
+  await settle()
+  assert.equal(pinFor(rejected.id).dataset.dePin, undefined, "a stopped run is not finished work")
+  assert.match(pinFor(rejected.id).title, /Stopped\./)
+})
+
+await check("a pin follows its row as the change moves, and back to its number when sent again", async () => {
+  reset()
+  const note = sentNote(button, "Tighter gap")
+  editor.setChangeStateForTest({ id: CHANGE, state: "working" })
+  await settle()
+  assert.equal(pinFor(note.id).dataset.dePin, "working")
+  editor.setChangeStateForTest({ id: CHANGE, state: "done" })
+  await settle()
+  assert.equal(pinFor(note.id).dataset.dePin, "finished")
+  // Sent again in a new change that is in flight: open work, the number back.
+  editor.markNotesSent([note.id], new Date().toISOString(), "chg-pins-2", undefined, new Map([[note.id, 1]]))
+  editor.setChangeStateForTest({ id: "chg-pins-2", state: "sent" })
+  await settle()
+  assert.equal(pinFor(note.id).dataset.dePin, undefined)
+  assert.equal(pinFor(note.id).textContent, "1")
+})
+
+await check("a finished note pin still reopens its composer, and still lights its row", async () => {
+  reset()
+  const note = sentNote(button, "Raise the card padding")
+  editor.setChangeStateForTest({ id: CHANGE, state: "done" })
+  await settle()
+  const pin = pinFor(note.id)
+  const heard = []
+  const listen = (event) => heard.push(event.detail.id)
+  window.addEventListener("designlayer:marker-hover", listen)
+  pin.dispatchEvent(new window.PointerEvent("pointerenter"))
+  pin.dispatchEvent(new window.PointerEvent("pointerleave"))
+  window.removeEventListener("designlayer:marker-hover", listen)
+  assert.deepEqual(heard, [note.id, null])
+  pin.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  const box = window.document.querySelector(".de-ann-composer")
+  assert.ok(box, "a finished pin no longer reopens its note")
+  assert.equal(box.querySelector("textarea").value, "Raise the card padding")
+  box.querySelector("textarea").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+})
+
+console.log("\nThe looks, as the stylesheet draws them")
+
+await check("working is one turning arc on the pin, which reduced motion stops but keeps; finished is its own fill", () => {
+  const css = editor.annotationsCss
+  const working = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(css)
+  assert.ok(working, "no working mark on the pin")
+  assert.match(working[1], /animation:[^;]*infinite/)
+  // An arc, not a fill: its paint is rings with a clear middle (the disc
+  // shows through), cut to a quarter by a mask.
+  assert.doesNotMatch(working[1], /background-color:/, "the working mark paints a fill")
+  assert.match(working[1], /background:\s*radial-gradient\(circle closest-side, transparent [\d.]+px/, "the working mark paints a fill")
+  assert.match(working[1], /\bmask:\s*conic-gradient\(from -45deg, #000 0 90deg, transparent 90deg\)/, "the working mark is a whole ring, not an arc")
+  const reduce = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"))
+  const still = /\.de-ann-marker\[data-de-pin="working"\]::after\s*\{([^}]*)\}/.exec(reduce)
+  assert.ok(still, "reduced motion has no rule for the working arc")
+  assert.match(still[1], /animation:\s*none/, "the arc still turns under reduced motion")
+  assert.doesNotMatch(still[1], /content:\s*none/, "reduced motion erased the arc, so a Working pin looks open")
+  // Working changes no colour on the disc itself.
+  assert.doesNotMatch(css, /\.de-ann-marker\[data-de-pin="working"\]\s*\{/)
+  const finished = /\.de-ann-marker\[data-de-pin="finished"\]\s*\{([^}]*)\}/.exec(css)
+  assert.ok(finished, "no finished look")
+  assert.match(finished[1], /background:/)
+})
+
+console.log("\nA note from another surface (designlayer:annotation-compose)")
+
+await check("the event opens the composer on the element, with no mode change, and saves a note on it", async () => {
+  reset()
+  assert.equal(editor.getState().annotating, false)
+  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: { element: lede } }))
+  const box = window.document.querySelector(".de-ann-composer")
+  assert.ok(box, "no composer opened")
+  assert.equal(editor.getState().annotating, false, "the event turned Notes mode on")
+  box.querySelector("textarea").value = "Shorter lede"
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Save note")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  const [note] = editor.annotations()
+  assert.equal(note?.comment, "Shorter lede")
+  assert.equal(note.kind, "element")
+  assert.equal(note.target?.id, "lede", "the note is not about the element the event named")
+  assert.equal(note.element, lede)
+  // A step on the one timeline, as a click's note is.
+  assert.equal(editor.undo(), "Pin note")
+})
+
+await check("an event without a live element opens nothing", async () => {
+  reset()
+  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: {} }))
+  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: { element: window.document.createElement("div") } }))
+  assert.equal(window.document.querySelector(".de-ann-composer"), null)
+})
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed ? 1 : 0)
