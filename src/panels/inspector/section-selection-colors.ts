@@ -353,6 +353,9 @@ export const selectionColorsSection: InspectorSection = (context) => {
   const groups = collectSelectionColors(picked.map((entry) => entry.element))
   // Figma adds nothing for one plain rectangle: its single colour is the Fill row.
   if (!groups.length || (groups.length < 2 && picked.length < 2)) return null
+  // One element whose every colour is its own: Fill and Stroke already show each.
+  const only = picked.length === 1 ? picked[0].element : null
+  if (only && groups.every((group) => group.members.every((member) => member.element === only))) return null
 
   const body = el("div", { class: "de-stack" }, groups.map((group, index) => colorRow(context, group, index)))
   // Folded above four colours until the user presses the header; `section()`
