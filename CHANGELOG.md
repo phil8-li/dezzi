@@ -14,6 +14,29 @@ release announcement.
 
 ### Added
 
+- Draw in Notes mode. A drag draws a pen line (circle, underline, point), the
+  strokes add up in one composer, and **Save** files them as one note on the
+  element they mark; ⌘Z in the composer takes back the last stroke. The brief
+  says what the drawing marks under a new `**Sketch:**` label (circles button
+  "Start trial", draws an arrow from h2 "Pro" to it), each with the element's
+  path, and the row's tooltip and the pin's title say it too. The pen and the anchor fit are ported from Scootch (MIT), credited in
+  `THIRD_PARTY_NOTICES.md`. See [docs/using.md](docs/using.md#where-a-change-ends-up).
+- Hold **Space** in Inspect or Notes to use the app; let go to go back to the
+  mode you were in. No H-then-V round trip, and the Design tab stays where it
+  was.
+- The Design tab shows when a value is a typed copy of a design token: the raw
+  value turns amber and the token's hexagon shows beside it, with the token's
+  name in the tooltip. Two presses (the field or the hexagon, then Enter) bind
+  the token. Fill and Selection colors agree. Zero and resets never count, and
+  only an inline value or an arbitrary class (`p-[16px]`) is read as typed.
+- The "Copied the MCP address" toast has a **Copy prompt** action that copies a
+  sentence to paste into an agent's chat: add the address as a remote MCP
+  server named designlayer and loop on `wait_for_change`.
+- The README has a setup prompt to paste into a coding agent, and
+  `plugin/skills/designlayer/design-options.md` teaches an agent to publish
+  design options; the empty **Design options** tab says to ask your agent. An
+  option published without a label shows its key as words ("hoverPreset" reads
+  "Hover preset").
 - The Mac app can open in an Electron window instead of the Chrome app:
   `node desktop/mac/install.mjs --electron` downloads Electron 35.7.5, checks
   its SHA-256, and builds `/Applications/DesignLayer.app` (or `~/Applications/DesignLayer.app`
@@ -87,8 +110,8 @@ release announcement.
   real browser against a Vite + React app, with a fake agent or a real one, in
   a tab and in an agent panel), `tools/agent-run-smoke.mjs`,
   `tools/focus-e2e.mjs`, `tools/start-screen-shots.mjs`, `tools/desk-shots.mjs`,
-  `tools/source-locate-e2e.mjs`, `tools/roundtrip-bench.mjs` (times a set of
-  notes from send to code on several routes) and `tools/acp-smoke.mjs`.
+  `tools/source-locate-e2e.mjs` and `tools/roundtrip-bench.mjs` (times a set of
+  notes from send to code on several routes).
 
 - DesignLayer is an MCP App (SEP-1865). In a coding agent that shows MCP apps,
   `open_design_layer` opens the editor in a panel beside the chat. **Send to
@@ -165,6 +188,42 @@ release announcement.
 
 ### Changed
 
+- The editor script every proxied page loads no longer ships source comments,
+  which took 11% off its gzip size (403 KB to 359 KB, measured before this
+  phase's features). `dist/designlayer.js` stays unminified and readable and
+  keeps esbuild's `// src/…` module markers and `@__PURE__` marks. `build.mjs` removes them with a tokenizer, never a pattern, and
+  fails the build if the result's tokens differ from esbuild's. The toaster and
+  token module are unchanged. The prose stays in `src/`.
+- Dragging a padding or a gap on the canvas snaps to a nearby spacing token
+  when the project has a scale of three or more; the badge and the note name
+  the token, and ⌘ (Ctrl elsewhere) drags by any pixel. Any selected box shows
+  padding handles, text in a flex row counts for its gaps, and a gap band is the
+  gap's own size.
+- A drag in Notes mode draws instead of a dashed box; region notes stored
+  before still load and print as Area selection. The Notes key's description
+  says "drag to draw".
+- A press on the page in Notes mode lets go of keyboard focus on an editor
+  control, as Inspect does, so Space and Delete no longer press the toolbar
+  button clicked before it.
+- A note records the canvas width it was written at, and the brief gives it the
+  same "Made at 390px wide, below `md`" line an edit gets. On Angular and
+  plain-CSS apps the line names the app's own nearest `min-width` edge.
+- The brief's Viewport is the canvas between the editor's panels, the width the
+  app's breakpoints answer to; the forensic brief adds the whole window as
+  Window.
+- A Done row in the Changes tab shows the agent's own note for that item after
+  the word ("Done: Raised the card padding."), or the agent's summary when the
+  send carried that item alone. `GET /__designlayer/changes` answers how many
+  items each send carried (`items`).
+- A click on a number field's label puts the caret in the field; a scrub starts
+  after 3px of travel, so a wobble while clicking no longer files a change. A
+  field that refuses what was typed shakes once.
+- Typing `1.5rem` or `2em` in Font size, Line height or Letter spacing writes
+  the px it stands for, not 1.5px.
+- Under Auto spacing the alignment pad marks the whole row (or column) the
+  children sit on. The pad is one Tab stop; the arrow keys move the choice.
+- A raw value in a token field reads at full ink; only "—" and "Mixed" stay
+  grey.
 - Each **Send to agent** starts a new session of the agent, so every task
   begins with a clean context; an answer to the agent's question still goes on
   in the session that asked.
@@ -264,6 +323,11 @@ release announcement.
 
 ### Removed
 
+- Five glyphs no control drew (ArrowDownToLine, Ban, FlowWrap, Minimize,
+  Sparkles), the unreachable `theme.toggle` command, two uncalled functions
+  (`runOf`, `askSiblings`) with the lost-reply path only `askSiblings` used,
+  and `tools/acp-smoke.mjs`, which repeated `tools/agent-run-smoke.mjs --agent
+  cloudcode`.
 - The Code tab (Copy as code stays in the layer header), the component insert
   from the Libraries section, the routes `/source/insert`, `/source/remove` and
   `/angular/apply`, the `tailwind.version` and `app.openQuery` config keys, and
