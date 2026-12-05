@@ -649,6 +649,10 @@ check("an absolute badge with right and top inline shows R and T", () => {
   const overlay = badge()
   overlay.element.className = "inset-0"
   assert.deepEqual(offsetLetters(overlay.render()), ["L", "T"])
+  // Tailwind v4's inset shadows and rings are not insets.
+  const shadowed = badge({ right: "-8px", top: "-8px" })
+  shadowed.element.className = "inset-shadow-sm inset-ring-2"
+  assert.deepEqual(offsetLetters(shadowed.render()), ["R", "T"], "inset-shadow-* anchored a side")
 })
 
 check("with nothing authored the nearer edges are chosen", () => {

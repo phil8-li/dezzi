@@ -206,6 +206,13 @@ check("the vertical text alignment glyphs are gone", () => {
   }
 })
 
+// The Position section's Arrange row left; the keys and canvas menu draw no glyph.
+check("the Arrange glyphs are gone", () => {
+  for (const name of ["ArrangeFront", "ArrangeForward", "ArrangeBackward", "ArrangeBack"]) {
+    assert.equal(ICON_NAMES.includes(name), false, `${name} is still in the set`)
+  }
+})
+
 check("no attribute name survives in React's camelCase spelling", () => {
   const offenders = []
   for (const name of ICON_NAMES) {

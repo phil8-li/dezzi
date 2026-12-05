@@ -91,6 +91,7 @@ globalThis.getComputedStyle = (node) => {
     alignSelf: node.style?.getPropertyValue("align-self") || layout.alignSelf || "normal",
     justifySelf: node.style?.getPropertyValue("justify-self") || layout.justifySelf || "auto",
     justifyItems: layout.justifyItems ?? "normal",
+    position: layout.position ?? "static",
     getPropertyValue: (property) => extras.get(node)?.[property] ?? real.getPropertyValue(property),
   }
 }
@@ -574,6 +575,15 @@ check("a real writer records a selection's rotation as one undo step", () => {
   // `rotate` has a utility (`rotate-[20deg]`), so the edit reaches source and,
   // like any direct edit that does, says nothing.
   assert.equal(view.toasts.length, 0, view.toasts.map((entry) => entry.message).join(" | "))
+})
+
+// One element's insets place it, so a set holding one has no align row, as one
+// absolute element alone has none.
+check("a selection holding an absolute child draws no Alignment row", () => {
+  const view = scene({ count: 3 })
+  layouts.set(view.elements[1], { position: "absolute" })
+  view.render()
+  for (const label of SIX) assert.equal(view.button(label), null, `${label} drawn for an absolute child`)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
