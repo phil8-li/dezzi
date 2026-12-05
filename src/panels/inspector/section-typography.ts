@@ -150,6 +150,25 @@ function primaryFamily(fontFamily: string): string {
   return fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "")
 }
 
+const GENERIC_FAMILIES = new Set([
+  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif",
+  "ui-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong",
+])
+
+/**
+ * A typed family as a developer writes it: the name, then the generic family
+ * the element's stack ends on, so a font that fails to load still falls back
+ * to the same kind of face. A typed stack (it holds a comma) is kept as typed.
+ */
+function familyValue(typed: string, stack: string): string {
+  const name = typed.trim()
+  if (!name || name.includes(",")) return name
+  const generic = stack.split(",").pop()?.trim().replace(/^["']|["']$/g, "") ?? ""
+  if (!GENERIC_FAMILIES.has(generic) || generic === name.replace(/^["']|["']$/g, "")) return name
+  const quoted = /^["']/.test(name) || !/[\s\d]/.test(name) ? name : `"${name}"`
+  return `${quoted}, ${generic}`
+}
+
 /** `underline line-through` shows as underline: the rail holds one value. */
 function decorationOf(value: string): string {
   if (value.includes("underline")) return "underline"
@@ -227,7 +246,7 @@ export const typographySection: InspectorSection = (context) => {
     onCommit: (value) => {
       // Leaving a Mixed field empty is not a request to blank every family.
       if (family === null && !value.trim()) return
-      apply("font-family", value.trim())
+      apply("font-family", familyValue(value, computed.fontFamily))
     },
   })
   // No mark: Figma's family field carries none, so its text starts where the

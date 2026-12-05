@@ -275,6 +275,28 @@ await check("weight and size write font-weight and font-size", () => {
 })
 
 /*
+ * A typed family was written alone, dropping the stack's fallback: a font that
+ * fails to load then fell to the browser's default serif. The generic family
+ * the stack ends on stays after the typed name, as a developer writes it.
+ */
+await check("a typed font keeps the stack's generic fallback", () => {
+  const stack = { fontFamily: "ui-sans-serif, system-ui, sans-serif" }
+  const { host, writes } = mount(surface.typographySection, { tag: "p", text: "Hello", computed: stack })
+  const family = () => host.querySelector('[data-de-field="type.family"]')
+  commitField(family(), "Inter")
+  assert.deepEqual(writes.at(-1), ["font-family", "Inter, sans-serif"])
+  commitField(family(), "Open Sans")
+  assert.deepEqual(writes.at(-1), ["font-family", '"Open Sans", sans-serif'], "a name with a space is not quoted")
+  commitField(family(), "Inter, serif")
+  assert.deepEqual(writes.at(-1), ["font-family", "Inter, serif"], "a typed stack was not kept as typed")
+  commitField(family(), "sans-serif")
+  assert.deepEqual(writes.at(-1), ["font-family", "sans-serif"], "the generic family was written twice")
+  const bare = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { fontFamily: '"Brand Face"' } })
+  commitField(bare.host.querySelector('[data-de-field="type.family"]'), "Inter")
+  assert.deepEqual(bare.writes.at(-1), ["font-family", "Inter"], "a stack with no generic family grew one")
+})
+
+/*
  * A typed unit was stripped, so "1.5rem" in Font size wrote 1.5px: a silent
  * wrong edit. Length fields now convert rem against the root and em against
  * what em means for the property; other units and other fields are as before.
