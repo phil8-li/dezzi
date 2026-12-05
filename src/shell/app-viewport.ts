@@ -58,9 +58,10 @@
  * two more companions move a fixed layer's `top` and take its percentage
  * heights of the canvas. A sticky element gets only the top companion, and
  * only while it sticks against the window: the top ruler covers the window's
- * first 20px, but a box that scrolls or clips its content already sits below
- * the ruler, so every rule that makes such a box zeroes the offset for the
- * sticky boxes inside it.
+ * first 20px, but a box that scrolls or hides its overflow (`auto`, `scroll`,
+ * `hidden`, `overlay`) already sits below the ruler, so every rule that makes
+ * such a box zeroes the offset for the sticky boxes inside it; `visible` and
+ * `clip` hand the offset back.
  *
  * None of it is written until the top inset is first above zero. A session
  * that never shows the rulers gets exactly the rewrite it had before; once
@@ -223,8 +224,9 @@ const FIXED_TOP = "--de-fixed-top"
 const FIXED_HELD_Y = "--de-fixed-held-y"
 /*
  * How far below its scrollport's top a sticky box sticks: the top ruler for
- * one that sticks against the window, zero inside a box that scrolls or clips
- * its content, because that box already sits below the ruler. It INHERITS,
+ * one that sticks against the window, zero inside a box that scrolls or hides
+ * its overflow (`auto`, `scroll`, `hidden`, `overlay`), because that box
+ * already sits below the ruler; `visible` and `clip` hand it back. It INHERITS,
  * unlike every companion above: a scroll container answers for its whole
  * subtree, as it captures every sticky box inside it. `css/base.ts` gives the
  * root the ruler and pins it on the body, whose overflow is the window's.
