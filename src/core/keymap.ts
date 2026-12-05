@@ -589,6 +589,7 @@ export const POINTER_HINTS: ReadonlyArray<{ keys: string; label: string; figma: 
   { keys: "⇧ click", label: "Add to or remove from the selection", figma: "Add to selection" },
   { keys: "⌥ hover", label: "Measure to the hovered element", figma: "Measure to selection" },
   { keys: "double click", label: "Drill into the element under the pointer", figma: "Enter group" },
+  { keys: "hold Space", label: "Use the app while held", figma: "Hand tool (hold Space)" },
 ]
 
 /**

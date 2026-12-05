@@ -41,7 +41,7 @@
  */
 
 import { el, isChrome } from "../core/dom"
-import { editorOwnsInput, editorStandDownChanged } from "../core/store"
+import { editorMarksShown, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
 import { markerLayer } from "../annotations/store"
 import {
@@ -148,11 +148,12 @@ export function installLintMarkers(context: EditorContext): void {
    * Whether this layer is the one drawing right now.
    *
    * Two facts and no third: the single `MarkerLayer` value says the audit owns
-   * the canvas rather than the notes, and `editorOwnsInput` says the chrome has
+   * the canvas rather than the notes, and `editorMarksShown` says the chrome has
    * not stood down — the same guard the annotation layer applies, because an
    * editor that has handed the page back must not leave its own marks over it.
+   * A held Space lends the pointer for a second and is not a stand-down.
    */
-  const shown = (): boolean => markerLayer() === "audit" && editorOwnsInput()
+  const shown = (): boolean => markerLayer() === "audit" && editorMarksShown()
 
   /**
    * One element, one badge, worst severity wins.

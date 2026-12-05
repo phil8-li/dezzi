@@ -95,6 +95,10 @@ for (const key of [
  */
 const DESK = "http://localhost:3454"
 globalThis.__DESIGNLAYER_CONFIG__ = { deskUrl: DESK }
+// The notes lane polls its change states; there is no server in this harness.
+globalThis.fetch = async () => {
+  throw new Error("no server in this harness")
+}
 const { build } = await import("esbuild")
 const bundled = await build({
   stdin: {
@@ -105,6 +109,9 @@ const bundled = await build({
       export { installWayBack } from "./src/shell/way-back"
       export { DESK_KEY_MESSAGE, DESK_TAB_KEY_MESSAGE, DESK_FRAME_PREFIX } from "./src/shell/desk"
       export { installCanvas } from "./src/canvas/index"
+      export { installAnnotations } from "./src/annotations/canvas"
+      export { addAnnotation, resetAnnotationsForTest } from "./src/annotations/store"
+      export { installFocusModality } from "./src/core/focus"
       export * as keymap from "./src/core/keymap"
       export * as commands from "./src/core/commands"
       export * as store from "./src/core/store"
@@ -479,6 +486,10 @@ editor.installWayBack()
  * a canvas that stops cancelling, or a shell that stops checking, fails here.
  */
 editor.installCanvas(context)
+// The notes lane, for the hold's Notes half: its press, its composer, its pins.
+editor.installAnnotations(context)
+// The modality the editor's focus ring follows, which the hold reads too.
+editor.installFocusModality()
 
 /** A real dispatch, so the capture listener and its guards are in the path. */
 const type = (chord, target) => window.dispatchEvent(press(chord, target))
@@ -1023,6 +1034,359 @@ check("in interactive mode a canvas press leaves focus to the browser", () => {
   assert.equal(window.document.activeElement, button, "the editor moved focus while the app has the pointer")
   button.blur()
   context.setMode("inspecting")
+})
+
+// ── Hold Space ─────────────────────────────────────────────────────────────
+
+console.log("\nHold Space to use the app")
+
+/** One Space event, as a keyboard sends it, aimed at `target`. */
+const space = (type, target = window.document.body, init = {}) => {
+  const event = new window.KeyboardEvent(type, {
+    key: " ",
+    code: "Space",
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  })
+  target.dispatchEvent(event)
+  return event
+}
+const notesButton = () =>
+  [...toolbarSlot.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "Notes")
+/** A click with the mouse: the pointer modality first, then the focus shell.ts forces. */
+const mouseClick = (button) => {
+  button.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }))
+  button.focus()
+  button.click()
+}
+const releaseAll = () => {
+  space("keyup")
+  window.document.activeElement?.blur?.()
+}
+
+async function checkAsync(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`  FAIL ${name}\n       ${error.message}`)
+  }
+}
+
+check("a held Space in Inspect hands the app the pointer, and the release gives it back", () => {
+  context.setMode("inspecting")
+  const tab = context.getState().inspectorTab
+  const down = space("keydown")
+  assert.equal(store.editorMode(), "interactive")
+  assert.equal(context.getState().spaceHold, "inspecting")
+  assert.equal(down.defaultPrevented, true, "Space scrolled the page")
+  const repeat = space("keydown", window.document.body, { repeat: true })
+  assert.equal(repeat.defaultPrevented, true, "a repeat scrolled the page")
+  assert.equal(store.editorMode(), "interactive")
+  const up = space("keyup")
+  assert.equal(up.defaultPrevented, true, "the keyup reached a focused app button")
+  assert.equal(store.editorMode(), "inspecting")
+  assert.equal(context.getState().spaceHold, null)
+  assert.equal(context.getState().inspectorTab, tab, "the hold opened a tab")
+})
+
+check("a held Space in Notes goes back to Notes", () => {
+  context.setMode("annotating")
+  space("keydown")
+  assert.equal(store.editorMode(), "interactive")
+  space("keyup")
+  assert.equal(store.editorMode(), "annotating")
+  context.setMode("inspecting")
+})
+
+check("a repeat with no hold behind it starts nothing and keeps its default", () => {
+  context.setMode("inspecting")
+  const repeat = space("keydown", window.document.body, { repeat: true })
+  assert.equal(store.editorMode(), "inspecting")
+  assert.equal(repeat.defaultPrevented, false)
+  assert.equal(space("keyup").defaultPrevented, false)
+})
+
+check("Space with a modifier, or in Interactive, is not a hold", () => {
+  context.setMode("inspecting")
+  for (const flag of ["shiftKey", "altKey", "metaKey", "ctrlKey"]) {
+    const down = space("keydown", window.document.body, { [flag]: true })
+    assert.equal(store.editorMode(), "inspecting", `${flag} started a hold`)
+    assert.equal(down.defaultPrevented, false)
+    space("keyup")
+  }
+  context.setMode("interactive")
+  assert.equal(space("keydown").defaultPrevented, false)
+  space("keyup")
+  assert.equal(store.editorMode(), "interactive")
+  context.setMode("inspecting")
+})
+
+check("Space typed in a field is a space", () => {
+  context.setMode("inspecting")
+  const field = window.document.getElementById("field")
+  field.focus()
+  const down = space("keydown", field)
+  assert.equal(store.editorMode(), "inspecting")
+  assert.equal(down.defaultPrevented, false)
+  space("keyup", field)
+  field.blur()
+})
+
+check("a chrome control the keyboard reached keeps Space as its press", () => {
+  context.setMode("inspecting")
+  const button = chromeButton()
+  // Tab to it: a key, then the focus it moved.
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", code: "Tab", bubbles: true }))
+  button.focus()
+  const down = space("keydown", button)
+  assert.equal(store.editorMode(), "inspecting", "the hold took a keyboard user's button press")
+  assert.equal(down.defaultPrevented, false)
+  space("keyup", button)
+  button.blur()
+})
+
+check("a chrome button the mouse clicked does not keep Space from holding", () => {
+  context.setMode("inspecting")
+  const button = chromeButton()
+  mouseClick(button)
+  context.setMode("inspecting")
+  assert.equal(window.document.activeElement, button)
+  const down = space("keydown", button)
+  assert.equal(store.editorMode(), "interactive")
+  assert.equal(down.defaultPrevented, true)
+  assert.equal(space("keyup", button).defaultPrevented, true, "the keyup pressed the button")
+  assert.equal(store.editorMode(), "inspecting")
+  button.blur()
+})
+
+check("click Notes with the mouse, press the page, hold Space: Interactive, then Notes again", () => {
+  context.setMode("inspecting")
+  const notes = notesButton()
+  assert.ok(notes, "no Notes button on the toolbar")
+  mouseClick(notes)
+  assert.equal(store.editorMode(), "annotating")
+  assert.equal(window.document.activeElement, notes)
+  // A press on the page (not on a note target that opens a composer: the
+  // release is cancelled) lets go of the button, as Inspect does.
+  cta().dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 7 }))
+  window.dispatchEvent(new window.PointerEvent("pointercancel", { bubbles: true, pointerId: 7 }))
+  assert.notEqual(window.document.activeElement, notes, "focus stayed on the Notes button")
+  const target = window.document.activeElement ?? window.document.body
+  const down = space("keydown", target)
+  assert.equal(store.editorMode(), "interactive", "Space pressed the Notes button instead")
+  assert.equal(down.defaultPrevented, true)
+  space("keyup", target)
+  assert.equal(store.editorMode(), "annotating")
+  context.setMode("inspecting")
+})
+
+check("a Notes press keeps the app's own field its caret", () => {
+  context.setMode("annotating")
+  const field = window.document.getElementById("field")
+  field.focus()
+  cta().dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 8 }))
+  window.dispatchEvent(new window.PointerEvent("pointercancel", { bubbles: true, pointerId: 8 }))
+  assert.equal(window.document.activeElement, field)
+  field.blur()
+  context.setMode("inspecting")
+})
+
+check("no hold in canvas view, where Space pans the board, or with the editor hidden", () => {
+  context.setMode("inspecting")
+  context.setState({ canvasView: true })
+  assert.equal(space("keydown").defaultPrevented, false)
+  space("keyup")
+  assert.equal(store.editorMode(), "inspecting")
+  context.setState({ canvasView: false })
+  context.setChromeHidden(true)
+  assert.equal(space("keydown").defaultPrevented, false)
+  space("keyup")
+  assert.equal(store.editorMode(), "inspecting")
+  context.setChromeHidden(false)
+})
+
+check("no hold while the shortcuts sheet is open", () => {
+  context.setMode("inspecting")
+  type({ code: "Slash", ctrl: true, shift: true })
+  assert.ok(window.document.querySelector(".de-shortcuts"))
+  space("keydown", window.document.body)
+  assert.equal(store.editorMode(), "inspecting")
+  space("keyup")
+  window.dispatchEvent(press({ key: "Escape" }))
+})
+
+check("no hold during a Notes press or with a note composer open", () => {
+  context.setMode("annotating")
+  cta().dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 9 }))
+  space("keydown")
+  assert.equal(store.editorMode(), "annotating", "a hold started under a Notes press")
+  space("keyup")
+  // The release opens the composer on what is under the pointer.
+  const elementsFromPoint = window.document.elementsFromPoint
+  window.document.elementsFromPoint = () => [cta()]
+  try {
+    cta().dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 9 }))
+  } finally {
+    window.document.elementsFromPoint = elementsFromPoint
+  }
+  const composer = window.document.querySelector(".de-ann-composer")
+  assert.ok(composer, "no composer opened")
+  window.document.activeElement?.blur?.()
+  space("keydown")
+  assert.equal(store.editorMode(), "annotating", "a hold started over an open composer")
+  space("keyup")
+  // Leaving the mode discards the draft.
+  context.setMode("inspecting")
+  assert.equal(window.document.querySelector(".de-ann-composer"), null)
+})
+
+check("no hold while a canvas gesture holds the pointer", () => {
+  context.setMode("inspecting")
+  // A ⇧ press on the page with no release is a marquee sweep still held.
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0, pointerId: 11, buttons: 1, shiftKey: true }
+  const elementsFromPoint = window.document.elementsFromPoint
+  window.document.elementsFromPoint = () => [cta()]
+  try {
+    cta().dispatchEvent(new window.PointerEvent("pointerdown", init))
+  } finally {
+    window.document.elementsFromPoint = elementsFromPoint
+  }
+  space("keydown")
+  assert.equal(store.editorMode(), "inspecting", "a hold started under a live gesture")
+  space("keyup")
+  window.dispatchEvent(new window.PointerEvent("pointercancel", init))
+  store.clearSelection()
+  space("keydown")
+  assert.equal(store.editorMode(), "interactive", "the gesture's end did not free Space")
+  space("keyup")
+})
+
+check("V, C or H during the hold ends it where it is", () => {
+  for (const [key, mode] of [["v", "inspecting"], ["c", "annotating"], ["h", "interactive"]]) {
+    context.setMode("inspecting")
+    space("keydown")
+    type({ key })
+    assert.equal(context.getState().spaceHold, null, `${key} left the hold on`)
+    assert.equal(store.editorMode(), mode, `${key} did not choose its mode`)
+    const up = space("keyup")
+    assert.equal(store.editorMode(), mode, `the release undid ${key}`)
+    assert.equal(up.defaultPrevented, true, "the keyup of a held Space still belongs to the hold")
+  }
+  context.setMode("inspecting")
+})
+
+check("a mode chosen on the toolbar during the hold ends it there", () => {
+  context.setMode("inspecting")
+  space("keydown")
+  mouseClick(notesButton())
+  assert.equal(store.editorMode(), "annotating")
+  assert.equal(context.getState().spaceHold, null)
+  space("keyup")
+  assert.equal(store.editorMode(), "annotating", "the release undid the Notes button")
+  window.document.activeElement?.blur?.()
+  context.setMode("inspecting")
+})
+
+check("a blur or a hidden tab ends the hold and goes back", () => {
+  context.setMode("inspecting")
+  space("keydown")
+  window.dispatchEvent(new window.Event("blur"))
+  assert.equal(store.editorMode(), "inspecting")
+  assert.equal(context.getState().spaceHold, null)
+  assert.equal(space("keyup").defaultPrevented, false, "a keyup after the blur is the page's")
+
+  context.setMode("annotating")
+  space("keydown")
+  Object.defineProperty(window.document, "visibilityState", { value: "hidden", configurable: true })
+  try {
+    window.document.dispatchEvent(new window.Event("visibilitychange"))
+  } finally {
+    delete window.document.visibilityState
+  }
+  assert.equal(store.editorMode(), "annotating")
+  assert.equal(context.getState().spaceHold, null)
+  context.setMode("inspecting")
+})
+
+check("⌘. during the hold hides the editor, ends the hold, and the mode survives", () => {
+  context.setMode("inspecting")
+  space("keydown")
+  type({ key: ".", mod: true })
+  assert.equal(context.getState().chromeHidden, true)
+  assert.equal(context.getState().spaceHold, null)
+  assert.equal(store.editorMarksShown(), false, "the editor's marks stayed over a hidden editor")
+  space("keyup")
+  type({ key: ".", mod: true })
+  assert.equal(context.getState().chromeHidden, false)
+  assert.equal(store.editorMode(), "inspecting")
+})
+
+check("canvas view opening during the hold ends it", () => {
+  context.setMode("annotating")
+  space("keydown")
+  context.setState({ canvasView: true })
+  assert.equal(context.getState().spaceHold, null)
+  assert.equal(store.editorMode(), "annotating")
+  assert.equal(store.editorMarksShown(), false)
+  space("keyup")
+  context.setState({ canvasView: false })
+  context.setMode("inspecting")
+})
+
+check("the editor's marks are shown while it owns input or a hold is on, and only then", () => {
+  context.setMode("inspecting")
+  assert.equal(store.editorMarksShown(), true)
+  space("keydown")
+  assert.equal(store.editorOwnsInput(), false)
+  assert.equal(store.editorMarksShown(), true, "a hold took the marks off")
+  space("keyup")
+  context.setMode("interactive")
+  assert.equal(store.editorMarksShown(), false, "H left the marks on")
+  context.setMode("inspecting")
+})
+
+await checkAsync("note pins stay drawn through a hold, and leave on H", async () => {
+  const frames = () => new Promise((resolve) => setTimeout(resolve, 80))
+  const shown = () =>
+    [...window.document.querySelectorAll(".de-ann-marker")].filter((pin) => pin.style.display !== "none").length
+  context.setMode("inspecting")
+  editor.addAnnotation({
+    kind: "element",
+    comment: "Too tight",
+    url: window.location.href,
+    rect: { x: 0, y: 0, width: 10, height: 10 },
+    target: null,
+    selectedText: null,
+    element: cta(),
+  })
+  try {
+    await frames()
+    assert.equal(shown(), 1, "the pin never drew")
+    space("keydown")
+    await frames()
+    assert.equal(shown(), 1, "the pin left during the hold")
+    space("keyup")
+    context.setMode("interactive")
+    await frames()
+    assert.equal(shown(), 0, "the pin stayed with the app given the pointer")
+  } finally {
+    editor.resetAnnotationsForTest()
+    context.setMode("inspecting")
+  }
+})
+
+check("the sheet prints the hold under Pointer", () => {
+  type({ code: "Slash", ctrl: true, shift: true })
+  const text = window.document.querySelector(".de-shortcuts").textContent
+  assert.ok(text.includes("hold Space"))
+  assert.ok(text.includes("Use the app while held"))
+  assert.ok(text.includes("Hand tool (hold Space)"))
+  window.dispatchEvent(press({ key: "Escape" }))
+  releaseAll()
 })
 
 // ── The platform ───────────────────────────────────────────────────────────

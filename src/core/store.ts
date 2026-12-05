@@ -16,7 +16,8 @@
  *   false         false       inspecting   the editor, selecting
  *
  * The mode survives hiding and the board, so leaving either lands back in
- * whichever mode was live. Writers: `setMode` (the mode pair), `setChromeHidden`
+ * whichever mode was live. Writers: `setMode` and the held Space
+ * (`startSpaceHold`, `endSpaceHold`) for the mode pair, `setChromeHidden`
  * (hiding), the board (`canvasView`, a mirror of its own phase). Anything that
  * mirrors the answer outside the store (a class on `<html>`, a painter)
  * recomputes on `editorStandDownChanged`, never on one input it picked.
@@ -187,6 +188,14 @@ export interface EditorState {
    * Not persisted: a reload lands on the live page, which is what the URL says.
    */
   canvasView: boolean
+  /**
+   * The mode a held Space lent to the app, or null when no hold is on.
+   *
+   * While Space is held the mode reads `interactive` and this keeps the one it
+   * replaced, so the release can put it back. Written only by
+   * `startSpaceHold` and `endSpaceHold`; `shell/shortcuts.ts` decides when.
+   */
+  spaceHold: "inspecting" | "annotating" | null
   /** Option sets keyed by `Selection.key`. */
   optionSets: Record<string, ElementOptionSet>
 }
@@ -221,6 +230,7 @@ const state: EditorState = {
   chromeHidden: false,
   annotating: false,
   canvasView: false,
+  spaceHold: null,
   optionSets: {},
 }
 
@@ -329,16 +339,31 @@ export function selectionOwnsInput(): boolean {
  * A painter gated on `editorOwnsInput` or `selectionOwnsInput` has to wake when
  * the gate moves, not only when its own data does — or it stands down when the
  * board opens and then stays dark after the board closes, because closing it
- * changed nothing the painter was watching. One comparison over all four inputs,
- * so a gate that grows a fifth reason grows it here once.
+ * changed nothing the painter was watching. One comparison over every input,
+ * the held Space included (`editorMarksShown`), so a gate that grows another
+ * reason grows it here once.
  */
 export function editorStandDownChanged(next: EditorState, previous: EditorState): boolean {
   return (
     next.interactive !== previous.interactive ||
     next.chromeHidden !== previous.chromeHidden ||
     next.canvasView !== previous.canvasView ||
-    next.annotating !== previous.annotating
+    next.annotating !== previous.annotating ||
+    next.spaceHold !== previous.spaceHold
   )
+}
+
+/**
+ * Whether the editor's marks on the page (note pins, lint badges) are drawn.
+ *
+ * `editorOwnsInput`, plus a held Space over a shown editor on the live page. A
+ * hold lends the pointer to the app for a second, and pins that blinked out
+ * for that second and back read as notes lost. Hidden chrome and canvas view
+ * still take them off, hold or not: a hide during a hold must not leave pins
+ * over an app with no editor on screen.
+ */
+export function editorMarksShown(): boolean {
+  return editorOwnsInput() || (state.spaceHold !== null && !state.chromeHidden && !state.canvasView)
 }
 
 /**
@@ -381,6 +406,32 @@ export function setMode(mode: EditorMode): void {
     annotating: mode === "annotating",
     ...(mode === "inspecting" ? {} : { hovered: null }),
   })
+}
+
+/**
+ * A held Space lends the pointer to the app: Interactive, remembering `mode`.
+ *
+ * One write for the mode and the memory, so no follower sees Interactive
+ * without the hold or the hold without Interactive. Pure like `setMode`: no
+ * tab opens.
+ */
+export function startSpaceHold(mode: "inspecting" | "annotating"): void {
+  setState({ spaceHold: mode, interactive: true, annotating: false, hovered: null })
+}
+
+/**
+ * Ends the hold. `restore` puts the remembered mode back, but only while the
+ * mode is still the Interactive the hold set: a mode chosen during the hold
+ * (the Notes button, say) wins over the memory.
+ */
+export function endSpaceHold(restore: boolean): void {
+  const held = state.spaceHold
+  if (!held) return
+  if (restore && editorMode() === "interactive") {
+    setState({ spaceHold: null, interactive: false, annotating: held === "annotating" })
+  } else {
+    setState({ spaceHold: null })
+  }
 }
 
 /**
