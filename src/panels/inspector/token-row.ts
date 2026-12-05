@@ -628,6 +628,7 @@ export function fieldToken(
   return {
     id: `design-system.${id}`,
     bound: bound ? tokenDisplayName(bound) : null,
+    leaf: bound ? tokenNameParts(bound).leaf : null,
     match: match ? { id: match.id, name: tokenDisplayName(match) } : undefined,
     open: (trigger, anchor, options = {}) =>
       toggleTokenList(
