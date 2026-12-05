@@ -129,6 +129,10 @@ export function changeStateView(id, entry = null) {
     resolvedAt: entry?.resolvedAt ?? null,
     deliveredAt: entry?.deliveredAt ?? null,
     results,
+    // How many items the send carried, so a Done row of a one-item send can
+    // show the summary as its fact. A compact brief has no `### N.` headings:
+    // unknown, and the summary stays in the tooltip.
+    items: briefItemNumbers(entry?.brief).size || null,
     outside: outsideView(entry),
   }
 }

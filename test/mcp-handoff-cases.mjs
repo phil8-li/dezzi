@@ -350,6 +350,14 @@ await check("per-item results are kept by the brief's numbers, and an unknown nu
   assert.equal(q.states([entry.id])[0].results, null)
 })
 
+await check("a state counts the items its brief carried, and says null for a brief with no item headings", () => {
+  const q = createHandoffQueue()
+  const three = q.push({ brief: "## Changes\n### 1. Card\n### 2. Heading\n### 3. Button" })
+  const one = q.push({ brief: "## Changes\n### 1. Card\n**Feedback:** tighter" })
+  const compact = q.push({ brief: "Make the card padding 16px." })
+  assert.deepEqual(q.states([three.id, one.id, compact.id, "chg-zzz"]).map((v) => v.items), [3, 1, null, null])
+})
+
 await check("states answer in the order asked, with unknown for an id this queue does not hold", () => {
   const q = createHandoffQueue()
   const sent = q.push({ prompt: "a" })
@@ -357,7 +365,7 @@ await check("states answer in the order asked, with unknown for an id this queue
   q.resolve(done.id, { resolution: "applied", summary: "Done it." })
   const views = q.states([done.id, "chg-zzz", sent.id])
   assert.deepEqual(views.map((v) => [v.id, v.state]), [[done.id, "done"], ["chg-zzz", "unknown"], [sent.id, "sent"]])
-  assert.deepEqual(Object.keys(views[1]), ["id", "state", "summary", "resolvedAt", "deliveredAt", "results", "outside"])
+  assert.deepEqual(Object.keys(views[1]), ["id", "state", "summary", "resolvedAt", "deliveredAt", "results", "items", "outside"])
   assert.equal(views[0].summary, "Done it.")
   assert.ok(views[0].resolvedAt)
   assert.deepEqual(CHANGE_STATES, ["sent", "working", "done", "rejected", "unknown"])

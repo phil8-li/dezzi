@@ -143,6 +143,8 @@ export interface ChangeInfo {
   resolvedAt: string | null
   deliveredAt: string | null
   results: ItemResult[] | null
+  /** How many items the send carried, by the server's count of its brief; null when unknown. */
+  items: number | null
   /** Set when DesignLayer started an agent for this change; null otherwise. */
   run: RunInfo | null
   /** What an agent DesignLayer did not start says it is doing (`update_change`); null until it says. */
@@ -531,6 +533,7 @@ function apply(changes: unknown[]): void {
       resolvedAt: typeof entry.resolvedAt === "string" ? entry.resolvedAt : null,
       deliveredAt: typeof entry.deliveredAt === "string" ? entry.deliveredAt : null,
       results: cleanResults(entry.results),
+      items: typeof entry.items === "number" && Number.isInteger(entry.items) && entry.items > 0 ? entry.items : null,
       run: cleanRun(entry.run),
       outside: cleanOutside(entry.outside),
     }
@@ -568,6 +571,7 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
     resolvedAt: null,
     deliveredAt: null,
     results: null,
+    items: null,
     run: {
       ...run,
       state: "starting",
@@ -920,12 +924,13 @@ export function rowView(item: OutboxItem): RowView {
       return { state, word, detail: null, sentence: `Done. ${agent} made this change before it stopped.` }
     }
     // The agent's own line for this item, after the word ("Done: Raised the
-    // card padding."). Its summary for the whole send stays in the tooltip:
-    // the server's record does not say how many items the send carried, and
-    // one send can carry items from several pages, so a count read off this
-    // page's rows could put a shared summary on a row as if it were its own.
+    // card padding."), else the summary when the send carried this item
+    // alone, by the server's count of its brief. A count read off this page's
+    // rows would not do: one send can carry items from several pages, and a
+    // shared summary would sit on a row as if it were its own.
     const own = (info && resultFor(item, info)?.note) || null
-    return { state, word, detail: own, sentence: withSummary("Done.", own ?? summary) }
+    const detail = own ?? (info?.items === 1 ? summary : null)
+    return { state, word, detail, sentence: withSummary("Done.", own ?? summary) }
   }
   if (state === "rejected") {
     const reason = (info && resultFor(item, info)?.note) ?? summary
@@ -1080,7 +1085,7 @@ function settleToast(info: ChangeInfo): void {
 export function setChangeStateForTest(
   info: Partial<Omit<ChangeInfo, "run">> & { id: string; state: ChangeState; run?: unknown }
 ): void {
-  apply([{ summary: null, resolvedAt: null, deliveredAt: null, results: null, run: null, ...info }])
+  apply([{ summary: null, resolvedAt: null, deliveredAt: null, results: null, items: null, run: null, ...info }])
 }
 
 export function resetChangeStatesForTest(): void {
