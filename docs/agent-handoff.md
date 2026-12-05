@@ -234,6 +234,7 @@ compares these lists with the server and the brief writer.
 - `**Classes:**`, `**CSS Classes:**`: the element's classes.
 - `**Position:**`, `**Annotation at:**`: where the element is on screen.
 - `**Selected text:**`: text the designer selected on the page.
+- `**Sketch:**`: the shapes of a drawing, each with the element it marks; they describe shapes, and `**Feedback:**` says what to do.
 - `**Context:**`, `**Nearby Elements:**`, `**Accessibility:**`, `**Computed Styles:**`: detail.
 - `**Feedback:**`: a typed note. `**Change:**`: an edit, in place of `**Feedback:**`.
 - `**Instructions:**`: the exact code change for an edit.
