@@ -85,6 +85,7 @@ const bundled = await build({
       export { config } from "./src/core/config"
       export { editNoteText } from "./src/annotations/edit-words"
       export { heldModifiers, modKey } from "./src/canvas/modifiers"
+      export { canvasCss } from "./src/core/css/canvas"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -96,7 +97,7 @@ const bundled = await build({
   logLevel: "silent",
 })
 const lib = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`)
-const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history, spacingSteps, nearestStep, snapStep, spacingTip, MIN_SCALE } = lib
+const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history, spacingSteps, nearestStep, snapStep, spacingTip, MIN_SCALE, overHandle } = lib
 
 const sides = (top, right, bottom, left) => ({ top, right, bottom, left })
 const zero = sides(0, 0, 0, 0)
@@ -483,6 +484,71 @@ await check("SH-47 plan 5: the mod key is ⌘ on a Mac, where Ctrl is not it, an
   assert.equal(lib.modKey({ metaKey: true, ctrlKey: false }, false), false)
 })
 
+console.log("\nMargin")
+
+/** The row again, with a margin of 8 on top, 4 on the right, 0 below and -6 on the left. */
+const spaced = { ...row, children: [], box: box(100, 100, 400, 200), margin: sides(8, 4, 0, -6), autoMargin: { top: false, right: false, bottom: false, left: false } }
+const marginOf = (zones, side) => zones.find((zone) => zone.kind === "margin" && zone.side === side)
+
+await check("SH-48 margin bands lie outside the border box, one per side above 0, and none for 0 or below", () => {
+  const zones = spacingZones(spaced)
+  assert.deepEqual(marginOf(zones, "top").band, box(100, 92, 400, 100))
+  assert.deepEqual(marginOf(zones, "right").band, box(400, 100, 404, 200))
+  assert.equal(marginOf(zones, "bottom"), undefined, "a zero margin has a band")
+  assert.equal(marginOf(zones, "left"), undefined, "a negative margin has a band")
+  // The hit grows outward from the border edge to 8px.
+  assert.deepEqual(marginOf(zones, "right").hit, box(400, 100, 408, 200))
+  assert.equal(marginOf(zones, "top").value, 8)
+  // Padding is still found first inside the box, and margin outside it.
+  assert.equal(zoneAt(zones, 250, 95).kind, "margin")
+  assert.equal(zoneAt(zones, 115, 150).kind, "padding")
+})
+
+await check("SH-49 a margin grows away from the box and stops at 0; it snaps, and ⌥ and ⌥⇧ widen it", () => {
+  const start = { padding: row.padding, margin: sides(8, 4, 0, 0), gap: 12 }
+  const top = { kind: "margin", side: "top", handle: { axis: "y" } }
+  assert.deepEqual(dragValues(top, start, { dx: 0, dy: -10 }, none).values, { "margin-top": 18 })
+  assert.deepEqual(dragValues(top, start, { dx: 0, dy: 20 }, none).values, { "margin-top": 0 })
+  const right = { kind: "margin", side: "right", handle: { axis: "x" } }
+  assert.deepEqual(dragValues(right, start, { dx: 6, dy: 0 }, none).values, { "margin-right": 10 })
+  const twelve = { ...start, margin: sides(12, 12, 12, 12) }
+  assert.deepEqual(landed(dragValues(top, twelve, { dx: 0, dy: -5 }, none, steps)), [{ "margin-top": 16 }, "spacing/4"])
+  assert.deepEqual(Object.keys(dragValues(top, start, { dx: 0, dy: -2 }, { ...none, alt: true }).values), ["margin-top", "margin-bottom"])
+  assert.equal(Object.keys(dragValues(top, start, { dx: 0, dy: -2 }, { alt: true, shift: true, mod: false }).values).length, 4)
+  assert.deepEqual(changedWrites(start, { "margin-top": 18, "margin-right": 4 }), [{ property: "margin-top", value: "18px" }])
+})
+
+await check("SH-50 a margin handle stays 11px out from the border, clear of the resize handle", () => {
+  const thin = { ...spaced, margin: sides(4, 4, 4, 4) }
+  const zones = spacingZones(thin)
+  assert.deepEqual(marginOf(zones, "top").handle, { x: 250, y: 89, axis: "y" })
+  assert.equal(marginOf(zones, "left").handle.x, 89)
+  assert.equal(marginOf(zones, "bottom").handle.y, 211)
+  // A wide margin puts the handle on the band's outer edge.
+  assert.equal(marginOf(spacingZones({ ...spaced, margin: sides(24, 0, 0, 0) }), "top").handle.y, 76)
+})
+
+await check("SH-51 an auto margin has a band and no handle", () => {
+  const centred = { ...spaced, margin: sides(0, 40, 0, 40), autoMargin: { top: false, right: true, bottom: false, left: true } }
+  const left = marginOf(spacingZones(centred), "left")
+  assert.equal(left.auto, true)
+  assert.deepEqual(left.band, box(60, 100, 100, 200))
+  assert.equal(overHandle(left, left.handle.x, left.handle.y), false)
+})
+
+await check("SH-53 the margin handle's tooltip names its keys", () => {
+  assert.equal(spacingTip("margin", true, true), "Drag to change the margin. ⌥ both sides, ⌥⇧ all four, ⌘ any pixel.")
+  assert.equal(spacingTip("margin", false, true), "Drag to change the margin. ⌥ both sides, ⌥⇧ all four.")
+})
+
+await check("SH-55 a margin band is the wash with no hatch; a padding band keeps its hatch", () => {
+  const css = lib.canvasCss
+  const of = (selector) => css.slice(css.indexOf(`${selector} {`), css.indexOf("}", css.indexOf(`${selector} {`)))
+  assert.ok(of(".de-space-band--margin").includes("background:"))
+  assert.ok(!of(".de-space-band--margin").includes("repeating-linear-gradient"))
+  assert.ok(of(".de-space-band").includes("repeating-linear-gradient"))
+})
+
 console.log("\nThe installed handles")
 
 /** The properties a release left notes for, sorted: what the agent is told. */
@@ -818,6 +884,36 @@ await check("SH-46 plan 1: a selected block element shows its padding handle and
   fire(handle(), "pointerup", { clientX: 150, clientY: 16 })
   assert.equal(element.style.paddingTop, "16px")
   assert.deepEqual(noted(), ["padding-top"])
+})
+
+await check("SH-52 hovering a margin shows its flat band and value; its drag is one Margin edit whose note names the token", async () => {
+  lib.config.designSystem.spacing = [
+    { id: "sm", name: "spacing/sm", category: "spacing", values: { default: 8 }, cssVar: "--space-sm" },
+    { id: "md", name: "spacing/md", category: "spacing", values: { default: 16 }, cssVar: "--space-md" },
+    { id: "lg", name: "spacing/lg", category: "spacing", values: { default: 24 }, cssVar: "--space-lg" },
+  ]
+  try {
+    const element = mount('<article data-rect="0,40,300,140" style="margin:8px 0 0"><p data-rect="0,40,300,140">Body</p></article>')
+    keys += 1
+    history.resetHistory()
+    lib.resetJournalForTest()
+    lib.store.setState({ selection: [{ element, tagName: "article", componentName: "Card", source: null, key: `margin-${keys}` }], tool: "move", hovered: null })
+    fire(app, "pointermove", { clientX: 150, clientY: 36, buttons: 0 })
+    await frame()
+    const flat = [...overlay.querySelectorAll(".de-space-band--margin")].filter((node) => node.style.display !== "none")
+    assert.equal(flat.length, 1, "no margin band")
+    assert.equal(badge().textContent, "8")
+    assert.equal(handle().dataset.zone, "top")
+    fire(handle(), "pointerdown", { clientX: 150, clientY: 29 })
+    fire(handle(), "pointermove", { clientX: 150, clientY: 22, buttons: 1 })
+    fire(handle(), "pointerup", { clientX: 150, clientY: 22 })
+    assert.equal(element.style.marginTop, "16px")
+    assert.equal(lib.editNoteText(lib.edits()[0]), "Change the top margin to Spacing/md (was 8px)")
+    assert.equal(history.undo(), "Margin")
+    assert.equal(history.canUndo(), false)
+  } finally {
+    lib.config.designSystem.spacing = []
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
