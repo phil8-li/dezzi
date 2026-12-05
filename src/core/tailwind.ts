@@ -414,139 +414,19 @@ function colorStemOf(cls: string): { stem: string; property: string; declares: s
 
 /*
  * What the page's own stylesheets say a class sets: base utility -> the
- * properties its rules declare. Rebuilt when the set of sheets changes or after
+ * properties its rules declare. Rebuilt when the sheet count changes or after
  * a second, because a dev server swaps sheets on every hot update and this is
  * asked once per class while a brief is written.
- *
- * The same pass keeps every style rule that applies now, bucketed by one simple
- * selector its last compound requires (an id, a class, a tag, or `*`), for
- * `declaredValue`. The Design tab asks that for every token field on every
- * repaint, so an element tests only the rules in its own buckets, once per
- * rebuild, and never every rule on the page per field.
  */
 let declaredIndex: Map<string, Set<string>> | null = null
 let declaredAt = 0
-let declaredSheets: StyleSheet[] = []
+let declaredSheets = -1
 
-interface StyleRuleEntry {
-  selector: string
-  style: CSSStyleDeclaration
-  order: number
-  /**
-   * False inside a condition this cannot judge now (`@container`, `@scope`, a
-   * nested rule, a media query with no `matchMedia`). A match on one of these
-   * makes the declared value unknown rather than wrong.
-   */
-  known: boolean
-}
-
-type Condition = "on" | "off" | "unknown"
-
-let ruleBuckets = new Map<string, StyleRuleEntry[]>()
-let ruleOrder = 0
-let indexGeneration = 0
-
-/** Where a backslash escape that starts at `at` ends: a hex escape eats its digits and one space. */
-function escapeEnd(text: string, at: number): number {
-  const hex = /^[0-9a-fA-F]{1,6}\s?/.exec(text.slice(at + 1, at + 8))
-  return at + (hex ? hex[0].length : 1)
-}
-
-/** Splits at commas, or at whitespace, outside brackets and escapes. */
-function topLevel(text: string, comma: boolean): string[] {
-  const parts: string[] = []
-  let depth = 0
-  let start = 0
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]
-    if (char === "\\") index = escapeEnd(text, index)
-    else if (char === "(" || char === "[") depth += 1
-    else if (char === ")" || char === "]") depth -= 1
-    else if (depth === 0 && (comma ? char === "," : /\s/.test(char))) {
-      parts.push(text.slice(start, index))
-      start = index + 1
-    }
-  }
-  parts.push(text.slice(start))
-  return parts.map((part) => part.trim()).filter(Boolean)
-}
-
-const IDENT = /^(?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n0-9a-fA-F]|[\w-]|[^\x00-\x7f])+/
-const unescapeIdent = (raw: string): string =>
-  raw.replace(/\\([0-9a-fA-F]{1,6})\s?|\\(.)/g, (_, hex: string | undefined, char: string | undefined) =>
-    hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : char ?? ""
-  )
-
-/**
- * One simple selector the subject of `selector` must carry: `#id`, then
- * `.class`, then a tag, else `*`. Taken from the last compound only, outside
- * `:is()`, `:not()` and attribute brackets, so an element without it cannot
- * match. `*` is the safe answer for anything unclear: every element tests it.
- */
-function ruleKey(selector: string): string {
-  let start = 0
-  let depth = 0
-  for (let index = 0; index < selector.length; index += 1) {
-    const char = selector[index]
-    if (char === "\\") index = escapeEnd(selector, index)
-    else if (char === "(" || char === "[") depth += 1
-    else if (char === ")" || char === "]") depth -= 1
-    else if (depth === 0 && /[\s>+~]/.test(char)) start = index + 1
-  }
-  const compound = selector.slice(start)
-  let found = ""
-  depth = 0
-  for (let index = 0; index < compound.length; index += 1) {
-    const char = compound[index]
-    if (char === "\\") index = escapeEnd(compound, index)
-    else if (char === "(" || char === "[") depth += 1
-    else if (char === ")" || char === "]") depth -= 1
-    else if (depth === 0 && (char === "#" || char === ".")) {
-      const ident = IDENT.exec(compound.slice(index + 1))?.[0]
-      if (!ident) continue
-      if (char === "#") return `#${unescapeIdent(ident)}`
-      found ||= `.${unescapeIdent(ident)}`
-      index += ident.length
-    }
-  }
-  if (found) return found
-  return /^[a-zA-Z][\w-]*/.exec(compound)?.[0].toLowerCase() ?? "*"
-}
-
-/** Whether a grouping rule's condition holds now. `app-viewport.ts` has already shifted width queries to the canvas. */
-function conditionOf(rule: CSSRule): Condition {
-  const kind = rule.constructor?.name
-  if (kind === "CSSLayerBlockRule") return "on"
-  if (kind === "CSSMediaRule") {
-    const text = (rule as CSSMediaRule).media.mediaText
-    if (!text || text === "all") return "on"
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "unknown"
-    return window.matchMedia(text).matches ? "on" : "off"
-  }
-  if (kind === "CSSSupportsRule") {
-    if (typeof CSS === "undefined" || typeof CSS.supports !== "function") return "unknown"
-    return CSS.supports((rule as CSSSupportsRule).conditionText) ? "on" : "off"
-  }
-  return "unknown"
-}
-
-const inner = (outer: Condition, own: Condition): Condition =>
-  outer === "off" || own === "off" ? "off" : outer === "unknown" || own === "unknown" ? "unknown" : "on"
-
-function collectRules(rules: CSSRuleList, into: Map<string, Set<string>>, condition: Condition = "on"): void {
+function collectRules(rules: CSSRuleList, into: Map<string, Set<string>>): void {
   for (const rule of Array.from(rules)) {
-    const imported = (rule as CSSImportRule).styleSheet
-    if (imported) {
-      try {
-        collectRules(imported.cssRules, into, inner(condition, conditionOf(rule)))
-      } catch {
-        // Cross-origin, as below.
-      }
-      continue
-    }
     const grouped = (rule as CSSGroupingRule).cssRules
     if (grouped && !(rule as CSSStyleRule).selectorText) {
-      collectRules(grouped, into, inner(condition, conditionOf(rule)))
+      collectRules(grouped, into)
       continue
     }
     const style = (rule as CSSStyleRule).style
@@ -560,32 +440,16 @@ function collectRules(rules: CSSRuleList, into: Map<string, Set<string>>, condit
       for (let index = 0; index < style.length; index += 1) declared.add(style[index])
       into.set(base, declared)
     }
-    if (condition !== "off") {
-      for (const selector of topLevel(selectors, true)) {
-        const key = ruleKey(selector)
-        const bucket = ruleBuckets.get(key) ?? []
-        bucket.push({ selector, style, order: ruleOrder, known: condition === "on" })
-        ruleBuckets.set(key, bucket)
-      }
-      ruleOrder += 1
-    }
-    if (grouped) collectRules(grouped, into, inner(condition, "unknown"))
+    if (grouped) collectRules(grouped, into)
   }
 }
 
-/** Rebuilds both indexes when they are stale; false when there are no sheets to read. */
-function refreshIndex(): boolean {
-  if (typeof document === "undefined" || !document.styleSheets) return false
+function declaredBy(cls: string): Set<string> | null {
+  if (typeof document === "undefined" || !document.styleSheets) return null
   const sheets = document.styleSheets
   const now = Date.now()
-  // The sheets themselves, not their count: a hot update that swaps one
-  // <style> for another keeps the count and changes every answer.
-  const same = sheets.length === declaredSheets.length && declaredSheets.every((sheet, index) => sheets[index] === sheet)
-  if (!declaredIndex || !same || now - declaredAt > 1000) {
+  if (!declaredIndex || sheets.length !== declaredSheets || now - declaredAt > 1000) {
     const index = new Map<string, Set<string>>()
-    ruleBuckets = new Map()
-    ruleOrder = 0
-    indexGeneration += 1
     for (const sheet of Array.from(sheets)) {
       try {
         collectRules(sheet.cssRules, index)
@@ -595,108 +459,9 @@ function refreshIndex(): boolean {
     }
     declaredIndex = index
     declaredAt = now
-    declaredSheets = Array.from(sheets)
+    declaredSheets = sheets.length
   }
-  return true
-}
-
-function declaredBy(cls: string): Set<string> | null {
-  if (!refreshIndex() || !declaredIndex) return null
   return declaredIndex.get(cls) ?? null
-}
-
-const matchedCache = new WeakMap<Element, { generation: number; key: string; rules: StyleRuleEntry[] }>()
-
-/** The rules that apply to `element` now, in source order; cached per element until the index or its classes change. */
-function matchedRules(element: Element): StyleRuleEntry[] {
-  if (!refreshIndex()) return []
-  const key = `${element.id}|${element.getAttribute("class") ?? ""}`
-  const cached = matchedCache.get(element)
-  if (cached && cached.generation === indexGeneration && cached.key === key) return cached.rules
-  const candidates = [
-    ...(ruleBuckets.get("*") ?? []),
-    ...(ruleBuckets.get(element.localName.toLowerCase()) ?? []),
-    ...(element.id ? ruleBuckets.get(`#${element.id}`) ?? [] : []),
-    ...Array.from(element.classList).flatMap((name) => ruleBuckets.get(`.${name}`) ?? []),
-  ]
-  const rules = candidates
-    .flatMap((rule) => {
-      try {
-        return element.matches(rule.selector) ? [rule] : []
-      } catch {
-        // A selector this engine cannot test may still apply.
-        return [{ ...rule, known: false }]
-      }
-    })
-    .sort((a, b) => a.order - b.order)
-  matchedCache.set(element, { generation: indexGeneration, key, rules })
-  return rules
-}
-
-/** Each shorthand the token axes read, with its longhands in the CSS side order. */
-const SHORTHAND_SIDES: Record<string, readonly string[]> = {
-  padding: ["padding-top", "padding-right", "padding-bottom", "padding-left"],
-  margin: ["margin-top", "margin-right", "margin-bottom", "margin-left"],
-  inset: ["top", "right", "bottom", "left"],
-  "border-radius": [
-    "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius",
-  ],
-  gap: ["row-gap", "column-gap"],
-}
-
-const SIDE_OF = new Map(
-  Object.entries(SHORTHAND_SIDES).flatMap(([shorthand, sides]) =>
-    sides.map((side, index) => [side, { shorthand, index, count: sides.length }] as const)
-  )
-)
-
-/** Which part of a 1-4 value shorthand a side takes, by the CSS rule; null for any other shape. */
-function sidePart(parts: string[], index: number, count: number): string | null {
-  if (count === 2) return parts.length <= 2 ? parts[Math.min(index, parts.length - 1)] : null
-  const pick = [[0, 0, 0, 0], [0, 1, 0, 1], [0, 1, 2, 1], [0, 1, 2, 3]][parts.length - 1]
-  return pick ? parts[pick[index]] : null
-}
-
-/**
- * One rule's declaration for a longhand. A browser leaves the longhands of a
- * shorthand that holds a `var()` empty until it substitutes, so the side is
- * read from the shorthand's own text.
- */
-function readDeclared(style: CSSStyleDeclaration, property: string): string {
-  const own = style.getPropertyValue(property).trim()
-  if (own) return own
-  const side = SIDE_OF.get(property)
-  if (!side) return ""
-  const whole = style.getPropertyValue(side.shorthand).trim()
-  if (!whole || whole.includes("/")) return ""
-  return sidePart(topLevel(whole, false), side.index, side.count) ?? ""
-}
-
-/**
- * What the page's stylesheets declare for `property` on `element`: the value
- * and the last selector that says it, or null.
- *
- * No specificity or layer ranking: when two matching rules disagree the answer
- * is null, and so is a match inside a condition that cannot be judged. Inline
- * style is the caller's to weigh, since it beats every rule here. A shorthand
- * answers only when all its sides agree.
- */
-export function declaredValue(element: Element, property: string): { value: string; selector: string } | null {
-  const sides = SHORTHAND_SIDES[property]
-  if (sides) {
-    const each = sides.map((side) => declaredValue(element, side))
-    const first = each[0]
-    return first && each.every((entry) => entry?.value === first.value) ? (each.at(-1) ?? null) : null
-  }
-  let found: { value: string; selector: string } | null = null
-  for (const rule of matchedRules(element)) {
-    const value = readDeclared(rule.style, property)
-    if (!value) continue
-    if (!rule.known || (found && found.value !== value)) return null
-    found = { value, selector: rule.selector }
-  }
-  return found
 }
 
 /**

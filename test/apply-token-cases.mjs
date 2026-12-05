@@ -110,7 +110,7 @@ async function load(fixture, designSystem) {
         export { appearanceSection, RADIUS_EXPANDER } from "./src/panels/inspector/section-appearance"
         export { typographySection } from "./src/panels/inspector/section-typography"
         export { unifiedLayoutSection } from "./src/panels/inspector/section-unified-layout"
-        export { tokenRow } from "./src/panels/inspector/token-row"
+        export { tokenRow, matchedTokenOf } from "./src/panels/inspector/token-row"
         export { setExpanded } from "./src/panels/inspector/field"
         export { tokenPickerCss } from "./src/core/css/token-picker"
         export { getState, setState } from "./src/core/store"
@@ -128,12 +128,13 @@ async function load(fixture, designSystem) {
 
 const surface = await load("stocked", STOCKED)
 
-/** Two radius tokens with one value, zero-valued tokens, and a transparent colour. */
+/** Two radius tokens with one value, zero-valued tokens, and colours a reset holds. */
 const EDGE = {
   ...STOCKED,
   name: "Edge Fixture",
   colors: [
     { id: "color:clear", name: "Color/Clear", category: "color", values: { default: "transparent" }, cssVar: "--fx-clear" },
+    { id: "color:inherit", name: "Color/Inherit", category: "color", values: { default: "inherit" }, cssVar: "--fx-inherit" },
   ],
   spacing: [
     { id: "spacing:none", name: "spacing/none", category: "spacing", values: { default: 0 }, cssVar: "--fx-space-none" },
@@ -146,6 +147,12 @@ const EDGE = {
   ],
 }
 const edge = await load("edge", EDGE)
+/** One colour token at a zero alpha in the slash syntax, alone so no other token shares its value. */
+const veil = await load("veil", {
+  ...STOCKED,
+  name: "Veil Fixture",
+  colors: [{ id: "color:veil", name: "Color/Veil", category: "color", values: { default: "rgb(0 0 0 / 0)" }, cssVar: "--fx-veil" }],
+})
 
 /** One layer per entry, all selected, the first primary, with a recording writer. */
 function scene(lib, layers) {
@@ -528,23 +535,18 @@ await check("a utility, a variant, or an unknown variable may be the system's ow
   })
 })
 
-await check("an arbitrary class and a stylesheet literal prove the value is typed in", () => {
+await check("an arbitrary class proves the value is typed in; a stylesheet literal does not", () => {
   const arbitrary = scene(surface, [{ class: "rounded-[12px]", style: ROUNDED }]).mount(surface.appearanceSection)
   assert.equal(matchOf(arbitrary), "radius:md")
+  // Only the two literals the editor reads may show the state: a rule's
+  // literal can be overridden by a rule nobody walked.
   withStyle(".card { border-radius: 12px; }", () => {
     const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
-    assert.equal(matchOf(view), "radius:md", "a 12px rule did not count as typed in")
+    assert.equal(matchOf(view), null, "a stylesheet literal showed the matches state")
   })
-  // The rule says 4px and the element computes 12px: something unseen won, so nobody knows.
-  withStyle(".card { border-radius: 4px; }", () => {
-    const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
-    assert.equal(matchOf(view), null, "a literal the element does not show was trusted")
-  })
-  // A var() in the rule is a binding (the chip), never a match.
   withStyle(".card { border-radius: var(--fx-radius-md); }", () => {
     const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
-    assert.ok(view.host.querySelector(".de-tokenbind--bound"), "the rule's var() did not bind")
-    assert.equal(view.host.querySelector("[data-de-match]"), null)
+    assert.equal(view.host.querySelector("[data-de-match]"), null, "a rule's var() showed the matches state")
   })
 })
 
@@ -554,9 +556,27 @@ await check("zero, transparent and other resets never match, even when a token h
     const view = scene(edge, [{ inline, style: ZERO }]).mount(edge.appearanceSection)
     assert.equal(matchOf(view), null, `${inline} shows as off-system`)
   }
-  const view = scene(edge, [{ inline: "background-color:transparent" }])
-  view.host.replaceChildren(edge.tokenRow(view.context, "fill-color", "Fill"))
-  assert.equal(view.host.querySelector(".de-token-field-name--match"), null, "transparent shows as off-system")
+  // Each of these is a colour token in the edge catalog, so only the gate keeps
+  // them plain. jsdom drops `none`, `auto` and `normal` from an inline colour,
+  // so only the keyword it keeps is tried here.
+  for (const value of ["transparent", "inherit"]) {
+    const view = scene(edge, [{ inline: `background-color:${value}` }])
+    view.host.replaceChildren(edge.tokenRow(view.context, "fill-color", "Fill"))
+    assert.equal(view.host.querySelector(".de-token-field-name--match"), null, `${value} shows as off-system`)
+  }
+  // jsdom rewrites an inline slash colour to rgba(); a class keeps it as typed.
+  const clear = scene(veil, [{ class: "bg-[rgb(0_0_0_/_0)]", style: { backgroundColor: "rgb(0 0 0 / 0)" } }])
+  clear.host.replaceChildren(veil.tokenRow(clear.context, "fill-color", "Fill"))
+  assert.equal(clear.host.querySelector(".de-token-field-name--match"), null, "a zero alpha in the slash syntax shows as off-system")
+})
+
+await check("matchedTokenOf gives Selection colors the gate the Fill row uses", () => {
+  const typed = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }])
+  assert.equal(surface.matchedTokenOf(typed.selections[0], "corner-radius")?.id, "radius:md")
+  const bound = scene(surface, [{ inline: "border-radius:var(--fx-radius-md)", style: ROUNDED }])
+  assert.equal(surface.matchedTokenOf(bound.selections[0], "corner-radius"), null, "a binding read as a match")
+  const unknown = scene(surface, [{ style: ROUNDED }])
+  assert.equal(surface.matchedTokenOf(unknown.selections[0], "corner-radius"), null, "a value with no known raw form matched")
 })
 
 await check("two equal tokens stay plain, with the hint that names both", () => {
