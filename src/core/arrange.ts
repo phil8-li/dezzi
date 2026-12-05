@@ -81,8 +81,8 @@ export function arrangeRef(bridge: ArrangeBridge, element: Element): ArrangeRef 
  * with the waiters to call and the request id it is waiting under), or
  * `known(lines)`.
  *
- *   unknown --siblingLines / askSiblings--> asking(id)   (queued; sent when the wire is free)
- *   asking  --siblingLines / askSiblings--> asking(id)   (waiter added, deduped by identity)
+ *   unknown --siblingLines--> asking(id)                (queued; sent when the wire is free)
+ *   asking  --siblingLines--> asking(id)                (waiter added, deduped by identity)
  *   asking  --reply naming an asker, or empty--> known   (waiters called)
  *   asking  --non-empty reply naming no asker--> asking  (foreign reply, ignored)
  *   asking  --timeout, same id--> unknown                (waiters dropped, next request sent)
@@ -240,28 +240,6 @@ export function siblingLines(
   return null
 }
 
-/**
- * The same question as a promise: the lines, or null when the server did not
- * answer in time. Shares the memo and the queue with `siblingLines`, so every
- * caller of `getSiblings` (the layers panel's drag included, once it adopts
- * this) goes through the one request on the wire.
- */
-export function askSiblings(bridge: ArrangeBridge, ref: ArrangeRef): Promise<number[] | null> {
-  const entry = siblingsByParent.get(parentKey(ref))
-  if (entry?.state === "known") return Promise.resolve(entry.lines)
-  return new Promise((resolve) => {
-    ask(
-      bridge,
-      ref,
-      () => {
-        const settled = siblingsByParent.get(parentKey(ref))
-        resolve(settled?.state === "known" ? settled.lines : null)
-      },
-      () => resolve(null)
-    )
-  })
-}
-
 /** Where the selection sits in the sibling list, or -1 when it is not in it. */
 function arrangeIndex(lines: number[] | null, ref: ArrangeRef): number {
   return lines ? lines.indexOf(ref.fromLine) : -1
@@ -306,9 +284,8 @@ export function arrange(
 }
 
 /**
- * Drops the memo, the queue, every timer and listener; pending `askSiblings`
- * promises resolve null. Exported for tests, which move the same parent
- * repeatedly.
+ * Drops the memo, the queue, every timer and listener. Exported for tests,
+ * which move the same parent repeatedly.
  */
 export function forgetSiblings(): void {
   for (const wire of wires.values()) {
