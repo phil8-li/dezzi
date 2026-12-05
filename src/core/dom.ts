@@ -178,6 +178,29 @@ export function insetSet(element: Element, side: Inset): boolean {
   return Array.from(element.classList).some((name) => INSET_CLASS[side].test(baseUtility(name)))
 }
 
+/** What makes a box the containing block of its absolutely positioned descendants. */
+const HOLDS = ["transform", "translate", "rotate", "scale", "filter", "perspective", "backdrop-filter"]
+
+/**
+ * Whether an absolutely positioned element is laid out against the window:
+ * no ancestor below the root holds it. The root's padding is the editor's
+ * insets, so the used offsets of such an element at its static position
+ * count the rulers and the panels, which the page does not have, and an end
+ * side is measured from the editor window's edge. Walked by hand rather than
+ * read from `offsetParent`, which jsdom leaves null; a holder this list does
+ * not know reads as the window, which only costs the old `translate` path.
+ */
+export function heldByWindow(element: Element): boolean {
+  for (let node = element.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    if (style.position && style.position !== "static") return false
+    if (HOLDS.some((property) => !["", "none"].includes(style.getPropertyValue(property).trim()))) return false
+    if (/layout|paint|strict|content/.test(style.getPropertyValue("contain"))) return false
+    if (/transform|translate|rotate|scale|filter|perspective/.test(style.getPropertyValue("will-change"))) return false
+  }
+  return true
+}
+
 /**
  * The side an absolutely positioned element is anchored by on one axis: the
  * one the page sets, the start when it sets both or only that one, else the

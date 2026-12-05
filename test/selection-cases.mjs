@@ -1058,6 +1058,41 @@ async function canvasCases(window) {
     }
   })
 
+  /*
+   * A box with no offsets that no ancestor holds sits against the window,
+   * whose used offsets count the editor's insets (`drag-write-cases.mjs`,
+   * DW-38): a nudge wrote `left: 61px` from a `60px` that held the rulers.
+   */
+  check("a nudge of an absolute box with no offsets that the window holds moves it by translate", () => {
+    reset()
+    history.resetHistory()
+    const badge = $("card2")
+    badge.setAttribute("style", "position: absolute")
+    const real = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (node, pseudo) => {
+      const style = real(node, pseudo)
+      if (node !== badge) return style
+      const used = { left: "60px", top: "110px", right: "1170px", bottom: "666px" }
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === "getPropertyValue") return (property) => used[property] ?? target.getPropertyValue(property)
+          const value = Reflect.get(target, key)
+          return typeof value === "function" ? value.bind(target) : value
+        },
+      })
+    }
+    try {
+      context.selectMany([badge])
+      press({ key: "ArrowRight", cancelable: true })
+      press({ key: "ArrowDown", shiftKey: true, cancelable: true })
+      assert.equal(badge.style.transform, "translate(1px, 10px)")
+      for (const side of ["left", "right", "top", "bottom"]) assert.equal(badge.style.getPropertyValue(side), "", `${side} was written from the editor's window`)
+    } finally {
+      globalThis.getComputedStyle = real
+      badge.removeAttribute("style")
+    }
+  })
+
   check("a held arrow on a box whose left is mid-tween steps from the offset the last nudge wrote", () => {
     reset()
     history.resetHistory()
