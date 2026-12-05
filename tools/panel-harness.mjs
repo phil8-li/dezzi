@@ -101,6 +101,10 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * `--scene=box-model --tokens=demo --tab=Design` shows the Spacing box with
  * every cell state; `box-model-peek` rests the pointer on Left padding and
  * `box-model-all` on the box's ground, and shoot the page and panel together.
+ *
+ * Scootch wave 2: `--scene=simplify --states=simplifyText,simplifyStack,simplifyBadge
+ * --tab=Design` shoots the Design tab for a paragraph in normal flow, a flex
+ * row and an absolutely positioned badge, the three the simpler tab is judged on.
  */
 const scene = option("scene")
 /**
