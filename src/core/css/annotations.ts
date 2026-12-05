@@ -166,6 +166,12 @@ const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${t.color.accentHalo}
  * `COMPOSER_Z` clears `.de-root` (2147483000), `.de-token-popover` (2147483200)
  * and `.de-app-menu` (2147483250), while staying under tooltips (2147483500)
  * and toasts (2147483646).
+ *
+ * The rulers' bars, corner and guide in hand are the canvas's frame, so their
+ * root takes the rung above the pins: a pin or ink scrolled under a ruler is
+ * covered there and the ruler takes the press, as it does over the selection
+ * frame. Everything that was above the pins sits outside the overlay, so it
+ * stays above the rulers too.
  */
 const LAYER_Z = 2147483100
 const COMPOSER_Z = 2147483260
@@ -175,6 +181,7 @@ const PIN_EDGE = `0 0 0 1px ${t.color.focusHalo}`
 
 export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-layer { position: fixed; inset: 0; pointer-events: none; z-index: ${LAYER_Z}; }
+.de-rulers--bars { z-index: ${LAYER_Z + 1}; }
 
 /*
  * The pin floats over product pixels of an unknown colour: the chrome's indigo

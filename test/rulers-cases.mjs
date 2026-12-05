@@ -678,6 +678,24 @@ await check("a guide lies under the resize and spacing handles; the rulers and t
   window.localStorage.removeItem(KEY)
 })
 
+/*
+ * The note pins and ink have a rung of their own in the overlay
+ * (`.de-ann-layer`), so a pin scrolled under the top ruler drew over it and
+ * took a press there. The rulers are the canvas's frame: their root takes the
+ * next rung, while the guides' root keeps tree order under the handles.
+ */
+await check("the rulers, the corner and the guide in hand lie over the note pins and ink; the guides do not", async () => {
+  await onRulers()
+  const bars = canvases()[0].parentElement
+  const guides = [...window.document.querySelectorAll(".de-rulers")].find((node) => node !== bars)
+  assert.ok(bars.classList.contains("de-rulers--bars"), "the rulers' root has no rung of its own")
+  assert.ok(bars.contains(corner()) && bars.contains(badge()))
+  assert.equal(guides.classList.contains("de-rulers--bars"), false, "the guides rose over the handles")
+  const rung = (selector) => Number(new RegExp(`(?:^|\\n)${selector.replace(/[.-]/g, "\\$&")} \\{[^}]*z-index: (\\d+)`).exec(editor.shellCss)?.[1])
+  assert.ok(rung(".de-ann-layer") > 0, "the pins' rung moved; re-read this case")
+  assert.ok(rung(".de-rulers--bars") > rung(".de-ann-layer"), "a pin under a ruler still draws over it")
+})
+
 await check("the corner clears on a double-click or a keyboard press, and not on a click", async () => {
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"x","at":40}]')
   await reread()

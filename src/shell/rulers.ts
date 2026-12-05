@@ -106,7 +106,7 @@ export function installRulers(context: EditorContext): void {
    * changes.
    */
   const probe = el("i", { hidden: true })
-  const root = el("div", { class: "de-rulers", hidden: true }, [top, side, corner, badge, probe])
+  const root = el("div", { class: "de-rulers de-rulers--bars", hidden: true }, [top, side, corner, badge, probe])
   /*
    * The overlay paints in tree order, and each root is fixed, so its own
    * stacking context. The guides get a root of their own FIRST, under the
@@ -114,7 +114,8 @@ export function installRulers(context: EditorContext): void {
    * handles: a guide snaps to the selection's edge, right over that edge's
    * handles, and a press there must resize, not move the guide. The rulers,
    * the corner and the badge stay LAST, so an element scrolled under a ruler
-   * draws no frame over it. The guide in hand rides in that last root.
+   * draws no frame over it. The guide in hand rides in that last root, which
+   * also paints over the note pins and ink (`css/annotations.ts`, `LAYER_Z`).
    */
   const guideRoot = el("div", { class: "de-rulers", hidden: true })
   const roots = [guideRoot, root]
