@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 95 call sites.
+ * means heavier" stays one rule rather than 91 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -336,54 +336,6 @@ const ICONS = {
         "height": 3,
         "fill": "currentColor",
         "stroke": "none",
-      },
-    ],
-    ],
-  },
-  "ArrangeBack": {
-    // phosphor/arrow-line-down — inks 18.0x18.8 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M4.719 11.031A0.75 0.75 0 0 1 5.781 9.969L11.25 15.44L11.25 3A0.75 0.75 0 0 1 12.75 3L12.75 15.44L18.219 9.969A0.75 0.75 0 0 1 19.281 11.031L12.531 17.781A0.75 0.75 0 0 1 11.469 17.781zM20.25 19.5L3.75 19.5A0.75 0.75 0 0 0 3.75 21L20.25 21A0.75 0.75 0 0 0 20.25 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
-  "ArrangeBackward": {
-    // phosphor/arrow-down — inks 15.0x18.0 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.281 14.031L12.531 20.781A0.75 0.75 0 0 1 11.469 20.781L4.719 14.031A0.75 0.75 0 0 1 5.781 12.969L11.25 18.44L11.25 3.75A0.75 0.75 0 0 1 12.75 3.75L12.75 18.44L18.219 12.969A0.75 0.75 0 0 1 19.281 14.031z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
-  "ArrangeForward": {
-    // phosphor/arrow-up — inks 15.0x18.0 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.281 11.031A0.75 0.75 0 0 1 18.219 11.031L12.75 5.56L12.75 20.25A0.75 0.75 0 0 1 11.25 20.25L11.25 5.56L5.781 11.031A0.75 0.75 0 0 1 4.719 9.969L11.469 3.219A0.75 0.75 0 0 1 12.531 3.219L19.281 9.969A0.75 0.75 0 0 1 19.281 11.031z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
-  "ArrangeFront": {
-    // phosphor/arrow-line-up — inks 18.0x18.8 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.281 12.969A0.75 0.75 0 0 1 18.219 14.031L12.75 8.56L12.75 21A0.75 0.75 0 0 1 11.25 21L11.25 8.56L5.781 14.031A0.75 0.75 0 0 1 4.719 12.969L11.469 6.219A0.75 0.75 0 0 1 12.531 6.219zM20.25 3L3.75 3A0.75 0.75 0 0 0 3.75 4.5L20.25 4.5A0.75 0.75 0 0 0 20.25 3z",
-        "fill": "currentColor",
       },
     ],
     ],

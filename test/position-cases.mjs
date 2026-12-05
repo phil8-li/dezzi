@@ -1,5 +1,5 @@
 /**
- * The Position section: alignment, position, rotation, arrange.
+ * The Position section: alignment, position, rotation.
  *
  * Each is easy to get subtly wrong in ways nothing else notices, so this pins
  * the parts a refactor could quietly invert:
@@ -10,9 +10,7 @@
  *    a column, which is exactly the case nobody clicks;
  *  - a parent that is not a flex container offers the way in rather than six
  *    controls that would do nothing;
- *  - arrange asks the layers panel's `getSiblings`, refuses the moves that
- *    have nowhere to go, and notes the rest for the agent rather than sending
- *    the engine's `reorder`;
+ *  - Arrange is not a row here: the keys and the canvas menu keep it;
  *  - X and Y stay a readout. The moment X becomes an `<input>` it is
  *    promising a write there is no property to make;
  *  - rotation and flips write `rotate` and `scale` on the element, never
@@ -89,6 +87,7 @@ const bundled = await build({
     contents: `
       export { positionSection } from "./src/panels/inspector/section-position"
       export { forgetSiblings, siblingLines, SIBLINGS_TIMEOUT_MS } from "./src/core/arrange"
+      export { SHORTCUTS } from "./src/core/keymap"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -370,79 +369,26 @@ check("one element selected offers no distribute: Layout's gap Auto owns spacing
 
 console.log("\nArrange")
 
-const ARRANGE = ["Bring to front", "Bring forward", "Send backward", "Send to back"]
-const disabled = (view) => ARRANGE.filter((label) => view.button(label).disabled)
-
-check("the four moves are drawn in front-to-back order", () => {
-  const strip = scene().strip("Arrange")
-  assert.ok(strip, "there is no arrange toolbar")
-  assert.deepEqual(
-    Array.from(strip.querySelectorAll("button"), (node) => node.getAttribute("aria-label")),
-    ARRANGE
-  )
-})
-
-check("the section asks the engine for the parent's JSX children", () => {
-  const view = scene()
-  assert.deepEqual(view.sent, [{ type: "getSiblings", filePath: PAGE, parentLine: 5 }])
-})
-
-check("until the list arrives there is nothing safe to offer", () => {
-  assert.deepEqual(disabled(scene()), ARRANGE)
-})
-
-check("the answer re-renders the section rather than mutating it", () => {
-  const view = scene()
-  assert.equal(view.renders, 0)
-  view.reply([8, 10, 12, 14, 16])
-  assert.equal(view.renders, 1)
-})
-
-check("a middle child can go all four ways, and asks only once", () => {
+/*
+ * Arrange left the panel: it is not a Figma panel row and has no CSS of its
+ * own. The four moves stay on the keys and in the canvas menu
+ * (`context-menu-cases.mjs` presses them there), so nothing became unreachable.
+ */
+check("the Position section has no Arrange row, and the keys still reach the four moves", () => {
   const view = scene().reply([8, 10, 12, 14, 16]).render()
-  assert.deepEqual(disabled(view), [])
-  assert.equal(view.sent.filter((message) => message.type === "getSiblings").length, 1)
-})
-
-check("each arrange button notes its move for the agent and sends no reorder", () => {
-  for (const [label, move] of [
-    ["Bring to front", "front"],
-    ["Bring forward", "forward"],
-    ["Send backward", "backward"],
-    ["Send to back", "back"],
-  ]) {
-    const view = scene().reply([8, 10, 12, 14, 16]).render().press(label)
-    assert.deepEqual(view.moves, [{ target: view.element, move }], `${label} noted the wrong move`)
-    assert.ok(!view.sent.some((message) => message.type === "reorder"), `${label} rewrote the source`)
+  assert.equal(view.row("position.arrange"), null, "the Arrange row is still drawn")
+  assert.equal(view.strip("Arrange"), null)
+  for (const label of ["Bring to front", "Bring forward", "Send backward", "Send to back"]) {
+    assert.equal(view.button(label), null, `${label} is still a panel button`)
   }
-})
-
-check("the first child cannot go further forward", () => {
-  const view = scene({ line: 8 }).reply([8, 10, 12]).render()
-  assert.deepEqual(disabled(view), ["Bring to front", "Bring forward"])
-})
-
-check("the last child cannot go further back", () => {
-  const view = scene({ line: 12 }).reply([8, 10, 12]).render()
-  assert.deepEqual(disabled(view), ["Send backward", "Send to back"])
-})
-
-check("an only child has nowhere to go at all", () => {
-  const view = scene().reply([12]).render()
-  assert.deepEqual(disabled(view), ARRANGE)
-})
-
-check("no source reference means no question and no moves", () => {
-  const view = scene({ source: false })
+  // Nothing asks for siblings any more: the panel has no move to enable.
   assert.deepEqual(view.sent, [])
-  assert.deepEqual(disabled(view), ARRANGE)
-})
-
-check("a disabled move sends nothing when it is clicked anyway", () => {
-  const view = scene({ line: 8 }).reply([8, 10, 12]).render()
-  const before = view.sent.length
-  view.press("Bring to front")
-  assert.equal(view.sent.length, before)
+  const keyed = inspector.SHORTCUTS.filter((entry) => entry.command.startsWith("arrange."))
+  assert.deepEqual(
+    keyed.map((entry) => entry.command),
+    ["arrange.front", "arrange.forward", "arrange.backward", "arrange.back"]
+  )
+  assert.ok(keyed.every((entry) => entry.chord?.code?.startsWith("Bracket")), "an arrange move lost its key")
 })
 
 /* ---------- position ---------- */
@@ -608,7 +554,7 @@ check("X and Y are present and read-only, and W and H have moved to Layout", () 
 
 check("the rows come in Figma's order", () => {
   const captions = Array.from(scene().node().querySelectorAll(".de-prow-caption"), (node) => node.textContent)
-  assert.deepEqual(captions, ["Alignment", "Position", "Rotation", "Arrange"])
+  assert.deepEqual(captions, ["Alignment", "Position", "Rotation"])
 })
 
 /* ---------- rotation ---------- */

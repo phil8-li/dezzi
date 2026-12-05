@@ -146,11 +146,7 @@ const MAP = {
   SpaceBetweenHorizontal: { from: "arrows-out-line-horizontal", scale: 0.8 },
   SpaceBetweenVertical: { from: "arrows-out-line-vertical", scale: 0.8 },
 
-  // Arrange, and the shared arrows.
-  ArrangeFront: "arrow-line-up",
-  ArrangeForward: "arrow-up",
-  ArrangeBackward: "arrow-down",
-  ArrangeBack: "arrow-line-down",
+  // The shared arrows.
   ArrowUp: "arrow-up",
   ArrowDown: "arrow-down",
   ArrowRight: "arrow-right",
