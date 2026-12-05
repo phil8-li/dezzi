@@ -1310,6 +1310,53 @@ check("no hold while a canvas gesture holds the pointer", () => {
   space("keyup")
 })
 
+check("with the rulers on, a held Space keeps them drawn and lets the pointer through; a guide drag keeps Space", () => {
+  context.setMode("inspecting")
+  context.setState({ rulers: true })
+  const root = window.document.querySelector(".de-rulers")
+  try {
+    assert.ok(root, "the rulers are not installed")
+    assert.equal(root.hidden, false, "the rulers did not show")
+    assert.equal(root.hasAttribute("data-live"), true, "guides do not take the pointer in Inspect")
+    space("keydown")
+    assert.equal(store.editorMode(), "interactive")
+    assert.equal(context.getState().rulers, true, "the hold switched the rulers off")
+    assert.equal(root.hidden, false, "the rulers hid for the hold, and the page would jump")
+    assert.equal(root.hasAttribute("data-live"), false, "guides still take the pointer from the app")
+    space("keyup")
+    assert.equal(store.editorMode(), "inspecting")
+    assert.equal(root.hasAttribute("data-live"), true, "guides did not take the pointer back")
+
+    // A guide drawn out of the top ruler is a canvas gesture: Space is not a hold under it.
+    const top = root.querySelector("canvas.de-ruler")
+    const init = { bubbles: true, cancelable: true, composed: true, button: 0, pointerId: 13, buttons: 1, clientX: 300, clientY: 10 }
+    top.dispatchEvent(new window.PointerEvent("pointerdown", init))
+    window.dispatchEvent(new window.PointerEvent("pointermove", { ...init, clientY: 200 }))
+    const down = space("keydown")
+    assert.equal(store.editorMode(), "inspecting", "a hold started under a guide drag")
+    assert.equal(down.defaultPrevented, false)
+    space("keyup")
+    window.dispatchEvent(new window.PointerEvent("pointerup", { ...init, buttons: 0 }))
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  } finally {
+    context.setState({ rulers: false })
+    window.localStorage.clear()
+  }
+})
+
+check("the four arrange keys still reach their commands with the Arrange row gone", () => {
+  for (const [chord, command] of [
+    [{ code: "BracketRight", mod: true, alt: true }, "arrange.front"],
+    [{ code: "BracketRight", mod: true }, "arrange.forward"],
+    [{ code: "BracketLeft", mod: true }, "arrange.backward"],
+    [{ code: "BracketLeft", mod: true, alt: true }, "arrange.back"],
+  ]) {
+    assert.equal(matchShortcut(press(chord))?.command, command, `${JSON.stringify(chord)} no longer arranges`)
+  }
+  const text = SHORTCUTS.filter((shortcut) => shortcut.command.startsWith("arrange.")).map((shortcut) => shortcut.label)
+  assert.equal(text.length, 4, "the sheet lost an arrange row")
+})
+
 check("no hold while a primary button is held on the chrome: a toolbar drag or a field scrub", () => {
   context.setMode("inspecting")
   const button = chromeButton()
