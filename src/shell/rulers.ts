@@ -19,14 +19,28 @@
  * On or off is the toolbar's Rulers button and ⇧R (`view.rulers`), kept per
  * app in this browser, and read back before the first frame so a page that
  * had rulers opens with its room already made.
+ *
+ * GUIDES. In Inspect, a drag out of the top ruler makes a horizontal guide and
+ * out of the left ruler a vertical one; it snaps to the selection's start,
+ * centre or end, whichever is nearest within 5px, and shows the measure badge
+ * while it moves. Dropped back on its ruler, or off the canvas, it goes;
+ * Escape puts it back. A double-click on the corner clears the page's guides.
+ * They are a view, not an edit: kept per page in this browser, never a note,
+ * never in the undo history. Outside Inspect they are drawn and let the
+ * pointer through, so the press stays with the mode.
  */
 
 import { registerCommand } from "../core/commands"
 import type { EditorContext } from "../core/context"
 import { el } from "../core/dom"
-import { readPref, writePref } from "../core/prefs"
+import { readJsonPref, readPref, writeJsonPref, writePref } from "../core/prefs"
+import { editorStandDownChanged, selectionOwnsInput } from "../core/store"
+import { tip } from "../core/tooltip"
 import { tokens } from "../core/tokens"
+import { routeOf } from "../board/pages"
+import { trackPointer } from "../canvas/gesture"
 import { onSelectionBounds, type SelectionBounds } from "../canvas/selection"
+import { SNAP_THRESHOLD } from "../canvas/snapping"
 import { appInsets, onInsetsChange } from "./insets"
 
 const t = tokens
@@ -36,6 +50,26 @@ const THICK = t.space.xl
 /** Between a number and its tick, a number and the outer edge, and two numbers. */
 const GAP = t.space["3xs"]
 const FONT = `${t.type.weightBody} ${t.type.micro} ${t.font.ui}`
+/** The grab strip a guide's 1px line sits in, 4px in: on a whole pixel, as CSS draws it. */
+const STRIP = t.size.separatorHit
+const LEAD = STRIP / 2
+/** The badge's offset from the pointer, and how far it sits clear of the line. */
+const BADGE = t.space.md
+const MAX_GUIDES = 100
+
+/** A guide: `axis` "y" is a horizontal line at page y `at`, "x" a vertical one. */
+interface Guide {
+  axis: "x" | "y"
+  at: number
+}
+
+function parseGuides(value: unknown): Guide[] | null {
+  if (!Array.isArray(value)) return null
+  return value
+    .filter((entry) => (entry?.axis === "x" || entry?.axis === "y") && Number.isFinite(entry.at))
+    .slice(0, MAX_GUIDES)
+    .map((entry) => ({ axis: entry.axis, at: Math.round(entry.at) }))
+}
 
 type Role = "border" | "borderInteractive" | "textDim" | "selectionSurface" | "accent" | "accentText"
 const ROLES: Role[] = ["border", "borderInteractive", "textDim", "selectionSurface", "accent", "accentText"]
@@ -54,14 +88,15 @@ export function installRulers(context: EditorContext): void {
 
   const top = el("canvas", { class: "de-ruler", "aria-hidden": "true" })
   const side = el("canvas", { class: "de-ruler", "aria-hidden": "true" })
-  const corner = el("div", { class: "de-ruler-corner", "aria-hidden": "true" })
+  const corner = el("button", { class: "de-ruler-corner", type: "button", "aria-label": "Clear guides" })
+  const badge = el("div", { class: "de-badge de-badge--measure", "aria-hidden": "true", hidden: true })
   /*
    * A canvas cannot read a CSS variable, so each role is resolved through
    * one hidden element's computed color, once, and again when the theme
    * changes.
    */
   const probe = el("i", { hidden: true })
-  const root = el("div", { class: "de-rulers", hidden: true }, [top, side, corner, probe])
+  const root = el("div", { class: "de-rulers", hidden: true }, [top, side, corner, badge, probe])
   context.slots.overlay.append(root)
 
   let colors: Record<Role, string> | null = null
@@ -75,6 +110,155 @@ export function installRulers(context: EditorContext): void {
   }
 
   let band: SelectionBounds | null = null
+
+  /* ── guides ─────────────────────────────────────────────────────────── */
+
+  let route = ""
+  let guides: Guide[] = []
+  const lines: HTMLElement[] = []
+  /** The guide in hand, while a drag lives. */
+  let held: { guide: Guide; removing: boolean } | null = null
+  const key = () => `designlayer:guides:${route}`
+  const save = () => writeJsonPref(key(), guides)
+  /** Each page keeps its own list; a route change is noticed at the next paint. */
+  const follow = () => {
+    const now = routeOf(window.location)
+    if (now === route) return
+    route = now
+    guides = readJsonPref(key(), parseGuides) ?? []
+  }
+
+  const paintCorner = () => {
+    const any = guides.length > 0
+    tip(corner, "Clear guides", { second: any ? "Double-click" : "Drag from a ruler to add a guide" })
+    corner.setAttribute("aria-disabled", String(!any))
+    corner.tabIndex = any ? 0 : -1
+  }
+  const clear = () => {
+    if (!guides.length) return
+    guides = []
+    save()
+    paintGuides()
+  }
+  corner.addEventListener("dblclick", clear)
+  // Enter or Space on the focused corner: a click the keyboard made.
+  corner.addEventListener("click", (event) => {
+    if (event.detail === 0) clear()
+  })
+
+  const paintGuides = () => {
+    const { left, right } = appInsets()
+    const end = window.innerWidth - right
+    while (lines.length < guides.length) {
+      const line = el("div", { class: "de-ruler-guide", "aria-hidden": "true" })
+      line.addEventListener("pointerdown", (event) => {
+        const guide = guides[lines.indexOf(line)]
+        if (guide && event.button === 0) grab(event, guide, false)
+      })
+      root.insertBefore(line, badge)
+      lines.push(line)
+    }
+    while (lines.length > guides.length) lines.pop()?.remove()
+    guides.forEach((guide, index) => {
+      const line = lines[index]
+      const inHand = held?.guide === guide
+      line.setAttribute("data-axis", guide.axis)
+      line.toggleAttribute("data-removing", inHand && Boolean(held?.removing))
+      if (guide.axis === "y") {
+        const y = guide.at - window.scrollY + THICK
+        line.hidden = !inHand && (y < THICK || y > window.innerHeight)
+        place(line, left, y - LEAD, Math.max(0, end - left), STRIP)
+      } else {
+        const x = guide.at - window.scrollX + left
+        line.hidden = !inHand && (x < left || x > end)
+        place(line, x - LEAD, THICK, STRIP, Math.max(0, window.innerHeight - THICK))
+      }
+    })
+    paintCorner()
+  }
+
+  /** The nearest of the selection's start, centre and end within reach, else the pointer. */
+  const snap = (client: number, axis: "x" | "y"): number => {
+    if (!band) return client
+    const [start, end] = axis === "y" ? [band.top, band.bottom] : [band.left, band.right]
+    let best = client
+    let reach = SNAP_THRESHOLD
+    for (const edge of [start, (start + end) / 2, end]) {
+      const distance = Math.abs(edge - client)
+      if (distance <= reach) {
+        reach = distance
+        best = edge
+      }
+    }
+    return best
+  }
+
+  /**
+   * One guide in hand, new from a ruler or picked up from the page. Under 3px
+   * a press is a click: a new guide goes, a placed one stays where it was.
+   */
+  const grab = (press: PointerEvent, guide: Guide, fresh: boolean) => {
+    if (!selectionOwnsInput()) return
+    const from = guide.at
+    held = { guide, removing: fresh }
+    paintGuides()
+    let moved = false
+    const settle = (keep: boolean) => {
+      held = null
+      badge.hidden = true
+      if (!keep) guides = guides.filter((entry) => entry !== guide)
+      paintGuides()
+    }
+    const track = trackPointer(press, lines[guides.indexOf(guide)] ?? null, {
+      move(event) {
+        if (!moved && !track.crossed(event)) return
+        moved = true
+        const { left, right } = appInsets()
+        const end = window.innerWidth - right
+        const client = snap(guide.axis === "y" ? event.clientY : event.clientX, guide.axis)
+        guide.at = Math.round(guide.axis === "y" ? client - THICK + window.scrollY : client - left + window.scrollX)
+        const removing =
+          (guide.axis === "y" ? event.clientY < THICK : event.clientX < left) ||
+          event.clientX > end ||
+          event.clientY > window.innerHeight
+        held = { guide, removing }
+        badge.textContent = removing ? "Remove" : `${guide.axis === "y" ? "Y" : "X"} ${guide.at}`
+        badge.hidden = false
+        // Above-right of the pointer for a horizontal line, below-right for a vertical one.
+        const x = Math.min(Math.max(event.clientX + BADGE, left), end - badge.offsetWidth)
+        const y = Math.min(
+          Math.max(event.clientY + (guide.axis === "y" ? -BADGE - badge.offsetHeight : BADGE), THICK),
+          window.innerHeight - badge.offsetHeight
+        )
+        badge.style.transform = `translate(${x}px, ${y}px)`
+        paintGuides()
+      },
+      release() {
+        const keep = moved ? !held?.removing : !fresh
+        settle(keep)
+        if (moved) save()
+      },
+      cancel() {
+        guide.at = from
+        settle(!fresh)
+      },
+    })
+  }
+
+  const fromRuler = (axis: "x" | "y") => (event: PointerEvent) => {
+    if (event.button !== 0 || !selectionOwnsInput()) return
+    follow()
+    if (guides.length >= MAX_GUIDES) return
+    const { left } = appInsets()
+    const at = Math.round(axis === "y" ? event.clientY - THICK + window.scrollY : event.clientX - left + window.scrollX)
+    const guide: Guide = { axis, at }
+    guides = [...guides, guide]
+    grab(event, guide, true)
+  }
+  top.addEventListener("pointerdown", fromRuler("y"))
+  side.addEventListener("pointerdown", fromRuler("x"))
+  window.addEventListener("popstate", () => schedule())
+  window.addEventListener("hashchange", () => schedule())
 
   const shown = (): boolean => {
     const { rulers, chromeHidden, canvasView } = context.getState()
@@ -175,6 +359,8 @@ export function installRulers(context: EditorContext): void {
     frame = 0
     root.hidden = !shown()
     if (root.hidden) return
+    follow()
+    root.toggleAttribute("data-live", selectionOwnsInput())
     const { left, right } = appInsets()
     const width = Math.max(0, window.innerWidth - left - right)
     const height = Math.max(0, window.innerHeight - THICK)
@@ -183,6 +369,7 @@ export function installRulers(context: EditorContext): void {
     place(corner, left - THICK, 0, THICK, THICK)
     draw(top, "x", width, window.scrollX, band && [band.left - left, band.right - left])
     draw(side, "y", height, window.scrollY, band && [band.top - THICK, band.bottom - THICK])
+    paintGuides()
   }
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(paint)
@@ -202,6 +389,7 @@ export function installRulers(context: EditorContext): void {
 
   context.subscribe((next, previous) => {
     if (next.rulers !== previous.rulers) writePref(PREF, next.rulers ? "on" : "off")
+    if (editorStandDownChanged(next, previous)) root.toggleAttribute("data-live", selectionOwnsInput())
     if (
       next.rulers === previous.rulers &&
       next.chromeHidden === previous.chromeHidden &&
