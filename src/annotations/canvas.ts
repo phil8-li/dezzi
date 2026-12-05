@@ -3,10 +3,10 @@
  *
  * The store remembers notes; this is where one gets made. Three gestures,
  * because the thing worth annotating is not always an element: a click pins a
- * note on what is under it, a drag pins one on a box that may contain nothing
- * at all, and a text selection pins one on the exact words. The drag is the
- * reason the mode exists — a gap that is too tight has no element to select,
- * and every other surface in this editor can only talk about elements.
+ * note on what is under it, a drag draws (a circle or an arrow says "this one,
+ * here" faster than words, and can mark a gap that has no element), and a text
+ * selection pins one on the exact words. Strokes add up in one composer and
+ * save as one note; `./sketch` keeps them small and draws them back.
  *
  * Everything here is inert unless `annotating` is set. The mode lives in the
  * store rather than in this file for the reason `core/store` gives, and the
@@ -16,7 +16,7 @@
  * it does take it, it takes all of it.
  */
 
-import { clamp, el, isCanvasElement, isChrome } from "../core/dom"
+import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome } from "../core/dom"
 import { installChromeFocusShield } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
@@ -42,18 +42,43 @@ import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissin
 import { canSend, onSendChange, requestSend, sendSavedNote } from "./handover"
 import { onAgentRunChange } from "./agent-run"
 import { onHostBridgeChange } from "../shell/agent-host"
-import { SHORTCUTS, isMac, matchShortcut, shortcutText } from "../core/keymap"
+import { SHORTCUTS, historyAction, isMac, matchShortcut, shortcutText } from "../core/keymap"
 import { icon } from "../core/icons"
 import { describeElement, outboxItems, outboxNumbers } from "./output"
-import type { AnnotationKind, AnnotationRect, AnnotationRecord, EditRecord, OutboxItem } from "./types"
+import { MAX_STROKES, anchorFor, packStrokes, pageRect, penOutline, penWidths, sketchBounds, strokeLength, strokePath, strokesBox, type Sample } from "./sketch"
+import type { AnnotationKind, AnnotationRect, AnnotationRecord, AnnotationTarget, EditRecord, OutboxItem, SketchPoint } from "./types"
 
 /**
- * One pixel more than the marquee's threshold, and deliberately so: a region
- * note is the only gesture here that cannot be undone by clicking elsewhere —
- * it opens a composer — so a hand that shook during a click should still read
- * as a click.
+ * One pixel more than the marquee's threshold, and deliberately so: a drawing
+ * cannot be undone by clicking elsewhere — it opens a composer — so a hand
+ * that shook during a click should still read as a click.
  */
 const DRAG_THRESHOLD = 4
+
+/**
+ * A first stroke whose path is shorter than this is a click that slipped, and
+ * pins on the element under the press. Past 4px a trackpad click still
+ * travels; nobody draws a mark this small on purpose as the first of a drawing.
+ */
+const SLIP = 16
+
+/** A pointer sample is kept only this far from the last one kept: hand jitter is not shape. */
+const SAMPLE_GAP = 2
+
+/** Half the widest pen line plus its 1px halo: a drawing's pin sits this far clear of its box. */
+const INK_PAD = 4
+
+const SVG_NS = "http://www.w3.org/2000/svg"
+
+/** An SVG node the editor owns, marked as chrome as `el()` marks its own. */
+function svg<K extends keyof SVGElementTagNameMap>(tag: K, className?: string): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag)
+  node.setAttribute(CHROME_ATTR, "")
+  if (className) node.setAttribute("class", className)
+  return node
+}
+
+const r1 = (n: number): string => String(Math.round(n * 10) / 10)
 
 /** Keep-out from the viewport edge, the same margin the token picker uses. */
 const EDGE = 8
@@ -448,7 +473,7 @@ export function pinRoom(element: Element, box: { left: number; top: number; heig
 interface Gesture {
   kind: AnnotationKind
   box: Box
-  /** The live node the note is about, or `null` for a region over empty space. */
+  /** The live node the note is about, or `null` when there is none. */
   element: Element | null
   selectedText: string | null
 }
@@ -510,7 +535,6 @@ export function installAnnotations(context: EditorContext): void {
   const markers: HTMLButtonElement[] = []
 
   let outline: HTMLElement | null = null
-  let region: HTMLElement | null = null
   let composer: HTMLElement | null = null
   let dismiss: () => void = () => {}
 
@@ -573,6 +597,35 @@ export function installAnnotations(context: EditorContext): void {
   let pending = false
   let dragging = false
   let started: Gesture | null = null
+  /** The pointer whose press is being followed. A second finger or pen is not a second gesture. */
+  let pointer: number | null = null
+
+  /**
+   * The drawing being made, from its first stroke's release until Save or
+   * Cancel: its strokes in page px with time and pressure (packed only at
+   * Save), the field's text as each stroke landed (what ⌘Z compares against),
+   * and the anchor as of the last stroke. The anchor is described when it
+   * changes rather than at Save, for the reason `capture` gives: the page may
+   * hot-reload while the designer types.
+   */
+  interface Draft {
+    strokes: Sample[][]
+    typed: string[]
+    anchor: Element
+    rect: AnnotationRect
+    target: AnnotationTarget | null
+    move: (box: Box) => void
+  }
+  let draft: Draft | null = null
+  /** The stroke under the pointer, and the press time its samples count from. */
+  let stroke: Sample[] | null = null
+  let strokeAt = 0
+  /** The click a browser sends after a stroke's release: never the app's, whatever blocking says. */
+  let swallowClick = false
+  /** The saved drawing whose composer is open: its ink shows at full strength meanwhile. */
+  let editing: string | null = null
+  /** The ink needs writing this frame although no anchor moved: a sample landed, a stroke went. */
+  let inkDirty = false
   busy = () => pending || composer !== null
 
   const annotating = (): boolean => context.getState().annotating
@@ -589,7 +642,7 @@ export function installAnnotations(context: EditorContext): void {
    * that CANNOT be dropped. In app scope `isCanvasElement` already rejected
    * everything this module draws, because `el()` marks it `data-designlayer`;
    * in editor scope that rejection is precisely what is being turned off, so
-   * the lane's own pins, composer and drag rect would become annotatable and
+   * the lane's own pins, composer and ink would become annotatable and
    * the first note filed would be a note about a note. Excluding this one
    * container is narrower, and it survives the flip.
    */
@@ -603,7 +656,7 @@ export function installAnnotations(context: EditorContext): void {
    * The topmost targetable element under a point.
    *
    * `elementsFromPoint` rather than `elementFromPoint` because our own pins,
-   * the composer and the live drag rect all sit over the page: the first hit is
+   * the composer and the ink all sit over the page: the first hit is
    * regularly one of ours, and `targetable` walks past it to whatever is really
    * being pointed at — the app in app scope, the editor's chrome in editor
    * scope.
@@ -654,6 +707,14 @@ export function installAnnotations(context: EditorContext): void {
    * what keeps a selection alive long enough for the gesture to read it.
    */
   const swallow = (event: Event): void => {
+    // The click that ends a stroke lands on whatever the pointer let go over,
+    // a link included, so it is never the app's, also with blocking off.
+    if (swallowClick && event.type === "click" && !isChrome(event.target)) {
+      swallowClick = false
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     if (!annotating() || !editorOwnsInput()) return
     if (!targetable(event.target)) return
     // Editor scope always swallows. The whole gesture is aimed at the editor's
@@ -694,7 +755,7 @@ export function installAnnotations(context: EditorContext): void {
    * stylesheet owns its size, and a Save button past the edge is a note that
    * cannot be saved.
    */
-  const place = (node: HTMLElement, anchor: Box): (() => void) => {
+  const place = (node: HTMLElement, anchor: Box, arrive = true): (() => void) => {
     const box = node.getBoundingClientRect()
     const edges = bounds()
     const min = edges.left + EDGE
@@ -717,7 +778,7 @@ export function installAnnotations(context: EditorContext): void {
       // Aim the entrance at the pin. A composer pushed above its anchor — which
       // is every note taken on the lower half of a page — used to grow out of
       // its top edge and drift downward, away from the thing it is attached to.
-      arriveFrom(node, fits ? "below" : "above")
+      if (arrive) arriveFrom(node, fits ? "below" : "above")
     }
   }
 
@@ -741,7 +802,28 @@ export function installAnnotations(context: EditorContext): void {
     node.style.top = `${top}px`
   }
 
-  const openComposer = (anchor: Box, initial: string, commit: (comment: string) => void): void => {
+  /**
+   * What a drawing's composer adds to the plain one. `keepEmpty`: an empty
+   * Save stays open, since closing would throw the strokes away. `undo`: ⌘Z
+   * in the field, answered by the caller when it takes a stroke back. `onClose`:
+   * however the card goes, Save or Cancel.
+   */
+  interface ComposerOptions {
+    keepEmpty?: boolean
+    undo?: (field: HTMLTextAreaElement) => boolean
+    onClose?: () => void
+  }
+
+  /**
+   * Opens the composer under `anchor`, and returns how to move it under a new
+   * box: in place, keeping its text and focus, with no second arrival.
+   */
+  const openComposer = (
+    anchor: Box,
+    initial: string,
+    commit: (comment: string) => void,
+    options: ComposerOptions = {}
+  ): ((box: Box) => void) => {
     // One at a time. A second gesture while the first is still being typed
     // discards the draft rather than stacking two popovers over each other.
     dismiss()
@@ -792,10 +874,14 @@ export function installAnnotations(context: EditorContext): void {
       composer?.remove()
       composer = null
       dismiss = () => {}
+      options.onClose?.()
     }
 
     const save = (): boolean => {
       const comment = text.value.trim()
+      // A drawing needs words like any note, and an empty Save keeps its
+      // strokes rather than throwing them away on a stray Enter.
+      if (!comment && options.keepEmpty) return false
       // An empty note is the user changing their mind mid-gesture, which is the
       // same thing as cancelling — and a pin with nothing to say would be one
       // more marker on the page that an agent has to be told to ignore.
@@ -825,6 +911,11 @@ export function installAnnotations(context: EditorContext): void {
     }
 
     text.addEventListener("keydown", (event) => {
+      if (options.undo && !event.isComposing && historyAction(event) === "undo" && options.undo(text)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       // Enter saves and Shift+Enter is the newline, not the other way round:
       // almost every note is one line, and every comment box the designer has
       // ever used has already trained this pair.
@@ -837,7 +928,7 @@ export function installAnnotations(context: EditorContext): void {
       // toast per page saying how to send.
       const sendToo = matchShortcut(event)?.command === "notes.send"
       if (!sendToo) return saveAndMaybeSend()
-      save()
+      if (!save() && options.keepEmpty) return
       void requestSend({
         apiBase: context.apiBase,
         toast: (message, kind) => context.toast(message, kind),
@@ -950,6 +1041,11 @@ export function installAnnotations(context: EditorContext): void {
       window.removeEventListener("pointerdown", releaseHold, true)
       window.removeEventListener("keydown", releaseHold, true)
     }
+    return (box: Box) => {
+      if (composer !== card) return
+      place(card, box, false)()
+      if (!card.contains(document.activeElement)) text.focus({ preventScroll: true })
+    }
   }
 
   /**
@@ -1007,16 +1103,162 @@ export function installAnnotations(context: EditorContext): void {
    */
   const reopen = (note: AnnotationRecord): void => {
     const live = note.element
+    // A drawing's composer goes under its ink, not under its anchor, which may
+    // be a whole section.
     const anchor =
-      live && live.isConnected
-        ? boxOf(live.getBoundingClientRect())
-        : intoView({
-            left: note.rect.x - window.scrollX,
-            top: note.rect.y - window.scrollY,
-            width: note.rect.width,
-            height: note.rect.height,
-          })
-    openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment))
+      (live?.isConnected ? (drawingBox(note, live.getBoundingClientRect()) ?? boxOf(live.getBoundingClientRect())) : null) ??
+      intoView({
+        left: note.rect.x - window.scrollX,
+        top: note.rect.y - window.scrollY,
+        width: note.rect.width,
+        height: note.rect.height,
+      })
+    // Closed first, so the composer it replaces cannot clear the mark set here.
+    dismiss()
+    const drawing = note.kind === "drawing"
+    if (drawing) {
+      editing = note.id
+      inkDirty = true
+      wake()
+    }
+    openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment), {
+      onClose: drawing
+        ? () => {
+            if (editing === note.id) editing = null
+            inkDirty = true
+            wake()
+          }
+        : undefined,
+    })
+  }
+
+  // ---------- drawings ----------
+
+  /** Where each drawing's points reach, as fractions of its anchor; per strokes array, which Save fixes. */
+  const reach = new WeakMap<SketchPoint[][], AnnotationRect>()
+  const reachOf = (strokes: SketchPoint[][]): AnnotationRect => {
+    let known = reach.get(strokes)
+    if (!known) {
+      known = sketchBounds(strokes)
+      reach.set(strokes, known)
+    }
+    return known
+  }
+
+  /** A saved drawing's box in the viewport, mapped through its anchor's box now; `null` for any other note. */
+  const drawingBox = (note: AnnotationRecord, anchor: { left: number; top: number; width: number; height: number }): Box | null => {
+    if (note.kind !== "drawing" || !note.strokes?.length) return null
+    const r = reachOf(note.strokes)
+    return {
+      left: anchor.left + r.x * anchor.width,
+      top: anchor.top + r.y * anchor.height,
+      width: r.width * anchor.width,
+      height: r.height * anchor.height,
+    }
+  }
+
+  /** The draft's strokes as one box in the viewport: the composer goes under it. */
+  const draftBox = (strokes: Sample[][]): Box => {
+    const box = strokesBox(strokes)
+    return { left: box.x - window.scrollX, top: box.y - window.scrollY, width: box.width, height: box.height }
+  }
+
+  /** `data-de-drawing` on `<html>`, written on change: no text selection and no touch pan while a stroke is drawn. */
+  const setDrawing = (on: boolean): void => {
+    const root = document.documentElement
+    if (root.hasAttribute("data-de-drawing") !== on) root.toggleAttribute("data-de-drawing", on)
+  }
+
+  /** The stroke in hand is dropped, say by a cancelled pointer or the mode going. */
+  const dropStroke = (): void => {
+    if (stroke) inkDirty = true
+    stroke = null
+    setDrawing(false)
+  }
+
+  /**
+   * The anchor for the draft as it stands: the element under its first point,
+   * climbed until its box holds every stroke. Described again only when it
+   * changes.
+   */
+  const reanchor = (current: { strokes: Sample[][]; anchor?: Element; target?: AnnotationTarget | null }): {
+    anchor: Element
+    rect: AnnotationRect
+    target: AnnotationTarget | null
+  } => {
+    const [x, y] = current.strokes[0][0]
+    const start = elementAt(x - window.scrollX, y - window.scrollY)
+    const anchor = anchorFor(start, strokesBox(current.strokes))
+    const target = anchor === current.anchor ? (current.target ?? null) : describeElement(anchor)
+    return { anchor, rect: pageRect(anchor), target }
+  }
+
+  /** ⌘Z in a drawing's composer: the last stroke back, while the field holds nothing typed since it. */
+  const undoStroke = (field: HTMLTextAreaElement): boolean => {
+    if (!draft) return false
+    const typed = draft.typed[draft.typed.length - 1]
+    if (field.value !== "" && field.value !== typed) return false
+    draft.strokes.pop()
+    draft.typed.pop()
+    inkDirty = true
+    wake()
+    // Taking back the only stroke is taking back the drawing: as Cancel.
+    if (!draft.strokes.length) {
+      dismiss()
+      return true
+    }
+    Object.assign(draft, reanchor(draft))
+    draft.move(draftBox(draft.strokes))
+    return true
+  }
+
+  /** A stroke let go: a slipped click, the first stroke of a drawing, or one more in its composer. */
+  const finishStroke = (drawn: Sample[]): void => {
+    inkDirty = true
+    wake()
+    if (!draft && strokeLength(drawn) < SLIP) {
+      const element = elementAt(originX, originY)
+      if (element) capture({ kind: "element", box: boxOf(element.getBoundingClientRect()), element, selectedText: null })
+      return
+    }
+    if (draft) {
+      draft.strokes.push(drawn)
+      draft.typed.push(composer?.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")?.value ?? "")
+      Object.assign(draft, reanchor(draft))
+      draft.move(draftBox(draft.strokes))
+      return
+    }
+    const strokes = [drawn]
+    const made: Draft = { strokes, typed: [""], ...reanchor({ strokes }), move: () => {} }
+    // `draft` is set once the card is up: opening it closes any older one first.
+    const move = openComposer(
+      draftBox(strokes),
+      "",
+      (comment) => {
+        pinNote({
+          kind: "drawing",
+          comment,
+          url: window.location.href,
+          rect: strokesBox(made.strokes),
+          target: made.target,
+          selectedText: null,
+          element: made.anchor,
+          strokes: packStrokes(made.strokes, made.rect),
+          sketch: [],
+        })
+      },
+      {
+        keepEmpty: true,
+        undo: undoStroke,
+        onClose: () => {
+          if (draft === made) draft = null
+          inkDirty = true
+          wake()
+        },
+      }
+    )
+    made.move = move
+    draft = made
   }
 
   // ---------- the marker layer ----------
@@ -1144,6 +1386,13 @@ export function installAnnotations(context: EditorContext): void {
   const reattach = (note: AnnotationRecord): Element | null => {
     const target = note.target
     if (!target?.selector) return null
+    // A drawing too wide for any element is anchored to the page itself, which
+    // no selector search will hand back: the editor never annotates <body>.
+    if (note.kind === "drawing" && target.tagName === "body") {
+      lastMatches.set(note.id, 1)
+      note.element = document.body
+      return note.element
+    }
     /*
      * The edits' rule (`uniqueMatch`) with the notes' allowance
      * (`findNoteElement`): one node the selector names that still shows the
@@ -1182,7 +1431,7 @@ export function installAnnotations(context: EditorContext): void {
    * marked (`setNoteMissing`): its pin stays at the stored rect in the muted
    * look and its row says so. A miss while the page is moving changes no mark,
    * so a note already marked keeps its mark across a route change until a try
-   * finds the element, rather than flickering off and on. A region is a box on
+   * finds the element, rather than flickering off and on. A stored region is a box on
    * the page by design and is never missing.
    *
    * It runs on its own clock (`judgeNotes`), not in the pin layout: with pins
@@ -1279,7 +1528,7 @@ export function installAnnotations(context: EditorContext): void {
    * positioned out of view is still in the tab order and Tab would walk pins
    * nobody can see.
    */
-  const noteAnchor = (note: AnnotationRecord, now: number): Anchor => {
+  const noteAnchor = (note: AnnotationRecord, now: number): Anchor & { ink?: Box } => {
     let live = note.element?.isConnected ? note.element : null
     if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
       attempted.set(note.id, now)
@@ -1289,9 +1538,15 @@ export function installAnnotations(context: EditorContext): void {
       live && live.isConnected
         ? live.getBoundingClientRect()
         : { left: note.rect.x - window.scrollX, top: note.rect.y - window.scrollY }
-    return live && live.isConnected && "right" in rect
-      ? { left: rect.left, top: rect.top, right: rect.right, element: live }
-      : { left: rect.left, top: rect.top }
+    if (live && live.isConnected && "right" in rect) {
+      // A drawing's pin sits just left of its ink's top-left corner, measured
+      // as an open box: on the anchor's corner it would land on a section's
+      // heading, and on the ink it would hide the mark.
+      const box = drawingBox(note, rect)
+      if (box) return { left: box.left - INK_PAD, top: box.top - INK_PAD, ink: boxOf(rect) }
+      return { left: rect.left, top: rect.top, right: rect.right, element: live }
+    }
+    return { left: rect.left, top: rect.top }
   }
 
   /**
@@ -1325,6 +1580,19 @@ export function installAnnotations(context: EditorContext): void {
     return room
   }
 
+  /** A drawing's ink this frame: its strokes and its anchor's box in the viewport. */
+  interface Ink {
+    id: string
+    strokes: SketchPoint[][]
+    rect: Box
+  }
+
+  const overlapsView = (box: Box): boolean =>
+    box.left + box.width >= -BLEED &&
+    box.top + box.height >= -BLEED &&
+    box.left <= window.innerWidth + BLEED &&
+    box.top <= window.innerHeight + BLEED
+
   const inView = (point: Point): boolean =>
     point.left >= -BLEED &&
     point.top >= -BLEED &&
@@ -1351,17 +1619,26 @@ export function installAnnotations(context: EditorContext): void {
    * fan is counted before culling, so a pin keeps its slot while its siblings
    * scroll in and out.
    */
-  const layout = (): Pin[] => {
+  const layout = (): { pins: Pin[]; inks: Ink[] } => {
     const { items, numbers } = cached()
     const taken = new Map<string, number>()
     const pins: Pin[] = []
+    const inks: Ink[] = []
     const now = performance.now()
     // Read once per frame, before any write: the canvas's left edge moves when
     // a panel opens or the editor hides.
     const edges = items.length ? { ...bounds(), top: 0 } : null
     for (const item of items) {
-      const anchor = item.type === "note" ? noteAnchor(item.note, now) : editAnchor(item.edit)
+      const anchor: (Anchor & { ink?: Box }) | null = item.type === "note" ? noteAnchor(item.note, now) : editAnchor(item.edit)
       if (!anchor || !edges) continue
+      // Ink is drawn when its pin is: never for a note whose element is
+      // missing (`noteAnchor` gives no ink then) and never once the pin is
+      // finished. Culled by its own box, which can reach into view while the
+      // pin at its corner is above the window.
+      if (anchor.ink && item.type === "note" && item.note.strokes && !noteMissing(item.note.id) && pinLook(rowView(item).state) !== "finished") {
+        const box = drawingBox(item.note, anchor.ink)
+        if (box && overlapsView(box)) inks.push({ id: item.note.id, strokes: item.note.strokes, rect: anchor.ink })
+      }
       const key = `${Math.round(anchor.left)},${Math.round(anchor.top)}`
       const slot = taken.get(key) ?? 0
       taken.set(key, slot + 1)
@@ -1383,7 +1660,7 @@ export function installAnnotations(context: EditorContext): void {
       const full = missing && view.sentence ? `${said} ${view.sentence}` : said
       pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left: spot.left, top: spot.top })
     }
-    return pins
+    return { pins, inks }
   }
 
   /**
@@ -1397,6 +1674,110 @@ export function installAnnotations(context: EditorContext): void {
   /** Last frame's pin and outline geometry, so a still page can stop polling every frame. */
   let geometry: number[] = []
 
+  /*
+   * THE INK. One <svg> first in the layer, so it sits under the pins, and only
+   * while there is ink to show; one <g> per drawing, one <path> per stroke.
+   * A saved stroke's path is built in px for its anchor's size once, when the
+   * drawing is first painted, and again only when the anchor's width or height
+   * changes: a scroll or a move rewrites the group's translate and nothing
+   * else, so a page of drawings costs a few attribute compares per frame.
+   */
+  let ink: SVGSVGElement | null = null
+  interface Inked {
+    g: SVGGElement
+    strokes: SketchPoint[][]
+    width: number
+    height: number
+    at: string
+    live: boolean
+  }
+  const inked = new Map<string, Inked>()
+  /** The draft: strokes in page px, under a translate that follows the scroll. */
+  let draftInk: SVGGElement | null = null
+  let draftAt = ""
+  /** A finished draft stroke's outline, made once: only the stroke in hand changes with each sample. */
+  const outlines = new WeakMap<Sample[], string>()
+  const outlineOf = (samples: Sample[]): string => {
+    let d = outlines.get(samples)
+    if (d === undefined) {
+      d = penOutline(penWidths(samples))
+      outlines.set(samples, d)
+    }
+    return d
+  }
+
+  const paintInk = (inks: Ink[], drafting: boolean): void => {
+    const dirty = inkDirty
+    inkDirty = false
+    if (!inks.length && !drafting) {
+      if (ink?.parentNode) ink.remove()
+      return
+    }
+    if (!ink) {
+      ink = svg("svg", "de-ann-ink")
+      ink.setAttribute("aria-hidden", "true")
+    }
+    const sheet = ink
+    if (layer.firstChild !== sheet) layer.prepend(sheet)
+    const seen = new Set<string>()
+    for (const { id, strokes, rect } of inks) {
+      seen.add(id)
+      let entry = inked.get(id)
+      if (!entry || entry.strokes !== strokes) {
+        entry?.g.remove()
+        const g = svg("g")
+        for (let i = 0; i < strokes.length; i++) g.append(svg("path"))
+        entry = { g, strokes, width: -1, height: -1, at: "", live: false }
+        inked.set(id, entry)
+      }
+      const group = entry
+      if (group.width !== rect.width || group.height !== rect.height) {
+        group.width = rect.width
+        group.height = rect.height
+        strokes.forEach((points, i) => group.g.children[i]?.setAttribute("d", strokePath(points, rect.width, rect.height)))
+      }
+      const at = `translate(${r1(rect.left)} ${r1(rect.top)})`
+      if (group.at !== at) {
+        group.at = at
+        group.g.setAttribute("transform", at)
+      }
+      const live = id === editing
+      if (group.live !== live) {
+        group.live = live
+        group.g.classList.toggle("de-ann-ink-live", live)
+      }
+      if (group.g.parentNode !== sheet) sheet.insertBefore(group.g, draftInk?.parentNode === sheet ? draftInk : null)
+    }
+    for (const [id, entry] of inked) {
+      if (seen.has(id)) continue
+      if (entry.g.parentNode) entry.g.remove()
+      if (!liveIds().has(id)) inked.delete(id)
+    }
+    if (!drafting) {
+      if (draftInk?.parentNode) draftInk.remove()
+      return
+    }
+    if (!draftInk) draftInk = svg("g", "de-ann-ink-live")
+    const group = draftInk
+    if (dirty || group.parentNode !== sheet) {
+      const strokes = draft ? [...draft.strokes] : []
+      if (stroke) strokes.push(stroke)
+      while (group.children.length > strokes.length) group.lastElementChild?.remove()
+      while (group.children.length < strokes.length) group.append(svg("path"))
+      strokes.forEach((samples, i) => {
+        const d = samples === stroke ? penOutline(penWidths(samples)) : outlineOf(samples)
+        const path = group.children[i]
+        if (path.getAttribute("d") !== d) path.setAttribute("d", d)
+      })
+    }
+    const at = `translate(${r1(-window.scrollX)} ${r1(-window.scrollY)})`
+    if (draftAt !== at) {
+      draftAt = at
+      group.setAttribute("transform", at)
+    }
+    if (sheet.lastChild !== group) sheet.append(group)
+  }
+
   const paint = (): boolean => {
     // Stood-down chrome answers the same way `hideUntilRestart` does: an editor
     // that has handed the page back must not leave its own marks over it. And
@@ -1405,16 +1786,23 @@ export function installAnnotations(context: EditorContext): void {
     // otherwise land on the same corner. See `MarkerLayer` in `./store`.
     const shown = notePinsVisible() && editorMarksShown()
 
-    const pins = shown ? layout() : []
+    const { pins, inks } = shown ? layout() : { pins: [], inks: [] }
     // `showing` and not `annotating()`, for the same reason `shown` above is not
     // just the hide setting: a mode whose surfaces have stood down must not have
     // one of them painted back in by the next frame of a scroll.
     const hoverRect = showing && hovered?.isConnected ? hovered.getBoundingClientRect() : null
+    const drafting = showing && (draft !== null || stroke !== null)
     const next: number[] = [pins.length]
     for (const pin of pins) next.push(pin.left, pin.top)
     if (hoverRect) next.push(hoverRect.left, hoverRect.top, hoverRect.width, hoverRect.height)
-    const moved = next.length !== geometry.length || next.some((value, index) => value !== geometry[index])
+    // Each drawing's anchor box, its size included, so an anchor that resizes
+    // in place wakes the loop as one that moves does.
+    next.push(inks.length)
+    for (const ink of inks) next.push(ink.rect.left, ink.rect.top, ink.rect.width, ink.rect.height)
+    if (drafting) next.push(window.scrollX, window.scrollY)
+    const moved = inkDirty || next.length !== geometry.length || next.some((value, index) => value !== geometry[index])
     geometry = next
+    paintInk(inks, drafting)
 
     /**
      * Which items ended up on screen this frame.
@@ -1613,18 +2001,14 @@ export function installAnnotations(context: EditorContext): void {
       outline = el("div", { class: "de-ann-target", style: "display:none" })
       layer.append(outline)
     }
-    if (!region) {
-      region = el("div", { class: "de-ann-region", style: "display:none" })
-      layer.append(region)
-    }
   }
 
   /**
    * Leaving the mode takes every transient surface with it and leaves the pins.
    *
    * The distinction is the feature: the notes are the output and stay readable
-   * with the mode off, while the hover outline, the drag region and a half-typed
-   * composer are all statements that the next click will annotate something —
+   * with the mode off, while the hover outline, a stroke in hand, a drawing's
+   * draft and a half-typed composer are all statements that the next click will annotate something —
    * and once it will not, each of them is a lie on the screen.
    *
    * The hovered element is cleared with them, and it has to be: it is the state
@@ -1637,12 +2021,12 @@ export function installAnnotations(context: EditorContext): void {
     dismiss()
     outline?.remove()
     outline = null
-    region?.remove()
-    region = null
     hovered = null
     pending = false
     dragging = false
     started = null
+    pointer = null
+    dropStroke()
   }
 
   /**
@@ -1670,6 +2054,8 @@ export function installAnnotations(context: EditorContext): void {
     if (!annotating() || !editorOwnsInput()) return
     if (event.button !== 0) return
     if (!targetable(event.target)) return
+    // One gesture at a time: a second finger or a pen beside the mouse is ignored.
+    if (pending && pointer !== null && event.pointerId !== pointer) return
     // An open composer keeps its caret: a press on empty page leaves it open.
     if (!composer && !isChrome(event.target)) releaseChromeFocus()
 
@@ -1677,6 +2063,9 @@ export function installAnnotations(context: EditorContext): void {
     originY = event.clientY
     pending = true
     dragging = false
+    pointer = event.pointerId
+    swallowClick = false
+    strokeAt = event.timeStamp
     // Read at the START of the gesture, not the end. With blocking off the
     // press itself collapses the selection, and by pointerup the words the
     // note is about are gone.
@@ -1684,34 +2073,64 @@ export function installAnnotations(context: EditorContext): void {
     swallow(event)
   }
 
+  /**
+   * One pointer sample for the stroke in hand: page px, ms since the press,
+   * and a pen's pressure. Kept only past `SAMPLE_GAP` from the last one.
+   */
+  const sample = (event: PointerEvent): void => {
+    if (!stroke) return
+    const last = stroke[stroke.length - 1]
+    const x = event.clientX + window.scrollX
+    const y = event.clientY + window.scrollY
+    if (last && Math.hypot(x - last[0], y - last[1]) < SAMPLE_GAP) return
+    const point = [x, y, Math.max(0, Math.round(event.timeStamp - strokeAt))]
+    if (event.pointerType === "pen") point.push(Math.round(event.pressure * 100) / 100)
+    stroke.push(point)
+    inkDirty = true
+  }
+
   const onPointerMove = (event: PointerEvent): void => {
     if (!annotating() || !editorOwnsInput()) return
 
     if (pending) {
+      if (pointer !== null && event.pointerId !== pointer) return
       const dx = event.clientX - originX
       const dy = event.clientY - originY
       if (!dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-      // Past the threshold this is a region, not a click — the same test the
-      // marquee makes, because the two gestures start identically and only the
-      // distance travelled tells them apart.
-      dragging = true
-      if (hovered) {
-        // An element outline under a drag rect reads as a second selection.
-        hovered = null
-        wake()
+      if (!dragging) {
+        // Past the threshold this is a drag, not a click — the same test the
+        // marquee makes, because the two gestures start identically and only
+        // the distance travelled tells them apart.
+        dragging = true
+        if (hovered) {
+          // An element outline under a stroke reads as a second selection.
+          hovered = null
+          wake()
+        }
+        // Words selected before the press keep today's path, a note on those
+        // words, and never draw; a full drawing takes no 21st stroke.
+        if (started || (draft && draft.strokes.length >= MAX_STROKES)) return
+        // A new gesture discards an open element or text composer, as a click
+        // elsewhere does; a drawing's own composer takes the stroke instead.
+        if (composer && !draft) dismiss()
+        window.getSelection()?.removeAllRanges()
+        setDrawing(true)
+        stroke = [[originX + window.scrollX, originY + window.scrollY, 0]]
+        if (event.pointerType === "pen") stroke[0].push(Math.round(event.pressure * 100) / 100)
       }
+      if (!stroke) return
       event.preventDefault()
-      if (region) {
-        region.style.display = "block"
-        region.style.left = `${Math.min(originX, event.clientX)}px`
-        region.style.top = `${Math.min(originY, event.clientY)}px`
-        region.style.width = `${Math.abs(dx)}px`
-        region.style.height = `${Math.abs(dy)}px`
-      }
+      // Every sample the pointer gave since the last event, not just the
+      // latest, so a fast stroke keeps its shape.
+      const coalesced = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : []
+      for (const each of coalesced.length ? coalesced : [event]) sample(each)
+      if (inkDirty) wake()
       return
     }
 
-    const next = targetable(event.target) ? elementAt(event.clientX, event.clientY) : null
+    // With a drawing's composer open a click does nothing, so nothing is
+    // outlined as if it would pin.
+    const next = !draft && targetable(event.target) ? elementAt(event.clientX, event.clientY) : null
     if (next === hovered) return
     hovered = next
     wake()
@@ -1719,30 +2138,31 @@ export function installAnnotations(context: EditorContext): void {
 
   const onPointerUp = (event: PointerEvent): void => {
     if (!pending) return
+    if (pointer !== null && event.pointerId !== pointer) return
     pending = false
-    if (region) region.style.display = "none"
+    pointer = null
+    setDrawing(false)
     swallow(event)
 
     const snapshot = started
     started = null
+    const drawn = stroke
+    stroke = null
+    dragging = false
 
-    if (dragging) {
-      dragging = false
-      const left = Math.min(originX, event.clientX)
-      const top = Math.min(originY, event.clientY)
-      const width = Math.abs(event.clientX - originX)
-      const height = Math.abs(event.clientY - originY)
-      // The element under the middle of the box, when there is one. A region
-      // over empty space has no target at all, and that is the case the kind
-      // exists for rather than a gap in it.
-      capture({
-        kind: "region",
-        box: { left, top, width, height },
-        element: elementAt(left + width / 2, top + height / 2),
-        selectedText: null,
-      })
+    if (drawn) {
+      // The browser sends that click in the same task as this release, if at
+      // all; a click later is someone's next one.
+      swallowClick = true
+      setTimeout(() => {
+        swallowClick = false
+      }, 0)
+      finishStroke(drawn)
       return
     }
+    // A drawing's composer is open: a click, a selection's release and a drag
+    // past the stroke cap all do nothing, so a slip never throws it away.
+    if (draft) return
 
     if (snapshot) {
       capture(snapshot)
@@ -1750,8 +2170,8 @@ export function installAnnotations(context: EditorContext): void {
     }
 
     const element = elementAt(event.clientX, event.clientY)
-    // A click on nothing is not a note. Empty space is annotated by dragging a
-    // box round it, which is the only gesture that can say how much of it.
+    // A click on nothing is not a note. Empty space is marked by drawing
+    // round it, which is the gesture that can say how much of it.
     if (!element) return
     capture({
       kind: "element",
@@ -1809,11 +2229,22 @@ export function installAnnotations(context: EditorContext): void {
   }
   document.addEventListener("selectionchange", onSelectionChange)
 
-  const onPointerCancel = (): void => {
+  const onPointerCancel = (event: PointerEvent): void => {
+    if (pointer !== null && event.pointerId !== pointer) return
     pending = false
     dragging = false
     started = null
-    if (region) region.style.display = "none"
+    pointer = null
+    dropStroke()
+    wake()
+  }
+
+  /*
+   * With blocking off a press is not cancelled, and a drag over a link or an
+   * image would start the browser's own drag and cancel the stroke.
+   */
+  const onDragStart = (event: DragEvent): void => {
+    if (pending && annotating() && editorOwnsInput()) event.preventDefault()
   }
 
   // ---------- wiring ----------
@@ -1847,6 +2278,7 @@ export function installAnnotations(context: EditorContext): void {
   window.addEventListener("pointermove", onPointerMove, true)
   window.addEventListener("pointerup", onPointerUp, true)
   window.addEventListener("pointercancel", onPointerCancel, true)
+  window.addEventListener("dragstart", onDragStart, true)
 
   // Blocking `click` alone is not enough, which is what the selection lane gets
   // away with: a dropdown written against the native pattern closes on

@@ -410,5 +410,47 @@ await check("an event without a live element opens nothing", async () => {
   assert.equal(window.document.querySelector(".de-ann-composer"), null)
 })
 
+console.log("\nA drawing's pin and ink")
+
+/** A drawing on the lede (120 × 40 at 10, 100): its ink reaches from a quarter to three quarters of the box. */
+function drawingOn(element, comment = "Circle this") {
+  return editor.addAnnotation({
+    kind: "drawing",
+    comment,
+    url: window.location.href,
+    rect: { x: 40, y: 110, width: 60, height: 20 },
+    target: null,
+    selectedText: null,
+    element,
+    strokes: [[[0.25, 0.25, 2], [0.75, 0.25, 3], [0.75, 0.75, 3], [0.25, 0.75, 2]]],
+    sketch: [],
+  })
+}
+
+await check("a drawing's pin sits just left of its ink's top-left corner, not on its element's corner", async () => {
+  reset()
+  drawingOn(lede)
+  sentNote(button, "An ordinary note")
+  await settle()
+  const pin = pins().find((each) => each.getAttribute("aria-label")?.includes("Circle this"))
+  assert.ok(pin, "the drawing has no pin")
+  // The ink starts at 10 + 0.25 × 120 = 40, 100 + 0.25 × 40 = 110; the pin
+  // keeps 4px clear of it, a pin's width plus its 2px gap to the left.
+  assert.equal(pin.style.left, `${40 - 4 - 22 - 2}px`)
+  assert.equal(pin.style.top, `${110 - 4}px`)
+})
+
+await check("the ink is the layer's first child, so every pin draws over it", async () => {
+  reset()
+  drawingOn(lede)
+  sentNote(button, "An ordinary note")
+  await settle()
+  const ink = layer.querySelector("svg.de-ann-ink")
+  assert.ok(ink, "the drawing drew no ink")
+  assert.equal(layer.firstElementChild, ink)
+  assert.ok(pins().length >= 2)
+  for (const pin of pins()) assert.ok(ink.compareDocumentPosition(pin) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

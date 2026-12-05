@@ -505,22 +505,20 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 .de-ann-composer-hint[hidden] { display: none; }
 
 /*
- * The drag rectangle, while it is being dragged.
- *
- * Dashed, because the box is not committed until the pointer comes up — the
- * same reading the canvas already gives a dashed outline. The stroke is the
- * accent and the wash its \`selectionSurface\` tint, so the fill and the stroke
- * are obviously one object over a page whose own colours are unknown.
+ * A drawing's ink (\`annotations/sketch.ts\`): Scootch's pen outline, filled
+ * with the pin's \`accentSurface\`, under the pins (first in the layer). One px
+ * of the canvas-ring white shows outside the fill, the pin's own edge rule, so
+ * ink shows on an indigo element: a 2px stroke painted under the fill. Saved
+ * ink is quieter than the stroke being drawn, so a fresh mark reads as the one
+ * in hand; a drawing whose composer is open is at full strength too. Nothing
+ * on it moves: no transition and no animation.
  */
-.de-ann-region {
-  position: absolute;
-  border: 2px dashed ${t.color.accent};
-  border-radius: ${t.radius.xs};
-  background: ${t.color.selectionSurface};
-  pointer-events: none;
-  transition: none;
-  animation: none;
-}
+.de-ann-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.de-ann-ink g { opacity: 0.55; }
+.de-ann-ink .de-ann-ink-live { opacity: 1; }
+.de-ann-ink path { fill: ${t.color.accentSurface}; stroke: ${t.color.focusHalo}; stroke-width: 2px; stroke-linejoin: round; paint-order: stroke fill; }
+/* While a stroke is drawn the page selects no text and pans on no touch. */
+html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -webkit-user-select: none !important; touch-action: none !important; }
 
 /*
  * The hover outline while annotating — deliberately NOT the selection outline.

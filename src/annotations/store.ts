@@ -20,6 +20,7 @@
 
 import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, writeStored } from "../core/app-scope"
 import { canvasWidth } from "../shell/insets"
+import { isSketch, isStrokes } from "./sketch"
 import {
   DEFAULT_SETTINGS,
   type AnnotationRecord,
@@ -251,6 +252,17 @@ function isStoredNote(value: unknown): value is AnnotationRecord {
   return isRect(note.rect)
 }
 
+/**
+ * A drawing's stored strokes and words, kept only when the painter and the
+ * brief can read them without a check, as `isRect` keeps a rect. The note
+ * itself stays: without its strokes it is a note on its anchor element, which
+ * is still what was said, where a dropped note would lose the words too.
+ */
+function withSketch(note: AnnotationRecord): AnnotationRecord {
+  const { strokes, sketch, ...rest } = note
+  return { ...rest, ...(isStrokes(strokes) ? { strokes } : {}), ...(isSketch(sketch) ? { sketch } : {}) }
+}
+
 /** The settings half: read once per document, whatever the page. */
 function loadSettings(): void {
   if (settingsLoaded) return
@@ -347,7 +359,7 @@ function readNotes(key: string): AnnotationRecord[] {
     return parsed
       .filter(isStoredNote)
       .filter(withinRetention)
-      .map((note) => ({ ...note, element: null }))
+      .map((note) => ({ ...withSketch(note), element: null }))
   } catch {
     return []
   }

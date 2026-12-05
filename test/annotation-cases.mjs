@@ -1268,18 +1268,31 @@ check("a text note quotes its selection, in both forms Agentation does", () => {
   )
 })
 
-check("a dragged region is an Area selection at its page position", () => {
+/*
+ * A drag drew a dashed box before it drew strokes, and a box note filed then
+ * is still somebody's note: it loads from storage and prints as it did.
+ */
+check("a region note stored before drawings still loads as an Area selection at its page position", () => {
   reset()
   editor.updateSettings({ outputDetail: "standard" })
-  editor.addAnnotation({
-    kind: "region",
-    comment: "Too much air here",
-    url: window.location.href,
-    rect: { x: 12.4, y: 300.6, width: 400, height: 120 },
-    target: null,
-    selectedText: null,
-    element: null,
-  })
+  window.localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: "ann-region-1",
+        kind: "region",
+        comment: "Too much air here",
+        createdAt: new Date().toISOString(),
+        url: window.location.href,
+        rect: { x: 12.4, y: 300.6, width: 400, height: 120 },
+        target: null,
+        selectedText: null,
+      },
+    ])
+  )
+  editor.resetAnnotationsForTest()
+  const [stored] = editor.annotations()
+  assert.equal(stored?.kind, "region", "a stored region note did not load")
   assert.match(
     editor.buildAnnotationBrief(),
     /^### 1\. Area selection\n\*\*Location:\*\* region at \(12, 301\)\n\*\*Feedback:\*\* Too much air here$/m
@@ -1841,11 +1854,17 @@ await checkAsync("collapsing the editor clears the mode's outline, and opening i
   )
   // The mode draws no instruction pill over the page; the outline is its only surface.
   assert.equal(layer.querySelector(".de-ann-hint"), null, "annotation mode drew a hint bar over the page")
+  // A stroke in hand when the editor goes.
+  fire(saveButton, "pointerdown", { clientX: 30, clientY: 30 })
+  fire(saveButton, "pointermove", { clientX: 90, clientY: 34 })
+  await settle()
+  assert.ok(layer.querySelector(".de-ann-ink"), "the stroke drew no ink, so this case proves nothing")
 
   editor.setState({ chromeHidden: true })
   await settle()
   assert.equal(outline(), null, "the hover outline stayed on the canvas after the editor collapsed")
-  assert.equal(layer.querySelector(".de-ann-region"), null, "the drag rectangle outlived the editor")
+  assert.equal(layer.querySelector(".de-ann-ink"), null, "a drawing's ink outlived the editor")
+  assert.equal(window.document.documentElement.hasAttribute("data-de-drawing"), false, "the drawing mark outlived the editor")
   // The switch itself is the designer's, and is not touched.
   assert.equal(editor.getState().annotating, true, "collapsing turned the mode off behind the designer")
 

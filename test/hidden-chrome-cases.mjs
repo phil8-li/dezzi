@@ -111,6 +111,8 @@ const bundled = await build({
       export { installInspector } from "./src/panels/inspector/index"
       export { installShortcuts } from "./src/shell/shortcuts"
       export { setState } from "./src/core/store"
+      export { installAnnotations } from "./src/annotations/canvas"
+      export { addAnnotation } from "./src/annotations/store"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -277,6 +279,41 @@ await check("hidden, a menu or sheet left open goes with the editor", () => {
   assert.equal(sheet, null, "the shortcuts sheet stayed open over the page")
   assert.equal(stops.length, 0, `Tab still reaches hidden chrome:\n         ${list(stops)}`)
   assert.equal(targets.length, 0, `the pointer still lands on hidden chrome:\n         ${list(targets)}`)
+})
+
+/*
+ * A drawing's ink belongs to the page as its pin does, and goes with it: it
+ * is not chrome a person can reach, but over a hidden editor it would be a
+ * mark nothing on screen explains.
+ */
+await check("hidden, a drawing's ink goes with the pins and comes back with them", async () => {
+  editor.setState({ chromeHidden: false })
+  editor.installAnnotations(context)
+  const element = window.document.getElementById("app")
+  element.getBoundingClientRect = () => ({ x: 20, y: 20, left: 20, top: 20, right: 220, bottom: 120, width: 200, height: 100 })
+  editor.addAnnotation({
+    kind: "drawing",
+    comment: "Circle this",
+    url: window.location.href,
+    rect: { x: 40, y: 40, width: 100, height: 50 },
+    target: null,
+    selectedText: null,
+    element,
+    strokes: [[[0.1, 0.2, 2], [0.6, 0.7, 3]]],
+    sketch: [],
+  })
+  await frame()
+  await frame()
+  const ink = () => window.document.querySelector("svg.de-ann-ink")
+  assert.ok(ink(), "the drawing drew no ink, so the hidden case proves nothing")
+  editor.setState({ chromeHidden: true })
+  await frame()
+  const hiddenInk = ink()
+  editor.setState({ chromeHidden: false })
+  await frame()
+  await frame()
+  assert.equal(hiddenInk, null, "the ink stayed over the page with the editor hidden")
+  assert.ok(ink(), "the ink did not come back with the editor")
 })
 
 await check("hidden, the launcher is still there to bring it back", () => {

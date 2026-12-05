@@ -265,6 +265,11 @@ check("the three modes are V, C and H, and A is a second V", () => {
   assert.equal(matchShortcut(press({ key: "h" }))?.command, "mode.interactive")
 })
 
+check("the Notes row says a click pins and a drag draws", () => {
+  const notes = SHORTCUTS.find((shortcut) => shortcut.command === "mode.notes")
+  assert.equal(notes.label, "Notes: click to pin a note, drag to draw (again to turn off)")
+})
+
 check("a chord prints the way a designer writes it down", () => {
   assert.equal(chordLabel({ key: "v" }, true), "V")
   assert.equal(chordLabel({ code: "Digit1", alt: true }, true), "⌥1")
