@@ -142,6 +142,7 @@ const bundled = await build({
       export { tokens } from "./src/core/tokens"
       export { shellCss } from "./src/core/css"
       export { runCommand } from "./src/core/commands"
+      export { annotations, followPage } from "./src/annotations/store"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -671,6 +672,35 @@ await check("guides are kept per page", async () => {
   window.history.pushState({}, "", "/")
   scrollTo(0, 0)
   await frames()
+})
+
+/*
+ * A router's pushState fires no event the rulers hear (no scroll, resize,
+ * popstate or hashchange), so the last page's guides stayed drawn and moves
+ * snapped to them until one of those happened.
+ */
+await check("after a router's pushState the guides are the new page's: at the next read, and drawn at the notes' page poll", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  window.localStorage.setItem("designlayer:guides:/second", '[{"axis":"x","at":60},{"axis":"y","at":300}]')
+  window.localStorage.setItem("designlayer:guides:/third", '[{"axis":"y","at":50}]')
+  await reread()
+  // The notes' store has read this page, as it has once the pins painted.
+  editor.annotations()
+  assert.deepEqual(editor.guideLines(), { x: [], y: [120] })
+  window.history.pushState({}, "", "/second")
+  assert.deepEqual(editor.guideLines(), { x: [80], y: [320] }, "a move snaps to the last page's guides")
+  await frames()
+  assert.deepEqual(guideLines().map((line) => line.getAttribute("data-axis")), ["x", "y"], "the last page's guides are still drawn")
+  // With nothing reading the guides, the canvas's quarter-second poll calls followPage when the pathname moves.
+  window.history.pushState({}, "", "/third")
+  editor.followPage()
+  await frames()
+  assert.equal(guideLines().length, 1, "the drawn guides did not follow the notes' page poll")
+  assert.equal(guideLines()[0].style.top, `${50 + 20 - 4}px`)
+  window.history.pushState({}, "", "/")
+  scrollTo(0, 0)
+  await frames()
+  for (const route of ["/second", "/third"]) window.localStorage.removeItem(`designlayer:guides:${route}`)
 })
 
 await check("stored junk is dropped, and a page holds at most 100 guides", async () => {
