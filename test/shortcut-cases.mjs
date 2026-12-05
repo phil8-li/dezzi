@@ -1328,7 +1328,7 @@ check("with the rulers on, a held Space keeps them drawn and lets the pointer th
     assert.equal(root.hasAttribute("data-live"), true, "guides did not take the pointer back")
 
     // A guide drawn out of the top ruler is a canvas gesture: Space is not a hold under it.
-    const top = root.querySelector("canvas.de-ruler")
+    const top = window.document.querySelector("canvas.de-ruler")
     const init = { bubbles: true, cancelable: true, composed: true, button: 0, pointerId: 13, buttons: 1, clientX: 300, clientY: 10 }
     top.dispatchEvent(new window.PointerEvent("pointerdown", init))
     window.dispatchEvent(new window.PointerEvent("pointermove", { ...init, clientY: 200 }))

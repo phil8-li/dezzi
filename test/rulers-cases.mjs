@@ -575,6 +575,60 @@ await check("guides take the pointer only in Inspect, and a ruler press does not
   assert.match(editor.shellCss, /\.de-ruler-guide \{[^}]*pointer-events: none;/)
 })
 
+/*
+ * The overlay paints and hit-tests in tree order: nothing in it has a z-index
+ * (`css/canvas.ts`), and a ruler root is fixed, so its own stacking context.
+ * A guide snaps onto the selection's edge, right over that edge's handles,
+ * and was last in the overlay, so a press on the north handle moved the
+ * guide. Guides now lie under every handle and band; the rulers, the corner
+ * and the badge still lie over them, so a frame scrolled under a ruler never
+ * draws on it.
+ */
+await check("a guide lies under the resize and spacing handles; the rulers and the badge lie over them", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":340}]')
+  await reread()
+  await selectCard()
+  const overlay = window.document.querySelector(".de-overlay-layer")
+  const [line] = guideLines()
+  assert.ok(line, "no guide on the card's top edge")
+  const guides = line.parentElement
+  const bars = canvases()[0].parentElement
+  const before = (a, b) => Boolean(a.compareDocumentPosition(b) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.equal(guides.parentElement, overlay, "the guides are not a layer of the overlay")
+  assert.equal(bars.parentElement, overlay, "the rulers are not a layer of the overlay")
+  const others = [...overlay.querySelectorAll(".de-handle-hit, .de-space-layer, .de-space-handle, .de-outline, .de-badge")].filter(
+    (node) => !bars.contains(node)
+  )
+  assert.ok(others.some((node) => node.matches(".de-handle-hit")) && others.some((node) => node.matches(".de-space-handle")), "no handles in the overlay, so the case proves nothing")
+  for (const node of others) {
+    assert.ok(before(guides, node), `a guide lies over .${node.classList[0]}`)
+    assert.ok(before(node, bars), `.${node.classList[0]} lies over the rulers`)
+  }
+  assert.ok(bars.contains(badge()), "the guide's badge left the rulers' layer")
+  for (const selector of [".de-rulers", ".de-handle-hit", ".de-space-layer", ".de-space-handle", ".de-outline"]) {
+    assert.doesNotMatch(editor.shellCss, new RegExp(`(^|\\n)${selector.replace(".", "\\.")} \\{[^}]*z-index`), `${selector} has a z-index, so tree order no longer decides`)
+  }
+  // The guide in hand rides with the rulers, so it shows over a ruler as it is dropped there; set down, it is under the handles again.
+  pointer("pointerdown", line, 300, 360)
+  assert.equal(guideLines()[0].parentElement, bars, "the guide in hand is under the rulers")
+  pointer("pointermove", window, 300, 10)
+  assert.equal(badge().textContent, "Remove")
+  pointer("pointermove", window, 300, 400)
+  pointer("pointerup", window, 300, 400, 0)
+  assert.equal(guideLines()[0].parentElement, guides, "a guide set down lies over the handles")
+  assert.equal(stored(), '[{"axis":"y","at":380}]')
+  // Both layers show, hide and take the pointer together.
+  editor.setState({ annotating: true })
+  assert.deepEqual([guides, bars].map((node) => node.hasAttribute("data-live")), [false, false])
+  editor.setState({ annotating: false })
+  assert.deepEqual([guides, bars].map((node) => node.hasAttribute("data-live")), [true, true])
+  editor.setChromeHidden(true)
+  assert.deepEqual([guides, bars].map((node) => node.hidden), [true, true], "a layer stayed over a hidden editor")
+  editor.setChromeHidden(false)
+  assert.deepEqual([guides, bars].map((node) => node.hidden), [false, false])
+  window.localStorage.removeItem(KEY)
+})
+
 await check("the corner clears on a double-click or a keyboard press, and not on a click", async () => {
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"x","at":40}]')
   await reread()
