@@ -328,7 +328,11 @@ async function pickMode(page, field, mode) {
 
 async function scrub(page, field, dx) {
   const label = await page.evaluateHandle(
-    ({ panel, field }) => document.querySelector(`${panel} [data-de-field="${field}"]`)?.closest(".de-field")?.querySelector(".de-field-label"),
+    // A Spacing box cell scrubs on itself; a number field on its label.
+    ({ panel, field }) => {
+      const node = document.querySelector(`${panel} [data-de-field="${field}"]`)
+      return node?.closest(".de-field")?.querySelector(".de-field-label") ?? node
+    },
     { panel, field }
   )
   const box = await label.asElement()?.boundingBox()
@@ -552,7 +556,7 @@ const FLOWS = [
     async run(page) {
       const cases = [
         { id: "panel", field: "autolayout.gap", property: "rowGap", dx: 12 },
-        { id: "panel", field: "autolayout.padding-x", property: "paddingLeft", dx: 8 },
+        { id: "panel", field: "box.padding.left", property: "paddingLeft", dx: 8 },
         { id: "box", field: "appearance.radius", property: "borderTopLeftRadius", dx: 10 },
         { id: "box", field: "appearance.opacity", property: "opacity", dx: -20 },
         { id: "copy", field: "type.size", property: "fontSize", dx: 6 },

@@ -3,22 +3,20 @@
  *
  * Every row sits on `propRow`, Figma's `1fr 1fr 24px` grid, in Figma's order:
  * `Flow` (+ Wrap), then the size row from `section-layout.ts`, then
- * [`Alignment`][`Gap`] (+ nothing yet in column 3), `Padding` (+ Individual
- * padding) and `Clip content`. The rows are returned separately because the
- * size row from another file goes between them.
+ * [`Alignment`][`Gap`] (+ nothing yet in column 3) and `Clip content`. The
+ * rows are returned separately because the size row from another file goes
+ * between them, and the Spacing box (`box-model.ts`) after them.
  *
  * Only shown for elements that actually contain something: auto layout on a
  * leaf node is a control with no observable effect.
  */
 
 import { el, round } from "../../core/dom"
-import { revealGroup } from "../../core/leave"
 import { icon } from "../../core/icons"
 import type { IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import {
   alignPad,
-  disclosure,
   iconSegmented,
   miniButton,
   numberField,
@@ -34,8 +32,6 @@ export type Flow = "none" | "vertical" | "horizontal" | "grid"
 type Place = "flex-start" | "center" | "flex-end"
 
 const PLACES: Place[] = ["flex-start", "center", "flex-end"]
-
-const PADDING_EXPANDER = "autolayout.padding"
 
 /*
  * Figma's order and Figma's tooltips. The marks are four arrangements of the
@@ -57,16 +53,6 @@ const FLOWS: Array<{ value: Flow; label: string; glyph: IconName }> = [
 const CROSS_GLYPH: Record<"horizontal" | "vertical", IconName[]> = {
   horizontal: ["AlignStartHorizontal", "AlignCenterHorizontal", "AlignEndHorizontal"],
   vertical: ["AlignStartVertical", "AlignCenterVertical", "AlignEndVertical"],
-}
-
-const PAD_ORDER = ["left", "top", "right", "bottom"] as const
-type Side = (typeof PAD_ORDER)[number]
-
-const PAD_GLYPH: Record<Side, IconName> = {
-  top: "PadTop",
-  right: "PadRight",
-  bottom: "PadBottom",
-  left: "PadLeft",
 }
 
 export function flowOf(computed: CSSStyleDeclaration): Flow {
@@ -249,11 +235,9 @@ function trackCount(value: string): number | null {
 }
 
 /**
- * Whether this block draws its own gap and padding fields for this element.
- *
- * Exported for `section-unified-layout.ts`, which owns the spacing token
- * bindings and hands the gap and padding ones to these fields when this says
- * yes — so one property never gets two controls a few rows apart.
+ * Whether this block draws its own gap field for this element, which is also
+ * what titles the section `Auto layout`. Padding is the Spacing box's, on
+ * every element with a box.
  */
 export function drawsSpacingControls(context: SectionContext): boolean {
   // Every selected layer, so a gap typed into a multi-selection never lands on
@@ -269,18 +253,15 @@ function sharedPx(context: SectionContext, read: (style: CSSStyleDeclaration) =>
 }
 
 /**
- * The rows under the size row: [Alignment][Gap] (or [Grid][Gap] for a grid)
- * and Padding. Empty for a leaf or a freeform box.
+ * The row under the size row: [Alignment][Gap] (or [Grid][Gap] for a grid).
+ * Empty for a leaf or a freeform box.
  *
- * Every gap and padding field carries its own token binding (`fieldToken`),
- * so these rows need no separate token control.
+ * Every gap field carries its own token binding (`fieldToken`), so the row
+ * needs no separate token control.
  */
 export function autoLayoutRows(context: SectionContext): HTMLElement[] {
   if (!drawsSpacingControls(context)) return []
-  return [
-    flowOf(context.computed) === "grid" ? gridRow(context) : alignmentGapRow(context),
-    paddingRows(context),
-  ]
+  return [flowOf(context.computed) === "grid" ? gridRow(context) : alignmentGapRow(context)]
 }
 
 /*
@@ -442,81 +423,6 @@ function gridRow(context: SectionContext): HTMLElement {
       ),
     ],
   })
-}
-
-/**
- * `Padding`: [horizontal][vertical] + Individual padding, or with the toggle
- * pressed [left][top] over [right][bottom]. Each field binds a token for the
- * sides it writes.
- */
-function paddingRows(context: SectionContext): HTMLElement {
-  const { invalidate } = context
-  const { apply, preview } = sectionWriters(context)
-  const value = (style: CSSStyleDeclaration, side: Side) =>
-    Number.parseFloat(style.getPropertyValue(`padding-${side}`)) || 0
-  const perSide = disclosure(PADDING_EXPANDER)
-  const individual = perSide.open
-  const toggle = trailingToggle({
-    label: "Individual padding",
-    glyph: icon("IndividualSides", tokens.icon.action),
-    pressed: individual,
-    onClick: () => {
-      perSide.toggle()
-      invalidate()
-    },
-  })
-
-  // Sides are written as longhands: the source writer maps `padding-left` and
-  // friends, and splits an existing `p-*` shorthand when one side changes.
-  const field = (id: string, label: Node, title: string, sides: Side[], tokenId: string) => {
-    // NaN when one layer's own sides differ, so that layer alone reads Mixed too.
-    const shared = sharedValue(context, (style) => {
-      const values = sides.map((entry) => value(style, entry))
-      return values.every((entry) => entry === values[0]) ? round(values[0]) : NaN
-    })
-    const same = shared !== null && !Number.isNaN(shared)
-    const writes = (next: number) => sides.map((side) => ({ property: `padding-${side}`, value: `${round(next)}px` }))
-    return numberField({
-      id,
-      label,
-      title,
-      value: same ? shared : null,
-      placeholder: same ? undefined : MIXED,
-      min: 0,
-      token: fieldToken(context, sides.map((entry) => `padding-${entry}` as const), title, tokenId),
-      onPreview: (next) => preview(writes(next)),
-      onCommit: (next) => apply(writes(next), `Set ${title.toLowerCase()}`),
-    })
-  }
-  const side = (name: Side) =>
-    field(`autolayout.padding.${name}`, icon(PAD_GLYPH[name], tokens.icon.action), `Padding ${name}`, [name], `padding-${name}`)
-
-  const rows = individual
-    ? [
-        propRow({ id: "autolayout.padding", caption: "Padding", cells: [side("left"), side("top")], trailing: toggle }),
-        propRow({ id: "autolayout.padding-more", cells: [side("right"), side("bottom")] }),
-      ]
-    : [
-        propRow({
-          id: "autolayout.padding",
-          caption: "Padding",
-          cells: [
-            field("autolayout.padding-x", icon("PadHorizontal", tokens.icon.action), "Horizontal padding", [
-              "left",
-              "right",
-            ], "padding-x"),
-            field("autolayout.padding-y", icon("PadVertical", tokens.icon.action), "Vertical padding", [
-              "top",
-              "bottom",
-            ], "padding-y"),
-          ],
-          trailing: toggle,
-        }),
-      ]
-  const block = el("div", { class: "de-stack de-lay-padding" }, rows)
-  // Opened only on the render that follows the press — see `disclosure`.
-  if (individual && perSide.justOpened()) revealGroup(rows[1])
-  return block
 }
 
 /** `Clip content`: Figma's last row, for any element with children. */

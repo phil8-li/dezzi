@@ -352,14 +352,19 @@ export function changedWrites(start: DragStart, values: Record<string, number>, 
   for (const [property, value] of Object.entries(values)) {
     const before = property === "gap" ? start.gap : start.padding[property.slice("padding-".length) as Side]
     if (value === before) continue
-    const write: StyleWrite = { property, value: `${value}px` }
-    if (step) {
-      const { token } = step
-      write.token = { name: tokenDisplayName(token), cssVar: token.cssVar ?? null, value: `${value}px`, utility: token.cssUtility ?? null }
-    }
-    writes.push(write)
+    writes.push(stepWrite(property, value, step))
   }
   return writes
+}
+
+/** One px write, carrying the token it landed on so the note names it. The Spacing box writes through it too. */
+export function stepWrite(property: string, value: number, step: SpacingStep | null): StyleWrite {
+  const write: StyleWrite = { property, value: `${value}px` }
+  if (step) {
+    const { token } = step
+    write.token = { name: tokenDisplayName(token), cssVar: token.cssVar ?? null, value: `${value}px`, utility: token.cssUtility ?? null }
+  }
+  return write
 }
 
 /**

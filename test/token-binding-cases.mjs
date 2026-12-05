@@ -287,9 +287,8 @@ async function loadEditor(fixture, designSystem) {
   )
 }
 
-/** The two panel-level expanders the per-side and per-corner axes sit behind. */
+/** The panel-level expander the per-corner axes sit behind. */
 const RADIUS_EXPANDER = "appearance.radius"
-const PRECISION_EXPANDER = "layout.spacing-precision"
 
 /**
  * Mounts the real inspector over a fixture and hands back the Design tabpanel.
@@ -354,7 +353,7 @@ async function withPanel(helpers, markup, run, { expanded = [], payload = {} } =
       window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))
     )
   try {
-    for (const key of [RADIUS_EXPANDER, PRECISION_EXPANDER]) {
+    for (const key of [RADIUS_EXPANDER]) {
       helpers.setExpanded(key, expanded.includes(key))
     }
     helpers.installInspector(editor)
@@ -437,40 +436,36 @@ const SCENARIOS = [
   {
     name: "a plain <div>",
     markup: `<div id="target"></div>`,
-    present: ["corner-radius", "margin"],
+    present: ["corner-radius"],
     // No background, so there is no fill to bind — Fill draws its `+` instead.
-    absent: [
-      "fill-color", "text-color", "text-style", "stroke-color", "ring-color",
-      "outline-color", "svg-fill", "svg-stroke", "icon-size", "gap", "padding",
-      "motion-duration",
-    ],
+    absent: ["fill-color", "text-color", "text-style", "stroke-color", "ring-color", "outline-color", "svg-fill", "svg-stroke", "icon-size", "gap", "motion-duration"],
   },
   {
     name: "a painted box",
     markup: `<div id="target" style="background-color:#ffffff"></div>`,
-    present: ["fill-color", "corner-radius", "margin"],
-    absent: ["text-color", "gap", "padding"],
+    present: ["fill-color", "corner-radius"],
+    absent: ["text-color", "gap"],
   },
   {
     name: "a heading with direct text",
     markup: `<h2 id="target" style="background-color:#ffffff;color:#101418">Section title</h2>`,
-    present: ["text-color", "text-style", "fill-color", "corner-radius", "margin"],
+    present: ["text-color", "text-style", "fill-color", "corner-radius"],
     // Text, but no element children and no layout — neither padding nor gap.
-    absent: ["gap", "padding", "svg-fill", "svg-stroke", "icon-size"],
+    absent: ["gap", "svg-fill", "svg-stroke", "icon-size"],
   },
   {
     name: "a wrapper whose text lives in a child",
     markup: `<div id="target"><span>Section title</span></div>`,
     // The child renders the text, so styling type here sets an inherited value
     // the child may override. `padding` arrives instead: there is a child box.
-    present: ["padding", "margin", "corner-radius"],
+    present: ["corner-radius"],
     absent: ["text-color", "text-style"],
   },
   {
     name: "a flex container with children",
     markup: `<div id="target" style="display:flex;gap:16px;padding:16px"><span>a</span><span>b</span></div>`,
-    // Gap and padding are bound from inside their own number fields now.
-    present: ["gap", "padding-x", "padding-y", "margin", "corner-radius"],
+    // Gap is bound from inside its own number field; padding in the Spacing box.
+    present: ["gap", "corner-radius"],
     absent: ["text-color", "text-style", "svg-fill", "svg-stroke"],
   },
   {
@@ -478,25 +473,25 @@ const SCENARIOS = [
     markup: `<div id="target" style="display:grid;gap:16px;padding:16px"><span>a</span><span>b</span></div>`,
     // `directionOf` reads grid as "none" and `laysOutChildren` accepts it, so
     // this is the element the two spacing owners disagree about most nearly.
-    present: ["column-gap", "row-gap", "padding-x", "padding-y", "margin", "corner-radius"],
+    present: ["column-gap", "row-gap", "corner-radius"],
     absent: ["text-color", "text-style"],
   },
   {
     name: "a leaf <span> with no children",
     markup: `<span id="target"></span>`,
-    present: ["margin", "corner-radius"],
-    absent: ["gap", "padding", "text-color", "text-style"],
+    present: ["corner-radius"],
+    absent: ["gap", "text-color", "text-style"],
   },
   {
     name: "a bordered box",
     markup: `<div id="target" style="border:1px solid #123456"></div>`,
-    present: ["stroke-color", "margin", "corner-radius"],
+    present: ["stroke-color", "corner-radius"],
     absent: ["ring-color", "outline-color"],
   },
   {
     name: "a box with a box-shadow",
     markup: `<div id="target" style="box-shadow:0 1px 2px #0002"></div>`,
-    present: ["shadow", "margin", "corner-radius"],
+    present: ["shadow", "corner-radius"],
     absent: ["stroke-color", "ring-color"],
   },
   {
@@ -516,7 +511,7 @@ const SCENARIOS = [
     markup: `<div id="target" style="--tw-ring-shadow:0 0 #0000"></div>`,
     // v4 registers the property, so it resolves on every element in the
     // document. A row keyed on "non-empty" would be a row on the whole page.
-    present: ["margin"],
+    present: [],
     absent: ["ring-color"],
   },
   {
@@ -528,20 +523,19 @@ const SCENARIOS = [
   {
     name: "an outline that is wide but not painted",
     markup: `<div id="target" style="outline-width:2px;outline-style:none"></div>`,
-    present: ["margin"],
+    present: [],
     absent: ["outline-color"],
   },
   {
     name: "an <svg>",
     markup: `<svg id="target" data-fx-icon="star"></svg>`,
-    present: ["svg-fill", "svg-stroke", "margin"],
+    present: ["svg-fill", "svg-stroke"],
     absent: ["text-color", "text-style"],
   },
   {
     name: "a <button> whose only child is an <svg>",
     markup: `<button id="target" style="padding:8px"><svg data-fx-icon="star"></svg></button>`,
-    // Not auto layout, so no padding fields: the padding token row stays.
-    present: ["svg-fill", "svg-stroke", "padding", "margin", "corner-radius"],
+    present: ["svg-fill", "svg-stroke", "corner-radius"],
     // No text of its own, so the two type rows would edit nothing — and the
     // button is not an icon itself, so there is no icon NAME to size.
     absent: ["text-color", "text-style", "icon-size"],
@@ -550,7 +544,7 @@ const SCENARIOS = [
     name: "a <button> with an <svg> and text of its own",
     markup: `<button id="target" style="color:#101418"><svg data-fx-icon="star"></svg>Save</button>`,
     // The glyph is decoration beside a label, not the thing being edited.
-    present: ["text-color", "text-style", "padding"],
+    present: ["text-color", "text-style"],
     absent: ["svg-fill", "svg-stroke", "icon-size"],
   },
   {
@@ -564,13 +558,13 @@ const SCENARIOS = [
   {
     name: "an element with a transition",
     markup: `<div id="target" style="transition-duration:0.15s"></div>`,
-    present: ["motion-duration", "margin"],
-    absent: ["gap", "padding"],
+    present: ["motion-duration"],
+    absent: ["gap"],
   },
   {
     name: "an element with no transition",
     markup: `<div id="target"></div>`,
-    present: ["margin"],
+    present: [],
     absent: ["motion-duration"],
   },
 ]
@@ -677,16 +671,12 @@ await checkAsync("no axis is drawn twice on any scenario element", async () => {
  * stands down. On a childless flex box it says no, and the bindings come from
  * `spacingBindings` instead.
  */
-await checkAsync("a flex container binds gap and padding inside their number fields, once each", async () => {
+await checkAsync("a flex container binds gap inside its number field, once", async () => {
   await withPanel(
     helpers,
     `<div id="target" style="display:flex;gap:16px;padding:16px"><span>a</span></div>`,
     ({ design }) => {
-      for (const [axis, field] of [
-        ["gap", "autolayout.gap"],
-        ["padding-x", "autolayout.padding-x"],
-        ["padding-y", "autolayout.padding-y"],
-      ]) {
+      for (const [axis, field] of [["gap", "autolayout.gap"]]) {
         assert.equal(design.querySelectorAll(`[data-de-field="design-system.${axis}"]`).length, 1, axis)
         assert.ok(
           fieldFor(design, axis).closest(".de-field").querySelector(`[data-de-field="${field}"]`),
@@ -719,72 +709,16 @@ await checkAsync("a grid container binds each gap inside its own field", async (
   )
 })
 
-await checkAsync("a flex container with no children keeps its gap and loses its padding", async () => {
-  // The asymmetry is the point: `laysOutChildren` is about display and
-  // `hasChildren` is about content, so a childless flex box has a gap to bind
-  // and nothing to pad. `drawsSpacingControls` says no, so both come from
-  // `spacingBindings` — the branch where a dropped `!housed` would double up.
+await checkAsync("a flex container with no children draws no gap binding: there is nothing to space", async () => {
+  // The Spacing token group gave it a Container gap row; with no children the
+  // gap has no effect, and margin and padding bind in the Spacing box.
   await withPanel(helpers, `<div id="target" style="display:flex;gap:16px"></div>`, ({ design }) => {
-    expectAxes(design, "childless flex", { present: ["gap", "margin"], absent: ["padding"] })
+    expectAxes(design, "childless flex", { absent: ["gap", "padding", "margin"] })
     assert.deepEqual(duplicates(design), [])
   })
 })
 
 console.log("\nThe per-side and per-corner axes, in both states")
-
-await checkAsync("the per-side spacing axes are absent until the expander is opened", async () => {
-  // On a box that does not lay out its children there are no gap or padding
-  // fields, so the token rows are still the way in, behind the expander.
-  const markup = `<div id="target" style="display:block;padding:16px"><span>a</span></div>`
-  const PER_SIDE = [
-    "padding-top", "padding-right", "padding-bottom", "padding-left",
-    "margin-top", "margin-right", "margin-bottom", "margin-left",
-  ]
-  await withPanel(helpers, markup, ({ design }) => {
-    expectAxes(design, "spacing folded", { present: ["padding", "margin"], absent: PER_SIDE })
-  })
-  await withPanel(
-    helpers,
-    markup,
-    ({ design }) => {
-      expectAxes(design, "spacing unfolded", { present: ["padding", "margin", ...PER_SIDE] })
-      assert.deepEqual(duplicates(design), [], "unfolding doubled a spacing axis")
-    },
-    { expanded: [PRECISION_EXPANDER] }
-  )
-})
-
-await checkAsync("on an auto-layout box the expander only lengthens margin", async () => {
-  // The gap and padding fields bind their own axes, so the per-side rows for
-  // them would be a second control for the same declaration.
-  await withPanel(
-    helpers,
-    `<div id="target" style="display:flex;gap:16px;padding:16px"><span>a</span></div>`,
-    ({ design }) => {
-      expectAxes(design, "auto layout unfolded", {
-        present: ["margin-top", "margin-right", "margin-bottom", "margin-left"],
-        absent: ["row-gap", "column-gap", "padding-top", "padding-left", "padding"],
-      })
-    },
-    { expanded: [PRECISION_EXPANDER] }
-  )
-})
-
-await checkAsync("the per-side axes follow the same gates their uniform rows do", async () => {
-  // A leaf has no children to pad and lays out nothing, so opening the expander
-  // must lengthen the margin list and nothing else.
-  await withPanel(
-    helpers,
-    `<span id="target"></span>`,
-    ({ design }) => {
-      expectAxes(design, "leaf unfolded", {
-        present: ["margin", "margin-top", "margin-right", "margin-bottom", "margin-left"],
-        absent: ["row-gap", "column-gap", "padding-top", "padding-left"],
-      })
-    },
-    { expanded: [PRECISION_EXPANDER] }
-  )
-})
 
 await checkAsync("the four corner axes appear with the four corner fields", async () => {
   const rounded = `<div id="target" style="${ROUNDED}"></div>`
@@ -861,7 +795,7 @@ await checkAsync("a square box binds its radius in both states of the corner tog
  */
 await checkAsync("a border utility alone still reaches the stroke binding", async () => {
   await withPanel(helpers, `<div id="target" class="border border-solid"></div>`, ({ design }) => {
-    expectAxes(design, "border utility only", { present: ["margin", "stroke-color"] })
+    expectAxes(design, "border utility only", { present: ["stroke-color"] })
   })
   // Its two siblings always carried their class half, and still do.
   await withPanel(helpers, `<div id="target" class="ring-2"></div>`, ({ design }) =>
@@ -928,12 +862,6 @@ await checkAsync("the toggles really drive the keys these cases write", async ()
     helpers,
     `<div id="target" style="display:flex;gap:16px;padding:16px;${ROUNDED}"><span>a</span></div>`,
     async ({ design, paint }) => {
-      assert.equal(helpers.isExpanded(PRECISION_EXPANDER), false)
-      design.querySelector('[aria-label="Show per-side tokens"]').click()
-      await paint()
-      assert.equal(helpers.isExpanded(PRECISION_EXPANDER), true)
-      expectAxes(design, "after the per-side click", { present: ["margin-top"], absent: ["row-gap"] })
-
       assert.equal(helpers.isExpanded(RADIUS_EXPANDER), false)
       design.querySelector('[aria-label="Individual corners"]').click()
       await paint()
@@ -983,7 +911,7 @@ await checkAsync("a token row's caption is a group caption, never a layout-group
     // their own to fold into — name themselves at the rank their neighbours use.
     for (const label of [
       "Ring color", "Outline color", "Shadow / effect", "Motion duration",
-      "Text style", "Uniform margin",
+      "Text style",
     ]) {
       assert.ok(quiet.includes(label), `"${label}" is not captioned as a group caption`)
     }
@@ -1004,12 +932,10 @@ await checkAsync("a token row's caption is a group caption, never a layout-group
       )
     }
 
-    // The block captions that legitimately DO wear the loud rank, so the
-    // negative above is not passing because nothing uses the class.
-    // \`Auto layout\` is the section title now, as in Figma, which leaves
-    // \`Spacing\` the one block caption at this rank.
-    for (const title of ["Spacing"]) {
-      assert.ok(loud.includes(title), `${title} should be a layout-group title, and is not`)
+    // The Spacing box names its two boxes at the caption rank as well. It
+    // replaced the \`Spacing\` group, the last block caption at the loud rank.
+    for (const title of ["Margin", "Padding"]) {
+      assert.ok(quiet.includes(title), `"${title}" is not captioned as a group caption`)
     }
   })
 })
@@ -1051,11 +977,6 @@ await checkAsync("the three paint rows draw exactly one colour well and no secon
         0,
         "the radius field drew a swatch"
       )
-      assert.equal(
-        fieldFor(design, "margin").querySelectorAll(".de-token-swatch").length,
-        1,
-        "the margin row lost its leading slot, so its name column no longer aligns"
-      )
     }
   )
 })
@@ -1073,7 +994,7 @@ await checkAsync("an unstocked axis renders no field and no empty captioned grou
     ({ design }) => {
       // Every gate on this element passes. Only the shelves are bare.
       expectAxes(design, "sparse catalog", {
-        present: ["gap", "padding-x", "padding-y", "margin"],
+        present: ["gap"],
         absent: [
           "fill-color", "text-color", "stroke-color", "ring-color", "outline-color",
           "svg-fill", "svg-stroke", "corner-radius", "text-style", "shadow",
@@ -1090,11 +1011,9 @@ await checkAsync("an unstocked axis renders no field and no empty captioned grou
       ]) {
         assert.equal(captions.includes(orphan), false, `"${orphan}" is a caption over nothing`)
       }
-      // The stocked half still captions its rows, so the check above is not
-      // passing because the panel drew no captions at all.
-      for (const kept of ["Uniform margin"]) {
-        assert.ok(captions.includes(kept), `"${kept}" went missing from a stocked axis`)
-      }
+      // The stocked half still binds, so the check above is not passing
+      // because the panel drew no spacing controls at all.
+      assert.ok(design.querySelector('[data-de-field="box.margin.top"]'), "the Spacing box went missing")
 
       // And the sections draw their OWN controls instead, which is what a null
       // binding is the signal for.
@@ -1127,7 +1046,7 @@ await checkAsync("the stocked catalog is what makes the sparse one meaningful", 
       expectAxes(design, "stocked catalog", {
         present: [
           "fill-color", "text-color", "stroke-color", "ring-color", "corner-radius",
-          "text-style", "shadow", "motion-duration", "gap", "padding-x", "padding-y", "margin",
+          "text-style", "shadow", "motion-duration", "gap",
         ],
       })
       assert.deepEqual(duplicates(design), [])

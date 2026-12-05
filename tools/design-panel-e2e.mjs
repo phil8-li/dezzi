@@ -323,7 +323,7 @@ const FLOWS = [
   { name: "gap", select: "card", act: (p) => type(p, /gap between objects$/, 24), expect: ["Change the gap to 24px (was 16px)"] },
   { name: "gap-auto", select: "card", act: (p) => choose(p, "Gap options", "auto"), expect: [] },
   { name: "flow-vertical", select: "card", act: (p) => press(p, "Vertical"), expect: [] },
-  { name: "padding-horizontal", select: "card", act: (p) => type(p, "Horizontal padding", 32), expect: ["Change the left padding to 32px (was 24px)", "Change the right padding to 32px (was 24px)"] },
+  { name: "padding-left", select: "card", act: (p) => type(p, "Left padding", 32), expect: ["Change the left padding to 32px (was 24px)"] },
   { name: "clip-content", select: "card", act: (p) => press(p, "Clip content"), expect: ["Clip its content"] },
   // Size
   { name: "width", select: "box", act: (p) => type(p, "Horizontal resizing", 200), expect: ["Change the width to 200px (was 120px)"] },
