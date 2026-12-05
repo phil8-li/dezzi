@@ -850,6 +850,14 @@ export function mount(options = {}) {
     fixture.target.style.setProperty("--hx-radius-md", "12px")
     fixture.target.style.borderRadius = "var(--hx-radius-md)"
   }
+  /*
+   * `pad-spread`: the card spreads its two children (Auto spacing) on its
+   * centre line and is selected, so the alignment pad marks its middle row.
+   */
+  if (options.scene === "pad-spread") {
+    fixture.card.style.justifyContent = "space-between"
+    options.select ??= "card"
+  }
 
   const rail = document.createElement("div")
   rail.id = "harness-rail"
