@@ -541,6 +541,51 @@ await check("a guide dropped on another guide's line takes its place, so one rem
   assert.equal(guideLines().length, 1)
 })
 
+/*
+ * Every host scroll and resize queued a frame whose paint returned at once
+ * while nothing showed. The other lanes on the page ask for frames on a
+ * scroll too, so the rulers' share is read as the difference: one frame with
+ * the rulers on, none off, hidden or under the board.
+ */
+await check("with the rulers off, hidden or under the board, a scroll asks for no frame of theirs", async () => {
+  const real = globalThis.requestAnimationFrame
+  const askedOnScroll = async (change) => {
+    change()
+    await frames()
+    let asked = 0
+    globalThis.requestAnimationFrame = (fn) => {
+      asked += 1
+      return real(fn)
+    }
+    try {
+      window.dispatchEvent(new window.Event("scroll"))
+    } finally {
+      globalThis.requestAnimationFrame = real
+    }
+    await frames()
+    return asked
+  }
+  const off = await askedOnScroll(() => editor.setState({ rulers: false }))
+  const on = await askedOnScroll(() => editor.setState({ rulers: true }))
+  const hidden = await askedOnScroll(() => editor.setChromeHidden(true))
+  editor.setChromeHidden(false)
+  const board = await askedOnScroll(() => editor.setState({ canvasView: true }))
+  editor.setState({ canvasView: false })
+  assert.equal(on - off, 1, `a scroll asked for ${on} frames with the rulers on and ${off} with them off`)
+  assert.equal(hidden, off, `a scroll asked for ${hidden} frames over a hidden editor, ${off} with the rulers off`)
+  assert.equal(board, off, `a scroll asked for ${board} frames under the board, ${off} with the rulers off`)
+  // Shown again, they paint at once with what changed meanwhile: a page scrolled while they were off.
+  editor.setState({ rulers: false })
+  await frames()
+  scrollTo(230, 0)
+  editor.setState({ rulers: true })
+  await frames()
+  assert.equal(texts(canvases()[0])[0]?.text, "300", "the rulers came back with the scroll they missed")
+  scrollTo(0, 0)
+  await frames()
+  editor.setState({ rulers: false })
+})
+
 await check("a scroll repaints the rulers without rewriting the corner", async () => {
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
   await reread()

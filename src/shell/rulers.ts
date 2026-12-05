@@ -430,8 +430,14 @@ export function installRulers(context: EditorContext): void {
     draw(side, "y", height, window.scrollY, band && [band.top - THICK, band.bottom - THICK])
     paintGuides()
   }
+  /*
+   * Nothing is drawn while the rulers are off, hidden or under the board, so
+   * a scroll then asks for no frame. What a paint needs when they come back
+   * is kept by its own writer (the band, the theme's fade, the route), and
+   * the store change that shows them schedules the frame.
+   */
   const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(paint)
+    if (!frame && shown()) frame = requestAnimationFrame(paint)
   }
 
   window.addEventListener("scroll", schedule, { capture: true, passive: true })
