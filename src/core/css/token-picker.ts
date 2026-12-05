@@ -311,10 +311,12 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
  * A value is never cut. A field with a chevron (Gap) at the 200px inspector
  * cannot hold a three-digit number, the chevron and the hexagon, so there the
  * hexagon at rest gives way and comes back on hover and focus. A matching
- * number then keeps a cue that is not colour: the Spacing box's dotted underline.
+ * number then keeps a cue that is not color: the Spacing box's dotted underline.
+ * The query measures the content box: 74px at 200px, 91.5px at 236px, where
+ * the hexagon fits and stays.
  */
 .de-tokenbind:has(.de-field-trailing):not(.de-tokenbind--bound) { container-type: inline-size; }
-@container (inline-size < 92px) {
+@container (inline-size < 84px) {
   .de-tokenbind:not(:hover, :focus-within) .de-tokenbind-apply:not([aria-expanded="true"]) { display: none; }
   .de-tokenbind--match input { text-decoration: underline dotted; }
 }

@@ -260,12 +260,13 @@ await check("a Gap field too narrow for its number, its chevron and the hexagon 
   assert.ok(css.includes(".de-tokenbind:has(.de-field-trailing):not(.de-tokenbind--bound) { container-type: inline-size; }"))
   const query = /@container \(inline-size < (\d+)px\) \{(.*?\}) \}/.exec(css)
   assert.ok(query, "no narrow-field rule")
-  // A prop-row column is 76px at the 200px inspector and 94px at 236px; a
-  // label strip (24), the chevron (20), the hexagon (20), the border (2) and
-  // a three-digit value (25) need 91.
-  assert.ok(Number(query[1]) > 76 && Number(query[1]) <= 94, `the rule starts at ${query[1]}px`)
+  // A size container measures its content box, inside the 1px border: 74px
+  // at the 200px inspector (a 76px column) and 91.5px at 236px (93.5px). A
+  // label strip (24), the chevron (20), the hexagon (20) and a three-digit
+  // value (25) need 89, so the hexagon gives way at 200px and stays at 236px.
+  assert.ok(Number(query[1]) > 74 && Number(query[1]) <= 89, `the rule starts at ${query[1]}px`)
   assert.match(query[2], /\.de-tokenbind:not\(:hover, :focus-within\) \.de-tokenbind-apply:not\(\[aria-expanded="true"\]\) \{ display: none; \}/)
-  // The amber ink stays, and a matching number keeps a cue that is not colour.
+  // The amber ink stays, and a matching number keeps a cue that is not color.
   assert.match(query[2], /\.de-tokenbind--match input \{ text-decoration: underline dotted; \}/)
   assert.match(css, /\.de-field\.de-tokenbind--match input \{ color:/)
 })
