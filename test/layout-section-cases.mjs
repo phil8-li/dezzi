@@ -177,6 +177,41 @@ await check("the header toggle removes auto layout by writing display block", ()
   assert.deepEqual(flat(writes), { display: "block" })
 })
 
+/*
+ * Auto layout keeps the box's outer display type. `display: block` on an
+ * `inline-flex` button, or `flex` on an inline badge, moved it onto a line of
+ * its own: a change nobody asked for, and not what a developer would write.
+ */
+await check("Remove auto layout on inline-flex writes inline-block", () => {
+  const { context, writes } = scene({ style: { ...FLEX_ROW, display: "inline-flex" } })
+  layout.autoLayoutToggle(context).click()
+  assert.deepEqual(flat(writes), { display: "inline-block" })
+  const grid = scene({ style: { display: "inline-grid" } })
+  layout.autoLayoutToggle(grid.context).click()
+  assert.deepEqual(flat(grid.writes), { display: "inline-block" })
+})
+
+await check("Add auto layout on inline-block writes inline-flex, and Grid writes inline-grid", () => {
+  const { context, writes } = scene({ style: { display: "inline-block" } })
+  layout.autoLayoutToggle(context).click()
+  assert.deepEqual(flat(writes), { display: "inline-flex", "flex-direction": "row" })
+  const inline = scene({ style: { display: "inline" } })
+  const row = layout.flowRow(inline.context)
+  row.querySelector('[aria-label="Grid"]').click()
+  assert.deepEqual(flat(inline.writes), { display: "inline-grid" })
+})
+
+await check("⇧A on an inline-block writes inline-flex; a block still gets flex", () => {
+  const { context, writes } = scene({ style: { display: "inline-block" } })
+  layout.unifiedLayoutSection(context)
+  assert.equal(layout.runCommand("layout.auto.add"), true)
+  assert.deepEqual(flat(writes), { display: "inline-flex", "flex-direction": "row" })
+  const block = scene({ style: { display: "block" } })
+  layout.unifiedLayoutSection(block.context)
+  layout.runCommand("layout.auto.add")
+  assert.deepEqual(flat(block.writes), { display: "flex", "flex-direction": "row" })
+})
+
 await check("a leaf gets no add toggle", () => {
   assert.equal(layout.autoLayoutToggle(scene({ children: 0 }).context), null)
 })

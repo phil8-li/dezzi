@@ -89,15 +89,20 @@ export function layoutTitle(context: SectionContext): string {
 /**
  * The writes for one flow. Shared by the rail, the header toggle and the
  * Shift+A command, so all three reach source through the same declarations.
+ *
+ * The box keeps its outer display type, as a developer would write it: auto
+ * layout on an inline box is `inline-flex`, and taking it off an `inline-flex`
+ * leaves `inline-block`, so the box does not jump onto a line of its own.
  */
 export function setFlow(context: SectionContext, next: Flow): void {
+  const inline = context.computed.display.startsWith("inline")
   const writes =
     next === "none"
-      ? [{ property: "display", value: "block" }]
+      ? [{ property: "display", value: inline ? "inline-block" : "block" }]
       : next === "grid"
-        ? [{ property: "display", value: "grid" }]
+        ? [{ property: "display", value: inline ? "inline-grid" : "grid" }]
         : [
-            { property: "display", value: "flex" },
+            { property: "display", value: inline ? "inline-flex" : "flex" },
             { property: "flex-direction", value: next === "vertical" ? "column" : "row" },
             // Wrap only means something on a row, so a column drops it.
             ...(next === "vertical" ? [{ property: "flex-wrap", value: "nowrap" }] : []),
