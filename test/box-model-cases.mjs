@@ -237,6 +237,19 @@ await check("BM-05 Enter writes the side as one call", () => {
   assert.equal(writes.length, 1)
   assert.deepEqual(flat(writes[0]), { "padding-top": "16px" })
   assert.equal(writes[0].summary, "Set top padding")
+  type(top, "20")
+  key(top, "Enter", { altKey: true })
+  assert.deepEqual(flat(writes[1]), { "padding-top": "20px", "padding-bottom": "20px" })
+  assert.equal(writes[1].summary, "Set top and bottom padding")
+  type(top, "24")
+  key(top, "Enter", { altKey: true, shiftKey: true })
+  assert.deepEqual(flat(writes[2]), { "padding-top": "24px", "padding-right": "24px", "padding-bottom": "24px", "padding-left": "24px" })
+  assert.equal(writes[2].summary, "Set padding")
+  const leftMargin = cellOf(box, "margin", "left")
+  type(leftMargin, "8")
+  key(leftMargin, "Enter", { altKey: true })
+  assert.equal(writes[3].summary, "Set left and right margin")
+  assert.equal(writes.length, 4, "each is one call, so one undo step")
 })
 
 await check("BM-06 padding stops at 0, arithmetic works, and text it cannot read shakes and comes back", () => {
@@ -257,6 +270,33 @@ await check("BM-06 padding stops at 0, arithmetic works, and text it cannot read
   assert.equal(top.value, "16", "the old text is back")
 })
 
+await check("BM-06 a margin takes a minus sign and the keyword auto", () => {
+  const { context, writes } = scene()
+  const box = mount(plain, context)
+  const top = cellOf(box, "margin", "top")
+  type(top, "-8")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[0]), { "margin-top": "-8px" })
+  type(top, "AUTO")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[1]), { "margin-top": "auto" })
+})
+
+await check("BM-07 an auto margin reads auto, not its used pixels", () => {
+  const { context, element } = scene({ layers: [{ marginLeft: "120px", marginRight: "120px", marginTop: "-8px" }] })
+  element.computedStyleMap = () => ({ get: (name) => (name === "margin-left" ? { toString: () => "auto" } : undefined) })
+  element.style.setProperty("margin-right", "auto")
+  const box = plain.boxModelRow(context)
+  const left = cellOf(box, "margin", "left")
+  assert.equal(left.value, "auto")
+  assert.equal(left.getAttribute("data-de-state"), "plain")
+  assert.equal(left.title, "Left margin: auto, takes the free space")
+  assert.equal(cellOf(box, "margin", "right").value, "auto", "an inline auto counts with no style map")
+  const top = cellOf(box, "margin", "top")
+  assert.equal(top.value, "-8")
+  assert.equal(top.title, "Top margin: negative, it overlaps its neighbor")
+})
+
 await check("BM-08 ↑ steps 1 and ⇧↑ 10, each written at once, and the arrows never reach the canvas", () => {
   const { context, writes } = scene({ layers: [{ marginTop: "0px" }] })
   const box = mount(plain, context)
@@ -268,6 +308,24 @@ await check("BM-08 ↑ steps 1 and ⇧↑ 10, each written at once, and the arro
   assert.deepEqual(flat(writes[0]), { "margin-top": "1px" })
   key(top, "ArrowUp", { shiftKey: true })
   assert.deepEqual(flat(writes[1]), { "margin-top": "10px" })
+  key(top, "ArrowUp", { altKey: true })
+  assert.deepEqual(flat(writes[2]), { "margin-top": "1px", "margin-bottom": "1px" })
+})
+
+await check("BM-08 ↑ on an auto side steps from the used pixels; a mixed side steps each layer from its own", () => {
+  const auto = scene({ layers: [{ marginLeft: "120px" }] })
+  auto.element.style.setProperty("margin-left", "auto")
+  const left = cellOf(mount(plain, auto.context), "margin", "left")
+  left.focus()
+  key(left, "ArrowUp")
+  assert.deepEqual(flat(auto.writes[0]), { "margin-left": "121px" })
+
+  const mixed = scene({ layers: [{ paddingTop: "8px" }, { paddingTop: "16px" }] })
+  const top = cellOf(mount(plain, mixed.context), "padding", "top")
+  top.focus()
+  key(top, "ArrowUp")
+  assert.equal(mixed.writes.length, 1)
+  assert.deepEqual(mixed.writes[0].batch.map((entry) => entry.writes[0].value), ["9px", "17px"])
 })
 
 console.log("\nScrubbing")
@@ -325,6 +383,39 @@ await check("BM-09 on the demo scale +5 from 12 lands on spacing/md and the writ
   pointer(top, "pointerup", 105, 0, { ctrlKey: true })
   assert.equal(writes[1].list[0].value, "17px")
   assert.equal(writes[1].list[0].token, undefined)
+})
+
+await check("BM-09 ⌥ held mid-scrub moves the opposite side too, and letting go puts it back", async () => {
+  const { context, writes, element } = scene({ layers: [{ paddingTop: "0px", paddingBottom: "0px" }] })
+  element.style.setProperty("padding-bottom", "2px")
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointermove", 110, 0, { altKey: true })
+  await frame()
+  assert.equal(element.style.getPropertyValue("padding-bottom"), "10px")
+  window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Alt" }))
+  await frame()
+  assert.equal(element.style.getPropertyValue("padding-bottom"), "2px", "the side ⌥ let go of is back as it was")
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Alt", altKey: true, shiftKey: true }))
+  pointer(top, "pointerup", 110, 0, { altKey: true, shiftKey: true })
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].summary, "Set padding")
+  assert.equal(writes[0].list.length, 4)
+  window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Alt" }))
+})
+
+await check("BM-09 a margin scrubs below 0; a padding stops there", () => {
+  const { context, writes } = scene()
+  const box = mount(plain, context)
+  for (const kind of ["margin", "padding"]) {
+    const top = cellOf(box, kind, "top")
+    pointer(top, "pointerdown", 100)
+    pointer(top, "pointermove", 88)
+    pointer(top, "pointerup", 88)
+  }
+  assert.deepEqual(flat(writes[0]), { "margin-top": "-12px" })
+  assert.equal(writes.length, 1, "a padding scrubbed below 0 wrote nothing new")
 })
 
 await check("BM-09 a panel rebuild mid-scrub commits through finishScrubs", () => {
@@ -412,6 +503,27 @@ await check("BM-12 with no spacing tokens a click only focuses, and Enter on unt
   key(top, "Enter")
   assert.equal(window.document.querySelector(".de-token-popover"), null)
   assert.equal(writes.length, 0)
+})
+
+await check("BM-13 two layers that differ read —, and a typed value sets both", () => {
+  const { context, writes } = scene({ layers: [{ paddingTop: "8px" }, { paddingTop: "16px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  assert.equal(top.value, "—")
+  assert.equal(top.getAttribute("data-de-state"), "muted")
+  assert.match(top.getAttribute("aria-description"), /^Mixed\./)
+  assert.equal(top.title, "Top padding: Mixed")
+  type(top, "12")
+  key(top, "Enter")
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].selection, context.selection, "one write through the fan-out writer")
+  assert.deepEqual(flat(writes[0]), { "padding-top": "12px" })
+})
+
+await check("BM-13 the content reads Mixed when the layers' content boxes differ", () => {
+  const { context, selections } = scene({ layers: [{}, {}] })
+  selections[1].element.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, width: 10, height: 10 })
+  assert.equal(plain.boxModelRow(context).querySelector(".de-box-content").textContent, "Mixed")
 })
 
 console.log("\nWhat each element gets")

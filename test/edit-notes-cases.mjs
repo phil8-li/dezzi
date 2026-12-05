@@ -221,6 +221,30 @@ await check("a later plain edit of the same property clears the token", () => {
   assert.deepEqual(ui.edits()[0].token, token, "undo did not bring the token back with the value")
 })
 
+await check("a stylesheet auto margin is noted as auto, and Undo puts the keyword back", () => {
+  ui.resetJournalForTest()
+  window.document.body.innerHTML = '<div id="card"></div>'
+  const card = window.document.getElementById("card")
+  // getComputedStyle reports the used pixels; the style map keeps the keyword.
+  card.computedStyleMap = () => ({ get: (name) => (name === "margin-left" ? { toString: () => "auto" } : undefined) })
+  const writer = ui.createWriter(makeBridge())
+  writer.applyStyles(selectionFor(card), [{ property: "margin-left", value: "24px" }], "Set left margin")
+  assert.equal(ui.editNoteText(ui.edits()[0]), "Change the left margin to 24px (was auto)")
+  ui.undo()
+  assert.equal(card.style.marginLeft, "auto")
+})
+
+await check("a margin set to auto, or below 0, gets one brief line that says how to keep it", () => {
+  const AUTO = "`auto` takes the free space on that side; with `auto` on both sides the element is centered. Write the keyword, not a pixel value."
+  const NEGATIVE = "A negative margin pulls the element over its neighbor. Keep it negative; do not swap it for a transform or a position offset."
+  assert.ok(ui.editInstructions(edit("margin-left", "24px", "auto")).includes(AUTO))
+  assert.equal(ui.editNoteText(edit("margin-left", "24px", "auto")), "Change the left margin to auto (was 24px)")
+  assert.ok(ui.editInstructions(edit("margin-top", "0px", "-8px")).includes(NEGATIVE))
+  const plainLines = ui.editInstructions(edit("margin-top", "0px", "8px"))
+  assert.ok(!plainLines.includes(AUTO) && !plainLines.includes(NEGATIVE), plainLines.join("\n"))
+  assert.ok(!ui.editInstructions(edit("padding-top", "0px", "8px")).includes(NEGATIVE))
+})
+
 await check("a value on the theme scale gets its named class and no token hint", () => {
   const lines = ui.editInstructions(edit("padding", "16px", "24px", { className: "p-4" }))
   assert.ok(lines.includes("Tailwind: replace `p-4` with `p-6`."), lines.join("\n"))
