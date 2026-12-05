@@ -34,12 +34,14 @@ type Place = "flex-start" | "center" | "flex-end"
 const PLACES: Place[] = ["flex-start", "center", "flex-end"]
 
 /*
- * Figma's order and Figma's tooltips. The marks are four arrangements of the
- * same boxes, because the control has one subject: where the children end up.
- * Wrap is not a flow: it is the column-3 toggle beside this rail.
+ * Figma's order and Figma's tooltips, except the first: it writes
+ * `display: block`, normal flow, which places nothing freely, so it is named
+ * for what it does. The marks are four arrangements of the same boxes, because
+ * the control has one subject: where the children end up. Wrap is not a flow:
+ * it is the column-3 toggle beside this rail.
  */
 const FLOWS: Array<{ value: Flow; label: string; glyph: IconName }> = [
-  { value: "none", label: "Freeform", glyph: "FlowNone" },
+  { value: "none", label: "No auto layout", glyph: "FlowNone" },
   { value: "vertical", label: "Vertical", glyph: "FlowVertical" },
   { value: "horizontal", label: "Horizontal", glyph: "FlowHorizontal" },
   { value: "grid", label: "Grid", glyph: "FlowGrid" },

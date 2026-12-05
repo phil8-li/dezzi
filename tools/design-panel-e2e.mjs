@@ -339,7 +339,7 @@ const FLOWS = [
   // Copy, edited in place on the page.
   { name: "text-copy", select: "title", act: (p) => retype(p, "title", "Team plan"), expect: ["Change the text to “Team plan” (was “Pro plan”)"] },
   // Last, because it leaves the box invisible for anything after it.
-  { name: "hide", select: "box", act: (p) => press(p, "Hide"), expect: [] },
+  { name: "hide", select: "box", act: (p) => press(p, "Hide, keep its space"), expect: [] },
 ]
 
 async function main() {

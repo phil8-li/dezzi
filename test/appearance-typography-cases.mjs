@@ -127,7 +127,9 @@ await check("header carries the styles toggle, the eye and the blend menu", () =
   const { host } = mount(surface.appearanceSection)
   const actions = host.querySelector(".de-section-actions")
   assert.ok(actions.querySelector(".de-style-toggle"), "the styles toggle went missing")
-  assert.ok(actions.querySelector('[aria-label="Hide"]'), "no Hide eye")
+  assert.ok(actions.querySelector('[aria-label="Hide, keep its space"]'), "no Hide eye")
+  // "Hide" alone is ⇧⌘H's name, and that one writes display: none.
+  assert.equal(actions.querySelector('[aria-label="Hide"]'), null, "the eye shares Hide's name with ⇧⌘H")
   assert.ok(actions.querySelector('select[aria-label="Blend mode"]'), "no blend mode menu")
 })
 
@@ -175,7 +177,7 @@ await check("the uniform radius writes border-radius", () => {
 
 await check("the eye writes visibility, never display", () => {
   const shown = mount(surface.appearanceSection)
-  click(label(shown.host, "Hide"))
+  click(label(shown.host, "Hide, keep its space"))
   assert.deepEqual(shown.writes.at(-1), ["visibility", "hidden"])
   const hidden = mount(surface.appearanceSection, { style: "visibility:hidden" })
   click(label(hidden.host, "Show"))

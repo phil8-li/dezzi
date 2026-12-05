@@ -82,7 +82,8 @@ export const appearanceSection: InspectorSection = (context) => {
    */
   const hidden = computed.visibility === "hidden"
   const visibility = miniButton({
-    label: hidden ? "Show" : "Hide",
+    // ⇧⌘H and the menus' Hide write `display: none`; this one keeps the box.
+    label: hidden ? "Show" : "Hide, keep its space",
     glyph: icon(hidden ? "EyeOff" : "Eye", tokens.icon.action),
     onClick: () => {
       apply("visibility", hidden ? "visible" : "hidden")
