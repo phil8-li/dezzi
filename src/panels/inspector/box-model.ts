@@ -20,7 +20,14 @@
  *   scrubbing --release | panel rebuild-->      commit   (one write)
  *   scrubbing --Escape | pointercancel | lost capture--> idle, nothing written
  *
- * A press on a cell that already has focus places the caret natively.
+ * A press on a cell that already has focus places the caret natively. When
+ * the project has tokens for the side, a still press and Enter on untouched
+ * text also open the token list under the cell, with focus kept in the cell:
+ * the arrows walk the list, Enter picks, typing or Escape closes it.
+ *
+ * The token states differ by shape as well as ink, as on every field: bound
+ * shows the token's last name segment on the raised chip, matches the number
+ * in the warning ink with a dotted underline, plain the number at full ink.
  */
 
 import { el, round } from "../../core/dom"
@@ -29,7 +36,8 @@ import { snapStep, spacingSteps, stepWrite, wholePixels, type Side, type Spacing
 import { heldModifiers, installModifiers } from "../../canvas/modifiers"
 import type { StyleWrite } from "../../core/writer"
 import { SCRUB_THRESHOLD, evaluateNumeric, previewLog, refused, trackScrub, untrackScrub, type Scrub } from "./field"
-import { SIDES } from "./token-row"
+import { closeTokenPicker } from "./token-picker"
+import { SIDES, fieldToken } from "./token-row"
 import { MIXED, sectionWriters, selectedOf, sharedValue } from "./multi"
 import type { SectionContext } from "./index"
 
@@ -74,23 +82,42 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     const name = sideName(box, side)
     const shared = sharedValue(context, (style) => px(style, property))
     const reason = ignored(box, side, display)
-    const text = shared === null ? "—" : String(shared)
-    const state = shared === null || shared === 0 ? "muted" : "plain"
+    const token = reason ? undefined : fieldToken(context, [property as DesignTokenProperty], name, property)
+    const bound = token?.bound
+    const match = token?.match?.name
+    const text = bound ? bound.slice(bound.lastIndexOf("/") + 1) : shared === null ? "—" : String(shared)
+    const state = bound ? "bound" : shared === null || shared === 0 ? "muted" : match ? "match" : "plain"
+    const tip = reason
+      ? `${name}: ${reason}`
+      : bound
+        ? `${name}: ${bound}`
+        : match
+          ? `${name}: equal to ${match}, not bound. Pick it to use the token`
+          : text.length > 4 ? `${name}: ${text}px` : name
+    const said = reason
+      ? `${reason[0].toUpperCase()}${reason.slice(1)}.`
+      : [
+          bound ? `Uses ${bound}. Type a number to replace it.` : match ? `Equal to ${match}, not bound.` : "",
+          token ? "Enter opens spacing tokens." : "",
+        ].filter(Boolean).join(" ")
     const input = el("input", {
       type: "text",
       inputmode: "decimal",
       class: "de-box-cell",
       "aria-label": name,
-      title: reason ? `${name}: ${reason}` : text.length > 4 ? `${name}: ${text}px` : name,
-      "aria-description": reason ? `${reason[0].toUpperCase()}${reason.slice(1)}.` : undefined,
+      title: tip,
+      "aria-description": said || undefined,
       value: text,
       disabled: Boolean(reason),
       "data-de-field": `box.${box}.${side}`,
       "data-de-state": state,
+      ...(token ? { role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false" } : {}),
     }) as HTMLInputElement
     input.style.gridArea = AREA[side]
     let committed = text
     let scrub: Scrub | null = null
+
+    const openList = () => token?.open(input, input, { keepFocus: true, nearestTo: px(computed, property) })
 
     const write = (sides: Side[], value: string, writes?: StyleWrite[]) =>
       apply(writes ?? sides.map((each) => ({ property: `${box}-${each}`, value })), summary(box, sides))
@@ -113,6 +140,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       if (event.key === "Enter") {
         event.preventDefault()
         if (input.value !== committed) commitText()
+        else openList()
       } else if (event.key === "Escape") {
         event.preventDefault()
         input.value = committed
@@ -128,6 +156,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         write([side], `${next}px`)
       }
     })
+    input.addEventListener("input", () => closeTokenPicker(input))
     // Not on a cell the rebuild removed: Chrome blurs a removed input, and the
     // commit would run the last edit again (`numberField` says why).
     input.addEventListener("blur", () => {
@@ -173,6 +202,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         if (!still || end.type !== "pointerup" || !input.isConnected) return
         input.focus()
         input.select()
+        openList()
       }
       const onKey = (key: KeyboardEvent) => {
         if (key.key !== "Escape") return

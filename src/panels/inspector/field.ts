@@ -304,8 +304,12 @@ export interface FieldToken {
   bound: string | null
   /** The one token a typed-in number equals, while nothing is bound: the number takes the warning ink. */
   match?: { id: string; name: string }
-  /** Opens the token list. `trigger` takes focus back; `anchor` is what the list lines up under. */
-  open(trigger: HTMLElement, anchor: HTMLElement): void
+  /**
+   * Opens the token list. `trigger` takes focus back; `anchor` is what the list
+   * lines up under. `keepFocus` leaves focus on the trigger (a Spacing box
+   * cell), and `nearestTo` starts the keyboard on the token nearest that px.
+   */
+  open(trigger: HTMLElement, anchor: HTMLElement, options?: { keepFocus?: boolean; nearestTo?: number }): void
   /** Writes the resolved number in place of the token. */
   detach(): void
 }

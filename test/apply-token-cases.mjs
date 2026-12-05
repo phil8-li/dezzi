@@ -344,6 +344,21 @@ await check("a corner field binds its own corner", () => {
   }
 })
 
+await check("a Spacing box cell binds its one side, on every selected layer, with focus kept in the cell", () => {
+  const view = scene(surface, [{ children: 2, style: FLEX }, { children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
+  const left = view.host.querySelector('[data-de-field="box.padding.left"]')
+  for (const type of ["pointerdown", "pointerup"]) {
+    left.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 10 }))
+  }
+  assert.ok(popover(), "the cell opened no list")
+  assert.equal(window.document.activeElement, left)
+  pick("spacing:md")
+  const batch = view.calls.at(-1)
+  assert.equal(batch.kind, "batch")
+  assert.equal(batch.edits.length, 2)
+  assert.deepEqual(batch.edits[0].writes, [{ property: "padding-left", value: "var(--fx-space-md, 16px)" }])
+})
+
 await check("the gap menu offers Apply token…, which opens the same list", () => {
   const view = scene(surface, [{ children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
   const select = view.host.querySelector('select[aria-label="Gap options"]')
