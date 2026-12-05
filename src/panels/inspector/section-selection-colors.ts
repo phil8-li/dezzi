@@ -40,7 +40,7 @@ import type { LayerElement, Selection } from "../../core/types"
 import type { StyleBatchEdit } from "../../core/writer"
 import { alphaOf, declineOpacity, paintRow, toHex, withAlpha } from "./color"
 import { miniButton, section } from "./field"
-import { directText, SIDES } from "./token-row"
+import { directText, matchedTokenOf, SIDES } from "./token-row"
 import { tokenField, type TokenChoice } from "./token-picker"
 import type { InspectorSection, SectionContext } from "./index"
 import { selectionFor } from "../../core/context"
@@ -210,6 +210,23 @@ function boundToken(group: ColorGroup): string {
 }
 
 /**
+ * The token every member's raw colour equals, by the gate the Fill, Stroke and
+ * Typography fields use, or "". One owner decides "matches", so this row and
+ * the Fill row cannot disagree about one colour. Members that disagree (one
+ * typed, one bound, one with no raw form) answer "", and the row keeps the
+ * look `boundToken` gives it rather than guessing.
+ */
+function matchedTokenFor(context: SectionContext, group: ColorGroup): string {
+  let found = ""
+  for (const member of group.members) {
+    const token = matchedTokenOf(describe(context, member.element), axisOf(member.property))
+    if (!token || (found && found !== token.id)) return ""
+    found = token.id
+  }
+  return found
+}
+
+/**
  * The token field for one group, or null when the project stocks no colours.
  *
  * Each member gets the write its own axis would make — the Fill, Stroke and
@@ -217,6 +234,7 @@ function boundToken(group: ColorGroup): string {
  * the property kept as the member's, so a per-side border stays per side.
  */
 function tokenBinding(
+  context: SectionContext,
   group: ColorGroup,
   index: number,
   commit: (summary: string, valueFor: (member: ColorMember) => string) => void,
@@ -242,11 +260,13 @@ function tokenBinding(
       disabled: !writable(token),
     }
   })
+  const matchId = matchedTokenFor(context, group)
   return tokenField({
     id: `selcolor.${index}.token`,
     title: "Selection color",
     hidePreview: true,
-    selectedId: boundToken(group),
+    selectedId: matchId ? "" : boundToken(group),
+    matchId: matchId || undefined,
     choices,
     fallback: {
       preview: { kind: "color", css: group.value },
@@ -293,7 +313,7 @@ function colorRow(context: SectionContext, group: ColorGroup, index: number): HT
     label: "Selection color",
     value: group.value,
     live: true,
-    binding: tokenBinding(group, index, commit, (raw) => commit("Set selection color", () => raw)),
+    binding: tokenBinding(context, group, index, commit, (raw) => commit("Set selection color", () => raw)),
     hexId: `selcolor.${index}.hex`,
     onColor: recolor,
     alpha: {
