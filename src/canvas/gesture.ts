@@ -87,6 +87,11 @@ export function cancelGestures(reason: CancelReason): boolean {
   return true
 }
 
+/** Whether a canvas gesture holds the pointer now. Space pressed during one starts no hold. */
+export function gestureLive(): boolean {
+  return live.size > 0
+}
+
 /**
  * Takes the pointer for one gesture.
  *

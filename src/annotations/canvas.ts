@@ -21,7 +21,7 @@ import { installChromeFocusShield } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
 import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
-import { editorOwnsInput, editorStandDownChanged } from "../core/store"
+import { editorMarksShown, editorOwnsInput, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
 import { MARKER } from "../core/css/annotations"
 import {
@@ -475,6 +475,32 @@ export function ariaKeys(command: string, mac = isMac()): string {
   return parts.join("+")
 }
 
+/** The mounted lane's answer to `notesBusy`; nothing is busy before it mounts. */
+let busy = (): boolean => false
+
+/**
+ * Whether a Notes press is down or a note composer is open. A held Space
+ * starts no hold over either: it would close the composer it was typed near,
+ * or turn a press into a click on the app.
+ */
+export function notesBusy(): boolean {
+  return busy()
+}
+
+/**
+ * Lets go of focus a mouse click left on a chrome control, as the Inspect
+ * canvas does on a press (`releaseChromeFocus` in `canvas/index.ts`, where the
+ * reason is written). The vendor cancels the press, and with it the focus
+ * move, so after a click on the Notes button Space still pressed that button.
+ * Only chrome focus goes: the app's own field keeps its caret.
+ */
+function releaseChromeFocus(): void {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement || active instanceof SVGElement)) return
+  if (active === document.body || !isChrome(active)) return
+  active.blur()
+}
+
 export function installAnnotations(context: EditorContext): void {
   installChromeFocusShield()
   const layer = el("div", { class: "de-ann-layer" })
@@ -547,6 +573,7 @@ export function installAnnotations(context: EditorContext): void {
   let pending = false
   let dragging = false
   let started: Gesture | null = null
+  busy = () => pending || composer !== null
 
   const annotating = (): boolean => context.getState().annotating
 
@@ -1376,7 +1403,7 @@ export function installAnnotations(context: EditorContext): void {
     // the audit layer answers alongside it: `notePinsVisible` is the hide
     // setting AND this being the layer in charge, because the two badges would
     // otherwise land on the same corner. See `MarkerLayer` in `./store`.
-    const shown = notePinsVisible() && editorOwnsInput()
+    const shown = notePinsVisible() && editorMarksShown()
 
     const pins = shown ? layout() : []
     // `showing` and not `annotating()`, for the same reason `shown` above is not
@@ -1530,7 +1557,7 @@ export function installAnnotations(context: EditorContext): void {
    * costs no frames at all until the user touches it.
    */
   const tracking = (): boolean => {
-    if (!editorOwnsInput()) return false
+    if (!editorMarksShown()) return false
     if (annotating() && hovered) return true
     // The same pair `paint` asks, and it has to be the same pair: a loop that
     // kept running for a layer the audit has taken over would read a rect per
@@ -1643,6 +1670,8 @@ export function installAnnotations(context: EditorContext): void {
     if (!annotating() || !editorOwnsInput()) return
     if (event.button !== 0) return
     if (!targetable(event.target)) return
+    // An open composer keeps its caret: a press on empty page leaves it open.
+    if (!composer && !isChrome(event.target)) releaseChromeFocus()
 
     originX = event.clientX
     originY = event.clientY

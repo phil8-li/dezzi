@@ -34,6 +34,22 @@
  * whose lane is not mounted has to fall through to the page rather than being
  * eaten by an editor that cannot act on it.
  *
+ * ## Hold Space to use the app
+ *
+ * Figma's hand key, and DesignLayer's own pan key in canvas view. On the live
+ * page in Inspect or Notes, a held Space lends the pointer to the app
+ * (Interactive) and the release gives it back, so trying a menu or a hover
+ * costs no H-then-V round trip, and V's reopening of the Design tab with it.
+ * The hold is refused where Space already means something: a text entry, a
+ * chrome control the keyboard reached (it presses), a live canvas gesture or
+ * Notes press, an open composer or sheet, hidden chrome and canvas view. A
+ * chrome button the mouse clicked holds focus with no ring and gets no press.
+ * The keyup, a window blur, the tab going hidden and any change of
+ * `chromeHidden` or `canvasView` end the hold and put the mode back (⌘. is
+ * answered in `shell/way-back.ts`, so a hide is seen in the state, never by a
+ * second listener for that key). An editor key run during the hold ends it
+ * where it is: V, C and H have just chosen a mode.
+ *
  * ## Escape does not hide the editor
  *
  * Escape closes an overlay and clears the selection, and that is all. It used
@@ -48,19 +64,23 @@ import {
   SHORTCUTS,
   chordLabel,
   isMac,
+  isTextEntryEvent,
   shortcutFor,
   type Shortcut,
   type ShortcutGroup,
 } from "../core/keymap"
 import { hasCommand, registerCommand, runCommand } from "../core/commands"
 import { arrange, arrangeRef, siblingLines } from "../core/arrange"
-import { el } from "../core/dom"
+import { el, isChrome } from "../core/dom"
+import { usingKeyboard } from "../core/focus"
 import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
 import { requestSend } from "../annotations/handover"
+import { notesBusy } from "../annotations/canvas"
+import { gestureLive } from "../canvas/gesture"
 import { createWriter } from "../core/writer"
-import { editorMode, type EditorMode } from "../core/store"
+import { editorMode, endSpaceHold, startSpaceHold, type EditorMode } from "../core/store"
 import { tokens } from "../core/tokens"
 import { icon } from "../core/icons"
 import type { EditorContext } from "../core/context"
@@ -275,11 +295,84 @@ export function installShortcuts(context: EditorContext): void {
 
   registerCommand("help.shortcuts", () => panel.toggle())
 
+  /* ── Hold Space ─────────────────────────────────────────────────────────── */
+
+  /*
+   * The chrome control that took focus from the keyboard, or null when the
+   * last focus came from the pointer. Read at focus time, because the Space
+   * press itself flips the modality to keyboard before this listener asks.
+   */
+  let keyFocus: EventTarget | null = null
+  document.addEventListener("focusin", (event) => {
+    keyFocus = usingKeyboard() ? event.target : null
+  }, true)
+
+  /** This listener took the Space press, so its repeats and its keyup are ours too. */
+  let spaceTaken = false
+
+  /** The mode a Space press may lend to the app, or null when Space keeps its own meaning. */
+  const holdable = (event: KeyboardEvent): "inspecting" | "annotating" | null => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return null
+    const state = context.getState()
+    const mode = editorMode()
+    if (mode === "interactive" || state.chromeHidden || state.canvasView || state.spaceHold) return null
+    if (isTextEntryEvent(event)) return null
+    const active = document.activeElement
+    if (active && active !== document.body && isChrome(active) && active === keyFocus) return null
+    if (notesBusy() || gestureLive() || panel.isOpen()) return null
+    return mode
+  }
+
+  const letGo = (): void => {
+    spaceTaken = false
+    endSpaceHold(true)
+  }
+
+  // A focused app button activates on the keyup, so that is taken as well.
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      if (event.code !== "Space" || !spaceTaken) return
+      event.preventDefault()
+      event.stopPropagation()
+      letGo()
+    },
+    true
+  )
+  window.addEventListener("blur", letGo)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") letGo()
+  })
+  context.subscribe((state, previous) => {
+    if (!state.spaceHold) return
+    if (state.chromeHidden !== previous.chromeHidden || state.canvasView !== previous.canvasView) {
+      endSpaceHold(true)
+    } else if (!state.interactive) {
+      // A mode chosen during the hold (a toolbar button) is where it ends.
+      endSpaceHold(false)
+    }
+  })
+
   /* ── The listener ───────────────────────────────────────────────────────── */
 
   window.addEventListener(
     "keydown",
     (event) => {
+      if (event.code === "Space") {
+        if (!event.repeat) {
+          const mode = holdable(event)
+          if (mode) {
+            spaceTaken = true
+            startSpaceHold(mode)
+          }
+        }
+        // No page scroll and no button press for the hold's whole length.
+        if (spaceTaken) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+      }
       /*
        * Escape closes the sheet before anything else looks at it.
        *
@@ -301,6 +394,8 @@ export function installShortcuts(context: EditorContext): void {
       if (!runCommand(shortcut.command)) return
       event.preventDefault()
       event.stopPropagation()
+      // The key chose where to be; the release must not undo it.
+      endSpaceHold(false)
     },
     true
   )
