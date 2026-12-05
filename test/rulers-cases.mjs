@@ -135,7 +135,8 @@ const bundled = await build({
       export { mountShell } from "./src/shell/shell"
       export { createContext } from "./src/core/context"
       export { installCanvas } from "./src/canvas/index"
-      export { installRulers } from "./src/shell/rulers"
+      export { installRulers, guideLines } from "./src/shell/rulers"
+      export { collect as snapCandidates } from "./src/canvas/snapping"
       export { getState, setState, setChromeHidden } from "./src/core/store"
       export { tokens } from "./src/core/tokens"
       export { shellCss } from "./src/core/css"
@@ -511,6 +512,20 @@ await check("stored junk is dropped, and a page holds at most 100 guides", async
   window.localStorage.removeItem(KEY)
   editor.setState({ rulers: false })
   await frames()
+})
+
+await check("moved and resized elements snap to the guides on screen", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"x","at":480},{"axis":"y","at":200}]')
+  await reread()
+  assert.deepEqual(editor.guideLines(), { x: [500], y: [220] })
+  const candidates = editor.snapCandidates(card)
+  assert.ok(candidates.x.some((line) => line.value === 500 && line.from === 20), "a vertical guide is not a candidate below the top ruler")
+  assert.ok(candidates.y.some((line) => line.value === 220 && line.from === 20), "a horizontal guide is not a candidate across the canvas")
+  // The canvas's vertical centre is below the top ruler too.
+  assert.ok(candidates.y.some((line) => line.value === (20 + window.innerHeight) / 2))
+  editor.setState({ rulers: false })
+  assert.deepEqual(editor.guideLines(), { x: [], y: [] }, "hidden rulers still snap")
+  window.localStorage.removeItem(KEY)
 })
 
 await check("the rulers' ink is readable on their ground in both themes", async () => {
