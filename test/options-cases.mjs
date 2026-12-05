@@ -1325,7 +1325,7 @@ function savedStylesCases(surface) {
  * panel's button also writes, and whether the buttons in an empty state are
  * joined up to the field or the chip that caused it.
  */
-function controlsPaneCases(surface) {
+async function controlsPaneCases(surface) {
   console.log("\nThe Controls pane, in the left panel")
 
   const { window } = globalThis
@@ -1629,6 +1629,39 @@ function controlsPaneCases(surface) {
     text.value = "#ff0000"
     text.dispatchEvent(new window.Event("change", { bubbles: true }))
     assert.deepEqual(store.writes.at(-1), ["Theme.accent", "#ff0000"])
+  })
+
+  await checkAsync("Escape during a drag puts the start value back, though the pane rebuilt mid-drag", async () => {
+    const data = { ...MANY, "Theme.accent": { ...MANY["Theme.accent"] } }
+    const store = stubStore(data, MANY_VISIBLE)
+    // A host store applies each write and the pane rebuilds from it, as leva does.
+    const set = store.setValueAtPath
+    store.getData = () => ({ ...data })
+    store.setValueAtPath = (path, value) => {
+      set(path, value)
+      if (data[path]) data[path] = { ...data[path], value }
+    }
+    window.__STORE = store
+    tab.update()
+    openAll()
+    const start = data["Theme.accent"].value
+    // The popover's re-find runs on a MutationObserver, which a browser always has.
+    const observer = globalThis.MutationObserver
+    globalThis.MutationObserver = window.MutationObserver
+    press(row("accent").querySelector("button.de-color-well"))
+    globalThis.MutationObserver = observer
+    const area = window.document.querySelector(".de-cpop-area")
+    area.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 120, right: 240, bottom: 120 })
+    area.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId: 1, clientX: 200, clientY: 10 }))
+    assert.notEqual(data["Theme.accent"].value, start, "the drag previewed nothing")
+    tab.update()
+    // The popover finds the rebuilt row on the next mutation callback.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(window.document.querySelector(".de-cpop"), "the rebuild closed the popover")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    assert.equal(data["Theme.accent"].value, start, `Escape left ${data["Theme.accent"].value}`)
+    assert.equal(store.writes.at(-1)[1], start)
+    window.document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }))
   })
 
   check("an oklch color offers the well too, and keeps its notation", () => {
@@ -2440,7 +2473,7 @@ await writerCases()
 await baselineCases()
 const surface = await surfaceCases()
 savedStylesCases(surface)
-controlsPaneCases(surface)
+await controlsPaneCases(surface)
 await owedRenderCase(surface)
 await controlDefaultCases(surface)
 await storeLoadCases()

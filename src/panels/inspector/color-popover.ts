@@ -1,17 +1,17 @@
 /**
- * The colour popover: one card, anchored to its row, that adjusts a colour in
- * place and picks a colour token. Every colour well opens it (Fill, Text
- * color, Stroke, an effect's colour, Selection colors, a Design options
- * colour), and a paint row's token field opens the same card with the caret in
+ * The color popover: one card, anchored to its row, that adjusts a color in
+ * place and picks a color token. Every color well opens it (Fill, Text
+ * color, Stroke, an effect's color, Selection colors, a Design options
+ * color), and a paint row's token field opens the same card with the caret in
  * Search.
  *
  * It replaced `<input type="color">`, which on a Mac opened the system's
- * detached colour panel: sRGB only, no tokens, and an edit filed on every move.
+ * detached color panel: sRGB only, no tokens, and an edit filed on every move.
  * Here a drag previews on every selected layer and commits once on release,
  * so a drag is one undo step and one note, as a scrub is.
  *
  * The card itself is the token picker's (`token-picker.ts`): one surface, one
- * Escape, one outside press. This module owns the colour block on top of it,
+ * Escape, one outside press. This module owns the color block on top of it,
  * the gestures, and finding the row again after the repaint its own commit
  * causes.
  */
@@ -35,11 +35,11 @@ import { openPicker, tokenListOf, type PickerHandle, type TokenListOptions } fro
 export interface ColorRow {
   /** Finds the row again after a rebuild: the first match with the same `scope`. */
   find: string
-  /** Whose colour it is (a selection key, a control path), so a re-find never retargets another's row. */
+  /** Whose color it is (a selection key, a control path), so a re-find never retargets another's row. */
   scope: string
   /** The value's name, "Fill color": the card's title and the value field's. */
   title: string
-  /** The colour as the row reports it. */
+  /** The color as the row reports it. */
   value: string
   well: HTMLElement
   /** A paint row's token field, which opens the same card on its list. */
@@ -74,18 +74,7 @@ export function registerColorRow(row: HTMLElement, entry: ColorRow): void {
   }
 }
 
-/** A colour with the row's alpha put back, unless the value brings its own. */
-export function keepAlpha(next: string, alpha: number, hex: "rgba" | "digits" = "rgba"): string {
-  const own = parseColor(next)
-  const carries = /^#?(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(next) || next.includes("/") || /^rgba?\((?:[^,]*,){3}/i.test(next)
-  if (alpha >= 1 || carries || !own) return next
-  const a = Math.round(alpha * 1000) / 1000
-  if (own.format !== "hex") return next.replace(/\)\s*$/, ` / ${a})`)
-  if (hex === "digits") return `${formatColor(own.rgb, own.space, 1, "hex")}${Math.round(alpha * 255).toString(16).padStart(2, "0")}`
-  return `rgba(${own.rgb.map((n) => Math.round(n * 255)).join(",")},${a})`
-}
-
-/** The well's swatch: the colour at full opacity, as Figma's is. */
+/** The well's swatch: the color at full opacity, as Figma's is. */
 export function wellPaint(value: string): string {
   const parsed = parseColor(value)
   return parsed ? cssColor(parsed.rgb, parsed.space) : value
@@ -107,7 +96,7 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
   let entry = rows.get(row) as ColorRow
   let fromWell = opener === entry.well
 
-  /* ---- the colour, as hue, saturation and brightness in its own space ---- */
+  /* ---- the color, as hue, saturation and brightness in its own space ---- */
   let parsed: ParsedColor | null = null
   let space: ColorSpace = "srgb"
   let format: ColorFormat = "hex"
@@ -181,10 +170,17 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
    *   live --release | last arrow up | a close--> idle, one commit (none when unchanged)
    *   live --Escape--> idle, rewound, nothing written
    */
-  let gesture: { start: string; was: [number, number, number]; log: ReturnType<typeof previewLog> | null; frame: number } | null = null
+  let gesture: {
+    start: string
+    /** The row's value at the press: a pane that rebuilds mid-drag hands back a row holding the preview. */
+    from: string
+    was: [number, number, number]
+    log: ReturnType<typeof previewLog> | null
+    frame: number
+  } | null = null
   const held = new Set<string>()
   const begin = () => {
-    gesture ??= { start: out(), was: [h, s, v], log: entry.rewind === false ? null : previewLog(), frame: 0 }
+    gesture ??= { start: out(), from: entry.value, was: [h, s, v], log: entry.rewind === false ? null : previewLog(), frame: 0 }
   }
   const draw = () => {
     paint()
@@ -221,13 +217,13 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
     }
     if (live.log) live.log.rewind(done)
     else {
-      if (!commit) entry.preview(entry.value)
+      if (!commit) entry.preview(live.from)
       done()
     }
     if (!commit) {
       paint()
-      show(colorText(entry.value))
-      entry.well.style.background = wellPaint(entry.value)
+      show(colorText(live.from))
+      entry.well.style.background = wellPaint(live.from)
     }
   }
 
@@ -287,6 +283,10 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
     target.addEventListener("keyup", (event) => {
       if (held.delete(event.key) && !held.size) finish(true)
     })
+    // Tab away with an arrow held: the keyup lands elsewhere, so leaving ends the gesture.
+    target.addEventListener("blur", () => {
+      if (held.size) finish(true)
+    })
   }
   keys(area, (key, coarse) => {
     const d = coarse ? 0.1 : 0.01
@@ -304,7 +304,7 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
     return next === undefined ? null : () => (h = clamp(next, 0, 360))
   })
 
-  /** Hex with or without `#`, any colour the maths reads, or what the browser accepts, kept as written. */
+  /** Hex with or without `#`, any color the math reads, or what the browser accepts, kept as written. */
   const typed = (text: string): string | null => {
     const bare = /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)
     if (bare) return `#${bare[1].toLowerCase()}`

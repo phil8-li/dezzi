@@ -61,7 +61,8 @@ import type { LeftPanelTab } from "./left"
 import { tokens } from "../core/tokens"
 import { tipAttrs } from "../core/tooltip"
 import { parseColor } from "../core/color-math"
-import { keepAlpha, registerColorRow, wellPaint } from "./inspector/color-popover"
+import { registerColorRow, wellPaint } from "./inspector/color-popover"
+import { keepAlpha } from "./inspector/color"
 import { selectField } from "./inspector/field"
 import {
   defaultStatus,

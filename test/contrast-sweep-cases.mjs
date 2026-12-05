@@ -478,12 +478,20 @@ check("the matches ink reads in the field well, at rest and hovered, in both the
   }
 })
 
-check("the colour grid's keyboard cursor, an accent rule on the raised hover, is a mark that reads in both themes", () => {
+check("the color grid's keyboard cursor, an accent rule on the raised hover, is a mark that reads in both themes", () => {
+  // Read from the stylesheet: the grid cells take the list row's cursor, and no grid rule repaints it.
+  const cursor = /\.de-token-row\[data-active="true"\]\s*\{([^}]*)\}/.exec(shellCss)?.[1] ?? ""
+  const wash = /background:\s*([^;]+);/.exec(cursor)?.[1]
+  const rule = /box-shadow:\s*inset 0 0 0 1px ([^;]+);/.exec(cursor)?.[1]
+  assert.ok(wash && rule, "the token row's keyboard cursor rule is gone")
+  const grid = [...shellCss.matchAll(/([^{}]*data-de-view="grid"[^{}]*)\{([^}]*)\}/g)]
+  assert.ok(grid.length, "the stylesheet has no grid view")
+  for (const [, selector, body] of grid) assert.doesNotMatch(body, /background|box-shadow/, `${selector.trim()} repaints the cursor`)
   for (const [theme, selector] of THEMES) {
     const palette = themeBlock(shellCss, selector)
     const card = over(parseColor("var(--de-color-bg-raised)", palette), parseColor("var(--de-color-bg)", palette))
-    const ground = over(parseColor("var(--de-color-bg-raised-hover)", palette), card)
-    const measured = ratio(over(parseColor("var(--de-color-accent)", palette), ground), ground)
+    const ground = over(parseColor(wash.trim(), palette), card)
+    const measured = ratio(over(parseColor(rule.trim(), palette), ground), ground)
     assert.ok(measured >= 3, `${theme}: the grid cursor is ${measured}:1 on its cell`)
   }
 })

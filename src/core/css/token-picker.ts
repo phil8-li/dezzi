@@ -418,9 +418,10 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
 }
 
 /* ---------- colour tokens as a grid ---------- */
-/* Cells keep the row's states: hover, the active rule and the accent fill frame the swatch from 4px out. */
+/* Cells keep the row's states: hover, the active rule and the accent fill frame the swatch from 4px out.
+   24px cells put ten on a row, so a 50-950 family reads as one line, as Scootch's grid does. */
 .de-token-list[data-de-view="grid"] {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(${t.space["3xl"]}px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(${t.space["2xl"]}px, 1fr));
   padding: 0 ${t.space.sm}px ${t.space.sm}px;
 }
 .de-token-list[data-de-view="grid"] .de-token-group { grid-column: 1 / -1; padding-inline: ${t.space["2xs"]}px; }
