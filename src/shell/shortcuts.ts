@@ -334,8 +334,9 @@ export function installShortcuts(context: EditorContext): void {
     if (isTextEntryEvent(event)) return null
     const active = document.activeElement
     if (active && active !== document.body && isChrome(active) && active === keyFocus) return null
-    // A chrome menu puts focus on its first row by script: Space chooses it.
-    if (active instanceof Element && isChrome(active) && active.closest('[role="menu"]')) return null
+    // A chrome menu, a token list and the color popover put focus inside by
+    // script: Space keeps the meaning that card gives it.
+    if (active instanceof Element && isChrome(active) && active.closest('[role="menu"], .de-token-popover')) return null
     if (pressed || notesBusy() || gestureLive() || panel.isOpen()) return null
     return mode
   }
@@ -392,6 +393,8 @@ export function installShortcuts(context: EditorContext): void {
           event.stopPropagation()
           return
         }
+        // The color popover's area and hue give Space no meaning; the page scroll it fell to closed the card.
+        if (document.activeElement?.matches('.de-token-popover [role="slider"]')) event.preventDefault()
       }
       /*
        * Escape closes the sheet before anything else looks at it.
