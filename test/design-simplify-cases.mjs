@@ -14,8 +14,10 @@
  *  - an absolutely positioned badge: Position holds only its two offsets, and
  *    no Selection colors repeats its own Fill.
  *
- * Rows the Spacing box model owns (padding, margin, the spacing tokens) are
- * left out of the row lists: another change draws them.
+ * The Spacing box (`layout.spacing`) is in each list where the spec's
+ * drawings put it: after the size row (and Alignment and Gap in auto layout),
+ * before Clip content. The Padding rows and the spacing token rows it replaced
+ * must not come back.
  *
  * Usage: node test/design-simplify-cases.mjs
  */
@@ -117,9 +119,6 @@ const right = slot()
 const context = editor.createContext(bridge, { overlay: slot(), toolbar: slot(), left: slot(), right })
 editor.installInspector(context)
 
-/** The rows the Spacing box model draws, which another change owns. */
-const SPACING_ROW = /^(autolayout\.padding|layout\.spacing)|margin/
-
 async function tab(id) {
   context.select(window.document.getElementById(id))
   for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -127,9 +126,7 @@ async function tab(id) {
   return {
     pane,
     sections: [...pane.querySelectorAll(".de-section-title")].map((node) => node.textContent),
-    rows: [...pane.querySelectorAll("[data-de-row]")]
-      .map((node) => node.getAttribute("data-de-row"))
-      .filter((row) => !SPACING_ROW.test(row)),
+    rows: [...pane.querySelectorAll("[data-de-row]")].map((node) => node.getAttribute("data-de-row")),
     names: [...pane.querySelectorAll("[aria-label]")].map((node) => node.getAttribute("aria-label")),
   }
 }
@@ -154,6 +151,7 @@ await check("a paragraph in normal flow shows exactly these sections and rows, a
   assert.deepEqual(view.sections, ["Layout", "Appearance", "Typography", "Fill", "Stroke", "Effects"])
   assert.deepEqual(view.rows, [
     "layout.size",
+    "layout.spacing",
     "appearance.main",
     "type.family",
     "type.weight-size",
@@ -173,6 +171,7 @@ await check("a flex container in a block card shows exactly these sections and r
     "autolayout.flow",
     "layout.size",
     "autolayout.alignment",
+    "layout.spacing",
     "autolayout.clip",
     "appearance.main",
     "fill.paint",
@@ -191,6 +190,7 @@ await check("an absolutely positioned badge shows Position with its two offsets,
   assert.deepEqual(view.rows, [
     "position.offsets",
     "layout.size",
+    "layout.spacing",
     "appearance.main",
     "type.family",
     "type.weight-size",
