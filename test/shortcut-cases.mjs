@@ -1060,9 +1060,12 @@ const space = (type, target = window.document.body, init = {}) => {
 const notesButton = () =>
   [...toolbarSlot.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "Notes")
 /** A click with the mouse: the pointer modality first, then the focus shell.ts forces. */
+// A whole press: a pointerdown with no pointerup is a button still held, and
+// the hold refuses to start under one.
 const mouseClick = (button) => {
   button.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }))
   button.focus()
+  button.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }))
   button.click()
 }
 const releaseAll = () => {
@@ -1270,6 +1273,47 @@ check("no hold while a canvas gesture holds the pointer", () => {
   space("keyup")
 })
 
+check("no hold while a primary button is held on the chrome: a toolbar drag or a field scrub", () => {
+  context.setMode("inspecting")
+  const button = chromeButton()
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0, pointerId: 12, buttons: 1 }
+  button.dispatchEvent(new window.PointerEvent("pointerdown", init))
+  const down = space("keydown")
+  assert.equal(store.editorMode(), "inspecting", "a hold flipped the mode under a held drag")
+  assert.equal(down.defaultPrevented, false)
+  space("keyup")
+  button.dispatchEvent(new window.PointerEvent("pointerup", init))
+  space("keydown")
+  assert.equal(store.editorMode(), "interactive", "the release did not free Space")
+  space("keyup")
+  assert.equal(store.editorMode(), "inspecting")
+  button.blur()
+})
+
+check("Space on the row a mouse-opened chrome menu focused chooses the row, not a hold", () => {
+  context.setMode("inspecting")
+  const menu = window.document.createElement("div")
+  menu.setAttribute("data-designlayer", "")
+  menu.setAttribute("role", "menu")
+  const row = window.document.createElement("button")
+  row.setAttribute("role", "menuitem")
+  menu.append(row)
+  window.document.body.append(menu)
+  try {
+    mouseClick(chromeButton())
+    context.setMode("inspecting")
+    // The menu moves focus by script, under the pointer's modality.
+    row.focus()
+    const down = space("keydown", row)
+    assert.equal(store.editorMode(), "inspecting", "a hold took the menu row's press")
+    assert.equal(down.defaultPrevented, false)
+    space("keyup", row)
+  } finally {
+    menu.remove()
+    context.setMode("inspecting")
+  }
+})
+
 check("V, C or H during the hold ends it where it is", () => {
   for (const [key, mode] of [["v", "inspecting"], ["c", "annotating"], ["h", "interactive"]]) {
     context.setMode("inspecting")
@@ -1354,10 +1398,11 @@ check("the editor's marks are shown while it owns input or a hold is on, and onl
   context.setMode("inspecting")
 })
 
-await checkAsync("note pins stay drawn through a hold, and leave on H", async () => {
+await checkAsync("note pins and a drawing's ink stay drawn through a hold, and leave on H", async () => {
   const frames = () => new Promise((resolve) => setTimeout(resolve, 80))
   const shown = () =>
     [...window.document.querySelectorAll(".de-ann-marker")].filter((pin) => pin.style.display !== "none").length
+  const inked = () => window.document.querySelectorAll(".de-ann-ink g").length
   context.setMode("inspecting")
   editor.addAnnotation({
     kind: "element",
@@ -1368,16 +1413,29 @@ await checkAsync("note pins stay drawn through a hold, and leave on H", async ()
     selectedText: null,
     element: cta(),
   })
+  editor.addAnnotation({
+    kind: "drawing",
+    comment: "Circle this",
+    url: window.location.href,
+    rect: { x: 0, y: 0, width: 40, height: 20 },
+    target: null,
+    selectedText: null,
+    element: cta(),
+    strokes: [[[0.1, 0.1, 2], [0.9, 0.9, 2]]],
+  })
   try {
     await frames()
-    assert.equal(shown(), 1, "the pin never drew")
+    assert.equal(shown(), 2, "the pins never drew")
+    assert.equal(inked(), 1, "the drawing drew no ink, so this case proves nothing about it")
     space("keydown")
     await frames()
-    assert.equal(shown(), 1, "the pin left during the hold")
+    assert.equal(shown(), 2, "the pins left during the hold")
+    assert.equal(inked(), 1, "the ink left during the hold")
     space("keyup")
     context.setMode("interactive")
     await frames()
-    assert.equal(shown(), 0, "the pin stayed with the app given the pointer")
+    assert.equal(shown(), 0, "the pins stayed with the app given the pointer")
+    assert.equal(inked(), 0, "the ink stayed with the app given the pointer")
   } finally {
     editor.resetAnnotationsForTest()
     context.setMode("inspecting")
