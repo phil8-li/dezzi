@@ -50,6 +50,7 @@ import {
   formatValue,
   highlightControlTargets,
   isControlRelevantToElement,
+  readableKey,
   readInventory,
   setControlValue,
   subscribeToLeva,
@@ -497,13 +498,16 @@ function highlightAction(control: LevaControl, editor: EditorContext): HTMLEleme
 
 export function controlRow(control: LevaControl, editor: EditorContext): HTMLElement {
   // No tooltip by default: one that repeats the visible label is noise, and the
-  // dot path is a developer's address, not something a designer reads. A cut
-  // label gets its tooltip from `titleTruncated`; a hidden one says why it is dim.
+  // dot path is a developer's address, not something a designer reads. A label
+  // made from a raw key shows that key, the name the agent and the code use. A
+  // cut label gets its tooltip from `titleTruncated`; a hidden one says why it is dim.
+  const rawKey = control.key && control.label !== control.key && control.label === readableKey(control.key) ? control.key : undefined
   const label = el(
     "span",
     {
       class: "de-opt-label",
-      title: control.visible ? undefined : `${control.label} is hidden in the app right now`,
+      "data-de-key": rawKey,
+      title: control.visible ? rawKey : `${control.label} is hidden in the app right now`,
     },
     [control.label]
   )
@@ -611,7 +615,9 @@ function folderNode(
 function titleTruncated(root: HTMLElement): void {
   for (const node of root.querySelectorAll<HTMLElement>(".de-opt-label, .de-opt-folder-name")) {
     if (node.hasAttribute("title") && node.closest("[data-hidden]")) continue
-    if (node.scrollWidth > node.clientWidth) node.title = node.textContent ?? ""
+    const key = node.dataset.deKey
+    if (node.scrollWidth > node.clientWidth) node.title = key ? `${node.textContent} (${key})` : (node.textContent ?? "")
+    else if (key) node.title = key
     else node.removeAttribute("title")
   }
 }

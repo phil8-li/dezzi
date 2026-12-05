@@ -36,7 +36,7 @@ release announcement.
   `plugin/skills/designlayer/design-options.md` teaches an agent to publish
   design options; the empty **Design options** tab says to ask your agent. An
   option published without a label shows its key as words ("hoverPreset" reads
-  "Hover preset").
+  "Hover preset"), with the key in its tooltip.
 - The Mac app can open in an Electron window instead of the Chrome app:
   `node desktop/mac/install.mjs --electron` downloads Electron 35.7.5, checks
   its SHA-256, and builds `/Applications/DesignLayer.app` (or `~/Applications/DesignLayer.app`
