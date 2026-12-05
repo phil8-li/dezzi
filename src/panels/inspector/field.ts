@@ -964,7 +964,9 @@ export function alignPad(options: {
   pad.addEventListener("keydown", (event) => {
     const step = PAD_STEP[event.key]
     if (!step) return
-    // Kept here, modifiers too: on the canvas the same keys nudge the selection.
+    // Kept here, modifiers too: unhandled, an arrow scrolls the panel. The
+    // canvas already ignores keys from chrome, so the stop only keeps the pad's
+    // arrows from any other listener on the way up.
     event.preventDefault()
     event.stopPropagation()
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return

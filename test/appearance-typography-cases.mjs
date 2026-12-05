@@ -300,6 +300,8 @@ await check("a typed rem or em converts to px; other units and opacity are uncha
     // Line height's em is the element's own font size, as in CSS.
     commitField(host.querySelector('[data-de-field="type.lineheight"]'), "1.5em")
     assert.deepEqual(writes.at(-1), ["line-height", "15px"])
+    commitField(host.querySelector('[data-de-field="type.letterspacing"]'), "0.1em")
+    assert.deepEqual(writes.at(-1), ["letter-spacing", "1px"], "letter spacing's em is not the element's own font size")
 
     const appearance = mount(surface.appearanceSection, { style: "opacity:1" })
     commitField(appearance.host.querySelector('[data-de-field="appearance.opacity"]'), "50%")
