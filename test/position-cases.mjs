@@ -316,10 +316,14 @@ check("the pressed marks read the child's align-self, else the parent's align-it
   assert.equal(view.button("Align horizontal centers").getAttribute("aria-pressed"), "true")
   assert.equal(view.button("Align left").getAttribute("aria-pressed"), "false")
   assert.equal(view.button("Align right").getAttribute("aria-pressed"), "false")
-  // `normal` is what an untouched flex container computes to, and it lays out
-  // at the start — so the vertical triple is not blank, it reads "top".
-  assert.equal(view.button("Align top").getAttribute("aria-pressed"), "true")
-  assert.equal(view.button("Align bottom").getAttribute("aria-pressed"), "false")
+  // `normal` is what an untouched flex container computes to, and it
+  // stretches its items, as Layout's H Fill says: the vertical triple presses
+  // none, since pressing Align top would change the layout.
+  for (const label of ["Align top", "Align vertical centers", "Align bottom"]) {
+    assert.equal(view.button(label).getAttribute("aria-pressed"), "false", `normal pressed ${label}`)
+  }
+  const top = scene({ parent: { display: "flex", flexDirection: "row", alignItems: "flex-start" } })
+  assert.equal(top.button("Align top").getAttribute("aria-pressed"), "true", "the parent's align-items lost")
   const own = scene({ parent: { display: "flex", alignItems: "flex-start" }, transforms: { alignSelf: "flex-end" } })
   assert.equal(own.button("Align bottom").getAttribute("aria-pressed"), "true", "the child's own align-self lost")
   assert.equal(own.button("Align top").getAttribute("aria-pressed"), "false")

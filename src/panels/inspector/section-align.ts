@@ -99,12 +99,13 @@ function writtenPlace(value: string): Place | null {
 
 /**
  * A child's own place on one axis. `auto` and `normal` leave it to the
- * parent's `*-items`; `stretch` is no place, and neither is a grid's `normal`,
- * which stretches too.
+ * parent's `*-items`; `stretch` is no place, and neither is the parent's
+ * `normal`, which stretches a flex item and a grid item alike. Only
+ * `justify-content` reads `normal` as the start.
  */
-function selfPlace(self: string, items: string, grid: boolean): Place | null {
+function selfPlace(self: string, items: string): Place | null {
   if (self && self !== "auto" && self !== "normal") return writtenPlace(self)
-  if (grid && (!items || items === "normal" || items === "legacy")) return null
+  if (!items || items === "normal" || items === "legacy") return null
   return writtenPlace(items)
 }
 
@@ -158,8 +159,8 @@ export function parentAlignment({ editor, selection, writer, computed }: Section
       const property = selfProperty(grid, column, axis)
       if (!property) return writtenPlace(style.justifyContent)
       return property === "justify-self"
-        ? selfPlace(computed.justifySelf, style.justifyItems, grid)
-        : selfPlace(computed.alignSelf, style.alignItems, grid)
+        ? selfPlace(computed.justifySelf, style.justifyItems)
+        : selfPlace(computed.alignSelf, style.alignItems)
     },
     place: (axis, place, summary) => {
       const property = selfProperty(grid, column, axis)
