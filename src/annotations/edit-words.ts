@@ -25,7 +25,7 @@ import { knownComponentUsage } from "../core/component-usage"
 import { breakpointSteps, responsiveClassBindings } from "../core/responsive"
 import { activeDesignSystem } from "../libraries/store"
 import { propertyForClass, toClassUpdate } from "../core/tailwind"
-import type { EditRecord } from "./types"
+import type { AnnotationTarget, EditRecord } from "./types"
 
 /** A run of copy longer than this is cut in a sentence, never in the brief's code. */
 const MAX_QUOTE = 60
@@ -444,7 +444,7 @@ function sharedComponentLine(edit: EditRecord): string | null {
 }
 
 /**
- * The line that says an edit was made on a narrow canvas, or null.
+ * The breakpoint a note or an edit was made below, or null.
  *
  * Only below a breakpoint that means something here, and it names the
  * narrowest such step above the width: the first width where the layout may
@@ -459,12 +459,12 @@ function sharedComponentLine(edit: EditRecord): string | null {
  * for the narrow size alone is the base value with the old one kept from the
  * step up. "Write it for that breakpoint" read as `md:pb-4`, the opposite range.
  */
-function breakpointLine(edit: EditRecord): string | null {
-  const width = edit.pageWidth
+export function widthStep(made: WidthMade): { width: number; name: string; px: number } | null {
+  const width = made.pageWidth
   if (typeof width !== "number" || !Number.isFinite(width) || width <= 0) return null
   const steps = breakpointSteps().filter((step) => Number.isFinite(step.px))
   const used = new Set(
-    responsiveClassBindings(classList(edit.target?.className ?? ""))
+    responsiveClassBindings(classList(made.target?.className ?? ""))
       .filter((binding) => binding.context === "viewport")
       .map((binding) => binding.breakpoint)
   )
@@ -472,8 +472,26 @@ function breakpointLine(edit: EditRecord): string | null {
     .filter((step) => step.documented || used.has(step.name))
     .filter((step) => step.px > width)
     .sort((a, b) => a.px - b.px)[0]
-  if (!above) return null
-  return `Made at ${Math.round(width)}px wide, below \`${above.name}\` (${above.px}px). If it is for narrow screens only, keep the current value from \`${above.name}\` up.`
+  return above ? { width: Math.round(width), name: above.name, px: above.px } : null
+}
+
+/** What a note or an edit carries that says the width it was made at. */
+export interface WidthMade {
+  pageWidth?: number
+  target: AnnotationTarget | null
+}
+
+/** The width sentence for a note or an edit, or null (see `widthStep`). */
+export function widthLine(made: WidthMade): string | null {
+  const step = widthStep(made)
+  if (!step) return null
+  return `Made at ${step.width}px wide, below \`${step.name}\` (${step.px}px). If it is for narrow screens only, keep the current value from \`${step.name}\` up.`
+}
+
+/** The compact brief's short form of `widthLine`: " (at 390px, below `md`)", or "". */
+export function widthPhrase(made: WidthMade): string {
+  const step = widthStep(made)
+  return step ? ` (at ${step.width}px, below \`${step.name}\`)` : ""
 }
 
 /**
@@ -660,7 +678,7 @@ function styleInstructions(edit: EditRecord): string[] {
  */
 export function editInstructions(edit: EditRecord): string[] {
   const shared = sharedComponentLine(edit)
-  const narrow = breakpointLine(edit)
+  const narrow = widthLine(edit)
   const place = [`Edit ${where(edit)}.`, ...whereNotes(edit), ...(shared ? [shared] : [])]
   if (edit.property === "remove") {
     return [

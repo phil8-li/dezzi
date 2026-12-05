@@ -46,7 +46,7 @@ import {
   nearbyText,
 } from "./identify"
 import { briefSentBefore, noteMissing } from "./change-state"
-import { attributeName, editInstructions, editNoteText } from "./edit-words"
+import { attributeName, editInstructions, editNoteText, widthLine, widthPhrase } from "./edit-words"
 import { editCount, edits } from "./journal"
 import { locateSoon, ownerFields } from "./locate"
 import { annotations, annotationSettings, noteTargetResolved } from "./store"
@@ -862,6 +862,11 @@ interface BriefItem {
   phrase: string | null
   /** An edit's `**Instructions:**` bullets; empty for a note. */
   instructions: string[]
+  /**
+   * A note's width sentence, on its own line after `**Feedback:**`, and its
+   * short form for the compact line. An edit says it in its instructions.
+   */
+  width: { line: string; phrase: string } | null
   /** Set when an earlier send that reached the agent queue carried this item. */
   sent: { changeId: string | null } | null
 }
@@ -914,9 +919,16 @@ function noteItem(note: AnnotationRecord): BriefItem {
     body: note.comment.trim() || "(no comment)",
     phrase: null,
     instructions: [],
+    width: noteWidth(note),
     // An item whose run was undone is new work: the code holds none of it.
     sent: briefSentBefore({ type: "note", at: 0, note }) ? { changeId: note.sentIn ?? null } : null,
   }
+}
+
+/** A note made below a breakpoint says so, as an edit does; an older note has no width. */
+function noteWidth(note: AnnotationRecord): BriefItem["width"] {
+  const line = widthLine(note)
+  return line ? { line, phrase: widthPhrase(note) } : null
 }
 
 function editItem(edit: EditRecord): BriefItem {
@@ -935,6 +947,7 @@ function editItem(edit: EditRecord): BriefItem {
     body: editNoteText(edit),
     phrase: exactPhrase(edit),
     instructions: editInstructions(edit),
+    width: null,
     sent: briefSentBefore({ type: "edit", at: 0, edit }) ? { changeId: edit.sentIn ?? null } : null,
   }
 }
@@ -967,7 +980,8 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
     const exact = item.phrase ? ` — ${item.phrase}` : ""
     const sent = item.sent ? ` (sent before${item.sent.changeId ? ` in ${item.sent.changeId}` : ""})` : ""
     const where = source ? ` (${source}${sourceChecked(item.target) ? "" : ", not checked"})` : ""
-    return [`${index}. **${item.name}**${where}: ${item.body}${quote}${exact}${sent}`]
+    const width = item.width?.phrase ?? ""
+    return [`${index}. **${item.name}**${where}: ${item.body}${quote}${exact}${width}${sent}`]
   }
 
   const lines = [`### ${index}. ${item.name}`]
@@ -1021,6 +1035,7 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
 
   if (item.sent) lines.push(sentLine(item.sent))
   lines.push(`**${item.field}:** ${item.body}`)
+  if (item.width) lines.push(item.width.line)
   if (item.instructions.length) lines.push("**Instructions:**", ...item.instructions.map((line) => `- ${line}`))
   lines.push("")
   return lines
