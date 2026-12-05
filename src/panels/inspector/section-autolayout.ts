@@ -82,8 +82,9 @@ function wrapsOf(computed: CSSStyleDeclaration): boolean {
 
 /**
  * Computed placement as an alignment pad cell. Never null: the pad always marks
- * a cell, so anything it cannot draw (`normal`, `stretch`, `space-*`) reads as
- * the start. `section-align.ts` and `section-typography.ts` collapse the same
+ * a cell, so anything it cannot draw (`normal`, `stretch`, `space-around`)
+ * reads as the start; `space-between` is Auto spacing, which the pad marks as
+ * a whole line instead (`alignmentPad`). `section-align.ts` and `section-typography.ts` collapse the same
  * keywords differently, for controls that can show no state.
  */
 function padPlace(value: string): Place {
@@ -185,11 +186,17 @@ export function flowRow(context: SectionContext): HTMLElement | null {
  * Figma's 3x3 alignment pad, mapped onto justify-content + align-items. A
  * cell's row is where the children sit vertically and its column where they
  * sit horizontally; which of those is `justify-content` flips with the flow.
+ *
+ * Under Auto spacing (`auto`) the children are spread along the main axis, so
+ * no one cell there is true: the whole line through `align` is marked, a row
+ * for horizontal flow and a column for vertical, as Figma's pad does. Marking
+ * the start cell, as `padPlace` reads `space-between`, said they were packed.
  */
 function alignmentPad(options: {
   vertical: boolean
   justify: Place
   align: Place
+  auto?: boolean
   mixed?: boolean
   onPick(justify: Place, align: Place): void
 }): HTMLElement {
@@ -201,13 +208,19 @@ function alignmentPad(options: {
       const align = options.vertical ? column : row
       cells.push({
         label: `${justify.replace("flex-", "")} / ${align.replace("flex-", "")}`,
-        pressed: !options.mixed && justify === options.justify && align === options.align,
+        pressed: !options.mixed && align === options.align && (options.auto || justify === options.justify),
         glyph: icon(glyphs[PLACES.indexOf(align)], tokens.icon.action),
         onClick: () => options.onPick(justify, align),
       })
     }
   }
-  return alignPad({ label: "Alignment", cells })
+  return alignPad({
+    label: "Alignment",
+    description: options.auto
+      ? `Spread along the ${options.vertical ? "column" : "row"}. Pick where they sit across it.`
+      : undefined,
+    cells,
+  })
 }
 
 /** Track count from a computed or authored track list: `100px 100px`, `repeat(3, 1fr)`. */
@@ -301,6 +314,7 @@ function alignmentGapRow(context: SectionContext): HTMLElement {
     vertical,
     justify,
     align,
+    auto,
     mixed: placed === null,
     onPick: (nextJustify, nextAlign) => {
       writer.applyStyles(

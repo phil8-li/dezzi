@@ -910,11 +910,13 @@ export function actionGroup(options: { label: string; buttons: ActionChoice[] })
  */
 export function alignPad(options: {
   label: string
+  /** What the marks mean when they are not one choice (Auto spacing marks a line). */
+  description?: string
   cells: Array<{ label: string; pressed: boolean; glyph: Node; onClick(): void }>
 }): HTMLElement {
   return el(
     "div",
-    { class: "de-pad", role: "group", "aria-label": options.label },
+    { class: "de-pad", role: "group", "aria-label": options.label, "aria-description": options.description },
     options.cells.map((cell) =>
       el(
         "button",

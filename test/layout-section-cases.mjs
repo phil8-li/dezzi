@@ -286,6 +286,39 @@ await check("a pad cell keeps space-between on the main axis while Auto is on", 
   assert.deepEqual(flat(writes), { "justify-content": "space-between", "align-items": "flex-end" })
 })
 
+/*
+ * Under Auto spacing the pad marked the start cell, as if the children were
+ * packed there while they were spread. It marks the whole line now.
+ */
+await check("under Auto spacing the pad marks the whole line through the cross-axis place", () => {
+  const pressed = (row) =>
+    [...row.querySelectorAll(".de-pad-cell")].flatMap((cell, index) => (cell.getAttribute("aria-pressed") === "true" ? [index] : []))
+
+  const [row] = layout.autoLayoutRows(scene({ style: { ...FLEX_ROW, justifyContent: "space-between", alignItems: "center" } }).context)
+  assert.deepEqual(pressed(row), [3, 4, 5], "a spread row does not mark its middle row")
+  assert.equal(row.querySelector(".de-pad").getAttribute("aria-description"), "Spread along the row. Pick where they sit across it.")
+
+  const [column] = layout.autoLayoutRows(
+    scene({ style: { ...FLEX_ROW, flexDirection: "column", justifyContent: "space-between", alignItems: "flex-end" } }).context
+  )
+  assert.deepEqual(pressed(column), [2, 5, 8], "a spread column does not mark its end column")
+  assert.equal(column.querySelector(".de-pad").getAttribute("aria-description"), "Spread along the column. Pick where they sit across it.")
+
+  const [packed] = layout.autoLayoutRows(scene({ style: FLEX_ROW }).context)
+  assert.deepEqual(pressed(packed), [3], "a packed row marks more than its one cell")
+  assert.equal(packed.querySelector(".de-pad").hasAttribute("aria-description"), false)
+
+  // Two layers spread on different cross places: Mixed, so no cell is marked.
+  const mixed = scene({ style: { ...FLEX_ROW, justifyContent: "space-between" } })
+  const other = window.document.createElement("div")
+  other.append(window.document.createElement("span"))
+  window.document.body.append(other)
+  styles.set(other, computedFor({ ...FLEX_ROW, justifyContent: "space-between", alignItems: "flex-start" }))
+  const second = { element: other, tagName: "div", componentName: "Fixture", source: null, key: "k2" }
+  mixed.context.selections = [mixed.context.selection, second]
+  assert.deepEqual(pressed(layout.autoLayoutRows(mixed.context)[0]), [])
+})
+
 await check("a grid shows columns, rows, column gap and row gap", () => {
   const { context, writes } = scene({
     style: { display: "grid", gridTemplateColumns: "100px 100px", gridTemplateRows: "40px 40px", columnGap: "8px", rowGap: "4px" },
