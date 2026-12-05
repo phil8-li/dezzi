@@ -12,7 +12,7 @@
 
 import { dropLastEdit, editSettled, forgetLastEdit, recordEdit } from "../annotations/journal"
 import type { EditRecord, EditToken } from "../annotations/types"
-import { DELETED_ATTRIBUTE } from "./dom"
+import { DELETED_ATTRIBUTE, isAutoMargin } from "./dom"
 import { record } from "./history"
 import { iconAttribute, type IconVariant } from "./icon-set"
 import { drawHostIcon } from "./icons"
@@ -133,9 +133,11 @@ export type ReplayResult = "replayed" | "differs" | "unsupported"
  *
  * The computed value when nothing is set inline, not the empty string, so the
  * journal's `from` names a value an agent can read ("was 16px") and undo
- * re-asserts what was on screen, which is visually identical.
+ * re-asserts what was on screen, which is visually identical. An auto margin
+ * is the keyword, not its used pixels, so undo keeps the element centred.
  */
 function currentValue(element: LayerElement, property: string): string {
+  if (property.startsWith("margin-") && isAutoMargin(element, property.slice(7))) return "auto"
   return (
     element.style.getPropertyValue(property) ||
     getComputedStyle(element).getPropertyValue(property)

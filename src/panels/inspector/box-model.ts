@@ -30,20 +30,22 @@
  * in the warning ink with a dotted underline, plain the number at full ink.
  */
 
-import { el, round } from "../../core/dom"
+import { el, isAutoMargin, round } from "../../core/dom"
+import { chordLabel, isMac } from "../../core/keymap"
 import { tokensForProperty, type DesignTokenProperty } from "../../core/design-system"
 import { snapStep, spacingSteps, stepWrite, wholePixels, type Side, type SpacingStep } from "../../canvas/spacing-handles"
-import { heldModifiers, installModifiers } from "../../canvas/modifiers"
-import type { StyleWrite } from "../../core/writer"
+import { heldModifiers, installModifiers, onModifiersChange } from "../../canvas/modifiers"
+import type { Selection } from "../../core/types"
 import { SCRUB_THRESHOLD, evaluateNumeric, previewLog, refused, trackScrub, untrackScrub, type Scrub } from "./field"
 import { closeTokenPicker } from "./token-picker"
 import { SIDES, fieldToken } from "./token-row"
-import { MIXED, sectionWriters, selectedOf, sharedValue } from "./multi"
+import { MIXED, computedOf, sectionWriters, selectedOf, sharedValue, writeEach } from "./multi"
 import type { SectionContext } from "./index"
 
 type Box = "margin" | "padding"
 
 const AREA: Record<Side, string> = { top: "t", right: "r", bottom: "b", left: "l" }
+const OPPOSITE: Record<Side, Side> = { top: "bottom", bottom: "top", left: "right", right: "left" }
 
 /** Displays with no padding of their own; `spacing-handles.ts` draws no band for them either. */
 const TABLE_PARTS = /^table-(row|row-group|header-group|footer-group|column|column-group)$/
@@ -59,6 +61,13 @@ function ignored(box: Box, side: Side, display: string): string | null {
   if (display === "table-cell") return "a table cell ignores it"
   return display === "inline" && (side === "top" || side === "bottom") ? "an inline element ignores it" : null
 }
+
+/** ⌥ adds the opposite side and ⌥⇧ sets all four, as on the canvas. */
+const sidesFor = (side: Side, alt: boolean, shift: boolean): Side[] =>
+  alt && shift ? [...SIDES] : alt ? [side, OPPOSITE[side]] : [side]
+
+/** A chord as the shortcuts sheet prints it: ⌥ on a Mac, Alt elsewhere. */
+const keyName = (chord: { alt?: boolean; shift?: boolean }) => chordLabel(chord, isMac()).replace(/\+$/, "")
 
 /** "Set top margin", "Set left and right padding", "Set margin". */
 function summary(box: Box, sides: Side[]): string {
@@ -80,7 +89,8 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
   const cell = (box: Box, side: Side): HTMLElement => {
     const property = `${box}-${side}`
     const name = sideName(box, side)
-    const shared = sharedValue(context, (style) => px(style, property))
+    const auto = (entry: Selection) => box === "margin" && isAutoMargin(entry.element, side)
+    const shared = sharedValue(context, (style, entry) => (auto(entry) ? "auto" : px(style, property)))
     const reason = ignored(box, side, display)
     const token = reason ? undefined : fieldToken(context, [property as DesignTokenProperty], name, property)
     const bound = token?.bound
@@ -93,12 +103,19 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         ? `${name}: ${bound}`
         : match
           ? `${name}: equal to ${match}, not bound. Pick it to use the token`
-          : text.length > 4 ? `${name}: ${text}px` : name
+          : shared === null
+            ? `${name}: ${MIXED}`
+            : shared === "auto"
+              ? `${name}: auto, takes the free space`
+              : shared < 0
+                ? `${name}: negative, it overlaps its neighbor`
+                : text.length > 4 ? `${name}: ${text}px` : name
     const said = reason
       ? `${reason[0].toUpperCase()}${reason.slice(1)}.`
       : [
-          bound ? `Uses ${bound}. Type a number to replace it.` : match ? `Equal to ${match}, not bound.` : "",
+          bound ? `Uses ${bound}. Type a number to replace it.` : match ? `Equal to ${match}, not bound.` : shared === null ? `${MIXED}.` : "",
           token ? "Enter opens spacing tokens." : "",
+          `${keyName({ alt: true })} also changes the opposite side, ${keyName({ alt: true, shift: true })} all four.`,
         ].filter(Boolean).join(" ")
     const input = el("input", {
       type: "text",
@@ -106,7 +123,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       class: "de-box-cell",
       "aria-label": name,
       title: tip,
-      "aria-description": said || undefined,
+      "aria-description": said,
       value: text,
       disabled: Boolean(reason),
       "data-de-field": `box.${box}.${side}`,
@@ -117,29 +134,37 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     let committed = text
     let scrub: Scrub | null = null
 
-    const openList = () => token?.open(input, input, { keepFocus: true, nearestTo: px(computed, property) })
+    /** A layer's own number on this side: an auto margin counts as its used pixels. */
+    const own = (entry: Selection) => px(computedOf(context, entry), property)
+    /** Padding stops at 0; a margin can pull in. */
+    const floor = (value: number) => (box === "padding" ? Math.max(0, value) : value)
+    const openList = () => token?.open(input, input, { keepFocus: true, nearestTo: own(selection) })
+    const settle = (next: string) => {
+      committed = next
+      input.value = next
+      input.defaultValue = next
+    }
+    const write = (sides: Side[], value: string) =>
+      apply(sides.map((each) => ({ property: `${box}-${each}`, value })), summary(box, sides))
 
-    const write = (sides: Side[], value: string, writes?: StyleWrite[]) =>
-      apply(writes ?? sides.map((each) => ({ property: `${box}-${each}`, value })), summary(box, sides))
-
-    const commitText = () => {
-      const parsed = evaluateNumeric(input.value)
-      if (parsed === null) {
+    const commitText = (alt = false, shift = false) => {
+      const raw = input.value.trim()
+      const keyword = box === "margin" && /^auto$/i.test(raw)
+      const parsed = keyword ? null : evaluateNumeric(raw)
+      if (!keyword && parsed === null) {
         refused(input)
         input.value = committed
         return
       }
-      const value = Math.max(0, round(parsed))
-      committed = String(value)
-      input.value = committed
-      input.defaultValue = committed
-      write([side], `${value}px`)
+      const next = keyword ? "auto" : String(floor(round(parsed as number)))
+      settle(next)
+      write(sidesFor(side, alt, shift), keyword ? next : `${next}px`)
     }
 
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault()
-        if (input.value !== committed) commitText()
+        if (input.value !== committed) commitText(event.altKey, event.shiftKey)
         else openList()
       } else if (event.key === "Escape") {
         event.preventDefault()
@@ -149,11 +174,12 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         // Kept from the canvas, which would nudge the selection.
         event.preventDefault()
         const delta = (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1)
-        const next = Math.max(0, round(px(computed, property) + delta))
-        committed = String(next)
-        input.value = committed
-        input.defaultValue = committed
-        write([side], `${next}px`)
+        const sides = sidesFor(side, event.altKey, event.shiftKey)
+        // Each layer steps from its own value, so a Mixed side stays mixed.
+        writeEach(context, summary(box, sides), (entry) =>
+          sides.map((each) => ({ property: `${box}-${each}`, value: `${floor(round(own(entry) + delta))}px` }))
+        )
+        settle(String(floor(round(own(selection) + delta))))
       }
     })
     input.addEventListener("input", () => closeTokenPicker(input))
@@ -169,32 +195,49 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       input.setPointerCapture?.(event.pointerId)
       const startX = event.clientX
       const startY = event.clientY
-      const start = px(computed, property)
+      // Auto, a bound token and Mixed all start from the primary's used pixels.
+      const start = own(selection)
       const steps: SpacingStep[] = spacingSteps(property as DesignTokenProperty, tokensForProperty(property as DesignTokenProperty))
+      const layers = selectedOf(context)
+      // Each layer's inline sides as found, for a side ⌥ lets go of mid-scrub.
+      const found = layers.map((entry) => SIDES.map((each) => entry.element.style.getPropertyValue(`${box}-${each}`)))
       const previews = previewLog()
       let moving = false
       let frame = 0
-      let latest: { value: number; step: SpacingStep | null } = { value: start, step: null }
+      let travel = 0
+      let coarse = false
+      let latest: { value: number; step: SpacingStep | null; sides: Side[] } = { value: start, step: null, sides: [side] }
 
       const draw = () => {
         frame = 0
         previews.record(() => {
-          for (const entry of selectedOf(context)) entry.element.style.setProperty(property, `${latest.value}px`)
+          layers.forEach((entry, index) => {
+            SIDES.forEach((each, at) => {
+              const value = latest.sides.includes(each) ? `${latest.value}px` : found[index][at]
+              entry.element.style.setProperty(`${box}-${each}`, value)
+            })
+          })
         })
       }
+      /** The value and sides the pointer and the keys ask for now. */
+      const answer = () => {
+        const held = heldModifiers()
+        const raw = start + travel * (coarse ? 10 : 1)
+        // The magnet only pulls a value of 0 or more; a margin below 0 keeps its pixel.
+        const step = held.mod || (box === "margin" && raw < 0) ? null : snapStep(wholePixels(raw), steps)
+        latest = { value: step ? step.px : floor(Math.round(raw)), step, sides: sidesFor(side, held.alt, held.shift) }
+        input.value = String(latest.value)
+        if (!frame) frame = requestAnimationFrame(draw)
+      }
       const onMove = (move: PointerEvent) => {
-        const travel = move.clientX - startX - (move.clientY - startY)
+        travel = move.clientX - startX - (move.clientY - startY)
+        coarse = move.shiftKey
         if (!moving) {
           if (Math.abs(travel) < SCRUB_THRESHOLD) return
           moving = true
           input.classList.add("de-field--scrubbing")
         }
-        // Measured from the press, so a 30px drag is 30 steps; right or up grows.
-        const raw = start + travel * (move.shiftKey ? 10 : 1)
-        const step = heldModifiers().mod ? null : snapStep(wholePixels(raw), steps)
-        latest = step ? { value: step.px, step } : { value: wholePixels(raw), step: null }
-        input.value = String(latest.value)
-        if (!frame) frame = requestAnimationFrame(draw)
+        answer()
       }
       const onEnd = (end: Event) => {
         const still = !moving
@@ -210,12 +253,16 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         key.stopImmediatePropagation()
         live.finish("cancel")
       }
+      const stopKeys = onModifiersChange(() => {
+        if (moving) answer()
+      })
       const live: Scrub = {
         label: input,
         finish(exit) {
           if (scrub !== live) return
           scrub = null
           untrackScrub(live)
+          stopKeys()
           if (frame) cancelAnimationFrame(frame)
           input.classList.remove("de-field--scrubbing")
           if (input.hasPointerCapture?.(event.pointerId)) input.releasePointerCapture(event.pointerId)
@@ -225,11 +272,13 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
           input.removeEventListener("lostpointercapture", onEnd)
           window.removeEventListener("keydown", onKey, true)
           previews.rewind(() => {
-            if (exit === "commit" && moving && latest.value !== start) {
-              committed = String(latest.value)
-              input.defaultValue = committed
-              write([side], "", [stepWrite(property, latest.value, latest.step)])
-            } else input.value = committed
+            const { value, step, sides } = latest
+            if (exit !== "commit" || !moving || (value === start && sides.length === 1)) {
+              input.value = committed
+              return
+            }
+            settle(String(value))
+            apply(sides.map((each) => stepWrite(`${box}-${each}`, value, step)), summary(box, sides))
           })
         },
       }

@@ -128,6 +128,23 @@ export function clamp(value: number, min: number, max: number): number {
 }
 
 /** Rounds to at most `places` decimals and drops trailing zeroes. */
+/**
+ * Whether one margin side is `auto`. `getComputedStyle` reports the used
+ * pixels, so the keyword is read from the inline value first, then from the
+ * computed style map where the engine has one; without it (Firefox) only the
+ * inline value counts.
+ */
+export function isAutoMargin(element: Element, side: string): boolean {
+  const property = `margin-${side}`
+  const inline = (element as HTMLElement).style?.getPropertyValue(property)
+  if (inline) return inline.trim() === "auto"
+  try {
+    return String(element.computedStyleMap?.().get(property) ?? "") === "auto"
+  } catch {
+    return false
+  }
+}
+
 export function round(value: number, places = 2): number {
   const factor = 10 ** places
   return Math.round(value * factor) / factor

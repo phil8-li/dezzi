@@ -240,13 +240,13 @@ async function press(page, name) {
   await sleep(150)
 }
 
-async function type(page, name, value) {
+async function type(page, name, value, enter = "Enter") {
   const input = await control(page, name)
   await input.click({ clickCount: 3 })
   await input.fill(String(value))
   // The keyboard, not the handle: a commit rebuilds the panel, and a handle
   // press waits for the old node to be actionable again.
-  await page.keyboard.press("Enter")
+  await page.keyboard.press(enter)
   await sleep(150)
 }
 
@@ -323,7 +323,8 @@ const FLOWS = [
   { name: "gap", select: "card", act: (p) => type(p, /gap between objects$/, 24), expect: ["Change the gap to 24px (was 16px)"] },
   { name: "gap-auto", select: "card", act: (p) => choose(p, "Gap options", "auto"), expect: [] },
   { name: "flow-vertical", select: "card", act: (p) => press(p, "Vertical"), expect: [] },
-  { name: "padding-left", select: "card", act: (p) => type(p, "Left padding", 32), expect: ["Change the left padding to 32px (was 24px)"] },
+  // ⌥↵ in a Spacing box cell also writes the opposite side.
+  { name: "padding-horizontal", select: "card", act: (p) => type(p, "Left padding", 32, "Alt+Enter"), expect: ["Change the left padding to 32px (was 24px)", "Change the right padding to 32px (was 24px)"] },
   { name: "clip-content", select: "card", act: (p) => press(p, "Clip content"), expect: ["Clip its content"] },
   // Size
   { name: "width", select: "box", act: (p) => type(p, "Horizontal resizing", 200), expect: ["Change the width to 200px (was 120px)"] },

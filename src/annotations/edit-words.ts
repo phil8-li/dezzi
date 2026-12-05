@@ -647,6 +647,12 @@ function styleInstructions(edit: EditRecord): string[] {
     return lines
   }
 
+  if (property.startsWith("margin") && to === "auto") {
+    lines.push("`auto` takes the free space on that side; with `auto` on both sides the element is centered. Write the keyword, not a pixel value.")
+  } else if (property.startsWith("margin") && to.startsWith("-")) {
+    lines.push("A negative margin pulls the element over its neighbor. Keep it negative; do not swap it for a transform or a position offset.")
+  }
+
   if (usesTailwind()) {
     const next = utilityFor(property, to)
     const current = classesSetting(edit, property)
