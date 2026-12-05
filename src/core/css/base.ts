@@ -268,6 +268,8 @@ export const baseCss = `${paletteCss}
    * shell keeps up to date, and a zeroed pair leaves this exactly \`1vw\`.
    */
   --de-vw: calc((100vw - var(--de-left) - var(--de-right)) / 100);
+  /* The same for the app's \`vh\`: the top ruler is the only top inset. */
+  --de-vh: calc((100vh - var(--de-top)) / 100);
 }
 
 /*
@@ -312,17 +314,22 @@ html.designlayer-active :where(dialog:modal:not([data-designlayer]), :popover-op
   --de-fixed-left: var(--de-left) !important;
   --de-fixed-right: var(--de-right) !important;
   --de-fixed-held: calc((var(--de-left) + var(--de-right)) / 100) !important;
+  --de-fixed-top: var(--de-top) !important;
+  --de-fixed-held-y: calc(var(--de-top) / 100) !important;
 }
 :where(html.designlayer-active dialog:modal:not([data-designlayer])) {
   inset-inline-start: var(--de-left);
   inset-inline-end: var(--de-right);
   max-width: calc(100% - var(--de-left) - var(--de-right) - 6px - 2em);
+  inset-block-start: var(--de-top);
 }
 html.designlayer-active,
 html.designlayer-active :is(.cdk-overlay-container, .cdk-overlay-popover) {
   --de-fixed-left: 0px !important;
   --de-fixed-right: 0px !important;
   --de-fixed-held: 0px !important;
+  --de-fixed-top: 0px !important;
+  --de-fixed-held-y: 0px !important;
 }
 
 /*

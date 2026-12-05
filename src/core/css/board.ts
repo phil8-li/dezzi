@@ -69,7 +69,10 @@ export const boardCss = `
   position: fixed !important;
   top: 0 !important;
   bottom: 0 !important;
-  left: var(--de-board-left, 0px) !important;
+  left: calc(var(--de-board-left, 0px) - var(--de-top, 0px)) !important;
+  /* Over the left ruler too (\`--de-top\` is its thickness), in the board's own
+     ground; the padding box, which the camera and pointer math read, stays put. */
+  border-left: var(--de-top, 0px) solid transparent;
   right: var(--de-board-right, 0px) !important;
   margin: 0 !important;
   transform: none !important;

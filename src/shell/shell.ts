@@ -13,6 +13,7 @@ import { CHROME_ATTR, el } from "../core/dom"
 import { focusControl, installChromeFocusShield, installFocusModality } from "../core/focus"
 import type { EditorSlots } from "../core/context"
 import { keepChromeOnTop } from "../core/top-layer"
+import { tokens } from "../core/tokens"
 import {
   editorOwnsInput,
   editorStandDownChanged,
@@ -437,8 +438,11 @@ export function mountShell(): Shell {
     // A closed panel reports zero, so "is it open" is already in these two.
     const left = chromeHidden ? 0 : resize.inset("left")
     const right = chromeHidden ? 0 : resize.inset("right")
-    style.setProperty("--de-left", `${left}px`)
+    // The rulers take their room the same way, from the top and the left.
+    const ruler = getState().rulers && !chromeHidden ? tokens.space.xl : 0
+    style.setProperty("--de-left", `${left + ruler}px`)
     style.setProperty("--de-right", `${right}px`)
+    style.setProperty("--de-top", `${ruler}px`)
 
     /*
      * The toolbar centres on a second pair that IGNORES hiding.
@@ -530,6 +534,7 @@ export function mountShell(): Shell {
     if (hiddenChanged) syncChrome()
     if (
       !hiddenChanged &&
+      next.rulers === previous.rulers &&
       next.layersOpen === previous.layersOpen &&
       next.inspectorOpen === previous.inspectorOpen
     ) {
@@ -560,6 +565,7 @@ export function mountShell(): Shell {
       document.documentElement.classList.remove("designlayer-chrome-hidden")
       document.documentElement.style.removeProperty("--de-left")
       document.documentElement.style.removeProperty("--de-right")
+      document.documentElement.style.removeProperty("--de-top")
       document.documentElement.style.removeProperty("--de-bar-left")
       document.documentElement.style.removeProperty("--de-bar-right")
       document.documentElement.style.removeProperty(config.chrome.dockedPanel.offsetVar)
