@@ -248,19 +248,21 @@ chrome looks at rest moved to make room for it.
 
 ## The canvas is your app's viewport
 
-The panels do not cover your app — they take room from it. The strip between
+The panels do not cover your app — they take room from it. So do the rulers,
+from the top and the left, while they show. The strip between
 them is inset as padding on `<html>`, so an app laid out in percentages reflows
 into it on its own, and two more things are made to agree with it:
 
-- **Viewport units.** `100vw` means the window, and the window does not change
-  when a panel opens, so an app sized that way used to stay full width and run
-  on underneath the inspector. Those declarations are re-pointed at the canvas
+- **Viewport units.** `100vw` and `100vh` mean the window, and the window does
+  not change when a panel opens, so an app sized that way used to stay full
+  width and run on underneath the inspector. Those declarations are re-pointed at the canvas
   while the editor is up, in the live CSSOM — no file is touched, and hiding the
   editor with <kbd>⌘.</kbd> puts every one of them back.
 - **Breakpoints.** A `@media (max-width: 1024px)` is asked about the canvas
   rather than the window, so a 940px canvas inside a 1440px window wears the
   layout it would wear in a 940px window — measured on a real prototype, down to
-  the pixel. Close the inspector and the app crosses its own breakpoints as it
+  the pixel. Height queries do the same while the rulers take 20px from the
+  top. Close the inspector and the app crosses its own breakpoints as it
   widens.
 - **Fixed layers.** A drawer, a toast or a floating panel placed with
   `position: fixed` is laid out against the window, so a drawer at `right: 0`
@@ -276,6 +278,64 @@ own JavaScript. One thing moves too far: a fixed element inside a transformed
 or filtered ancestor is laid out against that ancestor, which is already in the
 canvas. If one part of a layout ignores the panels, it is almost always one of
 these.
+
+Two limits come with the rulers, as in Scootch. A sticky header inside a
+scrolling container (not the page) also moves 20px down, so it sticks 20px
+below that container's top. In an app that scrolls an inner container instead
+of the page, the rulers' ticks do not move with it.
+
+## Rulers and guides
+
+Press the ruler button, seventh in the toolbar, or **⇧R**. A ruler appears
+along the top and the left of the page, outside it: the page moves in by 20px,
+so nothing is covered. The numbers are the page's own coordinates (0 is the
+page's top-left), and the selected element's extent is marked on both rulers.
+They replace the X and Y the Design tab used to show, which counted from the
+window, not the page.
+
+In Inspect, drag out of the top ruler for a horizontal guide or the left ruler
+for a vertical one. A guide snaps to the selection's top, middle and bottom (or
+left, centre and right), and a badge shows where it is. Drag it back onto its
+ruler to remove it, or press Escape to put it back. Elements you move or resize
+snap to guides. Double-click the square where the rulers meet to clear the
+page's guides. Each page keeps its guides, and each app remembers whether the
+rulers are on, in this browser.
+
+## The Design tab
+
+The Design tab keeps Figma's sections and names, and each control writes the
+CSS a web developer would write for the element.
+
+- **Spacing.** Margin and padding are one box, drawn the way a browser's
+  inspector draws it: margin outside, padding inside, four sides each, and the
+  content size in the middle. Type a number in a side, press ↑ or ↓, or drag
+  across it. Hold **⌥** to set the opposite side too, or **⌥⇧** for all four.
+  When your project has spacing tokens, a click on a side lists them under it.
+  A margin can be `auto` or negative. Point at a side and the page shows its
+  band; on the canvas you can drag a margin band as you drag a padding band.
+- **Color.** Press any color well, or a color's name, to open the color
+  popover: drag in the square and along the hue bar, type a value, or pick a
+  color token from a list or a grid. A drag is one change and one note. An
+  `oklch()` or Display P3 color stays in its own space. A raw color reads the
+  same everywhere in the tab: `2F56C4`.
+- **Position** shows only what CSS has for the element: Alignment inside a flex
+  or grid parent (it moves that one child, with `align-self`), the offsets of an
+  absolutely placed element (R and T for a badge pinned to a corner), and
+  Rotation on an element that is already turned, an image or an icon. A
+  paragraph in normal flow has no Position section.
+
+What left the tab, and where it is now:
+
+- The Arrange buttons: **⌥⌘]**, **⌘]**, **⌘[** and **⌥⌘[**, the canvas menu,
+  or a drag in the Layers panel.
+- X and Y: the rulers.
+- The Padding row and the margin and padding token rows: the Spacing box.
+- The vertical text alignment rail: in auto layout, the alignment pad sets the
+  same thing; outside it, CSS has no such property. Justify is now the fourth
+  option of the text alignment rail.
+- **Make parent auto layout**: select the parent (**⇧Enter**), then press **⇧A**.
+- The text color's eye, which wrote `color: transparent`: hide an element with
+  Appearance's eye or **⇧⌘H**.
 
 ## Every page at once: canvas view
 
@@ -480,10 +540,10 @@ Every direct edit becomes a note in the Changes tab, written by the editor in
 plain words: "Change the text to “Save changes” (was “Save”)", "Change the width
 to 200px (was 120px)", "Bring it to the front of its siblings", "Delete this
 element". That covers text you retype on the page by double-clicking it, and
-layer order changed from the Layers panel or the Arrange buttons. DesignLayer
+layer order changed from the Layers panel, the canvas menu, or ⌘] and ⌘[. DesignLayer
 previews the edit on the page and writes nothing to your source files.
 
-Drag a padding or a gap on the canvas, and a drag that comes near one of your
+Drag a padding, a margin or a gap on the canvas, and a drag that comes near one of your
 spacing tokens snaps to it and names the token; hold **⌘** (Ctrl on Windows and
 Linux) for any pixel. In Notes mode a click pins a note, and a drag draws on
 the page: circle, underline or point at what you mean, then write the note.
@@ -573,7 +633,8 @@ the old value back over code that changed. The next brief leaves out the
 items the agent already answered. When you bind a design token to a value,
 the brief names the token and tells the agent to use it. A value you typed
 that equals one token reads in amber in the Design tab, with the token's
-hexagon beside it; press the hexagon or the field, then Enter, to bind it.
+hexagon beside it (in a Spacing box side, and in a narrow panel, underlined
+with dots instead); press the hexagon or the field, then Enter, to bind it.
 
 With a DesignLayer server that is older than the page, rows say **Sent** and
 nothing more.
