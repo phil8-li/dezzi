@@ -1,9 +1,16 @@
 /**
- * Figma's on-canvas auto layout handles for a selected flex container.
+ * Figma's on-canvas spacing handles: the padding of any selected element, and
+ * the gap of a selected flex container.
  *
- * Hovering the container's padding or the space between two children shows
+ * Hovering the element's padding or the space between two children shows
  * that band with a handle and its value; dragging the handle edits the padding
  * or the gap live, and the release writes it to source as one edit.
+ *
+ * A drag lands on the project's spacing tokens, the nearest one to the
+ * pointer, and the badge and the note name the token, so the agent writes the
+ * token rather than a number the design system does not have. ⌘ (Ctrl off a
+ * Mac) gives any whole pixel; with no spacing token in px or rem, every drag is
+ * whole pixels.
  *
  * The bands are drawn with `pointer-events: none` and found by hit-testing the
  * pointer position, so click, double-click, drag-to-move, marquee and the
@@ -15,7 +22,7 @@
  *
  * The installer is one of four states, moved only by `transition()`:
  *
- *   hidden    --pointer over a band of the one selected flex container--> hover(zone)
+ *   hidden    --pointer over a band of the one selected element----------> hover(zone)
  *   hover     --pointer leaves the bands, or the selection changes------> hidden
  *   hover     --press on the handle--------------------------------------> drag
  *   drag      --release-----------------------------------------------> hidden   (one write, then hover is re-read)
@@ -25,7 +32,8 @@
  *
  * Cancel is every early end `gesture.ts` knows — Escape, blur, a lost capture
  * or release, `pointercancel`, the editor standing down — plus the container
- * leaving the page or stopping being the one selected element.
+ * leaving the page or stopping being the one selected element. ⌘ pressed or
+ * let go mid-drag re-answers the value at once, as Alt re-answers the sides.
  */
 
 import { el, isChrome } from "../core/dom"
@@ -33,6 +41,10 @@ import { isLocked, selectionOwnsInput, editorStandDownChanged } from "../core/st
 import type { EditorContext } from "../core/context"
 import type { Selection } from "../core/types"
 import type { StyleWrite, Writer } from "../core/writer"
+import type { DesignSystemToken } from "../core/config"
+import { tokenDisplayName, tokensForProperty } from "../core/design-system"
+import { chordLabel, isMac } from "../core/keymap"
+import { tip } from "../core/tooltip"
 import { trackPointer, type PointerTrack } from "./gesture"
 import { boxOf, formatDistance, type Axis, type Box } from "./measure"
 import { heldModifiers, installModifiers, onModifiersChange, type Modifiers } from "./modifiers"
@@ -52,7 +64,7 @@ interface SpacingInput {
   wrap: boolean
   /** The gap along the main axis, as computed. */
   gap: number
-  /** In-flow children's border boxes, in document order. */
+  /** In-flow children's border boxes, text runs included, in document order. */
   children: Box[]
 }
 
@@ -60,7 +72,7 @@ interface SpacingZone {
   kind: "padding" | "gap"
   /** The padding side; unset for a gap. */
   side?: Side
-  /** The area drawn as the tinted band. */
+  /** The area drawn as the tinted band; a gap's is the gap's own size. */
   band: Box
   /** The area that answers hover; never thinner than `MIN_HIT`. */
   hit: Box
@@ -158,16 +170,24 @@ export function spacingZones(input: SpacingInput): SpacingZone[] {
     const crossStart = input.wrap ? Math.min(crossStartOf(a), crossStartOf(b)) : crossStartOf(content)
     const crossEnd = input.wrap ? Math.max(crossEndOf(a), crossEndOf(b)) : crossEndOf(content)
     if (crossEnd <= crossStart) continue
-    const band: Box =
+    const free: Box =
       axis === "x"
         ? { left: endOf(a), right: startOf(b), top: crossStart, bottom: crossEnd }
         : { top: endOf(a), bottom: startOf(b), left: crossStart, right: crossEnd }
     const middle = (endOf(a) + startOf(b)) / 2
     const crossMiddle = (crossStart + crossEnd) / 2
+    // The band is the gap itself, centred, so under `space-between` it agrees
+    // with the badge; the whole free space still answers hover. Not grown to
+    // `MIN_HIT`: a band wider than the gap would draw over the children.
+    const size = Math.max(0, Math.min(input.gap, startOf(b) - endOf(a)))
+    const band: Box =
+      axis === "x"
+        ? { ...free, left: middle - size / 2, right: middle + size / 2 }
+        : { ...free, top: middle - size / 2, bottom: middle + size / 2 }
     zones.push({
       kind: "gap",
       band,
-      hit: grow(band, axis, "center"),
+      hit: grow(free, axis, "center"),
       handle: axis === "x" ? { x: middle, y: crossMiddle, axis } : { x: crossMiddle, y: middle, axis },
       value: input.gap,
     })
@@ -224,6 +244,47 @@ export const wholePixels = (value: number) => Math.max(0, Math.round(value))
 
 const OPPOSITE: Record<Side, Side> = { top: "bottom", bottom: "top", left: "right", right: "left" }
 
+/** A spacing token a drag can land on, with its value in px. */
+export interface SpacingStep {
+  px: number
+  token: DesignSystemToken
+}
+
+const TOKEN_LENGTH = /^(-?\d*\.?\d+)(px|rem)?$/
+
+/**
+ * The tokens a drag can land on, smallest first. Only a value that is px, a
+ * bare number or rem has one px to land on; `calc()`, a percentage or a
+ * variable is left out rather than guessed. Equal values keep catalog order,
+ * so the first token of a value is the one named.
+ */
+export function spacingSteps(tokens: readonly DesignSystemToken[], rootFontSize = 16): SpacingStep[] {
+  const steps: SpacingStep[] = []
+  for (const token of tokens) {
+    const value = token.values.default
+    const match = TOKEN_LENGTH.exec(typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "")
+    if (!match) continue
+    const px = Number(match[1]) * (match[2] === "rem" ? rootFontSize : 1)
+    if (Number.isFinite(px) && px >= 0) steps.push({ px, token })
+  }
+  return steps.sort((a, b) => a.px - b.px)
+}
+
+/** The step nearest a value; a tie takes the smaller. */
+export function nearestStep(value: number, steps: readonly SpacingStep[]): SpacingStep | null {
+  let best: SpacingStep | null = null
+  for (const step of steps) {
+    if (!best || Math.abs(step.px - value) < Math.abs(best.px - value)) best = step
+  }
+  return best
+}
+
+/** What a drag asks for: the CSS values by property, and the token they land on. */
+export interface DragAnswer {
+  values: Record<string, number>
+  step: SpacingStep | null
+}
+
 /**
  * The CSS values a drag of `dx`/`dy` from `start` asks for, keyed by property.
  *
@@ -231,34 +292,66 @@ const OPPOSITE: Record<Side, Side> = { top: "bottom", bottom: "top", left: "righ
  * side to the same value and Alt+Shift sets all four; letting go of a modifier
  * mid-drag puts the other sides back where they started. A gap grows when
  * dragged along the main axis.
+ *
+ * The value lands on the nearest step however far it is, as Figma's own
+ * variable snap does; ⌘ is the way off the scale, so it gives the whole pixel
+ * at once rather than after a threshold the hand has to learn.
  */
 export function dragValues(
   zone: Pick<SpacingZone, "kind" | "side" | "handle">,
   start: DragStart,
   delta: { dx: number; dy: number },
-  modifiers: Modifiers
-): Record<string, number> {
+  modifiers: Modifiers,
+  steps: readonly SpacingStep[] = []
+): DragAnswer {
+  const land = (raw: number): { value: number; step: SpacingStep | null } => {
+    const step = modifiers.mod ? null : nearestStep(Math.max(0, raw), steps)
+    return step ? { value: step.px, step } : { value: wholePixels(raw), step: null }
+  }
   if (zone.kind === "gap") {
     const travel = zone.handle.axis === "x" ? delta.dx : delta.dy
-    return { gap: wholePixels(start.gap + travel) }
+    const { value, step } = land(start.gap + travel)
+    return { values: { gap: value }, step }
   }
   const side = zone.side as Side
   const travel =
     side === "left" ? delta.dx : side === "right" ? -delta.dx : side === "top" ? delta.dy : -delta.dy
-  const value = wholePixels(start.padding[side] + travel)
+  const { value, step } = land(start.padding[side] + travel)
   const sides: Side[] =
     modifiers.alt && modifiers.shift ? SIDES : modifiers.alt ? [side, OPPOSITE[side]] : [side]
-  return Object.fromEntries(sides.map((each) => [`padding-${each}`, value]))
+  return { values: Object.fromEntries(sides.map((each) => [`padding-${each}`, value])), step }
 }
 
-/** The writes a finished drag commits: only the properties it changed. */
-export function changedWrites(start: DragStart, values: Record<string, number>): StyleWrite[] {
+/**
+ * The writes a finished drag commits: only the properties it changed. A drag
+ * that landed on a token says so on every side it wrote, so the note names
+ * the token; the value stays the px literal the preview showed.
+ */
+export function changedWrites(start: DragStart, values: Record<string, number>, step: SpacingStep | null = null): StyleWrite[] {
   const writes: StyleWrite[] = []
   for (const [property, value] of Object.entries(values)) {
     const before = property === "gap" ? start.gap : start.padding[property.slice("padding-".length) as Side]
-    if (value !== before) writes.push({ property, value: `${value}px` })
+    if (value === before) continue
+    const write: StyleWrite = { property, value: `${value}px` }
+    if (step) {
+      const { token } = step
+      write.token = { name: tokenDisplayName(token), cssVar: token.cssVar ?? null, value: `${value}px`, utility: token.cssUtility ?? null }
+    }
+    writes.push(write)
   }
   return writes
+}
+
+/**
+ * The handle's tooltip, naming only the keys that do something: ⌘ only when
+ * there is a scale to leave. Keys print as the shortcuts sheet prints them.
+ */
+export function spacingTip(kind: SpacingZone["kind"], snaps: boolean, mac = isMac()): string {
+  const key = (chord: { alt?: boolean; shift?: boolean; mod?: boolean }) => chordLabel(chord, mac).replace(/\+$/, "")
+  const keys = kind === "padding" ? [`${key({ alt: true })} both sides`, `${key({ alt: true, shift: true })} all four`] : []
+  if (snaps) keys.push(`${key({ mod: true })} any pixel`)
+  const lead = `Drag to change the ${kind}.`
+  return keys.length ? `${lead} ${keys.join(", ")}.` : lead
 }
 
 const px = (value: string) => {
@@ -274,22 +367,36 @@ function gapOf(style: CSSStyleDeclaration, axis: Axis): number {
   return px((axis === "x" ? column : row) ?? "")
 }
 
+/** Displays with no padding box of their own to drag. */
+const NO_BOX = new Set(["inline", "contents", "none", "table-row", "table-row-group"])
+
 /**
- * The spacing input for an element, or null when it is not a flex container
- * with at least one in-flow element child. Grid is left for later.
+ * The spacing input for an element, or null when it has no padding box (an
+ * inline element, `display: contents`). Only a flex container lists its
+ * children, for the gaps between them; grid gaps are left for later.
  */
 export function readSpacing(element: Element): SpacingInput | null {
   const style = getComputedStyle(element)
-  if (style.display !== "flex" && style.display !== "inline-flex") return null
+  if (NO_BOX.has(style.display)) return null
+  const flex = style.display === "flex" || style.display === "inline-flex"
   const children: Box[] = []
-  for (const child of Array.from(element.children)) {
+  // A run of text is a flex item too: a label beside an icon has a gap.
+  for (const child of flex ? Array.from(element.childNodes) : []) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      if (!child.textContent?.trim()) continue
+      const range = document.createRange()
+      range.selectNodeContents(child)
+      const rect = range.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) children.push(boxOf(rect))
+      continue
+    }
+    if (!(child instanceof Element)) continue
     const childStyle = getComputedStyle(child)
     if (childStyle.display === "none" || childStyle.display === "contents") continue
     if (childStyle.position === "absolute" || childStyle.position === "fixed") continue
     children.push(boxOf(child.getBoundingClientRect()))
   }
-  if (children.length === 0) return null
-  const axis: Axis = style.flexDirection.startsWith("column") ? "y" : "x"
+  const axis: Axis = flex && style.flexDirection.startsWith("column") ? "y" : "x"
   const sides = (prefix: string, suffix = "") =>
     Object.fromEntries(SIDES.map((side) => [side, px(style.getPropertyValue(`${prefix}-${side}${suffix}`))])) as Sides
   return {
@@ -297,8 +404,8 @@ export function readSpacing(element: Element): SpacingInput | null {
     border: sides("border", "-width"),
     padding: sides("padding"),
     axis,
-    wrap: Boolean(style.flexWrap) && style.flexWrap !== "nowrap",
-    gap: gapOf(style, axis),
+    wrap: flex && Boolean(style.flexWrap) && style.flexWrap !== "nowrap",
+    gap: flex ? gapOf(style, axis) : 0,
     children,
   }
 }
@@ -312,6 +419,10 @@ interface Drag {
   /** The style attribute as the drag found it, restored before the write. */
   inline: string | null
   values: Record<string, number>
+  /** The tokens this drag can land on, read once at the press. */
+  steps: SpacingStep[]
+  /** The token the values landed on, or null for whole pixels. */
+  step: SpacingStep | null
 }
 
 type SpacingState =
@@ -364,7 +475,14 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     if (node.style.display !== display) node.style.display = display
   }
 
-  const placeHandle = (zone: SpacingZone) => {
+  /** The steps a zone's drag lands on, from the catalog in force now. */
+  const stepsFor = (zone: Pick<SpacingZone, "kind" | "side">): SpacingStep[] =>
+    spacingSteps(
+      tokensForProperty(zone.kind === "gap" ? "gap" : `padding-${zone.side as Side}`),
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    )
+
+  const placeHandle = (zone: SpacingZone, label = formatDistance(zone.value)) => {
     // The bar runs across the drag axis: upright for a horizontal drag.
     const across = zone.handle.axis === "x"
     const width = across ? BAR_HIT_THICKNESS : BAR_HIT_LENGTH
@@ -372,14 +490,16 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     // Flex, so the bar centers in its hit box.
     show(handle, "flex")
     handle.dataset.zone = zone.side ?? "gap"
+    const words = spacingTip(zone.kind, (state.kind === "drag" ? state.drag.steps : stepsFor(zone)).length > 0)
+    if (handle.getAttribute("data-de-tip") !== words) tip(handle, words)
     handle.style.cursor = across ? "ew-resize" : "ns-resize"
     handle.style.setProperty("--de-space-bar-w", `${across ? BAR_THICKNESS : BAR_LENGTH}px`)
     handle.style.setProperty("--de-space-bar-h", `${across ? BAR_LENGTH : BAR_THICKNESS}px`)
     placeNode(handle, zone.handle.x - width / 2, zone.handle.y - height / 2, width, height)
     show(badge)
     // Below an upright bar, beside a flat one.
-    if (across) placeBadge(badge, zone.handle.x, zone.handle.y + BAR_LENGTH / 2 + 14, formatDistance(zone.value))
-    else placeBadge(badge, zone.handle.x + BAR_LENGTH / 2 + 18, zone.handle.y, formatDistance(zone.value))
+    if (across) placeBadge(badge, zone.handle.x, zone.handle.y + BAR_LENGTH / 2 + 14, label)
+    else placeBadge(badge, zone.handle.x + BAR_LENGTH / 2 + 18, zone.handle.y, label)
   }
 
   const paintBand = (zone: SpacingZone) => {
@@ -409,7 +529,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       bands.flush()
       const live = relocate(zones, current.zone)
       const value = current.values[current.zone.kind === "gap" ? "gap" : `padding-${current.zone.side}`]
-      if (live) placeHandle({ ...live, value })
+      // A snapped drag names its token, the word the note will use.
+      if (live) placeHandle({ ...live, value }, current.step ? tokenDisplayName(current.step.token) : formatDistance(value))
       return
     }
     // The handle straddles the band's inner edge, so its outer half keeps the
@@ -462,7 +583,9 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
 
   /** Back to the drag's starting style, then the values the pointer asks for now. */
   const update = (current: Drag) => {
-    current.values = dragValues(current.zone, current.start, { dx: pointerX - current.startX, dy: pointerY - current.startY }, heldModifiers())
+    const answer = dragValues(current.zone, current.start, { dx: pointerX - current.startX, dy: pointerY - current.startY }, heldModifiers(), current.steps)
+    current.values = answer.values
+    current.step = answer.step
     restore(current)
     preview(current)
     schedule()
@@ -495,6 +618,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       startY: event.clientY,
       inline: selection.element.getAttribute("style"),
       values: {},
+      steps: stepsFor(shown),
+      step: null,
     }
     const track = trackPointer(event, handle, {
       move: (move) => {
@@ -533,7 +658,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     const finished = state.drag
     state.track.end()
     transition({ kind: "hidden" })
-    const writes = changedWrites(finished.start, finished.values)
+    const writes = changedWrites(finished.start, finished.values, finished.step)
     restore(finished)
     if (commit && writes.length > 0) {
       const summary = finished.zone.kind === "gap" ? "Gap" : "Padding"
@@ -544,7 +669,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     schedule()
   }
 
-  // A modifier pressed with the pointer still re-answers which sides move.
+  // A modifier pressed with the pointer still re-answers which sides move,
+  // and ⌘ whether the value keeps to the scale.
   onModifiersChange(() => {
     if (state.kind === "drag") update(state.drag)
   })

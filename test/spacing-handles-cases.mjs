@@ -1,6 +1,7 @@
 /**
- * Auto layout spacing handles: the padding and gap bands on a selected flex
- * container, the drag rules, and the one write a drag commits.
+ * Spacing handles: the padding bands on any selected box and the gap bands on
+ * a selected flex container, the drag rules and the token snap, and the one
+ * write a drag commits.
  *
  * jsdom lays nothing out, so every box comes from a `data-rect` attribute
  * ("left,top,right,bottom"). The geometry and drag rules are pure and are
@@ -39,6 +40,12 @@ window.Element.prototype.getBoundingClientRect = function box() {
   const [left, top, right, bottom] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number)
   return { x: left, y: top, left, top, right, bottom, width: right - left, height: bottom - top }
 }
+// A run of text has no attribute to hold its box, so its box is keyed by its words.
+const textRects = new Map()
+window.Range.prototype.getBoundingClientRect = function box() {
+  const [left, top, right, bottom] = (textRects.get(this.startContainer.textContent.trim()) ?? "0,0,0,0").split(",").map(Number)
+  return { x: left, y: top, left, top, right, bottom, width: right - left, height: bottom - top }
+}
 window.Element.prototype.setPointerCapture = function setPointerCapture() {}
 window.Element.prototype.releasePointerCapture = function releasePointerCapture() {}
 
@@ -75,6 +82,8 @@ const bundled = await build({
       export { edits, resetJournalForTest } from "./src/annotations/journal"
       export * as history from "./src/core/history"
       export * as store from "./src/core/store"
+      export { config } from "./src/core/config"
+      export { editNoteText } from "./src/annotations/edit-words"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -86,7 +95,7 @@ const bundled = await build({
   logLevel: "silent",
 })
 const lib = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`)
-const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history } = lib
+const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history, spacingSteps, nearestStep, spacingTip } = lib
 
 const sides = (top, right, bottom, left) => ({ top, right, bottom, left })
 const zero = sides(0, 0, 0, 0)
@@ -178,6 +187,20 @@ await check("SH-08 a zero gap still answers hover over 8px around the seam", () 
   const touching = { ...row, gap: 0, children: [box(21, 11, 61, 89), box(61, 11, 101, 89)] }
   const [gap] = gaps(spacingZones(touching))
   assert.deepEqual(gap.hit, box(57, 11, 65, 89))
+  assert.equal(gap.band.right - gap.band.left, 0, "a zero gap drew a band")
+})
+
+await check("SH-08b plan 3: under space-between the band is the gap's own size, centred; the free space answers hover", () => {
+  // gap 12, but the children sit 100px apart.
+  const spread = { ...row, children: [box(21, 11, 61, 89), box(161, 11, 201, 89)] }
+  const [gap] = gaps(spacingZones(spread))
+  assert.deepEqual(gap.band, box(105, 11, 117, 89))
+  assert.deepEqual(gap.hit, box(61, 11, 161, 89))
+  assert.equal(gap.value, 12)
+  assert.equal(zoneAt(spacingZones(spread), 70, 50).kind, "gap", "the free space beside the band lost its hover")
+  // A gap of 2 is drawn 2 wide: the band is the gap, and the free space is the grip.
+  const thin = { ...spread, gap: 2 }
+  assert.deepEqual(gaps(spacingZones(thin))[0].band, box(110, 11, 112, 89))
 })
 
 await check("SH-09 zoneAt finds padding, gaps, and nothing over a child", () => {
@@ -232,54 +255,208 @@ await check("SH-12 readSpacing reads a column's row-gap", () => {
   assert.equal(input.gap, 6)
 })
 
-await check("SH-13 a block, a grid, or a childless flex box gets no handles", () => {
-  assert.equal(readSpacing(mount('<div style="display:block"><span></span></div>')), null)
-  assert.equal(readSpacing(mount('<div style="display:grid"><span></span></div>')), null)
-  assert.equal(readSpacing(mount('<div style="display:flex">text only</div>')), null)
+await check("SH-13 a block or a grid gets padding and no gaps; a flex box with one child no gaps", () => {
+  for (const html of [
+    '<div data-rect="0,0,200,80" style="display:block; padding:12px"><span data-rect="12,12,40,30"></span><span data-rect="40,12,80,30"></span></div>',
+    '<div data-rect="0,0,200,80" style="display:grid; gap:8px; padding:12px"><span data-rect="12,12,40,30"></span><span data-rect="48,12,80,30"></span></div>',
+    '<div data-rect="0,0,200,80" style="display:flex; padding:12px"><span data-rect="12,12,40,30"></span></div>',
+  ]) {
+    const zones = spacingZones(readSpacing(mount(html)))
+    assert.equal(zones.filter((zone) => zone.kind === "padding").length, 4, html)
+    assert.equal(gaps(zones).length, 0, html)
+    assert.equal(padding(zones, "top").value, 12)
+  }
+})
+
+await check("SH-31 plan 1: a block element's padding gets four zones", () => {
+  const input = readSpacing(mount('<section data-rect="0,0,300,120" style="padding:12px 24px"><p data-rect="24,12,276,108"></p></section>'))
+  assert.ok(input, "a block element got no handles")
+  assert.deepEqual(input.padding, sides(12, 24, 12, 24))
+  assert.deepEqual(input.children, [], "a block element listed children for gaps")
+  assert.deepEqual(padding(spacingZones(input), "left").band, box(0, 0, 24, 120))
+})
+
+await check("SH-32 plan 1: an inline element, display contents or a table row gets no handles", () => {
+  assert.equal(readSpacing(mount('<span data-rect="0,0,80,20" style="padding:4px">label</span>')), null)
+  assert.equal(readSpacing(mount('<div style="display:contents; padding:4px"><span></span></div>')), null)
+  assert.equal(readSpacing(mount('<div style="display:inline; padding:4px"></div>')), null)
+  assert.equal(readSpacing(mount('<div style="display:table-row; padding:4px"></div>')), null)
+})
+
+await check("SH-33 plan 2: a run of text in a flex row is a child, so the gaps beside it show", () => {
+  textRects.set("Settings", "36,8,96,24")
+  const element = mount(`
+    <button data-rect="0,0,160,32" style="display:inline-flex; gap:12px; padding:8px 12px">
+      <svg data-rect="12,8,24,24" style="display:block"></svg>
+      Settings
+      <kbd data-rect="108,8,148,24" style="display:block"></kbd>
+    </button>`)
+  const input = readSpacing(element)
+  assert.equal(input.children.length, 3, "the text run was not counted")
+  assert.deepEqual(input.children[1], box(36, 8, 96, 24))
+  const found = gaps(spacingZones(input))
+  assert.equal(found.length, 2)
+  assert.deepEqual(found.map((zone) => zone.handle.x), [30, 102])
+})
+
+await check("SH-34 plan 2: blank text and a text run with no box are skipped", () => {
+  textRects.set("ghost", "0,0,0,0")
+  const input = readSpacing(mount(`
+    <div data-rect="0,0,200,40" style="display:flex; gap:8px">
+      <span data-rect="0,0,40,40"></span>   ghost
+      <span data-rect="48,0,88,40"></span>
+    </div>`))
+  assert.equal(input.children.length, 2)
 })
 
 console.log("\nDrag rules")
 
 const start = { padding: sides(10, 20, 10, 20), gap: 12 }
 const leftZone = { kind: "padding", side: "left", handle: { axis: "x" } }
-const none = { alt: false, shift: false }
+const none = { alt: false, shift: false, mod: false }
+/** The values alone, for the rules that do not snap. */
+const values = (...args) => dragValues(...args).values
 
 await check("SH-14 dragging a handle into the box grows its padding", () => {
-  assert.deepEqual(dragValues(leftZone, start, { dx: 16, dy: 0 }, none), { "padding-left": 36 })
-  assert.deepEqual(dragValues({ kind: "padding", side: "right", handle: { axis: "x" } }, start, { dx: -5, dy: 0 }, none), { "padding-right": 25 })
-  assert.deepEqual(dragValues({ kind: "padding", side: "top", handle: { axis: "y" } }, start, { dx: 0, dy: 4 }, none), { "padding-top": 14 })
-  assert.deepEqual(dragValues({ kind: "padding", side: "bottom", handle: { axis: "y" } }, start, { dx: 0, dy: 4 }, none), { "padding-bottom": 6 })
+  assert.deepEqual(values(leftZone, start, { dx: 16, dy: 0 }, none), { "padding-left": 36 })
+  assert.deepEqual(values({ kind: "padding", side: "right", handle: { axis: "x" } }, start, { dx: -5, dy: 0 }, none), { "padding-right": 25 })
+  assert.deepEqual(values({ kind: "padding", side: "top", handle: { axis: "y" } }, start, { dx: 0, dy: 4 }, none), { "padding-top": 14 })
+  assert.deepEqual(values({ kind: "padding", side: "bottom", handle: { axis: "y" } }, start, { dx: 0, dy: 4 }, none), { "padding-bottom": 6 })
 })
 
 await check("SH-15 Alt sets both sides on the axis, Alt+Shift all four", () => {
-  assert.deepEqual(dragValues(leftZone, start, { dx: 4, dy: 0 }, { alt: true, shift: false }), { "padding-left": 24, "padding-right": 24 })
-  assert.deepEqual(dragValues(leftZone, start, { dx: 4, dy: 0 }, { alt: true, shift: true }), {
+  assert.deepEqual(values(leftZone, start, { dx: 4, dy: 0 }, { alt: true, shift: false }), { "padding-left": 24, "padding-right": 24 })
+  assert.deepEqual(values(leftZone, start, { dx: 4, dy: 0 }, { alt: true, shift: true }), {
     "padding-top": 24,
     "padding-right": 24,
     "padding-bottom": 24,
     "padding-left": 24,
   })
   // Shift alone changes nothing about which sides move.
-  assert.deepEqual(dragValues(leftZone, start, { dx: 4, dy: 0 }, { alt: false, shift: true }), { "padding-left": 24 })
+  assert.deepEqual(values(leftZone, start, { dx: 4, dy: 0 }, { alt: false, shift: true }), { "padding-left": 24 })
 })
 
 await check("SH-16 values snap to whole pixels and never go below 0", () => {
-  assert.deepEqual(dragValues(leftZone, start, { dx: 3.6, dy: 0 }, none), { "padding-left": 24 })
-  assert.deepEqual(dragValues(leftZone, { ...start, padding: sides(0, 0, 0, 7.5) }, { dx: 0.2, dy: 0 }, none), { "padding-left": 8 })
-  assert.deepEqual(dragValues(leftZone, start, { dx: -50, dy: 0 }, none), { "padding-left": 0 })
+  assert.deepEqual(values(leftZone, start, { dx: 3.6, dy: 0 }, none), { "padding-left": 24 })
+  assert.deepEqual(values(leftZone, { ...start, padding: sides(0, 0, 0, 7.5) }, { dx: 0.2, dy: 0 }, none), { "padding-left": 8 })
+  assert.deepEqual(values(leftZone, start, { dx: -50, dy: 0 }, none), { "padding-left": 0 })
   assert.equal(wholePixels(-3), 0)
 })
 
 await check("SH-17 a gap grows along the main axis and clamps at 0", () => {
   const gapX = { kind: "gap", handle: { axis: "x" } }
   const gapY = { kind: "gap", handle: { axis: "y" } }
-  assert.deepEqual(dragValues(gapX, start, { dx: 8, dy: 30 }, none), { gap: 20 })
-  assert.deepEqual(dragValues(gapY, start, { dx: 30, dy: -20 }, none), { gap: 0 })
+  assert.deepEqual(values(gapX, start, { dx: 8, dy: 30 }, none), { gap: 20 })
+  assert.deepEqual(values(gapY, start, { dx: 30, dy: -20 }, none), { gap: 0 })
 })
 
 await check("SH-18 only changed properties are written, as px", () => {
   assert.deepEqual(changedWrites(start, { "padding-left": 20, "padding-right": 24 }), [{ property: "padding-right", value: "24px" }])
   assert.deepEqual(changedWrites(start, { gap: 12 }), [])
+})
+
+console.log("\nToken snap")
+
+/** A scale written every way a host writes one, with entries that have no px to land on. */
+const SCALE = [
+  { id: "s6", name: "spacing/6", category: "spacing", values: { default: "1.5rem" }, cssVar: "--spacing-6", cssUtility: "p-6" },
+  { id: "s1", name: "spacing/1", category: "spacing", values: { default: "4" }, cssVar: "--spacing-1" },
+  { id: "s2", name: "spacing/2", category: "spacing", values: { default: "8px" }, cssVar: "--spacing-2" },
+  { id: "s3", name: "spacing/3", category: "spacing", values: { default: "0.75rem" }, cssVar: "--spacing-3" },
+  { id: "s4", name: "spacing/4", category: "spacing", values: { default: 16 }, cssVar: "--spacing-4", cssUtility: "p-4" },
+  { id: "s4b", name: "gap/md", category: "spacing", values: { default: "16px" }, cssVar: "--gap-md" },
+  { id: "s12", name: "spacing/12", category: "spacing", values: { default: "48px" }, cssVar: "--spacing-12" },
+  { id: "calc", name: "spacing/edge", category: "spacing", values: { default: "calc(100% - 4px)" }, cssVar: "--spacing-edge" },
+  { id: "pct", name: "spacing/half", category: "spacing", values: { default: "50%" } },
+  { id: "var", name: "spacing/alias", category: "spacing", values: { default: "var(--spacing-4)" } },
+]
+const steps = spacingSteps(SCALE)
+/** The values, and the catalog name of the token they landed on. */
+const landed = (answer) => [answer.values, answer.step && answer.step.token.name]
+
+await check("SH-35 plan 4: px, bare numbers and rem become steps, smallest first; calc, % and var() are skipped", () => {
+  assert.deepEqual(steps.map((step) => [step.px, step.token.name]), [
+    [4, "spacing/1"], [8, "spacing/2"], [12, "spacing/3"], [16, "spacing/4"], [16, "gap/md"], [24, "spacing/6"], [48, "spacing/12"],
+  ])
+})
+
+await check("SH-36 plan 4: a drag lands on the nearest token, a tie on the smaller", () => {
+  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
+  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+  // 12 + 5 = 17: nearest is 16, the first token of that value.
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5 }, none, steps)), [{ "padding-top": 16 }, "spacing/4"])
+  // 14 sits halfway between 12 and 16.
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 2 }, none, steps)), [{ "padding-top": 12 }, "spacing/3"])
+  // 36 sits halfway between 24 and 48; 40 is nearer 48.
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 24 }, none, steps)), [{ "padding-top": 24 }, "spacing/6"])
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 28 }, none, steps)), [{ "padding-top": 48 }, "spacing/12"])
+  // Dragged out past 0, it lands on the smallest step.
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: -40 }, none, steps)), [{ "padding-top": 4 }, "spacing/1"])
+  // A gap snaps the same way.
+  assert.deepEqual(landed(dragValues({ kind: "gap", handle: { axis: "x" } }, card, { dx: 9, dy: 0 }, none, steps)), [{ gap: 24 }, "spacing/6"])
+  // A sparse scale still snaps, however far the nearest step is.
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 90 }, none, spacingSteps([SCALE[1]]))), [{ "padding-top": 4 }, "spacing/1"])
+  assert.equal(nearestStep(10, []), null)
+})
+
+await check("SH-37 plan 5: holding the mod key gives the raw whole pixel and no token", () => {
+  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
+  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, { ...none, mod: true }, steps)), [{ "padding-top": 17 }, null])
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 90 }, { ...none, mod: true }, spacingSteps([SCALE[1]]))), [{ "padding-top": 102 }, null])
+})
+
+await check("SH-38 plan 4: no spacing tokens, or only calc and % tokens, drags whole pixels as before", () => {
+  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
+  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none)), [{ "padding-top": 17 }, null])
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none, [])), [{ "padding-top": 17 }, null])
+  const unusable = spacingSteps(SCALE.slice(-3))
+  assert.deepEqual(unusable, [])
+  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none, unusable)), [{ "padding-top": 17 }, null])
+})
+
+await check("SH-39 plan 4: a rem token converts at the root font size", () => {
+  assert.deepEqual(spacingSteps([SCALE[3]], 20).map((step) => step.px), [15])
+  assert.deepEqual(spacingSteps([SCALE[0]], 10).map((step) => step.px), [15])
+})
+
+await check("SH-40 plan 6: a snapped write carries the token, on every side Alt moved", () => {
+  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
+  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+  const token = { name: "Spacing/4", cssVar: "--spacing-4", value: "16px", utility: "p-4" }
+  const one = dragValues(topZone, card, { dx: 0, dy: 5 }, none, steps)
+  assert.deepEqual(changedWrites(card, one.values, one.step), [{ property: "padding-top", value: "16px", token }])
+  const both = dragValues(topZone, card, { dx: 0, dy: 5 }, { ...none, alt: true }, steps)
+  assert.deepEqual(changedWrites(card, both.values, both.step), [
+    { property: "padding-top", value: "16px", token },
+    { property: "padding-bottom", value: "16px", token },
+  ])
+  // A token with no variable or utility says so, rather than leaving the keys out.
+  const bare = dragValues(topZone, card, { dx: 0, dy: -8 }, none, spacingSteps([{ id: "x", name: "space/1", category: "spacing", values: { default: "4px" } }]))
+  assert.deepEqual(changedWrites(card, bare.values, bare.step)[0].token, { name: "Space/1", cssVar: null, value: "4px", utility: null })
+  // Whole pixels carry no token.
+  const raw = dragValues(topZone, card, { dx: 0, dy: 5 }, { ...none, mod: true }, steps)
+  assert.deepEqual(changedWrites(card, raw.values, raw.step), [{ property: "padding-top", value: "17px" }])
+})
+
+await check("SH-41 plan 7: the tooltip names only keys that work, printed for the platform", () => {
+  assert.equal(spacingTip("padding", true, true), "Drag to change the padding. ⌥ both sides, ⌥⇧ all four, ⌘ any pixel.")
+  assert.equal(spacingTip("gap", true, true), "Drag to change the gap. ⌘ any pixel.")
+  assert.equal(spacingTip("padding", true, false), "Drag to change the padding. Alt both sides, Alt+Shift all four, Ctrl any pixel.")
+  assert.equal(spacingTip("gap", true, false), "Drag to change the gap. Ctrl any pixel.")
+  // With no scale to leave, the mod key does nothing, so the tip does not offer it.
+  assert.equal(spacingTip("padding", false, true), "Drag to change the padding. ⌥ both sides, ⌥⇧ all four.")
+  assert.equal(spacingTip("gap", false, false), "Drag to change the gap.")
+})
+
+await check("SH-42 plan 8: the file header says padding of any element, gap of a flex container", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const source = await readFile(new URL("../src/canvas/spacing-handles.ts", import.meta.url), "utf8")
+  const header = source.slice(0, source.indexOf("*/"))
+  assert.match(header, /padding of any selected element/)
+  assert.match(header, /gap of a selected flex container/)
+  assert.doesNotMatch(header, /handles for a selected flex container/)
 })
 
 console.log("\nThe installed handles")
@@ -508,6 +685,98 @@ await check("SH-30 Escape and a lost window focus each cancel a spacing drag", a
     fire(handle(), "pointerup", { clientX: 40, clientY: 50 })
     assert.equal(history.canUndo(), false)
   }
+})
+
+const tipOf = () => handle().getAttribute("data-de-tip")
+const press = (key, init) => window.dispatchEvent(new window.KeyboardEvent(key, { bubbles: true, ...init }))
+
+await check("SH-43 plan 4-6: with a scale, a drag lands on a token, the badge names it, Ctrl leaves the scale mid-drag, the note names it", async () => {
+  lib.config.designSystem.spacing = SCALE.slice()
+  try {
+    const element = selectCard()
+    fire(app, "pointermove", { clientX: 8, clientY: 50, buttons: 0 })
+    await frame()
+    assert.equal(badge().textContent, "20", "hover shows the value, not a token")
+    fire(handle(), "pointerdown", { clientX: 20, clientY: 50 })
+    // 20 + 5 = 25: nearest step is 24.
+    fire(handle(), "pointermove", { clientX: 25, clientY: 50, buttons: 1 })
+    await frame()
+    assert.equal(element.style.paddingLeft, "24px", "the preview did not land on the token")
+    assert.equal(badge().textContent, "Spacing/6")
+    // jsdom is not a Mac, so the key is Ctrl. Pressed with the pointer still, it re-answers.
+    press("keydown", { key: "Control", ctrlKey: true })
+    await frame()
+    assert.equal(element.style.paddingLeft, "25px", "Ctrl did not give the raw pixel at once")
+    assert.equal(badge().textContent, "25")
+    press("keyup", { key: "Control", ctrlKey: false })
+    await frame()
+    assert.equal(element.style.paddingLeft, "24px", "letting go of Ctrl did not go back to the scale")
+    assert.equal(badge().textContent, "Spacing/6")
+    fire(handle(), "pointerup", { clientX: 25, clientY: 50 })
+
+    const [edit] = lib.edits()
+    assert.equal(edit.to, "24px")
+    assert.deepEqual(edit.token, { name: "Spacing/6", cssVar: "--spacing-6", value: "24px", utility: "p-6" })
+    assert.equal(lib.editNoteText(edit), "Change the left padding to Spacing/6 (was 20px)")
+    assert.equal(history.undo(), "Padding")
+    assert.equal(history.canUndo(), false)
+  } finally {
+    lib.config.designSystem.spacing = []
+  }
+})
+
+await check("SH-44 plan 5: released with Ctrl held, the write is the raw pixel with no token", async () => {
+  lib.config.designSystem.spacing = SCALE.slice()
+  try {
+    const element = selectCard()
+    fire(app, "pointermove", { clientX: 66, clientY: 50, buttons: 0 })
+    await frame()
+    fire(handle(), "pointerdown", { clientX: 66, clientY: 50, ctrlKey: true })
+    fire(handle(), "pointermove", { clientX: 71, clientY: 50, buttons: 1, ctrlKey: true })
+    fire(handle(), "pointerup", { clientX: 71, clientY: 50, ctrlKey: true })
+    press("keyup", { key: "Control", ctrlKey: false })
+    assert.equal(element.style.gap, "17px")
+    assert.equal(lib.edits()[0].token, undefined)
+    assert.equal(lib.editNoteText(lib.edits()[0]).includes("Spacing/"), false)
+  } finally {
+    lib.config.designSystem.spacing = []
+  }
+})
+
+await check("SH-45 plan 7: the handle carries the shared tooltip, with the mod key only when there is a scale", async () => {
+  selectCard()
+  fire(app, "pointermove", { clientX: 8, clientY: 50, buttons: 0 })
+  await frame()
+  assert.equal(tipOf(), spacingTip("padding", false))
+  assert.equal(handle().hasAttribute("title"), false)
+  fire(app, "pointermove", { clientX: 66, clientY: 50, buttons: 0 })
+  await frame()
+  assert.equal(tipOf(), spacingTip("gap", false))
+  lib.config.designSystem.spacing = SCALE.slice()
+  try {
+    fire(app, "pointermove", { clientX: 8, clientY: 50, buttons: 0 })
+    await frame()
+    assert.equal(tipOf(), "Drag to change the padding. Alt both sides, Alt+Shift all four, Ctrl any pixel.")
+  } finally {
+    lib.config.designSystem.spacing = []
+  }
+})
+
+await check("SH-46 plan 1: a selected block element shows its padding handle and drags it", async () => {
+  const element = mount('<article data-rect="0,0,300,120" style="padding:12px"><p data-rect="12,12,288,108">Body</p></article>')
+  keys += 1
+  history.resetHistory()
+  lib.resetJournalForTest()
+  lib.store.setState({ selection: [{ element, tagName: "article", componentName: "Card", source: { filePath: "src/Card.tsx", lineNumber: 4, columnNumber: 2, componentName: "Card" }, key: `block-${keys}` }], tool: "move", hovered: null })
+  fire(app, "pointermove", { clientX: 150, clientY: 5, buttons: 0 })
+  await frame()
+  assert.equal(handle().style.display, "flex", "a block element showed no handle")
+  assert.equal(handle().dataset.zone, "top")
+  fire(handle(), "pointerdown", { clientX: 150, clientY: 12 })
+  fire(handle(), "pointermove", { clientX: 150, clientY: 16, buttons: 1 })
+  fire(handle(), "pointerup", { clientX: 150, clientY: 16 })
+  assert.equal(element.style.paddingTop, "16px")
+  assert.deepEqual(noted(), ["padding-top"])
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
