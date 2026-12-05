@@ -512,8 +512,14 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * ink is quieter than the stroke being drawn, so a fresh mark reads as the one
  * in hand; a drawing whose composer is open is at full strength too. Nothing
  * on it moves: no transition and no animation.
+ *
+ * The ink is a window-sized \`<svg>\`, and while the editor owns input
+ * \`css/base.ts\` gives every \`<svg>\` \`pointer-events: all\` (0,1,2), so a plain
+ * \`.de-ann-ink\` (0,1,0) lost and the ink took every press on the page. The
+ * attribute in the selector outranks it (0,2,0) whatever order the sheets are
+ * joined in, as \`.de-select-caret svg\` does in \`css/panels.ts\`.
  */
-.de-ann-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+[data-designlayer].de-ann-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .de-ann-ink g { opacity: 0.55; }
 .de-ann-ink .de-ann-ink-live { opacity: 1; }
 .de-ann-ink path { fill: ${t.color.accentSurface}; stroke: ${t.color.focusHalo}; stroke-width: 2px; stroke-linejoin: round; paint-order: stroke fill; }

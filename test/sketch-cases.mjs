@@ -170,6 +170,7 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { getState, setState } from "./src/core/store"
       export { annotationsCss } from "./src/core/css/annotations"
+      export { shellCss } from "./src/core/css"
       export { isMac, SHORTCUTS } from "./src/core/keymap"
     `,
     resolveDir: PACKAGE_DIR,
@@ -1163,6 +1164,103 @@ await check("C18: ink is accentSurface with a 1px focusHalo edge outside it, 0.5
     assert.doesNotMatch(rule(selector), /transition|animation/)
   }
   assert.doesNotMatch(css, /\.de-ann-region/, "the dashed box's rule is still in the sheet")
+})
+
+/*
+ * The cascade, worked out here, because jsdom's own does not weigh
+ * specificity, and specificity is the whole question. While the editor owns
+ * input the shell puts `designlayer-inspecting` on <html>, and `css/base.ts`
+ * then gives every <svg> `pointer-events: all` so the app's icons can be
+ * selected. The ink is a window-sized <svg>: in the real editor, once a
+ * drawing was saved, it took every press on the page (no second stroke, no
+ * pin, no selection) while every suite and picture, which never set that
+ * class, passed.
+ */
+const listOf = (list) => {
+  const out = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < list.length; i += 1) {
+    if (list[i] === "(" || list[i] === "[") depth += 1
+    else if (list[i] === ")" || list[i] === "]") depth -= 1
+    else if (list[i] === "," && depth === 0) {
+      out.push(list.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  out.push(list.slice(start).trim())
+  return out.filter(Boolean)
+}
+/** Whether rank `x` outranks `y`, compared place by place. */
+const outranks = (x, y) => {
+  const at = x.findIndex((n, i) => n !== y[i])
+  return at !== -1 && x[at] > y[at]
+}
+/** `[ids, classes + attributes + pseudo-classes, types + pseudo-elements]`, enough for this sheet. */
+function specificity(selector) {
+  const weight = [0, 0, 0]
+  let rest = selector.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, "")
+  for (const [, inner] of rest.matchAll(/:(?:is|not|has)\(((?:[^()]|\([^()]*\))*)\)/g)) {
+    const best = listOf(inner).map(specificity).reduce((top, next) => (outranks(next, top) ? next : top), [0, 0, 0])
+    best.forEach((n, i) => (weight[i] += n))
+  }
+  rest = rest.replace(/:(?:is|not|has)\((?:[^()]|\([^()]*\))*\)/g, "").replace(/\[[^\]]*\]/g, () => {
+    weight[1] += 1
+    return ""
+  })
+  weight[0] += (rest.match(/#[\w-]+/g) ?? []).length
+  weight[1] += (rest.match(/\.[\w-]+|(?<!:):(?!:)[\w-]+/g) ?? []).length
+  weight[2] += (rest.match(/::[\w-]+|(?:^|[\s>+~])[a-z][\w-]*/gi) ?? []).length
+  return weight
+}
+/** The `pointer-events` a node ends up with: the winning rule that matches it, else its parent's. */
+function pointerEvents(node, css) {
+  if (!node || node.nodeType !== 1) return { value: "auto", from: "the initial value" }
+  const sheet = css.replace(/\/\*[\s\S]*?\*\//g, "")
+  let best = null
+  let order = 0
+  for (const [, list, body] of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    order += 1
+    const declared = [...body.matchAll(/(?:^|;)\s*pointer-events\s*:\s*([^;!]+?)\s*(!\s*important)?\s*(?=;|$)/g)].pop()
+    if (!declared) continue
+    for (const selector of listOf(list.replace(/\s+/g, " ").trim())) {
+      let hit = false
+      try {
+        hit = node.matches(selector)
+      } catch {
+        continue
+      }
+      if (!hit) continue
+      // Importance, then specificity, then the later rule.
+      const entry = { value: declared[1], from: selector, rank: [declared[2] ? 1 : 0, ...specificity(selector), order] }
+      if (!best || outranks(entry.rank, best.rank)) best = entry
+    }
+  }
+  return best ?? pointerEvents(node.parentElement, css)
+}
+
+await check("C18: the ink takes no press, also while the editor owns input and base.ts makes every svg take one", async () => {
+  reset()
+  await saveDrawing()
+  draw(ring(600, 120, 40, 20), { up: false })
+  await settle()
+  assert.ok(groups().length >= 2, "no saved drawing and no stroke in hand, so the case proves nothing")
+  const html = doc.documentElement
+  const icon = $("#app").appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "svg"))
+  html.classList.add("designlayer-inspecting")
+  try {
+    assert.equal(pointerEvents(icon, editor.shellCss).value, "all", "an app icon takes no press, so the case proves nothing")
+    for (const node of [ink(), ...ink().querySelectorAll("g, path")]) {
+      const { value, from } = pointerEvents(node, editor.shellCss)
+      assert.equal(value, "none", `the ink's <${node.tagName}> takes the press, from \`${from}\``)
+    }
+  } finally {
+    html.classList.remove("designlayer-inspecting")
+    icon.remove()
+    key(window, { key: "Escape" })
+    fire(hit(640, 120), "pointerup", 640, 120)
+    await settle()
+  }
 })
 
 await check("C19: ink shows when its pin does, and not while Not on page, finished, or hidden", async () => {
