@@ -52,13 +52,15 @@
  * three half-truths come back on that axis: `100vh` is the window's height,
  * `(min-height: 700px)` asks the window, and a header at `position: fixed;
  * top: 0` or `position: sticky; top: 0` sits under the top ruler. So the same
- * rewrite runs vertically: `vh`/`dvh`/`svh`/`lvh`/`vb` read `--de-vh`, height
- * features shift by `--de-top`, and two more companions move a fixed layer's
- * `top` and take its percentage heights of the canvas. A sticky element gets
- * only the top companion, and only while it sticks against the window: the
- * top ruler covers the window's first 20px, but a box that scrolls or clips
- * its content already sits below the ruler, so every rule that makes such a
- * box zeroes the offset for the sticky boxes inside it.
+ * rewrite runs vertically: `vh`/`dvh`/`svh`/`lvh`/`vb` read `--de-vh` (a box
+ * height reads `--de-vh-box`: the window on the root, whose padding holds the
+ * room, and the canvas inside it), height features shift by `--de-top`, and
+ * two more companions move a fixed layer's `top` and take its percentage
+ * heights of the canvas. A sticky element gets only the top companion, and
+ * only while it sticks against the window: the top ruler covers the window's
+ * first 20px, but a box that scrolls or clips its content already sits below
+ * the ruler, so every rule that makes such a box zeroes the offset for the
+ * sticky boxes inside it.
  *
  * None of it is written until the top inset is first above zero. A session
  * that never shows the rulers gets exactly the rewrite it had before; once
@@ -105,6 +107,15 @@ import { appInsets, onInsetsChange } from "./shell"
 const CANVAS_VW = "--de-vw"
 /** 1% of the canvas height, the same way. */
 const CANVAS_VH = "--de-vh"
+/**
+ * 1% of the height a BOX may take: the canvas's, except on the root, whose own
+ * box is the window because its padding already holds the ruler's room. A root
+ * at `height: 100vh` read the canvas and then lost that padding as well, 40px
+ * short. Only the box heights read it, on whichever element their rule
+ * reaches; a custom property resolves where it is declared and is read further
+ * down, so it keeps `--de-vh`.
+ */
+const CANVAS_VH_BOX = "--de-vh-box"
 
 /**
  * `vw` and the flavours of it an app may have reached for.
@@ -119,9 +130,10 @@ const WIDTH_UNIT = /(?<![\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:w|i))\b/gi
 const HEIGHT_UNIT = /(?<![\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:h|b))\b/gi
 
 type Axis = "width" | "height"
-const UNITS: Record<Axis, readonly [RegExp, string, string]> = {
+const UNITS: Record<Axis | "box", readonly [RegExp, string, string]> = {
   width: [WIDTH_UNIT, CANVAS_VW, "1vw"],
   height: [HEIGHT_UNIT, CANVAS_VH, "1vh"],
+  box: [HEIGHT_UNIT, CANVAS_VH_BOX, "1vh"],
 }
 
 /*
@@ -134,7 +146,7 @@ const UNITS: Record<Axis, readonly [RegExp, string, string]> = {
 const NOT_A_LENGTH = /url\([^)]*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gi
 
 /** `value` with every viewport length on `axes` pointed at the canvas, text left alone. Test seam. */
-export function rewriteViewportUnits(value: string, axes: readonly Axis[] = ["width", "height"]): string {
+export function rewriteViewportUnits(value: string, axes: readonly (Axis | "box")[] = ["width", "height"]): string {
   let out = ""
   let last = 0
   const rewrite = (part: string) =>
@@ -572,11 +584,11 @@ export function installAppViewport(): AppViewport {
       const value = style.getPropertyValue(property)
       // Already ours. The substitution carries `1vw` as its own fallback, so a
       // second pass over a rewritten declaration would match the regex and nest
-      // one rewrite inside another.
+      // one rewrite inside another. (`--de-vh-box` holds `--de-vh`.)
       if (value.includes(variable)) continue
       if (!has.test(value)) continue
       const priority = style.getPropertyPriority(property)
-      const next = rewriteViewportUnits(value, [axis])
+      const next = rewriteViewportUnits(value, [axis === "height" && FIXED_HEIGHTS.includes(property) ? "box" : axis])
       if (next === value) continue
       style.setProperty(property, next, priority)
       // Recorded even if the engine refused the new value: restoring a
