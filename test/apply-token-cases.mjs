@@ -247,6 +247,29 @@ await check("it shows on hover and keyboard focus, and always when bound", () =>
   }
 })
 
+await check("a Gap field too narrow for its number, its chevron and the hexagon lets the hexagon at rest give way", () => {
+  // The Gap field matches spacing/md and carries the Gap options chevron, the case the 200px panel cut.
+  const view = scene(surface, [{ children: 2, style: FLEX, inline: "gap:16px" }]).mount(surface.unifiedLayoutSection)
+  const hexagon = view.apply("gap")
+  const field = hexagon.closest(".de-field")
+  assert.ok(field.classList.contains("de-tokenbind--match"), "the Gap field does not match")
+  assert.ok(field.querySelector(".de-field-trailing"), "the Gap field has no chevron")
+  assert.equal(hexagon.getAttribute("title"), "Equal to Spacing/md. Apply it", "the tooltip went with the hexagon")
+
+  const css = surface.tokenPickerCss.replace(/\s+/g, " ")
+  assert.ok(css.includes(".de-tokenbind:has(.de-field-trailing):not(.de-tokenbind--bound) { container-type: inline-size; }"))
+  const query = /@container \(inline-size < (\d+)px\) \{(.*?\}) \}/.exec(css)
+  assert.ok(query, "no narrow-field rule")
+  // A prop-row column is 76px at the 200px inspector and 94px at 236px; a
+  // label strip (24), the chevron (20), the hexagon (20), the border (2) and
+  // a three-digit value (25) need 91.
+  assert.ok(Number(query[1]) > 76 && Number(query[1]) <= 94, `the rule starts at ${query[1]}px`)
+  assert.match(query[2], /\.de-tokenbind:not\(:hover, :focus-within\) \.de-tokenbind-apply:not\(\[aria-expanded="true"\]\) \{ display: none; \}/)
+  // The amber ink stays, and a matching number keeps a cue that is not colour.
+  assert.match(query[2], /\.de-tokenbind--match input \{ text-decoration: underline dotted; \}/)
+  assert.match(css, /\.de-field\.de-tokenbind--match input \{ color:/)
+})
+
 await check("a field with no token axis draws no token button", () => {
   const view = scene(surface, [{ style: { opacity: "1" } }]).mount(surface.appearanceSection)
   assert.equal(view.host.querySelector('[data-de-field="appearance.opacity"]').closest(".de-field").querySelector(".de-tokenbind-apply"), null)
