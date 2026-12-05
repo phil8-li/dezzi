@@ -406,7 +406,7 @@ const bundled = await build({
   stdin: {
     contents: `
       export { createContext } from "./src/core/context"
-      export { getState, setState } from "./src/core/store"
+      export { getState, setState, startSpaceHold, endSpaceHold } from "./src/core/store"
       export { dsLintSection } from "./src/lint/panel"
       export { installLintMarkers } from "./src/lint/markers"
       export { relaxSelector } from "./src/lint/resolve"
@@ -751,6 +751,29 @@ await check("badges come back when canvas view closes, without a scroll", async 
   context.setState({ canvasView: false })
   await settle()
   assert.equal(badges().length, 3, "the badges did not come back after the board closed")
+})
+
+/*
+ * A held Space lends the pointer to the app for a second. The badges read
+ * `editorMarksShown`, not `editorOwnsInput`, so they stay through the hold and
+ * leave only when the hold ends in Interactive (H pressed while held).
+ */
+await check("badges stay drawn through a held Space, and leave when H ends the hold in Interactive", async () => {
+  assert.equal(badges().length, 3, "no badges to keep")
+  try {
+    editor.startSpaceHold("inspecting")
+    await settle()
+    assert.equal(context.getState().interactive, true)
+    assert.equal(badges().length, 3, "the badges blinked out for the hold")
+    editor.endSpaceHold(false)
+    await settle()
+    assert.deepEqual(badges(), [], "badges stayed painted over the app after the hold ended in Interactive")
+  } finally {
+    editor.endSpaceHold(false)
+    context.setState({ interactive: false })
+    await settle()
+  }
+  assert.equal(badges().length, 3, "the badges did not come back in Inspect")
 })
 
 // ── Dismissing one ─────────────────────────────────────────────────────────

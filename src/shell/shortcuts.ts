@@ -310,6 +310,21 @@ export function installShortcuts(context: EditorContext): void {
   /** This listener took the Space press, so its repeats and its keyup are ours too. */
   let spaceTaken = false
 
+  /*
+   * A primary button held down anywhere: a toolbar drag, a field scrub, a
+   * Notes press. `gestureLive` knows only the canvas's own gestures, and a
+   * hold that flipped the mode mid-drag would end the drag in another mode.
+   */
+  let pressed = false
+  window.addEventListener("pointerdown", (event) => {
+    if (event.button === 0) pressed = true
+  }, true)
+  const lift = (): void => {
+    pressed = false
+  }
+  window.addEventListener("pointerup", lift, true)
+  window.addEventListener("pointercancel", lift, true)
+
   /** The mode a Space press may lend to the app, or null when Space keeps its own meaning. */
   const holdable = (event: KeyboardEvent): "inspecting" | "annotating" | null => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return null
@@ -319,7 +334,9 @@ export function installShortcuts(context: EditorContext): void {
     if (isTextEntryEvent(event)) return null
     const active = document.activeElement
     if (active && active !== document.body && isChrome(active) && active === keyFocus) return null
-    if (notesBusy() || gestureLive() || panel.isOpen()) return null
+    // A chrome menu puts focus on its first row by script: Space chooses it.
+    if (active instanceof Element && isChrome(active) && active.closest('[role="menu"]')) return null
+    if (pressed || notesBusy() || gestureLive() || panel.isOpen()) return null
     return mode
   }
 
@@ -339,7 +356,10 @@ export function installShortcuts(context: EditorContext): void {
     },
     true
   )
-  window.addEventListener("blur", letGo)
+  window.addEventListener("blur", () => {
+    lift()
+    letGo()
+  })
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") letGo()
   })
