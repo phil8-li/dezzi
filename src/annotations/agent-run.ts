@@ -30,7 +30,6 @@
 
 import {
   changeAsking,
-  changeInfo,
   knownRuns,
   markRunUndone,
   noteStopAsked,
@@ -310,11 +309,6 @@ export async function readRunLog(apiBase: string, runId: string): Promise<RunLog
     text: typeof run.text === "string" ? run.text.slice(-8000) : "",
     steps: steps.slice(0, 200),
   }
-}
-
-/** The run of a change, as the page last heard it. */
-export function runOf(changeId: string | null | undefined): RunInfo | null {
-  return changeInfo(changeId)?.run ?? null
 }
 
 /* ---------- test seams ---------- */
