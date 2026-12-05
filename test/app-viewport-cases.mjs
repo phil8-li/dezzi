@@ -737,11 +737,12 @@ const TALL_SHEET =
 await check("with no top inset, nothing vertical is written or registered", () => {
   reset()
   registered.length = 0
-  addSheet(TALL_SHEET)
+  addSheet(TALL_SHEET + ".scroll { overflow: auto; }")
   insets(240, 260)
   const viewport = editor.installAppViewport()
   assert.deepEqual(registered.map(({ name }) => name).sort(), ["--de-fixed-held", "--de-fixed-left", "--de-fixed-right"])
   assert.equal(ruleFor(".bar").style.getPropertyValue("--de-fixed-top"), "")
+  assert.equal(ruleFor(".scroll").style.getPropertyValue("--de-sticky-top"), "")
   assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "0px")
   assert.equal(ruleFor(".bar").style.getPropertyValue("height"), "100%")
   assert.equal(ruleFor(".head").style.getPropertyValue("top"), "8px")
@@ -781,7 +782,7 @@ await check("a fixed header at top 0 moves below the top ruler, and its 100% hei
   const viewport = editor.installAppViewport()
   assert.deepEqual(
     registered.map(({ name }) => name).sort(),
-    ["--de-fixed-held", "--de-fixed-held-y", "--de-fixed-left", "--de-fixed-right", "--de-fixed-top"]
+    ["--de-fixed-held", "--de-fixed-held-y", "--de-fixed-left", "--de-fixed-right", "--de-fixed-top", "--de-sticky-self"]
   )
   for (const definition of registered) assert.equal(definition.inherits, false, definition.name)
   const bar = ruleFor(".bar").style
@@ -805,12 +806,75 @@ await check("a sticky header sticks below the top ruler and moves on no other si
   window.document.documentElement.style.setProperty("--de-top", "20px")
   const viewport = editor.installAppViewport()
   const head = ruleFor(".head").style
-  assert.equal(head.getPropertyValue("--de-fixed-top"), "var(--de-top, 0px)")
+  assert.equal(head.getPropertyValue("--de-fixed-top"), "max(var(--de-sticky-self, 0px), var(--de-sticky-top, 0px))")
   assert.equal(head.getPropertyValue("--de-fixed-held-y"), "0px")
   assert.equal(head.getPropertyValue("--de-fixed-left"), "0px")
   assert.equal(head.getPropertyValue("top"), "calc(8px + var(--de-fixed-top, 0px))")
   viewport.destroy()
   assert.equal(head.getPropertyValue("top"), "8px")
+})
+
+/*
+ * A sticky table header inside `.scroller { overflow: auto }` sticks against
+ * that box, which already sits below the top ruler: the window's 20px left a
+ * strip where rows scrolled past above it. Every rule that makes a scroll
+ * container zeroes the inherited offset, and its own non-inheriting one keeps
+ * the window's, for a sticky sidebar that scrolls itself. A rule that says
+ * `visible` or `clip` hands the offset back with `inherit`, so the cascade
+ * answers for both as it answers for `overflow`.
+ */
+const SCROLL_SHEET =
+  ".scroller { overflow: auto; }" +
+  ".x-hidden { overflow-x: hidden; }" +
+  ".panel { overflow: auto; } .panel.open { overflow: visible; }" +
+  ".clip { overflow: clip visible; }" +
+  ".lock { overflow-y: scroll !important; }" +
+  ".bound { overflow: var(--o); } .wrap { overflow-wrap: anywhere; } .kept { overflow: inherit; }"
+
+await check("a box that scrolls zeroes the sticky offset inside it, and a visible one hands it back", () => {
+  reset()
+  addSheet(SCROLL_SHEET)
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  const viewport = editor.installAppViewport()
+  try {
+    for (const selector of [".scroller", ".x-hidden", ".panel", ".lock"]) {
+      const style = ruleFor(selector).style
+      assert.equal(style.getPropertyValue("--de-sticky-top"), "0px", selector)
+      assert.equal(style.getPropertyValue("--de-sticky-self"), "var(--de-top, 0px)", selector)
+    }
+    for (const selector of [".panel.open", ".clip"]) {
+      const style = ruleFor(selector).style
+      assert.equal(style.getPropertyValue("--de-sticky-top"), "inherit", selector)
+      assert.equal(style.getPropertyValue("--de-sticky-self"), "0px", selector)
+    }
+    for (const selector of [".bound", ".wrap", ".kept"]) {
+      assert.equal(ruleFor(selector).style.getPropertyValue("--de-sticky-top"), "", `${selector} was given an answer it cannot know`)
+    }
+    assert.equal(ruleFor(".lock").style.getPropertyPriority("--de-sticky-top"), "important", "the companion lost overflow's priority")
+    assert.equal(ruleFor(".scroller").style.getPropertyPriority("--de-sticky-top"), "")
+    viewport.rescan()
+    assert.equal(ruleFor(".scroller").style.getPropertyValue("--de-sticky-top"), "0px", "a second pass wrote it twice")
+  } finally {
+    viewport.destroy()
+  }
+  for (const sheet of window.document.styleSheets) {
+    assert.doesNotMatch([...sheet.cssRules].map((rule) => rule.cssText).join(" "), /--de-sticky/, "a sticky companion outlived the editor")
+  }
+  assert.equal(ruleFor(".scroller").style.getPropertyValue("overflow"), "auto")
+  assert.equal(ruleFor(".lock").style.getPropertyPriority("overflow-y"), "important")
+})
+
+/*
+ * The body's overflow is the window's (the root's `visible` hands it over), so
+ * `body { overflow-x: hidden }` makes no box to stick against, and the root
+ * holds the ruler's offset for the whole page.
+ */
+await check("the root holds the ruler's sticky offset, pinned on the body against its overflow", () => {
+  const css = editor.shellCss.replace(/\s+/g, " ")
+  assert.ok(
+    /html\.designlayer-active, html\.designlayer-active > body \{ --de-sticky-top: var\(--de-top\) !important; \}/.test(css),
+    "the shell's stylesheet does not pin --de-sticky-top on the root and the body"
+  )
 })
 
 await check("a full-height layout is the canvas's height, not the window's", () => {
