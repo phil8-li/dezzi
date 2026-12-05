@@ -103,6 +103,24 @@ const serve = async () => ({
 })
 globalThis.fetch = serve
 window.fetch = serve
+/*
+ * Three spacing tokens, so a Spacing box cell opens its token list: that list
+ * hangs off `document.body` like the colour popover and has to go with the
+ * editor too. `config.ts` reads this once, at module load.
+ */
+globalThis.__DESIGNLAYER_CONFIG__ = {
+  apiBase: "/__designlayer",
+  host: { framework: "react", tailwind: false },
+  designSystem: {
+    name: "Fixture System", trackingUnit: "em", colors: [], radii: [], textStyles: [], uiTextStyles: [],
+    effects: [], icons: [], motion: [], breakpoints: [], containerBreakpoints: [], responsiveMeasures: [],
+    aliases: { cssVariables: [], tailwind: [] },
+    spacing: [8, 16, 24].map((px, index) => ({
+      id: `spacing:${["sm", "md", "lg"][index]}`, name: `spacing/${["sm", "md", "lg"][index]}`, category: "spacing",
+      values: { default: px }, cssVar: `--fx-space-${["sm", "md", "lg"][index]}`,
+    })),
+  },
+}
 
 const { build } = await import("esbuild")
 const bundled = await build({
@@ -398,6 +416,71 @@ await check("hidden, the rulers go and give their room back; shown, they return"
   editor.setState({ chromeHidden: false })
   assert.ok(gone, "the rulers stayed over a hidden editor")
   assert.equal(room, "0px", "a hidden editor kept the rulers' room")
+  assert.ok(!undrawn(rulers), "the rulers did not come back with the editor")
+})
+
+/*
+ * Everything on at once: the rulers with a guide, a drawing's ink, and a
+ * Spacing box cell's token list open, then the colour popover in its place
+ * (one card is open at a time). Each case above opens one of them; this sweeps
+ * every node with all of them up, so two surfaces that each hide alone but
+ * hold each other up (one card's watch reopening, the room held by a list)
+ * fail here.
+ */
+await check("hidden with the rulers, a guide, ink and an open box token list or colour popover, nothing is left to reach", async () => {
+  editor.setState({ chromeHidden: false })
+  const target = window.document.createElement("div")
+  target.style.backgroundColor = "#2f56c4"
+  target.style.padding = "16px"
+  window.document.getElementById("app").append(target)
+  context.select(target)
+  await frame()
+  await frame()
+  const rulers = window.document.querySelector(".de-rulers")
+  assert.ok(rulers && !undrawn(rulers), "the rulers are not up")
+  assert.ok(window.document.querySelector(".de-ruler-guide"), "no guide on the page")
+  assert.ok(window.document.querySelector("svg.de-ann-ink"), "no ink on the page")
+
+  const cell = window.document.querySelector('[data-de-field="box.padding.top"]')
+  assert.ok(cell, "no Spacing box cell in the Design tab")
+  cell.focus()
+  cell.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+  assert.ok(window.document.querySelector(".de-token-popover"), "the box cell opened no token list")
+  const sweep = async () => {
+    editor.setState({ chromeHidden: true })
+    await frame()
+    const found = {
+      cards: window.document.querySelectorAll(".de-token-popover").length,
+      ink: window.document.querySelector("svg.de-ann-ink") !== null,
+      rulers: !undrawn(rulers),
+      room: window.document.documentElement.style.getPropertyValue("--de-top"),
+      stops: tabStops(),
+      targets: pointerTargets(),
+    }
+    editor.setState({ chromeHidden: false })
+    await frame()
+    await frame()
+    return found
+  }
+  const listed = await sweep()
+  assert.equal(listed.cards, 0, "the box token list stayed open over the page")
+  assert.equal(listed.ink, false, "the ink stayed with the box token list open")
+  assert.equal(listed.rulers, false, "the rulers stayed with the box token list open")
+  assert.equal(listed.room, "0px", "the rulers' room stayed with the box token list open")
+  assert.equal(listed.stops.length, 0, `Tab still reaches hidden chrome:\n         ${list(listed.stops)}`)
+  assert.equal(listed.targets.length, 0, `the pointer still lands on hidden chrome:\n         ${list(listed.targets)}`)
+
+  const well = window.document.querySelector('[data-de-field="fill.well"]')
+  assert.ok(well, "no fill well in the Design tab")
+  well.click()
+  assert.ok(window.document.querySelector(".de-token-popover .de-cpop-area"), "the well opened no colour popover")
+  const found = await sweep()
+  target.remove()
+  assert.equal(found.cards, 0, "the colour popover stayed open over the page")
+  assert.equal(found.ink, false, "the ink stayed with the colour popover open")
+  assert.equal(found.rulers, false, "the rulers stayed with the colour popover open")
+  assert.equal(found.stops.length, 0, `Tab still reaches hidden chrome:\n         ${list(found.stops)}`)
+  assert.equal(found.targets.length, 0, `the pointer still lands on hidden chrome:\n         ${list(found.targets)}`)
   assert.ok(!undrawn(rulers), "the rulers did not come back with the editor")
 })
 
