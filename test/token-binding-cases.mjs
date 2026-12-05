@@ -1013,7 +1013,11 @@ await checkAsync("an unstocked axis renders no field and no empty captioned grou
       }
       // The stocked half still binds, so the check above is not passing
       // because the panel drew no spacing controls at all.
-      assert.ok(design.querySelector('[data-de-field="box.margin.top"]'), "the Spacing box went missing")
+      assert.equal(
+        design.querySelector('[data-de-field="box.margin.top"]')?.getAttribute("aria-haspopup"),
+        "listbox",
+        "Top margin lost its spacing tokens"
+      )
 
       // And the sections draw their OWN controls instead, which is what a null
       // binding is the signal for.
@@ -1050,6 +1054,10 @@ await checkAsync("the stocked catalog is what makes the sparse one meaningful", 
         ],
       })
       assert.deepEqual(duplicates(design), [])
+      // Margin and padding bind in the Spacing box's cells, each its own side.
+      for (const id of ["box.margin.top", "box.padding.left"]) {
+        assert.equal(design.querySelector(`[data-de-field="${id}"]`)?.getAttribute("aria-haspopup"), "listbox", id)
+      }
     }
   )
 })

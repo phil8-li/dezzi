@@ -278,6 +278,13 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
  */
 type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedId" | "onCommit" | "custom"> & {
   activeId?: string
+  /**
+   * Focus stays on the trigger (a Spacing box cell, itself the combobox), so
+   * typing there edits the number while the arrows, Enter and Escape walk the
+   * list. A press in the card keeps focus off its rows; the trigger's blur
+   * closes it, unless focus went to the card's search.
+   */
+  keepFocus?: boolean
 }
 
 /**
@@ -372,6 +379,7 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     active = (next + rows.length) % rows.length
     for (const [index, row] of rows.entries()) row.setAttribute("data-active", String(index === active))
     search.setAttribute("aria-activedescendant", rows[active].id)
+    if (options.keepFocus) field.setAttribute("aria-activedescendant", rows[active].id)
     // jsdom has no scroller, and neither does a list short enough to fit.
     rows[active].scrollIntoView?.({ block: "nearest", behavior: smoothScroll() })
   }
@@ -387,6 +395,8 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     window.removeEventListener("keydown", onKeyDown, true)
     window.removeEventListener("scroll", onScroll, true)
     window.removeEventListener("resize", onResize)
+    field.removeEventListener("blur", onBlur)
+    field.removeAttribute("aria-activedescendant")
     // Closed now; the kit's 150ms dismissal plays on an inert copy.
     playExit(popover)
     popover.remove()
@@ -527,6 +537,9 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   // The card is placed in window coordinates, so a resize leaves it where the
   // field used to be; closing is the same answer a scroll gets.
   const onResize = () => close(false)
+  const onBlur = (event: FocusEvent) => {
+    if (!(event.relatedTarget instanceof Node && popover.contains(event.relatedTarget))) close(false)
+  }
   // No Home/End: while the caret is in the search field those keys belong to
   // the text a designer is typing, and taking them costs more than the two rows
   // of travel they save in a list the arrows already walk.
@@ -554,6 +567,13 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     commitCustom()
   })
 
+  if (options.keepFocus) {
+    popover.addEventListener("mousedown", (event) => {
+      if (event.target !== search) event.preventDefault()
+    })
+    field.addEventListener("blur", onBlur)
+    field.setAttribute("aria-controls", listId)
+  }
   mountChrome(popover)
   field.setAttribute("aria-expanded", "true")
   render("")
@@ -581,7 +601,7 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   stopWatchingChrome = subscribe((state, previous) => {
     if (state.chromeHidden && !previous.chromeHidden) close(false)
   })
-  search.focus()
+  if (!options.keepFocus) search.focus()
 }
 
 /**

@@ -29,7 +29,8 @@
  *   svg-stroke                                 -> Stroke
  *   corner-radius (+ the four corners)         -> Appearance
  *   shadow, motion-duration                    -> Effects
- *   gap, padding, margin (+ sides and axes)    -> Layout
+ *   gap (+ row and column gap)                 -> Layout
+ *   padding, margin (four sides each)          -> Layout's Spacing box
  *   icon-size                                  -> Icon
  *
  * Nothing about WHAT a row does changed in the move. The matching, the
@@ -629,13 +630,14 @@ export function fieldToken(
     id: `design-system.${id}`,
     bound: bound ? tokenDisplayName(bound) : null,
     match: match ? { id: match.id, name: tokenDisplayName(match) } : undefined,
-    open: (trigger, anchor) =>
+    open: (trigger, anchor, options = {}) =>
       toggleTokenList(
         trigger,
         {
           title: label,
           selectedId: bound?.id ?? "",
-          activeId: match?.id,
+          activeId: match?.id ?? nearestToken(axes[0], tokens, options.nearestTo),
+          keepFocus: options.keepFocus,
           choices: tokens.map((token) => tokenChoice(spec, token, (writes.get(token.id) ?? []).length > 0)),
           onCommit: (picked) => {
             const token = tokens.find((entry) => entry.id === picked)
@@ -664,6 +666,17 @@ export function fieldToken(
       context.invalidate()
     },
   }
+}
+
+/** The token whose px is nearest `px`, for a list opened from a number with no equal token. */
+function nearestToken(property: DesignTokenProperty, tokens: DesignSystemToken[], px?: number): string | undefined {
+  if (px === undefined) return undefined
+  let best: { id: string; distance: number } | undefined
+  for (const token of tokens) {
+    const distance = Math.abs(Number.parseFloat(tokenDetail(property, token)) - px)
+    if (Number.isFinite(distance) && (!best || distance < best.distance)) best = { id: token.id, distance }
+  }
+  return best?.id
 }
 
 /**
