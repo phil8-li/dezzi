@@ -420,7 +420,7 @@ await check("a vertical guide from the left ruler, and dropped back on its ruler
   assert.equal(badge().textContent, "Remove")
   pointer("pointerup", window, 10, 300, 0)
   assert.equal(guideLines().length, 0)
-  assert.equal(stored(), "[]")
+  assert.equal(stored(), null, "the emptied list left its key")
 })
 
 await check("Escape puts a moved guide back, and nothing is saved", async () => {
@@ -475,21 +475,24 @@ await check("a guide dropped past the right panel or the window's bottom goes", 
   await reread()
   editor.setState({ inspectorOpen: true })
   await frames()
-  const right = Number.parseFloat(html().getPropertyValue("--de-right"))
-  assert.ok(right > 0, "the right panel holds no room, so the case proves nothing")
-  const pastPanel = window.innerWidth - right + 5
-  pointer("pointerdown", canvases()[1], 10, 300)
-  pointer("pointermove", window, pastPanel, 300)
-  assert.equal(badge().textContent, "Remove", "past the right panel's edge the guide is not removing")
-  pointer("pointerup", window, pastPanel, 300, 0)
-  pointer("pointerdown", canvases()[0], 300, 10)
-  pointer("pointermove", window, 300, window.innerHeight + 5)
-  assert.equal(badge().textContent, "Remove", "past the window's bottom the guide is not removing")
-  pointer("pointerup", window, 300, window.innerHeight + 5, 0)
-  assert.equal(guideLines().length, 0)
-  assert.equal(stored(), "[]")
-  editor.setState({ inspectorOpen: false })
-  await frames()
+  try {
+    const right = Number.parseFloat(html().getPropertyValue("--de-right"))
+    assert.ok(right > 0, "the right panel holds no room, so the case proves nothing")
+    const pastPanel = window.innerWidth - right + 5
+    pointer("pointerdown", canvases()[1], 10, 300)
+    pointer("pointermove", window, pastPanel, 300)
+    assert.equal(badge().textContent, "Remove", "past the right panel's edge the guide is not removing")
+    pointer("pointerup", window, pastPanel, 300, 0)
+    pointer("pointerdown", canvases()[0], 300, 10)
+    pointer("pointermove", window, 300, window.innerHeight + 5)
+    assert.equal(badge().textContent, "Remove", "past the window's bottom the guide is not removing")
+    pointer("pointerup", window, 300, window.innerHeight + 5, 0)
+    assert.equal(guideLines().length, 0)
+    assert.equal(stored(), null, "the emptied list left its key")
+  } finally {
+    editor.setState({ inspectorOpen: false })
+    await frames()
+  }
 })
 
 await check("a guide scrolled out of the canvas is hidden, and the badge stays inside the canvas", async () => {
@@ -642,7 +645,7 @@ await check("the corner clears on a double-click or a keyboard press, and not on
   assert.equal(guideLines().length, 2, "a single click cleared the guides")
   corner().dispatchEvent(new window.MouseEvent("dblclick", { detail: 2, bubbles: true }))
   assert.equal(guideLines().length, 0, "a double-click did not clear")
-  assert.equal(stored(), "[]")
+  assert.equal(stored(), null, "the cleared list left its key")
   assert.equal(corner().getAttribute("aria-disabled"), "true")
   assert.equal(corner().tabIndex, -1, "the corner is a Tab stop with nothing to clear")
   assert.equal(corner().getAttribute("data-de-tip"), "Clear guides · Drag from a ruler to add a guide")
@@ -701,6 +704,30 @@ await check("after a router's pushState the guides are the new page's: at the ne
   scrollTo(0, 0)
   await frames()
   for (const route of ["/second", "/third"]) window.localStorage.removeItem(`designlayer:guides:${route}`)
+})
+
+/*
+ * Guides live in the host app's own localStorage, one key per page. Written
+ * as "[]" once emptied, every page that ever had a guide kept its key there.
+ */
+await check("a page whose last guide goes keeps no key in the app's storage, and one that still has guides keeps its list", async () => {
+  const keys = () => Object.keys(window.localStorage).filter((name) => name.startsWith("designlayer:guides:"))
+  for (const name of keys()) window.localStorage.removeItem(name)
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"y","at":200}]')
+  await reread()
+  pointer("pointerdown", guideLines()[0], 300, 120)
+  pointer("pointermove", window, 300, 10)
+  pointer("pointerup", window, 300, 10, 0)
+  assert.equal(stored(), '[{"axis":"y","at":200}]', "the list that still has a guide was not kept")
+  pointer("pointerdown", guideLines()[0], 300, 220)
+  pointer("pointermove", window, 300, 10)
+  pointer("pointerup", window, 300, 10, 0)
+  assert.equal(guideLines().length, 0)
+  assert.deepEqual(keys(), [], "the emptied list left its key")
+  window.localStorage.setItem(KEY, '[{"axis":"x","at":40}]')
+  await reread()
+  corner().dispatchEvent(new window.MouseEvent("dblclick", { detail: 2, bubbles: true }))
+  assert.deepEqual(keys(), [], "the cleared list left its key")
 })
 
 await check("stored junk is dropped, and a page holds at most 100 guides", async () => {

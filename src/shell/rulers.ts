@@ -30,6 +30,7 @@
  * pointer through, so the press stays with the mode.
  */
 
+import { dropScoped } from "../core/app-scope"
 import { registerCommand } from "../core/commands"
 import type { EditorContext } from "../core/context"
 import { el } from "../core/dom"
@@ -142,7 +143,8 @@ export function installRulers(context: EditorContext): void {
   /** The guide in hand, while a drag lives. */
   let held: { guide: Guide; removing: boolean } | null = null
   const key = () => `designlayer:guides:${route}`
-  const save = () => writeJsonPref(key(), guides)
+  // An emptied list leaves no key: it is the host app's storage, one key per page that ever had a guide.
+  const save = () => (guides.length ? writeJsonPref(key(), guides) : dropScoped(key()))
   /** Only when the list empties or fills: a paint runs on every scroll frame. */
   let cornerAny: boolean | null = null
   /**
