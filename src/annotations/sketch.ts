@@ -587,9 +587,11 @@ export function describeStrokes(
       if (seen.has(element)) continue
       seen.add(element)
       const r = pageRect(element)
-      // The whole line lies in the band: a long sloped stroke passing through
-      // it is not under anything.
-      const inBand = box.y >= r.y + (2 * r.height) / 3 && box.y + box.height <= r.y + r.height + 4
+      // The line's level is in the band, and all of it is within a hand's
+      // wobble (2px) of the band: a long sloped stroke passing through it is
+      // not under anything.
+      const [low, high] = [r.y + (2 * r.height) / 3, r.y + r.height + 4]
+      const inBand = y >= low && y <= high && box.y >= low - 2 && box.y + box.height <= high + 2
       if (inBand && box.width >= 0.5 * r.width && ownsText(element)) return element
     }
     return null
