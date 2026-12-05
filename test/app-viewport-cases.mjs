@@ -105,7 +105,9 @@ const bundled = await build({
         rewriteFixedWidth,
         rewriteWidthUnits,
         shiftCondition,
+        appMinWidthEdges,
       } from "./src/shell/app-viewport"
+      export { widthLine } from "./src/annotations/edit-words"
       export { mountShell } from "./src/shell/shell"
       export { setState } from "./src/core/store"
       export { shellCss } from "./src/core/css"
@@ -713,6 +715,66 @@ await check("the app's top layer always moves, and CDK's coordinate spaces and t
     css,
     /html\.designlayer-active, html\.designlayer-active :is\(\.cdk-overlay-container, \.cdk-overlay-popover\) \{ --de-fixed-left: 0px !important;/
   )
+})
+
+// ──────────────────────────── the width line on a host with no breakpoint scale ───
+
+/*
+ * A second evaluation under an Angular host with no Tailwind: `config` is read
+ * once at module load, and the edges belong to that evaluation's viewport.
+ */
+const angularHost = { host: { framework: "angular", tailwind: false } }
+globalThis.__DESIGNLAYER_CONFIG__ = angularHost
+const angularBundle = await build({
+  stdin: {
+    contents: `
+      export { installAppViewport, appMinWidthEdges } from "./src/shell/app-viewport"
+      export { widthLine, widthPhrase } from "./src/annotations/edit-words"
+    `,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  write: false,
+  logLevel: "silent",
+})
+const angular = await import(
+  `data:text/javascript;base64,${Buffer.from(`${angularBundle.outputFiles[0].text}\n// angular`).toString("base64")}`
+)
+delete globalThis.__DESIGNLAYER_CONFIG__
+
+await check("with no breakpoint scale, the width line names the app's nearest min-width edge above the width", () => {
+  reset()
+  addSheet("@media (min-width: 900px) { .a { color: red } } @media (max-width: 500px) { .b { color: red } } @media (width >= 48em) { .c { color: red } }")
+  // The panels hold 500px, so the rules read shifted; the edges are the author's.
+  insets(240, 260)
+  const viewport = angular.installAppViewport()
+  try {
+    assert.deepEqual(angular.appMinWidthEdges(), [768, 900])
+    assert.equal(
+      angular.widthLine({ pageWidth: 390, target: null }),
+      "Made at 390px wide, below 768px. If it is for narrow screens only, keep the current value from 768px up."
+    )
+    assert.equal(angular.widthPhrase({ pageWidth: 800, target: null }), " (at 800px, below 900px)")
+    // Above every edge: nothing to say.
+    assert.equal(angular.widthLine({ pageWidth: 1280, target: null }), null)
+  } finally {
+    viewport.destroy()
+  }
+})
+
+await check("on a Tailwind host the width line never reads the stylesheet's edges", () => {
+  reset()
+  addSheet("@media (min-width: 768px) { .md\\:flex { display: flex } }")
+  // The default evaluation runs a Tailwind host with no documented step.
+  const viewport = editor.installAppViewport()
+  try {
+    assert.deepEqual(editor.appMinWidthEdges(), [768])
+    assert.equal(editor.widthLine({ pageWidth: 390, target: null }), null)
+  } finally {
+    viewport.destroy()
+  }
 })
 
 reset()

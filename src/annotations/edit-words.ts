@@ -23,6 +23,7 @@ import {
 } from "../core/design-system"
 import { knownComponentUsage } from "../core/component-usage"
 import { breakpointSteps, responsiveClassBindings } from "../core/responsive"
+import { appMinWidthEdges } from "../shell/app-viewport"
 import { activeDesignSystem } from "../libraries/store"
 import { propertyForClass, toClassUpdate } from "../core/tailwind"
 import type { AnnotationTarget, EditRecord } from "./types"
@@ -459,7 +460,7 @@ function sharedComponentLine(edit: EditRecord): string | null {
  * for the narrow size alone is the base value with the old one kept from the
  * step up. "Write it for that breakpoint" read as `md:pb-4`, the opposite range.
  */
-export function widthStep(made: WidthMade): { width: number; name: string; px: number } | null {
+export function widthStep(made: WidthMade): { width: number; label: string; px: number } | null {
   const width = made.pageWidth
   if (typeof width !== "number" || !Number.isFinite(width) || width <= 0) return null
   const steps = breakpointSteps().filter((step) => Number.isFinite(step.px))
@@ -472,7 +473,13 @@ export function widthStep(made: WidthMade): { width: number; name: string; px: n
     .filter((step) => step.documented || used.has(step.name))
     .filter((step) => step.px > width)
     .sort((a, b) => a.px - b.px)[0]
-  return above ? { width: Math.round(width), name: above.name, px: above.px } : null
+  if (above) return { width: Math.round(width), label: `\`${above.name}\``, px: above.px }
+  // No catalog (Angular, plain CSS: no documented step, and the default scale
+  // is Tailwind's, not theirs): the app's own nearest min-width edge above the
+  // width, named by its pixels. Never on Tailwind, whose sheet holds a rule at
+  // every step and would make the line wallpaper.
+  const edge = steps.some((step) => step.documented) || usesTailwind() ? undefined : appMinWidthEdges().find((px) => px > width)
+  return edge ? { width: Math.round(width), label: `${edge}px`, px: edge } : null
 }
 
 /** What a note or an edit carries that says the width it was made at. */
@@ -485,13 +492,14 @@ export interface WidthMade {
 export function widthLine(made: WidthMade): string | null {
   const step = widthStep(made)
   if (!step) return null
-  return `Made at ${step.width}px wide, below \`${step.name}\` (${step.px}px). If it is for narrow screens only, keep the current value from \`${step.name}\` up.`
+  const below = step.label === `${step.px}px` ? step.label : `${step.label} (${step.px}px)`
+  return `Made at ${step.width}px wide, below ${below}. If it is for narrow screens only, keep the current value from ${step.label} up.`
 }
 
 /** The compact brief's short form of `widthLine`: " (at 390px, below `md`)", or "". */
 export function widthPhrase(made: WidthMade): string {
   const step = widthStep(made)
-  return step ? ` (at ${step.width}px, below \`${step.name}\`)` : ""
+  return step ? ` (at ${step.width}px, below ${step.label})` : ""
 }
 
 /**
