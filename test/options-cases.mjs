@@ -1520,6 +1520,26 @@ function controlsPaneCases(surface) {
     assert.equal(tab.node.querySelector(".de-opt-count"), null)
   })
 
+  // The label an agent's raw key became is the designer's; the key is the
+  // agent's and the code's, so it stays one hover away (lead decision, Dec 4).
+  check("a label made from a raw key shows the key as its tooltip; a given label shows none", () => {
+    const keyed = {
+      "Card.hoverPreset": { type: "STRING", value: "Lift" },
+      "Card.labelled": { type: "BOOLEAN", label: "Has a label", value: true },
+    }
+    window.__STORE = stubStore(keyed, Object.keys(keyed))
+    try {
+      tab.update()
+      openAll()
+      const raw = row("Hover preset")?.querySelector(".de-opt-label")
+      assert.ok(raw, "the raw key did not read as words")
+      assert.equal(raw.title, "hoverPreset", "the raw key is not in the tooltip")
+      assert.equal(row("Has a label").querySelector(".de-opt-label").title, "", "a label the app gave got a tooltip")
+    } finally {
+      window.__STORE = stubStore(MANY, MANY_VISIBLE)
+    }
+  })
+
   check("an on/off option is a switch, and the whole line flips it", () => {
     const store = stubStore(MANY, MANY_VISIBLE)
     window.__STORE = store
