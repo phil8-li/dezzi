@@ -26,9 +26,11 @@ release announcement.
   the selection's extent marked on both. The page moves in by 20px to make
   room, so nothing is covered: `vh`, height breakpoints and fixed or sticky
   headers follow the smaller canvas, as `vw` and width breakpoints already did
-  for the panels. In Inspect, drag out of a ruler to place a guide; it snaps to
-  the selection's edges and centre, moved and resized elements snap to it, and
-  each page keeps its own guides. Double-click the corner to clear them. See
+  for the panels; a sticky header inside a scrolling box stays at that box's
+  top, and a page whose root is `100vh` tall still fills the window. In
+  Inspect, drag out of a ruler to place a guide; it snaps to the selection's
+  edges and centre, moved and resized elements snap to it, and each page keeps
+  its own guides. Double-click the corner to clear them. See
   [docs/using.md](docs/using.md#rulers-and-guides).
 - The Design tab shows margin and padding as one box, four sides each, for
   every element: type, step or drag a side, pick its spacing token from the
@@ -48,10 +50,12 @@ release announcement.
   mode you were in. No H-then-V round trip, and the Design tab stays where it
   was.
 - The Design tab shows when a value is a typed copy of a design token: the raw
-  value turns amber and the token's hexagon shows beside it, with the token's
-  name in the tooltip. Two presses (the field or the hexagon, then Enter) bind
-  the token. Fill and Selection colors agree. Zero and resets never count, and
-  only an inline value or an arbitrary class (`p-[16px]`) is read as typed.
+  value turns amber with a dotted underline, in every field and Spacing box
+  side at every width, and the token's hexagon beside it binds it, with the
+  token's name in the tooltip. Two presses (the field or the hexagon, then
+  Enter) bind the token. Fill and Selection colors agree. Zero and resets never
+  count, and only an inline value or an arbitrary class (`p-[16px]`) is read as
+  typed.
 - The "Copied the MCP address" toast has a **Copy prompt** action that copies a
   sentence to paste into an agent's chat: add the address as a remote MCP
   server named designlayer and loop on `wait_for_change`.
@@ -269,7 +273,22 @@ release announcement.
 - A raw color reads one way everywhere in the Design tab (`2F56C4`); Fill
   printed `#2f56c4` beside Selection colors' `2F56C4`. At the 200px inspector
   a Gap field and a paint row's matching color show their whole value: the
-  token hexagon gives way at rest and a dotted underline marks the match.
+  token hexagon gives way at rest, and the dotted underline marks the match
+  as it does at every width.
+- A design token named by a bare number reads by its variable's name: with
+  tokens `--space-1` to `--space-8`, a drag that snaps to `--space-6` shows
+  `space-6` in its badge and "Change the left padding to space-6 (was 20px)"
+  in the Changes row, where both said 6 and read as six pixels. A Spacing box
+  side bound to it still shows 6 on its chip, and its tooltip says
+  "space-6 (24px)".
+- A canvas drag, an arrow-key nudge and a west or north resize move an
+  absolutely positioned element by its own offsets, the ones its Position row
+  shows, not by a `transform`, so the row reads the moved numbers and the note
+  says "Change the left offset to 64px (was 40px)". Position reads the side a
+  stylesheet rule sets (R for a badge pinned with `right: -8px`; Firefox still
+  sees only inline values and utility classes). A resize from the far side of
+  a box held by its end side keeps that end still, and a box turned or flipped
+  with `rotate` or `scale` follows the pointer while it is dragged.
 - Each **Send to agent** starts a new session of the agent, so every task
   begins with a clean context; an answer to the agent's question still goes on
   in the session that asked.
