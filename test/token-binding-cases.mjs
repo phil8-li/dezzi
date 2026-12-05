@@ -1176,7 +1176,10 @@ await checkAsync("a plain value equal to a library token reads as that token", a
       await paint()
       const field = fieldFor(design, "fill-color")
       assert.ok(field, "the fill row drew no token field")
-      assert.match(field.textContent, /Pink/, `the field read "${field.textContent}"`)
+      // The colour is typed inline, so it is a match: the field keeps the raw
+      // value and names the library token in its accessible name and tooltip.
+      assert.ok(field.querySelector(".de-token-field-name--match"), `the field read "${field.textContent}" with no match`)
+      assert.match(field.getAttribute("aria-label"), /equal to Brand\/Pink, not bound/, `the field is "${field.getAttribute("aria-label")}"`)
     },
     { payload: { libraries: [library] } }
   )

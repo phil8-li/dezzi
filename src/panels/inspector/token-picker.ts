@@ -70,9 +70,10 @@ interface TokenFieldOptions {
   /** Empty when nothing is bound, or when the binding is not certain. */
   selectedId: string
   /**
-   * A token the raw value equals but is not bound to. The closed field names it
-   * in the warning ink, and the list opens on it, active but not checked, so
-   * Enter binds it.
+   * A token the raw value equals but is not bound to. The closed field keeps
+   * the raw value, in the warning ink, with the hexagon at its end; the token's
+   * name is in the tooltip and the accessible name. The list opens on it,
+   * active but not checked, so Enter binds it.
    */
   matchId?: string
   /** The element's own value, in the plain spelling, for when nothing is bound. */
@@ -205,10 +206,18 @@ function grouped(choices: readonly TokenChoice[]): Array<[string, TokenChoice[]]
 export function tokenField(options: TokenFieldOptions): HTMLElement {
   const selected = options.choices.find((choice) => choice.id === options.selectedId) ?? null
   const match = selected ? null : options.choices.find((choice) => choice.id === options.matchId) ?? null
-  const named = selected ?? match
   // A dash or "Mixed" is not a value, so only those stay muted. A raw value is
   // the element's real state, and grey made it read as a placeholder.
   const unset = options.fallback.text === "—" || options.fallback.text === MIXED
+  /*
+   * A match keeps the raw value, not the token's name. Named in amber, it
+   * differed from a binding by hue alone, which grayscale and a colour-blind
+   * reader lose; the raw text plus the number field's hexagon at rest differ
+   * without colour. The hexagon is drawn, not a button: the whole field
+   * already opens the list, so a second control would be a second Tab stop
+   * that does the same thing.
+   */
+  const equal = match ? `Equal to ${match.name}, not bound. Pick it to use the token` : ""
   const field = el(
     "button",
     {
@@ -220,7 +229,7 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
       "data-de-field": options.id,
     },
     [
-      options.hidePreview ? null : previewNode(named ? named.preview : options.fallback.preview),
+      options.hidePreview ? null : previewNode(selected ? selected.preview : options.fallback.preview),
       /*
        * The bound token's full path in `title`, because the field shows it in
        * full and then clips it.
@@ -241,14 +250,15 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
             : match
               ? "de-token-field-name de-token-field-name--match"
               : `de-token-field-name de-token-field-name--plain${unset ? " de-token-field-name--unset" : ""}`,
-          title: selected
-            ? selected.name
-            : match
-              ? `Equal to ${match.name}, not bound. Pick it to use the token`
-              : options.fallback.text,
+          title: selected ? selected.name : equal || options.fallback.text,
         },
-        [named ? named.name : options.fallback.text]
+        [selected ? selected.name : options.fallback.text]
       ),
+      match
+        ? el("span", { class: "de-token-field-glyph", "aria-hidden": "true", title: equal }, [
+            icon("Variable", tokens.icon.action),
+          ])
+        : null,
     ]
   )
   // The gesture that opened it closes it. Without this the field is the one

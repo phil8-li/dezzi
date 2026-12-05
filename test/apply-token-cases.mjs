@@ -511,6 +511,8 @@ await check("the matches state paints the digits in lint-warning and shows the h
   assert.match(css.slice(at, css.indexOf("}", at)), /opacity: 1/)
   assert.match(css, /\.de-field\.de-tokenbind--match input \{ color: var\(--de-color-lint-warning/)
   assert.match(css, /\.de-token-field-name--match,/)
+  // A token field's hexagon takes the number field's resting ink and never shrinks out of a narrow field.
+  assert.match(css, /\.de-token-field-glyph \{ flex: none; display: flex; color: var\(--de-color-text-muted/)
 })
 
 await check("a value only the computed style equals keeps its old look", () => {
@@ -597,15 +599,36 @@ await check("several layers match only when every one equals the same token", ()
   assert.equal(matchOf(two.mount(surface.appearanceSection)), null, "two different tokens read as one match")
 })
 
-await check("a token field names the equal token in the warning ink, says so, and opens on it", () => {
+/*
+ * Bound, matches and plain differ without colour: bound names the token, a
+ * match keeps the raw value and adds the hexagon, plain keeps the raw value
+ * alone. The token's name in a match lives only in the tooltip and the
+ * accessible name.
+ */
+const looks = (view) => {
+  const field = view.host.querySelector(".de-token-field")
+  const name = field.querySelector(".de-token-field-name")
+  const glyph = field.querySelector(".de-token-field-glyph")
+  return { field, name, glyph, text: name.textContent, className: name.className, title: name.getAttribute("title") }
+}
+
+await check("a token field keeps the raw value in the warning ink, adds the hexagon, says the token, and opens on it", () => {
   const view = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }])
   view.host.replaceChildren(surface.tokenRow(view.context, "corner-radius", "Corner radius"))
-  const field = view.host.querySelector(".de-token-field")
-  const name = field.querySelector(".de-token-field-name--match")
-  assert.ok(name, "the name is not in the matches state")
-  assert.equal(name.textContent, "Radius/md")
-  assert.equal(name.getAttribute("title"), "Equal to Radius/md, not bound. Pick it to use the token")
+  const { field, name, glyph, text, className, title } = looks(view)
+  assert.equal(className, "de-token-field-name de-token-field-name--match", "the name is not in the matches state")
+  assert.equal(text, "12px", "a match names the token instead of the raw value")
+  assert.equal(title, "Equal to Radius/md, not bound. Pick it to use the token")
   assert.equal(field.getAttribute("aria-label"), "Corner radius token, equal to Radius/md, not bound")
+  assert.ok(glyph, "a match draws no hexagon")
+  assert.equal(glyph.getAttribute("aria-hidden"), "true", "the hexagon is announced as a second control")
+  assert.equal(glyph.getAttribute("title"), title, "the hexagon's tooltip does not name the token")
+  // The number field's Apply token glyph, at its size.
+  const svg = glyph.querySelector("svg")
+  assert.equal(svg?.getAttribute("data-de-glyph"), "Variable", "the mark is not the Apply token hexagon")
+  assert.equal(svg.getAttribute("width"), "16", "the hexagon is not the Apply token button's size")
+  assert.equal(field.querySelectorAll("button, [tabindex]").length, 0, "the hexagon is a Tab stop inside the field")
+  assert.equal(glyph, field.lastElementChild, "the hexagon is not at the field's end")
   click(field)
   assert.equal(popover().querySelector('[data-active="true"]').getAttribute("data-de-choice"), "radius:md")
   assert.equal(popover().querySelector('[aria-selected="true"]'), null)
@@ -616,9 +639,11 @@ await check("a token field names the equal token in the warning ink, says so, an
 await check("a token field whose raw form is unknown names the token as before", () => {
   const view = scene(surface, [{ style: ROUNDED }])
   view.host.replaceChildren(surface.tokenRow(view.context, "corner-radius", "Corner radius"))
-  const name = view.host.querySelector(".de-token-field-name")
+  const { name, glyph, title } = looks(view)
   assert.equal(name.className, "de-token-field-name")
   assert.equal(name.textContent, "Radius/md")
+  assert.equal(title, "Radius/md")
+  assert.equal(glyph, null, "a binding draws the matches hexagon")
   assert.equal(view.host.querySelector(".de-token-field").getAttribute("aria-label"), "Corner radius token")
 })
 
@@ -632,6 +657,8 @@ await check("a plain value reads at full ink, and only a dash or Mixed stays mut
   const name = plain.host.querySelector(".de-token-field-name")
   assert.equal(name.textContent, "5px")
   assert.equal(name.className, "de-token-field-name de-token-field-name--plain", "a real value is drawn as unset")
+  assert.equal(name.getAttribute("title"), "5px")
+  assert.equal(plain.host.querySelector(".de-token-field-glyph"), null, "a plain value draws the hexagon")
   const MIXED_CORNERS = { ...FIVE, borderTopLeftRadius: "12px" }
   const mixed = scene(surface, [{ style: MIXED_CORNERS }])
   mixed.host.replaceChildren(surface.tokenRow(mixed.context, "corner-radius", "Corner radius"))
