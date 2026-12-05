@@ -89,6 +89,10 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * add one such pin per page (the shot waits for the canvas to settle).
  * `actions-send` shows Send with its count. `send-on-save` (with `--expand`)
  * shows the settings group with Send all when a note is saved on.
+ *
+ * Scootch phase: `--scene=spacing-snap --tokens=demo --tab=Design` shoots the
+ * canvas spacing handles instead of the panel: a card with 12px padding, its
+ * top band held mid-drag at +5px, so the badge names the token it lands on.
  */
 const scene = option("scene")
 /**
@@ -605,7 +609,7 @@ async function main() {
     const name = [state, scene, width && `w${width}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
     // The pins scene is about the canvas, so the board is the picture.
-    await page.locator(scene?.startsWith("pins") ? "#harness-pins" : "#harness-panel").screenshot({ path: shot })
+    await page.locator(scene?.startsWith("pins") ? "#harness-pins" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel").screenshot({ path: shot })
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())
