@@ -461,6 +461,10 @@ check("the matches ink reads in the field well, at rest and hovered, in both the
     assert.ok(row, `${theme}: the sweep does not measure the matches ink`)
     assert.equal(row.groundedBy, "--de-color-field", `${theme}: the matches ink is measured on ${row.groundedBy}`)
     assert.match(row.ink, /--de-color-lint-warning/, `${theme}: the matches ink is ${row.ink}, not the lint-warning role`)
+    // The token field's hexagon beside that ink is measured in the same well.
+    const glyph = results.find((entry) => /^\.de-token-field-glyph\b/.test(entry.selector))
+    assert.ok(glyph, `${theme}: the sweep does not measure the matches hexagon`)
+    assert.equal(glyph.groundedBy, "--de-color-field", `${theme}: the matches hexagon is measured on ${glyph.groundedBy}`)
   }
   for (const [theme, selector] of THEMES) {
     const palette = themeBlock(shellCss, selector)

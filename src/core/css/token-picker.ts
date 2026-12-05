@@ -54,6 +54,9 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
    \`danger\`, on the name here and on a number field's digits. */
 .de-token-field-name--match,
 .de-field.de-tokenbind--match input { color: ${t.color.lintWarning}; }
+/* The number field's hexagon at rest, same glyph and ink, as a mark: the
+   field around it is the control. */
+.de-token-field-glyph { flex: none; display: flex; color: ${t.color.textMuted}; }
 
 /* ---------- the leading glyph slot ---------- */
 /* \`icon.action\`, which is the 16 it already was — written as the ramp rung so
