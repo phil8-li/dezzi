@@ -79,7 +79,7 @@ const origins = {
  * row is drawn at the rung its call site uses.
  */
 const GROUPS = [
-  { title: "Toolbar", size: 16, names: ["Cursor", "MessageSquare", "PanelLeft", "PanelRight", "Grid2x2", "ToolUndo", "ToolRedo", "Sun", "Moon", "ToolClose"] },
+  { title: "Toolbar", size: 16, names: ["Cursor", "MessageSquare", "PanelLeft", "PanelRight", "Grid2x2", "ToolUndo", "ToolRedo", "Sun", "Moon", "Ruler", "ToolClose"] },
   { title: "Align", size: 16, names: ["AlignStartVertical", "AlignCenterVertical", "AlignEndVertical", "AlignStartHorizontal", "AlignCenterHorizontal", "AlignEndHorizontal", "SpaceBetweenHorizontal", "SpaceBetweenVertical"] },
   { title: "Auto layout and box", size: 16, names: ["FlowNone", "FlowHorizontal", "FlowVertical", "GapColumn", "GapRow", "PadTop", "PadRight", "PadBottom", "PadLeft", "CornerRadius", "Opacity"] },
   { title: "Typography", size: 16, names: ["Type", "TextAlignLeft", "TextAlignCenter", "TextAlignRight", "TextAlignJustify"] },

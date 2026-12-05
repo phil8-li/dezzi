@@ -15,15 +15,22 @@
  * Each ruler is one `<canvas>` drawn at the device's pixel ratio, at most once
  * a frame. Ticks every 10, 50 and 100px are 4, 8 and 20px long from the inner
  * edge; a number at every 100.
+ *
+ * On or off is the toolbar's Rulers button and ⇧R (`view.rulers`), kept per
+ * app in this browser, and read back before the first frame so a page that
+ * had rulers opens with its room already made.
  */
 
+import { registerCommand } from "../core/commands"
 import type { EditorContext } from "../core/context"
 import { el } from "../core/dom"
+import { readPref, writePref } from "../core/prefs"
 import { tokens } from "../core/tokens"
 import { onSelectionBounds, type SelectionBounds } from "../canvas/selection"
 import { appInsets, onInsetsChange } from "./insets"
 
 const t = tokens
+const PREF = "designlayer:rulers"
 /** The rulers' thickness, which is also the room they take. */
 const THICK = t.space.xl
 /** Between a number and its tick, a number and the outer edge, and two numbers. */
@@ -42,6 +49,9 @@ interface Label {
 }
 
 export function installRulers(context: EditorContext): void {
+  if (readPref(PREF) === "on") context.setState({ rulers: true })
+  registerCommand("view.rulers", () => context.setState({ rulers: !context.getState().rulers }))
+
   const top = el("canvas", { class: "de-ruler", "aria-hidden": "true" })
   const side = el("canvas", { class: "de-ruler", "aria-hidden": "true" })
   const corner = el("div", { class: "de-ruler-corner", "aria-hidden": "true" })
@@ -191,6 +201,7 @@ export function installRulers(context: EditorContext): void {
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-de-theme"] })
 
   context.subscribe((next, previous) => {
+    if (next.rulers !== previous.rulers) writePref(PREF, next.rulers ? "on" : "off")
     if (
       next.rulers === previous.rulers &&
       next.chromeHidden === previous.chromeHidden &&

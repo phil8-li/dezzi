@@ -374,6 +374,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     figma: "Show/hide comments (⇧C)",
     group: "View",
   },
+  {
+    command: "view.rulers",
+    chord: { key: "r", shift: true },
+    label: "Show or hide rulers",
+    figma: "Rulers (⇧R)",
+    group: "View",
+  },
 
   /* ── Selection ──────────────────────────────────────────────────────────── */
   {

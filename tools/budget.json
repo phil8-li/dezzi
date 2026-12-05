@@ -12,9 +12,9 @@
       "why": "Limit 4 caps tools at 11, raised from 6 to 8 on Nov 29 2026 (Phil left the call to the build lead, who kept every tool): the queue's four, update_change, list_unsent, select_element, propose_options, apps (decision set D4 merged four app chores into it), and the MCP App's two."
     },
     "toolbarButtons": {
-      "max": 9,
+      "max": 10,
       "what": "buttons in the editor toolbar's group",
-      "why": "Limit 3: no new toolbar button. Nine at HEAD and today."
+      "why": "Limit 3: no new toolbar button. Nine at HEAD; on Dec 4 2026 Phil allowed one more, for rulers only (\"I also like the ruler treatment it has, which triggers the rulers on the outter frame of the page. We can bring this functionality to our toolbar\"), so the bar holds ten, Rulers between the theme and the left panel toggle."
     },
     "inspectorTabs": {
       "max": 3,

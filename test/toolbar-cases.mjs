@@ -209,10 +209,11 @@ check("the tool cluster is gone entirely — Scale, Text, Move and Hand alike", 
   // filtered out of the query so a genuine tool radio reappearing still fails.
   // `Canvas view` is pressable and is not a tool: it changes what is on screen
   // (the page, or a board of every page), not what a click on the page means.
+  // `Rulers` is the same: a frame on screen, no change to what a click does.
   const pressable = Array.from(toolbar.querySelectorAll(".de-tool[aria-pressed]"))
   assert.deepEqual(
     pressable.map((button) => button.getAttribute("aria-label")).sort(),
-    ["Canvas view", "Inspect", "Notes", "Show or hide inspector", "Show or hide left panel"],
+    ["Canvas view", "Inspect", "Notes", "Rulers", "Show or hide inspector", "Show or hide left panel"],
     "a tool radio survives"
   )
   // …and the bar is not simply empty, so this is not asserting nothing.
@@ -317,7 +318,7 @@ check("no toolbar button opens a menu any more", () => {
 console.log("\nSurviving controls")
 
 /*
- * Nine glyphs, in the order they are read.
+ * Ten glyphs, in the order they are read.
  *
  * The order is asserted as well as the membership because it is the only thing
  * holding eight identical squares together: what a click does, then what to do
@@ -328,11 +329,12 @@ console.log("\nSurviving controls")
  * A button that drifts out of its cluster is not a broken button, which is
  * exactly why nothing else would catch it.
  *
- * Inside the last cluster the theme leads. The two panel toggles are one
- * drawing mirrored, so they have to be adjacent and in the order the screen is
- * in; a sun between the right panel and the way out parted the pair.
+ * Inside the last cluster the theme leads, then the rulers, which frame the
+ * page as the panels frame the rulers. The two panel toggles are one drawing
+ * mirrored, so they have to be adjacent and in the order the screen is in; a
+ * sun between the right panel and the way out parted the pair.
  */
-check("the nine icons of the bar, in reading order", () => {
+check("the ten icons of the bar, in reading order", () => {
   assert.ok(mode())
   // Beside the mode switch, not with the panel toggles: it answers the same
   // question the switch answers — what does a click do — and a bar that filed
@@ -370,12 +372,33 @@ check("the nine icons of the bar, in reading order", () => {
       "Undo",
       "Redo",
       "Switch to light mode",
+      "Rulers",
       "Show or hide left panel",
       "Show or hide inspector",
       "Hide editor",
     ],
     "the bar's contents or their order moved"
   )
+})
+
+/*
+ * The one button Phil allowed past nine. A quiet toggle like the panel
+ * toggles: pressing it puts a frame on screen, so the filled ruler says ON and
+ * no accent chip says it again. Its tip carries ⇧R from the keymap.
+ */
+check("Rulers is a quiet toggle that reports the store and names its key", () => {
+  const rulers = byLabel("Rulers")
+  assert.ok(rulers, "no Rulers button")
+  assert.ok(rulers.classList.contains("de-tool--quiet"), "Rulers wears the accent chip")
+  assert.match(rulers.getAttribute("data-de-tip"), /^Rulers · (⇧R|Shift\+R)$/)
+  editor.setState({ rulers: false })
+  assert.equal(rulers.getAttribute("aria-pressed"), "false")
+  rulers.click()
+  assert.equal(editor.getState().rulers, true, "the button did not turn the rulers on")
+  assert.equal(rulers.getAttribute("aria-pressed"), "true")
+  assert.equal(rulers.getAttribute("aria-label"), "Rulers", "the name changed with the state")
+  editor.setState({ rulers: false })
+  assert.equal(rulers.getAttribute("aria-pressed"), "false", "the button missed a change made elsewhere")
 })
 
 // Nothing in the bar shows a word now, so nothing in it can be found by one.
@@ -911,7 +934,7 @@ if (realStorage) Object.defineProperty(window, "localStorage", realStorage)
 check("a browser that blocks storage still gets a whole bar, and a working toggle", () => {
   assert.equal(
     blocked.bar.querySelectorAll("button").length,
-    9,
+    10,
     "the bar did not survive a localStorage that throws"
   )
   const button = blocked.bar.querySelector('[aria-label="Switch to light mode"]')
@@ -1113,7 +1136,7 @@ check("a pressed panel toggle takes no chip, and still answers the pointer", () 
   )
   // Canvas view wears it for the panels' reason: pressing it swaps the page for
   // a board of frames, which is its own report.
-  assert.deepEqual(quietLabels.sort(), ["Canvas view", "Show or hide inspector", "Show or hide left panel"])
+  assert.deepEqual(quietLabels.sort(), ["Canvas view", "Rulers", "Show or hide inspector", "Show or hide left panel"])
 })
 
 // ── Standing down, as one object ───────────────────────────────────────────
@@ -1526,7 +1549,7 @@ console.log("\nTooltips")
 
 check("every icon-only toolbar button has both a tip and an aria-label", () => {
   const iconOnly = buttons().filter((button) => button.textContent.trim() === "")
-  assert.equal(iconOnly.length, 9, "the whole bar is icon-only now, the mode switch included")
+  assert.equal(iconOnly.length, 10, "the whole bar is icon-only now, the mode switch included")
   for (const button of iconOnly) {
     const tip = button.getAttribute("data-de-tip")
     const label = button.getAttribute("aria-label")
@@ -1779,6 +1802,7 @@ check("the strip is one group, and the mode leads it", () => {
     "Undo",
     "Redo",
     "Switch to light mode",
+    "Rulers",
     "Show or hide left panel",
     "Show or hide inspector",
     "Hide editor",
@@ -2164,6 +2188,7 @@ check("a chooser behind the bar changes neither the group count nor the order", 
     "Undo",
     "Redo",
     "Switch to light mode",
+    "Rulers",
     "Show or hide left panel",
     "Show or hide inspector",
     "Hide editor",
