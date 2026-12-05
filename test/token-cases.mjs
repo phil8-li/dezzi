@@ -403,8 +403,15 @@ check("every spacing value in the shipped stylesheet is on the kit's scale", () 
    * moved up a rung each, and `space.md` minus `space["2xs"]` lands on `space.sm`.
    * The subtraction is unchanged — it stopped needing an exemption because both
    * of its operands moved, which is the outcome this set exists to wait for.
+   *
+   * It holds one again: the toolbar's gap with ten tools in a 620px agent
+   * panel. 352px is everything in the pill but its gaps, summed from the bar's
+   * constants, and 1px is the rounding step; the gap itself stays between
+   * `space["3xs"]` and `space["2xs"]`.
    */
-  const DERIVED = new Set()
+  const DERIVED = new Set([
+    "gap: clamp(2px, round(down, (100vw - var(--de-bar-left) - var(--de-bar-right) - 352px) / 9, 1px), 4px)",
+  ])
   /*
    * A concentric container's padding, which is the same exemption arrived at a
    * second way and is therefore COMPUTED rather than listed.
