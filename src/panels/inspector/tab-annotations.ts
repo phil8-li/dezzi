@@ -931,6 +931,22 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     mcpMark.show(false)
   }
 
+  /*
+   * A designer in an agent's chat has no MCP settings field to paste an
+   * address into, so the toast offers a sentence the chat can act on. The
+   * toast's one action, never a second button: the address Copy stays the
+   * control. Called inside the action's click, so the clipboard still has
+   * the click's activation.
+   */
+  function copyMcpPrompt(url: string): void {
+    const prompt = `Connect to DesignLayer: add ${url} as a remote (HTTP) MCP server named designlayer, then call wait_for_change and work each change it returns until I say stop.`
+    void copyText(prompt).then((copied) =>
+      copied
+        ? editor.toast({ title: "Copied the prompt", description: "Paste it into your agent’s chat." })
+        : editor.toast(COPY_REFUSED, "error")
+    )
+  }
+
   const mcpCopy = el(
     "button",
     {
@@ -952,7 +968,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
             editor.toast(COPY_REFUSED, "error")
             return
           }
-          editor.toast({ title: "Copied the MCP address", description: "Paste it into your agent’s MCP settings." })
+          editor.toast(
+            { title: "Copied the MCP address", description: "Paste it into your agent’s MCP settings." },
+            "info",
+            { label: "Copy prompt", onClick: () => copyMcpPrompt(url) }
+          )
         })
         showMcpCopied()
       },
