@@ -136,6 +136,32 @@ export function placeBadge(node: HTMLElement, x: number, y: number, text: string
   node.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`
 }
 
+/** The selection outline's box in window pixels, or null while none shows. */
+export interface SelectionBounds {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+const boundsListeners = new Set<(bounds: SelectionBounds | null) => void>()
+let publishedBounds = ""
+
+/**
+ * Hears the box the selection outline is drawn at, each time it changes: the
+ * rulers' band reads the painter's own answer rather than measuring again.
+ */
+export function onSelectionBounds(listener: (bounds: SelectionBounds | null) => void): () => void {
+  boundsListeners.add(listener)
+  return () => boundsListeners.delete(listener)
+}
+
+function publishBounds(bounds: SelectionBounds | null): void {
+  const key = bounds ? `${bounds.left} ${bounds.top} ${bounds.right} ${bounds.bottom}` : ""
+  if (key === publishedBounds) return
+  publishedBounds = key
+  for (const listener of boundsListeners) listener(bounds)
+}
+
 /**
  * The hover outline, published to the lane that owns the modifier keys.
  *
@@ -358,6 +384,7 @@ export function installSelectionFrame(context: EditorContext): void {
     if (!selectionOwnsInput()) {
       hideAll()
       geometry = []
+      publishBounds(null)
       return false
     }
 
@@ -462,6 +489,7 @@ export function installSelectionFrame(context: EditorContext): void {
     if (count === 0) {
       hide(boundsOutline)
       for (const handle of handles.values()) hide(handle)
+      publishBounds(null)
       return moved
     }
 
@@ -470,6 +498,7 @@ export function installSelectionFrame(context: EditorContext): void {
     setShown(boundsOutline, true)
     boundsOutline.style.borderStyle = "solid"
     placeNode(boundsOutline, left, top, width, height)
+    publishBounds({ left, top, right, bottom })
 
     const showHandles = count === 1 && state.tool === "move"
     /*

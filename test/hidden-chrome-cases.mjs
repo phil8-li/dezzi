@@ -59,6 +59,8 @@ window.Element.prototype.setPointerCapture = function setPointerCapture() {}
 window.Element.prototype.releasePointerCapture = function releasePointerCapture() {}
 window.Element.prototype.scrollIntoView ??= function scrollIntoView() {}
 window.document.elementsFromPoint = () => []
+/* The rulers draw on a canvas jsdom cannot draw on; they skip a missing context. */
+window.HTMLCanvasElement.prototype.getContext = () => null
 globalThis.DOMMatrixReadOnly = class {
   constructor() {
     this.m41 = 0
@@ -112,6 +114,7 @@ const bundled = await build({
       export { installLeftPanel } from "./src/panels/left"
       export { installInspector } from "./src/panels/inspector/index"
       export { installShortcuts } from "./src/shell/shortcuts"
+      export { installRulers } from "./src/shell/rulers"
       export { setState, getState } from "./src/core/store"
       export { installAnnotations } from "./src/annotations/canvas"
       export { addAnnotation } from "./src/annotations/store"
@@ -143,12 +146,13 @@ const bridge = {
   },
 }
 
-editor.setState({ layersOpen: true, inspectorOpen: true, chromeHidden: false, interactive: false })
+editor.setState({ layersOpen: true, inspectorOpen: true, chromeHidden: false, interactive: false, rulers: true })
 const shell = editor.mountShell()
 const context = editor.createContext(bridge, shell.slots)
 editor.installToolbar(context)
 editor.installLeftPanel(context)
 editor.installInspector(context)
+editor.installRulers(context)
 editor.installShortcuts(context)
 
 const frame = () => new Promise((resolve) => window.requestAnimationFrame(() => setTimeout(resolve, 0)))
@@ -372,6 +376,25 @@ await check("hidden, a drawing's ink goes with the pins and comes back with them
   await frame()
   assert.equal(hiddenInk, null, "the ink stayed over the page with the editor hidden")
   assert.ok(ink(), "the ink did not come back with the editor")
+})
+
+/*
+ * The rulers sit in the overlay layer, which stays drawn while the editor is
+ * hidden (the pins are the page's), so they hide themselves, and the room they
+ * took goes back to the page in the same step.
+ */
+await check("hidden, the rulers go and give their room back; shown, they return", () => {
+  editor.setState({ chromeHidden: false })
+  const rulers = window.document.querySelector(".de-rulers")
+  assert.ok(rulers && !undrawn(rulers), "the rulers are not up, so the hidden case proves nothing")
+  assert.equal(window.document.documentElement.style.getPropertyValue("--de-top"), "20px")
+  editor.setState({ chromeHidden: true })
+  const gone = undrawn(rulers)
+  const room = window.document.documentElement.style.getPropertyValue("--de-top")
+  editor.setState({ chromeHidden: false })
+  assert.ok(gone, "the rulers stayed over a hidden editor")
+  assert.equal(room, "0px", "a hidden editor kept the rulers' room")
+  assert.ok(!undrawn(rulers), "the rulers did not come back with the editor")
 })
 
 await check("hidden, the launcher is still there to bring it back", () => {
