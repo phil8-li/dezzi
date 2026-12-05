@@ -1,7 +1,7 @@
 {
   "cssBytes": 170481,
-  "bundleBytes": 1672328,
-  "bundleGzipBytes": 400551,
+  "bundleBytes": 1567728,
+  "bundleGzipBytes": 359452,
   "rules": 1188,
   "transitionDeclarations": 114,
   "animationDeclarations": 22,
@@ -20,5 +20,5 @@
   "unknownProperties": {
     "none": 1
   },
-  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Measured on the wave-4 tree with every decision set and the round-5 polish applied, Nov 28 2026 (main checkout before the roadmap: 359,206 bytes; wave-4 base: 392,162)."
+  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Re-recorded Dec 4 2026 when build.mjs stopped shipping source comments in dist/designlayer.js (tools/strip-js-comments.mjs; esbuild's module markers and pure annotations stay): 403,367 to 359,452 bytes on the before-scootch tree (e12aadb) with no code change, recorded before the Scootch features so their cost is still checked against 4%."
 }
