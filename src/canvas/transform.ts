@@ -81,6 +81,8 @@ interface DragTarget {
   insets: Insets | null
   /** The screen shift the last frame drew, which an offsets release writes. */
   shift: { x: number; y: number }
+  /** The translation inside `transform` that draws a screen shift; see `screenShift`. */
+  draws: (x: number, y: number) => [number, number]
   /**
    * Puts the inline declarations back as the gesture found them. An empty
    * string and `0px` are different states — one leaves the stylesheet in
@@ -338,6 +340,32 @@ export function moveWrites(element: LayerElement, dx: number, dy: number): Style
   return [{ property: "transform", value: translateBy(element, dx, dy) }]
 }
 
+const RADIANS: Record<string, number> = { deg: Math.PI / 180, rad: 1, turn: 2 * Math.PI, grad: Math.PI / 200 }
+
+/**
+ * The translation inside `transform` that draws the screen shift (x, y).
+ *
+ * The `rotate` and `scale` properties (the Rotation row's angle and flips)
+ * apply around `transform`, so a translation in it turns and scales with the
+ * element: a badge flipped with `scale: -1 1` previewed a drag to the right as
+ * a move to the left. That is how an element moved by its translate ends up,
+ * so its preview stays as it was; an absolutely positioned element's release
+ * moves its offsets, on screen, so its preview undoes the turn or the release
+ * would jump. A turn about any axis but z is left as it is.
+ */
+function screenShift(element: LayerElement): (x: number, y: number) => [number, number] {
+  const style = getComputedStyle(element)
+  const rotate = style.getPropertyValue("rotate").trim()
+  const scale = style.getPropertyValue("scale").trim()
+  const turn = /^(?:z\s+|0\s+0\s+1\s+)?(-?[\d.]+(?:e-?\d+)?)(deg|rad|turn|grad)$/.exec(rotate)
+  const angle = !rotate || rotate === "none" ? 0 : turn ? Number(turn[1]) * RADIANS[turn[2]] : Number.NaN
+  const [sx, sy = sx] = !scale || scale === "none" ? [1, 1] : scale.split(/\s+/).map(Number)
+  if (!Number.isFinite(angle) || !sx || !sy || (!angle && sx === 1 && sy === 1)) return (x, y) => [x, y]
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  return (x, y) => [(cos * x + sin * y) / sx, (cos * y - sin * x) / sy]
+}
+
 export function installTransform(context: EditorContext, writer: Writer): void {
   installModifiers()
   let state: DragState = { kind: "idle" }
@@ -360,6 +388,7 @@ export function installTransform(context: EditorContext, writer: Writer): void {
         linear: linearOf(matrix),
         insets,
         shift: { x: 0, y: 0 },
+        draws: insets ? screenShift(element) : (x, y) => [x, y],
         restore: saveInline(element, PREVIEWED),
         releaseTransitions: holdTransitions(element),
       }
@@ -554,7 +583,8 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       const shiftY = proposed.top - startRect.top
       for (const target of gesture.targets) {
         target.shift = { x: shiftX, y: shiftY }
-        target.element.style.transform = placed(target.linear, target.offsetX + shiftX, target.offsetY + shiftY)
+        const [x, y] = target.draws(shiftX, shiftY)
+        target.element.style.transform = placed(target.linear, target.offsetX + x, target.offsetY + y)
       }
       return
     }
@@ -586,7 +616,8 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     if (insets?.y[1] && !insets.y[0]) shiftY = 0
     primary.shift = { x: shiftX, y: shiftY }
     if (/[wn]/.test(handle)) {
-      primary.element.style.transform = placed(primary.linear, primary.offsetX + shiftX, primary.offsetY + shiftY)
+      const [x, y] = primary.draws(shiftX, shiftY)
+      primary.element.style.transform = placed(primary.linear, primary.offsetX + x, primary.offsetY + y)
     }
   }
 
