@@ -372,6 +372,9 @@ function previewLog(): { record(preview: () => void): void; rewind(commit: () =>
  */
 type FieldExit = "commit" | "cancel"
 
+/** Pointer travel, in px, before a press on a field's label becomes a scrub. */
+const SCRUB_THRESHOLD = 3
+
 /** A scrub in progress: what `finish` needs to end it, from any exit. */
 interface Scrub {
   label: HTMLElement
@@ -436,7 +439,9 @@ export function releaseSurfaces(root: Node): void {
  *   typing    --Enter | blur | Arrow--> finish(commit) --> idle (committed = value)
  *   typing    --Enter | blur, invalid--> finish(cancel) --> idle (text reverts)
  *   typing    --Escape-->              finish(cancel) --> idle (text reverts, blur)
- *   idle      --label pointerdown-->   scrubbing (preview once per frame)
+ *   idle      --label pointerdown-->   pressed   (nothing drawn yet)
+ *   pressed   --pointerup inside 3px--> finish(commit), nothing changed --> idle, caret in the field
+ *   pressed   --move 3px or more-->    scrubbing (preview once per frame)
  *   scrubbing --pointerup | pointercancel | lostpointercapture | label detached
  *              | panel rebuild (`finishScrubs`)--> finish(commit) --> idle
  *
@@ -523,6 +528,11 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
   // Drag the label to scrub, the way Figma and Leva both behave. The previews
   // draw on the page; the one write is deferred to the end of the gesture, so
   // a drag files one note and one undo step rather than one per pointermove.
+  //
+  // Nothing moves until the pointer has travelled SCRUB_THRESHOLD: a hand that
+  // wobbles a pixel while clicking the label wrote a value and filed a change.
+  // A press released inside that zone is a click, and a click on the label
+  // puts the caret in the field, which is what people expect of a label.
   label.addEventListener("pointerdown", (event) => {
     if (options.disabled || scrub) return
     event.preventDefault()
@@ -531,18 +541,24 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     const startValue = evaluateNumeric(input.value) ?? 0
     let latest = startValue
     let frame = 0
+    let moving = false
     const previews = previewLog()
-
-    // Say that the gesture is what is driving the number. The lit label is the
-    // pressed-control appearance from `css/panels.ts`; the field's own accent
-    // border is the one it already wears for focus, which is the other way this
-    // control gets driven. Both are cleared in `finish`, whatever ended the drag.
-    label.classList.add("de-field-label--scrubbing")
-    label.closest(".de-field")?.classList.add("de-field--scrubbing")
 
     const onMove = (move: PointerEvent) => {
       // A label the panel took away mid-drag cannot hear its own pointerup.
       if (!label.isConnected) return live.finish("commit")
+      if (!moving) {
+        if (Math.abs(move.clientX - startX) < SCRUB_THRESHOLD) return
+        moving = true
+        // Say that the gesture is what is driving the number. The lit label is
+        // the pressed-control appearance from `css/panels.ts`; the field's own
+        // accent border is the one it already wears for focus, which is the
+        // other way this control gets driven. `finish` clears both.
+        label.classList.add("de-field-label--scrubbing")
+        label.closest(".de-field")?.classList.add("de-field--scrubbing")
+      }
+      // Measured from the press, not from the threshold, so a 30px drag is
+      // still 30 steps: the rate is Figma's, and only the start waits.
       latest = clampValue(startValue + (move.clientX - startX) * (options.step ?? 1) * modifierScale(move))
       input.value = String(round(latest))
       if (!options.onPreview || frame) return
@@ -552,7 +568,12 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
         previews.record(() => options.onPreview?.(latest))
       })
     }
-    const onEnd = () => live.finish("commit")
+    const onEnd = (end: Event) => {
+      live.finish("commit")
+      if (moving || end.type !== "pointerup" || !input.isConnected) return
+      input.focus()
+      input.select()
+    }
     const live: Scrub = {
       label,
       finish(exit) {
