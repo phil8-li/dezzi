@@ -201,3 +201,10 @@ export interface AgentResponse {
   /** The run the editor started for this send, with outcome `started`. */
   runId?: string | null
 }
+
+/**
+ * What the Design tab's Spacing box asks the canvas to show: one side's band
+ * and number, or every band with no number. `label` is the primary's badge
+ * text (a token name while snapped, `auto`, or the number).
+ */
+export type SpacingPeek = "all" | { box: "margin" | "padding"; side: "top" | "right" | "bottom" | "left"; label?: string }

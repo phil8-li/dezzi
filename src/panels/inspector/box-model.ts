@@ -25,6 +25,11 @@
  * text also open the token list under the cell, with focus kept in the cell:
  * the arrows walk the list, Enter picks, typing or Escape closes it.
  *
+ * The page answers the box: the pointer or focus on a cell publishes that
+ * side as the store's `spacingPeek`, and the canvas shows its band and number
+ * on every selected layer; the pointer anywhere else on the box asks for
+ * every band. A scrub republishes every frame, so the band follows the value.
+ *
  * The token states differ by shape as well as ink, as on every field: bound
  * shows the token's last name segment on the raised chip, matches the number
  * in the warning ink with a dotted underline, plain the number at full ink.
@@ -32,10 +37,11 @@
 
 import { el, isAutoMargin, round } from "../../core/dom"
 import { chordLabel, isMac } from "../../core/keymap"
-import { tokensForProperty, type DesignTokenProperty } from "../../core/design-system"
+import { tokenDisplayName, tokensForProperty, type DesignTokenProperty } from "../../core/design-system"
+import { getState, setState } from "../../core/store"
 import { snapStep, spacingSteps, stepWrite, wholePixels, type Side, type SpacingStep } from "../../canvas/spacing-handles"
 import { heldModifiers, installModifiers, onModifiersChange } from "../../canvas/modifiers"
-import type { Selection } from "../../core/types"
+import type { Selection, SpacingPeek } from "../../core/types"
 import { SCRUB_THRESHOLD, evaluateNumeric, previewLog, refused, trackScrub, untrackScrub, type Scrub } from "./field"
 import { closeTokenPicker } from "./token-picker"
 import { SIDES, fieldToken } from "./token-row"
@@ -85,6 +91,8 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
   if (element instanceof SVGElement && element.tagName.toLowerCase() !== "svg") return null
   installModifiers()
   const { apply } = sectionWriters(context)
+  /** Each enabled cell's side, with the primary's badge text as it stands. */
+  const peeks = new Map<Element, () => SpacingPeek>()
 
   const cell = (box: Box, side: Side): HTMLElement => {
     const property = `${box}-${side}`
@@ -139,6 +147,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     /** Padding stops at 0; a margin can pull in. */
     const floor = (value: number) => (box === "padding" ? Math.max(0, value) : value)
     const openList = () => token?.open(input, input, { keepFocus: true, nearestTo: own(selection) })
+    peeks.set(input, () => ({ box, side, label: bound ?? (shared === "auto" ? "auto" : String(own(selection))) }))
     const settle = (next: string) => {
       committed = next
       input.value = next
@@ -210,6 +219,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
 
       const draw = () => {
         frame = 0
+        setState({ spacingPeek: { box, side, label: latest.step ? tokenDisplayName(latest.step.token) : String(latest.value) } })
         previews.record(() => {
           layers.forEach((entry, index) => {
             SIDES.forEach((each, at) => {
@@ -302,7 +312,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
   })
   const label = (text: string) => el("span", { class: "de-group-caption de-box-label" }, [text])
 
-  return el(
+  const root = el(
     "div",
     {
       class: "de-box",
@@ -321,4 +331,29 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       ]),
     ]
   )
+
+  let pointerOn = false
+  const publish = (peek: SpacingPeek | null) => {
+    const was = getState().spacingPeek
+    const same =
+      was === peek ||
+      (typeof was === "object" && typeof peek === "object" && was?.box === peek?.box && was?.side === peek?.side && was?.label === peek?.label)
+    if (!same) setState({ spacingPeek: peek })
+  }
+  const cellPeek = (node: EventTarget | null) => (node instanceof Element ? peeks.get(node)?.() ?? null : null)
+  root.addEventListener("pointerover", (event) => {
+    pointerOn = true
+    publish(cellPeek(event.target) ?? "all")
+  })
+  root.addEventListener("pointerleave", () => {
+    pointerOn = false
+    publish(cellPeek(root.contains(document.activeElement) ? document.activeElement : null))
+  })
+  root.addEventListener("focusin", (event) => {
+    if (!pointerOn) publish(cellPeek(event.target))
+  })
+  root.addEventListener("focusout", (event) => {
+    if (!pointerOn && !(event.relatedTarget instanceof Node && root.contains(event.relatedTarget))) publish(null)
+  })
+  return root
 }

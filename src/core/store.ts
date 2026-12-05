@@ -32,7 +32,7 @@
  * never announced. Now a throw drops the queued patches unapplied.
  */
 
-import type { ElementOptionSet, LayerElement, Selection, ToolId } from "./types"
+import type { ElementOptionSet, LayerElement, Selection, SpacingPeek, ToolId } from "./types"
 
 export interface EditorState {
   tool: ToolId
@@ -198,6 +198,12 @@ export interface EditorState {
   spaceHold: "inspecting" | "annotating" | null
   /** Option sets keyed by `Selection.key`. */
   optionSets: Record<string, ElementOptionSet>
+  /**
+   * The bands the Spacing box asks the canvas to show while the pointer or
+   * focus is on it. The box writes it, `canvas/spacing-handles.ts` paints it;
+   * not stored, and cleared when the editor stands down or the primary changes.
+   */
+  spacingPeek: SpacingPeek | null
 }
 
 type Listener = (state: EditorState, previous: EditorState) => void
@@ -232,6 +238,7 @@ const state: EditorState = {
   canvasView: false,
   spaceHold: null,
   optionSets: {},
+  spacingPeek: null,
 }
 
 const listeners = new Set<Listener>()
@@ -405,6 +412,7 @@ export function setMode(mode: EditorMode): void {
     interactive: mode === "interactive",
     annotating: mode === "annotating",
     ...(mode === "inspecting" ? {} : { hovered: null }),
+    ...(mode === "interactive" ? { spacingPeek: null } : {}),
   })
 }
 
@@ -416,7 +424,7 @@ export function setMode(mode: EditorMode): void {
  * tab opens.
  */
 export function startSpaceHold(mode: "inspecting" | "annotating"): void {
-  setState({ spaceHold: mode, interactive: true, annotating: false, hovered: null })
+  setState({ spaceHold: mode, interactive: true, annotating: false, hovered: null, spacingPeek: null })
 }
 
 /**
@@ -472,7 +480,7 @@ export function modeChanged(next: EditorState, previous: EditorState): boolean {
  * while and the element it last rested on is not news worth an outline.
  */
 export function setChromeHidden(hidden: boolean): void {
-  setState({ chromeHidden: hidden, hovered: null })
+  setState({ chromeHidden: hidden, hovered: null, spacingPeek: null })
 }
 
 /**
