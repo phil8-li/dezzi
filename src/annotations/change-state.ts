@@ -919,7 +919,13 @@ export function rowView(item: OutboxItem): RowView {
       const agent = info?.run?.agentName ?? "Your agent"
       return { state, word, detail: null, sentence: `Done. ${agent} made this change before it stopped.` }
     }
-    return { state, word, detail: null, sentence: withSummary("Done.", summary) }
+    // The agent's own line for this item, after the word ("Done: Raised the
+    // card padding."). Its summary for the whole send stays in the tooltip:
+    // the server's record does not say how many items the send carried, and
+    // one send can carry items from several pages, so a count read off this
+    // page's rows could put a shared summary on a row as if it were its own.
+    const own = (info && resultFor(item, info)?.note) || null
+    return { state, word, detail: own, sentence: withSummary("Done.", own ?? summary) }
   }
   if (state === "rejected") {
     const reason = (info && resultFor(item, info)?.note) ?? summary

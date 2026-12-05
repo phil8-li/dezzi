@@ -412,6 +412,69 @@ await check("an item with its own result takes it; one without takes the change'
   assert.equal(ui.rowView(ui.outboxItems()[1]).detail, "No token matches 20px; left as is.", "the item's own note is not its reason")
 })
 
+/** Two stored notes, sent as items 1 and 2 of one change, read back. */
+function sentPair(changeId) {
+  window.localStorage.clear()
+  ;["Tighter gap", "Bigger title"].forEach((comment) => pin(comment))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const stored = JSON.parse(window.localStorage.getItem(key))
+  stored.forEach((note, index) => Object.assign(note, { sentAt: "2026-11-25T00:00:00Z", sentIn: changeId, sentAs: index + 1 }))
+  window.localStorage.setItem(key, JSON.stringify(stored))
+  ui.resetAnnotationsForTest()
+}
+
+await check("a Done row shows the agent's own note for it after the word, in the fact slot", () => {
+  reset()
+  sentPair("chg-own")
+  ui.setChangeStateForTest({
+    id: "chg-own",
+    state: "done",
+    summary: "Tidied the pricing card.",
+    results: [{ item: 1, resolution: "applied", note: "Raised the card padding." }],
+  })
+  tab.update()
+  const [first, second] = ui.outboxItems().map((item) => ui.rowView(item))
+  assert.equal(first.detail, "Raised the card padding.")
+  assert.equal(first.sentence, "Done. Raised the card padding.")
+  assert.equal(rows()[0].querySelector(".de-ann-state-detail")?.textContent, ": Raised the card padding.")
+  // No note of its own: the send's summary is not this row's fact.
+  assert.equal(second.detail, null)
+  assert.equal(second.sentence, "Done. Tidied the pricing card.")
+  assert.equal(rows()[1].querySelector(".de-ann-state-detail"), null)
+})
+
+await check("a summary with no per-item note stays in the tooltip, even when this page shows one row of the send", () => {
+  reset()
+  window.localStorage.clear()
+  pin("Tighter gap")
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const stored = JSON.parse(window.localStorage.getItem(key))
+  // Item 3 of a send whose other items were on other pages.
+  Object.assign(stored[0], { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-pages", sentAs: 3 })
+  window.localStorage.setItem(key, JSON.stringify(stored))
+  ui.resetAnnotationsForTest()
+  ui.setChangeStateForTest({ id: "chg-pages", state: "done", summary: "Fixed the header on three pages." })
+  tab.update()
+  const view = ui.rowView(ui.outboxItems()[0])
+  assert.equal(view.detail, null, "a summary shared by the send became one row's fact")
+  assert.equal(view.sentence, "Done. Fixed the header on three pages.")
+})
+
+await check("a Done row whose run then stopped keeps no fact, even with its own note", () => {
+  reset()
+  sentPair("chg-cut")
+  ui.setChangeStateForTest({
+    id: "chg-cut",
+    state: "done",
+    results: [{ item: 1, resolution: "applied", note: "Raised the card padding." }],
+    run: { id: "run_cut", agentId: "cloudcode", agentName: "CloudCode", state: "stopped", files: [], permissions: [], undo: "none" },
+  })
+  const view = ui.rowView(ui.outboxItems()[0])
+  assert.equal(view.word, "Done")
+  assert.equal(view.detail, null)
+  assert.equal(view.sentence, "Done. CloudCode made this change before it stopped.")
+})
+
 console.log("\nOne toast when a change settles")
 
 await check("done: one info toast that quotes the summary, cut near 140 characters; none for sent → working", async () => {
