@@ -19,6 +19,7 @@ import { subscribe } from "../../core/store"
 import { icon } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import { mountChrome } from "../../core/top-layer"
+import { MIXED } from "./multi"
 
 /** What the leading 16px slot draws. `none` keeps the name column aligned. */
 export type TokenPreview =
@@ -205,6 +206,9 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
   const selected = options.choices.find((choice) => choice.id === options.selectedId) ?? null
   const match = selected ? null : options.choices.find((choice) => choice.id === options.matchId) ?? null
   const named = selected ?? match
+  // A dash or "Mixed" is not a value, so only those stay muted. A raw value is
+  // the element's real state, and grey made it read as a placeholder.
+  const unset = options.fallback.text === "—" || options.fallback.text === MIXED
   const field = el(
     "button",
     {
@@ -236,7 +240,7 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
             ? "de-token-field-name"
             : match
               ? "de-token-field-name de-token-field-name--match"
-              : "de-token-field-name de-token-field-name--plain",
+              : `de-token-field-name de-token-field-name--plain${unset ? " de-token-field-name--unset" : ""}`,
           title: selected
             ? selected.name
             : match
