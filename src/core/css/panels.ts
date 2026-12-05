@@ -898,6 +898,13 @@ html.designlayer-chrome-hidden .de-separator {
   color: ${t.color.text};
 }
 .de-field--scrubbing { border-color: ${t.color.accent}; }
+/* One shake when typed text is refused (\`refused\` in field.ts): transform only, run once. */
+@keyframes de-field-reject {
+  28.57% { transform: translateX(${t.space.xs}px); }
+  57.14% { transform: translateX(-${t.space.xs}px); }
+  78.57% { transform: translateX(${t.space["2xs"]}px); }
+}
+.de-field[data-de-rejected] { animation: de-field-reject ${t.duration.reveal} ${t.easeReveal}; }
 .de-field input {
   flex: 1; min-width: 0; width: 100%;
   padding: 0 ${t.space["2xs"]}px 0 0;
