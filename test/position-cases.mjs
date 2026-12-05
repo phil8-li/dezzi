@@ -655,6 +655,40 @@ check("an absolute badge with right and top inline shows R and T", () => {
   assert.deepEqual(offsetLetters(shadowed.render()), ["R", "T"], "inset-shadow-* anchored a side")
 })
 
+check("with the rulers on, no Position number is a window coordinate the rulers would contradict", () => {
+  // The rulers read page coordinates (0 at the page's top-left, after the
+  // panel, the ruler and the scroll); a window coordinate beside them gave two
+  // answers to one question ("X 60" beside a band at 40). The tab shows none:
+  // an element in flow has no X and Y, and an absolute one edits its own CSS
+  // offsets, which no inset or scroll changes.
+  const root = window.document.documentElement
+  root.style.setProperty("--de-left", "260px")
+  root.style.setProperty("--de-top", "20px")
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 500 })
+  const client = { x: 300, y: 100, left: 300, top: 100, right: 344, bottom: 120, width: 44, height: 20 }
+  try {
+    const inFlow = scene({ parent: { display: "flex", flexDirection: "row" } })
+    inFlow.element.getBoundingClientRect = () => client
+    inFlow.render()
+    assert.equal(inFlow.row("position.xy"), null, "an element in a flex row reads X and Y")
+    assert.equal(inFlow.node().querySelector('[data-de-field^="position.x"], [data-de-field^="position.y"]'), null)
+
+    const view = badge({ left: "12px", top: "4px" }, { left: "12px", top: "4px", right: "auto", bottom: "auto" })
+    view.element.getBoundingClientRect = () => client
+    view.render()
+    assert.deepEqual(offsetLetters(view), ["L", "T"])
+    const values = [...view.node().querySelectorAll("input")].map((input) => input.value)
+    assert.deepEqual(values.slice(0, 2), ["12", "4"], `the offsets are not the element's CSS: ${values}`)
+    for (const coordinate of ["300", "100", "40", "600", "580"]) {
+      assert.equal(values.includes(coordinate), false, `a field reads ${coordinate}, a window or page coordinate`)
+    }
+  } finally {
+    root.style.removeProperty("--de-left")
+    root.style.removeProperty("--de-top")
+    delete window.scrollY
+  }
+})
+
 check("with nothing authored the nearer edges are chosen", () => {
   const view = badge()
   const box = { offsetLeft: 300, offsetTop: 10, offsetWidth: 44, offsetHeight: 20 }
