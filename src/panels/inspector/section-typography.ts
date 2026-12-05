@@ -6,8 +6,12 @@
  *
  * Rows follow Figma's Typography section: family; weight and size; line height
  * and letter spacing; alignment with a type settings toggle that opens
- * justify, decoration and case under it. The text color is not here: as in
- * Figma, it is the element's Fill.
+ * decoration and case under it. The text color is not here: as in Figma, it is
+ * the element's Fill.
+ *
+ * Alignment is `text-align`, one rail with its four keywords. Figma's vertical
+ * text alignment has no CSS property on a block, and on flex or grid text it
+ * wrote what the Auto layout pad on the same element writes, so it is not here.
  *
  * `Text style` sits at the top because it sets the four values below it.
  */
@@ -15,7 +19,6 @@
 import { el, round } from "../../core/dom"
 import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
-import { TIP_ATTR } from "../../core/tooltip"
 import {
   disclosure,
   iconSegmented,
@@ -55,43 +58,20 @@ interface Choice {
 
 /*
  * Named apart from the object-align glyphs in `section-position.ts`: those move
- * a box inside its parent, these set a paragraph's rag. Justify lives behind
- * the type settings toggle, where Figma keeps it.
+ * a box inside its parent, these set a paragraph's rag. Justify is the fourth
+ * keyword of the same property, so it sits on the same rail.
  */
 const HORIZONTAL: Choice[] = [
   { value: "left", label: "Align text left", glyph: "TextAlignLeft" },
   { value: "center", label: "Align text center", glyph: "TextAlignCenter" },
   { value: "right", label: "Align text right", glyph: "TextAlignRight" },
+  { value: "justify", label: "Justify text", glyph: "TextAlignJustify" },
 ]
-
-/*
- * Flex/grid placement keywords rather than "top", because the property this
- * rail writes is chosen at render time (see `verticalAxis`) and both
- * candidates take these three words.
- */
-const VERTICAL: Choice[] = [
-  { value: "flex-start", label: "Align text top", glyph: "TextAlignTop" },
-  { value: "center", label: "Align text middle", glyph: "TextAlignMiddle" },
-  { value: "flex-end", label: "Align text bottom", glyph: "TextAlignBottom" },
-]
-
-/** Hangs a reason on a control as its tooltip and accessible description. */
-function explained(node: HTMLElement, reason: string | null): HTMLElement {
-  if (!reason) return node
-  node.setAttribute(TIP_ATTR, reason)
-  node.setAttribute("aria-description", reason)
-  return node
-}
 
 /** A typed mark for a cell with no drawn glyph, the way Figma draws `AG`/`ag`. */
 function mark(text: string): HTMLElement {
   return el("span", { class: "de-type-mark", "aria-hidden": "true" }, [text])
 }
-
-const JUSTIFY: Choice[] = [
-  { value: "off", label: "Don't justify", glyph: "Minus" },
-  { value: "justify", label: "Justify text", glyph: "TextAlignJustify" },
-]
 
 const DECORATION: Choice[] = [
   { value: "none", label: "No decoration", glyph: "Minus" },
@@ -105,45 +85,6 @@ const CASE: Choice[] = [
   { value: "lowercase", label: "Lowercase", glyph: () => mark("ag") },
   { value: "capitalize", label: "Capitalize", glyph: () => mark("Ag") },
 ]
-
-/** Computed placement collapsed onto the three values the rail can show. */
-function railPlace(value: string): string | null {
-  if (value === "center") return "center"
-  if (value === "flex-end" || value === "end") return "flex-end"
-  // `normal` and `stretch` are the untouched defaults, and both leave the first
-  // line against the top edge, so the rail says top.
-  if (value === "flex-start" || value === "start" || value === "normal" || value === "stretch") {
-    return "flex-start"
-  }
-  return null
-}
-
-/**
- * The property that moves this element's text up and down, or null when there
- * is none.
- *
- * Not `vertical-align`: it does nothing on a block container. Not
- * `align-content`: `core/tailwind.ts` has no entry for it, so the agent's
- * brief could name no class swap for it. `justify-content` on a flex column and
- * `align-items` on a flex row or grid are both in the table, with
- * `flex-start`/`center`/`flex-end` mapped to utilities. Block, inline and table
- * have no writable answer, and get the rail disabled.
- */
-function verticalAxis(
-  computed: CSSStyleDeclaration
-): { property: "justify-content" | "align-items"; current: string | null } | null {
-  const display = computed.display
-  const flex = display === "flex" || display === "inline-flex"
-  const grid = display === "grid" || display === "inline-grid"
-  if (!flex && !grid) return null
-
-  // Grid's block axis is `align-items` whatever the auto-flow; only flex swaps
-  // the two axes, and only when its direction is a column.
-  const column = flex && computed.flexDirection.startsWith("column")
-  return column
-    ? { property: "justify-content", current: railPlace(computed.justifyContent) }
-    : { property: "align-items", current: railPlace(computed.alignItems) }
-}
 
 /** First family in the stack — what the user typed, not the fallback chain. */
 function primaryFamily(fontFamily: string): string {
@@ -200,33 +141,23 @@ export const typographySection: InspectorSection = (context) => {
   const letterSpacing = shared((style) => round(Number.parseFloat(style.letterSpacing)))
   const weight = shared((style) => String(Number.parseInt(style.fontWeight, 10) || 400))
   const family = shared((style) => primaryFamily(style.fontFamily))
-  const textAlign = shared((style) => (style.textAlign === "start" ? "left" : style.textAlign))
+  const textAlign = shared((style) =>
+    style.textAlign === "start" ? "left" : style.textAlign === "end" ? "right" : style.textAlign
+  )
   const decoration = shared((style) => decorationOf(style.textDecorationLine || style.textDecoration || "none"))
   const textCase = shared((style) => style.textTransform || "none")
-  const vertical = verticalAxis(computed)
-  const verticalPlace = vertical ? shared((style) => verticalAxis(style)?.current ?? null) : null
   const typeSettings = disclosure(TYPE_SETTINGS_EXPANDER)
   const settingsOpen = typeSettings.open
 
-  /**
-   * One rail, built from a `Choice[]`. `enabled` blanks the value as well as
-   * disabling the cells: a chip on a dead rail would claim a state.
-   */
-  const rail = (
-    label: string,
-    value: string | null,
-    choices: Choice[],
-    onCommit: (next: string) => void,
-    enabled = true
-  ) =>
+  /** One rail, built from a `Choice[]`. */
+  const rail = (label: string, value: string | null, choices: Choice[], onCommit: (next: string) => void) =>
     iconSegmented({
       label,
-      value: enabled ? value ?? "" : "",
+      value: value ?? "",
       options: choices.map((choice) => ({
         value: choice.value,
         label: choice.label,
         glyph: typeof choice.glyph === "string" ? icon(choice.glyph, tokens.icon.action) : choice.glyph(),
-        disabled: !enabled,
       })),
       onCommit,
     })
@@ -257,15 +188,6 @@ export const typographySection: InspectorSection = (context) => {
 
   const settings = settingsOpen
     ? [
-        propRow({
-          id: "type.justify",
-          caption: "Justify",
-          cells: [
-            rail("Justify", textAlign === null ? null : textAlign === "justify" ? "justify" : "off", JUSTIFY, (value) =>
-              commit("text-align")(value === "justify" ? "justify" : "left")
-            ),
-          ],
-        }),
         propRow({
           id: "type.decoration",
           caption: "Decoration",
@@ -352,23 +274,7 @@ export const typographySection: InspectorSection = (context) => {
     propRow({
       id: "type.alignment",
       caption: "Alignment",
-      cells: [
-        rail("Text alignment", textAlign, HORIZONTAL, commit("text-align")),
-        explained(
-          rail(
-            "Vertical text alignment",
-            verticalPlace,
-            VERTICAL,
-            (value) => {
-              if (!vertical) return
-              commit(vertical.property)(value)
-            },
-            vertical !== null
-          ),
-          // Figma has no sentence here; a dead rail says why on hover instead.
-          vertical ? null : "Vertical alignment needs a flex or grid container. Add auto layout first."
-        ),
-      ],
+      cells: [rail("Text alignment", textAlign, HORIZONTAL, commit("text-align"))],
       trailing: trailingToggle({
         label: "Type settings",
         glyph: icon("Settings", tokens.icon.action),

@@ -152,14 +152,11 @@ const MAP = {
   ArrowRight: "arrow-right",
   ArrowUpToLine: "arrow-line-up",
 
-  // Text alignment: the rag, then the block against its box.
+  // Text alignment: the rag.
   TextAlignLeft: "text-align-left",
   TextAlignCenter: "text-align-center",
   TextAlignRight: "text-align-right",
   TextAlignJustify: "text-align-justify",
-  TextAlignTop: "arrow-line-up",
-  TextAlignMiddle: { from: "arrows-in-line-vertical", scale: 0.8 },
-  TextAlignBottom: "arrow-line-down",
 
   // Auto layout's flow strip. Freeform is Figma's loose shapes, not a "none" sign:
   // children keep their own placement, which is a layout too.
