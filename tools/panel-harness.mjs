@@ -84,6 +84,10 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * `--scene=pins-composer` adds the note composer opened from another surface,
  * with an agent attached, so its "⌘↵ to send now" hint shows.
  *
+ * Scootch phase: `--scene=pins-drawing` draws three drawings on the pin board
+ * with the real mouse in Notes mode and leaves the last in its composer;
+ * `--scene=pins-drawing-saved` saves it too.
+ *
  * Roadmap wave 4: `--scene=not-found` (with `--tab=Changes`) adds a note whose
  * element is gone, unsent and sent, under the states rows; the pins scenes
  * add one such pin per page (the shot waits for the canvas to settle).
@@ -601,6 +605,30 @@ async function main() {
   // A pins scene has a note whose element is gone, and the canvas marks it
   // only once the page has settled and it missed twice (about 3.5 s).
   if (scene?.startsWith("pins")) await page.waitForTimeout(4500)
+  // The drawing scenes draw with the real mouse, a sample about every 10ms
+  // as a hand moves, then type the words (and Save with Enter).
+  if (scene?.startsWith("pins-drawing")) {
+    const plan = await page.evaluate(() => window.__panelHarness.handle.drawingPlan())
+    for (const drawing of plan) {
+      for (const stroke of drawing.strokes) {
+        await page.mouse.move(...stroke[0])
+        await page.mouse.down()
+        for (const point of stroke.slice(1)) {
+          await page.mouse.move(...point)
+          await page.waitForTimeout(8)
+        }
+        await page.mouse.up()
+        await page.waitForTimeout(60)
+      }
+      await page.keyboard.type(drawing.comment)
+      if (drawing.save) await page.keyboard.press("Enter")
+      await page.waitForTimeout(120)
+    }
+    // Off the page, so no hover outline is in the picture.
+    await page.mouse.move(1090, 890)
+    await page.waitForTimeout(300)
+    console.log(`Drew      ${plan.length} drawings`)
+  }
 
   for (const theme of THEMES) {
     await page.evaluate((next) => window.__panelHarness.handle.applyTheme(next), theme)
