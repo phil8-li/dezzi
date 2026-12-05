@@ -4,12 +4,12 @@
  * Each is easy to get subtly wrong in ways nothing else notices, so this pins
  * the parts a refactor could quietly invert:
  *
- *  - alignment writes on the PARENT, and which property it writes depends on
- *    the parent's flex direction — horizontal is `justify-content` on a row and
- *    `align-items` on a column. Swapping those is invisible until you try it on
- *    a column, which is exactly the case nobody clicks;
- *  - a parent that is not a flex container offers the way in rather than six
- *    controls that would do nothing;
+ *  - alignment places the ELEMENT where CSS lets it (`align-self`, and
+ *    `justify-self` in a grid) and writes the parent's `justify-content` only
+ *    for a flex line's main axis — horizontal on a row, vertical on a column.
+ *    Swapping those is invisible until you try it on a column, which is
+ *    exactly the case nobody clicks;
+ *  - a parent that is neither flex nor grid draws no row at all;
  *  - Arrange is not a row here: the keys and the canvas menu keep it;
  *  - X and Y stay a readout. The moment X becomes an `<input>` it is
  *    promising a write there is no property to make;
@@ -274,26 +274,38 @@ check("every mark is drawn, not typed, and all six are one size", () => {
   assert.equal(sizes.size, 1, `the align strip draws ${sizes.size} different sizes`)
 })
 
-check("horizontal is justify-content and vertical is align-items", () => {
-  for (const [label, property, value] of [
-    ["Align left", "justify-content", "flex-start"],
-    ["Align horizontal centers", "justify-content", "center"],
-    ["Align right", "justify-content", "flex-end"],
-    ["Align top", "align-items", "flex-start"],
-    ["Align vertical centers", "align-items", "center"],
-    ["Align bottom", "align-items", "flex-end"],
+/*
+ * "Align top" on one child wrote the parent's align-items and moved every
+ * sibling. CSS has align-self for the cross axis, so the child places itself;
+ * only the main axis, where a flex run has no per-child place, stays the
+ * parent's justify-content.
+ */
+check("Align top on one child of a flex row writes align-self on the child and nothing on the parent", () => {
+  for (const [label, value] of [
+    ["Align top", "flex-start"],
+    ["Align vertical centers", "center"],
+    ["Align bottom", "flex-end"],
   ]) {
     const view = scene().press(label)
-    assert.deepEqual(lastWrite(view).styles, [{ property, value }], label)
+    assert.equal(view.writes.length, 1, `${label} wrote more than once`)
+    assert.equal(lastWrite(view).target, view.element, `${label} did not land on the child`)
+    assert.deepEqual(lastWrite(view).styles, [{ property: "align-self", value }], label)
   }
 })
 
-check("the write lands on the parent, never on the selection", () => {
-  const view = scene().press("Align right")
-  assert.equal(lastWrite(view).target, view.parent)
+check("Align left on one child writes the parent's justify-content", () => {
+  for (const [label, value] of [
+    ["Align left", "flex-start"],
+    ["Align horizontal centers", "center"],
+    ["Align right", "flex-end"],
+  ]) {
+    const view = scene().press(label)
+    assert.equal(lastWrite(view).target, view.parent, `${label} did not land on the parent`)
+    assert.deepEqual(lastWrite(view).styles, [{ property: "justify-content", value }], label)
+  }
 })
 
-check("the pressed mark is read back off the parent's computed style", () => {
+check("the pressed marks read the child's align-self, else the parent's align-items", () => {
   const view = scene({ parent: { display: "flex", flexDirection: "row", justifyContent: "center" } })
   assert.equal(view.button("Align horizontal centers").getAttribute("aria-pressed"), "true")
   assert.equal(view.button("Align left").getAttribute("aria-pressed"), "false")
@@ -302,19 +314,27 @@ check("the pressed mark is read back off the parent's computed style", () => {
   // at the start — so the vertical triple is not blank, it reads "top".
   assert.equal(view.button("Align top").getAttribute("aria-pressed"), "true")
   assert.equal(view.button("Align bottom").getAttribute("aria-pressed"), "false")
+  const own = scene({ parent: { display: "flex", alignItems: "flex-start" }, transforms: { alignSelf: "flex-end" } })
+  assert.equal(own.button("Align bottom").getAttribute("aria-pressed"), "true", "the child's own align-self lost")
+  assert.equal(own.button("Align top").getAttribute("aria-pressed"), "false")
+  const stretched = scene({ parent: { display: "flex", alignItems: "flex-start" }, transforms: { alignSelf: "stretch" } })
+  for (const label of ["Align top", "Align vertical centers", "Align bottom"]) {
+    assert.equal(stretched.button(label).getAttribute("aria-pressed"), "false", `stretch pressed ${label}`)
+  }
 })
 
 console.log("\nAlign, on a column parent")
 
-check("the axes swap properties, because the main axis has", () => {
-  for (const [label, property, value] of [
-    ["Align left", "align-items", "flex-start"],
-    ["Align right", "align-items", "flex-end"],
-    ["Align top", "justify-content", "flex-start"],
-    ["Align bottom", "justify-content", "flex-end"],
+check("the axes swap: left and right align the child, top and bottom move the run", () => {
+  for (const [label, property, value, onChild] of [
+    ["Align left", "align-self", "flex-start", true],
+    ["Align right", "align-self", "flex-end", true],
+    ["Align top", "justify-content", "flex-start", false],
+    ["Align bottom", "justify-content", "flex-end", false],
   ]) {
     const view = scene({ parent: { display: "flex", flexDirection: "column" } }).press(label)
     assert.deepEqual(lastWrite(view).styles, [{ property, value }], label)
+    assert.equal(lastWrite(view).target, onChild ? view.element : view.parent, label)
   }
 })
 
@@ -323,30 +343,72 @@ check("a column parent reads its pressed state off align-items for horizontal", 
   assert.equal(view.button("Align horizontal centers").getAttribute("aria-pressed"), "true")
 })
 
-console.log("\nAlign, with nothing to align in")
+console.log("\nAlign, in a grid")
 
-check("a parent that is not flex offers the way in instead of six dead marks", () => {
-  const view = scene({ parent: { display: "block" } })
-  assert.equal(view.strip("Align"), null)
-  assert.equal(view.button("Distribute horizontally"), null)
-  // The reason is the button's tooltip and description, not a sentence under it.
-  const button = view.button("Make parent auto layout")
-  assert.match(button.getAttribute("aria-description"), /<div> is not a flex container/)
-  assert.match(button.getAttribute("data-de-tip"), /is not a flex container/)
-  assert.equal(view.node().querySelector(".de-hint"), null)
-  view.press("Make parent auto layout")
-  assert.deepEqual(lastWrite(view).styles, [{ property: "display", value: "flex" }])
-  assert.equal(lastWrite(view).target, view.parent)
+check("a child of a grid writes justify-self and align-self on itself", () => {
+  const grid = { display: "grid", justifyItems: "normal", alignItems: "normal" }
+  const across = scene({ parent: grid }).press("Align horizontal centers")
+  assert.equal(lastWrite(across).target, across.element)
+  assert.deepEqual(lastWrite(across).styles, [{ property: "justify-self", value: "center" }])
+  const down = scene({ parent: grid }).press("Align bottom")
+  assert.equal(lastWrite(down).target, down.element)
+  assert.deepEqual(lastWrite(down).styles, [{ property: "align-self", value: "end" }])
+  assert.equal(scene({ parent: { display: "inline-grid" } }).strip("Align") !== null, true, "inline-grid draws no row")
 })
 
-check("the row says it acts on every child in its tooltips, not in a sentence", () => {
+check("a grid child reads its own place, else the grid's items, and a stretch presses none", () => {
+  const centred = scene({ parent: { display: "grid", justifyItems: "center", alignItems: "normal" } })
+  assert.equal(centred.button("Align horizontal centers").getAttribute("aria-pressed"), "true")
+  for (const label of ["Align top", "Align vertical centers", "Align bottom"]) {
+    assert.equal(centred.button(label).getAttribute("aria-pressed"), "false", `a stretching grid pressed ${label}`)
+  }
+  const own = scene({ parent: { display: "grid" }, transforms: { justifySelf: "end", alignSelf: "start" } })
+  assert.equal(own.button("Align right").getAttribute("aria-pressed"), "true")
+  assert.equal(own.button("Align top").getAttribute("aria-pressed"), "true")
+  assert.equal(own.strip("Align").getAttribute("aria-description"), "Aligns this element in its grid cell.")
+})
+
+console.log("\nAlign, with nothing to align in")
+
+check("a block parent draws no Alignment row and no Make parent auto layout", () => {
+  const view = scene({ parent: { display: "block" } })
+  assert.equal(view.row("position.align"), null)
+  assert.equal(view.strip("Align"), null)
+  assert.equal(view.button("Make parent auto layout"), null)
+  assert.equal(view.button("Align top"), null, "a disabled align button is still drawn")
+  assert.doesNotMatch(view.text(), /is not a flex container/)
+})
+
+// "Make parent auto layout" left with the dead row; the parent is one key away.
+check("the parent still takes auto layout from the keys: ⇧Enter, then ⇧A", () => {
+  const command = (name) => inspector.SHORTCUTS.find((entry) => entry.command === name)
+  assert.ok(command("select.parent"), "no key selects the parent")
+  assert.match(command("select.parent").figma, /⇧Enter/)
+  assert.deepEqual(command("layout.auto.add").chord, { key: "a", shift: true })
+})
+
+check("an absolute child of a flex parent draws no Alignment row", () => {
+  for (const position of ["absolute", "fixed"]) {
+    const view = scene({ transforms: { position } })
+    assert.equal(view.row("position.align"), null, `a ${position} child drew an Alignment row`)
+  }
+  assert.ok(scene({ transforms: { position: "relative" } }).row("position.align"), "a relative child lost its row")
+})
+
+check("the row says which triple moves every child in its tooltips, not in a sentence", () => {
   const view = scene()
-  assert.doesNotMatch(view.text(), /Aligns all children/)
+  const detail = "Top, middle and bottom align this element; left, center and right move every child of <div>."
+  assert.doesNotMatch(view.text(), /move every child/)
   assert.equal(view.node().querySelector(".de-hint"), null)
-  assert.equal(view.strip("Align").getAttribute("aria-description"), "Aligns all children of <div>.")
-  assert.equal(view.button("Align left").getAttribute("data-de-tip"), "Align left. Aligns all children of <div>.")
+  assert.equal(view.strip("Align").getAttribute("aria-description"), detail)
+  assert.equal(view.button("Align left").getAttribute("data-de-tip"), `Align left. ${detail}`)
   // The name stays the name: the description is extra, not a replacement.
   assert.equal(view.button("Align left").getAttribute("aria-label"), "Align left")
+  const column = scene({ parent: { display: "flex", flexDirection: "column" } })
+  assert.equal(
+    column.strip("Align").getAttribute("aria-description"),
+    "Left, center and right align this element; top, middle and bottom move every child of <div>."
+  )
 })
 
 check("the six marks are one captioned row on the panel grid", () => {

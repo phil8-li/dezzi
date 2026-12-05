@@ -60,10 +60,20 @@ const KEYWORDS: Record<string, Record<string, string>> = {
   "align-self": {
     auto: "self-auto",
     "flex-start": "self-start",
+    start: "self-start",
     center: "self-center",
     "flex-end": "self-end",
+    end: "self-end",
     stretch: "self-stretch",
     baseline: "self-baseline",
+  },
+  // A grid child's place across its cell, which the inspector's align row writes.
+  "justify-self": {
+    auto: "justify-self-auto",
+    start: "justify-self-start",
+    center: "justify-self-center",
+    end: "justify-self-end",
+    stretch: "justify-self-stretch",
   },
   // `Fill` in a flex row means "take the remaining space", which is `flex-1`.
   // Without this the only translatable fallback is `width: 100%`, which is

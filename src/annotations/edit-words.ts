@@ -96,6 +96,7 @@ const NAMES: Record<string, string> = {
   "flex-basis": "base size",
   flex: "flex sizing",
   "align-self": "alignment in its parent",
+  "justify-self": "alignment in its grid cell",
   "grid-template-columns": "grid columns",
   "grid-template-rows": "grid rows",
   "object-fit": "image fit",

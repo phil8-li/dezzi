@@ -164,5 +164,22 @@ check("a stylesheet rule never turns a non-colour class into a colour", () => {
   assert.equal(ui.propertyForClass("text-lg"), "font-size")
 })
 
+console.log("\nA child's own place in a flex line or a grid cell")
+
+// The Design tab's align row writes these on the selected element itself.
+check("`justify-self: center` maps to `justify-self-center`", () => {
+  const update = ui.toClassUpdate("justify-self", "center")
+  assert.equal(update.tailwindToken, "justify-self-center")
+  assert.equal(new RegExp(update.classPattern).test("justify-self-end"), true, "an old justify-self class stays")
+  assert.equal(new RegExp(update.classPattern).test("justify-center"), false, "it would take justify-content's class")
+  assert.equal(ui.propertyForClass("justify-self-start"), "justify-self")
+})
+
+check("`align-self: start` maps to `self-start`, as `flex-start` does", () => {
+  assert.equal(ui.toClassUpdate("align-self", "start").tailwindToken, "self-start")
+  assert.equal(ui.toClassUpdate("align-self", "end").tailwindToken, "self-end")
+  assert.equal(ui.toClassUpdate("align-self", "flex-start").tailwindToken, "self-start")
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
