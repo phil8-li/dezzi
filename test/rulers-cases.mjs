@@ -806,6 +806,48 @@ await check("moved and resized elements snap to the guides on screen", async () 
 })
 
 /*
+ * Where two wave-3 fixes meet: a guide on an element's edge, and an absolutely
+ * positioned element that now moves by its offsets (`canvas/transform.ts`). The
+ * snap still decides the shift, and the release writes that snapped shift to
+ * `left`, not to a transform the Position row does not read. The real canvas
+ * lane runs here: the press-to-select, the transform and the snapping.
+ */
+await check("an absolutely positioned element dragged onto a guide snaps to it and writes its offsets, not a transform", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"x","at":480}]')
+  await reread()
+  const flat = globalThis.DOMMatrixReadOnly
+  // The release compares the preview's translate with the start's to know the element moved.
+  globalThis.DOMMatrixReadOnly = class {
+    constructor(source = "") {
+      const found = /translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/.exec(source)
+      this.m41 = found ? Number(found[1]) : 0
+      this.m42 = found ? Number(found[2]) : 0
+    }
+  }
+  card.style.cssText = "position: absolute; left: 120px; top: 340px"
+  try {
+    // Scoped to the app, so the press resolves to the card itself, as a press on a selected layer does.
+    editor.setState({ scope: window.document.getElementById("app") })
+    await selectCard()
+    assert.deepEqual(editor.guideLines(), { x: [500], y: [] })
+    // The right edge (page 320) travels 157px, to 3px short of the guide at page 480.
+    pointer("pointerdown", card, 200, 400)
+    pointer("pointermove", window, 357, 400)
+    assert.equal(card.style.transform, "translate(160px, 0px)", "the preview did not snap to the guide")
+    pointer("pointerup", window, 357, 400, 0)
+    assert.equal(card.style.left, "280px", "the release did not write the snapped shift to left (120 + 160)")
+    assert.equal(card.style.top, "340px", "the axis the drag did not move was written")
+    assert.equal(card.style.transform, "", "the move went into a transform")
+  } finally {
+    globalThis.DOMMatrixReadOnly = flat
+    card.style.cssText = ""
+    editor.setState({ selection: [], scope: null, rulers: false })
+    window.localStorage.removeItem(KEY)
+    await frames()
+  }
+})
+
+/*
  * The palette crossfades on <html> for `reveal` when the theme flips. Colors
  * read once, at the first frame of that fade, kept the dark theme's ink on the
  * light ground; they are read on every frame until the fade is over, then the
