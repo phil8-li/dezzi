@@ -305,6 +305,14 @@ check("SKILL.md points at design-options.md, which is in the package", () => {
   assert.match(fs.readFileSync(SKILL_FILE, "utf8"), /design options or controls, read design-options\.md beside this file/)
 })
 
+// The plan reviews cut an applied item with a note from the resolve example:
+// the skill asks for exceptions only, so Done rows stay short.
+check("SKILL.md still lists only the exceptions in items", () => {
+  const text = fs.readFileSync(SKILL_FILE, "utf8")
+  assert.match(text, /list\s+only the exceptions in `items`/)
+  assert.doesNotMatch(text, /"resolution": "applied", "note"/, "no applied item carries a note in the example")
+})
+
 check("design-options.md names the global and exactly the store members inventory.ts reads", () => {
   const source = fs.readFileSync(path.join(ROOT, "src", "options", "inventory.ts"), "utf8")
   const global = source.match(/const DEFAULT_CONTROLS_GLOBAL = "([^"]+)"/)[1]
@@ -363,6 +371,11 @@ check("the README setup prompt names this repository's clone address, MCP URL, t
   assert.match(section, /installs a LaunchAgent/, "the sentence before the prompt says the Mac step installs a LaunchAgent")
   assert.match(prompt, /install\.mjs\. It installs a LaunchAgent/, "the Mac step says what it installs")
   assert.match(prompt, /Tell me: "[^"]+Send to agent\."/, "the prompt ends with the sentence the agent says")
+  // install.mjs points the LaunchAgent at its own checkout and closes an open app window.
+  assert.match(prompt, /already have a DesignLayer checkout, use it/, "step 1 reuses an existing checkout")
+  assert.match(prompt, /already in my Dock, skip this step/, "step 4 is skipped when DesignLayer is installed")
+  assert.match(prompt, /If it fails, show me its last lines/, "step 4 has a failure path")
+  assert.doesNotMatch(prompt, /AGENTS\.md, CLAUDE\.md/, "step 3 keeps a home-folder path out of a shared instructions file")
 })
 
 /*
@@ -403,21 +416,47 @@ async function exampleCases() {
     assert.equal(read.available, true, `the inventory lists the example: ${read.reason ?? ""}`)
     const controls = read.sections.flatMap(function all(section) { return [...section.controls, ...section.folders.flatMap(all)] })
     const byPath = Object.fromEntries(controls.map((control) => [control.path, control]))
-    assert.deepEqual(Object.keys(byPath).sort(), Object.keys(example.DESIGN_DEFAULTS).sort(), "every default is listed")
+    const defaultPaths = Object.entries(example.DESIGN_DEFAULTS).flatMap(([folder, keys]) => Object.keys(keys).map((key) => `${folder}.${key}`))
+    assert.deepEqual(Object.keys(byPath).sort(), defaultPaths.sort(), "every default is listed")
     assert.deepEqual(byPath["Card glow.blur"].bounds, { min: 0, max: 40, step: 1 }, "the number has a slider's bounds")
     assert.deepEqual(byPath["Card.density"].variants, ["Compact", "Comfortable"], "the density is a choice")
     let heard = 0
     published[0].useStore.subscribe(() => { heard += 1 })
     assert.equal(inventory.setControlValue("Card glow.blur", 20), true)
     assert.equal(heard, 1, "a write calls the listener")
-    assert.equal(example.useDesignOption("Card glow.blur"), 20, "the hook reads the written value")
-    assert.equal(example.DESIGN_DEFAULTS["Card glow.blur"], 12, "the defaults object is not changed by a write")
+    assert.equal(example.useDesignOption("Card glow", "blur"), 20, "the hook reads the written value")
+    assert.equal(example.DESIGN_DEFAULTS["Card glow"].blur, 12, "the defaults object is not changed by a write")
     await loadExample("\nexport const reloaded = true\n")
     const after = dom.window.__DESIGNLAYER_CONTROLS__
     assert.ok(after.length === 1 && after[0] !== published[0], "a hot reload replaces the store rather than listing it twice")
   } finally {
     for (const key of Object.keys(globals)) delete globalThis[key]
   }
+  await applyToCodeCase(code)
+}
+
+/*
+ * Apply to code writes `group.key` into a nested group object. A flat literal
+ * with dotted keys read as missing and gained a second copy on write, so the
+ * example keeps one object per folder.
+ */
+async function applyToCodeCase(code) {
+  const { resolveConfig } = await import("../config.mjs")
+  const { createControlDefaults } = await import("../server/control-defaults.mjs")
+  const dir = fs.mkdtempSync(path.join(HOME, "options-"))
+  const file = path.join(dir, "designlayer-options.ts")
+  fs.writeFileSync(file, code)
+  const config = resolveConfig({
+    projectRoot: dir,
+    source: { roots: [dir], extensions: [".ts"] },
+    controls: { leva: { storeGlobal: "__STORE", sourceDefaults: { file, exportName: "DESIGN_DEFAULTS" }, bindings: [] } },
+  }, { cwd: dir })
+  const defaults = createControlDefaults(config)
+  assert.deepEqual(await defaults.read("Card glow", "blur"), { configured: true, exists: true, value: 12 }, "Apply to code reads the example's default")
+  await defaults.write("Card glow", "blur", 20)
+  const written = fs.readFileSync(file, "utf8")
+  assert.match(written, /"Card glow": \{ on: true, blur: 20, color/, "Apply to code changes the default in place")
+  assert.equal(written.split('"Card glow"').length, code.split('"Card glow"').length, "no second Card glow entry")
 }
 
 try {
