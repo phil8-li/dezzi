@@ -414,7 +414,7 @@ function colorStemOf(cls: string): { stem: string; property: string; declares: s
 
 /*
  * What the page's own stylesheets say a class sets: base utility -> the
- * properties its rules declare. Rebuilt when the sheet count changes or after
+ * properties its rules declare. Rebuilt when the set of sheets changes or after
  * a second, because a dev server swaps sheets on every hot update and this is
  * asked once per class while a brief is written.
  *
@@ -426,8 +426,7 @@ function colorStemOf(cls: string): { stem: string; property: string; declares: s
  */
 let declaredIndex: Map<string, Set<string>> | null = null
 let declaredAt = 0
-let declaredSheets = -1
-let declaredDocument: Document | null = null
+let declaredSheets: StyleSheet[] = []
 
 interface StyleRuleEntry {
   selector: string
@@ -579,7 +578,10 @@ function refreshIndex(): boolean {
   if (typeof document === "undefined" || !document.styleSheets) return false
   const sheets = document.styleSheets
   const now = Date.now()
-  if (!declaredIndex || document !== declaredDocument || sheets.length !== declaredSheets || now - declaredAt > 1000) {
+  // The sheets themselves, not their count: a hot update that swaps one
+  // <style> for another keeps the count and changes every answer.
+  const same = sheets.length === declaredSheets.length && declaredSheets.every((sheet, index) => sheets[index] === sheet)
+  if (!declaredIndex || !same || now - declaredAt > 1000) {
     const index = new Map<string, Set<string>>()
     ruleBuckets = new Map()
     ruleOrder = 0
@@ -593,8 +595,7 @@ function refreshIndex(): boolean {
     }
     declaredIndex = index
     declaredAt = now
-    declaredSheets = sheets.length
-    declaredDocument = document
+    declaredSheets = Array.from(sheets)
   }
   return true
 }

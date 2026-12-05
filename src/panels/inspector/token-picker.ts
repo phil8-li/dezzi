@@ -68,6 +68,12 @@ interface TokenFieldOptions {
   choices: TokenChoice[]
   /** Empty when nothing is bound, or when the binding is not certain. */
   selectedId: string
+  /**
+   * A token the raw value equals but is not bound to. The closed field names it
+   * in the warning ink, and the list opens on it, active but not checked, so
+   * Enter binds it.
+   */
+  matchId?: string
   /** The element's own value, in the plain spelling, for when nothing is bound. */
   fallback: { preview: TokenPreview; text: string }
   onCommit(id: string): void
@@ -197,6 +203,8 @@ function grouped(choices: readonly TokenChoice[]): Array<[string, TokenChoice[]]
 
 export function tokenField(options: TokenFieldOptions): HTMLElement {
   const selected = options.choices.find((choice) => choice.id === options.selectedId) ?? null
+  const match = selected ? null : options.choices.find((choice) => choice.id === options.matchId) ?? null
+  const named = selected ?? match
   const field = el(
     "button",
     {
@@ -204,11 +212,11 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
       type: "button",
       "aria-haspopup": "listbox",
       "aria-expanded": "false",
-      "aria-label": `${options.title} token`,
+      "aria-label": match ? `${options.title} token, equal to ${match.name}, not bound` : `${options.title} token`,
       "data-de-field": options.id,
     },
     [
-      options.hidePreview ? null : previewNode(selected ? selected.preview : options.fallback.preview),
+      options.hidePreview ? null : previewNode(named ? named.preview : options.fallback.preview),
       /*
        * The bound token's full path in `title`, because the field shows it in
        * full and then clips it.
@@ -224,10 +232,18 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
       el(
         "span",
         {
-          class: selected ? "de-token-field-name" : "de-token-field-name de-token-field-name--plain",
-          title: selected ? selected.name : options.fallback.text,
+          class: selected
+            ? "de-token-field-name"
+            : match
+              ? "de-token-field-name de-token-field-name--match"
+              : "de-token-field-name de-token-field-name--plain",
+          title: selected
+            ? selected.name
+            : match
+              ? `Equal to ${match.name}, not bound. Pick it to use the token`
+              : options.fallback.text,
         },
-        [selected ? selected.name : options.fallback.text]
+        [named ? named.name : options.fallback.text]
       ),
     ]
   )
@@ -236,13 +252,19 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
   // the outside-pointerdown handler exempts its own field on purpose.
   field.addEventListener("click", () => {
     if (open?.field === field) open.close(true)
-    else openPicker(field, options)
+    else openPicker(field, { ...options, activeId: match?.id })
   })
   return field
 }
 
-/** What the list itself needs; the closed field's own options stay with `tokenField`. */
-type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedId" | "onCommit" | "custom">
+/**
+ * What the list itself needs; the closed field's own options stay with
+ * `tokenField`. `activeId` is the row the keyboard starts on when nothing is
+ * checked: the token a raw value equals.
+ */
+type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedId" | "onCommit" | "custom"> & {
+  activeId?: string
+}
 
 /**
  * Opens the list from a control that is not a `tokenField`: the "Apply token"
@@ -450,7 +472,8 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
         ])
       )
     const chosen = visible.findIndex((choice) => choice.id === options.selectedId)
-    setActive(chosen < 0 ? 0 : chosen)
+    const equal = visible.findIndex((choice) => choice.id === options.activeId)
+    setActive(chosen >= 0 ? chosen : Math.max(equal, 0))
     /*
      * RE-ANCHOR, because filtering just changed this popover's height.
      *

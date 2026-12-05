@@ -177,6 +177,8 @@ export const KNOWN_GROUNDS = [
   [/^\.de-panel\b|^\.de-panel-body\b|^\.de-section\b/, "--de-color-bg"],
   [/^\.de-toolbar\b/, "--de-color-bg"],
   [/^\.de-app-menu\b/, "--de-color-bg-raised"],
+  // The "matches" ink sits in a field well: a token field's name, a number's digits.
+  [/^\.de-token-field-name--match\b|^\.de-field\.de-tokenbind--match\b/, "--de-color-field"],
 ]
 
 /**

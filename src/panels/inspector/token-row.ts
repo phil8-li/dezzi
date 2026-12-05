@@ -58,6 +58,7 @@
 
 import type { DesignSystemToken } from "../../core/config"
 import {
+  arbitraryLiteral,
   authoredTokenMatches,
   computedTokenMatches,
   extractCssVarNames,
@@ -133,6 +134,8 @@ interface RowSpec {
   target: Selection
   inlineValue: string
   computedValue: string
+  /** The target's computed style, read once per row and shared by every match. */
+  style: CSSStyleDeclaration
 }
 
 /**
@@ -210,6 +213,7 @@ function specFor(
     target,
     inlineValue: target.element.style.getPropertyValue(css),
     computedValue: value ?? "mixed",
+    style,
   }
 }
 
@@ -255,6 +259,10 @@ function authoredFor(spec: RowSpec): DesignSystemMatch[] {
 function matchFor(spec: RowSpec): DesignSystemMatch[] {
   const authored = authoredFor(spec)
   if (authored.length) return authored
+  return computedMatches(spec, reportedValue(spec))
+}
+
+function computedMatches(spec: RowSpec, value: string): DesignSystemMatch[] {
   // One style read for the row, not one per token variable: the declaration is
   // live, and every variable on the axis is read off the same element.
   //
@@ -262,10 +270,10 @@ function matchFor(spec: RowSpec): DesignSystemMatch[] {
   // below it. Matching the host's catalog alone left an enabled library's
   // token listed as an option while the closed field, sitting on exactly its
   // value through a plain class or Angular CSS, read back as a raw colour.
-  const style = getComputedStyle(spec.target.element)
+  const style = spec.style
   return computedTokenMatches(
     spec.property,
-    reportedValue(spec),
+    value,
     activeDesignSystem(),
     (variable) => {
       const raw = style.getPropertyValue(variable).trim()
@@ -277,6 +285,67 @@ function matchFor(spec: RowSpec): DesignSystemMatch[] {
     // declare the library's variables read back as a bare hex.
     (literal) => normalizedCssValue(spec.property, literal)
   )
+}
+
+/**
+ * A value no field flags, even when a token holds it: a zero, a reset or a
+ * keyword. Otherwise every `margin: 0` on the page reads as off-system.
+ */
+const NEVER_MATCHES =
+  /^(?:(?:-?0(?:\.0+)?[a-z%]*)(?:\s+-?0(?:\.0+)?[a-z%]*)*|none|transparent|auto|normal|inherit|initial|unset|revert|revert-layer|currentcolor|#0000|#00000000|rgba\(0,\s*0,\s*0,\s*0\))$/i
+
+/**
+ * The literal that proves this value is typed in rather than taken from the
+ * system, or null when nothing proves it: an inline value, an arbitrary class
+ * (`p-[16px]`), or a stylesheet rule's value, never a `var()`. A plain
+ * utility on the axis is a doubt, not a literal.
+ */
+function rawLiteral(spec: RowSpec): string | null {
+  const inline = spec.inlineValue.trim()
+  if (inline) return inline.includes("var(") ? null : inline
+  const arbitrary = arbitraryLiteral(spec.property, Array.from(spec.target.element.classList))
+  if (arbitrary !== undefined) return arbitrary
+  const rule = ruleFor(spec)
+  return rule && !rule.value.includes("var(") ? rule.value : null
+}
+
+/**
+ * The token this raw value equals, when that is certain: Scootch's "matches".
+ *
+ * Every doubt answers null and the field keeps its old look, because a value
+ * marked off-system that is in fact bound is worse than a mark that is missing.
+ * So: no authored binding, exactly one exact computed match, a literal that
+ * proves the value is typed in, neither a zero nor a reset, and that literal
+ * itself equal to the same one token.
+ */
+function matchedToken(spec: RowSpec, found?: DesignSystemMatch[]): DesignSystemToken | null {
+  if (NO_RAW_FORM.has(spec.property)) return null
+  const literal = rawLiteral(spec)
+  if (!literal || NEVER_MATCHES.test(literal) || NEVER_MATCHES.test(reportedValue(spec).trim())) return null
+  const matches = found ?? matchFor(spec)
+  if (matches.length !== 1 || matches[0].ambiguous || matches[0].via !== "computed") return null
+  const own = computedMatches(spec, normalizedCssValue(spec.property, literal))
+  return own.length === 1 && own[0].token.id === matches[0].token.id ? matches[0].token : null
+}
+
+/** One token every selected layer matches on every axis, else null (multi-select is all or nothing). */
+function sharedMatch(
+  context: SectionContext,
+  axes: readonly DesignTokenProperty[],
+  label: string,
+  primary?: { spec: RowSpec; matches: DesignSystemMatch[] }
+): DesignSystemToken | null {
+  let found: DesignSystemToken | null = null
+  for (const entry of selectedOf(context)) {
+    for (const axis of axes) {
+      const own = primary && entry === context.selection && axis === primary.spec.property
+      const spec = own ? primary.spec : resolveSpec(context, axis, label, { target: entry, computed: computedOf(context, entry) })
+      const token = matchedToken(spec, own ? primary.matches : undefined)
+      if (!token || (found && found.id !== token.id)) return null
+      found = token
+    }
+  }
+  return found
 }
 
 /** A token's own preview, in the one shape the picker knows how to draw. */
@@ -380,15 +449,23 @@ function build(context: SectionContext, spec: RowSpec, hidePreview = false): Bui
   // so a token can never be pickable and unwritable at the same time.
   const writes = new Map(tokens.map((token) => [token.id, tokenStyleWrites(spec.property, token)]))
   const matches = matchFor(spec)
+  // A field on another element than the selection (an icon's <svg>) speaks for
+  // that one element; the selection's own fields speak for every layer.
+  const match =
+    spec.target === context.selection
+      ? sharedMatch(context, [spec.property], spec.label, { spec, matches })
+      : matchedToken(spec, matches)
   // One exact match is a binding. An alias that changes meaning across theme or
   // scope is not, and neither are two candidates, so the field falls back to the
-  // element's own value rather than naming a token it cannot vouch for.
-  const bound = matches.length === 1 && !matches[0].ambiguous ? matches[0].token.id : ""
+  // element's own value rather than naming a token it cannot vouch for. A
+  // computed match whose raw form is unknown still reads as before.
+  const bound = !match && matches.length === 1 && !matches[0].ambiguous ? matches[0].token.id : ""
   const field = tokenField({
     id: `design-system.${spec.property}`,
     title: spec.label,
     hidePreview,
     selectedId: bound,
+    matchId: match?.id,
     choices: tokens.map((token) => tokenChoice(spec, token, (writes.get(token.id) ?? []).length > 0)),
     fallback: {
       preview: valuePreview(spec),
@@ -550,16 +627,19 @@ export function fieldToken(
   if (!tokens.length) return undefined
   const writes = new Map(tokens.map((token) => [token.id, axes.flatMap((axis) => tokenStyleWrites(axis, token))]))
   const bound = authoredBinding(context, axes, label)
+  const match = bound ? null : sharedMatch(context, axes, label)
   const spec = resolveSpec(context, axes[0], label, {})
   return {
     id: `design-system.${id}`,
     bound: bound ? tokenDisplayName(bound) : null,
+    match: match ? { id: match.id, name: tokenDisplayName(match) } : undefined,
     open: (trigger, anchor) =>
       toggleTokenList(
         trigger,
         {
           title: label,
           selectedId: bound?.id ?? "",
+          activeId: match?.id,
           choices: tokens.map((token) => tokenChoice(spec, token, (writes.get(token.id) ?? []).length > 0)),
           onCommit: (picked) => {
             const token = tokens.find((entry) => entry.id === picked)

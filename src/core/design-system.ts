@@ -471,6 +471,48 @@ function scalarFromClass(stem: string, className: string, spacingScale: Record<s
   return entry ? Number(entry[0]) : null
 }
 
+/** The utility stems that set an axis, most specific first: `pt`, `py`, `p` for the top padding. */
+function utilityStems(property: DesignTokenProperty): string[] {
+  const side = /^(padding|margin)-(top|right|bottom|left)$/.exec(property)
+  if (side) {
+    const [one, axis] = ({ top: ["t", "y"], right: ["r", "x"], bottom: ["b", "y"], left: ["l", "x"] } as const)[
+      side[2] as "top" | "right" | "bottom" | "left"
+    ]
+    return [`${side[1][0]}${one}`, `${side[1][0]}${axis}`, side[1][0]]
+  }
+  const corner = /^corner-radius-(top|bottom)-(left|right)$/.exec(property)
+  if (corner) return [`rounded-${corner[1][0]}${corner[2][0]}`, `rounded-${corner[1][0]}`, `rounded-${corner[2][0]}`, "rounded"]
+  if (property === "row-gap") return ["gap-y", "gap"]
+  if (property === "column-gap") return ["gap-x", "gap"]
+  if (property === "shadow") return ["shadow"]
+  const stem = UTILITY_STEM[property]
+  return stem ? [stem] : []
+}
+
+/**
+ * The literal an arbitrary utility writes on this axis (`p-[16px]` -> `16px`).
+ *
+ * `null` when a utility sets the axis but its value is not a plain literal
+ * (`p-4`, `bg-primary`, `p-[var(--x)]`, a variant such as `md:p-4`): the class
+ * may well be the design system speaking, so nobody can say the value is
+ * hard-coded. `undefined` when no utility on the element touches the axis.
+ */
+export function arbitraryLiteral(property: DesignTokenProperty, classNames: readonly string[]): string | null | undefined {
+  const parsed = classNames.map((name) => {
+    const chain = splitVariantChain(name)
+    return { base: chain[chain.length - 1] ?? name, variant: chain.length > 1 }
+  })
+  for (const stem of utilityStems(property)) {
+    const own = parsed.filter(({ base }) => base === stem || base.startsWith(`${stem}-`))
+    if (!own.length) continue
+    const only = own.length === 1 && !own[0].variant ? own[0].base : ""
+    if (!only.startsWith(`${stem}-[`) || !only.endsWith("]")) return null
+    const value = only.slice(stem.length + 2, -1).replace(/_/g, " ")
+    return /var\(|:/.test(value) ? null : value
+  }
+  return undefined
+}
+
 function tokenVariables(token: DesignSystemToken): string[] {
   return unique([...(token.cssVar ? [token.cssVar] : []), ...Object.values(token.cssVars ?? {})])
 }
