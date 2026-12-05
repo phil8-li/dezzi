@@ -116,7 +116,13 @@ function seedStates(target) {
 
   setChangeStateForTest({ id: "chg-sent", state: "sent" })
   setChangeStateForTest({ id: "chg-working", state: "working" })
-  setChangeStateForTest({ id: "chg-done", state: "done", summary: "Swapped the shadow for the shadow-elevated token." })
+  // The agent's own note for the item, which the Done row shows after its word.
+  setChangeStateForTest({
+    id: "chg-done",
+    state: "done",
+    summary: "Swapped the shadow for the shadow-elevated token.",
+    results: [{ item: 1, resolution: "applied", note: "Replaced the hand-rolled shadow with shadow-elevated on PricingCard." }],
+  })
   setChangeStateForTest({ id: "chg-adapted", state: "done", summary: "Used pl-6, the nearest step on the spacing scale." })
   setChangeStateForTest({ id: "chg-missing", state: "done", summary: "Set rounded-2xl on the card." })
   setChangeStateForTest({
