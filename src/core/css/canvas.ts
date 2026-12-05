@@ -18,6 +18,10 @@ import { tokens as t, accentFillText } from "../tokens"
  */
 const STAND_DOWN_DELAY = "60ms"
 
+/** A ruler guide's line inside its grab strip: 4px in, then 1px, then 3px, so it lands on a whole pixel. */
+const GUIDE_LEAD = t.size.separatorHit / 2
+const GUIDE_TAIL = t.size.separatorHit - GUIDE_LEAD - t.size.hairline
+
 export const canvasCss = `/* ---------- canvas chrome ---------- */
 /*
  * No z-index here. This layer is a child of .de-root, which is the stacking
@@ -30,7 +34,13 @@ export const canvasCss = `/* ---------- canvas chrome ---------- */
 /* The rulers (shell/rulers.ts): their geometry is set inline, from the insets. */
 .de-rulers { position: fixed; inset: 0; pointer-events: none; }
 .de-ruler, .de-ruler-corner { position: absolute; display: block; pointer-events: auto; background: ${t.color.bg}; }
-.de-ruler-corner { box-shadow: inset -1px -1px ${t.color.border}; }
+.de-ruler-corner { border: 0; box-shadow: inset -1px -1px ${t.color.border}; }
+/* A guide is its 1px line inside an 8px grab strip, the line on a whole pixel. */
+.de-ruler-guide { position: absolute; box-sizing: border-box; background: ${t.color.guide} content-box; pointer-events: none; }
+.de-rulers[data-live] .de-ruler-guide { pointer-events: auto; }
+.de-ruler-guide[data-axis=y] { padding: ${GUIDE_LEAD}px 0 ${GUIDE_TAIL}px; cursor: row-resize; }
+.de-ruler-guide[data-axis=x] { padding: 0 ${GUIDE_TAIL}px 0 ${GUIDE_LEAD}px; cursor: col-resize; }
+.de-ruler-guide[data-removing] { background-color: ${t.color.textDim}; }
 /*
  * WHY GEOMETRY IS INSTANT HERE AND OPACITY IS NOT.
  *

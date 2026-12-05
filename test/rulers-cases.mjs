@@ -314,6 +314,205 @@ await check("the selection is a band on both rulers, its numbers outside it", as
   editor.setState({ rulers: false })
 })
 
+// ───────────────────────────────────────────────────────────── guides ───
+
+console.log("\nGuides")
+
+const KEY = "designlayer:guides:/"
+const card = window.document.getElementById("card")
+/** Select the card at page (120, 340), `height` tall, inside insets of 20 on the left and the top. */
+const selectCard = async (height = 80) => {
+  card.getBoundingClientRect = () => ({ x: 140, y: 360, left: 140, top: 360, right: 340, bottom: 360 + height, width: 200, height })
+  editor.setState({ selection: [] })
+  editor.setState({ selection: [{ element: card, key: "card", tagName: "div", componentName: "" }] })
+  await frames(5)
+}
+const pointer = (type, target, x, y, buttons = 1) => {
+  const event = new window.PointerEvent(type, { clientX: x, clientY: y, button: 0, buttons, pointerId: 7, bubbles: true, cancelable: true })
+  target.dispatchEvent(event)
+}
+const guideLines = () => [...window.document.querySelectorAll(".de-ruler-guide")]
+const badge = () => window.document.querySelector(".de-rulers .de-badge--measure")
+const corner = () => window.document.querySelector(".de-ruler-corner")
+const stored = () => window.localStorage.getItem(KEY)
+const onRulers = async () => {
+  editor.setState({ rulers: true, annotating: false, interactive: false })
+  scrollTo(0, 0)
+  await frames()
+}
+/** The page's list is read when the page is entered: leave it and come back, as a reload would. */
+const reread = async () => {
+  await onRulers()
+  window.history.pushState({}, "", "/elsewhere")
+  scrollTo(0, 1)
+  await frames()
+  window.history.pushState({}, "", "/")
+  scrollTo(0, 0)
+  await frames()
+}
+
+await check("a drag from the top ruler makes a horizontal guide that snaps to the selection", async () => {
+  window.localStorage.removeItem(KEY)
+  await onRulers()
+  await selectCard()
+  const [top] = canvases()
+  pointer("pointerdown", top, 300, 10)
+  const [line] = guideLines()
+  assert.ok(line, "the press made no guide")
+  assert.equal(line.getAttribute("data-axis"), "y")
+  assert.ok(line.hasAttribute("data-removing"), "a new guide over its ruler is not in the removing state")
+  pointer("pointermove", window, 300, 363)
+  assert.equal(line.hasAttribute("data-removing"), false)
+  assert.equal(badge().hidden, false, "no badge while the guide moves")
+  assert.equal(badge().textContent, "Y 340", "the guide did not snap to the selection's top edge")
+  assert.equal(badge().getAttribute("aria-hidden"), "true")
+  // Its line is the strip's 1px content box, 4px in: the strip starts 4px above the line.
+  assert.equal(line.style.top, `${360 - 4}px`)
+  pointer("pointerup", window, 300, 363, 0)
+  assert.equal(badge().hidden, true, "the badge stayed after the release")
+  assert.equal(stored(), '[{"axis":"y","at":340}]')
+})
+
+await check("the nearest of the selection's start, centre and end wins, not the first", async () => {
+  window.localStorage.removeItem(KEY)
+  await reread()
+  await selectCard(6)
+  const [top] = canvases()
+  pointer("pointerdown", top, 300, 10)
+  // 4px from the top edge (360), 1px from the centre (363), 2px from the end (366).
+  pointer("pointermove", window, 300, 364)
+  assert.equal(badge().textContent, "Y 343")
+  pointer("pointerup", window, 300, 364, 0)
+  assert.equal(stored(), '[{"axis":"y","at":343}]')
+})
+
+await check("a click on a ruler makes no guide", async () => {
+  window.localStorage.setItem(KEY, "[]")
+  await reread()
+  const [, side] = canvases()
+  pointer("pointerdown", side, 10, 300)
+  pointer("pointermove", window, 11, 301)
+  pointer("pointerup", window, 11, 301, 0)
+  assert.equal(guideLines().length, 0, "a click left a guide")
+  assert.equal(stored(), "[]", "a click wrote the page's guides")
+})
+
+await check("a vertical guide from the left ruler, and dropped back on its ruler it goes", async () => {
+  window.localStorage.removeItem(KEY)
+  await reread()
+  editor.setState({ selection: [] })
+  await frames()
+  const [, side] = canvases()
+  pointer("pointerdown", side, 10, 300)
+  pointer("pointermove", window, 220, 300)
+  assert.equal(badge().textContent, "X 200")
+  pointer("pointerup", window, 220, 300, 0)
+  assert.equal(stored(), '[{"axis":"x","at":200}]')
+  const [line] = guideLines()
+  assert.equal(line.getAttribute("data-axis"), "x")
+  pointer("pointerdown", line, 220, 300)
+  pointer("pointermove", window, 10, 300)
+  assert.ok(line.hasAttribute("data-removing"), "over its ruler the guide is not removing")
+  assert.equal(badge().textContent, "Remove")
+  pointer("pointerup", window, 10, 300, 0)
+  assert.equal(guideLines().length, 0)
+  assert.equal(stored(), "[]")
+})
+
+await check("Escape puts a moved guide back, and nothing is saved", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  await reread()
+  const [line] = guideLines()
+  assert.equal(line.style.top, `${100 + 20 - 4}px`, "the stored guide is not where it was kept")
+  pointer("pointerdown", line, 300, 120)
+  pointer("pointermove", window, 300, 200)
+  assert.equal(badge().textContent, "Y 180")
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  assert.equal(guideLines()[0].style.top, `${100 + 20 - 4}px`, "Escape left the guide where it was dragged")
+  assert.equal(badge().hidden, true)
+  assert.equal(stored(), '[{"axis":"y","at":100}]')
+  // A press that never travels changes nothing either.
+  pointer("pointerdown", guideLines()[0], 300, 120)
+  pointer("pointerup", window, 300, 121, 0)
+  assert.equal(stored(), '[{"axis":"y","at":100}]')
+})
+
+await check("guides take the pointer only in Inspect, and a ruler press does nothing outside it", async () => {
+  await onRulers()
+  assert.ok(rulers().hasAttribute("data-live"), "guides are not live in Inspect")
+  editor.setState({ annotating: true })
+  assert.equal(rulers().hasAttribute("data-live"), false, "guides take the pointer in Notes")
+  const before = guideLines().length
+  pointer("pointerdown", canvases()[0], 300, 10)
+  assert.equal(guideLines().length, before, "a press on a ruler in Notes made a guide")
+  editor.setState({ annotating: false, interactive: true })
+  assert.equal(rulers().hasAttribute("data-live"), false, "guides take the pointer in Interactive")
+  editor.setState({ interactive: false })
+  assert.ok(rulers().hasAttribute("data-live"))
+  assert.ok(editor.shellCss.includes(".de-rulers[data-live] .de-ruler-guide { pointer-events: auto; }"))
+  assert.match(editor.shellCss, /\.de-ruler-guide \{[^}]*pointer-events: none;/)
+})
+
+await check("the corner clears on a double-click or a keyboard press, and not on a click", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"x","at":40}]')
+  await reread()
+  assert.equal(guideLines().length, 2)
+  assert.equal(corner().getAttribute("aria-label"), "Clear guides")
+  assert.equal(corner().getAttribute("data-de-tip"), "Clear guides · Double-click")
+  assert.equal(corner().getAttribute("aria-disabled"), "false")
+  assert.equal(corner().tabIndex, 0)
+  corner().dispatchEvent(new window.MouseEvent("click", { detail: 1, bubbles: true }))
+  assert.equal(guideLines().length, 2, "a single click cleared the guides")
+  corner().dispatchEvent(new window.MouseEvent("dblclick", { detail: 2, bubbles: true }))
+  assert.equal(guideLines().length, 0, "a double-click did not clear")
+  assert.equal(stored(), "[]")
+  assert.equal(corner().getAttribute("aria-disabled"), "true")
+  assert.equal(corner().tabIndex, -1, "the corner is a Tab stop with nothing to clear")
+  assert.equal(corner().getAttribute("data-de-tip"), "Clear guides · Drag from a ruler to add a guide")
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  await reread()
+  corner().dispatchEvent(new window.MouseEvent("click", { detail: 0, bubbles: true }))
+  assert.equal(guideLines().length, 0, "Enter on the corner did not clear")
+})
+
+await check("guides are kept per page", async () => {
+  window.localStorage.removeItem(KEY)
+  window.history.pushState({}, "", "/a")
+  window.localStorage.setItem("designlayer:guides:/a", '[{"axis":"y","at":50}]')
+  window.localStorage.setItem("designlayer:guides:/b", "[]")
+  scrollTo(0, 0)
+  await frames()
+  assert.equal(guideLines().length, 1, "the page's own guides did not load")
+  window.history.pushState({}, "", "/b")
+  scrollTo(0, 1)
+  await frames()
+  assert.equal(guideLines().length, 0, "another page's guides showed")
+  window.history.back()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await frames()
+  assert.equal(window.location.pathname, "/a")
+  assert.equal(guideLines().length, 1, "going back did not bring the page's guides")
+  window.history.pushState({}, "", "/")
+  scrollTo(0, 0)
+  await frames()
+})
+
+await check("stored junk is dropped, and a page holds at most 100 guides", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"z","at":1},{"axis":"x","at":"NaN"},{"axis":"x","at":40},null]')
+  await reread()
+  assert.equal(guideLines().length, 1)
+  const many = Array.from({ length: 150 }, (_, index) => ({ axis: "y", at: index * 10 }))
+  window.localStorage.setItem(KEY, JSON.stringify(many))
+  await reread()
+  assert.equal(guideLines().length, 100)
+  pointer("pointerdown", canvases()[0], 300, 10)
+  assert.equal(guideLines().length, 100, "a 101st guide was made")
+  pointer("pointerup", window, 300, 10, 0)
+  window.localStorage.removeItem(KEY)
+  editor.setState({ rulers: false })
+  await frames()
+})
+
 await check("the rulers' ink is readable on their ground in both themes", async () => {
   const { parseColor, ratio, over, themeBlock } = await import("../tools/contrast.mjs")
   for (const [name, selector] of [

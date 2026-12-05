@@ -152,6 +152,8 @@ const context = editor.createContext(bridge, shell.slots)
 editor.installToolbar(context)
 editor.installLeftPanel(context)
 editor.installInspector(context)
+// One guide on the page, so the rulers' corner is a Tab stop to sweep.
+window.localStorage.setItem("designlayer:guides:/", '[{"axis":"y","at":100}]')
 editor.installRulers(context)
 editor.installShortcuts(context)
 
@@ -387,6 +389,8 @@ await check("hidden, the rulers go and give their room back; shown, they return"
   editor.setState({ chromeHidden: false })
   const rulers = window.document.querySelector(".de-rulers")
   assert.ok(rulers && !undrawn(rulers), "the rulers are not up, so the hidden case proves nothing")
+  assert.ok(tabStops().some((node) => node.matches(".de-ruler-corner")), "the rulers' corner is not a Tab stop with a guide to clear")
+  assert.ok(pointerTargets().some((node) => node.matches(".de-ruler")), "the rulers take no pointer while shown")
   assert.equal(window.document.documentElement.style.getPropertyValue("--de-top"), "20px")
   editor.setState({ chromeHidden: true })
   const gone = undrawn(rulers)

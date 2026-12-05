@@ -16,7 +16,8 @@ import { boxOf, type Axis, type Box } from "./measure"
 import { isAltDown } from "./modifiers"
 import { onDragEnd, onDragStart, onDragUpdate } from "./transform"
 
-const THRESHOLD = 5
+/** How close a moved edge, or a ruler guide in hand, comes before it snaps. */
+export const SNAP_THRESHOLD = 5
 
 /** A line to snap to: `value` on its own axis, spanning `from`..`to` on the other. */
 interface Guide {
@@ -91,7 +92,7 @@ function alignSnap(edges: Array<number | null>, guides: Guide[]): AlignSnap | nu
     if (position === null) continue
     for (const guide of guides) {
       const delta = guide.value - position
-      if (Math.abs(delta) > THRESHOLD) continue
+      if (Math.abs(delta) > SNAP_THRESHOLD) continue
       if (best && Math.abs(delta) >= Math.abs(best.delta)) continue
       best = { delta, edge, guide }
     }
@@ -124,7 +125,7 @@ function spacingSnap(
     const free = lo(after) - hi(before) - size
     if (free < 0) continue
     const delta = hi(before) + free / 2 - start
-    if (Math.abs(delta) > THRESHOLD) continue
+    if (Math.abs(delta) > SNAP_THRESHOLD) continue
     if (best && Math.abs(delta) >= Math.abs(best.delta)) continue
     best = { delta, gap: free / 2, before, after }
   }
