@@ -268,6 +268,8 @@ export function overHandle(zone: Pick<SpacingZone, "handle" | "auto">, x: number
 interface DragStart {
   padding: Sides
   margin?: Sides
+  /** Margin sides written `auto`: ⌥ never widens a drag onto one. */
+  autoMargin?: Partial<Record<Side, boolean>>
   gap: number
 }
 
@@ -372,8 +374,11 @@ export function dragValues(
     side === "left" ? delta.dx : side === "right" ? -delta.dx : side === "top" ? delta.dy : -delta.dy
   const outward = zone.kind === "margin"
   const { value, step } = land((outward ? start.margin?.[side] ?? 0 : start.padding[side]) + (outward ? -inward : inward))
-  const sides: Side[] =
+  const wide: Side[] =
     modifiers.alt && modifiers.shift ? SIDES : modifiers.alt ? [side, OPPOSITE[side]] : [side]
+  // An auto side has no handle because px would break the centering; a
+  // modifier must not reach it either.
+  const sides = outward ? wide.filter((each) => each === side || !start.autoMargin?.[each]) : wide
   return { values: Object.fromEntries(sides.map((each) => [`${zone.kind}-${each}`, value])), step }
 }
 
@@ -619,16 +624,21 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       const auto = kind === "margin" && input.autoMargin[side]
       // From the edge the band grows from: the border edge outward for a
       // margin, the padding edge inward for a padding. A thick band holds its
-      // badge; a thin margin's hangs 8px outside it, and a thin padding's
-      // stays centred on it, since 8px further in would sit on the content.
+      // badge; a thin margin's hangs 8px outside it. A thin padding's hangs
+      // wholly outside the border edge: on the band it is wider than the band
+      // and meets the content's text, and 8px further in sits on it.
       const out = side === "top" || side === "left" ? -1 : 1
       const vertical = side === "top" || side === "bottom"
       const border = input.box[side] - (kind === "padding" ? out * input.border[side] : 0)
-      const reach = thick >= 20 || (kind === "padding" && thick > 0) ? thick / 2 : thick + BADGE_GAP
+      const hang = kind === "padding" && thick > 0 && thick < 20
+      const reach = thick >= 20 ? thick / 2 : hang ? -input.border[side] : thick + BADGE_GAP
       const along = border + (kind === "padding" ? -out : out) * reach
       const across = vertical ? (input.box.left + input.box.right) / 2 : (input.box.top + input.box.bottom) / 2
       const label = (index === 0 && peek.label) || (auto ? "auto" : formatDistance(value))
-      placeBadge(peekBadges.take(), vertical ? across : along, vertical ? along : across, label)
+      const node = peekBadges.take()
+      placeBadge(node, vertical ? across : along, vertical ? along : across, label)
+      const shift = `calc(${out * 50}% + ${(out * BADGE_GAP) / 2}px)`
+      if (hang) node.style.transform += vertical ? ` translate(0, ${shift})` : ` translate(${shift}, 0)`
     })
   }
 
@@ -728,7 +738,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     event.stopPropagation()
     pointerX = event.clientX
     pointerY = event.clientY
-    const start: DragStart = { padding: input.padding, margin: input.margin, gap: input.gap }
+    const start: DragStart = { padding: input.padding, margin: input.margin, autoMargin: input.autoMargin, gap: input.gap }
     const drag: Drag = {
       selection,
       zone: shown,
