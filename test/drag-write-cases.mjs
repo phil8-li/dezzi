@@ -900,6 +900,91 @@ check("DW-36 a resize from the far side of a box placed by its end sides keeps t
   assert.deepEqual(noted(), ["width", "height"])
 })
 
+/*
+ * A box no ancestor holds is laid out against the window, and the root's
+ * padding is the editor's insets: its used `left` counts the rulers and the
+ * panels, and a `bottom` is measured from the editor window's edge. The used
+ * values below are what Chrome reported for such a box with the rulers on
+ * (20px each); writing from them handed the agent "Change the left offset to
+ * 120px (was 60px)" where the page's own left was 40px.
+ */
+const WINDOW_USED = { left: "60px", right: "1170px", top: "110px", bottom: "666px" }
+
+check("DW-38 a box with no offsets that the window holds moves by translate, as before offsets were written", () => {
+  const element = mount('<div class="loose" style="position: absolute; width: 50px; height: 24px">Loose</div>')
+  withUsedInsets(element, WINDOW_USED, () => {
+    reset(selectionFor(element))
+    drag(element, [
+      [0, 0],
+      [60, 40],
+    ])
+  })
+  assert.equal(element.style.transform, "translate(60px, 40px)")
+  for (const side of ["left", "right", "top", "bottom"]) assert.equal(element.style.getPropertyValue(side), "", `${side} was written from the editor's window`)
+  assert.deepEqual(noted(), ["transform"])
+  assert.equal(editor.editNoteText(editor.edits()[0]), "Move it 60px right and 40px down")
+
+  // One set side does not make the other axis's number true, so the whole move stays a translate.
+  const half = mount('<div class="loose" style="position: absolute; left: 40px; width: 50px">Half</div>')
+  withUsedInsets(half, WINDOW_USED, () => {
+    reset(selectionFor(half))
+    drag(half, [
+      [0, 0],
+      [10, 30],
+    ])
+  })
+  assert.equal(half.style.transform, "translate(10px, 30px)")
+  assert.equal(half.style.left, "40px")
+  assert.equal(half.style.top, "")
+
+  // A west resize's origin shift follows the same path.
+  const panel = mount('<div class="loose" style="position: absolute; width: 100px; height: 50px">Panel</div>')
+  withUsedInsets(panel, WINDOW_USED, () => {
+    reset(selectionFor(panel))
+    handle.dataset.handle = "w"
+    try {
+      drag(handle, [
+        [0, 0],
+        [-30, 0],
+      ])
+    } finally {
+      handle.dataset.handle = "se"
+    }
+  })
+  assert.equal(panel.style.width, "130px")
+  assert.equal(panel.style.left, "", "the origin's shift was written as an offset from the editor's window")
+  assert.equal(panel.style.transform, "translate(-30px, 0px)")
+})
+
+check("DW-39 a box held by a positioned, transformed or filtered ancestor, or a positioned body, still moves by its offsets", () => {
+  const used = { left: "16px", right: "244px", top: "12px", bottom: "118px" }
+  const holders = [
+    ['<div style="position: relative">', null],
+    ['<div style="transform: translateX(0px)">', null],
+    ['<div style="filter: blur(0px)">', null],
+    ["<div>", "relative"],
+  ]
+  for (const [open, bodyPosition] of holders) {
+    const body = window.document.body
+    body.style.position = bodyPosition ?? ""
+    try {
+      const holder = mount(`${open}<div class="tag" style="position: absolute">Tag</div></div>`)
+      const element = holder.firstElementChild
+      withUsedInsets(element, used, () => {
+        reset(selectionFor(element))
+        drag(element, [
+          [0, 0],
+          [40, 10],
+        ])
+      })
+      assert.deepEqual(changes(), ["left: 16px → 56px", "top: 12px → 22px"], open + (bodyPosition ?? ""))
+      assert.equal(element.style.transform, "", open)
+    } finally {
+      body.style.position = ""
+    }
+  }
+})
+
 // ── The order of the release ───────────────────────────────────────────────
 
 console.log("\nThe release")

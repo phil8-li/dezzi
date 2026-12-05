@@ -43,7 +43,7 @@
  * translate, since no offset places it.
  */
 
-import { anchoredSide, holdTransitions, insetSet, isChrome, round, saveInline, type Inset } from "../core/dom"
+import { anchoredSide, heldByWindow, holdTransitions, insetSet, isChrome, round, saveInline, type Inset } from "../core/dom"
 import {
   clampInto,
   lengthCompanions,
@@ -280,11 +280,20 @@ const AXIS_INSETS = { x: ["left", "right"], y: ["top", "bottom"] } as const
 /** Whether the page sets each axis's start and end inset. */
 type Insets = Record<keyof typeof AXIS_INSETS, [start: boolean, end: boolean]>
 
-/** Which insets an absolutely positioned element sets, or null for any other element. */
+/**
+ * Which insets an absolutely positioned element sets, or null for any other
+ * element, and for one the window holds that sets neither side on an axis.
+ * That axis has no number of the page's own to write: its used offset counts
+ * the editor's insets. So the whole move takes the `translate` path, one kind
+ * of write per gesture, and the brief has the agent reach the place through
+ * the layout.
+ */
 function insetsOf(element: LayerElement): Insets | null {
   if (getComputedStyle(element).position !== "absolute") return null
   const read = ([start, end]: readonly [Inset, Inset]): [boolean, boolean] => [insetSet(element, start), insetSet(element, end)]
-  return { x: read(AXIS_INSETS.x), y: read(AXIS_INSETS.y) }
+  const insets = { x: read(AXIS_INSETS.x), y: read(AXIS_INSETS.y) }
+  const loose = !insets.x.some(Boolean) || !insets.y.some(Boolean)
+  return loose && heldByWindow(element) ? null : insets
 }
 
 /**
