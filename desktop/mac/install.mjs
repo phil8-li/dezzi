@@ -60,9 +60,12 @@ import {
   fetchElectron,
   foreignAppAt,
   installedElectronVersion,
+  preferredElectronApp,
   quitElectronApp,
+  registerApp,
   removeElectronFiles,
   startCheck,
+  userElectronApp,
 } from "./electron-app.mjs"
 import { LABEL, buildPlist, logDir, plistPath } from "./launch-agent.mjs"
 import { TABS_KEY, isDeskTitle } from "./shell-page.mjs"
@@ -335,7 +338,6 @@ async function installChrome() {
   say(`Uninstall: node ${path.join(HERE, "install.mjs")} --uninstall --yes`)
 }
 
-const ELECTRON_APP = electronApp(HOME)
 // The desk page's origin, as the Electron entry names it (no slash).
 const DESK_ORIGIN = DESK_URL.slice(0, -1)
 
@@ -360,14 +362,15 @@ function refuseElectron(check) {
 async function installElectron() {
   const total = 7
   const p = plan()
+  const targetApp = preferredElectronApp(HOME)
   const staging = electronStagingDir(HOME)
   const zip = ELECTRON.zips[process.arch]
-  // A re-run on the version already installed keeps it: no second download.
-  const kept = installedElectronVersion(HOME) === ELECTRON.version && electronInstalled(HOME)
+  // A re-run on the version already installed at the preferred path keeps it: no second download.
+  const kept = installedElectronVersion(HOME, { app: targetApp }) === ELECTRON.version && electronInstalled(HOME, { app: targetApp })
   step(1, total, "Preflight")
   preflight({ electron: true })
-  if (foreignAppAt(HOME)) {
-    say(`\n${ELECTRON_APP} is there and this installer did not make it. Move it away, then run the installer again.`)
+  if (foreignAppAt(HOME, { app: targetApp })) {
+    say(`\n${targetApp} is there and this installer did not make it. Move it away, then run the installer again.`)
     process.exitCode = 1
     return
   }
@@ -375,7 +378,7 @@ async function installElectron() {
   step(2, total, `Electron ${ELECTRON.version}`)
   let staged = null
   if (kept) {
-    say(`  already installed in ${ELECTRON_APP}: kept`)
+    say(`  already installed in ${targetApp}: kept`)
   } else if (DRY) {
     const from = process.env.DESIGNLAYER_ELECTRON_ZIP || electronDownloadUrl(zip.name)
     say(`  (dry run) would download ${from}`)
@@ -412,13 +415,20 @@ async function installElectron() {
 
   await agentStep(4, total, p)
 
-  step(5, total, `Build ${ELECTRON_APP}`)
+  step(5, total, `Build ${targetApp}`)
   if (DRY) {
-    say(`  (dry run) would move Electron.app to ${ELECTRON_APP}, name it DesignLayer in its Info.plist,`)
+    say(`  (dry run) would move Electron.app to ${targetApp}, name it DesignLayer in its Info.plist,`)
     say(`  build its icon with sips and iconutil, and write Contents/Resources/app (main.mjs loads ${DESK_URL})`)
   } else {
     if (!(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
-    const built = await buildApp({ home: HOME, source: staged, deskUrl: DESK_ORIGIN })
+    const built = await buildApp({ home: HOME, target: targetApp, source: staged, deskUrl: DESK_ORIGIN })
+    const oldUserApp = userElectronApp(HOME)
+    if (oldUserApp !== targetApp && electronInstalled(HOME, { app: oldUserApp })) {
+      await registerApp(oldUserApp, { unregister: true })
+      fs.rmSync(oldUserApp, { recursive: true, force: true })
+      say(`  migrated from ${oldUserApp}`)
+    }
+    await registerApp(built.app)
     fs.rmSync(staging, { recursive: true, force: true })
     fs.mkdirSync(path.dirname(PROFILE), { recursive: true })
     if (!fs.existsSync(MARKER)) fs.writeFileSync(MARKER, `${new Date().toISOString()}\n`)
@@ -437,21 +447,22 @@ async function installElectron() {
   }
 
   step(7, total, "Open DesignLayer")
-  const [openCmd, openArgs] = electronActivateCommand(HOME)
+  const [openCmd, openArgs] = electronActivateCommand(HOME, { app: targetApp })
   if (DRY) {
     say(`  (dry run) would run: ${openCmd} "${openArgs[0]}"`)
     say("\nDry run: nothing was written, loaded or launched.")
     return
   }
   run(openCmd, openArgs)
-  say(`  opened ${ELECTRON_APP}`)
-  say(`\nInstalled. DesignLayer is in ~/Applications and can be kept in the Dock.`)
+  say(`  opened ${targetApp}`)
+  say(`\nInstalled. DesignLayer is in ${path.dirname(targetApp)} and can be kept in the Dock.`)
   say(`Back to the Chrome window: node ${path.join(HERE, "install.mjs")} --chrome`)
 }
 
 /** Quits and removes the Electron app and its profile (--chrome). */
 async function removeElectronApp() {
-  if (DRY) return say(`  (dry run) would quit and remove ${ELECTRON_APP} and ${electronProfileDir(HOME)}`)
+  const installed = electronApp(HOME)
+  if (DRY) return say(`  (dry run) would quit and remove ${installed} and ${electronProfileDir(HOME)}`)
   // Only an app this installer made is signalled, as only that one is deleted.
   if (electronInstalled(HOME) && !(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
   sayRemoved(removeElectronFiles(HOME))
@@ -495,7 +506,7 @@ async function status() {
     if (s.editors?.length) say(`  editors: ${s.editors.map((e) => `${e.name ?? e.appUrl} (${e.state})`).join(", ")}`)
   }
   if (electronInstalled(HOME)) {
-    say(`App: ${ELECTRON_APP} (Electron ${installedElectronVersion(HOME) ?? "unknown version"})`)
+    say(`App: ${electronApp(HOME)} (Electron ${installedElectronVersion(HOME) ?? "unknown version"})`)
   } else {
     const shim = checkShim()
     say(`App shim: ${shim.exists ? SHIM : "not installed"}`)
@@ -721,7 +732,7 @@ async function uninstall() {
   const targets = [
     fs.existsSync(plistPath(HOME)) && `LaunchAgent ${plistPath(HOME)} (bootout ${DOMAIN}/${LABEL})`,
     fs.existsSync(SHIM) && `App ${SHIM} (PWA.uninstall, then delete if left)`,
-    electronInstalled(HOME) && `App ${ELECTRON_APP} (Electron window)`,
+    electronInstalled(HOME) && `App ${electronApp(HOME)} (Electron window)`,
     fs.existsSync(electronProfileDir(HOME)) && `Electron profile ${electronProfileDir(HOME)}`,
     fs.existsSync(electronStagingDir(HOME)) && `Electron download ${electronStagingDir(HOME)}`,
     fs.existsSync(MARKER) && `Folder ${path.dirname(PROFILE)}: the Chrome profile, the desk's tabs and names (created by this installer)`,
