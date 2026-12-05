@@ -669,6 +669,44 @@ check("the field takes arrows, Shift steps and math", () => {
   assert.deepEqual(lastWrite(type(scene(), "10*3")).styles, [{ property: "rotate", value: "30deg" }])
 })
 
+/*
+ * Refused text snapped back with no sign, so people read it as the panel
+ * ignoring them. It shakes once now: on Enter or blur with text the field
+ * cannot read, never on Escape, never for reduced motion.
+ */
+check("refused text shakes the field once; Escape and reduced motion do not", () => {
+  const view = scene()
+  const input = view.rotation()
+  const field = input.closest(".de-field")
+  input.value = "abc"
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  assert.equal(input.value, "0", "the old value did not come back")
+  assert.equal(field.hasAttribute("data-de-rejected"), true, "a refused value did not shake the field")
+  // An animationend from something inside the field is not the shake's own.
+  input.dispatchEvent(new window.Event("animationend", { bubbles: true }))
+  assert.equal(field.hasAttribute("data-de-rejected"), true, "a child's animation ended the shake")
+  field.dispatchEvent(new window.Event("animationend", { bubbles: true }))
+  assert.equal(field.hasAttribute("data-de-rejected"), false, "the shake did not clear when it ended")
+
+  input.value = "abc"
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  assert.equal(input.value, "0")
+  assert.equal(field.hasAttribute("data-de-rejected"), false, "Escape shook the field")
+
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  assert.equal(field.hasAttribute("data-de-rejected"), false, "an unchanged Enter shook the field")
+
+  window.matchMedia = (query) => ({ matches: query.includes("reduce") })
+  try {
+    input.value = "abc"
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.equal(input.value, "0")
+    assert.equal(field.hasAttribute("data-de-rejected"), false, "the field shook under reduced motion")
+  } finally {
+    delete window.matchMedia
+  }
+})
+
 check("angles fold into -180..180, the range the field shows", () => {
   assert.deepEqual(lastWrite(type(scene(), "270")).styles, [{ property: "rotate", value: "-90deg" }])
   assert.equal(scene({ transforms: { rotate: "540deg" } }).rotation().value, "180")

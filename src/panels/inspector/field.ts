@@ -7,6 +7,7 @@
 
 import { el, holdTransitions, isChrome, round } from "../../core/dom"
 import { icon } from "../../core/icons"
+import { prefersReducedMotion } from "../../core/motion"
 import {
   installIconSegmentThumb,
   type TravellingSurface,
@@ -455,7 +456,7 @@ export function releaseSurfaces(root: Node): void {
  *
  *   idle      --type-->                          typing    (value !== committed)
  *   typing    --Enter | blur | Arrow--> finish(commit) --> idle (committed = value)
- *   typing    --Enter | blur, invalid--> finish(cancel) --> idle (text reverts)
+ *   typing    --Enter | blur, invalid--> finish(cancel) --> idle (text reverts, field shakes once)
  *   typing    --Escape-->              finish(cancel) --> idle (text reverts, blur)
  *   idle      --label pointerdown-->   pressed   (nothing drawn yet)
  *   pressed   --pointerup inside 3px--> finish(commit), nothing changed --> idle, caret in the field
@@ -499,6 +500,10 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
   const finishTyping = (exit: FieldExit) => {
     const parsed = exit === "commit" ? evaluate(input.value) : null
     if (parsed === null) {
+      // Text the field could not read snapped back with no sign it was
+      // refused, so people read it as the panel ignoring them. Escape is a
+      // choice, not a refusal, and leaving the text as it was is neither.
+      if (exit === "commit" && input.value !== committed) refused(input.closest(".de-field"))
       input.value = committed
       return
     }
@@ -935,6 +940,24 @@ export function alignPad(options: {
       )
     )
   )
+}
+
+/**
+ * One shake of a field that refused what was typed (`css/panels.ts`). The
+ * attribute comes off and goes back on with a reflow between, so a second
+ * refusal mid-shake plays again from the start. None under reduced motion:
+ * the old value coming back is the whole answer there.
+ */
+function refused(field: Element | null): void {
+  if (!(field instanceof HTMLElement) || prefersReducedMotion()) return
+  field.removeAttribute("data-de-rejected")
+  void field.offsetWidth
+  field.setAttribute("data-de-rejected", "")
+  field.addEventListener("animationend", function done(event) {
+    if (event.target !== field) return
+    field.removeAttribute("data-de-rejected")
+    field.removeEventListener("animationend", done)
+  })
 }
 
 /** Shift coarsens, Alt/Cmd refines — Figma's two scrub gears. */
