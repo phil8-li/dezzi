@@ -588,6 +588,7 @@ export const POINTER_HINTS: ReadonlyArray<{ keys: string; label: string; figma: 
   { keys: "⌘ drag", label: "Marquee-select deeply", figma: "Deep select with rectangle" },
   { keys: "⇧ click", label: "Add to or remove from the selection", figma: "Add to selection" },
   { keys: "⌥ hover", label: "Measure to the hovered element", figma: "Measure to selection" },
+  { keys: "⌥ spacing drag", label: "Change the opposite side too; with ⇧, all four", figma: "Adjust opposite sides" },
   { keys: "double click", label: "Drill into the element under the pointer", figma: "Enter group" },
   { keys: "hold Space", label: "Use the app while held", figma: "Hand tool (hold Space)" },
 ]
