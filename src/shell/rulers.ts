@@ -82,6 +82,14 @@ interface Label {
   color: string
 }
 
+/** The guides on screen, as window x and y values; set while the rulers are installed. */
+let shownGuides = (): { x: number[]; y: number[] } => ({ x: [], y: [] })
+
+/** Where moved and resized elements may snap: each guide's line, nothing while the rulers are not shown. */
+export function guideLines(): { x: number[]; y: number[] } {
+  return shownGuides()
+}
+
 export function installRulers(context: EditorContext): void {
   if (readPref(PREF) === "on") context.setState({ rulers: true })
   registerCommand("view.rulers", () => context.setState({ rulers: !context.getState().rulers }))
@@ -126,6 +134,16 @@ export function installRulers(context: EditorContext): void {
     if (now === route) return
     route = now
     guides = readJsonPref(key(), parseGuides) ?? []
+  }
+
+  shownGuides = () => {
+    const lines = { x: [] as number[], y: [] as number[] }
+    if (!shown()) return lines
+    const { left } = appInsets()
+    for (const guide of guides) {
+      lines[guide.axis].push(guide.axis === "y" ? guide.at - window.scrollY + THICK : guide.at - window.scrollX + left)
+    }
+    return lines
   }
 
   const paintCorner = () => {

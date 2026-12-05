@@ -9,6 +9,7 @@
 
 import { isCanvasElement } from "../core/dom"
 import { appInsets } from "../shell/shell"
+import { guideLines } from "../shell/rulers"
 import type { EditorContext } from "../core/context"
 import type { LayerElement } from "../core/types"
 import { createNodePool, placeBadge } from "./selection"
@@ -46,7 +47,8 @@ interface SpacingSnap {
   after: Box
 }
 
-function collect(element: LayerElement): Candidates {
+/** Every line a move or resize of `element` may snap to. Exported for the rulers' suite. */
+export function collect(element: LayerElement): Candidates {
   const x: Guide[] = []
   const y: Guide[] = []
   const siblings: Box[] = []
@@ -78,10 +80,14 @@ function collect(element: LayerElement): Candidates {
   // The canvas's centre, not the window's: the docked panels hold both edges,
   // and the window's centre sat 20px off the middle of the app whenever their
   // widths differed. The horizontal guide spans the canvas for the same reason.
-  const { left, right } = appInsets()
+  // Below the top ruler too, while it shows. The ruler guides span the canvas.
+  const { left, right, top } = appInsets()
   const canvasRight = window.innerWidth - right
-  x.push({ value: (left + canvasRight) / 2, from: 0, to: window.innerHeight })
-  y.push({ value: window.innerHeight / 2, from: left, to: canvasRight })
+  x.push({ value: (left + canvasRight) / 2, from: top, to: window.innerHeight })
+  y.push({ value: (top + window.innerHeight) / 2, from: left, to: canvasRight })
+  const lines = guideLines()
+  for (const value of lines.x) x.push({ value, from: top, to: window.innerHeight })
+  for (const value of lines.y) y.push({ value, from: left, to: canvasRight })
   return { x, y, siblings }
 }
 
