@@ -383,8 +383,9 @@ async function exampleCases() {
   Object.assign(globalThis, globals)
   try {
     assert.ok(code, "design-options.md has a ts example")
-    const example = await bundle({
-      stdin: { contents: code, loader: "ts", resolveDir: ROOT },
+    // `again` makes a second, distinct module: what a hot reload evaluates.
+    const loadExample = (again = "") => bundle({
+      stdin: { contents: code + again, loader: "ts", resolveDir: ROOT },
       define: { "import.meta.env.DEV": "true" },
       plugins: [{
         name: "react-stand-in",
@@ -394,6 +395,7 @@ async function exampleCases() {
         },
       }],
     })
+    const example = await loadExample()
     const inventory = await bundle({ entryPoints: [path.join(ROOT, "src", "options", "inventory.ts")] })
     const published = dom.window.__DESIGNLAYER_CONTROLS__
     assert.ok(Array.isArray(published) && published.length === 1, "the example publishes one store in an array")
@@ -410,6 +412,9 @@ async function exampleCases() {
     assert.equal(heard, 1, "a write calls the listener")
     assert.equal(example.useDesignOption("Card glow.blur"), 20, "the hook reads the written value")
     assert.equal(example.DESIGN_DEFAULTS["Card glow.blur"], 12, "the defaults object is not changed by a write")
+    await loadExample("\nexport const reloaded = true\n")
+    const after = dom.window.__DESIGNLAYER_CONTROLS__
+    assert.ok(after.length === 1 && after[0] !== published[0], "a hot reload replaces the store rather than listing it twice")
   } finally {
     for (const key of Object.keys(globals)) delete globalThis[key]
   }
@@ -418,10 +423,10 @@ async function exampleCases() {
 try {
   await exampleCases()
   passed += 1
-  console.log("  ok   the design-options example publishes a store the inventory lists, writes and hears")
+  console.log("  ok   the design-options example publishes a store the inventory lists, writes, hears and replaces on reload")
 } catch (error) {
   failed += 1
-  console.log(`  FAIL the design-options example publishes a store the inventory lists, writes and hears\n       ${error.stack}`)
+  console.log(`  FAIL the design-options example publishes a store the inventory lists, writes, hears and replaces on reload\n       ${error.stack}`)
 }
 
 fs.rmSync(HOME, { recursive: true, force: true })

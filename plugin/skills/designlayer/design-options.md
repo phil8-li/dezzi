@@ -23,7 +23,7 @@ it, delete the file and the lines that read it.
 - `scope: "app"` (optional): options for every page. They list after the page's own.
 
 `window.__DESIGNLAYER_CONTROLS__` holds one store or an array of stores. When
-an array is there, push yours onto it.
+an array is there, add yours to it.
 
 ## An input
 
@@ -53,6 +53,7 @@ const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
 const store = {
+  id: "card-options",
   getData: () => ({
     "Card glow.on": { type: "BOOLEAN", value: values["Card glow.on"] },
     "Card glow.blur": { type: "NUMBER", value: values["Card glow.blur"], settings: { min: 0, max: 40, step: 1 } },
@@ -66,9 +67,9 @@ const store = {
 
 if (import.meta.env.DEV) {
   const win = window as { __DESIGNLAYER_CONTROLS__?: unknown }
-  const list = win.__DESIGNLAYER_CONTROLS__
-  if (Array.isArray(list)) list.push(store)
-  else win.__DESIGNLAYER_CONTROLS__ = list ? [list, store] : [store]
+  const old = win.__DESIGNLAYER_CONTROLS__
+  const others = (Array.isArray(old) ? old : old ? [old] : []) as { id?: string }[]
+  win.__DESIGNLAYER_CONTROLS__ = [...others.filter((other) => other.id !== store.id), store]
 }
 
 export function useDesignOption<P extends Path>(path: P) {
@@ -76,7 +77,8 @@ export function useDesignOption<P extends Path>(path: P) {
 }
 ```
 
-In Next.js, put `"use client"` first and write
+DesignLayer ignores `id`. It lets a hot reload replace the old store rather
+than list it twice. In Next.js, put `"use client"` first and write
 `process.env.NODE_ENV !== "production" && typeof window !== "undefined"` in
 place of `import.meta.env.DEV`.
 
