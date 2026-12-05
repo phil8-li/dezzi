@@ -63,19 +63,23 @@ function modeOf(element: LayerElement, axis: Axis): Mode {
   const own = main ? getComputedStyle(element) : null
   if (own && Number.parseFloat(own.flexGrow) > 0) return "fill"
 
+  // `auto` is no length of its own: what it draws is the layout's answer.
+  const unsized = () => (stretchesIn(element, axis) ? "fill" : "hug")
   const inline = element.style.getPropertyValue(axis).trim()
-  if (inline === HUG || inline === "max-content" || inline === "auto") return "hug"
+  if (inline === HUG || inline === "max-content") return "hug"
+  if (inline === "auto") return unsized()
   if (inline === FILL) return "fill"
   if (inline) return "fixed"
 
   const stem = STEM[axis]
   for (const name of Array.from(element.classList)) {
     if (name === `${stem}-full` || name === `${stem}-[100%]`) return "fill"
-    if (name === `${stem}-fit` || name === `${stem}-auto` || name === `${stem}-[${HUG}]`) return "hug"
+    if (name === `${stem}-auto`) return unsized()
+    if (name === `${stem}-fit` || name === `${stem}-[${HUG}]`) return "hug"
     if (name.startsWith(`${stem}-`)) return "fixed"
   }
   if (own && /px$/.test((own.flexBasis ?? "").trim())) return "fixed"
-  return stretchesIn(element, axis) ? "fill" : "hug"
+  return unsized()
 }
 
 /** Whether the axis carries a length of its own, inline or as a `w-*`/`h-*` class. */
@@ -104,18 +108,34 @@ function modeWrites(element: LayerElement, axis: Axis, mode: "hug" | "fill"): St
   return writes
 }
 
+/** Displays whose box spans its container's width in normal flow. */
+const BLOCK_LEVEL = new Set(["block", "flow-root", "list-item", "flex", "grid"])
+const UNSET_SELF = new Set(["", "auto", "normal", "stretch"])
+
 /**
- * Whether a flex parent makes this unsized axis fill: `flex-grow` along the
- * main axis, stretch across it. Figma reads both as Fill container, and a row
- * in a vertical list showing `Hug` while it spans the list would be wrong.
+ * Whether the layout makes this unsized axis fill. Figma reads each as Fill
+ * container, and a box showing `Hug` while it spans its container is wrong:
+ *  - a block in normal flow spans its container's width by itself;
+ *  - a flex line: `flex-grow` along the main axis, stretch across it;
+ *  - a grid cell: an item stretches across its cell unless it or the grid
+ *    places it.
+ * An absolute or fixed box is out of flow: its insets or its content size it.
  */
 function stretchesIn(element: LayerElement, axis: Axis): boolean {
   const parent = element.parentElement
   if (!parent) return false
-  const outer = getComputedStyle(parent)
-  if (outer.display !== "flex" && outer.display !== "inline-flex") return false
-  const column = (outer.flexDirection ?? "").startsWith("column")
   const own = getComputedStyle(element)
+  if (own.position === "absolute" || own.position === "fixed") return false
+  const outer = getComputedStyle(parent)
+  if (outer.display === "grid" || outer.display === "inline-grid") {
+    const self = axis === "width" ? own.justifySelf : own.alignSelf
+    const items = axis === "width" ? outer.justifyItems : outer.alignItems
+    return UNSET_SELF.has(self ?? "") && (items === "normal" || items === "stretch" || items === "legacy")
+  }
+  if (outer.display !== "flex" && outer.display !== "inline-flex") {
+    return axis === "width" && BLOCK_LEVEL.has(own.display) && (own.float || "none") === "none"
+  }
+  const column = (outer.flexDirection ?? "").startsWith("column")
   if ((axis === "height") === column) return Number.parseFloat(own.flexGrow) > 0
   const self = own.alignSelf
   if (self === "stretch") return true
@@ -160,10 +180,13 @@ export function fieldMenu(options: {
 /**
  * Whether this element's size is governed by a flex or grid layout, its own or
  * its parent's. Figma calls the row `Resizing` then and `Dimensions` otherwise.
+ * An absolute or fixed box is out of its parent's layout, so its parent does
+ * not make it Resizing.
  */
 function inAutoLayout(element: LayerElement, computed: CSSStyleDeclaration): boolean {
   const lays = (display: string) => /^(inline-)?(flex|grid)$/.test(display)
   if (element.childElementCount > 0 && lays(computed.display)) return true
+  if (computed.position === "absolute" || computed.position === "fixed") return false
   const parent = element.parentElement
   return parent ? lays(getComputedStyle(parent).display) : false
 }

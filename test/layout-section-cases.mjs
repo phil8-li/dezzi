@@ -508,6 +508,61 @@ await check("a row stretched across a vertical list reads Fill", () => {
   assert.ok(byLabel(row, "Horizontal resizing: Fill container"))
 })
 
+/*
+ * Width read Hug for anything outside a flex parent, so a paragraph spanning
+ * its card read Hug while it filled it. The reading follows the layout now;
+ * the writes did not change.
+ */
+const widthMode = (row) => row.querySelector('[aria-label^="Horizontal resizing:"]').getAttribute("aria-label")
+const heightMode = (row) => row.querySelector('[aria-label^="Vertical resizing:"]').getAttribute("aria-label")
+
+await check("a block paragraph in normal flow reads Fill for width and Hug for height", () => {
+  const { context } = scene({ children: 0, style: { display: "block", position: "static", float: "none" } })
+  const row = layout.sizeControls(context)
+  assert.equal(widthMode(row), "Horizontal resizing: Fill container")
+  assert.equal(heightMode(row), "Vertical resizing: Hug contents")
+  assert.equal(row.querySelector(".de-prow-caption").textContent, "Dimensions")
+  // An inline box and a floated block hug their content.
+  const span = scene({ children: 0, style: { display: "inline-block", position: "static", float: "none" } })
+  assert.equal(widthMode(layout.sizeControls(span.context)), "Horizontal resizing: Hug contents")
+  const floated = scene({ children: 0, style: { display: "block", position: "static", float: "left" } })
+  assert.equal(widthMode(layout.sizeControls(floated.context)), "Horizontal resizing: Hug contents")
+})
+
+await check("a grid item that stretches reads Fill, and one the grid centres reads Hug", () => {
+  const grid = { display: "grid", justifyItems: "normal", alignItems: "normal" }
+  const cell = scene({ children: 0, parent: grid, style: { display: "block", justifySelf: "auto", alignSelf: "auto" } })
+  const row = layout.sizeControls(cell.context)
+  assert.equal(widthMode(row), "Horizontal resizing: Fill container")
+  assert.equal(heightMode(row), "Vertical resizing: Fill container")
+  const centred = scene({ children: 0, parent: { ...grid, justifyItems: "center" }, style: { display: "block", justifySelf: "auto" } })
+  assert.equal(widthMode(layout.sizeControls(centred.context)), "Horizontal resizing: Hug contents")
+})
+
+await check("an absolute child of a flex row reads Dimensions and Hug", () => {
+  const { context } = scene({
+    children: 0,
+    parent: { ...FLEX_ROW, alignItems: "stretch" },
+    style: { display: "block", position: "absolute", alignSelf: "auto", flexGrow: "0" },
+  })
+  const row = layout.sizeControls(context)
+  assert.equal(row.querySelector(".de-prow-caption").textContent, "Dimensions")
+  assert.equal(widthMode(row), "Horizontal resizing: Hug contents")
+  assert.equal(heightMode(row), "Vertical resizing: Hug contents")
+})
+
+await check("inline width: auto and w-auto on a block read Fill, and Hug on an inline box", () => {
+  const block = scene({ children: 0, style: { display: "block", position: "relative" } })
+  block.element.style.width = "auto"
+  assert.equal(widthMode(layout.sizeControls(block.context)), "Horizontal resizing: Fill container")
+  const classed = scene({ children: 0, style: { display: "block" } })
+  classed.element.className = "w-auto"
+  assert.equal(widthMode(layout.sizeControls(classed.context)), "Horizontal resizing: Fill container")
+  const inline = scene({ children: 0, style: { display: "inline-block" } })
+  inline.element.style.width = "auto"
+  assert.equal(widthMode(layout.sizeControls(inline.context)), "Horizontal resizing: Hug contents")
+})
+
 await check("typing a width while the axis hugs writes a fixed length", () => {
   const { context, element, writes } = scene({ children: 0 })
   element.style.width = "fit-content"
