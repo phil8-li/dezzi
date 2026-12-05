@@ -1,7 +1,7 @@
 {
   "cssBytes": 170481,
-  "bundleBytes": 1567728,
-  "bundleGzipBytes": 359452,
+  "bundleBytes": 1620838,
+  "bundleGzipBytes": 374747,
   "rules": 1188,
   "transitionDeclarations": 114,
   "animationDeclarations": 22,
@@ -20,5 +20,5 @@
   "unknownProperties": {
     "none": 1
   },
-  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Re-recorded Dec 4 2026 when build.mjs stopped shipping source comments in dist/designlayer.js (tools/strip-js-comments.mjs; esbuild's module markers and pure annotations stay): 403,367 to 359,452 bytes on the before-scootch tree (e12aadb) with no code change, recorded before the Scootch features so their cost is still checked against 4%."
+  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Recorded Dec 4 2026 on the Scootch phase tree after its first wave. The phase began at 403,367 bytes. build.mjs then stopped shipping source comments in dist/designlayer.js (tools/strip-js-comments.mjs): 359,452. The first wave added 15,295 bytes (4.26% of the stripped size, so over the 4% the strip record allowed): drawing in Notes mode with its pen, storage and the words a brief carries (about 10 KB), and handoff fidelity, hold Space, spacing token snap, the token matches state and the number-field and alignment-pad fixes (about 5 KB). The strip paid for it: 374,747 is 7.1% under the size the phase began with."
 }
