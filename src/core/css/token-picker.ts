@@ -307,6 +307,17 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
   .de-tokenbind-apply:hover { color: ${t.color.text}; }
 }
 .de-tokenbind-apply:focus-visible { ${FOCUS_INSET} }
+/*
+ * A value is never cut. A field with a chevron (Gap) at the 200px inspector
+ * cannot hold a three-digit number, the chevron and the hexagon, so there the
+ * hexagon at rest gives way and comes back on hover and focus. A matching
+ * number then keeps a cue that is not colour: the Spacing box's dotted underline.
+ */
+.de-tokenbind:has(.de-field-trailing):not(.de-tokenbind--bound) { container-type: inline-size; }
+@container (inline-size < 92px) {
+  .de-tokenbind:not(:hover, :focus-within) .de-tokenbind-apply:not([aria-expanded="true"]) { display: none; }
+  .de-tokenbind--match input { text-decoration: underline dotted; }
+}
 .de-tokenbind-apply[disabled] { color: ${t.color.textDisabled}; cursor: default; }
 /* Nothing to scrub while a token holds the value. */
 /* A bound field does not scrub, so its label drops the ew-resize of a live one.
