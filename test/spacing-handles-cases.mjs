@@ -916,5 +916,47 @@ await check("SH-52 hovering a margin shows its flat band and value; its drag is 
   }
 })
 
+await check("SH-54 the Spacing box's peek paints a side on every selected layer with no handle, or every band with no number", async () => {
+  app.innerHTML = `
+    <article data-rect="0,40,300,140" style="margin:8px 0 0; padding:24px 4px 0"></article>
+    <article data-rect="0,200,300,300" style="margin:12px 0 0; padding:24px 4px 0"></article>`
+  const [first, second] = app.children
+  keys += 1
+  const pick = (element, at) => ({ element, tagName: "article", componentName: "Card", source: null, key: `peek-${keys}-${at}` })
+  lib.store.setState({ selection: [pick(first, 0), pick(second, 1)], tool: "move", hovered: null, interactive: false, chromeHidden: false })
+  const shown = (selector) => [...overlay.querySelectorAll(selector)].filter((node) => node.style.display !== "none")
+  const badges = () => shown(".de-space-badge").filter((node) => node !== badge()).map((node) => node.textContent)
+  // Off the canvas, so no hover band joins in.
+  fire(app, "pointermove", { clientX: 900, clientY: 900, buttons: 0 })
+  try {
+    lib.store.setState({ spacingPeek: { box: "margin", side: "top", label: "Spacing/sm" } })
+    await frame()
+    assert.equal(shown(".de-space-band--margin").length, 2, "one margin band per selected layer")
+    assert.deepEqual(badges(), ["Spacing/sm", "12"], "the primary takes the label, the other its own px")
+    assert.equal(handle().style.display, "none", "a peek draws no handle")
+
+    lib.store.setState({ spacingPeek: "all" })
+    await frame()
+    // Each layer: one margin band (top) and three padding bands (top, left, right; bottom is 0).
+    assert.equal(shown(".de-space-band--margin").length, 2)
+    assert.equal(shown(".de-space-band").length, 8)
+    assert.deepEqual(badges(), [], "all bands, no numbers")
+
+    lib.store.setState({ spacingPeek: { box: "padding", side: "bottom" } })
+    await frame()
+    assert.equal(shown(".de-space-band").length, 0, "a zero side has no band")
+    assert.deepEqual(badges(), ["0", "0"], "but it has its badge")
+
+    lib.store.setState({ spacingPeek: { box: "margin", side: "top" }, interactive: true })
+    await frame()
+    assert.equal(shown(".de-space-band").length + badges().length, 0, "interactive mode paints nothing")
+    lib.store.setState({ interactive: false, chromeHidden: true, spacingPeek: { box: "margin", side: "top" } })
+    await frame()
+    assert.equal(shown(".de-space-band").length + badges().length, 0, "a hidden editor paints nothing")
+  } finally {
+    lib.store.setState({ chromeHidden: false, spacingPeek: null })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

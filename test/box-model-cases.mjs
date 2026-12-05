@@ -526,6 +526,45 @@ await check("BM-13 the content reads Mixed when the layers' content boxes differ
   assert.equal(plain.boxModelRow(context).querySelector(".de-box-content").textContent, "Mixed")
 })
 
+console.log("\nThe page answers the box")
+
+await check("BM-14 the pointer or focus on a cell publishes that side; the box's ground asks for every band", async () => {
+  const { context } = scene({ layers: [{ paddingLeft: "18px", marginTop: "24px" }] })
+  const box = mount(plain, context)
+  const peek = () => plain.getState().spacingPeek
+  const left = cellOf(box, "padding", "left")
+  left.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true }))
+  assert.deepEqual(peek(), { box: "padding", side: "left", label: "18" })
+  box.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true }))
+  assert.equal(peek(), "all")
+  box.dispatchEvent(new window.PointerEvent("pointerleave"))
+  assert.equal(peek(), null)
+  cellOf(box, "margin", "top").focus()
+  assert.deepEqual(peek(), { box: "margin", side: "top", label: "24" })
+  cellOf(box, "margin", "top").blur()
+  assert.equal(peek(), null, "focus leaving the box clears it")
+  cellOf(box, "margin", "top").focus()
+  plain.setChromeHidden(true)
+  assert.equal(peek(), null, "hiding the editor clears it")
+  plain.setChromeHidden(false)
+  cellOf(box, "margin", "top").blur()
+})
+
+await check("BM-14 a scrub republishes the side every frame, with the token's name while snapped", async () => {
+  const { context } = scene({ layers: [{ paddingTop: "12px" }] })
+  const box = mount(demo, context)
+  const top = cellOf(box, "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointermove", 105)
+  await frame()
+  assert.deepEqual(demo.getState().spacingPeek, { box: "padding", side: "top", label: "Spacing/md" })
+  pointer(top, "pointermove", 140)
+  await frame()
+  assert.deepEqual(demo.getState().spacingPeek, { box: "padding", side: "top", label: "52" })
+  pointer(top, "pointerup", 140)
+  demo.setState({ spacingPeek: null })
+})
+
 console.log("\nWhat each element gets")
 
 await check("BM-15 an inline element disables its top and bottom margin; display: contents and an SVG shape get no box", () => {

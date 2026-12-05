@@ -34,6 +34,10 @@
  *   *         --a move or resize drag starts (`transform.ts`)----------> suspended
  *   suspended --that drag ends-----------------------------------------> hidden
  *
+ * Beside the machine, the store's `spacingPeek` (written by the Design tab's
+ * Spacing box) paints its bands and badges on every selected layer, in any
+ * state but a drag.
+ *
  * Cancel is every early end `gesture.ts` knows — Escape, blur, a lost capture
  * or release, `pointercancel`, the editor standing down — plus the container
  * leaving the page or stopping being the one selected element. ⌘ pressed or
@@ -502,6 +506,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
   context.slots.overlay.prepend(layer)
   const bands = createNodePool(layer, "de-space-band")
   const marginBands = createNodePool(layer, "de-space-band de-space-band--margin")
+  const peekBadges = createNodePool(layer, "de-badge de-badge--measure de-space-badge")
   const handle = el("div", { class: "de-space-handle" }, [el("div", { class: "de-space-bar" })])
   const badge = el("div", { class: "de-badge de-badge--measure de-space-badge" })
   layer.append(handle, badge)
@@ -528,9 +533,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     return selection
   }
 
+  /** The pools are flushed once a frame, after the hover and the peek have both taken theirs. */
   const hideAll = () => {
-    bands.flush()
-    marginBands.flush()
     handle.style.display = "none"
     badge.style.display = "none"
   }
@@ -582,6 +586,50 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
 
   const paint = () => {
     frame = 0
+    paintHover()
+    paintPeek()
+    bands.flush()
+    marginBands.flush()
+    peekBadges.flush()
+  }
+
+  /**
+   * The Design tab's Spacing box asking to see a side (`spacingPeek`): that
+   * side's band and number on every selected layer, or every band with no
+   * number for "all". No handle; any tool; never in interactive mode or with
+   * the editor hidden. A side with no band (0, negative, or an auto margin
+   * that took no room) still gets its badge, just outside the edge.
+   */
+  const paintPeek = () => {
+    const { spacingPeek: peek, selection } = context.getState()
+    if (!peek || !selectionOwnsInput() || state.kind === "drag") return
+    selection.forEach((entry, index) => {
+      const input = entry.element.isConnected ? readSpacing(entry.element) : null
+      if (!input) return
+      const zones = spacingZones(input)
+      if (peek === "all") {
+        for (const zone of zones) if (zone.kind !== "gap") paintBand(zone)
+        return
+      }
+      const { box: kind, side } = peek
+      const zone = zones.find((each) => each.kind === kind && each.side === side)
+      if (zone) paintBand(zone)
+      const value = input[kind][side]
+      const thick = Math.max(0, value)
+      const auto = kind === "margin" && input.autoMargin[side]
+      // From the edge the band grows from: the border edge outward for a
+      // margin, the padding edge inward for a padding.
+      const out = side === "top" || side === "left" ? -1 : 1
+      const vertical = side === "top" || side === "bottom"
+      const border = input.box[side] - (kind === "padding" ? out * input.border[side] : 0)
+      const along = border + (kind === "padding" ? -out : out) * (thick >= 20 ? thick / 2 : thick + BADGE_GAP)
+      const across = vertical ? (input.box.left + input.box.right) / 2 : (input.box.top + input.box.bottom) / 2
+      const label = (index === 0 && peek.label) || (auto ? "auto" : formatDistance(value))
+      placeBadge(peekBadges.take(), vertical ? across : along, vertical ? along : across, label)
+    })
+  }
+
+  const paintHover = () => {
     const selection = target()
     const input = selection && state.kind !== "suspended" ? readSpacing(selection.element) : null
     if (!selection || !input) {
@@ -596,8 +644,6 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       for (const zone of zones) {
         if (key(zone) in current.values) paintBand(zone)
       }
-      bands.flush()
-      marginBands.flush()
       const live = relocate(zones, current.zone)
       const value = current.values[key(current.zone)]
       // A snapped drag names its token, the word the note will use.
@@ -618,8 +664,6 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       return
     }
     paintBand(hovered)
-    bands.flush()
-    marginBands.flush()
     placeHandle(hovered)
   }
 
@@ -769,6 +813,11 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     schedule()
   })
   context.subscribe((next, previous) => {
-    if (next.selection !== previous.selection || next.tool !== previous.tool || editorStandDownChanged(next, previous)) schedule()
+    if (
+      next.selection !== previous.selection ||
+      next.tool !== previous.tool ||
+      next.spacingPeek !== previous.spacingPeek ||
+      editorStandDownChanged(next, previous)
+    ) schedule()
   })
 }

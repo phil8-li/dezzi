@@ -610,6 +610,8 @@ export function installInspector(editor: EditorContext): void {
      */
     const key = selection?.key ?? null
     const hold = key !== null && key === renderedKey ? holdScroll(host) : null
+    // A new element: the Spacing box's peek described the last one.
+    if (key !== renderedKey && editor.getState().spacingPeek) editor.setState({ spacingPeek: null })
     renderedKey = key
     endGestures(host)
     clear(host)

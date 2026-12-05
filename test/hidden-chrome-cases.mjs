@@ -220,9 +220,17 @@ console.log("\nHidden chrome")
  * the stylesheet says, so the shown editor has to offer plenty of both — and
  * the two parts that broke this before have to be among them.
  */
+// A selection, so the Design tab draws its Spacing box and the sweep reaches its cells.
+window.Element.prototype.scrollIntoView ??= function scrollIntoView() {}
+const selected = window.document.createElement("section")
+window.document.body.append(selected)
+context.select(selected)
+await frame()
+
 await check("the shown editor offers Tab stops and pointer targets to sweep", () => {
   editor.setState({ chromeHidden: false })
   const stops = tabStops()
+  assert.ok(stops.some((node) => node.matches(".de-box-cell")), "the Spacing box's cells are not in the sweep")
   assert.ok(stops.length >= 10, `only ${stops.length} Tab stops in the shown chrome — the sweep has nothing to check`)
   assert.ok(pointerTargets().length >= 10, "the shown chrome takes the pointer almost nowhere")
   for (const selector of [".de-separator--left", ".de-separator--right", ".de-escape"]) {
