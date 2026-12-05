@@ -89,6 +89,9 @@ const legacy = { legacy: true }
 const MAP = {
   // Toolbar: kept drawings, except the pointer, which ships its fill weight.
   Cursor: { from: "cursor", filled: true },
+  // Drawn corner to corner, it inks 21 of 24 against the bar's 18; pulled in to 19,
+  // where its thin diagonal carries the same weight as its neighbours.
+  Ruler: { from: "ruler", filled: true, scale: 0.9 },
   MessageSquare: legacy,
   PanelLeft: legacy,
   PanelRight: legacy,

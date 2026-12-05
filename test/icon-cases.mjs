@@ -371,7 +371,7 @@ check("no glyph's stroke is clipped by the viewBox at any rung", () => {
  * else must stay one drawing, because two drawings are two things to keep in
  * agreement, and a glyph that grew a fill weight nobody asks for is dead data.
  */
-const COUNTERPARTS = ["Cursor", "PanelLeft", "PanelRight", "Grid2x2"]
+const COUNTERPARTS = ["Cursor", "PanelLeft", "PanelRight", "Grid2x2", "Ruler"]
 
 check("a glyph is one drawing, unless a toggle fills it", () => {
   for (const name of ICON_NAMES) {

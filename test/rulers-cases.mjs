@@ -139,6 +139,7 @@ const bundled = await build({
       export { getState, setState, setChromeHidden } from "./src/core/store"
       export { tokens } from "./src/core/tokens"
       export { shellCss } from "./src/core/css"
+      export { runCommand } from "./src/core/commands"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -170,7 +171,16 @@ editor.setState({ layersOpen: false, inspectorOpen: false, chromeHidden: false, 
 const shell = editor.mountShell()
 const context = editor.createContext(bridge, shell.slots)
 editor.installCanvas(context)
+/*
+ * A reload of a page that had the rulers on: the choice is read back while
+ * the rulers install, which is the same task as the shell, so the room is
+ * there before the first frame.
+ */
+const boot = { before: editor.getState().rulers }
+window.localStorage.setItem("designlayer:rulers", "on")
 editor.installRulers(context)
+boot.after = editor.getState().rulers
+boot.top = window.document.documentElement.style.getPropertyValue("--de-top")
 
 const frame = () => new Promise((resolve) => window.requestAnimationFrame(() => setTimeout(resolve, 0)))
 const frames = async (count = 3) => {
@@ -193,15 +203,24 @@ const scrollTo = (x, y) => {
 
 console.log("\nRulers")
 
-await check("rulers start off, and on they take 20px from the top and the left", async () => {
-  await frames()
+await check("the stored choice is back on the next load, before the first frame", () => {
+  assert.equal(boot.before, false, "the rulers start on with nothing stored")
+  assert.equal(boot.after, true, "a stored \"on\" was not read back")
+  assert.equal(boot.top, "20px", "the room was not made in the same task")
+})
+
+await check("⇧R's command switches them and keeps the choice; on they take 20px from the top and the left", async () => {
+  editor.runCommand("view.rulers")
   assert.equal(editor.getState().rulers, false)
-  assert.equal(rulers().hidden, true, "the rulers show before anyone asked for them")
+  assert.equal(window.localStorage.getItem("designlayer:rulers"), "off")
+  await frames()
+  assert.equal(rulers().hidden, true, "the rulers show while off")
   assert.equal(html().getPropertyValue("--de-top"), "0px")
   editor.setState({ layersOpen: true })
   const panel = Number.parseFloat(html().getPropertyValue("--de-left"))
   assert.ok(panel > 0, "the left panel holds no room, so the case proves nothing about adding to it")
-  editor.setState({ rulers: true })
+  editor.runCommand("view.rulers")
+  assert.equal(window.localStorage.getItem("designlayer:rulers"), "on")
   assert.equal(html().getPropertyValue("--de-top"), "20px")
   assert.equal(html().getPropertyValue("--de-left"), `${panel + 20}px`)
   assert.equal(rulers().hidden, false)

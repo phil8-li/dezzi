@@ -85,6 +85,15 @@ export const TOOLBAR_HEIGHT =
  */
 export const TOOLBAR_INSET = t.size.panelInset
 
+/*
+ * Ten tools in a coding agent's 620px panel. With the inspector at its 0.38
+ * share (236px) the pill has 360px, and ten squares at the 4px gap need 364:
+ * the gap gives up to a pixel per seam, never under 2px, and is 4px wherever
+ * there is room. Everything in the pill but the gaps, from the constants here.
+ */
+const TOOLS = 10
+const FIXED = 2 * TOOLBAR_INSET + 2 * HAIRLINE + 2 * Number.parseFloat(BAR.padding) + TOOLS * TOOL
+
 /** The lift, which is most of what makes this read as floating. */
 const LIFT = t.shadow.float
 
@@ -261,6 +270,7 @@ html.designlayer-chrome-hidden .de-toolbar {
   display: flex;
   align-items: center;
   gap: ${GAP}px;
+  gap: clamp(${t.space["3xs"]}px, round(down, (100vw - var(--de-bar-left) - var(--de-bar-right) - ${FIXED}px) / ${TOOLS - 1}, 1px), ${GAP}px);
 }
 /*
  * There is nothing between the groups, because there is one group.

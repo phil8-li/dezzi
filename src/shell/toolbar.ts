@@ -5,9 +5,9 @@
  * used to carry words. The mode switch was the last holdout and the argument
  * for its label was a good one — no 16px drawing says "the editor is not
  * intercepting your clicks" — but the bar it was written for had three
- * controls in it. At nine, one wide pill among eight squares is not emphasis,
+ * controls in it. At ten, one wide pill among nine squares is not emphasis,
  * it is a ragged row: the squares no longer line up into clusters, and the
- * cluster is the thing that makes nine controls findable at all. The word did
+ * cluster is the thing that makes ten controls findable at all. The word did
  * not disappear, it moved into the tip and into the accessible name, which is
  * where every other control in this strip has always kept its.
  *
@@ -792,6 +792,25 @@ export function installToolbar(context: EditorContext): void {
   applyTheme(theme)
 
   /**
+   * Rulers on the canvas's top and left edges, and their guides.
+   *
+   * The third surface toggle. The chrome run reads from the page outward: how
+   * it is all painted, then the rulers, which frame the page, then the panels,
+   * which frame the rulers, then all of it away. QUIET for the panel toggles'
+   * reason: pressing it puts a frame on screen, so an accent chip would be the
+   * third report of a change nobody can miss. The one button Phil allowed past
+   * nine, for this (`tools/budget.json`).
+   */
+  const rulersToggle = panelToggle({
+    label: "Rulers",
+    glyph: "Ruler",
+    read: () => context.getState().rulers,
+    write: (next) => context.setState({ rulers: next }),
+    key: keyFor("view.rulers"),
+    quiet: true,
+  })
+
+  /**
    * The way out of the editor's way — and it sits with the panel toggles,
    * because it is the same question asked about everything at once.
    *
@@ -851,14 +870,15 @@ export function installToolbar(context: EditorContext): void {
   // canvas view comes third, because it is the other half of "where am I
   // working" — one live page, or every page on a board — and it is reached for
   // as often as the modes are; then time travel over what you did; then the
-  // chrome — how it is painted, the left panel, the right panel, and then all
-  // of it away. Hide is last because nothing is read after the control that
-  // takes the bar off screen.
+  // chrome, from the page outward — how it is painted, the rulers that frame
+  // the page, the left panel, the right panel, and then all of it away. Hide is
+  // last because nothing is read after the control that takes the bar off
+  // screen.
   //
   // The mirrored pair still has to stay adjacent and in screen order — a panel
   // on the left, a panel on the right — which is the one adjacency in this run
-  // that is load-bearing rather than conventional. The theme leads them rather
-  // than splitting them.
+  // that is load-bearing rather than conventional. The theme and the rulers
+  // lead them rather than splitting them.
   slots.toolbar.append(
     el("div", { class: "de-toolbar-group" }, [
       interactiveButton,
@@ -867,6 +887,7 @@ export function installToolbar(context: EditorContext): void {
       undoButton,
       redoButton,
       themeButton,
+      rulersToggle.button,
       layersToggle.button,
       inspectorToggle.button,
       hideButton,
@@ -1006,6 +1027,7 @@ export function installToolbar(context: EditorContext): void {
     inspectorToggle.paint()
     annotateToggle.paint()
     canvasToggle.paint()
+    rulersToggle.paint()
     undoButton.toggleAttribute("disabled", !canUndo())
     redoButton.toggleAttribute("disabled", !canRedo())
   }
@@ -1050,7 +1072,8 @@ export function installToolbar(context: EditorContext): void {
       !modeChanged(next, previous) &&
       next.layersOpen === previous.layersOpen &&
       next.inspectorOpen === previous.inspectorOpen &&
-      next.canvasView === previous.canvasView
+      next.canvasView === previous.canvasView &&
+      next.rulers === previous.rulers
     ) {
       return
     }

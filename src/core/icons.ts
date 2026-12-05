@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 88 call sites.
+ * means heavier" stays one rule rather than 89 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -1180,6 +1180,28 @@ const ICONS = {
       "path",
       {
         "d": "M9 6.75A0.75 0.75 0 0 1 9.75 6A9.76 9.76 0 0 1 19.5 15.75A0.75 0.75 0 0 1 18 15.75A8.259 8.259 0 0 0 9.75 7.5A0.75 0.75 0 0 1 9 6.75zM22.5 18L7.5 18L7.5 3A0.75 0.75 0 0 0 6 3L6 6L3 6A0.75 0.75 0 0 0 3 7.5L6 7.5L6 18.75A0.75 0.75 0 0 0 6.75 19.5L22.5 19.5A0.75 0.75 0 0 0 22.5 18z",
+        "fill": "currentColor",
+      },
+    ],
+    ],
+  },
+  "Ruler": {
+    // phosphor/ruler (×0.9) — inks 18.9x18.9 of 24
+    shapes: [
+    [
+      "path",
+      {
+        "d": "M21.055 7.391L16.609 2.946A1.35 1.35 0 0 0 14.7 2.946L2.945 14.7A1.35 1.35 0 0 0 2.945 16.609L7.391 21.054A1.35 1.35 0 0 0 9.3 21.054L21.055 9.3A1.35 1.35 0 0 0 21.055 7.391zM8.345 20.1L3.9 15.654L6.6 12.954L8.822 15.178A0.675 0.675 0 0 0 9.778 14.222L7.554 12L9.3 10.254L11.522 12.478A0.675 0.675 0 0 0 12.478 11.522L10.254 9.3L12 7.554L14.222 9.778A0.675 0.675 0 0 0 15.178 8.822L12.954 6.6L15.654 3.9L20.1 8.346z",
+        "fill": "currentColor",
+      },
+    ],
+    ],
+    // filled — inks 18.9x18.9 of 24
+    filled: [
+    [
+      "path",
+      {
+        "d": "M21.055 9.3L9.3 21.054A1.35 1.35 0 0 1 7.391 21.054L2.945 16.609A1.35 1.35 0 0 1 2.945 14.7L5.406 12.239A0.338 0.338 0 0 1 5.884 12.239L8.822 15.178A0.675 0.675 0 0 0 9.81 15.141A0.69 0.69 0 0 0 9.76 14.206L6.838 11.284A0.338 0.338 0 0 1 6.838 10.807L8.104 9.541A0.338 0.338 0 0 1 8.581 9.541L11.52 12.48A0.675 0.675 0 0 0 12.508 12.444A0.69 0.69 0 0 0 12.457 11.508L9.539 8.584A0.338 0.338 0 0 1 9.539 8.107L10.804 6.841A0.338 0.338 0 0 1 11.281 6.841L14.22 9.78A0.675 0.675 0 0 0 15.209 9.744A0.69 0.69 0 0 0 15.157 8.808L12.239 5.884A0.338 0.338 0 0 1 12.239 5.407L14.7 2.946A1.35 1.35 0 0 1 16.609 2.946L21.055 7.391A1.35 1.35 0 0 1 21.055 9.3z",
         "fill": "currentColor",
       },
     ],

@@ -78,6 +78,7 @@ for (const key of [
   "MouseEvent",
   "KeyboardEvent",
   "PointerEvent",
+  "MutationObserver",
   "requestAnimationFrame",
   "cancelAnimationFrame",
   "getComputedStyle",
@@ -112,6 +113,7 @@ const bundled = await build({
       export { installAnnotations } from "./src/annotations/canvas"
       export { addAnnotation, resetAnnotationsForTest } from "./src/annotations/store"
       export { installFocusModality } from "./src/core/focus"
+      export { installRulers } from "./src/shell/rulers"
       export * as keymap from "./src/core/keymap"
       export * as commands from "./src/core/commands"
       export * as store from "./src/core/store"
@@ -495,6 +497,9 @@ editor.installCanvas(context)
 editor.installAnnotations(context)
 // The modality the editor's focus ring follows, which the hold reads too.
 editor.installFocusModality()
+// The rulers own ⇧R; they draw on a canvas jsdom cannot draw on, and skip it.
+window.HTMLCanvasElement.prototype.getContext = () => null
+editor.installRulers(context)
 
 /** A real dispatch, so the capture listener and its guards are in the path. */
 const type = (chord, target) => window.dispatchEvent(press(chord, target))
@@ -854,6 +859,38 @@ check("⇧⌘\\ toggles the left panel", () => {
   assert.equal(context.getState().layersOpen, !before)
   type({ code: "Backslash", mod: true, shift: true })
   assert.equal(context.getState().layersOpen, before)
+})
+
+check("⇧R shows and hides the rulers, and is typing in a field", () => {
+  context.setState({ rulers: false })
+  assert.equal(matchShortcut(press({ key: "R", shift: true }))?.command, "view.rulers")
+  type({ key: "R", shift: true })
+  assert.equal(context.getState().rulers, true, "⇧R did not show the rulers")
+  type({ key: "R", shift: true })
+  assert.equal(context.getState().rulers, false, "⇧R did not hide them again")
+  // With another modifier it is somebody else's key.
+  assert.equal(matchShortcut(press({ key: "r", shift: true, mod: true })), null)
+  const appField = window.document.getElementById("field")
+  type({ key: "R", shift: true }, appField)
+  const chromeField = window.document.createElement("input")
+  chromeField.setAttribute(CHROME_ATTR, "")
+  window.document.body.append(chromeField)
+  type({ key: "R", shift: true }, chromeField)
+  chromeField.remove()
+  assert.equal(context.getState().rulers, false, "⇧R typed in a field moved the rulers")
+})
+
+check("the sheet lists the rulers right after the note pins", () => {
+  const at = SHORTCUTS.findIndex((shortcut) => shortcut.command === "view.rulers")
+  assert.equal(SHORTCUTS[at - 1]?.command, "notes.markers.toggle")
+  assert.equal(SHORTCUTS[at].label, "Show or hide rulers")
+  assert.equal(SHORTCUTS[at].group, "View")
+  assert.equal(chordLabel(SHORTCUTS[at].chord, true), "⇧R")
+  assert.equal(chordLabel(SHORTCUTS[at].chord, false), "Shift+R")
+  type({ code: "Slash", ctrl: true, shift: true })
+  const text = window.document.querySelector(".de-shortcuts").textContent
+  window.dispatchEvent(press({ key: "Escape" }))
+  assert.ok(text.includes("Show or hide rulers"), "the sheet omits the rulers")
 })
 
 check("⌃⇧? opens the shortcuts sheet and Escape closes it", () => {
