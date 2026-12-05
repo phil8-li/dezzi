@@ -837,6 +837,19 @@ export function mount(options = {}) {
   document.documentElement.setAttribute("data-de-theme", theme)
 
   const fixture = buildFixture()
+  /*
+   * `token-match` (with `--tokens=demo`): the button's vertical padding is a
+   * typed 16px, equal to spacing/md, beside a horizontal 18px that equals no
+   * token; its radius is bound through a variable; its fill and text colours
+   * are typed copies of Brand/Primary and Surface/Base. One picture holds a
+   * matching number field, a plain one, a bound chip and two matching token
+   * fields.
+   */
+  if (options.scene === "token-match") {
+    fixture.target.style.padding = "16px 18px"
+    fixture.target.style.setProperty("--hx-radius-md", "12px")
+    fixture.target.style.borderRadius = "var(--hx-radius-md)"
+  }
 
   const rail = document.createElement("div")
   rail.id = "harness-rail"
