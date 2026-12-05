@@ -1707,8 +1707,9 @@ html.designlayer-chrome-hidden .de-separator {
   padding: 0;
   border: 1px solid transparent;
   border-radius: ${t.radius.xs};
-  background: none;
-  color: inherit;
+  /* The well's own fill, stated, so every cell ink is measured on its ground. */
+  background: ${t.color.field};
+  color: ${t.color.text};
   font: inherit;
   text-align: center;
   text-overflow: ellipsis;
