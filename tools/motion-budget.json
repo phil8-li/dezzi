@@ -1,11 +1,11 @@
 {
-  "cssBytes": 170481,
-  "bundleBytes": 1620838,
-  "bundleGzipBytes": 374747,
-  "rules": 1188,
-  "transitionDeclarations": 114,
+  "cssBytes": 176955,
+  "bundleBytes": 1684350,
+  "bundleGzipBytes": 393753,
+  "rules": 1243,
+  "transitionDeclarations": 113,
   "animationDeclarations": 22,
-  "keyframes": 11,
+  "keyframes": 12,
   "infiniteAnimations": 5,
   "transitionAll": 0,
   "paletteRolesInCrossfade": 51,
@@ -20,5 +20,5 @@
   "unknownProperties": {
     "none": 1
   },
-  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Recorded Dec 4 2026 on the Scootch phase tree after its first wave. The phase began at 403,367 bytes. build.mjs then stopped shipping source comments in dist/designlayer.js (tools/strip-js-comments.mjs): 359,452. The first wave added 15,295 bytes (4.26% of the stripped size, so over the 4% the strip record allowed): drawing in Notes mode with its pen, storage and the words a brief carries (about 10 KB), and handoff fidelity, hold Space, spacing token snap, the token matches state and the number-field and alignment-pad fixes (about 5 KB). The strip paid for it: 374,747 is 7.1% under the size the phase began with."
+  "bundleWhy": "Limit 6 (AGENTS.md, The budget): dist/designlayer.js may grow 4% gzip over this. Recorded Dec 5 2026 on the Scootch phase tree after its second wave. The phase began at 403,367 bytes. build.mjs then stopped shipping source comments in dist/designlayer.js (tools/strip-js-comments.mjs): 359,452. The first wave added 15,295 bytes (drawing in Notes mode with its pen, storage and brief words, about 10 KB; handoff fidelity, hold Space, the spacing token snap, the token matches state and the number-field and alignment-pad fixes, about 5 KB): 374,747. On Dec 4 2026 Phil asked for four more things in his own words: the spacing box (\"this tool's the spacing has the padding and also margin. I like that visualization\"), the rulers (\"I also like the ruler treatment it has ... We can bring this functionality to our toolbar\"), the color picker (\"I also like this tool's color picker and how you can adjust the colors and select different color tokens\") and a simpler, accurate Design tab (\"if things are not really useful, we can simplify certain things\"). The second wave added 19,006 bytes (5.07% of 374,747, over the 4% that record allowed), each lane measured alone on the first-wave tree: the color popover and its color math +7,562, the rulers, guides and vertical viewport rewrite +5,971, the Spacing box with canvas margin bands +4,859, the simpler Design tab +320 (its removals of the Arrange row, the vertical text rail and seven glyphs paid 1,146 of the 1,466 its accuracy fixes cost); the box also removed the Padding rows and the spacing token group, and the color popover the native color input and five alpha wrappers. Now 393,753, which is 2.4% under the size the phase began with. cssBytes is recorded with it at 176,955: the first-wave record was 170,481 and the first-wave tree measured 171,645; the second wave added 5,310 bytes of CSS (the Spacing box about 2,540, the rulers about 1,370, the color popover about 1,110, the narrow-field rule for paint rows about 290), over the 4,096 slack, for the same four asks."
 }
