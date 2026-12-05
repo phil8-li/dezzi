@@ -772,6 +772,8 @@ await check("SH-46 plan 1: a selected block element shows its padding handle and
   await frame()
   assert.equal(handle().style.display, "flex", "a block element showed no handle")
   assert.equal(handle().dataset.zone, "top")
+  // Beside a flat bar the badge hangs from its start edge, 8px past the bar's end, so a long token name cannot cover the bar.
+  assert.equal(badge().style.transform, "translate(164px, 12px) translate(0, -50%)")
   fire(handle(), "pointerdown", { clientX: 150, clientY: 12 })
   fire(handle(), "pointermove", { clientX: 150, clientY: 16, buttons: 1 })
   fire(handle(), "pointerup", { clientX: 150, clientY: 16 })
