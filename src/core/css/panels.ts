@@ -1716,10 +1716,10 @@ html.designlayer-chrome-hidden .de-separator {
   cursor: ew-resize;
 }
 @media (hover: hover) and (pointer: fine) {
-  .de-box-cell:enabled:hover { background: ${t.color.fieldHover}; }
+  .de-box-cell:enabled:not([data-de-state="bound"]):hover { background: ${t.color.fieldHover}; }
 }
 .de-box-cell[data-de-state="muted"] { color: ${t.color.textMuted}; }
-/* Matches: the warning ink AND a dotted underline, so the state never rests on colour. */
+/* Matches: the warning ink AND a dotted underline, so the state never rests on color. */
 .de-box-cell[data-de-state="match"] { color: ${t.color.lintWarning}; text-decoration: underline dotted; }
 /* Bound: the chip a bound number field draws, at the cell's size. */
 .de-box-cell[data-de-state="bound"] { height: ${t.size.rowHeight - 2 * t.space["2xs"]}px; border-color: ${t.color.border}; background: ${t.color.bgRaised}; }

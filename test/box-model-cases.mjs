@@ -86,7 +86,7 @@ const bundled = await build({
       export { boxModelRow } from "./src/panels/inspector/box-model"
       export { unifiedLayoutSection } from "./src/panels/inspector/section-unified-layout"
       export { finishScrubs } from "./src/panels/inspector/field"
-      export { getState, setState, setChromeHidden } from "./src/core/store"
+      export { getState, setState, setChromeHidden, setMode, startSpaceHold, endSpaceHold } from "./src/core/store"
       export { panelsCss } from "./src/core/css/panels"
     `,
     resolveDir: PACKAGE_DIR,
@@ -282,6 +282,40 @@ await check("BM-06 a margin takes a minus sign and the keyword auto", () => {
   assert.deepEqual(flat(writes[1]), { "margin-top": "auto" })
 })
 
+await check("BM-06 rem and em convert to px; a unit the cell cannot turn into px shakes and writes nothing", () => {
+  window.matchMedia = () => ({ matches: false })
+  const { context, writes } = scene({ layers: [{ fontSize: "10px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "margin", "top")
+  type(top, "1.5rem")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[0]), { "margin-top": "24px" }, "1.5rem is 24px at the 16px root, not 1.5px")
+  type(top, "2em")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[1]), { "margin-top": "20px" }, "an em is the element's own 10px font")
+  for (const text of ["50%", "10vh", "2vw", "3ch", "12pt"]) {
+    top.removeAttribute("data-de-rejected")
+    type(top, text)
+    key(top, "Enter")
+    assert.equal(writes.length, 2, `${text} wrote ${JSON.stringify(writes[2]?.list)}`)
+    assert.ok(top.hasAttribute("data-de-rejected"), `${text} does not shake`)
+    assert.equal(top.value, "20")
+  }
+})
+
+await check("BM-06 a side the page writes in % or rem shows its px and says how it is written", () => {
+  const { context, element } = scene({ layers: [{ paddingLeft: "40px", paddingRight: "24px", paddingTop: "8px" }] })
+  element.style.setProperty("padding-right", "1.5rem")
+  element.computedStyleMap = () => ({ get: (name) => (name === "padding-left" ? { toString: () => "10%" } : undefined) })
+  const box = plain.boxModelRow(context)
+  const left = cellOf(box, "padding", "left")
+  assert.equal(left.value, "40")
+  assert.equal(left.title, "Left padding: 10% (40px). A change writes px")
+  assert.match(left.getAttribute("aria-description"), /Written as 10%; a change writes px\./)
+  assert.equal(cellOf(box, "padding", "right").title, "Right padding: 1.5rem (24px). A change writes px")
+  assert.equal(cellOf(box, "padding", "top").title, "Top padding", "a px side says nothing more")
+})
+
 await check("BM-07 an auto margin reads auto, not its used pixels", () => {
   const { context, element } = scene({ layers: [{ marginLeft: "120px", marginRight: "120px", marginTop: "-8px" }] })
   element.computedStyleMap = () => ({ get: (name) => (name === "margin-left" ? { toString: () => "auto" } : undefined) })
@@ -330,6 +364,17 @@ await check("BM-08 ↑ on an auto side steps from the used pixels; a mixed side 
 
 console.log("\nScrubbing")
 
+await check("BM-08 ↑ on a typed draft steps from the draft, not from the page", () => {
+  const { context, writes } = scene({ layers: [{ paddingTop: "4px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  type(top, "20")
+  key(top, "ArrowUp")
+  assert.equal(writes.length, 1)
+  assert.deepEqual(flat(writes[0]), { "padding-top": "21px" })
+  assert.equal(top.value, "21")
+})
+
 await check("BM-09 a press that does not travel focuses; one that does previews and commits once", async () => {
   const { context, writes, element } = scene({ layers: [{ paddingLeft: "12px" }] })
   const box = mount(plain, context)
@@ -366,6 +411,16 @@ await check("BM-09 up counts as right, and Escape cancels a scrub with nothing w
   pointer(top, "pointerup", 100, 90)
   assert.equal(writes.length, 0)
   assert.equal(top.value, "4")
+  for (const kind of ["pointercancel", "lostpointercapture"]) {
+    pointer(top, "pointerdown", 100, 100)
+    pointer(top, "pointermove", 130, 100)
+    assert.equal(top.value, "34")
+    pointer(top, kind, 130, 100)
+    assert.ok(!top.classList.contains("de-field--scrubbing"), `${kind} left the scrub running`)
+    pointer(top, "pointerup", 130, 100)
+    assert.equal(writes.length, 0, `${kind} wrote`)
+    assert.equal(top.value, "4", `${kind} kept the scrubbed text`)
+  }
 })
 
 await check("BM-09 on the demo scale +5 from 12 lands on spacing/md and the write carries it; Ctrl gives 17", () => {
@@ -490,6 +545,17 @@ await check("BM-11 a still click opens the list with focus kept in the cell; the
   assert.equal(window.document.activeElement, top, "the first Escape keeps focus")
   key(top, "Escape")
   assert.notEqual(window.document.activeElement, top, "the second Escape leaves the cell")
+
+  top.focus()
+  key(top, "Enter")
+  const row = popover().querySelector('[data-de-choice="spacing:sm"]')
+  const press = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true })
+  row.dispatchEvent(press)
+  assert.ok(press.defaultPrevented, "a press in the card would take focus from the cell")
+  assert.ok(popover(), "a press in the card keeps the list open")
+  top.blur()
+  assert.equal(popover(), null, "the cell's blur closes the list")
+  assert.equal(top.getAttribute("aria-expanded"), "false")
 })
 
 await check("BM-12 with no spacing tokens a click only focuses, and Enter on untouched text does nothing", () => {
@@ -547,6 +613,14 @@ await check("BM-14 the pointer or focus on a cell publishes that side; the box's
   plain.setChromeHidden(true)
   assert.equal(peek(), null, "hiding the editor clears it")
   plain.setChromeHidden(false)
+  plain.setState({ spacingPeek: "all" })
+  plain.setMode("interactive")
+  assert.equal(peek(), null, "interactive mode clears it")
+  plain.setMode("inspecting")
+  plain.setState({ spacingPeek: "all" })
+  plain.startSpaceHold("inspecting")
+  assert.equal(peek(), null, "a held Space clears it")
+  plain.endSpaceHold(true)
   cellOf(box, "margin", "top").blur()
 })
 
@@ -585,6 +659,11 @@ await check("BM-15 an inline element disables its top and bottom margin; display
   const circle = window.document.createElementNS("http://www.w3.org/2000/svg", "circle")
   styles.set(circle, computedFor({ display: "inline" }))
   assert.equal(plain.boxModelRow({ ...shape.context, selection: { ...shape.context.selection, element: circle }, selections: undefined, computed: styles.get(circle) }), null)
+})
+
+await check("BM-10 a bound chip keeps its raised fill under the pointer", () => {
+  const css = plain.panelsCss
+  assert.ok(css.includes('.de-box-cell:enabled:not([data-de-state="bound"]):hover {'), "the hover fill would beat the chip's")
 })
 
 await check("BM-16 the 200px inspector hides the Padding word and the size text, nothing else", () => {
