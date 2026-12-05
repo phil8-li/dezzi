@@ -278,6 +278,152 @@ check("no file in the package is over 100 KB", () => {
   assert.deepEqual(large, [])
 })
 
+/*
+ * The design-options reference teaches an agent the shape of a store that
+ * src/options/inventory.ts reads and src/panels/controls.ts draws. Both sides
+ * are read from source here, so a renamed method, field or type fails before
+ * an agent writes a store DesignLayer cannot list.
+ */
+const OPTIONS_FILE = path.join(PLUGIN, "skills", "designlayer", "design-options.md")
+const optionsDoc = () => fs.readFileSync(OPTIONS_FILE, "utf8")
+const docSection = (text, heading) => {
+  const start = text.indexOf(`\n## ${heading}\n`)
+  assert.ok(start >= 0, `design-options.md has a "## ${heading}" section`)
+  const end = text.indexOf("\n## ", start + 1)
+  return text.slice(start, end < 0 ? undefined : end)
+}
+/** Member names of a TypeScript interface in src/options/inventory.ts. */
+function interfaceMembers(name) {
+  const source = fs.readFileSync(path.join(ROOT, "src", "options", "inventory.ts"), "utf8")
+  const body = source.match(new RegExp(`interface ${name} \\{([\\s\\S]*?)\\n\\}`))
+  assert.ok(body, `inventory.ts declares ${name}`)
+  return [...body[1].matchAll(/^ {2}([a-zA-Z]+)\??[(:]/gm)].map((m) => m[1])
+}
+
+check("SKILL.md points at design-options.md, which is in the package", () => {
+  assert.ok(fs.existsSync(OPTIONS_FILE), "plugin/skills/designlayer/design-options.md exists")
+  assert.match(fs.readFileSync(SKILL_FILE, "utf8"), /design options or controls, read design-options\.md beside this file/)
+})
+
+check("design-options.md names the global and exactly the store members inventory.ts reads", () => {
+  const source = fs.readFileSync(path.join(ROOT, "src", "options", "inventory.ts"), "utf8")
+  const global = source.match(/const DEFAULT_CONTROLS_GLOBAL = "([^"]+)"/)[1]
+  assert.ok(optionsDoc().includes(`window.${global}`), `the reference names window.${global}`)
+  const listed = [...docSection(optionsDoc(), "The store").matchAll(/^- `([a-zA-Z]+)/gm)].map((m) => m[1])
+  assert.deepEqual([...listed].sort(), [...interfaceMembers("LevaStoreLike")].sort())
+  assert.match(source, /store\.scope === "app"/, "inventory.ts still reads scope: \"app\"")
+  assert.ok(optionsDoc().includes('scope: "app"'))
+})
+
+check("design-options.md lists exactly the input fields inventory.ts reads", () => {
+  const fields = docSection(optionsDoc(), "An input").match(/`\{ ([a-z, ]+) \}`/)
+  assert.ok(fields, "the input section opens with its fields in braces")
+  assert.deepEqual(fields[1].split(", ").sort(), [...interfaceMembers("LevaInputData")].sort())
+})
+
+check("each type design-options.md lists is one controls.ts draws, and it lists every one", () => {
+  const controls = fs.readFileSync(path.join(ROOT, "src", "panels", "controls.ts"), "utf8")
+  const row = controls.slice(controls.indexOf("export function controlRow("))
+  const drawn = [...row.slice(0, row.indexOf("\n}\n")).matchAll(/control\.type === "([A-Z]+)"/g)].map((m) => m[1])
+  assert.ok(drawn.length >= 4, `parsed the types controlRow draws: ${drawn}`)
+  const listed = [...docSection(optionsDoc(), "An input").matchAll(/^- `([A-Z]+)`:/gm)].map((m) => m[1])
+  assert.deepEqual([...listed].sort(), [...drawn].sort())
+  // A choice is any type with keys and values: inventory.ts readVariants, checked before the type in controlRow.
+  assert.match(row, /if \(control\.variants\) \{/)
+  assert.ok(docSection(optionsDoc(), "An input").includes("`settings: { keys, values }`"))
+})
+
+check("the config example points at design-options.md", () => {
+  const example = fs.readFileSync(path.join(ROOT, "designlayer.config.example.mjs"), "utf8")
+  assert.ok(example.includes("plugin/skills/designlayer/design-options.md"))
+})
+
+/*
+ * The README's setup prompt is what a person pastes into an agent, so each
+ * fact in it must hold for this repository: the clone address, the MCP URL,
+ * the tool names and every path it names.
+ */
+check("the README setup prompt names this repository's clone address, MCP URL, tools and paths", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8")
+  const start = readme.indexOf("\n## With an AI agent\n")
+  assert.ok(start >= 0, 'README.md has a "## With an AI agent" section')
+  const section = readme.slice(start, readme.indexOf("\n## ", start + 1))
+  const prompt = section.match(/```text\n([\s\S]*?)```/)?.[1]
+  assert.ok(prompt, "the section holds one text block")
+  assert.ok(prompt.includes(readJson(MANIFESTS.agentMcp).mcpServers.designlayer.url), "the prompt names the URL in plugin/mcp.json")
+  assert.ok(prompt.includes(`git clone ${pkg.repository.url.replace(/^git\+/, "")} ~/design-layer`), "the clone address is package.json's repository")
+  const tools = serverToolNames()
+  for (const tool of ["wait_for_change", "open_design_layer"]) {
+    assert.ok(tools.includes(tool) && prompt.includes(tool), `the prompt names ${tool}, a server tool`)
+  }
+  for (const rel of [...prompt.matchAll(/~\/design-layer\/([\w./-]+[\w])/g)].map((m) => m[1])) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), `the prompt names ~/design-layer/${rel}, which exists`)
+  }
+  assert.ok(prompt.includes("npx designlayer") && pkg.bin.designlayer, "npx designlayer is this package's bin")
+  assert.match(section, /installs a LaunchAgent/, "the sentence before the prompt says the Mac step installs a LaunchAgent")
+  assert.match(prompt, /install\.mjs\. It installs a LaunchAgent/, "the Mac step says what it installs")
+  assert.match(prompt, /Tell me: "[^"]+Send to agent\."/, "the prompt ends with the sentence the agent says")
+})
+
+/*
+ * The reference's example, run: bundled with a one-line React stand-in,
+ * evaluated in jsdom, then read by the real inventory. An example that
+ * DesignLayer cannot list would teach every agent the wrong file.
+ */
+async function exampleCases() {
+  const { build } = await import("esbuild")
+  const { JSDOM } = await import("jsdom")
+  const code = optionsDoc().match(/## Example \(React\)[\s\S]*?```ts\n([\s\S]*?)```/)?.[1]
+  const bundle = async (options) => {
+    const out = await build({ bundle: true, format: "esm", write: false, logLevel: "silent", ...options })
+    return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`)
+  }
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" })
+  const globals = { window: dom.window, document: dom.window.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent }
+  Object.assign(globalThis, globals)
+  try {
+    assert.ok(code, "design-options.md has a ts example")
+    const example = await bundle({
+      stdin: { contents: code, loader: "ts", resolveDir: ROOT },
+      define: { "import.meta.env.DEV": "true" },
+      plugins: [{
+        name: "react-stand-in",
+        setup(b) {
+          b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "stand-in" }))
+          b.onLoad({ filter: /.*/, namespace: "stand-in" }, () => ({ contents: "export const useSyncExternalStore = (subscribe, get) => get()", loader: "js" }))
+        },
+      }],
+    })
+    const inventory = await bundle({ entryPoints: [path.join(ROOT, "src", "options", "inventory.ts")] })
+    const published = dom.window.__DESIGNLAYER_CONTROLS__
+    assert.ok(Array.isArray(published) && published.length === 1, "the example publishes one store in an array")
+    const read = inventory.readInventory()
+    assert.equal(read.available, true, `the inventory lists the example: ${read.reason ?? ""}`)
+    const controls = read.sections.flatMap(function all(section) { return [...section.controls, ...section.folders.flatMap(all)] })
+    const byPath = Object.fromEntries(controls.map((control) => [control.path, control]))
+    assert.deepEqual(Object.keys(byPath).sort(), Object.keys(example.DESIGN_DEFAULTS).sort(), "every default is listed")
+    assert.deepEqual(byPath["Card glow.blur"].bounds, { min: 0, max: 40, step: 1 }, "the number has a slider's bounds")
+    assert.deepEqual(byPath["Card.density"].variants, ["Compact", "Comfortable"], "the density is a choice")
+    let heard = 0
+    published[0].useStore.subscribe(() => { heard += 1 })
+    assert.equal(inventory.setControlValue("Card glow.blur", 20), true)
+    assert.equal(heard, 1, "a write calls the listener")
+    assert.equal(example.useDesignOption("Card glow.blur"), 20, "the hook reads the written value")
+    assert.equal(example.DESIGN_DEFAULTS["Card glow.blur"], 12, "the defaults object is not changed by a write")
+  } finally {
+    for (const key of Object.keys(globals)) delete globalThis[key]
+  }
+}
+
+try {
+  await exampleCases()
+  passed += 1
+  console.log("  ok   the design-options example publishes a store the inventory lists, writes and hears")
+} catch (error) {
+  failed += 1
+  console.log(`  FAIL the design-options example publishes a store the inventory lists, writes and hears\n       ${error.stack}`)
+}
+
 fs.rmSync(HOME, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

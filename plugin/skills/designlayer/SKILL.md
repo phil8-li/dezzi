@@ -43,6 +43,8 @@ Do not start, install or restart DesignLayer yourself unless the user asks.
 To open the editor when the user asks, call `open_design_layer`. In an agent
 without a panel, it returns the address to open in a browser.
 
+When the user asks to add design options or controls, read design-options.md beside this file.
+
 ## Stops
 
 - Before you work, check that the app's address (in the brief's **URL:**) answers. If it does not, tell the user and stop.
@@ -82,16 +84,15 @@ Call `resolve_change` with:
   Good: "The card padding is larger and the heading uses the page title size."
   Bad: "Updated Card.tsx: p-4 -> p-6."
 
-When you did some items and not others, resolve with the main result and list
-only the exceptions in `items`:
+List items in `items` by `number` (the item's number in the brief): each
+exception, and each applied item whose `note` the designer should read.
 
 ```json
 { "id": "chg-...", "resolution": "applied",
   "summary": "Made the button blue and moved it under the title.",
-  "items": [{ "number": 3, "resolution": "rejected", "note": "No token is 20px, so the radius stays 16px." }] }
+  "items": [{ "number": 2, "resolution": "applied", "note": "Raised the card padding to spacing/6." },
+    { "number": 3, "resolution": "rejected", "note": "No token is 20px, so the radius stays 16px." }] }
 ```
-
-`number` is the item's number in the brief.
 
 ### A change for a new session
 

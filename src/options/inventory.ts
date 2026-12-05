@@ -488,7 +488,7 @@ export function readInventory(): LevaInventory {
     : {
         available: false,
         title: "No design options",
-        reason: "Open a page that has design options, or publish them from your app's code. This list follows the page you're on.",
+        reason: "Open a page that has design options, or ask your agent to add them. This list follows the page you're on.",
       }
 }
 

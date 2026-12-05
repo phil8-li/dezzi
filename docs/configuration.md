@@ -403,6 +403,9 @@ values carry that warning at their definitions in `src/core/css/base.ts`.
 
 ## Contextual controls and source defaults
 
+Ask your agent: "add DesignLayer design options for this". It follows
+`plugin/skills/designlayer/design-options.md`. Or configure Leva as below.
+
 Leva integration is optional and explicit. Configure `controls.leva.storeGlobal`
 to inventory the live controls. A binding connects a path pattern to the DOM
 elements it affects; first match wins, `*` matches one path segment, and `**`
