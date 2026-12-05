@@ -158,6 +158,16 @@ check("background first, text colour under it, when the element paints both", ()
   assert.ok(rows[1].querySelector('[aria-label="Text color"]'), "the text colour is not second")
 })
 
+check("the text colour row has no eye and no −", () => {
+  // The eye wrote `color: transparent`, which is not how a page hides text.
+  const { node } = mount("fillSection", '<div style="background-color:#ffffff;color:#101418">Hi</div>')
+  const text = node.querySelector('[data-de-row="text.paint"]')
+  assert.ok(text, "no text colour row")
+  assert.equal(node.querySelector('[aria-label="Hide text color"]'), null, "the text colour still has an eye")
+  assert.equal(text.querySelector(".de-mini"), null, "the text colour row still has a mini button")
+  assert.ok(node.querySelector('[aria-label="Hide fill color"]'), "the fill lost its eye, which stays")
+})
+
 check("the text colour's opacity writes the colour's alpha", () => {
   const view = mount("fillSection", '<p style="color:#101418">Hello</p>')
   enter(byLabel(view.node, "Text color opacity (%)"), "50")

@@ -29,9 +29,8 @@ import type { InspectorSection } from "./index"
 
 const DEFAULT_FILL = "#d9d9d9"
 
-/** Colours the eye parked, per layer: the background and the text colour apart. */
+/** Colours the eye parked, per layer. */
 const parkedFill = parkedPaints<string>("fill")
-const parkedText = parkedPaints<string>("text")
 
 function isPainted(color: string): boolean {
   return color !== "transparent" && alphaOf(color) > 0
@@ -68,7 +67,6 @@ export const fillSection: InspectorSection = (context) => {
     glyph: icon("Plus", tokens.icon.marker),
     onClick: () => {
       parkedFill.drop(layers)
-      if (textMixed) parkedText.drop(layers)
       // A text colour cannot be removed, so replacing mixed ones settles on the
       // primary's rather than inventing one.
       const writes = [
@@ -155,29 +153,23 @@ export const fillSection: InspectorSection = (context) => {
    * own. A text layer with no background is not an empty Fill: this row is
    * its fill, as in Figma.
    *
-   * No `−`: CSS text always has a colour, so "remove" would have to invent
-   * one. The eye parks it as `transparent`, which is what Figma's eye does.
+   * No `−` and no eye: CSS text always has a colour, so "remove" would have to
+   * invent one, and the eye wrote `color: transparent`, which is not how a page
+   * hides text (Appearance's eye and ⇧⌘H hide the element).
    */
   if (directText(element) && allText) {
-    const textColor = computed.color
-    const shown = isPainted(textColor)
-    const storedText = parkedText.get(selection)
-    const value = shown || storedText === undefined ? textColor : storedText
-    const evidence = shown || storedText === undefined ? {} : { inlineValue: "", computedValue: value }
+    const value = computed.color
     rows.push(
       paintRow({
         id: "text",
         scope: selection.key,
         label: "Text color",
         value,
-        live: shown || storedText === undefined,
-        binding: tokenControl(context, "text-color", "Text color", { ...evidence, paint: true }),
+        live: true,
+        binding: tokenControl(context, "text-color", "Text color", { paint: true }),
         // The id Typography's colour field carried, so focus and tests find it.
         hexId: "type.color",
-        onColor: (next) => {
-          parkedText.drop(layers)
-          write("color", next, "Set text color")
-        },
+        onColor: (next) => write("color", next, "Set text color"),
         preview: (next) => preview([{ property: "color", value: next }]),
         alpha: {
           onPreview: (alpha) => {
@@ -190,24 +182,9 @@ export const fillSection: InspectorSection = (context) => {
             else declineOpacity(context.editor, value)
           },
         },
-        visibility: {
-          onToggle: () => {
-            if (storedText === undefined) {
-              for (const layer of layers) parkedText.set(layer, computedOf(context, layer).color)
-              write("color", "transparent", "Hide text color")
-              return
-            }
-            const own = (layer: typeof selection) => parkedText.get(layer) ?? value
-            writeEach(context, "Show text color", (layer) => [
-              { property: "color", value: withAlpha(own(layer), alphaOf(own(layer))) ?? own(layer) },
-            ])
-            parkedText.drop(layers)
-            invalidate()
-          },
-        },
         remove: null,
       }),
-      tokenHints(context, "text-color", "Text color", evidence)
+      tokenHints(context, "text-color", "Text color")
     )
   }
 
