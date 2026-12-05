@@ -19,7 +19,9 @@ release announcement.
   element they mark; ⌘Z in the composer takes back the last stroke. The brief
   says what the drawing marks under a new `**Sketch:**` label (circles button
   "Start trial", draws an arrow from h2 "Pro" to it), each with the element's
-  path, and the row's tooltip and the pin's title say it too. The pen and the anchor fit are ported from Scootch (MIT), credited in
+  path, and the row's tooltip and the pin's title say it too. An arrowhead
+  drawn as one V stroke reads as an arrow ("draws an arrow from … to …"), not
+  as a line and a mark. The pen and the anchor fit are ported from Scootch (MIT), credited in
   `THIRD_PARTY_NOTICES.md`. See [docs/using.md](docs/using.md#where-a-change-ends-up).
 - Rulers. The toolbar's new **Rulers** button (the tenth) and ⇧R frame the
   page with a ruler along its top and left edges, in page coordinates, with
@@ -288,7 +290,10 @@ release announcement.
   stylesheet rule sets (R for a badge pinned with `right: -8px`; Firefox still
   sees only inline values and utility classes). A resize from the far side of
   a box held by its end side keeps that end still, and a box turned or flipped
-  with `rotate` or `scale` follows the pointer while it is dragged.
+  with `rotate` or `scale` follows the pointer while it is dragged. An element
+  with no positioned parent that sets no offset on an axis still moves by
+  `translate`, and its Position row shows its left and top as the page has
+  them: the editor's rulers and panels were inside those numbers.
 - Each **Send to agent** starts a new session of the agent, so every task
   begins with a clean context; an answer to the agent's question still goes on
   in the session that asked.
