@@ -251,6 +251,9 @@ await check("the text alignment rail has four options and Justify text writes te
   assert.equal(label(justified.host, "Justify text").getAttribute("aria-pressed"), "true")
   const ended = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { textAlign: "end" } })
   assert.equal(label(ended.host, "Align text right").getAttribute("aria-pressed"), "true", "end does not read as right")
+  const inherited = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { textAlign: "match-parent" } })
+  const pressed = [...inherited.host.querySelectorAll('[aria-label="Text alignment"] [aria-pressed="true"]')]
+  assert.deepEqual(pressed.map((cell) => cell.getAttribute("aria-label")), [], "match-parent pressed a cell")
 })
 
 await check("the type settings toggle sits in column 3 of the alignment row", () => {
@@ -325,6 +328,14 @@ await check("a typed font keeps the stack's generic fallback", () => {
   const bare = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { fontFamily: '"Brand Face"' } })
   commitField(bare.host.querySelector('[data-de-field="type.family"]'), "Inter")
   assert.deepEqual(bare.writes.at(-1), ["font-family", "Inter"], "a stack with no generic family grew one")
+  // Tailwind's font-sans (v3.3+, v4) ends on emoji fonts after the generic.
+  const tailwind = 'ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"'
+  const tw = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { fontFamily: tailwind } })
+  commitField(tw.host.querySelector('[data-de-field="type.family"]'), "Inter")
+  assert.deepEqual(tw.writes.at(-1), ["font-family", "Inter, sans-serif"], "Tailwind's sans stack lost its fallback")
+  const emoji = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { fontFamily: "Inter, serif, emoji" } })
+  commitField(emoji.host.querySelector('[data-de-field="type.family"]'), "Lora")
+  assert.deepEqual(emoji.writes.at(-1), ["font-family", "Lora, serif"], "emoji was taken as a text fallback")
 })
 
 /*

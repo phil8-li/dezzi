@@ -97,15 +97,18 @@ const GENERIC_FAMILIES = new Set([
 ])
 
 /**
- * A typed family as a developer writes it: the name, then the generic family
- * the element's stack ends on, so a font that fails to load still falls back
- * to the same kind of face. A typed stack (it holds a comma) is kept as typed.
+ * A typed family as a developer writes it: the name, then the last generic
+ * family in the element's stack, so a font that fails to load still falls back
+ * to the same kind of face. The last one, not the last entry: Tailwind's sans
+ * stack ends on emoji fonts after `sans-serif`. `emoji` and `math` are no face
+ * for running text. A typed stack (it holds a comma) is kept as typed.
  */
 function familyValue(typed: string, stack: string): string {
   const name = typed.trim()
   if (!name || name.includes(",")) return name
-  const generic = stack.split(",").pop()?.trim().replace(/^["']|["']$/g, "") ?? ""
-  if (!GENERIC_FAMILIES.has(generic) || generic === name.replace(/^["']|["']$/g, "")) return name
+  const generic = stack.split(",").map((family) => family.trim().replace(/^["']|["']$/g, ""))
+    .reverse().find((family) => GENERIC_FAMILIES.has(family) && family !== "emoji" && family !== "math") ?? ""
+  if (!generic || generic === name.replace(/^["']|["']$/g, "")) return name
   const quoted = /^["']/.test(name) || !/[\s\d]/.test(name) ? name : `"${name}"`
   return `${quoted}, ${generic}`
 }
