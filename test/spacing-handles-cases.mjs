@@ -934,6 +934,17 @@ await check("SH-54 the Spacing box's peek paints a side on every selected layer 
     assert.equal(shown(".de-space-band--margin").length, 2, "one margin band per selected layer")
     assert.deepEqual(badges(), ["Spacing/sm", "12"], "the primary takes the label, the other its own px")
     assert.equal(handle().style.display, "none", "a peek draws no handle")
+    const placed = () => shown(".de-space-badge").filter((node) => node !== badge()).map((node) => node.style.transform)
+    // A thin margin's badge hangs 8px outside the band: 40 - 8 - 8.
+    assert.equal(placed()[0], "translate(150px, 24px) translate(-50%, -50%)")
+    lib.store.setState({ spacingPeek: { box: "padding", side: "left" } })
+    await frame()
+    // A thin padding's stays centred on the band, off the content.
+    assert.equal(placed()[0], "translate(2px, 90px) translate(-50%, -50%)")
+    lib.store.setState({ spacingPeek: { box: "padding", side: "top" } })
+    await frame()
+    // A band 20px or thicker holds its badge: 40 + 24 / 2.
+    assert.equal(placed()[0], "translate(150px, 52px) translate(-50%, -50%)")
 
     lib.store.setState({ spacingPeek: "all" })
     await frame()

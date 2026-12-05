@@ -618,11 +618,14 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       const thick = Math.max(0, value)
       const auto = kind === "margin" && input.autoMargin[side]
       // From the edge the band grows from: the border edge outward for a
-      // margin, the padding edge inward for a padding.
+      // margin, the padding edge inward for a padding. A thick band holds its
+      // badge; a thin margin's hangs 8px outside it, and a thin padding's
+      // stays centred on it, since 8px further in would sit on the content.
       const out = side === "top" || side === "left" ? -1 : 1
       const vertical = side === "top" || side === "bottom"
       const border = input.box[side] - (kind === "padding" ? out * input.border[side] : 0)
-      const along = border + (kind === "padding" ? -out : out) * (thick >= 20 ? thick / 2 : thick + BADGE_GAP)
+      const reach = thick >= 20 || (kind === "padding" && thick > 0) ? thick / 2 : thick + BADGE_GAP
+      const along = border + (kind === "padding" ? -out : out) * reach
       const across = vertical ? (input.box.left + input.box.right) / 2 : (input.box.top + input.box.bottom) / 2
       const label = (index === 0 && peek.label) || (auto ? "auto" : formatDistance(value))
       placeBadge(peekBadges.take(), vertical ? across : along, vertical ? along : across, label)
