@@ -239,7 +239,7 @@ const MAP = {
     ],
   },
 
-  // Not drawn by the chrome today; kept so a name never disappears under a caller.
+  // Auto layout's wrap toggle and the layout section's aspect-ratio lock.
   WrapText: "arrow-u-down-left",
   Constrain: "link-simple",
   // The 3x3 alignment pad's cells.

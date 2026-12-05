@@ -526,6 +526,21 @@ check("a lost reply clears after the timeout, and the next question is sent and 
   })
 })
 
+check("forgetting the memo mid-flight calls no waiter, and the parent is asked again from scratch", () => {
+  withTimers(({ timers }) => {
+    const { bridge, sent } = wire()
+    let called = 0
+    assert.equal(inspector.siblingLines(bridge, REF_A, () => (called += 1)), null)
+    inspector.forgetSiblings()
+    assert.equal(called, 0, "forgetting an asked parent called its waiter")
+    assert.equal(timers.size, 0, "the forgotten question's timeout is still armed")
+    const again = wire()
+    assert.equal(inspector.siblingLines(again.bridge, REF_A, () => {}), null)
+    assert.equal(sent.length, 1, "the forgotten bridge was asked again")
+    assert.deepEqual(again.sent, [{ type: "getSiblings", filePath: PAGE, parentLine: 5 }])
+  })
+})
+
 check("a second parent asked during the first's flight is answered after the first reply", () => {
   const { bridge, sent, reply } = wire()
   let readyA = 0
