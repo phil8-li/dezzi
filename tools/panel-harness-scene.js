@@ -33,6 +33,10 @@ import { noteMcpAgent } from "../src/annotations/agent-run"
 import { installSpacingHandles } from "../src/canvas/spacing-handles"
 import { createWriter } from "../src/core/writer"
 import { setMode } from "../src/core/store"
+import { installToolbar } from "../src/shell/toolbar"
+import { installRulers } from "../src/shell/rulers"
+import { installSelectionFrame } from "../src/canvas/selection"
+import { routeOf } from "../src/board/pages"
 
 const SOURCE_FILE = "app/(marketing)/pricing/page.tsx"
 
@@ -892,6 +896,40 @@ async function holdSpacingDrag(card) {
 }
 
 /**
+ * `rulers`: the rulers on, the card selected (its band on both rulers), a
+ * guide on its top edge and one on its centre, and a third held mid-drag 40px
+ * under it so the badge shows; the ten-tool toolbar below. Shoots the window.
+ */
+async function holdRulers(stage, panel, card) {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 120))
+  const root = document.documentElement.style
+  root.setProperty("--de-left", "20px")
+  root.setProperty("--de-top", "20px")
+  root.setProperty("--de-right", `${panel.getBoundingClientRect().width}px`)
+  root.setProperty("--de-bar-left", "0px")
+  root.setProperty("--de-bar-right", `${panel.getBoundingClientRect().width}px`)
+  stage.style.padding = "20px 0 0 20px"
+  const box = card.getBoundingClientRect()
+  const guides = [
+    { axis: "y", at: Math.round(box.top - 20) },
+    { axis: "x", at: Math.round((box.left + box.right) / 2 - 20) },
+  ]
+  // A page of its own, whose list the rulers read when they next paint.
+  window.history.pushState(null, "", "#/rulers")
+  window.localStorage.setItem(`designlayer:guides:${routeOf(window.location)}`, JSON.stringify(guides))
+  window.dispatchEvent(new Event("resize"))
+  await pause()
+  const top = document.querySelectorAll(".de-rulers canvas.de-ruler")[0]
+  const x = box.left + 120
+  const fire = (target, type, y, buttons) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons, clientX: x, clientY: y }))
+  fire(top, "pointerdown", 10, 1)
+  fire(window, "pointermove", box.bottom + 40, 1)
+  await pause()
+  return [`rulers, badge ${document.querySelector(".de-rulers .de-badge")?.textContent}`]
+}
+
+/**
  * Stands the panel up and returns the handles the Node side drives it by.
  *
  * Returns rather than assigns so the page's own bootstrap decides what to hang
@@ -1019,6 +1057,10 @@ export function mount(options = {}) {
       simplifyNote: note,
     })
   }
+  if (options.scene === "rulers") {
+    fixture.card.style.justifyContent = "space-between"
+    options.select ??= "card"
+  }
 
   const rail = document.createElement("div")
   rail.id = "harness-rail"
@@ -1083,6 +1125,14 @@ export function mount(options = {}) {
   }
 
   installInspector(editor)
+  const rulers = options.scene === "rulers"
+  if (rulers) {
+    document.body.append(slots.overlay, slots.toolbar)
+    installSelectionFrame(editor)
+    installToolbar(editor)
+    installRulers(editor)
+    editor.setState({ rulers: true })
+  }
   if (pinBoard) installAnnotations(editor)
   if (spacing || boxModel) installSpacingHandles(editor, createWriter())
   if (drawing) setMode("annotating")
@@ -1140,6 +1190,9 @@ export function mount(options = {}) {
     const value = next === "light" ? "light" : "dark"
     document.documentElement.setAttribute("data-de-theme", value)
     rightPanel.setAttribute("data-de-theme", value)
+    // The rulers and the bar inherit the palette from <html>, which crossfades
+    // for longer than the shot waits; stated on them, they are shot settled.
+    if (rulers) for (const slot of [slots.overlay, slots.toolbar]) slot.setAttribute("data-de-theme", value)
     stage.style.background = value === "light" ? "#f6f7f9" : "#20242b"
     return value
   }
@@ -1212,6 +1265,7 @@ export function mount(options = {}) {
    */
   const afterShow = async () => {
     if (spacing) return holdSpacingDrag(spacing.card)
+    if (rulers) return holdRulers(stage, rightPanel, fixture.card)
     const pane = rightPanel.querySelector("#de-tabpanel-annotations")
     const pause = () => new Promise((resolve) => setTimeout(resolve, 120))
     for (const press of presses) {
