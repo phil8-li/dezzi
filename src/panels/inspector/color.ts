@@ -15,9 +15,9 @@ import { styledSection } from "../../options/panel"
 import type { StyleScope } from "../../options/scopes"
 import type { EditorContext } from "../../core/context"
 import { tipAttrs } from "../../core/tooltip"
-import { colorText } from "../../core/color-math"
+import { colorText, formatColor, parseColor } from "../../core/color-math"
 import { emptySection, miniButton, numberField, propRow } from "./field"
-import { keepAlpha, registerColorRow, wellPaint } from "./color-popover"
+import { registerColorRow, wellPaint } from "./color-popover"
 import type { SectionContext } from "./index"
 
 /** `#abc`, `#aabbcc` and `rgb()/rgba()` in; six-digit hex or null out. */
@@ -186,6 +186,24 @@ export function withAlpha(color: string, alpha: number): string | null {
   return restated(color, round(alpha, 3))
 }
 
+/**
+ * A color with the row's alpha put back, unless the value brings its own. One
+ * owner for every paint row and the Design options well. A function the color
+ * math cannot read (`hsl()`, `lab()`, `color(rec2020 …)`) is restated in its
+ * own space, as `withAlpha` does, rather than written opaque.
+ */
+export function keepAlpha(next: string, alpha: number, hex: "rgba" | "digits" = "rgba"): string {
+  const own = parseColor(next)
+  const carries =
+    /^#?(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(next) || next.includes("/") || /^(?:rgb|hsl)a?\((?:[^,]*,){3}/i.test(next)
+  if (alpha >= 1 || carries) return next
+  const a = Math.round(alpha * 1000) / 1000
+  if (!own) return restated(next, a) ?? next
+  if (own.format !== "hex") return next.replace(/\)\s*$/, ` / ${a})`)
+  if (hex === "digits") return `${formatColor(own.rgb, own.space, 1, "hex")}${Math.round(alpha * 255).toString(16).padStart(2, "0")}`
+  return `rgba(${own.rgb.map((n) => Math.round(n * 255)).join(",")},${a})`
+}
+
 /** `FFF`, `ffffff` or `#abc` typed into a hex cell, as a CSS colour; else the text as typed. */
 function typedColor(raw: string): string | null {
   const text = raw.trim()
@@ -222,6 +240,8 @@ interface PaintRowOptions {
   alpha?: { onPreview?(alpha: number): void; onCommit(alpha: number): void }
   /** The eye. */
   visibility?: { onToggle(): void }
+  /** No eye, but the eye's slot stays empty, so the well lines up with the paint row above. */
+  eyeSlot?: boolean
   /** The `−`, in column 3. `null` leaves column 3 empty (text has no "no colour"). */
   remove?: { label: string; onClick(event: Event): void } | null
 }
@@ -313,7 +333,7 @@ export function paintRow(options: PaintRowOptions): HTMLElement {
   const joined = el("div", { class: "de-paint-well" }, [well, options.binding ?? hex, opacity])
   const cluster = el(
     "div",
-    { class: options.live ? "de-paint-row" : "de-paint-row de-paint-row--hidden" },
+    { class: `de-paint-row${options.live ? "" : " de-paint-row--hidden"}${options.eyeSlot && !eye ? " de-paint-row--slot" : ""}` },
     [joined, eye]
   )
   const row = propRow({ id: `${options.id}.paint`, cells: [cluster], trailing: remove })

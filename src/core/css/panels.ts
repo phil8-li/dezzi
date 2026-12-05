@@ -1028,6 +1028,8 @@ html.designlayer-chrome-hidden .de-separator {
 }
 
 .de-paint-row { display: flex; align-items: center; gap: ${t.space["2xs"]}px; }
+/* Text color has no eye; its well still ends where Fill's does, above it. */
+.de-paint-row--slot { padding-inline-end: ${t.size.miniSize + t.space["2xs"]}px; }
 .de-paint-row .de-field { flex: 1; min-width: 0; }
 .de-paint-row .de-select { flex: 1; min-width: 0; }
 /* The third cell that can hold the row's value, and the newest. A paint row now

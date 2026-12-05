@@ -169,6 +169,7 @@ export const fillSection: InspectorSection = (context) => {
         binding: tokenControl(context, "text-color", "Text color", { paint: true }),
         // The id Typography's colour field carried, so focus and tests find it.
         hexId: "type.color",
+        eyeSlot: true,
         onColor: (next) => write("color", next, "Set text color"),
         preview: (next) => preview([{ property: "color", value: next }]),
         alpha: {

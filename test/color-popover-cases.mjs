@@ -1,6 +1,6 @@
 /**
- * The colour popover: every colour well opens one anchored card that adjusts
- * the colour in place and picks a colour token.
+ * The color popover: every color well opens one anchored card that adjusts
+ * the color in place and picks a color token.
  *
  * Driven like `paint-sections-cases.mjs`: each section on its own, with a
  * hand-built context and a recording writer that applies what it is given, and
@@ -8,9 +8,9 @@
  * jsdom lays nothing out, so the area and the hue get a fixed box.
  *
  * Covers: the wells and the field opening one card, the list's starting row,
- * a drag as one commit, Escape, the area and hue keys, the colour space kept,
+ * a drag as one commit, Escape, the area and hue keys, the color space kept,
  * the row's alpha, an unsupported space, surviving the card's own commit, a
- * bound colour, a token pick, the value field, Tab, the grid, the effect and
+ * bound color, a token pick, the value field, Tab, the grid, the effect and
  * Selection colors wells, keys that stay in the block, and one spelling.
  */
 
@@ -76,6 +76,8 @@ async function load(fixture, designSystem) {
         export { effectsSection } from "./src/panels/inspector/section-effects"
         export { selectionColorsSection } from "./src/panels/inspector/section-selection-colors"
         export { getState, setState } from "./src/core/store"
+        export { shellCss } from "./src/core/css"
+        export { tokens } from "./src/core/tokens"
       `,
       resolveDir: PACKAGE_DIR,
       loader: "ts",
@@ -147,10 +149,10 @@ function mount(surface, section, markup, { select, rerender = true } = {}) {
   }
   state.node = surface[section](context)
   host.append(state.node)
-  return { get node() { return state.node }, writes, batches, elements: picked }
+  return { get node() { return state.node }, writes, batches, elements: picked, rerender: () => context.invalidate() }
 }
 
-/** jsdom leaves `var()` unresolved in a computed colour; a browser resolves it. */
+/** jsdom leaves `var()` unresolved in a computed color; a browser resolves it. */
 async function resolvingVars(run) {
   const real = globalThis.getComputedStyle
   const resolve = (style, value) => {
@@ -240,7 +242,7 @@ await check("every color well is a button that opens one popover", async () => {
   const button = well(fresh.node)
   click(button)
   assert.equal(window.document.querySelectorAll(".de-token-popover").length, 1)
-  assert.ok(popover().querySelector(".de-cpop"), "the card has no colour block")
+  assert.ok(popover().querySelector(".de-cpop"), "the card has no color block")
   assert.equal(window.document.activeElement, popover().querySelector(".de-cpop-area"), "focus did not land in the area")
   assert.equal(button.getAttribute("aria-expanded"), "true")
   assert.equal(popover().querySelector(".de-token-popover-title").textContent, "Fill color")
@@ -249,7 +251,7 @@ await check("every color well is a button that opens one popover", async () => {
 await check("the paint row's token field opens the same popover, with the caret in Search", async () => {
   const view = mount(stocked, "fillSection", `<div style="background-color:#4a5df9"></div>`)
   click(view.node.querySelector('[data-de-field="design-system.fill-color"]'))
-  assert.ok(popover()?.querySelector(".de-cpop"), "the field opened a list with no colour block")
+  assert.ok(popover()?.querySelector(".de-cpop"), "the field opened a list with no color block")
   assert.equal(window.document.activeElement, popover().querySelector(".de-token-search-input"))
   assert.equal(popover().querySelector(".de-token-custom"), null, "the paint row's list kept the Your own value footer")
 })
@@ -282,7 +284,34 @@ await check("the list opens on the bound token, or on the equal one", async () =
   assert.equal(row.getAttribute("aria-selected"), "false")
 })
 
-console.log("\nThe colour block")
+await check("a color no token equals rings no row until the arrows walk the list", async () => {
+  const view = mount(stocked, "fillSection", `<div style="background-color:#123456"></div>`)
+  click(view.node.querySelector('[data-de-field="design-system.fill-color"]'))
+  assert.equal(popover().querySelector('.de-token-row[data-active="true"]'), null, "a token looks equal to a color it is not")
+  const search = popover().querySelector(".de-token-search-input")
+  assert.equal(search.hasAttribute("aria-activedescendant"), false)
+  key(search, "ArrowDown")
+  const rows = [...popover().querySelectorAll(".de-token-row")]
+  assert.equal(rows[0].getAttribute("data-active"), "true", "the first arrow did not land on the first row")
+  // A typed search is a cursor of its own: Enter takes the first match.
+  search.value = "brand"
+  search.dispatchEvent(new window.Event("input", { bubbles: true }))
+  assert.equal(popover().querySelector('.de-token-row[data-active="true"]')?.getAttribute("data-de-choice"), "color:brand")
+})
+
+await check("a typed value that lands on a token reads in the matches state, and the list opens on it", async () => {
+  const view = mount(stocked, "fillSection", `<div style="background-color:#123456"></div>`)
+  click(well(view.node))
+  const input = popover().querySelector(".de-cpop input")
+  input.value = "2f56c4"
+  key(input, "Enter")
+  await tick()
+  const name = view.node.querySelector('[data-de-field="design-system.fill-color"] .de-token-field-name')
+  assert.ok(name.classList.contains("de-token-field-name--match"), `the field reads ${name.className}`)
+  assert.equal(popover().querySelector('.de-token-row[data-active="true"]')?.getAttribute("data-de-choice"), "color:brand")
+})
+
+console.log("\nThe color block")
 
 await check("a drag previews on every layer and commits once", async () => {
   const view = mount(plain, "fillSection", `<i id="a" style="background-color:#2f56c4"></i><i id="b" style="background-color:#2f56c4"></i>`, { select: ["a", "b"] })
@@ -350,6 +379,45 @@ await check("area keys preview, and the keyup commits once", async () => {
   key(fresh, "ArrowUp", { shiftKey: true })
   assert.equal(brightness(), before + 10)
   keyup(fresh, "ArrowUp")
+})
+
+await check("Escape during a held arrow rewinds and writes nothing", async () => {
+  const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+  click(well(view.node))
+  const { area } = boxes()
+  key(area, "ArrowRight", { shiftKey: true })
+  assert.notEqual(view.elements[0].style.backgroundColor, "rgb(47, 86, 196)", "the arrow previewed nothing")
+  key(area, "Escape")
+  keyup(area, "ArrowRight")
+  await tick()
+  assert.equal(view.elements[0].style.backgroundColor, "rgb(47, 86, 196)")
+  assert.equal(view.writes.length, 0)
+  assert.ok(popover(), "Escape during a held arrow closed the card")
+})
+
+await check("Tab away with an arrow held commits once", async () => {
+  const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+  click(well(view.node))
+  const { area } = boxes()
+  key(area, "ArrowRight")
+  key(area, "ArrowRight")
+  popover().querySelector(".de-cpop input").focus()
+  await tick()
+  assert.equal(view.writes.length, 1, "leaving the area left the gesture open")
+  keyup(popover().querySelector(".de-cpop input"), "ArrowRight")
+  assert.equal(view.writes.length, 1)
+})
+
+await check("a scroll or a resize mid-drag commits once and closes", async () => {
+  for (const send of [() => window.document.dispatchEvent(new window.Event("scroll")), () => window.dispatchEvent(new window.Event("resize"))]) {
+    const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+    click(well(view.node))
+    await drag(boxes().area, [[200, 10]], false)
+    send()
+    await tick()
+    assert.equal(popover(), null, "the card stayed open")
+    assert.equal(view.writes.length, 1, `the gesture wrote ${view.writes.length} times`)
+  }
 })
 
 await check("hue keys step 1, Shift 10, Home and End", async () => {
@@ -489,6 +557,50 @@ await check("a typed value with its own alpha is written as typed; one without k
   assert.equal(lastValue(view.writes), "rgba(255,0,0,0.5)")
 })
 
+await check("a typed function the color math cannot read keeps the row's alpha, in the hex cell and the value field", async () => {
+  const hex = mount(plain, "fillSection", `<div style="background-color:rgba(47, 86, 196, 0.5)"></div>`, { rerender: false })
+  const cell = hex.node.querySelector(".de-paint-value")
+  cell.value = "hsl(10 50% 50%)"
+  cell.dispatchEvent(new window.Event("change", { bubbles: true }))
+  assert.equal(lastValue(hex.writes), "hsl(from hsl(10 50% 50%) h s l / 0.5)")
+  const real = globalThis.CSS
+  globalThis.CSS = { supports: () => true }
+  try {
+    const view = mount(plain, "fillSection", `<div style="background-color:rgba(47, 86, 196, 0.5)"></div>`, { rerender: false })
+    click(well(view.node))
+    const input = popover().querySelector(".de-cpop input")
+    input.value = "lab(50 20 30)"
+    key(input, "Enter")
+    assert.equal(lastValue(view.writes), "lab(from lab(50 20 30) l a b / 0.5)")
+    input.value = "hsla(10, 50%, 50%, 0.3)"
+    key(input, "Enter")
+    assert.equal(lastValue(view.writes), "hsla(10, 50%, 50%, 0.3)", "a typed alpha was overwritten")
+  } finally {
+    globalThis.CSS = real
+  }
+})
+
+await check("an undo while open is read anew; a selection change closes the card", async () => {
+  const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+  click(well(view.node))
+  const start = boxes().area.getAttribute("aria-valuetext")
+  await drag(boxes().area)
+  await tick()
+  assert.notEqual(popover().querySelector(".de-cpop input").value, "2F56C4")
+  // What ⌘Z does: the style goes back and the panel rebuilds.
+  view.elements[0].style.backgroundColor = "#2f56c4"
+  view.rerender()
+  await tick()
+  assert.equal(popover().querySelector(".de-cpop input").value, "2F56C4", "the card kept the undone color")
+  assert.equal(popover().querySelector(".de-cpop-area").getAttribute("aria-valuetext"), start)
+  const writes = view.writes.length
+  const other = mount(plain, "fillSection", `<div style="background-color:#ff0000"></div>`)
+  await tick()
+  assert.equal(popover(), null, "a new selection's row took over the card")
+  assert.equal(view.writes.length, writes)
+  assert.equal(other.writes.length, 0)
+})
+
 await check("the well repaints live while the rest of the row waits for the release", async () => {
   const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4"></div>`)
   const button = well(view.node)
@@ -506,7 +618,7 @@ await check("a grey keeps the hue the popover set across its own commit", async 
   const { hue, area } = boxes()
   for (let i = 0; i < 12; i += 1) key(hue, "ArrowRight", { shiftKey: true })
   keyup(hue, "ArrowRight")
-  assert.equal(view.writes.length, 0, "a hue change on a grey wrote a colour")
+  assert.equal(view.writes.length, 0, "a hue change on a grey wrote a color")
   key(area, "ArrowDown")
   keyup(area, "ArrowDown")
   await tick()
@@ -546,6 +658,67 @@ await check("the grid is remembered", async () => {
   key(popover().querySelector(".de-token-search-input"), "ArrowRight")
   assert.equal(rows.findIndex((row) => row.getAttribute("data-active") === "true"), (at + 1) % rows.length)
   window.localStorage.removeItem("designlayer:color-token-view")
+})
+
+await check("grid arrows go to the nearest swatch on the next row, and the swatch says its name", async () => {
+  window.localStorage.setItem("designlayer:color-token-view", "grid")
+  try {
+    const view = mount(stocked, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+    click(view.node.querySelector('[data-de-field="design-system.fill-color"]'))
+    const rows = [...popover().querySelectorAll(".de-token-row")]
+    // Two swatches on the first line, one under the first.
+    const at = [[0, 0], [24, 0], [0, 24]]
+    for (const [index, row] of rows.entries()) {
+      const [left, top] = at[index]
+      row.getBoundingClientRect = () => ({ left, top, width: 24, height: 24, right: left + 24, bottom: top + 24, x: left, y: top })
+    }
+    const search = popover().querySelector(".de-token-search-input")
+    const active = () => rows.findIndex((row) => row.getAttribute("data-active") === "true")
+    key(search, "ArrowLeft")
+    while (active() !== 1) key(search, "ArrowRight")
+    key(search, "ArrowDown")
+    assert.equal(active(), 2, "↓ did not land on the swatch under it")
+    key(search, "ArrowUp")
+    assert.equal(active(), 0, "↑ did not take the nearest swatch by center")
+    assert.ok(
+      [...window.document.querySelectorAll(".de-tip")].some((tip) => tip.textContent.includes(rows[0].getAttribute("aria-label"))),
+      "the swatch the arrows landed on did not say its name"
+    )
+  } finally {
+    window.localStorage.removeItem("designlayer:color-token-view")
+  }
+})
+
+await check("the card ends on the row's right edge, flips above, and shrinks its list in a short window", async () => {
+  const real = window.HTMLElement.prototype.getBoundingClientRect
+  const size = { innerWidth: window.innerWidth, innerHeight: window.innerHeight }
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top })
+  let anchorTop = 100
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.classList.contains("de-prop-row") || this.hasAttribute("data-de-row")) return box(500, anchorTop, 260, 24)
+    if (this.classList.contains("de-token-popover")) return box(0, 0, 264, 400)
+    if (this.classList.contains("de-token-list")) return box(0, 0, 264, 200)
+    return box(0, 0, 0, 0)
+  }
+  try {
+    Object.assign(window, { innerWidth: 1000, innerHeight: 600 })
+    const view = mount(stocked, "fillSection", `<div style="background-color:#2f56c4"></div>`)
+    click(well(view.node))
+    assert.equal(popover().style.left, "496px", "the card does not end on the row's right edge")
+    assert.equal(popover().style.top, "128px", "the card that fits below is not below")
+    await closeAll()
+    anchorTop = 500
+    click(well(view.node))
+    assert.equal(popover().style.top, "96px", "the card did not flip above")
+    await closeAll()
+    anchorTop = 300
+    click(well(view.node))
+    assert.equal(popover().style.top, "8px")
+    assert.equal(popover().querySelector(".de-token-list").style.maxHeight, "384px", "the list did not give up height")
+  } finally {
+    window.HTMLElement.prototype.getBoundingClientRect = real
+    Object.assign(window, size)
+  }
 })
 
 await check("an effect color has no list; a Selection color commits in one batch", async () => {
@@ -593,9 +766,22 @@ await check("Enter on the area closes and returns focus to the well", async () =
   assert.equal(window.document.activeElement, button)
 })
 
-console.log("\nOne spelling for a raw colour")
+await check("the text color row keeps the eye's slot, so its well lines up with Fill's", async () => {
+  const view = mount(plain, "fillSection", `<div style="background-color:#2f56c4;color:#ffffff">Hi</div>`)
+  const fill = well(view.node).closest(".de-paint-row")
+  const text = well(view.node, "text").closest(".de-paint-row")
+  assert.ok(fill.querySelector(".de-mini"), "Fill lost its eye")
+  assert.equal(text.querySelector(".de-mini"), null, "Text color has an eye")
+  assert.ok(text.classList.contains("de-paint-row--slot"), "the text row does not keep the eye's slot")
+  assert.ok(!fill.classList.contains("de-paint-row--slot"))
+  const { shellCss, tokens } = plain
+  const rule = /\.de-paint-row--slot\s*\{\s*padding-inline-end:\s*(\d+)px/.exec(shellCss)
+  assert.equal(Number(rule?.[1]), tokens.size.miniSize + tokens.space["2xs"], "the slot is not the eye plus its gap")
+})
 
-await check("Fill, Selection colors and the value field print a raw colour the same way", async () => {
+console.log("\nOne spelling for a raw color")
+
+await check("Fill, Selection colors and the value field print a raw color the same way", async () => {
   const fill = mount(stocked, "fillSection", `<div style="background-color:#4a5df9"></div>`)
   const text = fill.node.querySelector('[data-de-field="design-system.fill-color"] .de-token-field-name').textContent
   assert.equal(text, "4A5DF9")

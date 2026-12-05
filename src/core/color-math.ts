@@ -1,5 +1,5 @@
 /**
- * Colour maths for the colour popover: sRGB, Display P3, OKLCH and OKLab, plus
+ * Color math for the color popover: sRGB, Display P3, OKLCH and OKLab, plus
  * HSV for the picking area.
  *
  * Ported from Scootch (https://scootch.dev), `src/system/lib/color.ts`, MIT,
@@ -7,11 +7,11 @@
  * Puckett). Both notices are in THIRD_PARTY_NOTICES.md.
  *
  * Changed from the original: `parseColor` also reads `rgb()`/`rgba()` in both
- * syntaxes, `color(srgb …)` and `oklab()`, because Chrome computes a colour in
+ * syntaxes, `color(srgb …)` and `oklab()`, because Chrome computes a color in
  * those spellings and Scootch's `parse` rejected the computed `rgb()` (its
- * picker opened at black for every colour). `formatColor` also writes
+ * picker opened at black for every color). `formatColor` also writes
  * `oklab()`, and its hex is six digits: alpha belongs to the row that owns it.
- * `colorText` is the one spelling a raw colour reads in, on every paint row.
+ * `colorText` is the one spelling a raw color reads in, on every paint row.
  */
 
 export type ColorSpace = "srgb" | "p3"
@@ -181,15 +181,15 @@ export function formatColor(rgb: RGB, space: ColorSpace, a: number, to: ColorFor
   return `oklch(${round(o.l)} ${round(o.c)} ${round(o.h, 2)}${alpha})`
 }
 
-/** A CSS colour for an RGB in a space (for gradients and swatches). */
+/** A CSS color for an RGB in a space (for gradients and swatches). */
 export const cssColor = (rgb: RGB, space: ColorSpace, a = 1) =>
   space === "srgb"
     ? `rgb(${rgb.map((n) => Math.round(clamp01(n) * 255)).join(" ")} / ${a})`
     : `color(display-p3 ${rgb.map((n) => round(clamp01(n), 4)).join(" ")} / ${a})`
 
 /**
- * The one spelling of a raw colour on screen: six uppercase hex digits with no
- * `#` for an sRGB colour, the function without its alpha for a wide-gamut one,
+ * The one spelling of a raw color on screen: six uppercase hex digits with no
+ * `#` for an sRGB color, the function without its alpha for a wide-gamut one,
  * anything else as written. Alpha is the row's opacity field, never repeated.
  */
 export function colorText(value: string): string {

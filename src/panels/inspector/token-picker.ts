@@ -591,7 +591,11 @@ export function openPicker(
       )
     const chosen = visible.findIndex((choice) => choice.id === options.selectedId)
     const equal = visible.findIndex((choice) => choice.id === options.activeId)
-    setActive(chosen >= 0 ? chosen : Math.max(equal, 0))
+    // The ring reads "equals your color" in a color popover, so a color no token equals rings none until the arrows walk.
+    if (color && chosen < 0 && equal < 0 && !needle) {
+      active = -1
+      search.removeAttribute("aria-activedescendant")
+    } else setActive(chosen >= 0 ? chosen : Math.max(equal, 0))
     /*
      * RE-ANCHOR, because filtering just changed this popover's height.
      *
@@ -655,6 +659,7 @@ export function openPicker(
     }
     // The area, the hue and the value field answer their own arrows and Enter.
     else if (color && event.target !== search) return
+    else if (active < 0 && event.key.startsWith("Arrow")) setActive(0, true)
     else if (grid && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
       setActive(active + (event.key === "ArrowRight" ? 1 : -1), true)
     } else if (event.key === "ArrowDown") setActive(grid ? vertical(1) : active + 1, true)
@@ -797,6 +802,7 @@ function place(field: HTMLElement, popover: HTMLElement, end = false, list?: HTM
   else {
     popover.style.top = `${EDGE}px`
     const rest = height - list.getBoundingClientRect().height
-    list.style.maxHeight = `${Math.max(4 * 28, window.innerHeight - 2 * EDGE - rest)}px`
+    // Four list rows (28px, `space.3xl`); a grid shows more in the same height.
+    list.style.maxHeight = `${Math.max(4 * tokens.space["3xl"], window.innerHeight - 2 * EDGE - rest)}px`
   }
 }
