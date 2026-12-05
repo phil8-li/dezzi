@@ -289,6 +289,16 @@ html.designlayer-active {
   box-sizing: border-box;
   padding: var(--de-top) var(--de-right) 0 var(--de-left);
 }
+/*
+ * Where a sticky box sticks (\`--de-sticky-top\`, see \`shell/app-viewport.ts\`):
+ * below the top ruler, until a box that scrolls holds it. Pinned on the body
+ * as well: an app's \`body { overflow-x: hidden }\` is the window's overflow,
+ * not a box's, and must not zero it there.
+ */
+html.designlayer-active,
+html.designlayer-active > body {
+  --de-sticky-top: var(--de-top) !important;
+}
 
 /*
  * FIXED LAYERS: the part \`shell/app-viewport.ts\` cannot write into the app's

@@ -55,8 +55,10 @@
  * rewrite runs vertically: `vh`/`dvh`/`svh`/`lvh`/`vb` read `--de-vh`, height
  * features shift by `--de-top`, and two more companions move a fixed layer's
  * `top` and take its percentage heights of the canvas. A sticky element gets
- * only the top companion, because it sticks against the window's scrollport,
- * and the top ruler covers that scrollport's first 20px.
+ * only the top companion, and only while it sticks against the window: the
+ * top ruler covers the window's first 20px, but a box that scrolls or clips
+ * its content already sits below the ruler, so every rule that makes such a
+ * box zeroes the offset for the sticky boxes inside it.
  *
  * None of it is written until the top inset is first above zero. A session
  * that never shows the rulers gets exactly the rewrite it had before; once
@@ -81,6 +83,12 @@
  * which already sits in the canvas, so the shift moves it twice. And logical
  * offsets are read left to right. Angular CDK's overlay container is excluded
  * by name, with the app's own top layer handled in `css/base.ts`.
+ *
+ * A sticky box keeps the window's offset, 20px too low, inside a scroll
+ * container no rule here makes: one made by an inline `style`, a `<dialog>` or
+ * popover scrolled by the browser's own sheet, and a body that scrolls itself
+ * (the root's `overflow` is not `visible`). So does a sticky box that scrolls
+ * itself inside another scroll container.
  *
  * ## Why the CSSOM rather than the source
  *
@@ -201,6 +209,23 @@ const FIXED_HELD = "--de-fixed-held"
 /** How far the top edge moves, and one percent of it: the rulers' top inset. */
 const FIXED_TOP = "--de-fixed-top"
 const FIXED_HELD_Y = "--de-fixed-held-y"
+/*
+ * How far below its scrollport's top a sticky box sticks: the top ruler for
+ * one that sticks against the window, zero inside a box that scrolls or clips
+ * its content, because that box already sits below the ruler. It INHERITS,
+ * unlike every companion above: a scroll container answers for its whole
+ * subtree, as it captures every sticky box inside it. `css/base.ts` gives the
+ * root the ruler and pins it on the body, whose overflow is the window's.
+ */
+const STICKY_TOP = "--de-sticky-top"
+/*
+ * The one box a scroll container's zero is wrong for is itself: a sticky
+ * sidebar that scrolls its own list sticks against the window. CSS cannot read
+ * the parent's value of another property, so the scroll container also sets
+ * this non-inheriting one to the window's offset, and a sticky box takes the
+ * larger of the two.
+ */
+const STICKY_SELF = "--de-sticky-self"
 
 const COMPANIONS_FIXED: ReadonlyArray<readonly [string, string]> = [
   [FIXED_LEFT, "var(--de-left, 0px)"],
@@ -213,9 +238,10 @@ const COMPANIONS_NOT_FIXED: ReadonlyArray<readonly [string, string]> = [
   [FIXED_HELD, "0px"],
 ]
 /*
- * The vertical pair. Sticky takes the top one: it sticks against the window's
- * scrollport, whose first 20px the top ruler covers. Its percentages are of
- * that scrollport, which the ruler does not change, so it holds no share.
+ * The vertical pair. Sticky takes the top one from its scrollport: the
+ * window's, whose first 20px the top ruler covers, or a box's, which the ruler
+ * does not cover. Its percentages are of that scrollport, which the ruler does
+ * not change, so it holds no share.
  */
 const VERTICAL_COMPANIONS: Record<string, ReadonlyArray<readonly [string, string]>> = {
   fixed: [
@@ -223,12 +249,26 @@ const VERTICAL_COMPANIONS: Record<string, ReadonlyArray<readonly [string, string
     [FIXED_HELD_Y, "calc(var(--de-top, 0px) / 100)"],
   ],
   sticky: [
-    [FIXED_TOP, "var(--de-top, 0px)"],
+    [FIXED_TOP, `max(var(${STICKY_SELF}, 0px), var(${STICKY_TOP}, 0px))`],
     [FIXED_HELD_Y, "0px"],
   ],
   other: [
     [FIXED_TOP, "0px"],
     [FIXED_HELD_Y, "0px"],
+  ],
+}
+/** What makes a box a scroll container (`visible` and `clip` do not), and what it then tells the sticky boxes. */
+const OVERFLOWS = ["overflow", "overflow-x", "overflow-y", "overflow-block", "overflow-inline"]
+const SCROLLS = /\b(?:auto|scroll|hidden|overlay)\b/i
+const STILL = /^(?:(?:visible|clip)\s*)+$/i
+const SCROLL_COMPANIONS: Record<string, ReadonlyArray<readonly [string, string]>> = {
+  box: [
+    [STICKY_TOP, "0px"],
+    [STICKY_SELF, "var(--de-top, 0px)"],
+  ],
+  still: [
+    [STICKY_TOP, "inherit"],
+    [STICKY_SELF, "0px"],
   ],
 }
 
@@ -277,7 +317,7 @@ const FIXED_SHORTHANDS: ReadonlyArray<{
 const FIXED_PROPERTY =
   /(?:^|[;\s])(?:position|left|right|inset-inline[a-z-]*|inset|(?:min-|max-)?(?:width|inline-size))\s*:/i
 const VERTICAL_PROPERTY =
-  /(?:^|[;\s])(?:position|top|inset-block[a-z-]*|inset|(?:min-|max-)?(?:height|block-size))\s*:/i
+  /(?:^|[;\s])(?:position|top|inset-block[a-z-]*|inset|(?:min-|max-)?(?:height|block-size)|overflow(?:-[xy]|-block|-inline)?)\s*:/i
 
 /** Functions a length may be written with that are still a length inside `calc()`. */
 const LENGTH_FUNCTIONS = new Set(["calc", "min", "max", "clamp", "var", "env", "round", "mod", "rem", "abs", "sign"])
@@ -629,6 +669,28 @@ export function installAppViewport(): AppViewport {
         declarations.push({ sheet, style, property: name, value: "", priority: "" })
       }
     }
+    /*
+     * A scroll container's pair, beside its `overflow` and at its priority, so
+     * the cascade answers for them as it answers for `overflow`: a rule that
+     * says `visible` or `clip` hands the sticky offset back with `inherit`.
+     * Anything else (a `var()`, `inherit`) could be either, and gets neither.
+     */
+    const values = OVERFLOWS.map((name) => style.getPropertyValue(name).trim()).filter(Boolean)
+    const scroller =
+      !values.length || values.some((value) => value.includes("var("))
+        ? ""
+        : values.some((value) => SCROLLS.test(value))
+          ? "box"
+          : values.every((value) => STILL.test(value))
+            ? "still"
+            : ""
+    if (!keyframe && scroller && !style.getPropertyValue(STICKY_TOP)) {
+      const priority = OVERFLOWS.some((name) => style.getPropertyPriority(name)) ? "important" : ""
+      for (const [name, value] of SCROLL_COMPANIONS[scroller]) {
+        style.setProperty(name, value, priority)
+        declarations.push({ sheet, style, property: name, value: "", priority: "" })
+      }
+    }
     const hidden = TOP_SHORTHANDS.map(([shorthand, side]) =>
       style.getPropertyValue(side) ? "" : (shorthand === "inset" && hiddenInset.get(style)) || style.getPropertyValue(shorthand)
     )
@@ -748,7 +810,7 @@ export function installAppViewport(): AppViewport {
     dropDetached()
     if (!tall && appInsets().top > 0) {
       tall = true
-      tallFixed = fixedLayers && registerFixedCompanions([FIXED_TOP, FIXED_HELD_Y])
+      tallFixed = fixedLayers && registerFixedCompanions([FIXED_TOP, FIXED_HELD_Y, STICKY_SELF])
     }
     for (const next of Array.from(document.styleSheets)) {
       const rules = appRules(next)
