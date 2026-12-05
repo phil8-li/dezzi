@@ -196,7 +196,8 @@ editor's own fields is left alone.
 
 To use the app for a moment without hiding anything, hold **Space** in Inspect
 or Notes mode. The app takes your clicks while the key is down, and letting go
-puts you back in the mode you were in.
+puts you back in the mode you were in. In a text field, a menu, a token list or
+the color popover, Space keeps its usual meaning.
 
 Drag that button somewhere else if it is standing where you want to look. It
 stays inside the window, it remembers where you left it, and the drag that ends
@@ -279,9 +280,13 @@ or filtered ancestor is laid out against that ancestor, which is already in the
 canvas. If one part of a layout ignores the panels, it is almost always one of
 these.
 
-Two limits come with the rulers, as in Scootch. A sticky header inside a
-scrolling container (not the page) also moves 20px down, so it sticks 20px
-below that container's top. In an app that scrolls an inner container instead
+Two limits come with the rulers. First, a sticky header moves down 20px only
+when it sticks to the page: inside a container that scrolls, it sticks at that
+container's top, as you wrote it. It still sits 20px lower inside a scrolling
+container DesignLayer does not see: one made scrollable by an inline `style`, a
+`<dialog>` that the browser scrolls, or a `<body>` that scrolls instead of the
+page. So does a sticky sidebar that scrolls its own list inside another
+scrolling container. Second, in an app that scrolls an inner container instead
 of the page, the rulers' ticks do not move with it.
 
 ## Rulers and guides
@@ -297,9 +302,10 @@ In Inspect, drag out of the top ruler for a horizontal guide or the left ruler
 for a vertical one. A guide snaps to the selection's top, middle and bottom (or
 left, centre and right), and a badge shows where it is. Drag it back onto its
 ruler to remove it, or press Escape to put it back. Elements you move or resize
-snap to guides. Double-click the square where the rulers meet to clear the
-page's guides. Each page keeps its guides, and each app remembers whether the
-rulers are on, in this browser.
+snap to guides. A guide passes under the selected element's handles, so you can
+still resize from an edge a guide sits on. Double-click the square where the
+rulers meet to clear the page's guides. Each page keeps its guides, and each
+app remembers whether the rulers are on, in this browser.
 
 ## The Design tab
 
@@ -322,7 +328,9 @@ CSS a web developer would write for the element.
   or grid parent (it moves that one child, with `align-self`), the offsets of an
   absolutely placed element (R and T for a badge pinned to a corner), and
   Rotation on an element that is already turned, an image or an icon. A
-  paragraph in normal flow has no Position section.
+  paragraph in normal flow has no Position section. Dragging or nudging an
+  absolutely placed element on the canvas changes those same offsets, so the
+  row reads the new numbers.
 
 What left the tab, and where it is now:
 
@@ -543,6 +551,12 @@ element". That covers text you retype on the page by double-clicking it, and
 layer order changed from the Layers panel, the canvas menu, or ⌘] and ⌘[. DesignLayer
 previews the edit on the page and writes nothing to your source files.
 
+Drag an element on the canvas, or nudge it with the arrow keys (Shift for
+10px), to move it. An absolutely positioned element moves by its own offsets,
+the ones its Position row shows ("Change the left offset to 64px (was 40px)"),
+and keeps its transform. Any other element moves by `translate` ("Move it 24px
+right"), and the brief asks your agent to get it there through the layout.
+
 Drag a padding, a margin or a gap on the canvas, and a drag that comes near one of your
 spacing tokens snaps to it and names the token; hold **⌘** (Ctrl on Windows and
 Linux) for any pixel. In Notes mode a click pins a note, and a drag draws on
@@ -632,9 +646,10 @@ After a send, an edit's ✕ only takes the row off the list. It never writes
 the old value back over code that changed. The next brief leaves out the
 items the agent already answered. When you bind a design token to a value,
 the brief names the token and tells the agent to use it. A value you typed
-that equals one token reads in amber in the Design tab, with the token's
-hexagon beside it (in a Spacing box side, and in a narrow panel, underlined
-with dots instead); press the hexagon or the field, then Enter, to bind it.
+that equals one token reads in amber with a dotted underline in the Design
+tab, in every field and Spacing box side; press the field or the token's
+hexagon beside it, then Enter, to bind it. A token named by a number, such as
+`--space-6`, is called `space-6`, so it never reads as a number of pixels.
 
 With a DesignLayer server that is older than the page, rows say **Sent** and
 nothing more.

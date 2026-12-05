@@ -495,11 +495,13 @@ row's sentence as `**Change:**` (in place of `**Feedback:**`), then an
 current value, the Tailwind class to write in place of the current one (on a
 Tailwind host), and which component's source to edit. A text edit says to
 change the copy where it is defined, a drag says to move the element through
-the layout instead of a transform, and a delete says to remove what the element
-leaves unused. One line under the header tells the agent that none of the edits
-is in the source yet. If an item went out in an earlier send, that line changes,
-the item carries `**Sent before:**`, and the header adds `**Earlier changes:**`
-with the earlier change ids.
+the layout instead of a transform (a drag of an absolutely positioned element
+is a change of its `left`, `right`, `top` or `bottom`, written as a typed one
+is), and a delete says to remove what the element leaves unused. One line
+under the header tells the agent that none of the edits is in the source yet.
+If an item went out in an earlier send, that line changes, the item carries
+`**Sent before:**`, and the header adds `**Earlier changes:**` with the
+earlier change ids.
 
 ```md
 ### 9. div #box
