@@ -7,8 +7,8 @@
  * for a readable bundle, also keeps every comment that sits inside an
  * expression, an argument list or an object literal. This codebase writes its
  * prose exactly there, so about a tenth of the editor script every proxied
- * page loads (42KB of gzip) was comment text that no browser runs. The prose
- * stays in `src/`, where the code it explains is; the bundle ships the code.
+ * page loads was comment text that no browser runs. The prose stays in
+ * `src/`, where the code it explains is; the bundle ships the code.
  *
  * Comments are found by `@babel/parser`'s tokenizer, never by a pattern: the
  * bundle holds `/*` and `//` inside strings, template literals and regex
@@ -23,16 +23,20 @@
  *
  * Every strip is proved before it is returned: the output is tokenized again
  * and must give the same tokens as the input, each with the same type, the same
- * text and the same "a line break comes before me" flag, and no comments. Any
+ * text and the same "a line break comes before me" flag, and exactly the kept
+ * comments, same text, same order. Any
  * difference — or output that does not parse — throws with the first
  * difference, so a wrong strip stops the build instead of reaching `dist/`.
  *
- * Nothing in the bundles needs a comment at run time: no `sourceURL` or
+ * Nothing in the bundle needs a comment at run time: no `sourceURL` or
  * `sourceMappingURL` (`sourcemap: false`), no legal comments
  * (`legalComments: "none"`), and nothing reads the editor's own code back with
  * `Function.prototype.toString` (React DevTools' dead-code probe does, and
- * `build.mjs` removes that probe). esbuild's `/* @__PURE__ *\/` marks go too;
- * they matter only to a minifier, and nothing bundles `dist/` again.
+ * `build.mjs` removes that probe). Two kinds stay all the same (`isKept`):
+ * esbuild's `// src/…` and `// node_modules/…` lines, which say where each
+ * module starts and keep `dist/` navigable, and the `/* @__PURE__ *\/` and
+ * `/* @__NO_SIDE_EFFECTS__ *\/` marks, so a tool that bundles or minifies
+ * `dist/` again still knows what it may drop. They cost under 2KB of gzip.
  */
 
 import fs from "node:fs"
@@ -50,6 +54,21 @@ const isSpace = (c) => c !== undefined && /[\t\v\f \u00a0\ufeff\p{Zs}]/u.test(c)
 
 const fail = (file, message) => {
   throw new Error(`strip-js-comments: ${file}: ${message}`)
+}
+
+// Both spellings: esbuild keeps `// @__NO_SIDE_EFFECTS__` on its own line
+// above a function declaration (Motion has three).
+const ANNOTATION = /^(\/\*\s*[@#]__(PURE|NO_SIDE_EFFECTS)__\s*\*\/|\/\/\s*[@#]__(PURE|NO_SIDE_EFFECTS)__\s*)$/
+const MODULE_MARKER = /^\/\/ (src|node_modules)\//
+
+/** A comment the strip leaves in place: an esbuild annotation, or a module marker alone on its line. */
+export function isKept(source, { start, end }) {
+  const text = source.slice(start, end)
+  if (ANNOTATION.test(text)) return true
+  if (!MODULE_MARKER.test(text)) return false
+  let i = start
+  while (i > 0 && isSpace(source[i - 1])) i -= 1
+  return i === 0 || isBreak(source[i - 1])
 }
 
 /**
@@ -124,12 +143,20 @@ export function cutComments(source, comments) {
   return out + source.slice(pos)
 }
 
-/** Throws with the first difference unless `after` has the same tokens as `before` and no comments. */
-export function proveSameTokens(before, after, sourceType, file = "<source>", a = tokenize(before, sourceType, file).tokens) {
+/**
+ * Throws with the first difference unless `after` has the same tokens as
+ * `before`, and its comments are exactly the kept ones of `before`.
+ */
+export function proveSameTokens(before, after, sourceType, file = "<source>", original = tokenize(before, sourceType, file)) {
+  const a = original.tokens
   const stripped = tokenize(after, sourceType, `${file} (stripped)`)
   const b = stripped.tokens
-  if (stripped.comments.length) {
-    fail(file, `the stripped output still has ${stripped.comments.length} comment(s), the first at ${where(after, stripped.comments[0].start)}`)
+  const kept = original.comments.filter((c) => isKept(before, c)).map((c) => before.slice(c.start, c.end))
+  const left = stripped.comments.map((c) => after.slice(c.start, c.end))
+  for (let i = 0; i < Math.max(kept.length, left.length); i += 1) {
+    if (kept[i] === left[i]) continue
+    const at = stripped.comments[i] ? ` at ${where(after, stripped.comments[i].start)}` : ""
+    fail(file, `the stripped output's comment ${i} should be ${JSON.stringify(kept[i] ?? "nothing")}, it is ${JSON.stringify(left[i] ?? "nothing")}${at}`)
   }
   const describe = (token, source) =>
     token
@@ -151,10 +178,11 @@ function where(source, offset) {
 
 /** `source` without comments, proved token-for-token. `cut` is replaceable only so a test can feed a wrong one. */
 export function stripJsComments(source, sourceType, file = "<source>", cut = cutComments) {
-  const { tokens, comments } = tokenize(source, sourceType, file)
+  const original = tokenize(source, sourceType, file)
+  const comments = original.comments.filter((c) => !isKept(source, c))
   if (!comments.length) return source
   const stripped = cut(source, comments)
-  proveSameTokens(source, stripped, sourceType, file, tokens)
+  proveSameTokens(source, stripped, sourceType, file, original)
   return stripped
 }
 
@@ -163,8 +191,9 @@ export function stripJsComments(source, sourceType, file = "<source>", cut = cut
  * place, so `build.mjs` writes or compares the stripped bytes, and with
  * `{ write: true }` (the watch contexts, which have no caller to do it) writes
  * them itself — only after every output of the build was stripped and proved.
+ * `cut` is for a test, as in `stripJsComments`.
  */
-export function stripJs({ write = false } = {}) {
+export function stripJs({ write = false, cut = cutComments } = {}) {
   return {
     name: "strip-js-comments",
     setup(build) {
@@ -173,7 +202,7 @@ export function stripJs({ write = false } = {}) {
         if (result.errors.length || !result.outputFiles) return
         result.outputFiles = result.outputFiles.map((output) => {
           if (!/\.(m?js|cjs)$/.test(output.path)) return output
-          const text = stripJsComments(output.text, sourceType, path.basename(output.path))
+          const text = stripJsComments(output.text, sourceType, path.basename(output.path), cut)
           return { path: output.path, contents: Buffer.from(text), hash: output.hash, text }
         })
         if (!write) return
