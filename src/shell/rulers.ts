@@ -105,7 +105,21 @@ export function installRulers(context: EditorContext): void {
    */
   const probe = el("i", { hidden: true })
   const root = el("div", { class: "de-rulers", hidden: true }, [top, side, corner, badge, probe])
+  /*
+   * The overlay paints in tree order, and each root is fixed, so its own
+   * stacking context. The guides get a root of their own FIRST, under the
+   * spacing layer (which has prepended itself by now), the frame and its
+   * handles: a guide snaps to the selection's edge, right over that edge's
+   * handles, and a press there must resize, not move the guide. The rulers,
+   * the corner and the badge stay LAST, so an element scrolled under a ruler
+   * draws no frame over it. The guide in hand rides in that last root.
+   */
+  const guideRoot = el("div", { class: "de-rulers", hidden: true })
+  const roots = [guideRoot, root]
+  context.slots.overlay.prepend(guideRoot)
   context.slots.overlay.append(root)
+  const setShown = (on: boolean) => roots.forEach((node) => (node.hidden = !on))
+  const setLive = () => roots.forEach((node) => node.toggleAttribute("data-live", selectionOwnsInput()))
 
   let colors: Record<Role, string> | null = null
   const readColors = (): Record<Role, string> => {
@@ -177,13 +191,16 @@ export function installRulers(context: EditorContext): void {
         const guide = guides[lines.indexOf(line)]
         if (guide && event.button === 0) grab(event, guide, false)
       })
-      root.insertBefore(line, badge)
+      guideRoot.append(line)
       lines.push(line)
     }
     while (lines.length > guides.length) lines.pop()?.remove()
     guides.forEach((guide, index) => {
       const line = lines[index]
       const inHand = held?.guide === guide
+      // Moved before the drag captures the pointer and after it lets go: a move in between would end it.
+      const home = inHand ? root : guideRoot
+      if (line.parentNode !== home) home.insertBefore(line, inHand ? badge : null)
       line.setAttribute("data-axis", guide.axis)
       line.toggleAttribute("data-removing", inHand && Boolean(held?.removing))
       if (guide.axis === "y") {
@@ -379,10 +396,10 @@ export function installRulers(context: EditorContext): void {
   let fadeUntil = 0
   const paint = () => {
     frame = 0
-    root.hidden = !shown()
+    setShown(shown())
     if (root.hidden) return
     follow()
-    root.toggleAttribute("data-live", selectionOwnsInput())
+    setLive()
     /*
      * The palette crossfades between themes (`reveal`, on `:root`), so the
      * colors are read again every frame until the fade is over; read once at
@@ -422,7 +439,7 @@ export function installRulers(context: EditorContext): void {
 
   context.subscribe((next, previous) => {
     if (next.rulers !== previous.rulers) writePref(PREF, next.rulers ? "on" : "off")
-    if (editorStandDownChanged(next, previous)) root.toggleAttribute("data-live", selectionOwnsInput())
+    if (editorStandDownChanged(next, previous)) setLive()
     if (
       next.rulers === previous.rulers &&
       next.chromeHidden === previous.chromeHidden &&
@@ -431,9 +448,9 @@ export function installRulers(context: EditorContext): void {
       return
     }
     // Hidden at once, the same frame as the panels; drawn on the next frame.
-    root.hidden = !shown()
+    setShown(shown())
     schedule()
   })
-  root.hidden = !shown()
+  setShown(shown())
   schedule()
 }
