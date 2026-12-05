@@ -64,6 +64,7 @@ async function load(fixture, designSystem) {
         export const __fixture = ${JSON.stringify(fixture)}
         export { selectionColorsSection, collectSelectionColors } from "./src/panels/inspector/section-selection-colors"
         export { forgetSectionFold } from "./src/panels/inspector/field"
+        export { tokenControl } from "./src/panels/inspector/token-row"
         export { getState, setState } from "./src/core/store"
       `,
       resolveDir: PACKAGE_DIR,
@@ -355,6 +356,114 @@ check("with colour tokens each row offers them, and a pick writes each member's 
   for (const edit of view.batches[0].edits) {
     assert.match(edit.writes[0].value, /^var\(--fx-text-primary/, "not the token write the bindings make")
   }
+})
+
+console.log("\nOne owner decides a colour's token state")
+
+/*
+ * jsdom leaves `var()` unresolved in a computed colour; a browser resolves it.
+ * For these cases only, a computed colour that is a whole `var(--x)` reads the
+ * element's own `--x`, so a bound colour paints the value it stands for.
+ */
+function resolvingVars(run) {
+  const real = globalThis.getComputedStyle
+  const resolve = (style, value) => {
+    const found = /^var\((--[\w-]+)\)$/.exec(String(value ?? "").trim())
+    return found ? style.getPropertyValue(found[1]).trim() || value : value
+  }
+  globalThis.getComputedStyle = (node) => {
+    const style = real(node)
+    return new Proxy(style, {
+      get(target, key) {
+        if (key === "getPropertyValue") return (name) => resolve(target, target.getPropertyValue(name))
+        const value = Reflect.get(target, key, target)
+        return typeof value === "function" ? value.bind(target) : resolve(target, value)
+      },
+    })
+  }
+  try {
+    return run()
+  } finally {
+    globalThis.getComputedStyle = real
+  }
+}
+
+/** The look a token field shows: bound names the token, matches adds the hexagon, plain is the raw value alone. */
+function lookOf(field) {
+  const name = field.querySelector(".de-token-field-name")
+  const glyph = field.querySelector(".de-token-field-glyph")
+  const state = name.classList.contains("de-token-field-name--match")
+    ? "matches"
+    : name.classList.contains("de-token-field-name--plain") ? "plain" : "bound"
+  return { state, hexagon: Boolean(glyph), text: name.textContent, title: name.getAttribute("title") }
+}
+
+/** The field the Fill (or Typography) row draws for one element on its own. */
+function fillLook(element, axis) {
+  const selection = { key: `fill:${(serial += 1)}`, element, componentName: "Card", tagName: element.tagName.toLowerCase(), source: null }
+  const context = {
+    editor: { bridge: { elementInfo: () => null }, getState: stocked.getState, setState: stocked.setState, toast() {} },
+    writer: { applyStyles() {}, applyStylesBatch() {}, applyClasses() {} },
+    selection,
+    selections: [selection],
+    computed: getComputedStyle(element),
+    invalidate() {},
+  }
+  return lookOf(stocked.tokenControl(context, axis, "Fill color", { hidePreview: true }))
+}
+
+const AGREE = `
+  <section id="card" style="background-color:#ffffff">
+    <h2 id="title" style="--fx-text-primary:#101418;color:var(--fx-text-primary)">Pro plan</h2>
+    <button id="cta" style="background-color:#4a5df9;color:#4a5df9">Upgrade</button>
+  </section>`
+
+check("a typed, a bound and a plain colour read the same in Selection colors as in Fill", () => {
+  resolvingVars(() => {
+    const view = mount(stocked, AGREE)
+    const byText = (text) => rows(view.node).map((row) => lookOf(row.querySelector(".de-token-field"))).find((look) => look.text === text || look.title === text)
+    const card = window.document.getElementById("card")
+    const title = window.document.getElementById("title")
+    const cta = window.document.getElementById("cta")
+
+    // Typed #ffffff equals Surface/Base: the raw value in amber, the hexagon, the name in the tooltip.
+    const typed = rows(view.node).map((row) => lookOf(row.querySelector(".de-token-field"))).find((look) => look.text === "FFFFFF")
+    assert.ok(typed, "the typed white row no longer shows its raw value")
+    assert.deepEqual(
+      { state: typed.state, hexagon: typed.hexagon, title: typed.title },
+      { state: "matches", hexagon: true, title: "Equal to Surface/Base, not bound. Pick it to use the token" }
+    )
+    const fill = fillLook(card, "fill-color")
+    assert.deepEqual([fill.state, fill.hexagon, fill.title], [typed.state, typed.hexagon, typed.title], "Selection colors and Fill disagree on a typed colour")
+
+    // var(--fx-text-primary) is bound: both name the token, with no hexagon.
+    const bound = byText("Text/Primary")
+    assert.ok(bound, "the bound colour does not name its token")
+    assert.deepEqual([bound.state, bound.hexagon], ["bound", false])
+    const text = fillLook(title, "text-color")
+    assert.deepEqual([text.state, text.hexagon, text.text], [bound.state, bound.hexagon, bound.text], "Selection colors and the text colour field disagree on a bound colour")
+
+    // #4a5df9 equals no token: both show the raw value at full ink, no hexagon.
+    const plainRow = byText("4A5DF9")
+    assert.deepEqual([plainRow.state, plainRow.hexagon], ["plain", false])
+    const plainFill = fillLook(cta, "fill-color")
+    assert.deepEqual([plainFill.state, plainFill.hexagon], [plainRow.state, plainRow.hexagon], "Selection colors and Fill disagree on a plain colour")
+  })
+})
+
+check("a row whose uses disagree (one typed, one from a stylesheet) keeps today's look and does not guess", () => {
+  const view = mount(stocked, `
+    <section id="card" style="background-color:#ffffff">
+      <style>.on-dark { color: #ffffff }</style>
+      <span id="label" class="on-dark">Upgrade</span>
+      <i style="background-color:#4a5df9"></i>
+    </section>`)
+  const white = rows(view.node).find((row) => lookOf(row.querySelector(".de-token-field")).text === "Surface/Base")
+  assert.ok(white, "the white row did not keep the name its uses agree on")
+  const look = lookOf(white.querySelector(".de-token-field"))
+  assert.deepEqual([look.state, look.hexagon, look.title], ["bound", false, "Surface/Base"], "a row of disagreeing uses guessed a state")
+  // The typed half alone still matches in Fill: the row declined, not the gate.
+  assert.equal(fillLook(window.document.getElementById("card"), "fill-color").state, "matches")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
