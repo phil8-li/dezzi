@@ -127,7 +127,6 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-/** Rounds to at most `places` decimals and drops trailing zeroes. */
 /**
  * Whether one margin side is `auto`. `getComputedStyle` reports the used
  * pixels, so the keyword is read from the inline value first, then from the
@@ -145,6 +144,7 @@ export function isAutoMargin(element: Element, side: string): boolean {
   }
 }
 
+/** Rounds to at most `places` decimals and drops trailing zeroes. */
 export function round(value: number, places = 2): number {
   const factor = 10 ** places
   return Math.round(value * factor) / factor

@@ -110,7 +110,7 @@ const bundled = await build({
       export { installLeftPanel } from "./src/panels/left"
       export { installInspector } from "./src/panels/inspector/index"
       export { installShortcuts } from "./src/shell/shortcuts"
-      export { setState } from "./src/core/store"
+      export { setState, getState } from "./src/core/store"
       export { installAnnotations } from "./src/annotations/canvas"
       export { addAnnotation } from "./src/annotations/store"
     `,
@@ -239,6 +239,18 @@ await check("the shown editor offers Tab stops and pointer targets to sweep", ()
       `${selector} is not a Tab stop in the shown chrome, so the hidden case cannot see it`
     )
   }
+})
+
+await check("the Spacing box's peek describes one element: selecting another clears it", async () => {
+  editor.setState({ spacingPeek: { box: "padding", side: "left", label: "18" } })
+  const other = window.document.createElement("section")
+  window.document.body.append(other)
+  context.select(other)
+  await frame()
+  assert.equal(editor.getState().spacingPeek, null, "the canvas would show the last element's side on this one")
+  context.select(selected)
+  await frame()
+  other.remove()
 })
 
 await check("hidden, nothing but the launcher is a Tab stop", () => {

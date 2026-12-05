@@ -61,6 +61,29 @@ const sideName = (box: Box, side: Side): string => `${side[0].toUpperCase()}${si
 const px = (style: CSSStyleDeclaration, property: string): number =>
   round(Number.parseFloat(style.getPropertyValue(property)) || 0)
 
+/**
+ * Typed units the cell cannot turn into the px it writes: a percentage of the
+ * containing block, a viewport or glyph length, points. Stripping them wrote
+ * "50%" as 50px, so they are refused; `rem` and `em` convert.
+ */
+const FOREIGN_UNIT = /\d\s*(%|ch|vh|vw|pt|deg)/i
+
+/**
+ * A side the page writes in a unit the cell does not show (`10%`, `1.5rem`).
+ * `getComputedStyle` gives only the used px, so the inline value is read
+ * first, then the style map, which keeps a percentage (em and rem compute to
+ * px there, so only an inline one is seen).
+ */
+function writtenUnit(element: Element, property: string): string | null {
+  let literal = (element as HTMLElement).style?.getPropertyValue(property).trim() ?? ""
+  if (!literal) {
+    try {
+      literal = String(element.computedStyleMap?.().get(property) ?? "")
+    } catch {}
+  }
+  return /^-?[\d.]+(%|r?em|vh|vw|ch|pt)$/i.test(literal) ? literal : null
+}
+
 /** Why CSS ignores this side on this display, or null when it does not. */
 function ignored(box: Box, side: Side, display: string): string | null {
   if (box === "padding") return TABLE_PARTS.test(display) ? "a table row ignores it" : null
@@ -91,7 +114,10 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
   if (element instanceof SVGElement && element.tagName.toLowerCase() !== "svg") return null
   installModifiers()
   const { apply } = sectionWriters(context)
-  /** Each enabled cell's side, with the primary's badge text as it stands. */
+  // A typed em is the primary's own font size, as CSS reads it on a margin or padding.
+  const parse = (raw: string) =>
+    FOREIGN_UNIT.test(raw) ? null : evaluateNumeric(raw, () => Number.parseFloat(computed.fontSize) || 16)
+  /** Each cell's side, with the primary's badge text as it stands. */
   const peeks = new Map<Element, () => SpacingPeek>()
 
   const cell = (box: Box, side: Side): HTMLElement => {
@@ -105,11 +131,15 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     const match = token?.match?.name
     const text = bound ? bound.slice(bound.lastIndexOf("/") + 1) : shared === null ? "—" : String(shared)
     const state = bound ? "bound" : shared === null || shared === 0 ? "muted" : match ? "match" : "plain"
+    // The cell shows the used px; the tooltip says how the page wrote it, before a change rewrites it in px.
+    const written = bound || reason || typeof shared !== "number" ? null : writtenUnit(element, property)
     const tip = reason
       ? `${name}: ${reason}`
       : bound
         ? `${name}: ${bound}`
-        : match
+        : written
+          ? `${name}: ${written} (${text}px). A change writes px`
+          : match
           ? `${name}: equal to ${match}, not bound. Pick it to use the token`
           : shared === null
             ? `${name}: ${MIXED}`
@@ -122,6 +152,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       ? `${reason[0].toUpperCase()}${reason.slice(1)}.`
       : [
           bound ? `Uses ${bound}. Type a number to replace it.` : match ? `Equal to ${match}, not bound.` : shared === null ? `${MIXED}.` : "",
+          written ? `Written as ${written}; a change writes px.` : "",
           token ? "Enter opens spacing tokens." : "",
           `${keyName({ alt: true })} also changes the opposite side, ${keyName({ alt: true, shift: true })} all four.`,
         ].filter(Boolean).join(" ")
@@ -159,7 +190,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     const commitText = (alt = false, shift = false) => {
       const raw = input.value.trim()
       const keyword = box === "margin" && /^auto$/i.test(raw)
-      const parsed = keyword ? null : evaluateNumeric(raw)
+      const parsed = keyword ? null : parse(raw)
       if (!keyword && parsed === null) {
         refused(input)
         input.value = committed
@@ -184,11 +215,14 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         event.preventDefault()
         const delta = (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1)
         const sides = sidesFor(side, event.altKey, event.shiftKey)
-        // Each layer steps from its own value, so a Mixed side stays mixed.
+        // A typed draft is the value to step from; with none, each layer steps
+        // from its own value, so a Mixed side stays mixed.
+        const draft = input.value !== committed ? parse(input.value.trim()) : null
+        const from = (entry: Selection) => draft ?? own(entry)
         writeEach(context, summary(box, sides), (entry) =>
-          sides.map((each) => ({ property: `${box}-${each}`, value: `${floor(round(own(entry) + delta))}px` }))
+          sides.map((each) => ({ property: `${box}-${each}`, value: `${floor(round(from(entry) + delta))}px` }))
         )
-        settle(String(floor(round(own(selection) + delta))))
+        settle(String(floor(round(from(selection) + delta))))
       }
     })
     input.addEventListener("input", () => closeTokenPicker(input))
