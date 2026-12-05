@@ -319,6 +319,79 @@ await check("under Auto spacing the pad marks the whole line through the cross-a
   assert.deepEqual(pressed(layout.autoLayoutRows(mixed.context)[0]), [])
 })
 
+/*
+ * Nine Tab stops took a keyboard user nine presses to pass one control, and
+ * the arrows did nothing. The pad is one stop now and the arrows move the
+ * choice; focus is on the new cell, by its id, when the panel rebuilds.
+ */
+await check("the pad is one Tab stop, the arrows move the choice, and focus lands on it for the rebuild", () => {
+  const mount = (style) => {
+    const view = scene({ style })
+    const [row] = layout.autoLayoutRows(view.context)
+    window.document.body.append(row)
+    const cells = [...row.querySelectorAll(".de-pad-cell")]
+    // What the panel's rebuild reads: the focused control's id, at the write.
+    const focusAtWrite = []
+    view.context.writer.applyStyles = (_selection, list, summary) => {
+      focusAtWrite.push(window.document.activeElement?.getAttribute("data-de-field"))
+      view.writes.push({ list, summary })
+    }
+    return { ...view, cells, focusAtWrite }
+  }
+  const stops = (cells) => cells.flatMap((cell, index) => (cell.getAttribute("tabindex") === "0" ? [index] : []))
+  const key = (cell, name, init = {}) => {
+    const event = new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...init })
+    cell.dispatchEvent(event)
+    return event
+  }
+
+  const packed = mount(FLEX_ROW)
+  assert.deepEqual(stops(packed.cells), [3], "the pad is not one Tab stop on its chosen cell")
+  assert.ok(packed.cells.every((cell, index) => index === 3 || cell.getAttribute("tabindex") === "-1"))
+
+  // The canvas nudges the selection on the same keys; none may get past the pad.
+  let leaked = 0
+  const spy = () => (leaked += 1)
+  window.addEventListener("keydown", spy)
+  try {
+    packed.cells[3].focus()
+    const right = key(packed.cells[3], "ArrowRight")
+    assert.equal(right.defaultPrevented, true)
+    assert.deepEqual(flat(packed.writes), { "justify-content": "center", "align-items": "center" })
+    assert.deepEqual(packed.focusAtWrite, ["autolayout.pad.4"], "focus was not on the picked cell when the panel rebuilt")
+    assert.equal(window.document.activeElement, packed.cells[4])
+    assert.deepEqual(stops(packed.cells), [4], "the Tab stop did not follow focus")
+
+    // Nothing wraps: Left from the first column, Down from the last row.
+    const edge = mount(FLEX_ROW)
+    edge.cells[3].focus()
+    key(edge.cells[3], "ArrowLeft")
+    key(edge.cells[3], "ArrowRight", { shiftKey: true })
+    assert.equal(edge.writes.length, 0, "an arrow off the pad's edge, or a modified arrow, picked a cell")
+    assert.equal(window.document.activeElement, edge.cells[3])
+    key(edge.cells[3], "ArrowUp")
+    assert.deepEqual(flat(edge.writes), { "justify-content": "flex-start", "align-items": "flex-start" })
+    edge.writes.length = 0
+    edge.cells[8].focus()
+    key(edge.cells[8], "ArrowDown")
+    assert.equal(edge.writes.length, 0)
+    assert.equal(leaked, 0, "an arrow on the pad reached the window, where the canvas nudges")
+  } finally {
+    window.removeEventListener("keydown", spy)
+  }
+
+  // Along a spread line the marks are already true: an arrow moves focus only.
+  const spread = mount({ ...FLEX_ROW, justifyContent: "space-between" })
+  assert.deepEqual(stops(spread.cells), [3], "the stop is not the first marked cell of the line")
+  spread.cells[3].focus()
+  key(spread.cells[3], "ArrowRight")
+  assert.equal(spread.writes.length, 0, "moving along the spread line wrote a change")
+  assert.equal(window.document.activeElement, spread.cells[4])
+  key(spread.cells[4], "ArrowDown")
+  assert.deepEqual(flat(spread.writes), { "justify-content": "space-between", "align-items": "flex-end" })
+  assert.deepEqual(spread.focusAtWrite, ["autolayout.pad.7"])
+})
+
 await check("a grid shows columns, rows, column gap and row gap", () => {
   const { context, writes } = scene({
     style: { display: "grid", gridTemplateColumns: "100px 100px", gridTemplateRows: "40px 40px", columnGap: "8px", rowGap: "4px" },

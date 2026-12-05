@@ -6,6 +6,7 @@
  */
 
 import { el, holdTransitions, isChrome, round } from "../../core/dom"
+import { focusControl } from "../../core/focus"
 import { icon } from "../../core/icons"
 import { prefersReducedMotion } from "../../core/motion"
 import {
@@ -907,42 +908,78 @@ export function actionGroup(options: { label: string; buttons: ActionChoice[] })
  * and the other eight draw the stylesheet's dot, which is why `glyph` is only
  * read when `pressed` is true: a dot is not an icon and must not come off the
  * ramp.
+ *
+ * One Tab stop, with the arrows moving the choice (a roving `tabindex`): nine
+ * stops took a keyboard user nine presses to get past one control. Left and
+ * Right stay in the row, Up and Down change rows, nothing wraps. An arrow onto
+ * a cell that is already marked (the spread line under Auto spacing) only
+ * moves focus; any other cell is picked, and focus goes there FIRST so the
+ * panel's rebuild finds it by its `data-de-field` id and puts it back.
  */
 export function alignPad(options: {
+  /** Focus memory for the cells: each is `${id}.${index}`. */
+  id?: string
   label: string
   /** What the marks mean when they are not one choice (Auto spacing marks a line). */
   description?: string
   cells: Array<{ label: string; pressed: boolean; glyph: Node; onClick(): void }>
 }): HTMLElement {
-  return el(
-    "div",
-    { class: "de-pad", role: "group", "aria-label": options.label, "aria-description": options.description },
-    options.cells.map((cell) =>
-      el(
-        "button",
-        {
-          class: "de-pad-cell",
-          type: "button",
-          title: cell.label,
-          "aria-label": cell.label,
-          "aria-pressed": String(cell.pressed),
-          onclick: cell.onClick,
-        },
-        /*
-         * The mark is mounted on every cell, not only the pressed one.
-         *
-         * Appending it on press gave the browser nothing to interpolate: a node
-         * that did not exist a frame ago has no previous state, so the dot-to-
-         * mark swap could only ever be a substitution. Both are present now and
-         * `css/panels.ts` crossfades between them off `aria-pressed`. The cost
-         * is eight hidden 12px glyphs per pad, which is the same trade
-         * `core/swap-mark.ts` makes everywhere else in the chrome.
-         */
-        [cell.glyph]
-      )
+  const stop = Math.max(0, options.cells.findIndex((cell) => cell.pressed))
+  const buttons = options.cells.map((cell, index) =>
+    el(
+      "button",
+      {
+        class: "de-pad-cell",
+        type: "button",
+        title: cell.label,
+        "aria-label": cell.label,
+        "aria-pressed": String(cell.pressed),
+        tabindex: index === stop ? "0" : "-1",
+        "data-de-field": options.id ? `${options.id}.${index}` : undefined,
+        onclick: cell.onClick,
+      },
+      /*
+       * The mark is mounted on every cell, not only the pressed one.
+       *
+       * Appending it on press gave the browser nothing to interpolate: a node
+       * that did not exist a frame ago has no previous state, so the dot-to-
+       * mark swap could only ever be a substitution. Both are present now and
+       * `css/panels.ts` crossfades between them off `aria-pressed`. The cost
+       * is eight hidden 12px glyphs per pad, which is the same trade
+       * `core/swap-mark.ts` makes everywhere else in the chrome.
+       */
+      [cell.glyph]
     )
   )
+  const pad = el(
+    "div",
+    { class: "de-pad", role: "group", "aria-label": options.label, "aria-description": options.description },
+    buttons
+  )
+  // Whichever cell holds focus is the stop, so Shift+Tab comes back to it.
+  pad.addEventListener("focusin", (event) => {
+    if (!buttons.includes(event.target as HTMLButtonElement)) return
+    for (const button of buttons) button.tabIndex = button === event.target ? 0 : -1
+  })
+  pad.addEventListener("keydown", (event) => {
+    const step = PAD_STEP[event.key]
+    if (!step) return
+    // Kept here, modifiers too: on the canvas the same keys nudge the selection.
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    const from = buttons.indexOf(event.target as HTMLButtonElement)
+    if (from < 0) return
+    const to = from + step
+    if (to < 0 || to >= buttons.length || (Math.abs(step) === 1 && Math.floor(to / 3) !== Math.floor(from / 3))) return
+    focusControl(buttons[to])
+    if (buttons[to].getAttribute("aria-pressed") !== "true") buttons[to].click()
+  })
+  return pad
 }
+
+/** Arrow key to cell offset on the pad's row-major 3x3. */
+const PAD_STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 }
 
 /**
  * One shake of a field that refused what was typed (`css/panels.ts`). The
