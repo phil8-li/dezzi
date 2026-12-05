@@ -158,8 +158,8 @@ const MAP = {
   TextAlignRight: "text-align-right",
   TextAlignJustify: "text-align-justify",
 
-  // Auto layout's flow strip. Freeform is Figma's loose shapes, not a "none" sign:
-  // children keep their own placement, which is a layout too.
+  // Auto layout's flow strip. No auto layout takes Figma's loose shapes, not a
+  // "none" sign: children keep their own placement, which is a layout too.
   FlowNone: "shapes",
   FlowHorizontal: "columns",
   FlowVertical: "rows",

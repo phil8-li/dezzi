@@ -10,9 +10,10 @@
  *
  * Alignment is flex or grid placement: the element's own `align-self` (and
  * `justify-self` in a grid), and only a flex line's main axis on the parent
- * (`section-align.ts` has the reasoning, and why not `transform`). Arrange is not a Figma panel row and has
- * no CSS of its own, so it lives on the keys (⌥⌘] ⌘] ⌘[ ⌥⌘[), the canvas menu
- * and a drag in Layers, all through `core/arrange.ts`.
+ * (`section-align.ts` has the reasoning, and why not `transform`). Arrange
+ * is not a Figma panel row and has no CSS of its own, so it lives on the keys
+ * (⌥⌘] ⌘] ⌘[ ⌥⌘[), the canvas menu and a drag in Layers, all through
+ * `core/arrange.ts`.
  *
  * No X and Y. They were a readout of the viewport box, which changes on every
  * scroll and has no property behind it on an element in normal flow. Only an
@@ -217,12 +218,15 @@ const SIDE_WORDS: Record<Side, { letter: string; title: string }> = {
   bottom: { letter: "B", title: "Bottom offset" },
 }
 
-/** The Tailwind utilities that set a side: its own, the axis inset and `inset-*`. */
+/**
+ * The Tailwind utilities that set a side: its own, the axis inset and
+ * `inset-*`, but not v4's `inset-shadow-*` and `inset-ring-*`, which are shadows.
+ */
 const SIDE_CLASS: Record<Side, RegExp> = {
-  left: /^(?:left|inset-x|inset(?!-[xy]-))-(?!auto$)/,
-  right: /^(?:right|inset-x|inset(?!-[xy]-))-(?!auto$)/,
-  top: /^(?:top|inset-y|inset(?!-[xy]-))-(?!auto$)/,
-  bottom: /^(?:bottom|inset-y|inset(?!-[xy]-))-(?!auto$)/,
+  left: /^(?:left|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  right: /^(?:right|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  top: /^(?:top|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  bottom: /^(?:bottom|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
 }
 
 /** An inset the source sets, inline or as a utility class (a stylesheet rule is not seen). */
@@ -439,9 +443,12 @@ function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement 
  * The Alignment row, or null where no CSS aligns the element: at the top of
  * the tree (a child of `<body>` has no authored parent to lay it out in), in a
  * parent that is neither flex nor grid, and for an absolute or fixed element,
- * which its insets place.
+ * or a selection holding one, which insets place.
  */
 function alignmentRow(context: SectionContext): HTMLElement | null {
+  const picked = context.selections?.length ? context.selections : [context.selection]
+  const outOfFlow = picked.some((entry) => /^(?:absolute|fixed)$/.test(computedOf(context, entry).position))
+  if (outOfFlow) return null
   // Asked first; it answers null for everything but a real multi-selection.
   const multi = multiAlignment(context)
   const alignment = parentAlignment(context)
@@ -449,8 +456,6 @@ function alignmentRow(context: SectionContext): HTMLElement | null {
   // would act on elements that are not selected.
   if (multi) return multiAlignRow(multi, multi.target ? alignment : null, context.invalidate)
   if (!alignment || (!alignment.isFlex && !alignment.isGrid)) return null
-  const position = context.computed.position
-  if (position === "absolute" || position === "fixed") return null
   return singleAlignRow(alignment, context.invalidate)
 }
 
