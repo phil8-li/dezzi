@@ -199,6 +199,13 @@ check("the set is non-empty and every name resolves", () => {
   for (const name of ICON_NAMES) assert.ok(icon(name), `${name} produced nothing`)
 })
 
+// Typography's vertical rail left the Design tab; its marks went with it.
+check("the vertical text alignment glyphs are gone", () => {
+  for (const name of ["TextAlignTop", "TextAlignMiddle", "TextAlignBottom"]) {
+    assert.equal(ICON_NAMES.includes(name), false, `${name} is still in the set`)
+  }
+})
+
 check("no attribute name survives in React's camelCase spelling", () => {
   const offenders = []
   for (const name of ICON_NAMES) {

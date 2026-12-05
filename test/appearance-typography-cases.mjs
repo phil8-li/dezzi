@@ -219,29 +219,60 @@ await check("text color is not in Typography", () => {
   assert.equal([...host.querySelectorAll(".de-group-caption, .de-prow-caption")].some((n) => n.textContent === "Color"), false)
 })
 
-await check("the alignment triple has three cells and the type settings toggle sits in column 3", () => {
+/*
+ * text-align is one property with four keywords, so it is one rail. The
+ * vertical rail is gone: CSS has no such property on a block, and on flex or
+ * grid text it wrote what the Auto layout pad on the same element writes.
+ */
+await check("Typography has no vertical alignment rail", () => {
+  for (const style of ["", "display:flex", "display:grid"]) {
+    const { host } = mount(surface.typographySection, { tag: "p", text: "Hello", style })
+    assert.equal(label(host, "Vertical text alignment"), null, `a vertical rail is drawn on "${style}"`)
+    for (const name of ["Align text top", "Align text middle", "Align text bottom"]) {
+      assert.equal(label(host, name), null, `${name} is still drawn`)
+    }
+  }
+})
+
+await check("the text alignment rail has four options and Justify text writes text-align: justify", () => {
+  surface.setExpanded(surface.TYPE_SETTINGS_EXPANDER, false)
+  const { host, writes } = mount(surface.typographySection, { tag: "p", text: "Hello" })
+  const row = host.querySelector('[data-de-row="type.alignment"]')
+  assert.deepEqual(captions(row), ["Alignment"])
+  const cells = [...row.querySelectorAll('[aria-label="Text alignment"] button')]
+  assert.deepEqual(
+    cells.map((cell) => cell.getAttribute("aria-label")),
+    ["Align text left", "Align text center", "Align text right", "Justify text"]
+  )
+  assert.equal(row.querySelectorAll(".de-prow-cell").length, 1, "the rail does not span columns 1-2")
+  click(label(host, "Justify text"))
+  assert.deepEqual(writes.at(-1), ["text-align", "justify"])
+  const justified = mount(surface.typographySection, { tag: "p", text: "Hello", style: "text-align:justify" })
+  assert.equal(label(justified.host, "Justify text").getAttribute("aria-pressed"), "true")
+  const ended = mount(surface.typographySection, { tag: "p", text: "Hello", computed: { textAlign: "end" } })
+  assert.equal(label(ended.host, "Align text right").getAttribute("aria-pressed"), "true", "end does not read as right")
+})
+
+await check("the type settings toggle sits in column 3 of the alignment row", () => {
   surface.setExpanded(surface.TYPE_SETTINGS_EXPANDER, false)
   const { host } = mount(surface.typographySection, { tag: "p", text: "Hello" })
   const row = host.querySelector('[data-de-row="type.alignment"]')
-  assert.deepEqual(captions(row), ["Alignment"])
-  assert.equal(row.querySelectorAll('[aria-label="Text alignment"] button').length, 3)
-  assert.equal(label(host, "Justify text"), null, "justify belongs behind type settings")
   const toggle = row.querySelector('.de-prow-trail [aria-label="Type settings"]')
   assert.ok(toggle)
   assert.equal(toggle.getAttribute("aria-pressed"), "false")
 })
 
-await check("type settings opens justify, decoration and case, each writing its property", () => {
+await check("type settings opens decoration and case, each writing its property, and no Justify row", () => {
   surface.setExpanded(surface.TYPE_SETTINGS_EXPANDER, false)
   const { host, writes } = mount(surface.typographySection, { tag: "p", text: "Hello" })
   click(label(host, "Type settings"))
   assert.equal(surface.isExpanded(surface.TYPE_SETTINGS_EXPANDER), true)
   assert.equal(label(host, "Type settings").getAttribute("aria-pressed"), "true")
-  for (const id of ["type.justify", "type.decoration", "type.case"]) {
+  for (const id of ["type.decoration", "type.case"]) {
     assert.ok(host.querySelector(`[data-de-row="${id}"]`), `${id} is missing`)
   }
-  click(label(host, "Justify text"))
-  assert.deepEqual(writes.at(-1), ["text-align", "justify"])
+  assert.equal(host.querySelector('[data-de-row="type.justify"]'), null, "the Justify row is still drawn")
+  assert.equal(label(host, "Don't justify"), null)
   click(label(host, "Underline"))
   assert.deepEqual(writes.at(-1), ["text-decoration-line", "underline"])
   click(label(host, "Strikethrough"))

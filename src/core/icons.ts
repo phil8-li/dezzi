@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 91 call sites.
+ * means heavier" stays one rule rather than 88 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -1343,18 +1343,6 @@ const ICONS = {
     ],
     ],
   },
-  "TextAlignBottom": {
-    // phosphor/arrow-line-down — inks 18.0x18.8 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M4.719 11.031A0.75 0.75 0 0 1 5.781 9.969L11.25 15.44L11.25 3A0.75 0.75 0 0 1 12.75 3L12.75 15.44L18.219 9.969A0.75 0.75 0 0 1 19.281 11.031L12.531 17.781A0.75 0.75 0 0 1 11.469 17.781zM20.25 19.5L3.75 19.5A0.75 0.75 0 0 0 3.75 21L20.25 21A0.75 0.75 0 0 0 20.25 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
   "TextAlignCenter": {
     // phosphor/text-align-center — inks 18.0x12.8 of 24
     shapes: [
@@ -1391,18 +1379,6 @@ const ICONS = {
     ],
     ],
   },
-  "TextAlignMiddle": {
-    // phosphor/arrows-in-line-vertical (×0.8) — inks 14.4x18.0 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.2 12A0.6 0.6 0 0 1 18.6 12.6L5.4 12.6A0.6 0.6 0 0 1 5.4 11.4L18.6 11.4A0.6 0.6 0 0 1 19.2 12zM11.576 10.024A0.6 0.6 0 0 0 12.424 10.024L14.824 7.625A0.6 0.6 0 0 0 13.976 6.775L12.6 8.152L12.6 3.6A0.6 0.6 0 0 0 11.4 3.6L11.4 8.152L10.024 6.775A0.6 0.6 0 0 0 9.175 7.625zM12.424 13.976A0.6 0.6 0 0 0 11.576 13.976L9.175 16.375A0.6 0.6 0 0 0 10.024 17.224L11.4 15.848L11.4 20.4A0.6 0.6 0 0 0 12.6 20.4L12.6 15.848L13.976 17.224A0.6 0.6 0 0 0 14.824 16.375z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
   "TextAlignRight": {
     // phosphor/text-align-right — inks 18.0x12.8 of 24
     shapes: [
@@ -1410,18 +1386,6 @@ const ICONS = {
       "path",
       {
         "d": "M3 6A0.75 0.75 0 0 1 3.75 5.25L20.25 5.25A0.75 0.75 0 0 1 20.25 6.75L3.75 6.75A0.75 0.75 0 0 1 3 6zM20.25 9L8.25 9A0.75 0.75 0 0 0 8.25 10.5L20.25 10.5A0.75 0.75 0 0 0 20.25 9zM20.25 12.75L3.75 12.75A0.75 0.75 0 0 0 3.75 14.25L20.25 14.25A0.75 0.75 0 0 0 20.25 12.75zM20.25 16.5L8.25 16.5A0.75 0.75 0 0 0 8.25 18L20.25 18A0.75 0.75 0 0 0 20.25 16.5z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
-  "TextAlignTop": {
-    // phosphor/arrow-line-up — inks 18.0x18.8 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.281 12.969A0.75 0.75 0 0 1 18.219 14.031L12.75 8.56L12.75 21A0.75 0.75 0 0 1 11.25 21L11.25 8.56L5.781 14.031A0.75 0.75 0 0 1 4.719 12.969L11.469 6.219A0.75 0.75 0 0 1 12.531 6.219zM20.25 3L3.75 3A0.75 0.75 0 0 0 3.75 4.5L20.25 4.5A0.75 0.75 0 0 0 20.25 3z",
         "fill": "currentColor",
       },
     ],
