@@ -286,11 +286,13 @@ src/core/element-target.ts  how the browser describes an element to the server
 src/core/element-code.ts    a selected element written out as JSX or HTML, for Copy as code
 src/core/sizing.ts          a length the layout honors, for the canvas handles and the W/H fields alike
 src/core/top-layer.ts       keeps the chrome above the app's modal dialogs and popovers (the top layer)
+src/core/color-math.ts      color math for the color popover: sRGB, Display P3, OKLCH, OKLab, HSV, and the one spelling of a raw color (ported from Scootch)
 src/shell/                  toolbar, panel rail, launcher button, desk bridge
 src/shell/resize.ts         the panel rail: motion-panels' core wired to plain DOM
 src/shell/drag.ts           the floating-chrome drag gesture
-src/shell/insets.ts         the panel inset readers
-src/shell/app-viewport.ts   the canvas as the app's viewport: vw, width breakpoints, fixed layers
+src/shell/insets.ts         the inset readers (panels and rulers), and page coordinates
+src/shell/rulers.ts         the rulers and guides on the canvas edges, and the room they take
+src/shell/app-viewport.ts   the canvas as the app's viewport: vw and vh, width and height breakpoints, fixed and sticky layers
 src/shell/agent-host.ts     a coding agent's panel around the editor: the ticket check, sends to the chat, the agent's commands
 src/canvas/                 selection, handles, measuring, text editing on the page
 src/canvas/gesture.ts       the one pointer-gesture tracker: capture, threshold, every cancel
@@ -302,6 +304,8 @@ src/panels/pane.ts          whether a left-panel pane is on screen
 src/panels/page-reporter.ts the page this document is on, filed with the server
 src/panels/inspector/       the right panel: Design, Changes and Design system tabs
 src/panels/inspector/index.ts   SECTIONS, the Design tab's section registry
+src/panels/inspector/box-model.ts  the Spacing box: margin and padding, four sides each
+src/panels/inspector/color-popover.ts  the color popover every color well opens: area, hue, value field, and the token list as its surface
 src/panels/inspector/parked-paint.ts paints the eye has switched off
 src/panels/inspector/run-card.ts  the Changes tab's run card: Send to, Agent may, the live run and its question, Stop, Undo
 src/annotations/            notes, the edit journal, the brief, the send
