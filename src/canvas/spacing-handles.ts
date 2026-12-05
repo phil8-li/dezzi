@@ -6,11 +6,11 @@
  * that band with a handle and its value; dragging the handle edits the padding
  * or the gap live, and the release writes it to source as one edit.
  *
- * A drag lands on the project's spacing tokens, the nearest one to the
- * pointer, and the badge and the note name the token, so the agent writes the
- * token rather than a number the design system does not have. ⌘ (Ctrl off a
- * Mac) gives any whole pixel; with no spacing token in px or rem, every drag is
- * whole pixels.
+ * A drag that comes within reach of one of the project's spacing tokens is
+ * pulled onto it, and the badge and the note name the token, so the agent
+ * writes the token rather than a number the design system does not have.
+ * Elsewhere, and always with ⌘ (Ctrl off a Mac), it gives whole pixels; a
+ * project with fewer than three spacing tokens in px drags whole pixels only.
  *
  * The bands are drawn with `pointer-events: none` and found by hit-testing the
  * pointer position, so click, double-click, drag-to-move, marquee and the
@@ -42,7 +42,7 @@ import type { EditorContext } from "../core/context"
 import type { Selection } from "../core/types"
 import type { StyleWrite, Writer } from "../core/writer"
 import type { DesignSystemToken } from "../core/config"
-import { tokenDisplayName, tokensForProperty } from "../core/design-system"
+import { tokenDetail, tokenDisplayName, tokensForProperty, type DesignTokenProperty } from "../core/design-system"
 import { chordLabel, isMac } from "../core/keymap"
 import { tip } from "../core/tooltip"
 import { trackPointer, type PointerTrack } from "./gesture"
@@ -252,21 +252,19 @@ export interface SpacingStep {
   token: DesignSystemToken
 }
 
-const TOKEN_LENGTH = /^(-?\d*\.?\d+)(px|rem)?$/
+/** Fewer tokens than this are not a scale: one or two would pin every drag. */
+export const MIN_SCALE = 3
 
 /**
- * The tokens a drag can land on, smallest first. Only a value that is px, a
- * bare number or rem has one px to land on; `calc()`, a percentage or a
- * variable is left out rather than guessed. Equal values keep catalog order,
- * so the first token of a value is the one named.
+ * The tokens a drag can land on, smallest first. A token's px is the one the
+ * token picker shows (`tokenDetail`); a value it cannot settle (`calc()`, a
+ * percentage, a variable, rem) is left out rather than guessed. Equal values
+ * keep catalog order, so the first token of a value is the one named.
  */
-export function spacingSteps(tokens: readonly DesignSystemToken[], rootFontSize = 16): SpacingStep[] {
+export function spacingSteps(property: DesignTokenProperty, tokens: readonly DesignSystemToken[]): SpacingStep[] {
   const steps: SpacingStep[] = []
   for (const token of tokens) {
-    const value = token.values.default
-    const match = TOKEN_LENGTH.exec(typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "")
-    if (!match) continue
-    const px = Number(match[1]) * (match[2] === "rem" ? rootFontSize : 1)
+    const px = Number.parseFloat(tokenDetail(property, token))
     if (Number.isFinite(px) && px >= 0) steps.push({ px, token })
   }
   return steps.sort((a, b) => a.px - b.px)
@@ -279,6 +277,25 @@ export function nearestStep(value: number, steps: readonly SpacingStep[]): Spaci
     if (!best || Math.abs(step.px - value) < Math.abs(best.px - value)) best = step
   }
   return best
+}
+
+/**
+ * The step a value is pulled onto, or null to keep the whole pixel. The pull
+ * is a magnet, not a rule: only within 3px of a token, or a quarter of the
+ * span between the two steps around the value when that is wider, and only on
+ * a scale of three or more. A press that trembles, or a value between two far
+ * steps, keeps what the hand chose.
+ */
+export function snapStep(value: number, steps: readonly SpacingStep[]): SpacingStep | null {
+  if (steps.length < MIN_SCALE) return null
+  const near = nearestStep(value, steps)
+  if (!near) return null
+  const values = [...new Set(steps.map((step) => step.px))]
+  const above = values.findIndex((px) => px >= value)
+  // Past either end of the scale, the span at that end.
+  const upper = above === -1 ? values.length - 1 : Math.max(above, 1)
+  const span = values.length > 1 ? values[upper] - values[upper - 1] : 0
+  return Math.abs(near.px - value) <= Math.max(3, span / 4) ? near : null
 }
 
 /** What a drag asks for: the CSS values by property, and the token they land on. */
@@ -295,9 +312,8 @@ export interface DragAnswer {
  * mid-drag puts the other sides back where they started. A gap grows when
  * dragged along the main axis.
  *
- * The value lands on the nearest step however far it is, as Figma's own
- * variable snap does; ⌘ is the way off the scale, so it gives the whole pixel
- * at once rather than after a threshold the hand has to learn.
+ * The value is pulled onto a nearby spacing token (`snapStep`); ⌘ turns the
+ * pull off for the whole pixel at once.
  */
 export function dragValues(
   zone: Pick<SpacingZone, "kind" | "side" | "handle">,
@@ -307,7 +323,9 @@ export function dragValues(
   steps: readonly SpacingStep[] = []
 ): DragAnswer {
   const land = (raw: number): { value: number; step: SpacingStep | null } => {
-    const step = modifiers.mod ? null : nearestStep(Math.max(0, raw), steps)
+    // The reach is measured from the pixel the badge would show, so a value
+    // that shows as 13 snaps whether the pointer is at 12.9 or 13.2.
+    const step = modifiers.mod ? null : snapStep(wholePixels(raw), steps)
     return step ? { value: step.px, step } : { value: wholePixels(raw), step: null }
   }
   if (zone.kind === "gap") {
@@ -370,7 +388,10 @@ function gapOf(style: CSSStyleDeclaration, axis: Axis): number {
 }
 
 /** Displays with no padding box of their own to drag. */
-const NO_BOX = new Set(["inline", "contents", "none", "table-row", "table-row-group"])
+const NO_BOX = new Set([
+  "inline", "contents", "none",
+  "table-row", "table-row-group", "table-header-group", "table-footer-group", "table-column", "table-column-group",
+])
 
 /**
  * The spacing input for an element, or null when it has no padding box (an
@@ -478,11 +499,10 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
   }
 
   /** The steps a zone's drag lands on, from the catalog in force now. */
-  const stepsFor = (zone: Pick<SpacingZone, "kind" | "side">): SpacingStep[] =>
-    spacingSteps(
-      tokensForProperty(zone.kind === "gap" ? "gap" : `padding-${zone.side as Side}`),
-      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-    )
+  const stepsFor = (zone: Pick<SpacingZone, "kind" | "side">): SpacingStep[] => {
+    const property: DesignTokenProperty = zone.kind === "gap" ? "gap" : `padding-${zone.side as Side}`
+    return spacingSteps(property, tokensForProperty(property))
+  }
 
   const placeHandle = (zone: SpacingZone, label = formatDistance(zone.value)) => {
     // The bar runs across the drag axis: upright for a horizontal drag.
@@ -492,7 +512,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     // Flex, so the bar centers in its hit box.
     show(handle, "flex")
     handle.dataset.zone = zone.side ?? "gap"
-    const words = spacingTip(zone.kind, (state.kind === "drag" ? state.drag.steps : stepsFor(zone)).length > 0)
+    const words = spacingTip(zone.kind, (state.kind === "drag" ? state.drag.steps : stepsFor(zone)).length >= MIN_SCALE)
     if (handle.getAttribute("data-de-tip") !== words) tip(handle, words)
     handle.style.cursor = across ? "ew-resize" : "ns-resize"
     handle.style.setProperty("--de-space-bar-w", `${across ? BAR_THICKNESS : BAR_LENGTH}px`)

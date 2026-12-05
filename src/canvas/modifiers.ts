@@ -41,8 +41,13 @@ function read(next: Modifiers): void {
   for (const listener of listeners) listener(current)
 }
 
-const fromEvent = (event: { altKey: boolean; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) =>
-  read({ alt: event.altKey, shift: event.shiftKey, mod: mac ? event.metaKey : event.ctrlKey })
+type KeyEvent = { altKey: boolean; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }
+
+/** Whether an event holds the mod key: ⌘ on a Mac, where Ctrl is not it; Ctrl elsewhere. */
+export const modKey = (event: Pick<KeyEvent, "metaKey" | "ctrlKey">, onMac: boolean) =>
+  onMac ? event.metaKey : event.ctrlKey
+
+const fromEvent = (event: KeyEvent) => read({ alt: event.altKey, shift: event.shiftKey, mod: modKey(event, mac) })
 
 /** Whether Alt (Option on a Mac) is held. */
 export function isAltDown(): boolean {

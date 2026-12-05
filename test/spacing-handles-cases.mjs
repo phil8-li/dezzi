@@ -84,6 +84,7 @@ const bundled = await build({
       export * as store from "./src/core/store"
       export { config } from "./src/core/config"
       export { editNoteText } from "./src/annotations/edit-words"
+      export { heldModifiers, modKey } from "./src/canvas/modifiers"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -95,7 +96,7 @@ const bundled = await build({
   logLevel: "silent",
 })
 const lib = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`)
-const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history, spacingSteps, nearestStep, spacingTip } = lib
+const { spacingZones, zoneAt, dragValues, changedWrites, readSpacing, wholePixels, history, spacingSteps, nearestStep, snapStep, spacingTip, MIN_SCALE } = lib
 
 const sides = (top, right, bottom, left) => ({ top, right, bottom, left })
 const zero = sides(0, 0, 0, 0)
@@ -276,11 +277,14 @@ await check("SH-31 plan 1: a block element's padding gets four zones", () => {
   assert.deepEqual(padding(spacingZones(input), "left").band, box(0, 0, 24, 120))
 })
 
-await check("SH-32 plan 1: an inline element, display contents or a table row gets no handles", () => {
+await check("SH-32 plan 1: an inline element, display contents or a table part with no padding gets no handles", () => {
   assert.equal(readSpacing(mount('<span data-rect="0,0,80,20" style="padding:4px">label</span>')), null)
   assert.equal(readSpacing(mount('<div style="display:contents; padding:4px"><span></span></div>')), null)
   assert.equal(readSpacing(mount('<div style="display:inline; padding:4px"></div>')), null)
-  assert.equal(readSpacing(mount('<div style="display:table-row; padding:4px"></div>')), null)
+  // CSS 2.1 8.4: padding does not apply to these, so a handle would do nothing.
+  for (const display of ["table-row", "table-row-group", "table-header-group", "table-footer-group", "table-column", "table-column-group"]) {
+    assert.equal(readSpacing(mount(`<div style="display:${display}; padding:4px"></div>`)), null, display)
+  }
 })
 
 await check("SH-33 plan 2: a run of text in a flex row is a child, so the gaps beside it show", () => {
@@ -359,82 +363,104 @@ console.log("\nToken snap")
 
 /** A scale written every way a host writes one, with entries that have no px to land on. */
 const SCALE = [
-  { id: "s6", name: "spacing/6", category: "spacing", values: { default: "1.5rem" }, cssVar: "--spacing-6", cssUtility: "p-6" },
+  { id: "s6", name: "spacing/6", category: "spacing", values: { default: "24px" }, cssVar: "--spacing-6", cssUtility: "p-6" },
   { id: "s1", name: "spacing/1", category: "spacing", values: { default: "4" }, cssVar: "--spacing-1" },
   { id: "s2", name: "spacing/2", category: "spacing", values: { default: "8px" }, cssVar: "--spacing-2" },
-  { id: "s3", name: "spacing/3", category: "spacing", values: { default: "0.75rem" }, cssVar: "--spacing-3" },
+  { id: "s3", name: "spacing/3", category: "spacing", values: { default: "12px" }, cssVar: "--spacing-3" },
   { id: "s4", name: "spacing/4", category: "spacing", values: { default: 16 }, cssVar: "--spacing-4", cssUtility: "p-4" },
   { id: "s4b", name: "gap/md", category: "spacing", values: { default: "16px" }, cssVar: "--gap-md" },
   { id: "s12", name: "spacing/12", category: "spacing", values: { default: "48px" }, cssVar: "--spacing-12" },
+  { id: "rem", name: "spacing/rem", category: "spacing", values: { default: "1.5rem" } },
+  { id: "neg", name: "spacing/pull", category: "spacing", values: { default: "-4px" } },
   { id: "calc", name: "spacing/edge", category: "spacing", values: { default: "calc(100% - 4px)" }, cssVar: "--spacing-edge" },
   { id: "pct", name: "spacing/half", category: "spacing", values: { default: "50%" } },
   { id: "var", name: "spacing/alias", category: "spacing", values: { default: "var(--spacing-4)" } },
 ]
-const steps = spacingSteps(SCALE)
+const steps = spacingSteps("padding-top", SCALE)
 /** The values, and the catalog name of the token they landed on. */
 const landed = (answer) => [answer.values, answer.step && answer.step.token.name]
+const token = (px) => ({ id: `t${px}`, name: `space/${px}`, category: "spacing", values: { default: `${px}px` } })
+const card = { padding: sides(12, 12, 12, 12), gap: 12 }
+const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+const dragTop = (dy, scale = steps, keys = none) => landed(dragValues(topZone, card, { dx: 0, dy }, keys, scale))
 
-await check("SH-35 plan 4: px, bare numbers and rem become steps, smallest first; calc, % and var() are skipped", () => {
+await check("SH-35 plan 4: px and bare numbers become steps through tokenDetail, smallest first; rem, negatives, calc, % and var() are skipped", () => {
   assert.deepEqual(steps.map((step) => [step.px, step.token.name]), [
     [4, "spacing/1"], [8, "spacing/2"], [12, "spacing/3"], [16, "spacing/4"], [16, "gap/md"], [24, "spacing/6"], [48, "spacing/12"],
   ])
+  assert.deepEqual(spacingSteps("gap", SCALE).map((step) => step.px), steps.map((step) => step.px))
 })
 
-await check("SH-36 plan 4: a drag lands on the nearest token, a tie on the smaller", () => {
-  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
-  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
-  // 12 + 5 = 17: nearest is 16, the first token of that value.
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5 }, none, steps)), [{ "padding-top": 16 }, "spacing/4"])
-  // 14 sits halfway between 12 and 16.
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 2 }, none, steps)), [{ "padding-top": 12 }, "spacing/3"])
-  // 36 sits halfway between 24 and 48; 40 is nearer 48.
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 24 }, none, steps)), [{ "padding-top": 24 }, "spacing/6"])
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 28 }, none, steps)), [{ "padding-top": 48 }, "spacing/12"])
-  // Dragged out past 0, it lands on the smallest step.
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: -40 }, none, steps)), [{ "padding-top": 4 }, "spacing/1"])
-  // A gap snaps the same way.
-  assert.deepEqual(landed(dragValues({ kind: "gap", handle: { axis: "x" } }, card, { dx: 9, dy: 0 }, none, steps)), [{ gap: 24 }, "spacing/6"])
-  // A sparse scale still snaps, however far the nearest step is.
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 90 }, none, spacingSteps([SCALE[1]]))), [{ "padding-top": 4 }, "spacing/1"])
+await check("SH-36 lead: a drag is pulled onto a token only within max(3px, a quarter of the span around it)", () => {
+  // 17: 1px from 16, inside 3px.
+  assert.deepEqual(dragTop(5), [{ "padding-top": 16 }, "spacing/4"])
+  // 14 sits halfway between 12 and 16, 2px from each: a tie takes the smaller.
+  assert.deepEqual(dragTop(2), [{ "padding-top": 12 }, "spacing/3"])
+  // Between 24 and 48 the reach is 6px: 29 and 43 snap, 32 and 36 keep the pixel.
+  assert.deepEqual(dragTop(17), [{ "padding-top": 24 }, "spacing/6"])
+  assert.deepEqual(dragTop(31), [{ "padding-top": 48 }, "spacing/12"])
+  assert.deepEqual(dragTop(20), [{ "padding-top": 32 }, null])
+  assert.deepEqual(dragTop(24), [{ "padding-top": 36 }, null])
+  // Past either end, the reach is the end span's: 0 is 4px below 4 (reach 3), 102 is far past 48.
+  assert.deepEqual(dragTop(-40), [{ "padding-top": 0 }, null])
+  assert.deepEqual(dragTop(-9), [{ "padding-top": 4 }, "spacing/1"])
+  assert.deepEqual(dragTop(90), [{ "padding-top": 102 }, null])
+  // A gap is pulled the same way: 21 is 3px from 24.
+  assert.deepEqual(landed(dragValues({ kind: "gap", handle: { axis: "y" } }, card, { dx: 0, dy: 9 }, none, steps)), [{ gap: 24 }, "spacing/6"])
   assert.equal(nearestStep(10, []), null)
+  assert.equal(snapStep(10, []), null)
+})
+
+await check("SH-36b lead: on 8/16/24 a value of 12 stays 12, and a press that trembles writes nothing", () => {
+  const scale = spacingSteps("padding-top", [token(8), token(16), token(24)])
+  assert.deepEqual(dragTop(0, scale), [{ "padding-top": 12 }, null])
+  assert.deepEqual(dragTop(0.4, scale), [{ "padding-top": 12 }, null])
+  assert.deepEqual(dragTop(-0.4, scale), [{ "padding-top": 12 }, null])
+  assert.deepEqual(changedWrites(card, dragValues(topZone, card, { dx: 0, dy: 0.4 }, none, scale).values), [])
+  // 13 is 3px from 16, so it snaps, and so does 12.9, which the badge would show as 13.
+  assert.deepEqual(dragTop(1, scale), [{ "padding-top": 16 }, "space/16"])
+  assert.deepEqual(dragTop(0.9, scale), [{ "padding-top": 16 }, "space/16"])
+})
+
+await check("SH-36c lead: one or two tokens are not a scale, so the drag keeps whole pixels", () => {
+  assert.equal(MIN_SCALE, 3)
+  const one = spacingSteps("padding-top", [token(4)])
+  const two = spacingSteps("padding-top", [token(4), token(32)])
+  assert.deepEqual(dragTop(60, one), [{ "padding-top": 72 }, null])
+  assert.deepEqual(dragTop(1, two), [{ "padding-top": 13 }, null])
+  assert.deepEqual(dragTop(-8, two), [{ "padding-top": 4 }, null], "a value on a token of a two-token set still names no token")
 })
 
 await check("SH-37 plan 5: holding the mod key gives the raw whole pixel and no token", () => {
-  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
-  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, { ...none, mod: true }, steps)), [{ "padding-top": 17 }, null])
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 90 }, { ...none, mod: true }, spacingSteps([SCALE[1]]))), [{ "padding-top": 102 }, null])
+  assert.deepEqual(dragTop(5.4, steps, { ...none, mod: true }), [{ "padding-top": 17 }, null])
+  assert.deepEqual(dragTop(17, steps, { ...none, mod: true }), [{ "padding-top": 29 }, null])
 })
 
-await check("SH-38 plan 4: no spacing tokens, or only calc and % tokens, drags whole pixels as before", () => {
-  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
-  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
+await check("SH-38 plan 4: no spacing tokens, or only tokens with no px, drags whole pixels as before", () => {
   assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none)), [{ "padding-top": 17 }, null])
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none, [])), [{ "padding-top": 17 }, null])
-  const unusable = spacingSteps(SCALE.slice(-3))
+  assert.deepEqual(dragTop(5.4, []), [{ "padding-top": 17 }, null])
+  const unusable = spacingSteps("padding-top", SCALE.slice(-5))
   assert.deepEqual(unusable, [])
-  assert.deepEqual(landed(dragValues(topZone, card, { dx: 0, dy: 5.4 }, none, unusable)), [{ "padding-top": 17 }, null])
+  assert.deepEqual(dragTop(5.4, unusable), [{ "padding-top": 17 }, null])
 })
 
-await check("SH-39 plan 4: a rem token converts at the root font size", () => {
-  assert.deepEqual(spacingSteps([SCALE[3]], 20).map((step) => step.px), [15])
-  assert.deepEqual(spacingSteps([SCALE[0]], 10).map((step) => step.px), [15])
+await check("SH-39 lead: a token's px is the one tokenDetail gives, so a rem token is not a step", () => {
+  assert.deepEqual(spacingSteps("padding-left", [SCALE[7]]), [])
+  assert.deepEqual(spacingSteps("padding-left", [{ ...SCALE[1], values: { default: "2.5" } }]).map((step) => step.px), [2.5])
 })
 
 await check("SH-40 plan 6: a snapped write carries the token, on every side Alt moved", () => {
-  const card = { padding: sides(12, 12, 12, 12), gap: 12 }
-  const topZone = { kind: "padding", side: "top", handle: { axis: "y" } }
-  const token = { name: "Spacing/4", cssVar: "--spacing-4", value: "16px", utility: "p-4" }
+  const written = { name: "Spacing/4", cssVar: "--spacing-4", value: "16px", utility: "p-4" }
   const one = dragValues(topZone, card, { dx: 0, dy: 5 }, none, steps)
-  assert.deepEqual(changedWrites(card, one.values, one.step), [{ property: "padding-top", value: "16px", token }])
+  assert.deepEqual(changedWrites(card, one.values, one.step), [{ property: "padding-top", value: "16px", token: written }])
   const both = dragValues(topZone, card, { dx: 0, dy: 5 }, { ...none, alt: true }, steps)
   assert.deepEqual(changedWrites(card, both.values, both.step), [
-    { property: "padding-top", value: "16px", token },
-    { property: "padding-bottom", value: "16px", token },
+    { property: "padding-top", value: "16px", token: written },
+    { property: "padding-bottom", value: "16px", token: written },
   ])
   // A token with no variable or utility says so, rather than leaving the keys out.
-  const bare = dragValues(topZone, card, { dx: 0, dy: -8 }, none, spacingSteps([{ id: "x", name: "space/1", category: "spacing", values: { default: "4px" } }]))
-  assert.deepEqual(changedWrites(card, bare.values, bare.step)[0].token, { name: "Space/1", cssVar: null, value: "4px", utility: null })
+  const bare = dragValues(topZone, card, { dx: 0, dy: -8 }, none, spacingSteps("padding-top", [token(4), token(8), token(12)]))
+  assert.deepEqual(changedWrites(card, bare.values, bare.step)[0].token, { name: "Space/4", cssVar: null, value: "4px", utility: null })
   // Whole pixels carry no token.
   const raw = dragValues(topZone, card, { dx: 0, dy: 5 }, { ...none, mod: true }, steps)
   assert.deepEqual(changedWrites(card, raw.values, raw.step), [{ property: "padding-top", value: "17px" }])
@@ -450,13 +476,11 @@ await check("SH-41 plan 7: the tooltip names only keys that work, printed for th
   assert.equal(spacingTip("gap", false, false), "Drag to change the gap.")
 })
 
-await check("SH-42 plan 8: the file header says padding of any element, gap of a flex container", async () => {
-  const { readFile } = await import("node:fs/promises")
-  const source = await readFile(new URL("../src/canvas/spacing-handles.ts", import.meta.url), "utf8")
-  const header = source.slice(0, source.indexOf("*/"))
-  assert.match(header, /padding of any selected element/)
-  assert.match(header, /gap of a selected flex container/)
-  assert.doesNotMatch(header, /handles for a selected flex container/)
+await check("SH-47 plan 5: the mod key is ⌘ on a Mac, where Ctrl is not it, and Ctrl elsewhere", () => {
+  assert.equal(lib.modKey({ metaKey: true, ctrlKey: false }, true), true)
+  assert.equal(lib.modKey({ metaKey: false, ctrlKey: true }, true), false)
+  assert.equal(lib.modKey({ metaKey: false, ctrlKey: true }, false), true)
+  assert.equal(lib.modKey({ metaKey: true, ctrlKey: false }, false), false)
 })
 
 console.log("\nThe installed handles")
@@ -698,6 +722,11 @@ await check("SH-43 plan 4-6: with a scale, a drag lands on a token, the badge na
     await frame()
     assert.equal(badge().textContent, "20", "hover shows the value, not a token")
     fire(handle(), "pointerdown", { clientX: 20, clientY: 50 })
+    // 20 sits 4px from 16 and from 24, out of reach: a tremble keeps it.
+    fire(handle(), "pointermove", { clientX: 20.4, clientY: 50, buttons: 1 })
+    await frame()
+    assert.equal(element.style.paddingLeft, "20px", "a tremble moved the padding onto a token")
+    assert.equal(badge().textContent, "20")
     // 20 + 5 = 25: nearest step is 24.
     fire(handle(), "pointermove", { clientX: 25, clientY: 50, buttons: 1 })
     await frame()
@@ -720,6 +749,11 @@ await check("SH-43 plan 4-6: with a scale, a drag lands on a token, the badge na
     assert.equal(lib.editNoteText(edit), "Change the left padding to Spacing/6 (was 20px)")
     assert.equal(history.undo(), "Padding")
     assert.equal(history.canUndo(), false)
+    // A key let go while another window has focus sends no keyup: losing the window lets go of it.
+    press("keydown", { key: "Control", ctrlKey: true })
+    assert.equal(lib.heldModifiers().mod, true)
+    window.dispatchEvent(new window.Event("blur"))
+    assert.equal(lib.heldModifiers().mod, false, "the mod key stayed held after the window lost focus")
   } finally {
     lib.config.designSystem.spacing = []
   }
@@ -757,6 +791,11 @@ await check("SH-45 plan 7: the handle carries the shared tooltip, with the mod k
     fire(app, "pointermove", { clientX: 8, clientY: 50, buttons: 0 })
     await frame()
     assert.equal(tipOf(), "Drag to change the padding. Alt both sides, Alt+Shift all four, Ctrl any pixel.")
+    // Two tokens are not a scale, so there is nothing for the mod key to leave.
+    lib.config.designSystem.spacing = [token(4), token(32)]
+    fire(app, "pointermove", { clientX: 9, clientY: 50, buttons: 0 })
+    await frame()
+    assert.equal(tipOf(), "Drag to change the padding. Alt both sides, Alt+Shift all four.")
   } finally {
     lib.config.designSystem.spacing = []
   }
