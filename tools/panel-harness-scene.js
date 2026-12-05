@@ -32,6 +32,7 @@ import { installAnnotations } from "../src/annotations/canvas"
 import { noteMcpAgent } from "../src/annotations/agent-run"
 import { installSpacingHandles } from "../src/canvas/spacing-handles"
 import { createWriter } from "../src/core/writer"
+import { setMode } from "../src/core/store"
 
 const SOURCE_FILE = "app/(marketing)/pricing/page.tsx"
 
@@ -279,6 +280,60 @@ function buildPinBoard() {
   board.append(bar)
   pages.bar = { pricing: links[1], docs: links[2], cancel, save }
   return { board, pages }
+}
+
+/**
+ * `?scene=pins-drawing` (Scootch phase, item 1): drawing in Notes mode on the
+ * pin board, through the shipped canvas with real pointer input. The driver
+ * reads this plan and moves Playwright's mouse along it, so the strokes are
+ * sampled, timed and inked as a hand's would be. In page order: the dark page,
+ * a loop round the Team price's button and an arrow with a two-barb head at
+ * the heading, saved; the indigo page, an underline under its heading, saved;
+ * the light page, the same loop and arrow, left in its composer with the words
+ * typed (`pins-drawing`) or saved (`pins-drawing-saved`). Viewport px.
+ */
+function drawingPlan(pages, saveLast) {
+  const box = (element) => element.getBoundingClientRect()
+  const loopRound = (element, pad = 10) => {
+    const r = box(element)
+    const cx = r.left + r.width / 2
+    const cy = r.top + r.height / 2
+    const rx = r.width / 2 + pad
+    const ry = r.height / 2 + pad
+    // A hand's loop: a little more than once round, starting top right, the
+    // end overshooting its start.
+    return Array.from({ length: 81 }, (_, i) => {
+      const a = -0.6 - (i / 80) * Math.PI * 2.15
+      return [cx + rx * Math.cos(a) * (1 + 0.04 * Math.sin(i / 10)), cy + ry * Math.sin(a)]
+    })
+  }
+  const arrowAt = (from, heading) => {
+    const f = box(from)
+    const h = box(heading)
+    const start = [f.left + f.width / 2 - 8, f.top - 16]
+    const tip = [h.left + Math.min(h.width, 200) / 2 + 30, h.bottom + 6]
+    const shaft = Array.from({ length: 48 }, (_, i) => {
+      const t = i / 47
+      // A slight bow, as a wrist draws it.
+      return [start[0] + (tip[0] - start[0]) * t + Math.sin(t * Math.PI) * 10, start[1] + (tip[1] - start[1]) * t]
+    })
+    const angle = Math.atan2(tip[1] - start[1], tip[0] - start[0])
+    const barb = (side) => {
+      const a = angle + Math.PI + side * 0.5
+      const end = [tip[0] + Math.cos(a) * 22, tip[1] + Math.sin(a) * 22]
+      return Array.from({ length: 9 }, (_, i) => [end[0] + (tip[0] - end[0]) * (i / 8), end[1] + (tip[1] - end[1]) * (i / 8)])
+    }
+    return [shaft, barb(1), barb(-1)]
+  }
+  const underline = (element) => {
+    const r = box(element)
+    return Array.from({ length: 36 }, (_, i) => [r.left + (r.width * 0.9 * i) / 35, r.bottom + 3 + Math.sin(i / 8) * 1.5])
+  }
+  return [
+    { strokes: [loopRound(pages.dark.team.cta), ...arrowAt(pages.dark.team.cta, pages.dark.heading)], comment: "Make this the primary one", save: true },
+    { strokes: [underline(pages.accent.heading)], comment: "One size smaller", save: true },
+    { strokes: [loopRound(pages.light.team.cta), ...arrowAt(pages.light.team.cta, pages.light.heading)], comment: "Make this the primary one", save: saveLast },
+  ]
 }
 
 function seedPins(pages) {
@@ -908,9 +963,14 @@ export function mount(options = {}) {
   let presses = []
   let pinBoard = null
   let spacing = null
+  const drawing = String(options.scene ?? "").startsWith("pins-drawing")
   if (options.scene === "spacing-snap") {
     spacing = buildSpacingCard()
     stage.prepend(spacing.board)
+    document.body.append(slots.overlay)
+  } else if (drawing) {
+    pinBoard = buildPinBoard()
+    stage.prepend(pinBoard.board)
     document.body.append(slots.overlay)
   } else if (options.scene === "pins" || options.scene === "pins-composer") {
     pinBoard = buildPinBoard()
@@ -928,6 +988,7 @@ export function mount(options = {}) {
   installInspector(editor)
   if (pinBoard) installAnnotations(editor)
   if (spacing) installSpacingHandles(editor, createWriter())
+  if (drawing) setMode("annotating")
   if (pinBoard && options.scene === "pins-composer") {
     // An agent attached, so a send can go and the composer shows its hint.
     noteMcpAgent()
@@ -1060,6 +1121,7 @@ export function mount(options = {}) {
     panel: rightPanel,
     editor,
     afterShow,
+    drawingPlan: drawing ? () => drawingPlan(pinBoard.pages, options.scene === "pins-drawing-saved") : null,
     applyTheme,
     collapse,
     contentHeight,
