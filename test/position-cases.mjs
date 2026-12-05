@@ -694,6 +694,8 @@ check("with the rulers on, no Position number is a window coordinate the rulers 
 
 check("with nothing authored the nearer edges are chosen", () => {
   const view = badge()
+  // A positioned parent holds it; one the window holds is the next case.
+  layouts.get(view.parent).position = "relative"
   const box = { offsetLeft: 300, offsetTop: 10, offsetWidth: 44, offsetHeight: 20 }
   for (const [key, value] of Object.entries(box)) Object.defineProperty(view.element, key, { configurable: true, value })
   Object.defineProperty(view.element, "offsetParent", { configurable: true, value: view.parent })
@@ -703,6 +705,47 @@ check("with nothing authored the nearer edges are chosen", () => {
   Object.defineProperty(view.element, "offsetLeft", { configurable: true, value: 20 })
   Object.defineProperty(view.element, "offsetTop", { configurable: true, value: 170 })
   assert.deepEqual(offsetLetters(view.render()), ["L", "B"])
+})
+
+/*
+ * No ancestor holds this badge, so it is laid out against the window, and
+ * the root's padding is the editor's insets. Its used offsets at its static
+ * position counted the rulers ("L 60" where the page's own left is 40), and
+ * its far edges were the editor window's: the row picked R and B against a
+ * short body. The values are what Chrome reported with the rulers on.
+ */
+check("a badge the window holds shows L and T, with the page's own numbers whether the rulers are on or off", () => {
+  const root = window.document.documentElement
+  const show = (insets, used) => {
+    for (const [name, value] of Object.entries(insets)) root.style.setProperty(name, value)
+    const view = badge({}, used)
+    const box = { offsetLeft: 1170, offsetTop: 700, offsetWidth: 50, offsetHeight: 24 }
+    for (const [key, value] of Object.entries(box)) Object.defineProperty(view.element, key, { configurable: true, value })
+    Object.defineProperty(view.element, "offsetParent", { configurable: true, value: window.document.body })
+    Object.defineProperty(window.document.body, "clientWidth", { configurable: true, value: 1240 })
+    Object.defineProperty(window.document.body, "clientHeight", { configurable: true, value: 120 })
+    view.render()
+    return view
+  }
+  try {
+    const on = show({ "--de-left": "20px", "--de-top": "20px" }, { left: "60px", top: "110px", right: "1170px", bottom: "666px" })
+    assert.deepEqual(offsetLetters(on), ["L", "T"], "the row took a side measured from the editor window's edge")
+    assert.deepEqual([...on.row("position.offsets").querySelectorAll("input")].map((input) => input.value), ["40", "90"])
+    const off = show({ "--de-left": "0px", "--de-top": "0px" }, { left: "40px", top: "90px", right: "1190px", bottom: "686px" })
+    assert.deepEqual([...off.row("position.offsets").querySelectorAll("input")].map((input) => input.value), ["40", "90"])
+    // A typed value is the page's own number, written as typed.
+    root.style.setProperty("--de-left", "20px")
+    const typed = show({ "--de-top": "20px" }, { left: "60px", top: "110px", right: "1170px", bottom: "666px" })
+    const input = typed.node().querySelector('[data-de-field="position.left"]')
+    input.value = "52"
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    assert.deepEqual(lastWrite(typed).styles, [{ property: "left", value: "52px" }])
+  } finally {
+    root.style.removeProperty("--de-left")
+    root.style.removeProperty("--de-top")
+    delete window.document.body.clientWidth
+    delete window.document.body.clientHeight
+  }
 })
 
 /*

@@ -206,12 +206,13 @@ export function heldByWindow(element: Element): boolean {
  * one the page sets, the start when it sets both or only that one, else the
  * nearer edge of the containing block (the start on a tie), which is what a
  * developer would write. The Design tab's Position row shows this side and a
- * canvas move writes it, so the two never disagree.
+ * canvas move writes it, so the two never disagree. An element the window
+ * holds takes the start: its far edge would be the editor window's.
  */
 export function anchoredSide(element: Element, start: Inset, end: Inset): Inset {
   const fromStart = insetSet(element, start)
   if (insetSet(element, end) && !fromStart) return end
-  if (fromStart || !(element instanceof HTMLElement)) return start
+  if (fromStart || !(element instanceof HTMLElement) || heldByWindow(element)) return start
   const horizontal = start === "left"
   const parent = element.offsetParent as HTMLElement | null
   const room = horizontal ? parent?.clientWidth ?? window.innerWidth : parent?.clientHeight ?? window.innerHeight
