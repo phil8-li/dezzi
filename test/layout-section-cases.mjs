@@ -584,6 +584,55 @@ await check("a scrub's commit reads the value from before the scrub, and leaves 
   assert.equal(target.style.flexShrink, "")
 })
 
+/*
+ * A hand that wobbles a pixel while clicking a label wrote a value and filed a
+ * change. Under 3px of travel a press is a click: no preview, no commit, and
+ * the caret goes into the field with its text selected.
+ */
+await check("a 2px wobble on a label writes nothing, and a still click puts the caret in the field", async () => {
+  const settle = () => new Promise((resolve) => window.requestAnimationFrame(() => setTimeout(resolve, 0)))
+  const previews = []
+  const commits = []
+  const field = layout.numberField({
+    id: "probe.wobble",
+    title: "Width",
+    label: "W",
+    value: 100,
+    onPreview: (value) => previews.push(value),
+    onCommit: (value) => commits.push(value),
+  })
+  window.document.body.replaceChildren(field)
+  const label = field.querySelector(".de-field-label")
+  const input = field.querySelector("input")
+  const at = (type, clientX) => label.dispatchEvent(new window.PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }))
+
+  at("pointerdown", 10)
+  at("pointermove", 12)
+  at("pointermove", 8)
+  await settle()
+  assert.equal(field.classList.contains("de-field--scrubbing"), false, "the scrub look came on inside the dead zone")
+  assert.equal(input.value, "100", "the number moved inside the dead zone")
+  at("pointerup", 12)
+  await settle()
+  assert.deepEqual(previews, [], "a wobble drew a preview")
+  assert.deepEqual(commits, [], "a wobble filed a change")
+  assert.equal(input.defaultValue, "100", "a click changed what the field stands for")
+  assert.equal(window.document.activeElement, input, "a still click left the caret out of the field")
+  assert.equal(input.selectionStart, 0)
+  assert.equal(input.selectionEnd, input.value.length, "the field's text is not selected")
+
+  // Past the threshold it scrubs at the old rate, measured from the press.
+  input.blur()
+  at("pointerdown", 10)
+  at("pointermove", 13)
+  assert.equal(field.classList.contains("de-field--scrubbing"), true, "3px of travel did not start the scrub")
+  assert.equal(input.value, "103")
+  await settle()
+  at("pointerup", 13)
+  assert.deepEqual(commits, [103])
+  assert.notEqual(window.document.activeElement, input, "a scrub took the caret")
+})
+
 /* ---------- panel memory ---------- */
 
 console.log("\nPanel memory")
