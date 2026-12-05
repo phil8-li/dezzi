@@ -516,6 +516,10 @@ await check("SH-49 a margin grows away from the box and stops at 0; it snaps, an
   assert.deepEqual(Object.keys(dragValues(top, start, { dx: 0, dy: -2 }, { ...none, alt: true }).values), ["margin-top", "margin-bottom"])
   assert.equal(Object.keys(dragValues(top, start, { dx: 0, dy: -2 }, { alt: true, shift: true, mod: false }).values).length, 4)
   assert.deepEqual(changedWrites(start, { "margin-top": 18, "margin-right": 4 }), [{ property: "margin-top", value: "18px" }])
+  // An auto side keeps its keyword: ⌥ and ⌥⇧ never reach it, as no handle does.
+  const centred = { ...start, margin: sides(8, 40, 8, 40), autoMargin: { top: false, right: true, bottom: false, left: true } }
+  assert.deepEqual(Object.keys(dragValues(top, centred, { dx: 0, dy: -2 }, { alt: true, shift: true, mod: false }).values), ["margin-top", "margin-bottom"])
+  assert.equal(Object.keys(dragValues({ kind: "padding", side: "top", handle: { axis: "y" } }, centred, { dx: 0, dy: 2 }, { alt: true, shift: true, mod: false }).values).length, 4, "padding has no auto")
 })
 
 await check("SH-50 a margin handle stays 11px out from the border, clear of the resize handle", () => {
@@ -916,6 +920,32 @@ await check("SH-52 hovering a margin shows its flat band and value; its drag is 
   }
 })
 
+await check("SH-56 on the canvas ⌥ widens a margin drag to the opposite side, and ⌥⇧ skips an auto side", async () => {
+  const drag = async (html, init) => {
+    const element = mount(html)
+    keys += 1
+    history.resetHistory()
+    lib.resetJournalForTest()
+    lib.store.setState({ selection: [{ element, tagName: "article", componentName: "Card", source: null, key: `wide-${keys}` }], tool: "move", hovered: null })
+    fire(app, "pointermove", { clientX: 150, clientY: 36, buttons: 0 })
+    await frame()
+    assert.equal(handle().dataset.zone, "top")
+    fire(handle(), "pointerdown", { clientX: 150, clientY: 29, ...init })
+    fire(handle(), "pointermove", { clientX: 150, clientY: 25, buttons: 1, ...init })
+    fire(handle(), "pointerup", { clientX: 150, clientY: 25, ...init })
+    return element
+  }
+  const both = await drag('<article data-rect="0,40,300,140" style="margin:8px 0"></article>', { altKey: true })
+  assert.equal(both.style.marginTop, "12px")
+  assert.equal(both.style.marginBottom, "12px", "⌥ did not reach the bottom margin")
+  assert.equal(history.undo(), "Margin")
+  const centred = await drag('<article data-rect="0,40,300,140" style="margin:8px auto 0"></article>', { altKey: true, shiftKey: true })
+  assert.deepEqual([centred.style.marginTop, centred.style.marginBottom], ["12px", "12px"])
+  assert.equal(centred.style.marginLeft, "auto", "⌥⇧ wrote px over an auto margin")
+  assert.equal(centred.style.marginRight, "auto")
+  fire(app, "pointermove", { clientX: 900, clientY: 900, buttons: 0, altKey: false, shiftKey: false })
+})
+
 await check("SH-54 the Spacing box's peek paints a side on every selected layer with no handle, or every band with no number", async () => {
   app.innerHTML = `
     <article data-rect="0,40,300,140" style="margin:8px 0 0; padding:24px 4px 0"></article>
@@ -939,8 +969,12 @@ await check("SH-54 the Spacing box's peek paints a side on every selected layer 
     assert.equal(placed()[0], "translate(150px, 24px) translate(-50%, -50%)")
     lib.store.setState({ spacingPeek: { box: "padding", side: "left" } })
     await frame()
-    // A thin padding's stays centred on the band, off the content.
-    assert.equal(placed()[0], "translate(2px, 90px) translate(-50%, -50%)")
+    // A thin padding's hangs wholly outside the border edge, 4px off it: on
+    // the 4px band it would cover the band and meet the content's text.
+    assert.equal(placed()[0], "translate(0px, 90px) translate(-50%, -50%) translate(calc(-50% + -4px), 0)")
+    lib.store.setState({ spacingPeek: { box: "padding", side: "right" } })
+    await frame()
+    assert.equal(placed()[0], "translate(300px, 90px) translate(-50%, -50%) translate(calc(50% + 4px), 0)")
     lib.store.setState({ spacingPeek: { box: "padding", side: "top" } })
     await frame()
     // A band 20px or thicker holds its badge: 40 + 24 / 2.
