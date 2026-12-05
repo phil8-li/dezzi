@@ -267,6 +267,13 @@ export const typographySection: InspectorSection = (context) => {
       ]
     : []
 
+  // A typed em means what it would in the stylesheet: a font size's em is the
+  // parent's font size, and a line height's or letter spacing's is the
+  // element's own. Read at commit, so it is the size the page has then.
+  const emOf = (node: Element | null) => (node ? Number.parseFloat(getComputedStyle(node).fontSize) || 16 : 16)
+  const parentEm = () => emOf(selection.element.parentElement)
+  const ownEm = () => emOf(selection.element)
+
   const body = el("div", { class: "de-stack" }, [
     textStyle ? propRow({ cells: [textStyle] }) : null,
     propRow({ id: "type.family", cells: [familyField] }),
@@ -289,6 +296,7 @@ export const typographySection: InspectorSection = (context) => {
           title: "Font size",
           ...mixedNumber(fontSize),
           min: 1,
+          emBase: parentEm,
           onPreview: (value) => preview("font-size", `${round(value)}px`),
           onCommit: (value) => apply("font-size", `${round(value)}px`),
         }),
@@ -306,6 +314,7 @@ export const typographySection: InspectorSection = (context) => {
           value: lineHeight === null || Number.isNaN(lineHeight) ? null : lineHeight,
           placeholder: lineHeight === null ? MIXED : Number.isNaN(lineHeight) ? "Auto" : undefined,
           min: 0,
+          emBase: ownEm,
           onPreview: (value) => preview("line-height", `${round(value)}px`),
           onCommit: (value) => apply("line-height", `${round(value)}px`),
         }),
@@ -315,6 +324,7 @@ export const typographySection: InspectorSection = (context) => {
           title: "Letter spacing",
           ...mixedNumber(letterSpacing === null ? null : Number.isNaN(letterSpacing) ? 0 : letterSpacing),
           step: 0.1,
+          emBase: ownEm,
           onPreview: (value) => preview("letter-spacing", `${round(value)}px`),
           onCommit: (value) => apply("letter-spacing", `${round(value)}px`),
         }),

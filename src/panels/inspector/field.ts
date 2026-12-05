@@ -131,6 +131,8 @@ export function shiftDisclosures(stem: string, removed: number): void {
 interface Cursor {
   text: string
   at: number
+  /** The px in one `em`, for a field whose number is a length that opted in. */
+  emBase?: () => number
 }
 
 function skipSpace(cursor: Cursor): void {
@@ -150,11 +152,22 @@ function readPrimary(cursor: Cursor): number | null {
   const match = /^\d*\.?\d+/.exec(cursor.text.slice(cursor.at))
   if (!match) return null
   cursor.at += match[0].length
-  // Units are display sugar in Figma-style fields; the field's glyph already
-  // says what the number means, so a typed `px`/`%`/`rem` is stripped, not an error.
+  const value = Number.parseFloat(match[0])
+  // The field's glyph already says what the number means, so a typed unit is
+  // not an error. A length field that passes `emBase` turns `rem` and `em`
+  // into px, because stripping them wrote "1.5rem" as 1.5px; every other unit,
+  // and every field that did not opt in, is stripped as before.
   const unit = /^(px|%|rem|em|ch|vh|vw|deg|pt)/i.exec(cursor.text.slice(cursor.at))
-  if (unit) cursor.at += unit[0].length
-  return Number.parseFloat(match[0])
+  if (!unit) return value
+  cursor.at += unit[0].length
+  const name = unit[0].toLowerCase()
+  if (!cursor.emBase || (name !== "rem" && name !== "em")) return value
+  return value * (name === "rem" ? rootFontSize() : cursor.emBase())
+}
+
+/** The px in one `rem`: the app's root font size, 16 where it reads as nothing. */
+function rootFontSize(): number {
+  return Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
 }
 
 function readSigned(cursor: Cursor): number | null {
@@ -204,8 +217,8 @@ function readSum(cursor: Cursor): number | null {
  * app's own document, and a field that executes arbitrary text is a script
  * injection point one paste away.
  */
-function evaluateNumeric(raw: string): number | null {
-  const cursor: Cursor = { text: raw.trim(), at: 0 }
+function evaluateNumeric(raw: string, emBase?: () => number): number | null {
+  const cursor: Cursor = { text: raw.trim(), at: 0, emBase }
   if (!cursor.text) return null
   const value = readSum(cursor)
   skipSpace(cursor)
@@ -257,6 +270,11 @@ interface NumberFieldOptions {
   max?: number
   step?: number
   disabled?: boolean
+  /**
+   * The px in one `em` for this field, so a typed `rem` or `em` converts to px.
+   * Only for a field that commits a px length; without it, units are stripped.
+   */
+  emBase?: () => number
   /**
    * A design-system token this number can be bound to — Figma's "Apply
    * variable". Absent when the catalog stocks nothing for the property.
@@ -463,6 +481,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     "data-de-field": options.id,
   }) as HTMLInputElement
 
+  const evaluate = (raw: string) => evaluateNumeric(raw, options.emBase)
   const clampValue = (value: number) =>
     Math.min(options.max ?? Number.POSITIVE_INFINITY, Math.max(options.min ?? Number.NEGATIVE_INFINITY, value))
 
@@ -478,7 +497,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
 
   /** The typed text's exit. A scrub has its own `finish`, set while it runs. */
   const finishTyping = (exit: FieldExit) => {
-    const parsed = exit === "commit" ? evaluateNumeric(input.value) : null
+    const parsed = exit === "commit" ? evaluate(input.value) : null
     if (parsed === null) {
       input.value = committed
       return
@@ -501,7 +520,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
     event.preventDefault()
     const step = (options.step ?? 1) * modifierScale(event)
-    const current = evaluateNumeric(input.value) ?? 0
+    const current = evaluate(input.value) ?? 0
     write(clampValue(round(event.key === "ArrowUp" ? current + step : current - step)))
   })
   /*
@@ -538,7 +557,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     event.preventDefault()
     label.setPointerCapture(event.pointerId)
     const startX = event.clientX
-    const startValue = evaluateNumeric(input.value) ?? 0
+    const startValue = evaluate(input.value) ?? 0
     let latest = startValue
     let frame = 0
     let moving = false

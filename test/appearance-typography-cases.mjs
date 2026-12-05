@@ -272,6 +272,46 @@ await check("weight and size write font-weight and font-size", () => {
   assert.deepEqual(writes.at(-1), ["font-size", "20px"])
 })
 
+/*
+ * A typed unit was stripped, so "1.5rem" in Font size wrote 1.5px: a silent
+ * wrong edit. Length fields now convert rem against the root and em against
+ * what em means for the property; other units and other fields are as before.
+ */
+await check("a typed rem or em converts to px; other units and opacity are unchanged", () => {
+  const root = window.document.documentElement
+  const body = window.document.body
+  try {
+    root.style.fontSize = "16px"
+    body.style.fontSize = "20px"
+    const { host, writes } = mount(surface.typographySection, { tag: "p", text: "Hello", style: "font-size:10px" })
+    const size = () => host.querySelector('[data-de-field="type.size"]')
+    commitField(size(), "1.5rem")
+    assert.deepEqual(writes.at(-1), ["font-size", "24px"], "rem is not the root's font size")
+    commitField(size(), "2em")
+    assert.deepEqual(writes.at(-1), ["font-size", "40px"], "a font size's em is not the parent's font size")
+    commitField(size(), "1.5rem + 2")
+    assert.deepEqual(writes.at(-1), ["font-size", "26px"], "arithmetic over a unit broke")
+    commitField(size(), "12pt")
+    assert.deepEqual(writes.at(-1), ["font-size", "12px"], "a unit other than rem and em changed meaning")
+    root.style.fontSize = "20px"
+    commitField(size(), "1.5rem")
+    assert.deepEqual(writes.at(-1), ["font-size", "30px"], "rem read a fixed 16 rather than the root")
+
+    // Line height's em is the element's own font size, as in CSS.
+    commitField(host.querySelector('[data-de-field="type.lineheight"]'), "1.5em")
+    assert.deepEqual(writes.at(-1), ["line-height", "15px"])
+
+    const appearance = mount(surface.appearanceSection, { style: "opacity:1" })
+    commitField(appearance.host.querySelector('[data-de-field="appearance.opacity"]'), "50%")
+    assert.deepEqual(appearance.writes.at(-1), ["opacity", "0.5"], "opacity's typed % changed meaning")
+    commitField(appearance.host.querySelector('[data-de-field="appearance.opacity"]'), "2em")
+    assert.deepEqual(appearance.writes.at(-1), ["opacity", "0.02"], "a field without emBase converted em")
+  } finally {
+    root.style.fontSize = ""
+    body.style.fontSize = ""
+  }
+})
+
 await check("a wrapper whose text lives in a child gets no Typography", () => {
   const element = mount(surface.typographySection, { tag: "div" })
   assert.equal(element.host.children.length, 0)
