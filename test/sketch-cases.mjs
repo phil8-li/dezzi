@@ -850,8 +850,11 @@ await check("crosses out: one straight stroke alone never does, nor two that tou
 await check("underlines: a level line in the bottom third of the heading, under its text, spanning half of it", () => {
   reset()
   assert.deepEqual(marksOf([straight(44, 809, 250, 811)]), [{ words: 'underlines h3 "Pro plan"', selector: "#plan" }])
-  // Up to 4px under the box still underlines it.
+  // Up to 4px under the box still underlines it, with a hand's wobble round
+  // that (the panel harness's underline, 1.5 to 4.5px under the box).
   assert.deepEqual(wordsOf([straight(44, 819, 250, 819)]), ['underlines h3 "Pro plan"'])
+  const wobbly = Array.from({ length: 36 }, (_, i) => [44 + (270 * i) / 35, 816 + 3 + Math.sin(i / 8) * 1.5])
+  assert.deepEqual(wordsOf([wobbly]), ['underlines h3 "Pro plan"'])
 })
 
 await check("not underlines: a level line 8px under a 1.5 line-height heading lies in the paragraph's top", () => {
