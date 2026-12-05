@@ -27,6 +27,10 @@ export const canvasCss = `/* ---------- canvas chrome ---------- */
  * pointer-events:auto, on top of every button in the chrome.
  */
 .de-overlay-layer { position: fixed; inset: 0; pointer-events: none; }
+/* The rulers (shell/rulers.ts): their geometry is set inline, from the insets. */
+.de-rulers { position: fixed; inset: 0; pointer-events: none; }
+.de-ruler, .de-ruler-corner { position: absolute; display: block; pointer-events: auto; background: ${t.color.bg}; }
+.de-ruler-corner { box-shadow: inset -1px -1px ${t.color.border}; }
 /*
  * WHY GEOMETRY IS INSTANT HERE AND OPACITY IS NOT.
  *

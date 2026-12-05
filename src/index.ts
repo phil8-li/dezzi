@@ -28,6 +28,7 @@ import { whenHostHydrated } from "./core/host-readiness"
 import { mirrorVendorToasts, notify, prepareToasterOnFirstInput, retract } from "./core/toast"
 import { mountShell } from "./shell/shell"
 import { installAppViewport } from "./shell/app-viewport"
+import { installRulers } from "./shell/rulers"
 import { installVendorChromeSuppression } from "./shell/vendor-chrome"
 import { installToolbar } from "./shell/toolbar"
 import { installShortcuts } from "./shell/shortcuts"
@@ -231,6 +232,9 @@ async function attach(
   installLeftPanel(context)
   installInspector(context)
   installCanvas(context)
+  // The rulers read the selection painter's box, so after the canvas; before
+  // the keyboard, so their command exists when a key is read.
+  installRulers(context)
   /*
    * Straight after the canvas, because the canvas is what it arbitrates: a
    * companion claims the pointer precisely to stop the lane installed on the
