@@ -181,6 +181,9 @@ async function selectApp(page, id) {
     const node = document.getElementById(target)
     if (!node) return null
     const r = node.getBoundingClientRect()
+    // A turned element's bounding-box corner lies outside its shape, so the
+    // press would land on whatever is behind it: press its centre.
+    if (getComputedStyle(node).rotate !== "none") return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
     // Just inside the top-left corner: a container's centre is usually one of
     // its children, and a click there would select the child instead.
     return { x: r.left + Math.min(6, r.width / 2), y: r.top + Math.min(6, r.height / 2) }
