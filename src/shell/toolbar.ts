@@ -1115,7 +1115,6 @@ export function installToolbar(context: EditorContext): void {
   registerCommand("history.undo", () => travel("undo"))
   registerCommand("history.redo", () => travel("redo"))
   registerCommand("notes.copy", copyBrief)
-  registerCommand("theme.toggle", () => setTheme(theme === "light" ? "dark" : "light"))
 
   syncPressed()
 }
