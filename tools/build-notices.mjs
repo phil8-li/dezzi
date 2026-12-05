@@ -68,7 +68,7 @@ const COPIED = [
     url: "https://scootch.dev",
     version: "1.0.0",
     license: "MIT",
-    where: "`src/annotations/sketch.ts` (the pen outline, ported from `src/pen.js`, and the anchor fit, from `src/Notes.jsx`)",
+    where: "`src/annotations/sketch.ts` (the pen outline, ported from `src/pen.js`, and the anchor fit, from `src/Notes.jsx`) and `src/core/color-math.ts` (the color math, ported from `src/system/lib/color.ts`)",
     licenseFile: "tools/notices/LICENSE-scootch.txt",
   },
 ]
