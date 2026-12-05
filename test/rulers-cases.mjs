@@ -65,6 +65,7 @@ window.HTMLCanvasElement.prototype.getContext = function getContext() {
   let fill = ""
   let shift = { x: 0, y: 0, rotate: 0 }
   this.__ops = ops
+  this.__paints = (this.__paints ?? 0) + 1
   return {
     get fillStyle() {
       return fill
@@ -526,6 +527,32 @@ await check("moved and resized elements snap to the guides on screen", async () 
   editor.setState({ rulers: false })
   assert.deepEqual(editor.guideLines(), { x: [], y: [] }, "hidden rulers still snap")
   window.localStorage.removeItem(KEY)
+})
+
+/*
+ * The palette crossfades on <html> for `reveal` when the theme flips. Colors
+ * read once, at the first frame of that fade, kept the dark theme's ink on the
+ * light ground; they are read on every frame until the fade is over, then the
+ * rulers rest again.
+ */
+await check("a theme switch repaints the rulers through the palette's fade, then they rest", async () => {
+  await onRulers()
+  const [top] = canvases()
+  const at = () => top.__paints
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  await wait(100)
+  const resting = at()
+  await wait(100)
+  assert.equal(at(), resting, "the rulers repaint with nothing changing")
+  window.document.documentElement.setAttribute("data-de-theme", "light")
+  await wait(Number.parseFloat(t.duration.reveal) / 2)
+  assert.ok(at() - resting >= 3, `only ${at() - resting} paints in the first half of the fade`)
+  await wait(Number.parseFloat(t.duration.reveal))
+  const settled = at()
+  await wait(100)
+  assert.equal(at(), settled, "the rulers kept repainting after the fade")
+  window.document.documentElement.setAttribute("data-de-theme", "dark")
+  editor.setState({ rulers: false })
 })
 
 await check("the rulers' ink is readable on their ground in both themes", async () => {

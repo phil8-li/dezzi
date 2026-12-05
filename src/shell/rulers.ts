@@ -303,8 +303,7 @@ export function installRulers(context: EditorContext): void {
     if (canvas.width !== backWidth) canvas.width = backWidth
     if (canvas.height !== backHeight) canvas.height = backHeight
     const ctx = canvas.getContext("2d")
-    if (!ctx) return
-    colors ??= readColors()
+    if (!ctx || !colors) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
     ctx.font = FONT
@@ -373,12 +372,23 @@ export function installRulers(context: EditorContext): void {
   }
 
   let frame = 0
+  let fadeUntil = 0
   const paint = () => {
     frame = 0
     root.hidden = !shown()
     if (root.hidden) return
     follow()
     root.toggleAttribute("data-live", selectionOwnsInput())
+    /*
+     * The palette crossfades between themes (`reveal`, on `:root`), so the
+     * colors are read again every frame until the fade is over; read once at
+     * its first frame, the rulers kept the dark theme's ink on the light ground.
+     */
+    if (!colors || fadeUntil) {
+      colors = readColors()
+      if (performance.now() < fadeUntil) schedule()
+      else fadeUntil = 0
+    }
     const { left, right } = appInsets()
     const width = Math.max(0, window.innerWidth - left - right)
     const height = Math.max(0, window.innerHeight - THICK)
@@ -401,7 +411,8 @@ export function installRulers(context: EditorContext): void {
     schedule()
   })
   new MutationObserver(() => {
-    colors = null
+    // Two frames past the fade, so the last read is of settled colors.
+    fadeUntil = performance.now() + Number.parseFloat(t.duration.reveal) + 2 * 16
     schedule()
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-de-theme"] })
 
