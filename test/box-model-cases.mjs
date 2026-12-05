@@ -687,14 +687,22 @@ await check("BM-10 a bound chip keeps its raised fill under the pointer", () => 
   assert.ok(css.includes('.de-box-cell:enabled:not([data-de-state="bound"]):hover {'), "the hover fill would beat the chip's")
 })
 
-await check("BM-16 the 200px inspector hides the Padding word and the size text, nothing else", () => {
+await check("BM-16 the 200px inspector hides the Padding word and the content frame with its size text, nothing else", () => {
   const css = plain.panelsCss
   const at = css.indexOf("@container (inline-size < 208px)")
   assert.ok(at >= 0)
   const block = css.slice(at, css.indexOf("\n", at))
-  assert.ok(block.includes(".de-box-pad > .de-box-label { visibility: hidden; }"), block)
-  assert.ok(block.includes(".de-box-content { color: transparent; }"), block)
+  // The size text alone went transparent and left its framed box behind,
+  // which read as an empty field in the middle of the box. `visibility` takes
+  // the frame and the text together and keeps the grid cell, so no side moves.
+  const hidden = /\{ ([^{}]+) \{ visibility: hidden; \} \}$/.exec(block)
+  assert.ok(hidden, `the narrow box hides nothing with visibility: ${block}`)
+  assert.deepEqual(hidden[1].split(",").map((selector) => selector.trim()).sort(), [".de-box-content", ".de-box-pad > .de-box-label"], block)
+  assert.ok(!/color: transparent|display: none/.test(block), `the narrow box removes or half-hides something: ${block}`)
   assert.ok(rule(css, ".de-box").includes("container-type: inline-size"))
+  // The size is still said where the frame cannot be seen.
+  const { context } = scene({ rect: { width: 320, height: 100 } })
+  assert.equal(plain.boxModelRow(context).getAttribute("aria-description"), "Content size 320 by 100.")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

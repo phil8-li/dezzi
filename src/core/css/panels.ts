@@ -1728,8 +1728,11 @@ html.designlayer-chrome-hidden .de-separator {
   text-align: center;
   white-space: nowrap;
 }
-/* The 200px inspector: the padding word would run under the top cell. */
-@container (inline-size < 208px) { .de-box-pad > .de-box-label { visibility: hidden; } .de-box-content { color: transparent; } }
+/* The 200px inspector: the padding word would run under the top cell, and the
+   size text has no room. Its frame goes with it: a frame left empty reads as a
+   field to type in. Hidden, not removed, so the grid keeps the cell and no
+   side moves; the box's description still says the size. */
+@container (inline-size < 208px) { .de-box-pad > .de-box-label, .de-box-content { visibility: hidden; } }
 
 /* ---------- field trailing slot ---------- */
 /*
