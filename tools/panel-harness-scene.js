@@ -30,6 +30,8 @@ import { tokens } from "../src/core/tokens"
 import { installInspector } from "../src/panels/inspector/index"
 import { installAnnotations } from "../src/annotations/canvas"
 import { noteMcpAgent } from "../src/annotations/agent-run"
+import { installSpacingHandles } from "../src/canvas/spacing-handles"
+import { createWriter } from "../src/core/writer"
 
 const SOURCE_FILE = "app/(marketing)/pricing/page.tsx"
 
@@ -779,6 +781,44 @@ function buildBridge(nodes) {
 }
 
 /**
+ * `spacing-snap`: a card with 12px padding, for the canvas spacing handles.
+ * Run with `--tokens=demo`, whose spacing scale is 8 / 16 / 24, so a drag of
+ * +5px from 12 lands on 16 and the badge names the token.
+ */
+function buildSpacingCard() {
+  const board = document.createElement("div")
+  board.id = "harness-spacing"
+  board.setAttribute("style", "padding:48px 64px 72px;width:max-content;font-family:ui-sans-serif, system-ui, sans-serif")
+  const card = document.createElement("div")
+  card.setAttribute("style", "width:280px;padding:12px;border-radius:12px;background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.12);color:#0c1014")
+  const title = document.createElement("div")
+  title.textContent = "Team plan"
+  title.setAttribute("style", "font-size:16px;font-weight:650;margin-bottom:4px")
+  const body = document.createElement("div")
+  body.textContent = "Shared projects and review links for up to 10 people."
+  body.setAttribute("style", "font-size:13px;color:#5f6670")
+  card.append(title, body)
+  board.append(card)
+  return { board, card }
+}
+
+/** Hovers the card's top padding, presses its handle and holds a drag at +5px. */
+async function holdSpacingDrag(card) {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 120))
+  const box = card.getBoundingClientRect()
+  const x = box.left + box.width / 2
+  const fire = (target, type, y, buttons) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons, clientX: x, clientY: y }))
+  fire(card, "pointermove", box.top + 6, 0)
+  await pause()
+  const handle = document.querySelector(".de-space-handle")
+  fire(handle, "pointerdown", box.top + 12, 1)
+  fire(handle, "pointermove", box.top + 17, 1)
+  await pause()
+  return [`spacing drag, badge ${document.querySelector(".de-space-badge")?.textContent ?? "missing"}`]
+}
+
+/**
  * Stands the panel up and returns the handles the Node side drives it by.
  *
  * Returns rather than assigns so the page's own bootstrap decides what to hang
@@ -835,7 +875,12 @@ export function mount(options = {}) {
   // from.
   let presses = []
   let pinBoard = null
-  if (options.scene === "pins" || options.scene === "pins-composer") {
+  let spacing = null
+  if (options.scene === "spacing-snap") {
+    spacing = buildSpacingCard()
+    stage.prepend(spacing.board)
+    document.body.append(slots.overlay)
+  } else if (options.scene === "pins" || options.scene === "pins-composer") {
     pinBoard = buildPinBoard()
     stage.prepend(pinBoard.board)
     document.body.append(slots.overlay)
@@ -850,6 +895,7 @@ export function mount(options = {}) {
 
   installInspector(editor)
   if (pinBoard) installAnnotations(editor)
+  if (spacing) installSpacingHandles(editor, createWriter())
   if (pinBoard && options.scene === "pins-composer") {
     // An agent attached, so a send can go and the composer shows its hint.
     noteMcpAgent()
@@ -860,7 +906,7 @@ export function mount(options = {}) {
   // `?select=` names a reference state; anything else gets the historical button.
   // A comma list selects several, the first as primary, the way shift-click does.
   const picks = String(options.select ?? "").split(",").map((key) => fixture[key]).filter(Boolean)
-  editor.select(picks[0] ?? fixture.target)
+  editor.select(spacing?.card ?? picks[0] ?? fixture.target)
   for (const node of picks.slice(1)) editor.select(node, { additive: true })
 
   /**
@@ -958,6 +1004,7 @@ export function mount(options = {}) {
    * (a native menu draws outside the page and never reaches a screenshot).
    */
   const afterShow = async () => {
+    if (spacing) return holdSpacingDrag(spacing.card)
     const pane = rightPanel.querySelector("#de-tabpanel-annotations")
     const pause = () => new Promise((resolve) => setTimeout(resolve, 120))
     for (const press of presses) {
