@@ -6,7 +6,7 @@
  *
  *  - the title says `Auto layout` only for a box that lays out its children,
  *    and the header toggle and Shift+A add and remove it through one path;
- *  - Flow is Freeform / Vertical / Horizontal / Grid, and Wrap is a separate
+ *  - Flow is No auto layout / Vertical / Horizontal / Grid, and Wrap is a separate
  *    toggle that writes `flex-wrap`;
  *  - the gap menu's Auto is `justify-content: space-between`, and the field
  *    then reads Auto;
@@ -208,7 +208,7 @@ console.log("\nFlow and Wrap")
 await check("Flow offers Figma's four flows in Figma's order", () => {
   const row = layout.flowRow(scene().context)
   const labels = [...row.querySelectorAll(".de-iseg button")].map((b) => b.getAttribute("aria-label"))
-  assert.deepEqual(labels, ["Freeform", "Vertical", "Horizontal", "Grid"])
+  assert.deepEqual(labels, ["No auto layout", "Vertical", "Horizontal", "Grid"])
   assert.equal(row.querySelector(".de-prow-caption").textContent, "Flow")
 })
 
