@@ -7,6 +7,7 @@
  */
 
 import { config } from "./config"
+import { baseUtility } from "./tailwind"
 
 export const CHROME_ATTR = "data-designlayer"
 
@@ -142,6 +143,58 @@ export function isAutoMargin(element: Element, side: string): boolean {
   } catch {
     return false
   }
+}
+
+export type Inset = "left" | "right" | "top" | "bottom"
+
+/**
+ * The Tailwind utilities that set a side: its own, the axis inset and
+ * `inset-*`, but not v4's `inset-shadow-*` and `inset-ring-*`, which are shadows.
+ */
+const INSET_CLASS: Record<Inset, RegExp> = {
+  left: /^(?:left|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  right: /^(?:right|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  top: /^(?:top|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+  bottom: /^(?:bottom|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
+}
+
+/**
+ * Whether the page sets one inset of an element, to anything but `auto`.
+ *
+ * `getComputedStyle` reports the used pixels of an `auto` side on a positioned
+ * element, so the keyword comes from the computed style map, which answers
+ * for a rule wherever it lives: inline, a class or a stylesheet. Without one
+ * (Firefox) only an inline value or a utility class counts.
+ */
+export function insetSet(element: Element, side: Inset): boolean {
+  try {
+    const map = element.computedStyleMap?.()
+    if (map) return String(map.get(side) ?? "auto") !== "auto"
+  } catch {
+    // An element the engine does not style answers as if it had no map.
+  }
+  const inline = (element as HTMLElement).style?.getPropertyValue(side).trim() ?? ""
+  if (inline && inline !== "auto") return true
+  return Array.from(element.classList).some((name) => INSET_CLASS[side].test(baseUtility(name)))
+}
+
+/**
+ * The side an absolutely positioned element is anchored by on one axis: the
+ * one the page sets, the start when it sets both or only that one, else the
+ * nearer edge of the containing block (the start on a tie), which is what a
+ * developer would write. The Design tab's Position row shows this side and a
+ * canvas move writes it, so the two never disagree.
+ */
+export function anchoredSide(element: Element, start: Inset, end: Inset): Inset {
+  const fromStart = insetSet(element, start)
+  if (insetSet(element, end) && !fromStart) return end
+  if (fromStart || !(element instanceof HTMLElement)) return start
+  const horizontal = start === "left"
+  const parent = element.offsetParent as HTMLElement | null
+  const room = horizontal ? parent?.clientWidth ?? window.innerWidth : parent?.clientHeight ?? window.innerHeight
+  const before = horizontal ? element.offsetLeft : element.offsetTop
+  const after = room - before - (horizontal ? element.offsetWidth : element.offsetHeight)
+  return after < before ? end : start
 }
 
 /** Rounds to at most `places` decimals and drops trailing zeroes. */

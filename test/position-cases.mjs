@@ -702,6 +702,29 @@ check("with nothing authored the nearer edges are chosen", () => {
   assert.deepEqual(offsetLetters(view.render()), ["L", "B"])
 })
 
+/*
+ * A stylesheet rule is in neither the inline value nor the class list, so a
+ * badge a stylesheet pins by its right side read as its nearer edge. The
+ * computed style map answers `auto` for a side no rule sets, wherever the rule
+ * lives, and Chrome has one. jsdom has none, so the cases above read the
+ * fallback (the inline value, the utility classes); this one hands the element
+ * the map Chrome would.
+ */
+check("a badge a stylesheet pins by right and top shows R and T, read off the computed style map", () => {
+  const view = badge()
+  const box = { offsetLeft: 20, offsetTop: 10, offsetWidth: 44, offsetHeight: 20 }
+  for (const [key, value] of Object.entries(box)) Object.defineProperty(view.element, key, { configurable: true, value })
+  Object.defineProperty(view.element, "offsetParent", { configurable: true, value: view.parent })
+  Object.defineProperty(view.parent, "clientWidth", { configurable: true, value: 360 })
+  Object.defineProperty(view.parent, "clientHeight", { configurable: true, value: 200 })
+  // Without a map the rule's sides are not seen, and the nearer edges decide.
+  assert.deepEqual(offsetLetters(view.render()), ["L", "T"])
+  const rule = { right: "-8px", top: "-8px" }
+  view.element.computedStyleMap = () => ({ get: (side) => ({ toString: () => rule[side] ?? "auto" }) })
+  assert.deepEqual(offsetLetters(view.render()), ["R", "T"])
+  assert.equal(view.node().querySelector('[data-de-field="position.right"]').value, "-8")
+})
+
 check("typing 12 in R writes right: 12px and nothing else", () => {
   const view = badge({ right: "-8px", top: "-8px" })
   const input = view.node().querySelector('[data-de-field="position.right"]')
