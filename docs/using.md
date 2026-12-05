@@ -330,7 +330,9 @@ CSS a web developer would write for the element.
   Rotation on an element that is already turned, an image or an icon. A
   paragraph in normal flow has no Position section. Dragging or nudging an
   absolutely placed element on the canvas changes those same offsets, so the
-  row reads the new numbers.
+  row reads the new numbers. For an absolutely placed element with no
+  positioned parent and no offset of its own, the row shows its left and top as
+  your page has them, the same with the rulers on or off.
 
 What left the tab, and where it is now:
 
@@ -555,7 +557,10 @@ Drag an element on the canvas, or nudge it with the arrow keys (Shift for
 10px), to move it. An absolutely positioned element moves by its own offsets,
 the ones its Position row shows ("Change the left offset to 64px (was 40px)"),
 and keeps its transform. Any other element moves by `translate` ("Move it 24px
-right"), and the brief asks your agent to get it there through the layout.
+right"), and the brief asks your agent to get it there through the layout. So
+does an absolutely positioned element with no positioned parent that sets no
+left or right (or no top or bottom): it sits against the browser window, and
+the editor around your page would put its own width into that number.
 
 Drag a padding, a margin or a gap on the canvas, and a drag that comes near one of your
 spacing tokens snaps to it and names the token; hold **⌘** (Ctrl on Windows and
