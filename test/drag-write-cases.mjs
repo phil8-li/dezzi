@@ -804,6 +804,27 @@ check("DW-32 a rotated box keeps its transform and moves by its offsets", () => 
   assert.deepEqual(noted(), ["left"])
 })
 
+check("DW-37 a box turned or flipped by its rotate or scale previews a drag with the pointer and lands there", () => {
+  // The Rotation row's `rotate` and the flips' `scale` turn a translation inside
+  // `transform`. The preview undoes the turn, so it moves with the pointer and
+  // the release, which moves the offsets on screen, lands where the last frame was.
+  for (const [property, value, preview] of [
+    ["rotate", "90deg", "translate(0px, -40px)"],
+    ["scale", "-1 1", "translate(-40px, 0px)"],
+  ]) {
+    const element = mount(`<div class="badge" style="position: absolute; left: 10px; top: 20px; ${property}: ${value}">Badge</div>`)
+    reset(selectionFor(element))
+    fire(element, "pointerdown", { clientX: 0, clientY: 0 })
+    fire(element, "pointermove", { clientX: 40, clientY: 0 })
+    assert.equal(element.style.transform, preview, `${property}: the preview went another way than the pointer`)
+    fire(element, "pointerup", {})
+    assert.equal(element.style.left, "50px", property)
+    assert.equal(element.style.top, "20px", property)
+    assert.equal(element.style.transform, "", property)
+    assert.equal(element.style.getPropertyValue(property), value, `${property} was not kept`)
+  }
+})
+
 check("DW-33 relative, fixed and sticky boxes still move by translate, as a box in flow does", () => {
   for (const position of ["relative", "fixed", "sticky"]) {
     const element = mount(`<div class="card" style="position: ${position}; left: 10px; top: 4px">Card</div>`)
