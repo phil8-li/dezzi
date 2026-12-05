@@ -7,9 +7,9 @@
  * the difference from an overlay ruler, which hides the first 20px of every
  * header it is meant to measure.
  *
- * The numbers are PAGE coordinates (`toPage`): 0 is the page's own top-left,
- * the position an element has with no editor around it, and they follow the
- * window's scroll. The selection's extent is a band on both rulers, read from
+ * The numbers are PAGE coordinates: 0 is the page's own top-left, the
+ * position an element has with no editor around it, and they follow the
+ * window's scroll. A guide's pointer is read the same way (`toPage`). The selection's extent is a band on both rulers, read from
  * the selection painter's own box rather than measured a second time.
  *
  * Each ruler is one `<canvas>` drawn at the device's pixel ratio, at most once
@@ -41,10 +41,10 @@ import { routeOf } from "../board/pages"
 import { trackPointer } from "../canvas/gesture"
 import { onSelectionBounds, type SelectionBounds } from "../canvas/selection"
 import { SNAP_THRESHOLD } from "../canvas/snapping"
-import { appInsets, onInsetsChange } from "./insets"
+import { appInsets, onInsetsChange, RULERS_PREF, toPage } from "./insets"
 
 const t = tokens
-const PREF = "designlayer:rulers"
+const PREF = RULERS_PREF
 /** The rulers' thickness, which is also the room they take. */
 const THICK = t.space.xl
 /** Between a number and its tick, a number and the outer edge, and two numbers. */
@@ -128,6 +128,8 @@ export function installRulers(context: EditorContext): void {
   let held: { guide: Guide; removing: boolean } | null = null
   const key = () => `designlayer:guides:${route}`
   const save = () => writeJsonPref(key(), guides)
+  /** Only when the list empties or fills: a paint runs on every scroll frame. */
+  let cornerAny: boolean | null = null
   /** Each page keeps its own list; a route change is noticed at the next paint. */
   const follow = () => {
     const now = routeOf(window.location)
@@ -148,6 +150,8 @@ export function installRulers(context: EditorContext): void {
 
   const paintCorner = () => {
     const any = guides.length > 0
+    if (any === cornerAny) return
+    cornerAny = any
     tip(corner, "Clear guides", { second: any ? "Double-click" : "Drag from a ruler to add a guide" })
     corner.setAttribute("aria-disabled", String(!any))
     corner.tabIndex = any ? 0 : -1
@@ -234,7 +238,7 @@ export function installRulers(context: EditorContext): void {
         const { left, right } = appInsets()
         const end = window.innerWidth - right
         const client = snap(guide.axis === "y" ? event.clientY : event.clientX, guide.axis)
-        guide.at = Math.round(guide.axis === "y" ? client - THICK + window.scrollY : client - left + window.scrollX)
+        guide.at = Math.round(toPage(client, client)[guide.axis])
         const removing =
           (guide.axis === "y" ? event.clientY < THICK : event.clientX < left) ||
           event.clientX > end ||
@@ -253,6 +257,8 @@ export function installRulers(context: EditorContext): void {
       },
       release() {
         const keep = moved ? !held?.removing : !fresh
+        // Two guides on one line look like one, and removing one would seem to fail.
+        if (keep) guides = guides.filter((entry) => entry === guide || entry.axis !== guide.axis || entry.at !== guide.at)
         settle(keep)
         if (moved) save()
       },
@@ -267,9 +273,7 @@ export function installRulers(context: EditorContext): void {
     if (event.button !== 0 || !selectionOwnsInput()) return
     follow()
     if (guides.length >= MAX_GUIDES) return
-    const { left } = appInsets()
-    const at = Math.round(axis === "y" ? event.clientY - THICK + window.scrollY : event.clientX - left + window.scrollX)
-    const guide: Guide = { axis, at }
+    const guide: Guide = { axis, at: Math.round(toPage(event.clientX, event.clientY)[axis]) }
     guides = [...guides, guide]
     grab(event, guide, true)
   }

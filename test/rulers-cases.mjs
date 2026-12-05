@@ -170,19 +170,20 @@ const bridge = {
 }
 
 editor.setState({ layersOpen: false, inspectorOpen: false, chromeHidden: false, interactive: false })
-const shell = editor.mountShell()
-const context = editor.createContext(bridge, shell.slots)
-editor.installCanvas(context)
 /*
- * A reload of a page that had the rulers on: the choice is read back while
- * the rulers install, which is the same task as the shell, so the room is
- * there before the first frame.
+ * A reload of a page that had the rulers on: the shell reads the choice back
+ * in its own first inset write. `src/index.ts` awaits the host's hydration
+ * between `mountShell` and `installRulers`, so a choice read only by the
+ * rulers would make the room a frame or more late, and the page would jump.
  */
 const boot = { before: editor.getState().rulers }
 window.localStorage.setItem("designlayer:rulers", "on")
-editor.installRulers(context)
+const shell = editor.mountShell()
 boot.after = editor.getState().rulers
 boot.top = window.document.documentElement.style.getPropertyValue("--de-top")
+const context = editor.createContext(bridge, shell.slots)
+editor.installCanvas(context)
+editor.installRulers(context)
 
 const frame = () => new Promise((resolve) => window.requestAnimationFrame(() => setTimeout(resolve, 0)))
 const frames = async (count = 3) => {
@@ -205,10 +206,10 @@ const scrollTo = (x, y) => {
 
 console.log("\nRulers")
 
-await check("the stored choice is back on the next load, before the first frame", () => {
+await check("the stored choice is back on the next load, before the host hydrates", () => {
   assert.equal(boot.before, false, "the rulers start on with nothing stored")
-  assert.equal(boot.after, true, "a stored \"on\" was not read back")
-  assert.equal(boot.top, "20px", "the room was not made in the same task")
+  assert.equal(boot.after, true, "the shell did not read a stored \"on\" back")
+  assert.equal(boot.top, "20px", "the room waited for the rulers lane, which installs after hydration")
 })
 
 await check("⇧R's command switches them and keeps the choice; on they take 20px from the top and the left", async () => {
@@ -437,6 +438,125 @@ await check("Escape puts a moved guide back, and nothing is saved", async () => 
   pointer("pointerdown", guideLines()[0], 300, 120)
   pointer("pointerup", window, 300, 121, 0)
   assert.equal(stored(), '[{"axis":"y","at":100}]')
+})
+
+const escape = () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+const hideAndShow = async () => {
+  editor.setChromeHidden(true)
+  editor.setChromeHidden(false)
+  await frames()
+}
+
+await check("Escape takes a new guide away, and hiding the editor mid-drag cancels like Escape", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  await reread()
+  editor.setState({ selection: [] })
+  pointer("pointerdown", canvases()[0], 300, 10)
+  pointer("pointermove", window, 300, 250)
+  assert.equal(guideLines().length, 2)
+  escape()
+  assert.equal(guideLines().length, 1, "Escape kept a new guide")
+  assert.equal(badge().hidden, true)
+  pointer("pointerdown", guideLines()[0], 300, 120)
+  pointer("pointermove", window, 300, 300)
+  await hideAndShow()
+  assert.equal(guideLines()[0].style.top, `${100 + 20 - 4}px`, "a moved guide stayed where the hide caught it")
+  assert.equal(badge().hidden, true, "the badge outlived the hide")
+  pointer("pointerdown", canvases()[0], 300, 10)
+  pointer("pointermove", window, 300, 250)
+  await hideAndShow()
+  assert.equal(guideLines().length, 1, "a new guide outlived the hide")
+  assert.equal(stored(), '[{"axis":"y","at":100}]', "a cancelled drag saved")
+})
+
+await check("a guide dropped past the right panel or the window's bottom goes", async () => {
+  window.localStorage.setItem(KEY, "[]")
+  await reread()
+  editor.setState({ inspectorOpen: true })
+  await frames()
+  const right = Number.parseFloat(html().getPropertyValue("--de-right"))
+  assert.ok(right > 0, "the right panel holds no room, so the case proves nothing")
+  const pastPanel = window.innerWidth - right + 5
+  pointer("pointerdown", canvases()[1], 10, 300)
+  pointer("pointermove", window, pastPanel, 300)
+  assert.equal(badge().textContent, "Remove", "past the right panel's edge the guide is not removing")
+  pointer("pointerup", window, pastPanel, 300, 0)
+  pointer("pointerdown", canvases()[0], 300, 10)
+  pointer("pointermove", window, 300, window.innerHeight + 5)
+  assert.equal(badge().textContent, "Remove", "past the window's bottom the guide is not removing")
+  pointer("pointerup", window, 300, window.innerHeight + 5, 0)
+  assert.equal(guideLines().length, 0)
+  assert.equal(stored(), "[]")
+  editor.setState({ inspectorOpen: false })
+  await frames()
+})
+
+await check("a guide scrolled out of the canvas is hidden, and the badge stays inside the canvas", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"x","at":40}]')
+  await reread()
+  scrollTo(0, 200)
+  await frames()
+  assert.deepEqual(guideLines().map((line) => line.hidden), [true, false], "a guide above the canvas still shows")
+  scrollTo(100, 0)
+  await frames()
+  assert.deepEqual(guideLines().map((line) => line.hidden), [false, true], "a guide left of the canvas still shows")
+  scrollTo(0, 0)
+  await frames()
+  editor.setState({ selection: [] })
+  // Up against the top ruler and the window's right edge: the badge is clamped to both.
+  pointer("pointerdown", canvases()[0], 300, 10)
+  pointer("pointermove", window, window.innerWidth - 4, 25)
+  assert.equal(badge().textContent, "Y 5")
+  assert.equal(badge().style.transform, `translate(${window.innerWidth}px, 20px)`)
+  escape()
+})
+
+await check("a hash route keeps its own guides, switched by hashchange alone", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  window.localStorage.setItem("designlayer:guides:/#/a", '[{"axis":"y","at":50},{"axis":"x","at":60}]')
+  await reread()
+  assert.equal(guideLines().length, 1)
+  window.location.hash = "#/a"
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await frames()
+  assert.equal(guideLines().length, 2, "the hash route's guides did not load")
+  window.history.pushState({}, "", "/")
+  scrollTo(0, 0)
+  await frames()
+  window.localStorage.removeItem("designlayer:guides:/#/a")
+})
+
+await check("a guide dropped on another guide's line takes its place, so one removal clears the line", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  await reread()
+  editor.setState({ selection: [] })
+  pointer("pointerdown", canvases()[0], 300, 10)
+  pointer("pointermove", window, 300, 120)
+  pointer("pointerup", window, 300, 120, 0)
+  assert.equal(stored(), '[{"axis":"y","at":100}]', "two guides were kept on one line")
+  assert.equal(guideLines().length, 1)
+})
+
+await check("a scroll repaints the rulers without rewriting the corner", async () => {
+  window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
+  await reread()
+  const watch = new window.MutationObserver(() => {})
+  watch.observe(corner(), { attributes: true, attributeFilter: ["aria-disabled", "data-de-tip", "tabindex"] })
+  scrollTo(0, 5)
+  await frames()
+  scrollTo(0, 0)
+  await frames()
+  assert.equal(watch.takeRecords().length, 0, "the corner's tip and state were rewritten on a scroll")
+  watch.disconnect()
+  assert.ok(editor.shellCss.includes(".de-ruler-corner:focus-visible {"), "the corner wears the browser's ring, not the chrome's")
+})
+
+await check("with the rulers on, the ten-tool bar's gap gives up their 20px too", () => {
+  // At 620px with a 236px inspector this is a 2px gap: a 346px pill, clamped 26px from the window's left, clear of the ruler.
+  assert.ok(
+    editor.shellCss.includes("(100vw - var(--de-bar-left) - var(--de-bar-right) - var(--de-top, 0px) - 352px) / 9"),
+    "the bar's gap ignores the left ruler, so a clamped pill covers its foot"
+  )
 })
 
 await check("guides take the pointer only in Inspect, and a ruler press does nothing outside it", async () => {

@@ -57,6 +57,13 @@ export function readInset(name: string): number {
   return Number.isFinite(value) ? value : 0
 }
 
+/**
+ * The rulers' stored on/off. Read by the shell before its first inset write,
+ * so a reload makes the room before the app's first frame, and written by
+ * `rulers.ts`.
+ */
+export const RULERS_PREF = "designlayer:rulers"
+
 /** What the chrome is holding right now, in the app's own pixels. */
 export function appInsets(): { left: number; right: number; top: number } {
   return { left: readInset("--de-left"), right: readInset("--de-right"), top: readInset("--de-top") }

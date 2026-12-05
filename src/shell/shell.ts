@@ -12,6 +12,7 @@ import { shellCss } from "../core/css"
 import { CHROME_ATTR, el } from "../core/dom"
 import { focusControl, installChromeFocusShield, installFocusModality } from "../core/focus"
 import type { EditorSlots } from "../core/context"
+import { readPref } from "../core/prefs"
 import { keepChromeOnTop } from "../core/top-layer"
 import { tokens } from "../core/tokens"
 import {
@@ -22,7 +23,7 @@ import {
   setState,
   subscribe,
 } from "../core/store"
-import { notifyInsets } from "./insets"
+import { notifyInsets, RULERS_PREF } from "./insets"
 import { createLauncher } from "./launcher"
 import { inkWhileScrolling, mountOverlayScrollbar } from "./overlay-scrollbar"
 import { mountPanelResize } from "./resize"
@@ -504,6 +505,9 @@ export function mountShell(): Shell {
 
 
   syncPanels()
+  // A reload with the rulers on makes their room in this first write: the
+  // rulers lane installs only after the host hydrates, a frame or more later.
+  if (readPref(RULERS_PREF) === "on") setState({ rulers: true })
   /*
    * After `syncInsets` exists, not at the point the rail is appended.
    *
