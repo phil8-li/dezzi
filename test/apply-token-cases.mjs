@@ -271,6 +271,22 @@ await check("a Gap field too narrow for its number, its chevron and the hexagon 
   assert.match(css, /\.de-field\.de-tokenbind--match input \{ color:/)
 })
 
+await check("a paint row's matching color keeps its six digits at 200px: the hexagon at rest gives way to a dotted underline", () => {
+  // The color popover spells a raw color as six digits (2F56C4) on every paint
+  // row and in Selection colors; at the 200px inspector those digits and the
+  // matches hexagon do not fit together, and the value was cut ("2F…").
+  const css = surface.tokenPickerCss.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ")
+  assert.ok(css.includes(".de-token-field:has(.de-token-field-glyph) { container-type: inline-size; }"), "the token field is not a size container")
+  const queries = [...css.matchAll(/@container \(inline-size < (\d+)px\) \{(.*?\}) \}/g)]
+  const query = queries.find((match) => match[2].includes(".de-token-field-glyph"))
+  assert.ok(query, "no narrow rule for a token field's hexagon")
+  // Measured in the panel harness: 50px of content at 200px, 71px at 236px,
+  // where six digits and the hexagon fit.
+  assert.ok(Number(query[1]) > 50 && Number(query[1]) <= 71, `the rule starts at ${query[1]}px`)
+  assert.match(query[2], /\.de-token-field:not\(:hover, :focus-visible, \[aria-expanded="true"\]\) \.de-token-field-glyph \{ display: none; \}/)
+  assert.match(query[2], /\.de-token-field-name--match \{ text-decoration: underline dotted; \}/)
+})
+
 await check("a field with no token axis draws no token button", () => {
   const view = scene(surface, [{ style: { opacity: "1" } }]).mount(surface.appearanceSection)
   assert.equal(view.host.querySelector('[data-de-field="appearance.opacity"]').closest(".de-field").querySelector(".de-tokenbind-apply"), null)

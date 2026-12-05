@@ -323,6 +323,13 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
   .de-tokenbind:not(:hover, :focus-within) .de-tokenbind-apply:not([aria-expanded="true"]) { display: none; }
   .de-tokenbind--match input { text-decoration: underline dotted; }
 }
+/* The same for a token field's hexagon: a raw color is six digits (2F56C4),
+   and at 200px (50px of content; 71px at 236px) they and the hexagon do not fit. */
+.de-token-field:has(.de-token-field-glyph) { container-type: inline-size; }
+@container (inline-size < 60px) {
+  .de-token-field:not(:hover, :focus-visible, [aria-expanded="true"]) .de-token-field-glyph { display: none; }
+  .de-token-field-name--match { text-decoration: underline dotted; }
+}
 .de-tokenbind-apply[disabled] { color: ${t.color.textDisabled}; cursor: default; }
 /* Nothing to scrub while a token holds the value. */
 /* A bound field does not scrub, so its label drops the ew-resize of a live one.
