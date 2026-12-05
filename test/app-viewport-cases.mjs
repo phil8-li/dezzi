@@ -883,19 +883,59 @@ await check("a full-height layout is the canvas's height, not the window's", () 
   window.document.documentElement.style.setProperty("--de-top", "20px")
   const viewport = editor.installAppViewport()
   const shell = ruleFor(".shell").style
-  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh, 1vh) * 100)")
+  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh-box, 1vh) * 100)")
   assert.equal(
     shell.getPropertyValue("min-height"),
-    "calc(calc(var(--de-vh, 1vh) * 100) - calc(var(--de-vh, 1vh) * 2))"
+    "calc(calc(var(--de-vh-box, 1vh) * 100) - calc(var(--de-vh-box, 1vh) * 2))"
   )
   viewport.rescan()
-  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh, 1vh) * 100)", "a second pass nested the rewrite")
+  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh-box, 1vh) * 100)", "a second pass nested the rewrite")
   const rule = /--de-vh:\s*([^;]+);/.exec(editor.shellCss)
   assert.ok(rule, "--de-vh is never declared")
   assert.match(rule[1], /100vh/)
   assert.match(rule[1], /var\(--de-top\)/)
   viewport.destroy()
   assert.equal(shell.getPropertyValue("height"), "100vh")
+})
+
+/*
+ * The root's own box is the window: its padding holds the ruler's room. An
+ * app's `html { height: 100vh }` read the canvas and then lost the padding as
+ * well, so the root's content box, and a `body { height: 100% }` in it, came
+ * out 40px short: a strip of nothing at the bottom of the page. A box height
+ * reads `--de-vh-box`, which only the root leaves unset, so `html, body` gives
+ * the root the window and the body the canvas, and so does a class on `<html>`.
+ * A custom property resolves on the root and is read below it, so it keeps the
+ * canvas, as does every property that is not a box height.
+ */
+await check("a root sized in vh keeps the window, and every box inside it the canvas", () => {
+  reset()
+  addSheet(
+    "html { height: 100vh; }" +
+      "html, body { min-height: 100dvh; }" +
+      ":root { --app-height: 100vh; padding-bottom: 2vh; }" +
+      ".h-screen { max-block-size: 100vh; }"
+  )
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  const viewport = editor.installAppViewport()
+  try {
+    assert.equal(ruleFor("html").style.getPropertyValue("height"), "calc(var(--de-vh-box, 1vh) * 100)")
+    assert.equal(ruleFor("html, body").style.getPropertyValue("min-height"), "calc(var(--de-vh-box, 1vh) * 100)")
+    assert.equal(ruleFor(".h-screen").style.getPropertyValue("max-block-size"), "calc(var(--de-vh-box, 1vh) * 100)")
+    const root = ruleFor(":root").style
+    assert.equal(root.getPropertyValue("--app-height"), "calc(var(--de-vh, 1vh) * 100)", "a custom property read below the root took the window")
+    assert.equal(root.getPropertyValue("padding-bottom"), "calc(var(--de-vh, 1vh) * 2)")
+  } finally {
+    viewport.destroy()
+  }
+  assert.equal(ruleFor("html").style.getPropertyValue("height"), "100vh")
+  assert.equal(ruleFor(":root").style.getPropertyValue("--app-height"), "100vh")
+  const css = editor.shellCss.replace(/\s+/g, " ")
+  assert.ok(
+    /html\.designlayer-active > \*, html\.designlayer-active::before, html\.designlayer-active::after \{ --de-vh-box: var\(--de-vh\); \}/.test(css),
+    "the shell's stylesheet does not give the boxes inside the root the canvas height"
+  )
+  assert.equal(css.match(/--de-vh-box:/g).length, 1, "the root sets --de-vh-box, so its own box is no longer the window")
 })
 
 await check("inset: 0 and inset-block move their top part, and come back whole", () => {

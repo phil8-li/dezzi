@@ -299,6 +299,16 @@ html.designlayer-active,
 html.designlayer-active > body {
   --de-sticky-top: var(--de-top) !important;
 }
+/*
+ * A box's height in vh (\`--de-vh-box\`, see \`shell/app-viewport.ts\`): the
+ * canvas, for every box inside the root. The root sets none and falls back to
+ * \`1vh\`, the window, because its padding already holds the ruler's room.
+ */
+html.designlayer-active > *,
+html.designlayer-active::before,
+html.designlayer-active::after {
+  --de-vh-box: var(--de-vh);
+}
 
 /*
  * FIXED LAYERS: the part \`shell/app-viewport.ts\` cannot write into the app's
