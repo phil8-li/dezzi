@@ -80,7 +80,7 @@ const origins = {
  */
 const GROUPS = [
   { title: "Toolbar", size: 16, names: ["Cursor", "MessageSquare", "PanelLeft", "PanelRight", "Grid2x2", "ToolUndo", "ToolRedo", "Sun", "Moon", "ToolClose"] },
-  { title: "Align and arrange", size: 16, names: ["AlignStartVertical", "AlignCenterVertical", "AlignEndVertical", "AlignStartHorizontal", "AlignCenterHorizontal", "AlignEndHorizontal", "SpaceBetweenHorizontal", "SpaceBetweenVertical", "ArrangeFront", "ArrangeForward", "ArrangeBackward", "ArrangeBack"] },
+  { title: "Align", size: 16, names: ["AlignStartVertical", "AlignCenterVertical", "AlignEndVertical", "AlignStartHorizontal", "AlignCenterHorizontal", "AlignEndHorizontal", "SpaceBetweenHorizontal", "SpaceBetweenVertical"] },
   { title: "Auto layout and box", size: 16, names: ["FlowNone", "FlowHorizontal", "FlowVertical", "GapColumn", "GapRow", "PadTop", "PadRight", "PadBottom", "PadLeft", "CornerRadius", "Opacity"] },
   { title: "Typography", size: 16, names: ["Type", "TextAlignLeft", "TextAlignCenter", "TextAlignRight", "TextAlignJustify", "TextAlignTop", "TextAlignMiddle", "TextAlignBottom"] },
   { title: "Rows and disclosure", size: 12, names: ["ChevronDown", "ChevronRight", "ChevronsUpDown", "ChevronsDownUp", "Plus", "Minus", "XSmall", "Eye", "EyeOff", "Lock", "LockOpen"] },

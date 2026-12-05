@@ -1,6 +1,5 @@
 /**
- * Position — Figma's rows, in Figma's order: Alignment, Position, Rotation,
- * then our own Arrange.
+ * Position — Figma's rows, in Figma's order: Alignment, Position, Rotation.
  *
  * Every row is a `propRow`, so the align triples, the X/Y readouts, the angle
  * field and the flip triple stand on the same `1fr 1fr 24px` grid as the rest
@@ -8,10 +7,9 @@
  * toggles use.
  *
  * Alignment writes on the parent as flex placement (`section-align.ts` has the
- * reasoning for why not `transform`). Arrange is the element's order among its
- * JSX siblings, which is what "front" and "back" mean in a document flow — see
- * `core/arrange.ts`. It stays in the panel because the canvas context menu does
- * not offer it; the keyboard does (⌘] / ⌘[).
+ * reasoning for why not `transform`). Arrange is not a Figma panel row and has
+ * no CSS of its own, so it lives on the keys (⌥⌘] ⌘] ⌘[ ⌥⌘[), the canvas menu
+ * and a drag in Layers, all through `core/arrange.ts`.
  *
  * X and Y are a READOUT, not fields. They come from the viewport box, which is
  * an outcome of layout rather than an input to it: there is no property to
@@ -27,14 +25,6 @@ import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
 import type { Selection } from "../../core/types"
-import {
-  arrange,
-  arrangeRef,
-  canArrange,
-  siblingLines,
-  type ArrangeMove,
-  type ArrangeRef,
-} from "../../core/arrange"
 import { actionGroup, iconButton, numberField, propRow, section, trailingToggle } from "./field"
 import {
   multiAlignment,
@@ -75,13 +65,6 @@ const ALIGN_BUTTONS: AlignButton[] = [
 const AXIS_TRACKS: Array<{ axis: Axis; label: string }> = [
   { axis: "horizontal", label: "Align horizontally" },
   { axis: "vertical", label: "Align vertically" },
-]
-
-const ARRANGE_BUTTONS: Array<{ move: ArrangeMove; label: string; glyph: IconName }> = [
-  { move: "front", label: "Bring to front", glyph: "ArrangeFront" },
-  { move: "forward", label: "Bring forward", glyph: "ArrangeForward" },
-  { move: "backward", label: "Send backward", glyph: "ArrangeBackward" },
-  { move: "back", label: "Send to back", glyph: "ArrangeBack" },
 ]
 
 /**
@@ -404,35 +387,6 @@ function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement 
   return propRow({ caption: "Rotation", cells: [field, transforms], id: "position.rotation" })
 }
 
-/* ---------- arrange ---------- */
-
-/**
- * The four moves as one joined track of pure actions: no `pressed`, because
- * "bring forward" happens once rather than being a state. A move with nowhere
- * to go is disabled rather than absent.
- */
-function arrangeRow(context: SectionContext): HTMLElement {
-  const { editor, writer, selection, invalidate } = context
-  const ref: ArrangeRef | null = arrangeRef(editor.bridge, selection.element)
-  // Asking costs a round trip, so only once there is something to move; the
-  // answer arrives by re-render.
-  const lines = ref ? siblingLines(editor.bridge, ref, invalidate) : null
-
-  const track = actionGroup({
-    label: "Arrange",
-    buttons: ARRANGE_BUTTONS.map(({ move, label, glyph }) => ({
-      label,
-      glyph: mark(glyph),
-      disabled: !canArrange(lines, ref, move),
-      onClick: () => {
-        if (ref) arrange(writer, selection, ref, lines, move)
-      },
-    })),
-  })
-  track.setAttribute("role", "toolbar")
-  return propRow({ caption: "Arrange", cells: [track], id: "position.arrange" })
-}
-
 /**
  * The Alignment row, or null at the top of the tree: a child of `<body>` has
  * no authored parent to lay it out in.
@@ -453,7 +407,6 @@ export const positionSection: InspectorSection = (context) => {
     alignmentRow(context),
     positionRow(picked),
     rotationRow(context, picked),
-    arrangeRow(context),
   ])
   return section("Position", body)
 }
