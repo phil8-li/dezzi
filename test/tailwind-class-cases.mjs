@@ -181,5 +181,24 @@ check("`align-self: start` maps to `self-start`, as `flex-start` does", () => {
   assert.equal(ui.toClassUpdate("align-self", "flex-start").tailwindToken, "self-start")
 })
 
+console.log("\nAn absolute element's offsets")
+
+check("`right: -6px` maps to `right-[-6px]` and removes a `-right-2` class", () => {
+  const update = ui.toClassUpdate("right", "-6px")
+  assert.equal(`${update.tailwindPrefix}-[${update.value}]`, "right-[-6px]")
+  assert.deepEqual(update.relatedPrefixes, ["inset", "inset-x"])
+  assert.equal(ui.propertyForClass("-right-2"), "right")
+  assert.equal(ui.propertyForClass("top-0"), "top")
+  const lines = ui.editInstructions({
+    id: "edit-1",
+    createdAt: new Date().toISOString(),
+    property: "right",
+    from: "-8px",
+    to: "-6px",
+    target: { tagName: "span", componentName: "PlanCard", className: "absolute -right-2 top-0", id: null, selector: "span", text: "", filePath: null, lineNumber: null, ancestry: [], computed: {}, components: [] },
+  })
+  assert.ok(lines.includes("Tailwind: replace `-right-2` with `right-[-6px]`."), lines.join("\n"))
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

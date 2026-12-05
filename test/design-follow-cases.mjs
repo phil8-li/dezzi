@@ -199,6 +199,31 @@ await check("a change that moves no number rebuilds nothing", async () => {
   assert.equal(widthField(), before, "an unchanged box rebuilt the panel")
 })
 
+/*
+ * The tab rebuilt after every page scroll, for X and Y readouts of the
+ * viewport box. Nothing it shows now depends on where the page is scrolled.
+ */
+await check("a page scroll repaints nothing", async () => {
+  context.select(card)
+  await frames()
+  const before = widthField()
+  const box = card.getBoundingClientRect
+  let scrolled = 0
+  card.getBoundingClientRect = function moved() {
+    const rect = box.call(this)
+    return { ...rect, y: rect.y - scrolled, top: rect.top - scrolled, bottom: rect.bottom - scrolled }
+  }
+  try {
+    scrolled = 300
+    window.dispatchEvent(new window.Event("scroll"))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await frames()
+    assert.equal(widthField(), before, "a page scroll rebuilt the Design tab")
+  } finally {
+    delete card.getBoundingClientRect
+  }
+})
+
 await check("typed text not yet committed holds the repaint, and it lands when focus leaves", async () => {
   context.select(side)
   await frames()

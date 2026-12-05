@@ -107,6 +107,7 @@ const APP = `export default function App() {
         <div className="chip">Two</div>
       </div>
       <div id="box" className="box rounded-xl bg-blue"></div>
+      <div id="tilt" className="box rounded-xl bg-blue" style={{ rotate: "10deg" }}></div>
       <p id="copy" className="text-base">Plans scale with your team.</p>
     </main>
   )
@@ -332,7 +333,8 @@ const FLOWS = [
   { name: "radius", select: "box", act: (p) => type(p, "Corner radius", 20), expect: ["Change the corner radius to 20px (was 12px)"] },
   { name: "opacity", select: "box", act: (p) => type(p, "Opacity", 50), expect: ["Change the opacity to 50% (was 100%)"] },
   // Position
-  { name: "rotation", select: "box", act: (p) => type(p, "Rotation", 45), expect: [] },
+  // Rotation shows on an element already turned (or an image or a vector), not on a plain box.
+  { name: "rotation", select: "tilt", act: (p) => type(p, "Rotation", 45), expect: [] },
   // Typography
   { name: "text-weight", select: "copy", act: (p) => choose(p, "Font weight", "700"), expect: ["Change the font weight to Bold (was Regular)"] },
   { name: "text-align", select: "copy", act: (p) => press(p, /^Align text center$/), expect: ["Center the text"] },
