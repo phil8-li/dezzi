@@ -373,9 +373,30 @@ function appRules(sheet: CSSStyleSheet): CSSRuleList | null {
   }
 }
 
+/** The installed viewport's media rules: the list itself, which it keeps current. */
+let collected: QueryPatch[] = []
+
+/**
+ * The min-width edges the app's same-origin stylesheets switch at, in px,
+ * narrowest first, read from each rule as its author wrote it. For the
+ * brief's width line on a host with no breakpoint scale (Angular, plain CSS).
+ */
+export function appMinWidthEdges(): number[] {
+  const edges = new Set<number>()
+  for (const { sheet, original } of collected) {
+    if (sheet.href && new URL(sheet.href, location.href).origin !== location.origin) continue
+    for (const match of original.matchAll(/(?:min-width\s*:|\bwidth\s*>=?)\s*([\d.]+)(px|r?em)\b/gi)) {
+      const px = Number(match[1]) * (match[2].toLowerCase() === "px" ? 1 : 16)
+      if (px > 0) edges.add(px)
+    }
+  }
+  return [...edges].sort((a, b) => a - b)
+}
+
 export function installAppViewport(): AppViewport {
   const declarations: DeclarationPatch[] = []
   const queries: QueryPatch[] = []
+  collected = queries
   const fixedLayers = registerFixedCompanions()
   /*
    * Which media rules have been collected already.
