@@ -86,7 +86,8 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  *
  * Scootch phase: `--scene=pins-drawing` draws three drawings on the pin board
  * with the real mouse in Notes mode and leaves the last in its composer;
- * `--scene=pins-drawing-saved` saves it too.
+ * `--scene=pins-drawing-saved` saves it too. With `--tab=Changes` either shoots
+ * the panel's rows instead, and prints each drawing row's and pin's title.
  *
  * Roadmap wave 4: `--scene=not-found` (with `--tab=Changes`) adds a note whose
  * element is gone, unsent and sent, under the states rows; the pins scenes
@@ -628,6 +629,15 @@ async function main() {
     await page.mouse.move(1090, 890)
     await page.waitForTimeout(300)
     console.log(`Drew      ${plan.length} drawings`)
+    // A row's tooltip is a native title no picture shows: printed instead,
+    // with the pins' titles, which follow it.
+    const titles = await page.evaluate(() => ({
+      rows: [...document.querySelectorAll("#harness-panel .de-ann-item--note .de-ann-item-line")].map((line) => line.title),
+      pins: [...document.querySelectorAll(".de-ann-marker")].filter((pin) => pin.style.display !== "none").map((pin) => pin.title),
+    }))
+    measurements.drawingTitles = titles
+    for (const title of titles.rows) console.log(`Row title ${JSON.stringify(title)}`)
+    for (const title of titles.pins) console.log(`Pin title ${JSON.stringify(title)}`)
   }
 
   for (const theme of THEMES) {
@@ -636,8 +646,9 @@ async function main() {
 
     const name = [state, scene, width && `w${width}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
-    // The pins scene is about the canvas, so the board is the picture.
-    await page.locator(scene?.startsWith("pins") ? "#harness-pins" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel").screenshot({ path: shot })
+    // The pins scene is about the canvas, so the board is the picture; with
+    // --tab it is that tab's rows. The spacing scene pictures its own board.
+    await page.locator(scene?.startsWith("pins") && !tab ? "#harness-pins" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel").screenshot({ path: shot })
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())
