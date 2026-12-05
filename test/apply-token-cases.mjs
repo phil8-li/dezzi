@@ -602,5 +602,26 @@ await check("a token field whose raw form is unknown names the token as before",
   assert.equal(view.host.querySelector(".de-token-field").getAttribute("aria-label"), "Corner radius token")
 })
 
+
+console.log("\nA raw value")
+
+await check("a plain value reads at full ink, and only a dash or Mixed stays muted", () => {
+  const FIVE = { borderTopLeftRadius: "5px", borderTopRightRadius: "5px", borderBottomRightRadius: "5px", borderBottomLeftRadius: "5px" }
+  const plain = scene(surface, [{ inline: "border-radius:5px", style: FIVE }])
+  plain.host.replaceChildren(surface.tokenRow(plain.context, "corner-radius", "Corner radius"))
+  const name = plain.host.querySelector(".de-token-field-name")
+  assert.equal(name.textContent, "5px")
+  assert.equal(name.className, "de-token-field-name de-token-field-name--plain", "a real value is drawn as unset")
+  const MIXED_CORNERS = { ...FIVE, borderTopLeftRadius: "12px" }
+  const mixed = scene(surface, [{ style: MIXED_CORNERS }])
+  mixed.host.replaceChildren(surface.tokenRow(mixed.context, "corner-radius", "Corner radius"))
+  const muted = mixed.host.querySelector(".de-token-field-name")
+  assert.equal(muted.textContent, "Mixed")
+  assert.ok(muted.classList.contains("de-token-field-name--unset"), "Mixed is not muted")
+  const css = surface.tokenPickerCss.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ")
+  assert.doesNotMatch(css, /\.de-token-field-name--plain \{/, "a raw value still has its own (muted) ink")
+  assert.match(css, /\.de-token-field-name--unset \{ color: var\(--de-color-text-muted/)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

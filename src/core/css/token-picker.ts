@@ -47,8 +47,9 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   font-weight: ${t.type.weightBody};
 }
-/* Nothing is bound, so this is the element's own value rather than a name. */
-.de-token-field-name--plain { color: ${t.color.textMuted}; }
+/* Nothing is bound, so this is the element's own value, at the field's full
+   ink. Only "—" and "Mixed", which are not values, take the muted one. */
+.de-token-field-name--unset { color: ${t.color.textMuted}; }
 /* A typed-in value equal to one token: the design-system warning ink, never
    \`danger\`, on the name here and on a number field's digits. */
 .de-token-field-name--match,
