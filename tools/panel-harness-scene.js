@@ -843,12 +843,17 @@ export function mount(options = {}) {
    * token; its radius is bound through a variable; its fill and text colours
    * are typed copies of Brand/Primary and Surface/Base. One picture holds a
    * matching number field, a plain one, a bound chip and two matching token
-   * fields.
+   * fields. The arrow inside is bound to Text/Primary and sits on a red that
+   * equals no token, so Selection colors shows all three states beside Fill.
    */
   if (options.scene === "token-match") {
     fixture.target.style.padding = "16px 18px"
     fixture.target.style.setProperty("--hx-radius-md", "12px")
     fixture.target.style.borderRadius = "var(--hx-radius-md)"
+    const arrow = fixture.target.lastElementChild
+    arrow.style.setProperty("--hx-text-primary", "#0c1014")
+    arrow.style.color = "var(--hx-text-primary)"
+    arrow.style.backgroundColor = "#e5484d"
   }
   /*
    * `pad-spread`: the card spreads its two children (Auto spacing) on its
