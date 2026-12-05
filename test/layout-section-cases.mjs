@@ -10,7 +10,7 @@
  *    toggle that writes `flex-wrap`;
  *  - the gap menu's Auto is `justify-content: space-between`, and the field
  *    then reads Auto;
- *  - padding is written as side longhands, two at a time or one per side;
+ *  - padding is the Spacing box's (`box-model-cases.mjs`), not a row here;
  *  - Clip content writes `overflow`;
  *  - the aspect lock scales the other axis on commit.
  *
@@ -412,41 +412,11 @@ console.log("\nPadding")
 
 const PADDED = { ...FLEX_ROW, paddingTop: "20px", paddingBottom: "20px", paddingLeft: "24px", paddingRight: "24px" }
 
-await check("padding reads as horizontal and vertical and writes side longhands in pairs", () => {
-  layout.setExpanded("autolayout.padding", false)
-  const { context, writes } = scene({ style: PADDED })
-  const block = layout.autoLayoutRows(context)[1]
-  assert.equal(field(block, "autolayout.padding-x").value, "24")
-  assert.equal(field(block, "autolayout.padding-y").value, "20")
-  commit(field(block, "autolayout.padding-x"), 8)
-  assert.deepEqual(flat(writes), { "padding-left": "8px", "padding-right": "8px" })
-})
-
-await check("unequal sides read Mixed", () => {
-  layout.setExpanded("autolayout.padding", false)
-  const block = layout.autoLayoutRows(scene({ style: { ...PADDED, paddingRight: "4px" } }).context)[1]
-  assert.equal(field(block, "autolayout.padding-x").placeholder, "Mixed")
-})
-
-await check("Individual padding splits the row into left/top over right/bottom", () => {
-  layout.setExpanded("autolayout.padding", false)
-  const first = scene({ style: PADDED })
-  const toggle = byLabel(layout.autoLayoutRows(first.context)[1], "Individual padding")
-  assert.equal(toggle.getAttribute("aria-pressed"), "false")
-  toggle.click()
-  assert.equal(layout.isExpanded("autolayout.padding"), true)
-
-  const { context, writes } = scene({ style: PADDED })
-  const block = layout.autoLayoutRows(context)[1]
-  const rows = block.querySelectorAll(".de-prow")
-  assert.equal(rows.length, 2)
-  const ids = (node) => [...node.querySelectorAll("[data-de-field]")].map((n) => n.getAttribute("data-de-field"))
-  assert.deepEqual(ids(rows[0]), ["autolayout.padding.left", "autolayout.padding.top"])
-  assert.deepEqual(ids(rows[1]), ["autolayout.padding.right", "autolayout.padding.bottom"])
-  assert.equal(byLabel(block, "Individual padding").getAttribute("aria-pressed"), "true")
-  commit(field(block, "autolayout.padding.bottom"), 6)
-  assert.deepEqual(flat(writes), { "padding-bottom": "6px" })
-  layout.setExpanded("autolayout.padding", false)
+await check("the auto-layout rows hold only alignment and gap: padding is the Spacing box's", () => {
+  const rows = layout.autoLayoutRows(scene({ style: PADDED }).context)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].getAttribute("data-de-row"), "autolayout.alignment")
+  assert.equal(rows[0].querySelector('[data-de-field^="autolayout.padding"]'), null)
 })
 
 /* ---------- clip content ---------- */
@@ -607,7 +577,7 @@ await check("Lock aspect ratio scales the other axis on commit", () => {
 await check("the column-3 controls all land in the trailing column", () => {
   const { context } = scene({ style: PADDED })
   const section = layout.unifiedLayoutSection(context)
-  for (const label of ["Wrap", "Lock aspect ratio", "Individual padding"]) {
+  for (const label of ["Wrap", "Lock aspect ratio"]) {
     assert.ok(byLabel(section, label)?.closest(".de-prow-trail"), `${label} is not in column 3`)
   }
 })

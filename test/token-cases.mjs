@@ -1607,13 +1607,6 @@ async function withInspector(markup, run) {
     const target = window.document.getElementById("target")
     editor.select(target)
     await paint()
-    // The precision expander is panel-level memory that outlives a fixture, so
-    // each case starts collapsed rather than wherever its predecessor left it.
-    const open = right.querySelector('[aria-label="Hide per-side tokens"]')
-    if (open) {
-      open.click()
-      await paint()
-    }
     await run({ window, right, target, notes, paint })
   } finally {
     globalThis.fetch = originalFetch
@@ -1677,7 +1670,6 @@ await checkAsync("token controls are named and keep focus across their write", a
     for (const label of [
       "Fill color token", "Text color token", "Text style token", "Stroke color token",
       "Corner radius token", "Shadow / effect token", "Container gap token",
-      "Uniform padding token",
     ]) {
       assert.ok(right.querySelector(`[aria-label="${label}"]`), `${label} is missing`)
     }
@@ -1703,34 +1695,24 @@ const PAINTED_FIXTURE = `<div id="target" class="flex border p-4" style="display
 const COMMON_LABELS = [
   "Fill color token", "Text color token", "Text style token", "Stroke color token",
   "Ring color token", "Outline color token", "Corner radius token", "Shadow / effect token",
-  "Container gap token", "Uniform padding token", "Motion duration token",
+  "Container gap token", "Motion duration token",
 ]
-const PRECISION_LABELS = [
-  "Radius top left token", "Radius top right token", "Radius bottom right token",
-  "Radius bottom left token", "Row gap token", "Column gap token",
-  "Padding top token", "Padding right token", "Padding bottom token", "Padding left token",
-  "Uniform margin token", "Margin top token", "Margin right token", "Margin bottom token",
-  "Margin left token",
+/* Margin and padding bind in the Spacing box's cells (`box-model-cases.mjs`), so no row names them. */
+const SPACING_ROW_LABELS = [
+  "Uniform padding token", "Padding top token", "Padding right token", "Padding bottom token", "Padding left token",
+  "Uniform margin token", "Margin top token", "Margin right token", "Margin bottom token", "Margin left token",
 ]
 
-await checkAsync("precision axes stay folded until asked for, then write like any other row", async () => {
+await checkAsync("no margin or padding token row is drawn, and the remaining rows write", async () => {
   await withInspector(PAINTED_FIXTURE, async (harness) => {
     const { right, target, notes } = harness
     expectRows(right, {
       present: COMMON_LABELS,
-      // Twenty always-visible selects is a worse inspector than nine, so the
-      // per-side half is absent from the DOM rather than merely styled away.
-      absent: [...PRECISION_LABELS, "SVG fill token", "SVG stroke token", "Icon size token"],
+      absent: [...SPACING_ROW_LABELS, "SVG fill token", "SVG stroke token", "Icon size token"],
     })
-
-    right.querySelector('[aria-label="Show per-side tokens"]').click()
-    await harness.paint()
-    expectRows(right, { present: [...COMMON_LABELS, ...PRECISION_LABELS] })
+    assert.ok(right.querySelector('[data-de-field="box.margin.top"]'), "the Spacing box went missing")
 
     const noted = notes().length
-    await pick(harness, "margin-top", "spacing:spacing-lg")
-    assert.equal(target.style.marginTop, "16px", "the precision row did not paint the preview")
-    assert.ok(notes().length > noted, "the precision row left no note")
 
     await pick(harness, "ring-color", "color:background-primary")
     assert.equal(
@@ -1738,7 +1720,7 @@ await checkAsync("precision axes stay folded until asked for, then write like an
       "var(--sem-background-primary)",
       "a Tailwind v4 ring recolours through its custom property"
     )
-    assert.ok(notes().length > noted + 1, "the ring row left no note")
+    assert.ok(notes().length > noted, "the ring row left no note")
   })
 })
 
@@ -1763,7 +1745,7 @@ await checkAsync("Tailwind's registered ring initial is not mistaken for a ring"
   await withInspector(
     `<div id="target" class="p-4" style="padding:16px;--tw-ring-shadow:0 0 #0000">Hello<span></span></div>`,
     async ({ right }) => {
-      expectRows(right, { present: ["Uniform padding token"], absent: ["Ring color token"] })
+      expectRows(right, { absent: ["Ring color token"] })
     }
   )
   // ...and the row is still there when the element really carries one.

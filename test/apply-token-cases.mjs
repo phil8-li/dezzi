@@ -344,18 +344,6 @@ await check("a corner field binds its own corner", () => {
   }
 })
 
-await check("horizontal padding binds both of its sides at once", () => {
-  const view = scene(surface, [{ children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
-  const button = view.apply("padding-x")
-  assert.ok(button.closest(".de-field").querySelector('[data-de-field="autolayout.padding-x"]'))
-  click(button)
-  pick("spacing:md")
-  assert.deepEqual(view.calls.at(-1).writes, [
-    { property: "padding-left", value: "var(--fx-space-md, 16px)" },
-    { property: "padding-right", value: "var(--fx-space-md, 16px)" },
-  ])
-})
-
 await check("the gap menu offers Apply token…, which opens the same list", () => {
   const view = scene(surface, [{ children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
   const select = view.host.querySelector('select[aria-label="Gap options"]')
@@ -422,18 +410,15 @@ await check("Appearance draws no separate radius token row", () => {
   }
 })
 
-await check("an auto-layout box draws no gap or padding token row, and keeps margin", () => {
-  const view = scene(surface, [{ children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
-  const rows = [...view.host.querySelectorAll(".de-token-field")].map((node) => node.getAttribute("data-de-field"))
-  assert.deepEqual(rows, ["design-system.margin"])
-  for (const id of ["gap", "padding-x", "padding-y"]) assert.ok(view.apply(id), `${id} has no field binding`)
-})
-
-await check("a box with no padding fields keeps its padding token row", () => {
-  const view = scene(surface, [{ children: 1, style: { paddingTop: "8px" } }]).mount(surface.unifiedLayoutSection)
-  const row = view.apply("padding")
-  assert.ok(row, "the padding row went missing")
-  assert.ok(row.classList.contains("de-token-field"))
+await check("the Layout section draws no gap, padding or margin token row: gap binds in its field, the rest in the Spacing box", () => {
+  for (const entry of [{ children: 2, style: FLEX }, { children: 1, style: { paddingTop: "8px" } }]) {
+    const view = scene(surface, [entry]).mount(surface.unifiedLayoutSection)
+    const rows = [...view.host.querySelectorAll(".de-token-field")].map((node) => node.getAttribute("data-de-field"))
+    assert.deepEqual(rows, [])
+    assert.ok(view.host.querySelector('[data-de-field="box.padding.left"]'), "the Spacing box went missing")
+  }
+  const flex = scene(surface, [{ children: 2, style: FLEX }]).mount(surface.unifiedLayoutSection)
+  assert.ok(flex.apply("gap"), "gap has no field binding")
 })
 
 await check("Typography keeps the text style token row", () => {

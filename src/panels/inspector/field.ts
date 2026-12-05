@@ -219,7 +219,7 @@ function readSum(cursor: Cursor): number | null {
  * app's own document, and a field that executes arbitrary text is a script
  * injection point one paste away.
  */
-function evaluateNumeric(raw: string, emBase?: () => number): number | null {
+export function evaluateNumeric(raw: string, emBase?: () => number): number | null {
   const cursor: Cursor = { text: raw.trim(), at: 0, emBase }
   if (!cursor.text) return null
   const value = readSum(cursor)
@@ -341,7 +341,7 @@ const accessibleName = (title: string | undefined, label: string | Node): string
  * Only `style` writes made inside a preview call are kept. The app goes on
  * animating while a scrub runs, and rewinding its writes would undo them.
  */
-function previewLog(): { record(preview: () => void): void; rewind(commit: () => void): void } {
+export function previewLog(): { record(preview: () => void): void; rewind(commit: () => void): void } {
   const originals = new Map<HTMLElement | SVGElement, string | null>()
   let observer: MutationObserver | null = null
   return {
@@ -393,10 +393,10 @@ function previewLog(): { record(preview: () => void): void; rewind(commit: () =>
 type FieldExit = "commit" | "cancel"
 
 /** Pointer travel, in px, before a press on a field's label becomes a scrub. */
-const SCRUB_THRESHOLD = 3
+export const SCRUB_THRESHOLD = 3
 
 /** A scrub in progress: what `finish` needs to end it, from any exit. */
-interface Scrub {
+export interface Scrub {
   label: HTMLElement
   finish(exit: FieldExit): void
 }
@@ -411,6 +411,10 @@ interface Scrub {
  * them first (`index.ts` calls it before it clears or replaces a section).
  */
 const liveScrubs = new Set<Scrub>()
+
+/** Another control's scrub (a Spacing box cell), so a rebuild ends it as it ends a label's. */
+export const trackScrub = (scrub: Scrub): void => void liveScrubs.add(scrub)
+export const untrackScrub = (scrub: Scrub): void => void liveScrubs.delete(scrub)
 
 /**
  * Ends every scrub whose label is inside `root`, committing its last value.
@@ -989,7 +993,7 @@ const PAD_STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp
  * refusal mid-shake plays again from the start. None under reduced motion:
  * the old value coming back is the whole answer there.
  */
-function refused(field: Element | null): void {
+export function refused(field: Element | null): void {
   if (!(field instanceof HTMLElement) || prefersReducedMotion()) return
   field.removeAttribute("data-de-rejected")
   void field.offsetWidth

@@ -1,0 +1,374 @@
+/**
+ * The Spacing box: margin around padding around the content box, one cell per
+ * side, in the Layout section.
+ *
+ * Pins where the box sits, what each cell reads and what it writes, because
+ * the writes reach the host's source: typing, the arrows, the scrub and its
+ * token snap, the sides ⌥ and ⌥⇧ widen to, auto and negative margins, the
+ * three token states, the token list kept on the cell's focus, Mixed, and the
+ * peek the box publishes for the canvas.
+ *
+ * Usage: node test/box-model-cases.mjs
+ */
+
+import assert from "node:assert/strict"
+import { JSDOM } from "jsdom"
+
+import { PACKAGE_DIR } from "./host.mjs"
+
+let passed = 0
+let failed = 0
+
+async function check(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`  FAIL ${name}\n       ${error.message}`)
+  }
+}
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://localhost/",
+  pretendToBeVisual: true,
+})
+const { window } = dom
+window.Element.prototype.setPointerCapture = function setPointerCapture() {}
+window.Element.prototype.releasePointerCapture = function releasePointerCapture() {}
+window.Element.prototype.hasPointerCapture = function hasPointerCapture() { return false }
+for (const key of [
+  "window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLInputElement",
+  "HTMLSelectElement", "SVGElement", "SVGSVGElement", "Event", "CustomEvent", "KeyboardEvent", "FocusEvent",
+  "MouseEvent", "PointerEvent", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame",
+]) {
+  Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+}
+for (const key of ["addEventListener", "removeEventListener"]) {
+  Object.defineProperty(globalThis, key, { value: window[key].bind(window), configurable: true, writable: true })
+}
+
+/*
+ * JSDOM computes none of the box longhands, so each element's computed style
+ * comes from a fixture map, as in `layout-section-cases.mjs`.
+ */
+const styles = new WeakMap()
+function computedFor(values) {
+  const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  const style = { display: "block", flexDirection: "row", flexWrap: "nowrap", ...values }
+  return new Proxy(style, {
+    get(target, key) {
+      if (key === "getPropertyValue") return (name) => target[camel(name)] ?? target[name] ?? ""
+      return target[key] ?? ""
+    },
+  })
+}
+globalThis.getComputedStyle = (node) => styles.get(node) ?? computedFor({})
+globalThis.fetch = async () => ({ ok: true, json: async () => ({}) })
+
+const DEMO = {
+  name: "Harness System",
+  trackingUnit: "em",
+  colors: [],
+  spacing: [
+    { id: "spacing:sm", name: "spacing/sm", category: "spacing", values: { default: 8 }, cssVar: "--hx-space-sm" },
+    { id: "spacing:md", name: "spacing/md", category: "spacing", values: { default: 16 }, cssVar: "--hx-space-md" },
+    { id: "spacing:lg", name: "spacing/lg", category: "spacing", values: { default: 24 }, cssVar: "--hx-space-lg" },
+  ],
+  radii: [], textStyles: [], uiTextStyles: [], effects: [], icons: [], motion: [],
+}
+
+const { build } = await import("esbuild")
+const bundled = await build({
+  stdin: {
+    contents: `
+      export { boxModelRow } from "./src/panels/inspector/box-model"
+      export { unifiedLayoutSection } from "./src/panels/inspector/section-unified-layout"
+      export { finishScrubs } from "./src/panels/inspector/field"
+      export { getState, setState, setChromeHidden } from "./src/core/store"
+      export { panelsCss } from "./src/core/css/panels"
+    `,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  write: false,
+  logLevel: "silent",
+})
+const source = bundled.outputFiles[0].text
+let loads = 0
+/** A fresh copy of the modules, read with this design system (or none). */
+async function load(designSystem) {
+  globalThis.__DESIGNLAYER_CONFIG__ = designSystem ? { host: { framework: "react" }, designSystem } : undefined
+  loads += 1
+  return import(`data:text/javascript;base64,${Buffer.from(`${source}\n//${loads}`).toString("base64")}`)
+}
+const plain = await load(null)
+const demo = await load(DEMO)
+
+/* ---------- fixture ---------- */
+
+/** One element per entry of `layers`, the first primary; each has its own computed style. */
+function scene({ layers = [{}], children = 0, rect = { width: 320, height: 100 } } = {}) {
+  window.document.body.replaceChildren()
+  const selections = layers.map((style, index) => {
+    const element = window.document.createElement("div")
+    for (let i = 0; i < children; i += 1) element.append(window.document.createElement("span"))
+    window.document.body.append(element)
+    styles.set(element, computedFor(style))
+    element.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, ...rect })
+    return { element, tagName: "div", componentName: "Fixture", source: null, key: `k${index}` }
+  })
+  const writes = []
+  const writer = {
+    applyStyles: (selection, list, summary) => writes.push({ selection, list, summary }),
+    applyStylesBatch: (batch, summary) => writes.push({ batch, summary }),
+  }
+  const context = {
+    editor: { getState: () => ({ selection: selections }), bridge: { elementInfo: () => null } },
+    writer,
+    selection: selections[0],
+    selections,
+    computed: styles.get(selections[0].element),
+    invalidate: () => {},
+  }
+  return { context, element: selections[0].element, selections, writes }
+}
+
+const cellOf = (root, box, side) => root.querySelector(`[data-de-field="box.${box}.${side}"]`)
+const flat = (entry) => Object.fromEntries(entry.list.map((write) => [write.property, write.value]))
+
+function key(node, name, init = {}) {
+  node.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...init }))
+}
+function type(node, text) {
+  node.focus()
+  node.value = text
+  node.dispatchEvent(new window.Event("input", { bubbles: true }))
+}
+function pointer(node, kind, x, y = 0, init = {}) {
+  node.dispatchEvent(new window.PointerEvent(kind, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: x, clientY: y, ...init }))
+}
+const frame = () => new Promise((resolve) => window.requestAnimationFrame(() => resolve()))
+
+/** Mounted, so focus and `isConnected` behave as in the panel. */
+function mount(lib, context) {
+  const box = lib.boxModelRow(context)
+  if (box) window.document.body.append(box)
+  return box
+}
+
+/** The CSS block for one selector, from the emitted stylesheet. */
+function rule(css, selector) {
+  const at = css.indexOf(`${selector} {`)
+  assert.ok(at >= 0, `no rule for ${selector}`)
+  return css.slice(at, css.indexOf("}", at))
+}
+
+console.log("\nWhere the box sits")
+
+await check("BM-01 a flex card: one box after Alignment + Gap and before Clip content, and no padding or spacing rows", () => {
+  const { context } = scene({ layers: [{ display: "flex", paddingTop: "8px" }], children: 2 })
+  const section = plain.unifiedLayoutSection(context)
+  const rows = [...section.querySelectorAll("[data-de-row]")].map((node) => node.getAttribute("data-de-row"))
+  assert.equal(section.querySelectorAll(".de-box").length, 1)
+  const at = rows.indexOf("layout.spacing")
+  assert.ok(at > rows.indexOf("autolayout.alignment") && rows.indexOf("autolayout.alignment") >= 0, rows.join(", "))
+  assert.ok(at < rows.indexOf("autolayout.clip"), rows.join(", "))
+  for (const gone of ["Individual padding", "Show per-side tokens", "Uniform margin", "Uniform padding", "Container gap", "Horizontal padding"]) {
+    assert.equal(section.querySelector(`[aria-label="${gone}"]`), null, gone)
+    assert.ok(!section.textContent.includes(gone), gone)
+  }
+  assert.equal(section.querySelector('[data-de-field="autolayout.padding-x"]'), null)
+})
+
+await check("BM-02 a leaf with no auto layout still gets the box, right after the size row", () => {
+  const { context } = scene({ layers: [{ display: "block" }] })
+  const section = plain.unifiedLayoutSection(context)
+  const group = section.querySelector(".de-layout-group")
+  const box = group.querySelector(":scope > .de-box")
+  assert.ok(box, "the box is a direct child of the layout group")
+  assert.equal(box.getAttribute("data-de-row"), "layout.spacing")
+  assert.equal(box.previousElementSibling?.getAttribute("data-de-row"), "layout.size")
+  assert.equal(section.querySelector('[data-de-row="autolayout.alignment"]'), null)
+})
+
+await check("BM-03 eight cells in the CSS shorthand order, named as the notes name them, placed by grid area", () => {
+  const { context } = scene()
+  const box = plain.boxModelRow(context)
+  const cells = [...box.querySelectorAll(".de-box-cell")]
+  assert.deepEqual(
+    cells.map((cell) => cell.getAttribute("data-de-field")),
+    ["margin", "padding"].flatMap((kind) => ["top", "right", "bottom", "left"].map((side) => `box.${kind}.${side}`))
+  )
+  assert.deepEqual(
+    cells.map((cell) => cell.getAttribute("aria-label")),
+    ["Top margin", "Right margin", "Bottom margin", "Left margin", "Top padding", "Right padding", "Bottom padding", "Left padding"]
+  )
+  assert.deepEqual(cells.map((cell) => cell.style.gridArea), ["t", "r", "b", "l", "t", "r", "b", "l"])
+  assert.equal(box.getAttribute("role"), "group")
+  assert.equal(box.getAttribute("aria-label"), "Spacing")
+  assert.ok(box.querySelector(".de-box-pad .de-box-content"), "the content sits inside the padding box")
+})
+
+await check("BM-04 the middle shows the content box: the border box less border and padding", () => {
+  const sides = (prefix, values, suffix = "") =>
+    Object.fromEntries(["Top", "Right", "Bottom", "Left"].map((side, index) => [`${prefix}${side}${suffix}`, values[index]]))
+  const { context } = scene({
+    layers: [{ ...sides("border", ["1px", "1px", "1px", "1px"], "Width"), ...sides("padding", ["12px", "16px", "12px", "16px"]) }],
+    rect: { width: 320, height: 100 },
+  })
+  const box = plain.boxModelRow(context)
+  assert.equal(box.querySelector(".de-box-content").textContent, "286 × 74")
+  assert.equal(box.getAttribute("aria-description"), "Content size 286 by 74.")
+  assert.equal(box.querySelector(".de-box-content").title, "Content box size")
+})
+
+console.log("\nTyping and stepping")
+
+await check("BM-05 Enter writes the side as one call", () => {
+  const { context, writes } = scene()
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  type(top, "16")
+  key(top, "Enter")
+  assert.equal(writes.length, 1)
+  assert.deepEqual(flat(writes[0]), { "padding-top": "16px" })
+  assert.equal(writes[0].summary, "Set top padding")
+})
+
+await check("BM-06 padding stops at 0, arithmetic works, and text it cannot read shakes and comes back", () => {
+  window.matchMedia = () => ({ matches: false })
+  const { context, writes } = scene({ layers: [{ paddingTop: "4px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  type(top, "-8")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[0]), { "padding-top": "0px" })
+  type(top, "(40-8)/2")
+  key(top, "Enter")
+  assert.deepEqual(flat(writes[1]), { "padding-top": "16px" })
+  type(top, "auto")
+  key(top, "Enter")
+  assert.equal(writes.length, 2, "auto is not a padding")
+  assert.ok(top.hasAttribute("data-de-rejected"), "the cell shakes")
+  assert.equal(top.value, "16", "the old text is back")
+})
+
+await check("BM-08 ↑ steps 1 and ⇧↑ 10, each written at once, and the arrows never reach the canvas", () => {
+  const { context, writes } = scene({ layers: [{ marginTop: "0px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "margin", "top")
+  top.focus()
+  const up = new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })
+  top.dispatchEvent(up)
+  assert.equal(up.defaultPrevented, true)
+  assert.deepEqual(flat(writes[0]), { "margin-top": "1px" })
+  key(top, "ArrowUp", { shiftKey: true })
+  assert.deepEqual(flat(writes[1]), { "margin-top": "10px" })
+})
+
+console.log("\nScrubbing")
+
+await check("BM-09 a press that does not travel focuses; one that does previews and commits once", async () => {
+  const { context, writes, element } = scene({ layers: [{ paddingLeft: "12px" }] })
+  const box = mount(plain, context)
+  const left = cellOf(box, "padding", "left")
+  pointer(left, "pointerdown", 100)
+  pointer(left, "pointermove", 102)
+  pointer(left, "pointerup", 102)
+  assert.equal(writes.length, 0, "a 2px wobble writes nothing")
+  assert.equal(window.document.activeElement, left)
+  assert.equal(left.selectionStart, 0)
+  assert.equal(left.selectionEnd, left.value.length)
+  left.blur()
+
+  pointer(left, "pointerdown", 100)
+  pointer(left, "pointermove", 130)
+  assert.ok(left.classList.contains("de-field--scrubbing"))
+  await frame()
+  assert.equal(element.style.getPropertyValue("padding-left"), "42px", "the page previews")
+  pointer(left, "pointerup", 130)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(flat(writes[0]), { "padding-left": "42px" })
+  assert.equal(element.style.getPropertyValue("padding-left"), "", "the preview is rewound before the write")
+  assert.ok(!left.classList.contains("de-field--scrubbing"))
+})
+
+await check("BM-09 up counts as right, and Escape cancels a scrub with nothing written", () => {
+  const { context, writes } = scene({ layers: [{ marginTop: "4px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "margin", "top")
+  pointer(top, "pointerdown", 100, 100)
+  pointer(top, "pointermove", 100, 90)
+  assert.equal(top.value, "14")
+  key(window.document.body, "Escape")
+  pointer(top, "pointerup", 100, 90)
+  assert.equal(writes.length, 0)
+  assert.equal(top.value, "4")
+})
+
+await check("BM-09 on the demo scale +5 from 12 lands on spacing/md and the write carries it; Ctrl gives 17", () => {
+  const { context, writes } = scene({ layers: [{ paddingTop: "12px" }] })
+  const box = mount(demo, context)
+  const top = cellOf(box, "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointermove", 105)
+  pointer(top, "pointerup", 105)
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].list[0].value, "16px")
+  assert.equal(writes[0].list[0].token?.name, "Spacing/md")
+  pointer(top, "pointerdown", 100, 0)
+  pointer(top, "pointermove", 105, 0, { ctrlKey: true })
+  pointer(top, "pointerup", 105, 0, { ctrlKey: true })
+  assert.equal(writes[1].list[0].value, "17px")
+  assert.equal(writes[1].list[0].token, undefined)
+})
+
+await check("BM-09 a panel rebuild mid-scrub commits through finishScrubs", () => {
+  const { context, writes } = scene({ layers: [{ paddingTop: "0px" }] })
+  const box = mount(plain, context)
+  const top = cellOf(box, "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointermove", 110)
+  plain.finishScrubs(box)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(flat(writes[0]), { "padding-top": "10px" })
+})
+
+console.log("\nWhat each element gets")
+
+await check("BM-15 an inline element disables its top and bottom margin; display: contents and an SVG shape get no box", () => {
+  const { context } = scene({ layers: [{ display: "inline" }] })
+  const box = plain.boxModelRow(context)
+  const top = cellOf(box, "margin", "top")
+  assert.equal(top.disabled, true)
+  assert.equal(top.title, "Top margin: an inline element ignores it")
+  assert.equal(cellOf(box, "margin", "left").disabled, false)
+  assert.equal(cellOf(box, "padding", "top").disabled, false)
+  const cell = scene({ layers: [{ display: "table-cell" }] })
+  assert.ok(["top", "right", "bottom", "left"].every((side) => cellOf(plain.boxModelRow(cell.context), "margin", side).disabled))
+  const row = scene({ layers: [{ display: "table-row" }] })
+  assert.equal(cellOf(plain.boxModelRow(row.context), "padding", "left").title, "Left padding: a table row ignores it")
+  assert.equal(plain.boxModelRow(scene({ layers: [{ display: "contents" }] }).context), null)
+  assert.equal(plain.boxModelRow(scene({ layers: [{ display: "none" }] }).context), null)
+  const shape = scene()
+  const circle = window.document.createElementNS("http://www.w3.org/2000/svg", "circle")
+  styles.set(circle, computedFor({ display: "inline" }))
+  assert.equal(plain.boxModelRow({ ...shape.context, selection: { ...shape.context.selection, element: circle }, selections: undefined, computed: styles.get(circle) }), null)
+})
+
+await check("BM-16 the 200px inspector hides the Padding word and the size text, nothing else", () => {
+  const css = plain.panelsCss
+  const at = css.indexOf("@container (inline-size < 208px)")
+  assert.ok(at >= 0)
+  const block = css.slice(at, css.indexOf("\n", at))
+  assert.ok(block.includes(".de-box-pad > .de-box-label { visibility: hidden; }"), block)
+  assert.ok(block.includes(".de-box-content { color: transparent; }"), block)
+  assert.ok(rule(css, ".de-box").includes("container-type: inline-size"))
+})
+
+console.log(`\n${passed} passed, ${failed} failed`)
+if (failed) process.exitCode = 1

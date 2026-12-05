@@ -517,26 +517,26 @@ await checkAsync("a typed value lands on the element, in source, and hands the f
 await checkAsync("Enter in the typed field takes what was typed, not the row the arrows are on", async () => {
   await withInspector(FIXTURE, async (harness) => {
     const { window, target } = harness
-    // Margin, because it has no number field: the radius and the spacing that
-    // have one take a typed value there instead of in the list.
-    const { popover } = open(harness, "margin")
+    // A colour, because it has no number field: the radius and the spacing
+    // that have one take a typed value there instead of in the list.
+    const { popover } = open(harness, "fill-color")
     const custom = customOf(popover)
-    assert.ok(custom, "the margin picker offers no way out of the list")
+    assert.ok(custom, "the fill picker offers no way out of the list")
 
     // A row IS highlighted — opening the picker parks the cursor on the binding
     // — so the window-level capture handler has a token ready to commit.
     const active = popover.querySelector('[data-active="true"]')
     assert.ok(active, "no row is highlighted, so this case cannot catch the bug it exists for")
 
-    custom.value = "7px"
+    custom.value = "#123456"
     key(window, custom, "Enter")
     await harness.paint()
 
-    assert.equal(target.style.margin, "7px")
     assert.ok(
-      !target.style.margin.includes("var("),
+      !target.style.backgroundColor.includes("var("),
       "Enter committed the highlighted token instead of the typed value"
     )
+    assert.ok(target.style.backgroundColor, "the typed value was not written")
   })
 })
 
@@ -574,11 +574,11 @@ await checkAsync("the three compound axes offer no typed value, and every single
 
   await withInspector(FIXTURE, async (harness) => {
     assert.equal(has(harness, "text-style"), false, "a text style is four declarations, not one typed string")
-    for (const property of ["fill-color", "text-color", "margin"]) {
+    for (const property of ["fill-color", "text-color"]) {
       assert.equal(has(harness, property), true, `${property} is one declaration and has no way out of the list`)
     }
     // A number field is its own typed value, so the list it opens has no footer.
-    for (const property of ["corner-radius", "gap", "padding-x"]) {
+    for (const property of ["corner-radius", "gap"]) {
       assert.equal(has(harness, property), false, `${property} repeats its number field inside the list`)
     }
   })

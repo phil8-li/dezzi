@@ -225,9 +225,6 @@ const MAP = {
   AutoLayout: "layout",
   Underline: "text-underline",
   Strikethrough: "text-strikethrough",
-  // Horizontal and vertical padding: the PadLeft frame with both measured edges.
-  PadHorizontal: { from: "square", add: ["M48,48H64V208H48Z", "M192,48H208V208H192Z"] },
-  PadVertical: { from: "square", add: ["M48,48H64V208H48Z", "M192,48H208V208H192Z"], rotate: 90 },
   LineHeight: "text-a-underline",
   // Letter spacing: Phosphor's T between two measured bars, Figma's |A| in this set.
   LetterSpacing: {

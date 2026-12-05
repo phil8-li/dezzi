@@ -723,7 +723,7 @@ check("the shake moves only transform and plays once", () => {
   assert.ok(frames, "the shake keyframes are gone")
   const properties = [...frames[1].matchAll(/([a-z-]+)\s*:/g)].map((found) => found[1])
   assert.deepEqual([...new Set(properties)], ["transform"], "the shake animates more than transform")
-  const rule = /\.de-field\[data-de-rejected\] \{ animation: ([^;]+); \}/.exec(css)
+  const rule = /\.de-field\[data-de-rejected\][^{]*\{ animation: ([^;]+); \}/.exec(css)
   assert.ok(rule, "the shake rule is gone")
   assert.doesNotMatch(rule[1], /infinite|\b\d+\s*$/, "the shake repeats")
 })

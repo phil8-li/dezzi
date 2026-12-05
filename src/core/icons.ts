@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 97 call sites.
+ * means heavier" stays one rule rather than 95 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -1012,32 +1012,6 @@ const ICONS = {
     ],
     ],
   },
-  "PadHorizontal": {
-    // phosphor/square (plus a drawn line) — inks 18.0x18.0 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M19.5 3L4.5 3A1.5 1.5 0 0 0 3 4.5L3 19.5A1.5 1.5 0 0 0 4.5 21L19.5 21A1.5 1.5 0 0 0 21 19.5L21 4.5A1.5 1.5 0 0 0 19.5 3zM19.5 19.5L4.5 19.5L4.5 4.5L19.5 4.5L19.5 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    [
-      "path",
-      {
-        "d": "M4.5 4.5L6 4.5L6 19.5L4.5 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    [
-      "path",
-      {
-        "d": "M18 4.5L19.5 4.5L19.5 19.5L18 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
   "PadLeft": {
     // phosphor/square (plus a drawn line) — inks 18.0x18.0 of 24
     shapes: [
@@ -1090,32 +1064,6 @@ const ICONS = {
       "path",
       {
         "d": "M19.5 4.5L19.5 6L4.5 6L4.5 4.5z",
-        "fill": "currentColor",
-      },
-    ],
-    ],
-  },
-  "PadVertical": {
-    // phosphor/square (turned 90°, plus a drawn line) — inks 18.0x18.0 of 24
-    shapes: [
-    [
-      "path",
-      {
-        "d": "M21 19.5L21 4.5A1.5 1.5 90 0 0 19.5 3L4.5 3A1.5 1.5 90 0 0 3 4.5L3 19.5A1.5 1.5 90 0 0 4.5 21L19.5 21A1.5 1.5 90 0 0 21 19.5zM4.5 19.5L4.5 4.5L19.5 4.5L19.5 19.5L4.5 19.5z",
-        "fill": "currentColor",
-      },
-    ],
-    [
-      "path",
-      {
-        "d": "M19.5 4.5L19.5 6L4.5 6L4.5 4.5z",
-        "fill": "currentColor",
-      },
-    ],
-    [
-      "path",
-      {
-        "d": "M19.5 18L19.5 19.5L4.5 19.5L4.5 18z",
         "fill": "currentColor",
       },
     ],

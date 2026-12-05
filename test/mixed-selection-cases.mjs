@@ -339,8 +339,8 @@ await check("gap and padding read Mixed when every layer lays out its children",
     { children: 2, style: flex("16px", "12px") },
   ]).mount(surface.unifiedLayoutSection)
   isMixed(view.field("autolayout.gap"))
-  isMixed(view.field("autolayout.padding-x"))
-  assert.equal(view.field("autolayout.padding-y").value, "4")
+  assert.equal(view.field("box.padding.left").value, "—")
+  assert.equal(view.field("box.padding.top").value, "4")
   commit(view.field("autolayout.gap"), "20")
   const [batch] = view.batches()
   assert.deepEqual(targets(batch), ["0", "1"])

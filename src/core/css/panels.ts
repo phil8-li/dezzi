@@ -904,7 +904,7 @@ html.designlayer-chrome-hidden .de-separator {
   57.14% { transform: translateX(-${t.space.xs}px); }
   78.57% { transform: translateX(${t.space["2xs"]}px); }
 }
-.de-field[data-de-rejected] { animation: de-field-reject ${t.duration.reveal} ${t.easeReveal}; }
+.de-field[data-de-rejected], .de-box-cell[data-de-rejected] { animation: de-field-reject ${t.duration.reveal} ${t.easeReveal}; }
 .de-field input {
   flex: 1; min-width: 0; width: 100%;
   padding: 0 ${t.space["2xs"]}px 0 0;
@@ -1682,6 +1682,54 @@ html.designlayer-chrome-hidden .de-separator {
 .de-pad-cell[aria-pressed="true"]::before { opacity: 0; transform: scale(0.4); }
 .de-pad-cell[aria-pressed="true"] > svg { opacity: 1; transform: scale(1); }
 .de-pad-cell:focus-visible { ${FOCUS_INSET} }
+
+/* ---------- Spacing box (\`inspector/box-model.ts\`) ---------- */
+/* Margin around padding around content, as a browser's inspector draws it.
+   Cells are placed by \`grid-area\` set in script (t r b l), so their DOM order
+   stays the CSS shorthand's. The padding box inherits the grid. */
+.de-box, .de-box-pad { position: relative; display: grid; }
+.de-box {
+  container-type: inline-size;
+  grid-template: ". t ." ${t.size.rowHeight}px "l c r" auto ". b ." ${t.size.rowHeight}px / ${t.space["4xl"]}px minmax(0, 1fr) ${t.space["4xl"]}px;
+  border-radius: ${CONTROL_RADIUS};
+  background: ${t.color.field};
+}
+.de-box-pad, .de-box-content {
+  grid-area: c;
+  border: 1px solid ${t.color.borderStrong};
+  border-radius: ${t.radius.xs};
+}
+.de-box-pad { grid-template: inherit; }
+.de-box-label { position: absolute; top: ${t.space["2xs"]}px; left: ${t.space.xs}px; pointer-events: none; }
+.de-box-cell {
+  place-self: center;
+  width: ${t.space["4xl"]}px; height: ${t.size.rowHeight}px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: ${t.radius.xs};
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  text-overflow: ellipsis;
+  cursor: ew-resize;
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-box-cell:enabled:hover { background: ${t.color.fieldHover}; }
+}
+.de-box-cell[data-de-state="muted"] { color: ${t.color.textMuted}; }
+.de-box-cell:disabled { color: ${t.color.textDisabled}; cursor: default; }
+.de-box-cell:focus { outline: none; border-color: ${t.color.accent}; cursor: text; }
+.de-box-content {
+  place-self: center stretch;
+  margin: 0 ${t.space["2xs"]}px;
+  overflow: hidden;
+  color: ${t.color.textMuted};
+  text-align: center;
+  white-space: nowrap;
+}
+/* The 200px inspector: the padding word would run under the top cell. */
+@container (inline-size < 208px) { .de-box-pad > .de-box-label { visibility: hidden; } .de-box-content { color: transparent; } }
 
 /* ---------- field trailing slot ---------- */
 /*
