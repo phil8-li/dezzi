@@ -114,6 +114,7 @@ const bundled = await build({
       export { addAnnotation, resetAnnotationsForTest } from "./src/annotations/store"
       export { installFocusModality } from "./src/core/focus"
       export { installRulers } from "./src/shell/rulers"
+      export { registerColorRow } from "./src/panels/inspector/color-popover"
       export * as keymap from "./src/core/keymap"
       export * as commands from "./src/core/commands"
       export * as store from "./src/core/store"
@@ -1396,6 +1397,57 @@ check("Space on the row a mouse-opened chrome menu focused chooses the row, not 
     menu.remove()
     context.setMode("inspecting")
   }
+})
+
+/*
+ * The color popover opened from a well focuses its area by script, and the
+ * focus came from the pointer, so the keyboard-focus rule above let a hold
+ * start: the app got the pointer with the card still open, and the first
+ * click on the app closed it. A token list's card is the same card.
+ */
+check("Space inside the color popover or a token list keeps the card's meaning, not a hold", () => {
+  context.setMode("inspecting")
+  const row = window.document.createElement("div")
+  row.setAttribute(CHROME_ATTR, "")
+  row.setAttribute("data-probe-color", "")
+  const well = window.document.createElement("button")
+  well.setAttribute(CHROME_ATTR, "")
+  row.append(well)
+  window.document.body.append(row)
+  editor.registerColorRow(row, {
+    find: "[data-probe-color]", scope: "probe", title: "Fill color", value: "#2f56c4", well,
+    preview() {}, commit() {},
+  })
+  try {
+    mouseClick(well)
+    const card = window.document.querySelector(".de-token-popover")
+    const area = card?.querySelector(".de-cpop-area")
+    assert.ok(area, "the well opened no color popover, so the case proves nothing")
+    assert.equal(window.document.activeElement, area, "the popover did not land in its area")
+    // The area and the hue give Space no meaning: no hold, and no page scroll, which would close the card.
+    // A button in the card keeps Space as its press.
+    const close = card.querySelector('button[aria-label^="Close"]')
+    for (const [target, pressable] of [[area, false], [card.querySelector(".de-cpop-hue"), false], [close, true]]) {
+      // A press without the click, so Close leaves the card open.
+      if (target !== area) {
+        target.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }))
+        target.focus()
+        target.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }))
+      }
+      assert.ok(target.isConnected && window.document.activeElement === target, `${target.className} is not focused in the open card`)
+      const down = space("keydown", target)
+      assert.equal(store.editorMode(), "inspecting", `a hold lent the app the pointer with the color popover open (${target.getAttribute("aria-label")})`)
+      assert.equal(down.defaultPrevented, !pressable, `Space on ${target.getAttribute("aria-label")} ${pressable ? "lost its press" : "fell to the page"}`)
+      space("keyup", target)
+    }
+  } finally {
+    space("keyup")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    row.remove()
+    window.document.activeElement?.blur?.()
+    context.setMode("inspecting")
+  }
+  assert.equal(window.document.querySelector(".de-token-popover"), null, "the color popover outlived its case")
 })
 
 check("V, C or H during the hold ends it where it is", () => {
