@@ -273,6 +273,8 @@ async function loadEditor(fixture, designSystem) {
         export { installInspector } from "./src/panels/inspector"
         export { isExpanded, setExpanded } from "./src/panels/inspector/field"
         export * as inspector from "./src/panels/inspector"
+        export { declaredValue } from "./src/core/tailwind"
+        export { authoredTokenMatches } from "./src/core/design-system"
       `,
       resolveDir: PACKAGE_DIR,
       loader: "ts",
@@ -1179,6 +1181,169 @@ await checkAsync("a plain value equal to a library token reads as that token", a
       assert.match(field.textContent, /Pink/, `the field read "${field.textContent}"`)
     },
     { payload: { libraries: [library] } }
+  )
+})
+
+
+console.log("\nA var() written in a stylesheet rule counts as bound")
+
+/*
+ * Angular component styles, CSS modules and plain CSS write the token in a
+ * rule, not inline and not as a utility. Before, the authored matcher saw none
+ * of them, so a radius bound in source showed as a plain number.
+ */
+
+/** A bare document with these rules, its globals installed, for the reader alone. */
+function withSheet(css, markup, run, { matchMedia } = {}) {
+  const dom = new JSDOM(`<!doctype html><html><head><style>${css}</style></head><body>${markup}</body></html>`, {
+    url: "http://localhost/",
+  })
+  const { window } = dom
+  if (matchMedia) window.matchMedia = matchMedia
+  for (const key of ["window", "document", "Node", "Element", "HTMLElement"]) {
+    Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+  }
+  try {
+    return run(window.document.getElementById("target"), window)
+  } finally {
+    window.close()
+  }
+}
+
+const RADIUS_RULE = `.card { border-radius: var(--fx-radius-md); }`
+
+check("a rule's var() is the declared value, with its selector", () => {
+  withSheet(RADIUS_RULE, `<div id="target" class="card"></div>`, (target) => {
+    assert.deepEqual(helpers.declaredValue(target, "border-top-left-radius"), {
+      value: "var(--fx-radius-md)",
+      selector: ".card",
+    })
+    assert.deepEqual(helpers.declaredValue(target, "border-radius"), { value: "var(--fx-radius-md)", selector: ".card" })
+    const matches = helpers.authoredTokenMatches("corner-radius", "", ["card"], undefined, helpers.declaredValue(target, "border-radius"))
+    assert.deepEqual(matches.map((match) => [match.token.id, match.via, match.source]), [["radius:md", "authored", "rule .card"]])
+  })
+})
+
+check("two matching rules that disagree declare nothing", () => {
+  withSheet(
+    `.card { border-radius: var(--fx-radius-md); } .card.big { border-radius: var(--fx-radius-sm); }`,
+    `<div id="target" class="card big"></div>`,
+    (target) => assert.equal(helpers.declaredValue(target, "border-radius"), null)
+  )
+  // Agreeing rules are fine: the last selector is named.
+  withSheet(
+    `.card { border-radius: var(--fx-radius-md); } .card.big { border-radius: var(--fx-radius-md); }`,
+    `<div id="target" class="card big"></div>`,
+    (target) => assert.equal(helpers.declaredValue(target, "border-radius").selector, ".card.big")
+  )
+})
+
+check("a shorthand var() binds the side the CSS shorthand rule gives it", () => {
+  withSheet(
+    `.card { padding: var(--a) var(--b) var(--c); border-radius: var(--r1) var(--r2); gap: var(--row) var(--col); }`,
+    `<div id="target" class="card"></div>`,
+    (target) => {
+      const side = (property) => helpers.declaredValue(target, property)?.value
+      assert.deepEqual(
+        ["padding-top", "padding-right", "padding-bottom", "padding-left"].map(side),
+        ["var(--a)", "var(--b)", "var(--c)", "var(--b)"]
+      )
+      assert.deepEqual(
+        ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"].map(side),
+        ["var(--r1)", "var(--r2)", "var(--r1)", "var(--r2)"]
+      )
+      assert.deepEqual(["row-gap", "column-gap"].map(side), ["var(--row)", "var(--col)"])
+      // The shorthand itself answers only when every side agrees.
+      assert.equal(helpers.declaredValue(target, "padding"), null)
+    }
+  )
+})
+
+check("an Angular attribute selector and a hashed CSS-module class match like any other", () => {
+  withSheet(
+    `.card[_ngcontent-ng-c123] { border-radius: var(--fx-radius-md); } .Card_root__x1Y2z { margin-top: var(--fx-space); }`,
+    `<div id="target" class="card Card_root__x1Y2z" _ngcontent-ng-c123=""></div>`,
+    (target) => {
+      assert.equal(helpers.declaredValue(target, "border-radius").selector, ".card[_ngcontent-ng-c123]")
+      assert.equal(helpers.declaredValue(target, "margin-top").value, "var(--fx-space)")
+    }
+  )
+  withSheet(
+    `.card[_ngcontent-ng-c123] { border-radius: var(--fx-radius-md); }`,
+    `<div id="target" class="card" _ngcontent-ng-c999=""></div>`,
+    (target) => assert.equal(helpers.declaredValue(target, "border-radius"), null, "another component's rule matched")
+  )
+})
+
+check("a rule whose media does not match now is skipped, and one that cannot be judged declares nothing", () => {
+  const css = `.card { border-radius: var(--fx-radius-md); } @media (min-width: 900px) { .card { border-radius: var(--fx-radius-sm); } }`
+  const markup = `<div id="target" class="card"></div>`
+  withSheet(css, markup, (target) => assert.equal(helpers.declaredValue(target, "border-radius").value, "var(--fx-radius-md)"), {
+    matchMedia: () => ({ matches: false }),
+  })
+  // Once it matches, the two rules disagree, and order alone does not rank them.
+  withSheet(css, markup, (target) => assert.equal(helpers.declaredValue(target, "border-radius"), null), {
+    matchMedia: (query) => ({ matches: query.includes("900px") }),
+  })
+  // No matchMedia (as here), or a container query: a doubt, not an answer.
+  withSheet(css, markup, (target) => assert.equal(helpers.declaredValue(target, "border-radius"), null))
+  withSheet(
+    `.card { border-radius: var(--fx-radius-md); } @container (min-width: 400px) { .card { border-radius: 4px; } }`,
+    markup,
+    (target) => assert.equal(helpers.declaredValue(target, "border-radius"), null)
+  )
+})
+
+check("an inline value outranks the rule, and a calc() over a variable is not that token", () => {
+  withSheet(RADIUS_RULE, `<div id="target" class="card"></div>`, (target) => {
+    const rule = helpers.declaredValue(target, "border-radius")
+    assert.deepEqual(helpers.authoredTokenMatches("corner-radius", "4px", ["card"], undefined, rule), [])
+  })
+  withSheet(`.card { border-radius: calc(var(--fx-radius-md) * 2); }`, `<div id="target" class="card"></div>`, (target) => {
+    const rule = helpers.declaredValue(target, "border-radius")
+    assert.equal(rule.value, "calc(var(--fx-radius-md) * 2)")
+    assert.deepEqual(helpers.authoredTokenMatches("corner-radius", "", ["card"], undefined, rule), [])
+  })
+})
+
+check("an element tests only its own rules, once, out of 5,000", () => {
+  const rules = Array.from({ length: 5000 }, (_, index) => `.u${index} { margin-top: ${index}px; }`).join("\n")
+  withSheet(`${rules}\n.card { border-radius: var(--fx-radius-md); }`, `<div id="target" class="card u7"></div>`, (target, window) => {
+    const original = window.Element.prototype.matches
+    let calls = 0
+    window.Element.prototype.matches = function (selector) {
+      calls += 1
+      return original.call(this, selector)
+    }
+    try {
+      assert.equal(helpers.declaredValue(target, "border-radius").value, "var(--fx-radius-md)")
+      assert.ok(calls <= 4, `the first read tested ${calls} rules`)
+      calls = 0
+      for (const property of ["border-radius", "margin-top", "padding-left", "row-gap"]) helpers.declaredValue(target, property)
+      assert.equal(calls, 0, "a second field on the same element tested the rules again")
+      target.classList.add("u8")
+      assert.equal(helpers.declaredValue(target, "margin-top"), null, "a new class did not refresh the element's rules")
+    } finally {
+      window.Element.prototype.matches = original
+    }
+  })
+})
+
+await checkAsync("the radius field shows the bound chip for a stylesheet var(), and not for disagreeing rules", async () => {
+  await withPanel(
+    helpers,
+    `<style>.card[_ngcontent-ng-c1] { border-radius: var(--fx-radius-md); }</style><div id="target" class="card" _ngcontent-ng-c1=""></div>`,
+    ({ design }) => {
+      const field = design.querySelector('[data-de-field="appearance.radius"]')?.closest(".de-field") ??
+        design.querySelector(".de-tokenbind--bound")
+      assert.ok(field?.classList.contains("de-tokenbind--bound"), "the radius field is not bound")
+      assert.equal(field.querySelector(".de-tokenbind-name").textContent, "Radius/md")
+    }
+  )
+  await withPanel(
+    helpers,
+    `<style>.card { border-radius: var(--fx-radius-md); } .card.big { border-radius: var(--fx-radius-sm); }</style><div id="target" class="card big"></div>`,
+    ({ design }) => assert.equal(design.querySelector(".de-tokenbind--bound"), null, "disagreeing rules drew a chip")
   )
 })
 

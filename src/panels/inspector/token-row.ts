@@ -79,6 +79,7 @@ import {
   type DesignTokenProperty,
 } from "../../core/design-system"
 import { el } from "../../core/dom"
+import { declaredValue } from "../../core/tailwind"
 import { activeDesignSystem } from "../../libraries/store"
 import type { Selection } from "../../core/types"
 import type { StyleWrite } from "../../core/writer"
@@ -236,9 +237,23 @@ function reportedValue(spec: RowSpec): string {
   return spec.inlineValue.trim() || spec.computedValue
 }
 
-function matchFor(spec: RowSpec): DesignSystemMatch[] {
+/**
+ * What the page's stylesheets declare for this row's axis, when no inline value
+ * outranks them. Not for the compound axes: one rule's `font-size` or `width`
+ * is not a whole text style or icon size.
+ */
+function ruleFor(spec: RowSpec): { value: string; selector: string } | null {
+  if (spec.inlineValue.trim() || NO_RAW_FORM.has(spec.property)) return null
+  return declaredValue(spec.target.element, tokenCssProperty(spec.property))
+}
+
+function authoredFor(spec: RowSpec): DesignSystemMatch[] {
   const classes = Array.from(spec.target.element.classList)
-  const authored = authoredTokenMatches(spec.property, spec.inlineValue, classes)
+  return authoredTokenMatches(spec.property, spec.inlineValue, classes, activeDesignSystem(), ruleFor(spec))
+}
+
+function matchFor(spec: RowSpec): DesignSystemMatch[] {
+  const authored = authoredFor(spec)
   if (authored.length) return authored
   // One style read for the row, not one per token variable: the declaration is
   // live, and every variable on the axis is read off the same element.
@@ -493,8 +508,8 @@ export function tokenControl(
 /**
  * The token every selected layer is bound to on every one of `axes`, or null.
  *
- * Authored evidence only: a `var()` the element declares or a utility class
- * that names the token. A computed match is a value that happens to equal a
+ * Authored evidence only: a `var()` the element or a stylesheet rule declares,
+ * or a utility class that names the token. A computed match is a value that happens to equal a
  * step on the scale, and on a spacing scale nearly every number does; drawing
  * those as bound would hide the number in almost every padding field.
  */
@@ -506,8 +521,7 @@ function authoredBinding(
   let found: DesignSystemToken | null = null
   for (const entry of selectedOf(context)) {
     for (const axis of axes) {
-      const spec = resolveSpec(context, axis, label, { target: entry, computed: computedOf(context, entry) })
-      const matches = authoredTokenMatches(axis, spec.inlineValue, Array.from(entry.element.classList))
+      const matches = authoredFor(resolveSpec(context, axis, label, { target: entry, computed: computedOf(context, entry) }))
       if (matches.length !== 1 || matches[0].ambiguous) return null
       if (found && found.id !== matches[0].token.id) return null
       found = matches[0].token
