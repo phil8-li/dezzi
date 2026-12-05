@@ -24,7 +24,7 @@ import { el, round } from "../../core/dom"
 import { revealGroup } from "../../core/leave"
 import { icon } from "../../core/icons"
 import { tokens } from "../../core/tokens"
-import { alphaOf, closeThen, declineOpacity, emptyPaintSection, paintRow, toHex, withAlpha } from "./color"
+import { closeThen, declineOpacity, emptyPaintSection, paintRow, toHex, withAlpha } from "./color"
 import { disclosure, miniButton, numberField, propRow, selectField, trailingToggle } from "./field"
 import { styledSection } from "../../options/panel"
 import { hasBorder, hasOutline, hasRing, SIDES, svgTarget, tokenControl, tokenHints, tokenRow } from "./token-row"
@@ -124,12 +124,13 @@ export const strokeSection: InspectorSection = (context) => {
 
   const paint = paintRow({
     id: "stroke",
+    scope: selection.key,
     label: "Stroke color",
     value: color,
     live: visible,
-    binding: tokenControl(context, "stroke-color", "Stroke color", { ...evidence, hidePreview: true }),
-    onColor: (next) =>
-      applyStyles([{ property: "border-color", value: withAlpha(next, alphaOf(color)) ?? next }], "Set stroke color"),
+    binding: tokenControl(context, "stroke-color", "Stroke color", { ...evidence, paint: true }),
+    onColor: (next) => applyStyles([{ property: "border-color", value: next }], "Set stroke color"),
+    preview: (next) => preview([{ property: "border-color", value: next }]),
     alpha: {
       onPreview: (alpha) => {
         const next = withAlpha(color, alpha)

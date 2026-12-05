@@ -160,6 +160,7 @@ const bundled = await build({
       export { mountShell } from "./src/shell/shell"
       export { mountChrome } from "./src/core/top-layer"
       export { el } from "./src/core/dom"
+      export { paintRow } from "./src/panels/inspector/color"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -229,6 +230,26 @@ await check("a surface mounted while the modal is open lands in the box, and one
   assert.equal(stray.parentElement, box())
   tip.remove()
   stray.remove()
+  byId("details").close()
+  await settle()
+})
+
+await check("a colour popover opened while the modal is open lands in the box, with focus in it", async () => {
+  byId("details").showModal()
+  await settle()
+  const row = editor.paintRow({
+    id: "probe", scope: "probe", label: "Fill color", value: "#2f56c4", live: true, binding: null,
+    onColor() {}, preview() {},
+  })
+  shell.root.append(row)
+  row.querySelector(".de-color-well").click()
+  const card = document.querySelector(".de-token-popover")
+  assert.ok(card, "the well opened nothing")
+  assert.equal(card.parentElement, box(), "the colour popover sits outside the box, where the modal makes it inert")
+  assert.equal(document.activeElement, card.querySelector(".de-cpop-area"), "focus did not land in the popover")
+  card.querySelector('[aria-label="Close Fill color picker"]').click()
+  assert.equal(document.querySelector(".de-token-popover"), null)
+  row.remove()
   byId("details").close()
   await settle()
 })

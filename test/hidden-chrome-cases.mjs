@@ -57,6 +57,7 @@ globalThis.ResizeObserver = class {
 }
 window.Element.prototype.setPointerCapture = function setPointerCapture() {}
 window.Element.prototype.releasePointerCapture = function releasePointerCapture() {}
+window.Element.prototype.scrollIntoView ??= function scrollIntoView() {}
 window.document.elementsFromPoint = () => []
 globalThis.DOMMatrixReadOnly = class {
   constructor() {
@@ -79,6 +80,7 @@ for (const key of [
   "MouseEvent",
   "KeyboardEvent",
   "PointerEvent",
+  "MutationObserver",
   "requestAnimationFrame",
   "cancelAnimationFrame",
   "getComputedStyle",
@@ -113,6 +115,7 @@ const bundled = await build({
       export { setState, getState } from "./src/core/store"
       export { installAnnotations } from "./src/annotations/canvas"
       export { addAnnotation } from "./src/annotations/store"
+      export { editCount } from "./src/annotations/journal"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -299,6 +302,41 @@ await check("hidden, a menu or sheet left open goes with the editor", () => {
   assert.equal(sheet, null, "the shortcuts sheet stayed open over the page")
   assert.equal(stops.length, 0, `Tab still reaches hidden chrome:\n         ${list(stops)}`)
   assert.equal(targets.length, 0, `the pointer still lands on hidden chrome:\n         ${list(targets)}`)
+})
+
+/*
+ * The colour popover is a surface on `document.body` like the token list, and
+ * a drag held when the editor hides keeps what it previewed: one note, then
+ * nothing of the card is left to reach.
+ */
+await check("hidden, the colour popover goes with the editor, and a held drag commits once", async () => {
+  editor.setState({ chromeHidden: false })
+  const box = window.document.createElement("div")
+  box.style.backgroundColor = "#2f56c4"
+  window.document.getElementById("app").append(box)
+  context.select(box)
+  await frame()
+  await frame()
+  const well = window.document.querySelector('[data-de-field="fill.well"]')
+  assert.ok(well, "no fill well in the Design tab")
+  well.click()
+  const area = window.document.querySelector(".de-token-popover .de-cpop-area")
+  assert.ok(area, "the well opened no colour popover")
+  const press = (type, x, y) =>
+    area.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, clientX: x, clientY: y }))
+  const notes = editor.editCount()
+  press("pointerdown", 10, 10)
+  press("pointermove", 40, 30)
+  await frame()
+  editor.setState({ chromeHidden: true })
+  const left = window.document.querySelectorAll(".de-token-popover").length
+  const stops = tabStops()
+  const committed = editor.editCount() - notes
+  editor.setState({ chromeHidden: false })
+  box.remove()
+  assert.equal(left, 0, "the colour popover stayed open over the page")
+  assert.equal(stops.length, 0, `Tab still reaches hidden chrome:\n         ${list(stops)}`)
+  assert.equal(committed, 1, "the held drag did not commit exactly once")
 })
 
 /*

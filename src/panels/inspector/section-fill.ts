@@ -101,16 +101,16 @@ export const fillSection: InspectorSection = (context) => {
     rows.push(
       paintRow({
         id: "fill",
+        scope: selection.key,
         label: "Fill color",
         value,
         live: painted,
-        binding: tokenControl(context, "fill-color", "Fill color", { ...evidence, hidePreview: true }),
+        binding: tokenControl(context, "fill-color", "Fill color", { ...evidence, paint: true }),
         onColor: (next) => {
-          // The well hands back an opaque hex; keep the alpha the row already had.
-          const color = withAlpha(next, alphaOf(value)) ?? next
           parkedFill.drop(layers)
-          write("background-color", color, "Set fill")
+          write("background-color", next, "Set fill")
         },
+        preview: (next) => preview([{ property: "background-color", value: next }]),
         alpha: {
           onPreview: (alpha) => {
             const next = withAlpha(value, alpha)
@@ -167,17 +167,18 @@ export const fillSection: InspectorSection = (context) => {
     rows.push(
       paintRow({
         id: "text",
+        scope: selection.key,
         label: "Text color",
         value,
         live: shown || storedText === undefined,
-        binding: tokenControl(context, "text-color", "Text color", { ...evidence, hidePreview: true }),
+        binding: tokenControl(context, "text-color", "Text color", { ...evidence, paint: true }),
         // The id Typography's colour field carried, so focus and tests find it.
         hexId: "type.color",
         onColor: (next) => {
-          const color = withAlpha(next, alphaOf(value)) ?? next
           parkedText.drop(layers)
-          write("color", color, "Set text color")
+          write("color", next, "Set text color")
         },
+        preview: (next) => preview([{ property: "color", value: next }]),
         alpha: {
           onPreview: (alpha) => {
             const next = withAlpha(value, alpha)

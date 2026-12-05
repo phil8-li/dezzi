@@ -25,7 +25,7 @@ import { el, round } from "../../core/dom"
 import { revealGroup } from "../../core/leave"
 import { icon } from "../../core/icons"
 import { tokens } from "../../core/tokens"
-import { alphaOf, closeThen, emptyPaintSection, paintRow, withAlpha } from "./color"
+import { closeThen, emptyPaintSection, paintRow, withAlpha } from "./color"
 import { disclosure, miniButton, numberField, propRow, selectField, shiftDisclosures } from "./field"
 import { styledSection } from "../../options/panel"
 import { hasUtility, tokenRow } from "./token-row"
@@ -272,12 +272,13 @@ export const effectsSection: InspectorSection = (context) => {
           propRow({ id: `effects.${index}.size`, cells: [scalar("blur", "B", "Blur"), scalar("spread", "S", "Spread")] }),
           paintRow({
             id: `effects.${index}.color`,
+            scope: context.selection.key,
             label: "Effect color",
             value: row.shadow.color,
             live: !row.hidden,
             binding: null,
-            onColor: (next) =>
-              replace(index, { color: withAlpha(next, alphaOf(row.shadow.color)) ?? next }, "Set effect color"),
+            onColor: (next) => replace(index, { color: next }, "Set effect color"),
+            preview: (next) => preview({ color: next }),
             alpha: {
               onPreview: (alpha) => {
                 const next = withAlpha(row.shadow.color, alpha)

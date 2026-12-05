@@ -619,26 +619,6 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 }
 
 /*
- * The native color input, drawn as the swatch it opens. The UA's own button
- * frame and inner padding are stripped so what is left is the color, with the
- * same ring as \`.de-opt-swatch\` and the chrome's focus ring.
- */
-.de-opt-color {
-  flex: none;
-  width: ${t.space.lg + t.space["2xs"]}px; height: ${t.space.lg + t.space["2xs"]}px;
-  padding: 0; border: none; border-radius: ${t.radius.xs};
-  background: transparent; cursor: pointer;
-}
-.de-opt-color::-webkit-color-swatch-wrapper { padding: 0; }
-.de-opt-color::-webkit-color-swatch {
-  border: none; border-radius: ${t.radius.xs};
-  box-shadow: inset 0 0 0 1px ${t.color.borderStrong};
-}
-.de-opt-color::-moz-color-swatch { border: none; border-radius: ${t.radius.xs}; }
-.de-opt-color:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
-.de-opt-color:disabled { cursor: default; }
-
-/*
  * THE SLIDER, for a number the host gave both bounds.
  *
  * The UA's range is restyled rather than replaced: it keeps the keyboard, the

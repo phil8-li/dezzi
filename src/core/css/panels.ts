@@ -974,12 +974,9 @@ html.designlayer-chrome-hidden .de-separator {
  * against both a light fill and a dark one without knowing which it is on.
  *
  * The press is the kit's 2% dip and the focus ring its accent edge plus halo,
- * so a keyboard reaches it the same way it reaches everything else.
- *
- * \`data-de-unparsed\` is the honest case: a colour this editor cannot convert
- * shows as black because \`<input type=color>\` can hold nothing else, so the
- * well says so with a dashed edge instead of asserting a black the element does
- * not have. See the note in \`inspector/color.ts\`.
+ * so a keyboard reaches it the same way it reaches everything else. While its
+ * colour popover is open it holds the hover ring, as a menu trigger holds its
+ * hover paint.
  */
 .de-color-well {
   cursor: pointer;
@@ -994,9 +991,10 @@ html.designlayer-chrome-hidden .de-separator {
     box-shadow: 0 0 0 2px ${t.color.bg}, 0 0 0 3px ${t.color.borderInteractive};
   }
 }
+.de-color-well[aria-expanded="true"] { box-shadow: 0 0 0 2px ${t.color.bg}, 0 0 0 3px ${t.color.borderInteractive}; }
 .de-color-well:active { ${PRESS} }
 .de-color-well:focus-visible { ${FOCUS_RING} }
-.de-color-well[data-de-unparsed] { border-style: dashed; border-color: ${t.color.borderInteractive}; }
+.de-color-well:disabled { cursor: default; }
 
 /*
  * A CLASS CHIP LEAVES SIDEWAYS.
@@ -1064,11 +1062,6 @@ html.designlayer-chrome-hidden .de-separator {
 }
 /* 16px swatch, 4px in from the well's edge on every side. */
 .de-paint-well > .de-color-well { margin: 0 ${t.space["2xs"]}px; }
-/* At 16px the UA's swatch padding leaves a hollow box, so the colour fills the
-   well up to its 1px edge. */
-.de-paint-well > .de-color-well::-webkit-color-swatch-wrapper { padding: 0; }
-.de-paint-well > .de-color-well::-webkit-color-swatch { border: none; border-radius: ${t.radius.xs}; }
-.de-paint-well > .de-color-well::-moz-color-swatch { border: none; border-radius: ${t.radius.xs}; }
 .de-paint-well > .de-paint-value {
   align-self: stretch; height: auto;
   padding: 0 ${t.space["2xs"]}px 0 0;

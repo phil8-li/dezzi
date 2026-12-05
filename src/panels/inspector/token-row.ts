@@ -81,6 +81,7 @@ import {
   type DesignTokenProperty,
 } from "../../core/design-system"
 import { el } from "../../core/dom"
+import { colorText } from "../../core/color-math"
 import { activeDesignSystem } from "../../libraries/store"
 import type { Selection } from "../../core/types"
 import type { StyleWrite } from "../../core/writer"
@@ -438,7 +439,7 @@ function editToken(write: TokenStyleWrite, token: DesignSystemToken): EditToken 
   return { name: tokenDisplayName(token), cssVar, value, utility: token.cssUtility ?? null }
 }
 
-function build(context: SectionContext, spec: RowSpec, hidePreview = false): BuiltRow {
+function build(context: SectionContext, spec: RowSpec, paint = false): BuiltRow {
   const tokens = tokensForProperty(spec.property)
   // One derivation of "can this token be written here": the row that offers it,
   // the hint that explains it and the commit that performs it all read this map,
@@ -459,7 +460,7 @@ function build(context: SectionContext, spec: RowSpec, hidePreview = false): Bui
   const field = tokenField({
     id: `design-system.${spec.property}`,
     title: spec.label,
-    hidePreview,
+    paint,
     selectedId: bound,
     matchId: match?.id,
     choices: tokens.map((token) => tokenChoice(spec, token, (writes.get(token.id) ?? []).length > 0)),
@@ -468,7 +469,8 @@ function build(context: SectionContext, spec: RowSpec, hidePreview = false): Bui
       text:
         reportedValue(spec) === "mixed"
           ? MIXED
-          : plainValue(spec.property, reportedValue(spec)) || "—",
+          // A paint row prints a raw colour the way its popover and Selection colors do.
+          : (paint ? colorText(reportedValue(spec)) : plainValue(spec.property, reportedValue(spec))) || "—",
     },
     onCommit: (id) => {
       const token = tokens.find((entry) => entry.id === id)
@@ -532,14 +534,11 @@ interface TokenBindingOptions {
   /** Same exception, for the computed half — a signature, not a value. */
   computedValue?: string
   /**
-   * Drop the field's leading swatch, for a caller that already drew one.
-   *
-   * Only the paint rows pass it, and `token-picker.ts` carries the reasoning:
-   * a fill row is `[well] [value]`, so a field that draws its own chip puts two
-   * swatches of the same colour side by side and makes the dead one look as
-   * clickable as the live one.
+   * A paint row's field: no leading swatch, and its press opens the row's
+   * colour popover. `token-picker.ts` carries the reasoning: the row already
+   * has a well, and two swatches of one colour make the dead one look live.
    */
-  hidePreview?: boolean
+  paint?: boolean
 }
 
 function resolveSpec(
@@ -575,7 +574,7 @@ export function tokenControl(
   options: TokenBindingOptions = {}
 ): HTMLElement | null {
   if (!tokensForProperty(property).length) return null
-  return build(context, resolveSpec(context, property, label, options), options.hidePreview).field
+  return build(context, resolveSpec(context, property, label, options), options.paint).field
 }
 
 /**

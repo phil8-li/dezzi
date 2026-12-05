@@ -19,6 +19,8 @@ import { subscribe } from "../../core/store"
 import { icon } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import { mountChrome } from "../../core/top-layer"
+import { readPref, writePref } from "../../core/prefs"
+import { showTip, tipAttrs } from "../../core/tooltip"
 import { MIXED } from "./multi"
 
 /** What the leading 16px slot draws. `none` keeps the name column aligned. */
@@ -81,26 +83,17 @@ interface TokenFieldOptions {
   onCommit(id: string): void
   custom?: TokenCustomValue
   /**
-   * Drop the field's own leading slot, because the caller already drew one.
+   * A paint row's field: no leading slot, and its press opens the row's colour
+   * popover rather than a list of its own (`color-popover.ts` wires it).
    *
-   * For the paint rows, and it exists because of what they looked like without
-   * it. A fill, a stroke and a text colour are each `[well] [value]`, where the
-   * well is a live `input[type=color]` — so folding the token binding in where
-   * the value used to sit put a SECOND chip, the field's own preview, 4px to
-   * the right of the first. Two swatches of one colour, only one of which
-   * opens a picker.
-   *
-   * The one that goes is the field's. It is a read-out of the same value the
-   * well already shows, and the well is the half you can act on; Figma draws
-   * exactly one swatch per paint row for the same reason. Rows the picker still
-   * leads — a radius, a text style, a shadow — are untouched, because they have
-   * no well beside them and their preview is the only mark they get.
-   *
-   * The POPOVER keeps its previews either way: this hides the closed field's
-   * slot, not the list's, and a list of colour names with no colours in it
-   * would be the opposite of what the picker is for.
+   * The slot goes because the row already has a well, the colour button beside
+   * it, and two swatches of one colour 4px apart, only one of which does
+   * anything, is what folding the binding in used to draw. Figma draws one
+   * swatch per paint row for the same reason. Rows the picker still leads (a
+   * radius, a text style, a shadow) keep theirs: it is the only mark they get.
+   * The popover's list keeps its swatches either way.
    */
-  hidePreview?: boolean
+  paint?: boolean
 }
 
 const POPOVER_WIDTH = 264
@@ -139,6 +132,8 @@ interface OpenPicker {
   /** The trigger that opened it, so its own trigger can close it again. */
   field: HTMLElement
   close(restoreFocus: boolean): void
+  /** A colour popover outlives its row's rebuild and finds the row again. */
+  survives: boolean
 }
 let open: OpenPicker | null = null
 /** Also unique row ids in the host document, for `aria-activedescendant`. */
@@ -147,11 +142,12 @@ let generation = 0
 /**
  * Closes the open list, without a commit. With `leaving`, only when the field
  * that opened it is inside that node — the call a panel makes before it
- * removes a subtree.
+ * removes a subtree. A colour popover stays: its own commit rebuilds the row,
+ * and its watch finds the new row once the rebuild has landed, or closes.
  */
 export function closeTokenPicker(leaving?: Node): void {
   if (!open) return
-  if (leaving && !leaving.contains(open.field)) return
+  if (leaving && (!leaving.contains(open.field) || open.survives)) return
   open.close(false)
 }
 
@@ -229,7 +225,7 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
       "data-de-field": options.id,
     },
     [
-      options.hidePreview ? null : previewNode(selected ? selected.preview : options.fallback.preview),
+      options.paint ? null : previewNode(selected ? selected.preview : options.fallback.preview),
       /*
        * The bound token's full path in `title`, because the field shows it in
        * full and then clips it.
@@ -261,12 +257,14 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
         : null,
     ]
   )
+  const list = { ...options, activeId: match?.id }
+  lists.set(field, list)
   // The gesture that opened it closes it. Without this the field is the one
   // control on the panel with no way to put away what it put on the screen:
   // the outside-pointerdown handler exempts its own field on purpose.
-  field.addEventListener("click", () => {
+  if (!options.paint) field.addEventListener("click", () => {
     if (open?.field === field) open.close(true)
-    else openPicker(field, { ...options, activeId: match?.id })
+    else openPicker(field, list)
   })
   return field
 }
@@ -276,7 +274,7 @@ export function tokenField(options: TokenFieldOptions): HTMLElement {
  * `tokenField`. `activeId` is the row the keyboard starts on when nothing is
  * checked: the token a raw value equals.
  */
-type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedId" | "onCommit" | "custom"> & {
+export type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedId" | "onCommit" | "custom"> & {
   activeId?: string
   /**
    * Focus stays on the trigger (a Spacing box cell, itself the combobox), so
@@ -286,6 +284,47 @@ type TokenListOptions = Pick<TokenFieldOptions, "title" | "choices" | "selectedI
    */
   keepFocus?: boolean
 }
+
+const lists = new WeakMap<HTMLElement, TokenListOptions>()
+
+/** The list a token field opens, for the colour popover that shows it under its colour block. */
+export function tokenListOf(field: HTMLElement): TokenListOptions | null {
+  return lists.get(field) ?? null
+}
+
+/**
+ * What the colour popover hands the list's card (`color-popover.ts`).
+ *
+ * The card stays the token picker's: one surface, one Escape, one outside
+ * press, one way back to the field. The colour part only adds the block above
+ * the search and the hooks that let the card outlive the repaint its own
+ * commit causes.
+ */
+export interface ColorPart {
+  block: HTMLElement
+  /** Where focus lands: the area from the well, or null for Search. */
+  land: HTMLElement | null
+  /** Right edges on the anchor's, as a paint row's card sits. */
+  end: boolean
+  /** A press on this node is the row's own other trigger, not an outside press. */
+  owns(node: Node): boolean
+  /** Escape's first two answers (a gesture, typed text); true when it used the key. */
+  escape(): boolean
+  /** Ends a gesture in flight, writing what it previewed when `commit`. */
+  finish(commit: boolean): void
+  /** The row again after a rebuild, or null when it is gone. */
+  refind(): { field: HTMLElement; anchor: HTMLElement; list: TokenListOptions | null } | null
+  closed(): void
+}
+
+export interface PickerHandle {
+  close(restoreFocus: boolean): void
+  /** The row's other trigger was pressed: it owns the card now, and focus moves. */
+  retrigger(field: HTMLElement, land: HTMLElement | null): void
+}
+
+/** List or grid, remembered for the colour popover's tokens. */
+const VIEW_PREF = "designlayer:color-token-view"
 
 /**
  * Opens the list from a control that is not a `tokenField`: the "Apply token"
@@ -299,7 +338,12 @@ export function toggleTokenList(trigger: HTMLElement, options: TokenListOptions,
   else openPicker(trigger, options, anchor)
 }
 
-function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLElement = field): void {
+export function openPicker(
+  field: HTMLElement,
+  options: TokenListOptions,
+  anchor: HTMLElement = field,
+  color?: ColorPart
+): PickerHandle {
   open?.close(false)
 
   const mine = (generation += 1)
@@ -335,7 +379,8 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
    * closed field: the field is one button that thirty call sites drop into a
    * stack, and the panel hands focus back by that one node's identity.
    */
-  const customInput = options.custom
+  // A colour popover's value field is the typed value, so its list has no footer.
+  const customInput = options.custom && !color
     ? (el("input", {
         class: "de-token-custom-input",
         type: "text",
@@ -343,6 +388,16 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
         "aria-label": `Your own ${options.title}`,
       }) as HTMLInputElement)
     : null
+  // Colour tokens only: a grid of swatches holds ten times the rows of names.
+  let grid = color ? readPref(VIEW_PREF) === "grid" : false
+  const toggle = color
+    ? el(
+        "button",
+        { class: "de-mini", type: "button", title: "Show as grid", "aria-label": "Show as grid", "aria-pressed": String(grid) },
+        [icon("FlowGrid", tokens.icon.marker)]
+      )
+    : null
+  const searchRow = el("div", { class: "de-token-search" }, [icon("Search", tokens.icon.marker), search, toggle])
   /*
    * No `de-arrive`: the kit opens menus and pickers instantly, in their final
    * geometry, because they are opened dozens of times an hour and an entrance
@@ -356,7 +411,8 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
       el("span", { class: "de-token-popover-title" }, [options.title]),
       closeButton,
     ]),
-    el("div", { class: "de-token-search" }, [icon("Search", tokens.icon.marker), search]),
+    color?.block ?? null,
+    searchRow,
     list,
     customInput
       ? el("div", { class: "de-token-custom" }, [
@@ -370,7 +426,7 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   let rows: HTMLElement[] = []
   let active = -1
 
-  const setActive = (next: number) => {
+  const setActive = (next: number, tip = false) => {
     if (!rows.length) {
       active = -1
       search.removeAttribute("aria-activedescendant")
@@ -382,12 +438,37 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     if (options.keepFocus) field.setAttribute("aria-activedescendant", rows[active].id)
     // jsdom has no scroller, and neither does a list short enough to fit.
     rows[active].scrollIntoView?.({ block: "nearest", behavior: smoothScroll() })
+    // A swatch has no words on it, so the one the arrows land on says its name.
+    if (tip && grid) showTip(rows[active])
+  }
+
+  /** The swatch on the next or previous painted row nearest by centre, as Figma's grid moves. */
+  const vertical = (step: 1 | -1): number => {
+    const from = rows[active]?.getBoundingClientRect()
+    if (!from) return active
+    let best = active
+    let bestTop = Infinity
+    let bestDx = Infinity
+    for (const [index, row] of rows.entries()) {
+      const box = row.getBoundingClientRect()
+      const dy = (box.top - from.top) * step
+      if (dy < 1) continue
+      const dx = Math.abs(box.left + box.width / 2 - (from.left + from.width / 2))
+      if (dy < bestTop - 1 || (Math.abs(dy - bestTop) <= 1 && dx < bestDx)) {
+        best = index
+        bestTop = dy
+        bestDx = dx
+      }
+    }
+    return best
   }
 
   let stopWatchingChrome = (): void => {}
   let orphanWatch: MutationObserver | null = null
   const close = (restoreFocus: boolean) => {
     if (open?.generation !== mine) return
+    // A scroll, a resize or a hide mid-drag keeps what was previewed, as a scrub does.
+    color?.finish(true)
     open = null
     stopWatchingChrome()
     orphanWatch?.disconnect()
@@ -401,6 +482,7 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     playExit(popover)
     popover.remove()
     field.setAttribute("aria-expanded", "false")
+    color?.closed()
     if (restoreFocus) focusControl(field)
   }
 
@@ -446,6 +528,8 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
         "aria-selected": String(chosen),
         "aria-disabled": choice.disabled ? "true" : undefined,
         "data-de-choice": choice.id,
+        // A swatch's name lives in its label and the chrome's tooltip.
+        ...(grid ? tipAttrs(choice.name) : {}),
       },
       [
         previewNode(choice.preview),
@@ -473,6 +557,16 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   }
 
   const render = (query: string) => {
+    // A colour popover with no colour tokens ends at its value field.
+    const listed = !color || options.choices.length > 0
+    if (!listed) {
+      searchRow.remove()
+      list.remove()
+      place(anchor, popover, color?.end)
+      return
+    }
+    if (!list.isConnected) popover.append(searchRow, list)
+    if (color) list.setAttribute("data-de-view", grid ? "grid" : "list")
     const needle = query.trim().toLowerCase()
     const groups = grouped(options.choices.filter((choice) => choice.name.toLowerCase().includes(needle)))
     // Flattened through the grouping, so arrow keys walk the rows in the order
@@ -514,12 +608,12 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
      * typing into — and it makes the anchor a property of the current list
      * rather than of the list that happened to be there when it opened.
      */
-    place(anchor, popover)
+    place(anchor, popover, color?.end, list)
   }
 
   const onPointerDown = (event: Event) => {
     const target = event.target as Node
-    if (!popover.contains(target) && !field.contains(target)) close(false)
+    if (!popover.contains(target) && !field.contains(target) && !color?.owns(target)) close(false)
   }
   /**
    * The popover is anchored to a field that scrolls with the panel, so a scroll
@@ -544,23 +638,53 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   // the text a designer is typing, and taking them costs more than the two rows
   // of travel they save in a list the arrows already walk.
   const onKeyDown = (event: KeyboardEvent) => {
+    // A Spacing box cell keeps focus outside the card: Tab leaves the cell for
+    // the next one, and the cell's blur closes the list.
+    if (event.key === "Tab") {
+      if (options.keepFocus && !popover.contains(document.activeElement)) return
+      return trapTab(event)
+    }
     // The same reasoning as Home and End, one field further down. While the
     // caret is in the custom field those keys belong to what is being typed:
     // Enter means "take this", not "take the row the arrows last landed on",
     // and the arrows walk the caret. Escape is the exception both ways — it is
     // the only way out of a text field that has taken the keyboard.
     if (customInput && event.target === customInput && event.key !== "Escape") return
-    if (event.key === "Escape") close(true)
-    else if (event.key === "ArrowDown") setActive(active + 1)
-    else if (event.key === "ArrowUp") setActive(active - 1)
+    if (event.key === "Escape") {
+      if (!color?.escape()) close(true)
+    }
+    // The area, the hue and the value field answer their own arrows and Enter.
+    else if (color && event.target !== search) return
+    else if (grid && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+      setActive(active + (event.key === "ArrowRight" ? 1 : -1), true)
+    } else if (event.key === "ArrowDown") setActive(grid ? vertical(1) : active + 1, true)
+    else if (event.key === "ArrowUp") setActive(grid ? vertical(-1) : active - 1, true)
     else if (event.key === "Enter" && visible[active]) commit(visible[active])
     else return
     event.preventDefault()
     event.stopImmediatePropagation()
   }
+  // A dialog keeps Tab inside it until it closes.
+  const trapTab = (event: KeyboardEvent) => {
+    const stops = [...popover.querySelectorAll<HTMLElement>("button, input, [tabindex]")].filter(
+      (node) => node.tabIndex >= 0 && !(node as HTMLButtonElement).disabled
+    )
+    const at = document.activeElement
+    const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
+    if (!edge || (at !== edge && popover.contains(at))) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    focusControl(event.shiftKey ? stops[stops.length - 1] : stops[0])
+  }
 
   closeButton.addEventListener("click", () => close(true))
   search.addEventListener("input", () => render(search.value))
+  toggle?.addEventListener("click", () => {
+    grid = !grid
+    toggle.setAttribute("aria-pressed", String(grid))
+    writePref(VIEW_PREF, grid ? "grid" : "list")
+    render(search.value)
+  })
   customInput?.addEventListener("keydown", (event) => {
     if ((event as KeyboardEvent).key !== "Enter") return
     event.preventDefault()
@@ -574,11 +698,27 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
     field.addEventListener("blur", onBlur)
     field.setAttribute("aria-controls", listId)
   }
+
+  /**
+   * The colour popover's row came back from a rebuild: the new trigger owns the
+   * card, and the list redraws with the row's new state at the same query and
+   * scroll, so its check and its active row follow the edit.
+   */
+  const retarget = (found: NonNullable<ReturnType<ColorPart["refind"]>>) => {
+    field = found.field
+    anchor = found.anchor
+    options = found.list ?? { ...options, choices: [] }
+    field.setAttribute("aria-expanded", "true")
+    if (open?.generation === mine) open.field = field
+    const top = list.scrollTop
+    render(search.value)
+    list.scrollTop = top
+  }
+
   mountChrome(popover)
   field.setAttribute("aria-expanded", "true")
   render("")
-  place(anchor, popover)
-  open = { generation: mine, field, close }
+  open = { generation: mine, field, close, survives: Boolean(color) }
   window.addEventListener("pointerdown", onPointerDown, true)
   window.addEventListener("keydown", onKeyDown, true)
   window.addEventListener("scroll", onScroll, true)
@@ -587,11 +727,15 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
    * Closed when its field leaves the document: a panel rebuild (a refresh, an
    * icon set or a variant declaration landing, a selection by keyboard) puts a
    * new field in its place, and the list was built for the old one. Child
-   * lists only, so the app's own style and class churn costs nothing.
+   * lists only, so the app's own style and class churn costs nothing. A colour
+   * popover looks for its row first, because its own commit is what rebuilt it.
    */
   if (typeof MutationObserver === "function") {
     orphanWatch = new MutationObserver(() => {
-      if (!field.isConnected) close(false)
+      if (field.isConnected || open?.generation !== mine) return
+      const found = color?.refind()
+      if (found) retarget(found)
+      else close(false)
     })
     orphanWatch.observe(document.documentElement, { childList: true, subtree: true })
   }
@@ -601,7 +745,26 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
   stopWatchingChrome = subscribe((state, previous) => {
     if (state.chromeHidden && !previous.chromeHidden) close(false)
   })
-  if (!options.keepFocus) search.focus()
+  // A Spacing box cell keeps focus (`keepFocus`); otherwise the colour popover
+  // lands where its row says, and a plain list in Search.
+  if (options.keepFocus) {
+    // focus stays on the trigger
+  } else if (color?.land) focusControl(color.land)
+  else if (search.isConnected) search.focus()
+  else focusControl(closeButton)
+
+  return {
+    close,
+    retrigger(next, land) {
+      if (open?.generation !== mine) return
+      field.setAttribute("aria-expanded", "false")
+      field = next
+      open.field = next
+      field.setAttribute("aria-expanded", "true")
+      if (land) focusControl(land)
+      else search.focus()
+    },
+  }
 }
 
 /**
@@ -613,15 +776,27 @@ function openPicker(field: HTMLElement, options: TokenListOptions, anchor: HTMLE
  * Its left edge sits on the field's left edge, or its right edge on the
  * field's right edge when the card would run off the window. The inspector
  * docks on the right, so a field in the second column ends its card flush with
- * that field instead of being pushed to an arbitrary spot by the clamp.
+ * that field instead of being pushed to an arbitrary spot by the clamp. A paint
+ * row's colour popover always ends on its row's right edge (`end`).
+ *
+ * When it fits neither below nor above, it sits 8px from the top and the list
+ * gives up height, never below four rows, so its last token is never past the
+ * window's edge.
  */
-function place(field: HTMLElement, popover: HTMLElement): void {
+function place(field: HTMLElement, popover: HTMLElement, end = false, list?: HTMLElement): void {
   const anchor = field.getBoundingClientRect()
-  const startAligned = anchor.left + POPOVER_WIDTH + EDGE <= window.innerWidth
+  const startAligned = !end && anchor.left + POPOVER_WIDTH + EDGE <= window.innerWidth
   const left = startAligned ? anchor.left : anchor.right - POPOVER_WIDTH
   popover.style.left = `${clamp(left, EDGE, Math.max(EDGE, window.innerWidth - POPOVER_WIDTH - EDGE))}px`
+  if (list) list.style.maxHeight = ""
   const height = popover.getBoundingClientRect().height
   const below = anchor.bottom + 4
-  const fits = below + height + EDGE <= window.innerHeight
-  popover.style.top = fits ? `${below}px` : `${Math.max(EDGE, anchor.top - 4 - height)}px`
+  const above = anchor.top - 4 - height
+  if (below + height + EDGE <= window.innerHeight) popover.style.top = `${below}px`
+  else if (above >= EDGE || !list?.isConnected) popover.style.top = `${Math.max(EDGE, above)}px`
+  else {
+    popover.style.top = `${EDGE}px`
+    const rest = height - list.getBoundingClientRect().height
+    list.style.maxHeight = `${Math.max(4 * 28, window.innerHeight - 2 * EDGE - rest)}px`
+  }
 }

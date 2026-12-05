@@ -944,9 +944,9 @@ await checkAsync("a token row's caption is a group caption, never a layout-group
  * One swatch per paint row — also a real defect found in review.
  *
  * A fill, a stroke and a text colour are each `[well] [value]`, where the well
- * is a live `input[type=color]`. Folding the binding in where the value sat put
- * the field's OWN chip 4px to the right of the well: two swatches of one
- * colour, only one of which does anything. `hidePreview` in `token-picker.ts`
+ * is the button that opens the colour popover. Folding the binding in where the
+ * value sat put the field's OWN chip 4px to the right of the well: two swatches
+ * of one colour, only one of which does anything. `paint` in `token-picker.ts`
  * is the fix, and it is per-row rather than global — the rows the picker leads
  * still need their mark.
  */
@@ -960,7 +960,7 @@ await checkAsync("the three paint rows draw exactly one colour well and no secon
         assert.ok(field, `${axis} has no row`)
         const row = field.closest(".de-paint-row") ?? field.parentElement
         assert.equal(
-          row.querySelectorAll('input[type="color"]').length,
+          row.querySelectorAll("button.de-color-well").length,
           1,
           `${axis}: the row does not hold exactly one colour well`
         )

@@ -1593,20 +1593,61 @@ function controlsPaneCases(surface) {
     assert.equal(density.querySelector("select")?.value, "2")
   })
 
-  check("a hex color is a swatch you can press, and its text writes through", () => {
+  check("a hex color is a well that opens the color popover, and its text writes through", () => {
     const store = stubStore(MANY, MANY_VISIBLE)
     window.__STORE = store
     tab.update()
     openAll()
     const accent = row("accent")
-    const picker = accent.querySelector('input[type="color"]')
-    assert.ok(picker, "a hex color drew no picker")
-    assert.equal(picker.value, "#4f46e5")
-    const text = accent.querySelector(".de-opt-input--color")
+    assert.equal(accent.querySelector('input[type="color"]'), null, "the native color input is back")
+    const well = accent.querySelector("button.de-color-well")
+    assert.ok(well, "a hex color drew no well")
+    assert.equal(well.getAttribute("aria-label"), "Pick a color for accent")
+    press(well)
+    const card = window.document.querySelector(".de-token-popover")
+    assert.ok(card?.querySelector(".de-cpop"), "the well opened no colour popover")
+    assert.equal(card.querySelector(".de-token-list"), null, "an option's popover listed tokens")
+    assert.equal(card.querySelector(".de-token-popover-title").textContent, "accent")
+    const area = card.querySelector(".de-cpop-area")
+    area.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 120, right: 240, bottom: 120 })
+    const at = (type, x, y) =>
+      area.dispatchEvent(new window.PointerEvent(type, { bubbles: true, button: 0, buttons: 1, pointerId: 1, clientX: x, clientY: y }))
+    const before = store.writes.length
+    at("pointerdown", 240, 0)
+    at("pointermove", 120, 60)
+    at("pointerup", 120, 60)
+    const sent = store.writes.slice(before)
+    // Down and the last frame preview through the control; the release sends the final value once more.
+    assert.equal(sent.length, 3, `the drag sent ${sent.length} values`)
+    assert.ok(sent.every(([path, value]) => path === "Theme.accent" && /^#[0-9a-f]{6}$/.test(value)), JSON.stringify(sent))
+    assert.equal(sent[1][1], sent[2][1], "the release did not send the last previewed value")
+    assert.equal(window.document.querySelector(".de-token-popover"), card, "the release closed the popover")
+    window.document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }))
+    assert.equal(window.document.querySelector(".de-token-popover"), null, "an outside press left it open")
+
+    const text = row("accent").querySelector(".de-opt-input--color")
     text.value = "#ff0000"
     text.dispatchEvent(new window.Event("change", { bubbles: true }))
     assert.deepEqual(store.writes.at(-1), ["Theme.accent", "#ff0000"])
-    assert.equal(picker.value, "#ff0000", "the swatch did not follow the text")
+  })
+
+  check("an oklch color offers the well too, and keeps its notation", () => {
+    const store = stubStore(
+      { ...MANY, "Theme.accent": { type: "COLOR", label: "accent", value: "oklch(0.6 0.2 250)" } },
+      MANY_VISIBLE
+    )
+    window.__STORE = store
+    tab.update()
+    openAll()
+    const well = row("accent").querySelector("button.de-color-well")
+    assert.ok(well, "an oklch value drew no well")
+    press(well)
+    const area = window.document.querySelector(".de-cpop-area")
+    area.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 120, right: 240, bottom: 120 })
+    area.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 30, clientY: 30 }))
+    area.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 30, clientY: 30 }))
+    assert.match(store.writes.at(-1)[1], /^oklch\(/)
+    window.document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }))
   })
 
   check("text is a field of its own, and a value it cannot edit is read-only", () => {

@@ -59,6 +59,9 @@ import {
 import type { LevaControl, LevaFolder } from "../options/inventory"
 import type { LeftPanelTab } from "./left"
 import { tokens } from "../core/tokens"
+import { tipAttrs } from "../core/tooltip"
+import { parseColor } from "../core/color-math"
+import { keepAlpha, registerColorRow, wellPaint } from "./inspector/color-popover"
 import { selectField } from "./inspector/field"
 import {
   defaultStatus,
@@ -85,15 +88,6 @@ const COLOR_TEXT = /^(#[0-9a-f]{3,8}|(rgb|hsl|hwb|lab|lch|oklab|oklch|color)a?\(
 
 function colorOf(value: unknown): string | null {
   return typeof value === "string" && COLOR_TEXT.test(value.trim()) ? value.trim() : null
-}
-
-/** `#rgb` / `#rrggbb` as the `#rrggbb` an `<input type="color">` accepts. */
-function hex6(value: unknown): string | null {
-  if (typeof value !== "string") return null
-  const text = value.trim().toLowerCase()
-  if (/^#[0-9a-f]{6}$/.test(text)) return text
-  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/.exec(text)
-  return short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : null
 }
 
 /** A painted dot of the color itself. Set through `style`, never a CSS string. */
@@ -281,15 +275,18 @@ function numberControl(
 }
 
 /**
- * A color, as a swatch you can press and the text it stands for.
+ * A color, as a well you can press and the text it stands for.
  *
- * The native picker only speaks `#rrggbb`, so a value in any other notation
- * keeps a painted swatch beside a text field instead of a picker that would
- * rewrite it. A color stored as an object is shown, not edited.
+ * The well opens the inspector's colour popover, without a token list: a drag
+ * previews through the control every frame, as the native picker's `input`
+ * event did, and the release sends the final value once. The value keeps its
+ * notation (hex stays hex, eight digits keep their alpha, `oklch()` stays
+ * `oklch()`). A value the colour maths cannot read keeps a painted swatch
+ * beside its text field. A color stored as an object is shown, not edited.
  */
 function colorControl(control: LevaControl, editor: EditorContext): HTMLElement {
   if (typeof control.value !== "string") return valueText(control)
-  const hex = hex6(control.value)
+  const value = control.value.trim()
   const text = el("input", {
     class: "de-opt-input de-opt-input--color",
     type: "text",
@@ -297,31 +294,23 @@ function colorControl(control: LevaControl, editor: EditorContext): HTMLElement 
     value: control.value,
     disabled: control.disabled,
   }) as HTMLInputElement
-  const picker = hex
-    ? (el("input", {
-        class: "de-opt-color",
-        type: "color",
-        value: hex,
-        "aria-label": `${control.label} color`,
+  const parsed = parseColor(value)
+  const size = tokens.space.lg + tokens.space["2xs"]
+  const well = parsed
+    ? el("button", {
+        class: "de-color-well",
+        type: "button",
+        "aria-haspopup": "dialog",
+        "aria-expanded": "false",
+        ...tipAttrs(`Pick a color for ${control.label}`),
         disabled: control.disabled,
-      }) as HTMLInputElement)
+        style: `width:${size}px;height:${size}px;flex:none;padding:0;background:${wellPaint(value)}`,
+      })
     : null
   const painted = colorOf(control.value)
 
-  picker?.addEventListener("input", () => {
-    text.value = picker.value
-    setControlValue(control.path, picker.value)
-  })
-  picker?.addEventListener("change", () => {
-    if (!setControlValue(control.path, picker.value)) rejected(editor, control)
-  })
   const send = () => {
-    if (!setControlValue(control.path, text.value)) {
-      rejected(editor, control)
-      return
-    }
-    const next = hex6(text.value)
-    if (picker && next) picker.value = next
+    if (!setControlValue(control.path, text.value)) rejected(editor, control)
   }
   text.addEventListener("change", send)
   text.addEventListener("keydown", (event) => {
@@ -331,10 +320,30 @@ function colorControl(control: LevaControl, editor: EditorContext): HTMLElement 
     text.blur()
   })
 
-  return el("span", { class: "de-opt-color-field" }, [
-    picker ?? (painted ? swatch(painted) : null),
-    text,
-  ])
+  const field = el("span", { class: "de-opt-color-field" }, [well ?? (painted ? swatch(painted) : null), text])
+  if (well && parsed) {
+    const alpha = parsed.a
+    const own = (next: string) => keepAlpha(next, alpha, "digits")
+    registerColorRow(field, {
+      // The pane rebuilds on every store change, a drag's previews included.
+      find: `.de-opt-row[data-path="${control.path.replace(/["\\]/g, "\\$&")}"] .de-opt-color-field`,
+      scope: control.path,
+      title: control.label,
+      value,
+      well,
+      // Not an inline style: the host's own store, which a rewind must not touch.
+      rewind: false,
+      preview: (next) => {
+        text.value = own(next)
+        setControlValue(control.path, own(next))
+      },
+      commit: (next) => {
+        text.value = own(next)
+        if (!setControlValue(control.path, own(next))) rejected(editor, control)
+      },
+    })
+  }
+  return field
 }
 
 /** Free text, on its own line under the label: strings run long. */

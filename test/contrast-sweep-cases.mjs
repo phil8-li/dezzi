@@ -478,6 +478,16 @@ check("the matches ink reads in the field well, at rest and hovered, in both the
   }
 })
 
+check("the colour grid's keyboard cursor, an accent rule on the raised hover, is a mark that reads in both themes", () => {
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const card = over(parseColor("var(--de-color-bg-raised)", palette), parseColor("var(--de-color-bg)", palette))
+    const ground = over(parseColor("var(--de-color-bg-raised-hover)", palette), card)
+    const measured = ratio(over(parseColor("var(--de-color-accent)", palette), ground), ground)
+    assert.ok(measured >= 3, `${theme}: the grid cursor is ${measured}:1 on its cell`)
+  }
+})
+
 check("the sweep is reading the real stylesheet, not an empty one", () => {
   for (const { theme, results } of swept) {
     assert.ok(

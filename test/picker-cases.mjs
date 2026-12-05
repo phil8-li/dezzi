@@ -178,7 +178,7 @@ await checkAsync("an unbound field shows the plain value with no label in front 
     `<div id="target" style="display:flex;gap:16px;background-color:rgb(240, 242, 245)">Hi<span></span></div>`,
     async ({ right }) => {
       const fill = field(right, "fill-color")
-      assert.equal(fill.textContent, "#f0f2f5")
+      assert.equal(fill.textContent, "F0F2F5")
       assert.ok(
         fill.querySelector(".de-token-field-name--plain"),
         "an unbound value must read as the element's own, not as a name"
@@ -482,35 +482,29 @@ const PLAIN_FIXTURE = `<div id="target" style="display:flex;padding:16px;gap:16p
 /** The two axes that only appear on an element that actually moves and casts. */
 const MOTION_FIXTURE = `<div id="target" style="display:flex;gap:16px;transition-duration:0.15s;box-shadow:0 1px 2px rgba(0,0,0,0.2)">Hi<span></span></div>`
 
-await checkAsync("a typed value lands on the element, in source, and hands the field back", async () => {
+await checkAsync("a value typed in the colour popover lands on the element, in source, and the field reads it", async () => {
   await withInspector(PLAIN_FIXTURE, async (harness) => {
     const { window, right, target, notes } = harness
     const { popover } = open(harness, "fill-color")
-    const custom = customOf(popover)
-    assert.ok(custom, "the picker offers no way out of the list")
-    // The example is in the empty field, not in prose beside it.
-    assert.equal(custom.getAttribute("placeholder"), "#0a0a0a")
+    // A paint row's list sits under the colour popover, whose value field is the typed value.
+    assert.equal(customOf(popover), null, "the paint row's list kept the Your own value footer")
+    const input = popover.querySelector(".de-cpop input")
+    assert.ok(input, "the colour popover has no value field")
 
     const before = field(right, "fill-color")
-    custom.value = "#123456"
-    key(window, custom, "Enter")
+    input.value = "#123456"
+    key(window, input, "Enter")
     await harness.paint()
 
-    assert.equal(window.document.querySelector(".de-token-popover"), null, "the picker stayed open")
+    assert.equal(window.document.querySelector(".de-token-popover"), popover, "Enter closed the popover")
     assert.match(target.style.backgroundColor, /^(?:#123456|rgb\(18, 52, 86\))$/)
     assert.ok(notes().length > 0, "the typed value left no note")
-    // And the note names the value the field took, for the agent to write.
     assert.equal(notes().at(-1).property, "background-color")
     assert.match(notes().at(-1).to, /^(?:#123456|rgb\(18, 52, 86\))$/)
 
-    // Same contract as a picked token: close first, write second, so the panel
-    // has a field to hand focus back to instead of dropping it to <body>.
     const after = field(right, "fill-color")
     assert.notEqual(after, before, "the inspector did not rebuild")
-    assert.equal(window.document.activeElement, after)
-    // The closed field still says one thing, and now it is the designer's value.
-    assert.equal(after.textContent, "#123456")
-    assert.equal(after.querySelector(".de-token-custom"), null, "the escape hatch leaked into the closed field")
+    assert.equal(after.textContent, "123456")
   })
 })
 
@@ -541,22 +535,23 @@ await checkAsync("Enter in the typed field takes what was typed, not the row the
 })
 
 await checkAsync("an empty field commits nothing and leaves the picker up", async () => {
-  await withInspector(FIXTURE, async (harness) => {
+  await withInspector(ICON_FIXTURE, async (harness) => {
     const { window, target, notes } = harness
-    const before = target.style.backgroundColor
-    const { popover } = open(harness, "fill-color")
+    const svg = target.querySelector("svg")
+    const before = svg.style.fill
+    const { popover } = open(harness, "svg-fill")
     key(window, customOf(popover), "Enter")
     await harness.paint()
     assert.ok(window.document.querySelector(".de-token-popover"), "an empty Enter closed the picker")
-    assert.equal(target.style.backgroundColor, before)
+    assert.equal(svg.style.fill, before)
     assert.equal(notes().length, 0)
   })
 })
 
 await checkAsync("Escape still belongs to the picker while the caret is in the typed field", async () => {
-  await withInspector(FIXTURE, async (harness) => {
+  await withInspector(ICON_FIXTURE, async (harness) => {
     const { window } = harness
-    const { node, popover } = open(harness, "fill-color")
+    const { node, popover } = open(harness, "svg-fill")
     const custom = customOf(popover)
     custom.value = "#123456"
     key(window, custom, "Escape")
@@ -574,8 +569,11 @@ await checkAsync("the three compound axes offer no typed value, and every single
 
   await withInspector(FIXTURE, async (harness) => {
     assert.equal(has(harness, "text-style"), false, "a text style is four declarations, not one typed string")
+    // Margin binds in the Spacing box's cells, which have no footer; svg-fill
+    // (below) is the single-declaration axis that keeps one.
+    // A paint row's colour popover types its value in its own field, above the list.
     for (const property of ["fill-color", "text-color"]) {
-      assert.equal(has(harness, property), true, `${property} is one declaration and has no way out of the list`)
+      assert.equal(has(harness, property), false, `${property} repeats its colour popover's value field`)
     }
     // A number field is its own typed value, so the list it opens has no footer.
     for (const property of ["corner-radius", "gap"]) {
