@@ -72,7 +72,7 @@ function wrapsOf(computed: CSSStyleDeclaration): boolean {
  * Computed placement as an alignment pad cell. Never null: the pad always marks
  * a cell, so anything it cannot draw (`normal`, `stretch`, `space-around`)
  * reads as the start; `space-between` is Auto spacing, which the pad marks as
- * a whole line instead (`alignmentPad`). `section-align.ts` and `section-typography.ts` collapse the same
+ * a whole line instead (`alignmentPad`). `section-align.ts` collapses the same
  * keywords differently, for controls that can show no state.
  */
 function padPlace(value: string): Place {
@@ -135,8 +135,8 @@ export function flowRow(context: SectionContext): HTMLElement | null {
   const sharedFlow = sharedValue(context, flowOf)
   const sharedWraps = sharedValue(context, wrapsOf)
 
-  // Figma draws Wrap beside either stack and leaves column 3 empty for freeform
-  // and grid. CSS can wrap a column, but the result is rarely wanted, so the
+  // Figma draws Wrap beside either stack and leaves column 3 empty with no auto
+  // layout and for grid. CSS can wrap a column, but the result is rarely wanted, so the
   // toggle there only stays live to turn an existing wrap off.
   let wrap: HTMLElement | null = null
   if (flow === "horizontal" || flow === "vertical") {
@@ -261,7 +261,7 @@ function sharedPx(context: SectionContext, read: (style: CSSStyleDeclaration) =>
 
 /**
  * The row under the size row: [Alignment][Gap] (or [Grid][Gap] for a grid).
- * Empty for a leaf or a freeform box.
+ * Empty for a leaf or a box with no auto layout.
  *
  * Every gap field carries its own token binding (`fieldToken`), so the row
  * needs no separate token control.
