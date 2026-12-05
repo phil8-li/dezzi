@@ -39,6 +39,7 @@ import { activeDesignSystem } from "../../libraries/store"
 import type { LayerElement, Selection } from "../../core/types"
 import type { StyleBatchEdit } from "../../core/writer"
 import { alphaOf, declineOpacity, paintRow, toHex, withAlpha } from "./color"
+import { colorText } from "../../core/color-math"
 import { miniButton, section } from "./field"
 import { directText, matchedTokenOf, SIDES } from "./token-row"
 import { tokenField, type TokenChoice } from "./token-picker"
@@ -237,8 +238,7 @@ function tokenBinding(
   context: SectionContext,
   group: ColorGroup,
   index: number,
-  commit: (summary: string, valueFor: (member: ColorMember) => string) => void,
-  commitRaw: (raw: string) => void
+  commit: (summary: string, valueFor: (member: ColorMember) => string) => void
 ): HTMLElement | null {
   const stocked = tokensForProperty("fill-color")
   if (!stocked.length) return null
@@ -264,34 +264,36 @@ function tokenBinding(
   return tokenField({
     id: `selcolor.${index}.token`,
     title: "Selection color",
-    hidePreview: true,
+    paint: true,
     selectedId: matchId ? "" : boundToken(group),
     matchId: matchId || undefined,
     choices,
     fallback: {
       preview: { kind: "color", css: group.value },
-      text: toHex(group.value)?.slice(1).toUpperCase() ?? group.value,
+      text: colorText(group.value),
     },
     onCommit: (id) => {
       const token = stocked.find((entry) => entry.id === id)
       if (!token || !writable(token)) return
       commit(`Apply ${tokenDisplayName(token)}`, (member) => writeOf(token, member) ?? group.value)
     },
-    custom: { placeholder: "#0a0a0a", onCommit: commitRaw },
   })
 }
 
+/** A number per element, for the popover's scope: the same members are the same row. */
+const ids = new WeakMap<Element, number>()
+let nextId = 0
+const idOf = (element: Element): number => {
+  if (!ids.has(element)) ids.set(element, (nextId += 1))
+  return ids.get(element) as number
+}
+
 function colorRow(context: SectionContext, group: ColorGroup, index: number): HTMLElement {
-  const alpha = alphaOf(group.value)
   const commit = (summary: string, valueFor: (member: ColorMember) => string) => {
     context.writer.applyStylesBatch(batchFor(context, group, valueFor), summary)
     context.invalidate()
   }
-  const recolor = (next: string) => {
-    // The well hands back an opaque hex; keep the alpha the group already had.
-    const color = withAlpha(next, alpha) ?? next
-    commit("Set selection color", () => color)
-  }
+  const recolor = (next: string) => commit("Set selection color", () => next)
   const elements = [...new Set(group.members.map((member) => member.element))]
 
   const select = miniButton({
@@ -310,12 +312,18 @@ function colorRow(context: SectionContext, group: ColorGroup, index: number): HT
 
   const row = paintRow({
     id: `selcolor.${index}`,
+    // Found again by its members, not its index: a recolour can reorder the rows.
+    find: ".de-selcolor-row",
+    scope: `${context.selection.key}:${group.members.map((member) => `${idOf(member.element)}.${member.property}`).join()}`,
     label: "Selection color",
     value: group.value,
     live: true,
-    binding: tokenBinding(context, group, index, commit, (raw) => commit("Set selection color", () => raw)),
+    binding: tokenBinding(context, group, index, commit),
     hexId: `selcolor.${index}.hex`,
     onColor: recolor,
+    preview: (next) => {
+      for (const member of group.members) member.element.style.setProperty(member.property, next)
+    },
     alpha: {
       onPreview: (next) => {
         const preview = withAlpha(group.value, next)

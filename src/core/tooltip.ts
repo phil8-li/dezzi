@@ -640,6 +640,11 @@ function leave(): void {
   }, GRACE)
 }
 
+/** The card for a node the keyboard reached without focusing it: a swatch the grid's arrows land on. */
+export function showTip(node: HTMLElement): void {
+  show(node)
+}
+
 /**
  * Take the card down now, with no grace and no fade.
  *

@@ -145,7 +145,7 @@ check("a text element with no background shows its colour as the Fill row", () =
   const hex = view.node.querySelector('[data-de-field="type.color"]')
   assert.equal(hex.getAttribute("aria-label"), "Text color")
   assert.equal(hex.value, "101418")
-  assert.ok(byLabel(view.node, "Text color").matches('input[type="color"], input[type="text"]'))
+  assert.ok(view.node.querySelector('button.de-color-well[aria-label="Pick text color"]'), "the text colour has no well button")
   enter(hex, "ff0000")
   assert.deepEqual(view.writes.at(-1).list, [{ property: "color", value: "#ff0000" }])
 })

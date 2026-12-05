@@ -435,7 +435,7 @@ function fillLook(element, axis) {
     computed: getComputedStyle(element),
     invalidate() {},
   }
-  return lookOf(stocked.tokenControl(context, axis, "Fill color", { hidePreview: true }))
+  return lookOf(stocked.tokenControl(context, axis, "Fill color", { paint: true }))
 }
 
 const AGREE = `
@@ -474,6 +474,9 @@ check("a typed, a bound and a plain colour read the same in Selection colors as 
     assert.deepEqual([plainRow.state, plainRow.hexagon], ["plain", false])
     const plainFill = fillLook(cta, "fill-color")
     assert.deepEqual([plainFill.state, plainFill.hexagon], [plainRow.state, plainRow.hexagon], "Selection colors and Fill disagree on a plain colour")
+    // One spelling for a raw colour: Fill printed #4a5df9 a few rows above 4A5DF9.
+    assert.equal(plainFill.text, plainRow.text, "Fill and Selection colors spell one raw colour two ways")
+    assert.equal(fill.text, typed.text, "Fill and Selection colors spell a typed colour two ways")
   })
 })
 

@@ -156,5 +156,64 @@ check("dragging opacity on a wide-gamut fill never writes black", () => {
   }
 })
 
+console.log("\nThe colour popover's maths (core/color-math.ts, ported from Scootch)")
+
+const mathBundle = await build({
+  stdin: {
+    contents: `export { parseColor, formatColor, rgbToHsv, hsvToRgb, colorText } from "./src/core/color-math"`,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "neutral",
+})
+const math = await import(`data:text/javascript;base64,${Buffer.from(mathBundle.outputFiles[0].text).toString("base64")}`)
+
+check("Chrome's computed rgb() parses, so the picker never opens at black", () => {
+  // Scootch's parse returned null for this, and its picker opened at #000000 for every colour.
+  const parsed = math.parseColor(COMPUTED.hex)
+  assert.ok(parsed, "rgb() did not parse")
+  assert.equal(parsed.format, "hex")
+  assert.equal(math.formatColor(parsed.rgb, parsed.space, 1, "hex"), "#0c8ce9")
+  assert.equal(math.parseColor("rgba(12, 140, 233, 0.5)").a, 0.5)
+  assert.equal(math.parseColor("rgb(12 140 233 / 25%)").a, 0.25)
+  assert.equal(math.parseColor("color(srgb 0.0471 0.549 0.9137)").format, "hex")
+})
+
+check("oklch through P3 and back round-trips within 0.002", () => {
+  const parsed = math.parseColor("oklch(0.7 0.15 250)")
+  assert.equal(parsed.space, "p3")
+  const [, l, c, h] = /oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/.exec(math.formatColor(parsed.rgb, parsed.space, 1, "oklch")).map(Number)
+  assert.ok(Math.abs(l - 0.7) < 0.002 && Math.abs(c - 0.15) < 0.002 && Math.abs(h - 250) < 0.2, `${l} ${c} ${h}`)
+})
+
+check("HSV round-trips", () => {
+  for (const rgb of [[0.2, 0.4, 0.8], [1, 0, 0], [0.5, 0.5, 0.5], [0, 0, 0]]) {
+    const { h, s, v } = math.rgbToHsv(rgb)
+    const back = math.hsvToRgb(h, s, v)
+    assert.ok(back.every((n, at) => Math.abs(n - rgb[at]) < 1e-9), `${rgb} came back as ${back}`)
+  }
+})
+
+check("oklab and display-p3 parse and format in their own spaces", () => {
+  const lab = math.parseColor("oklab(0.6 -0.05 -0.15 / 0.5)")
+  assert.equal(lab.format, "oklab")
+  assert.equal(lab.a, 0.5)
+  assert.match(math.formatColor(lab.rgb, lab.space, lab.a, "oklab"), /^oklab\(0\.6 -0\.05 -0\.15 \/ 0\.5\)$/)
+  const p3 = math.parseColor("color(display-p3 0.2 0.3 0.8)")
+  assert.equal(math.formatColor(p3.rgb, p3.space, 1, "p3"), "color(display-p3 0.2 0.3 0.8)")
+  assert.equal(math.parseColor("lab(50 20 30)"), null, "a space the area cannot draw parsed")
+})
+
+check("a raw colour reads one way: six uppercase digits, or the function without its alpha", () => {
+  assert.equal(math.colorText("rgb(47, 86, 196)"), "2F56C4")
+  assert.equal(math.colorText("#2f56c4"), "2F56C4")
+  assert.equal(math.colorText("rgba(47, 86, 196, 0.5)"), "2F56C4")
+  assert.equal(math.colorText("oklch(0.62 0.21 259.8 / 0.5)"), "oklch(0.62 0.21 259.8)")
+  assert.equal(math.colorText("lab(50 20 30)"), "lab(50 20 30)")
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed) process.exitCode = 1

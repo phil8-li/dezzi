@@ -1821,7 +1821,7 @@ await checkAsync("a value typed in the picker is the value the field reads back"
     assert.equal(fieldText(right, "fill-color"), "Background/Primary")
 
     const { popover } = open(harness, "fill-color")
-    const input = popover.querySelector(".de-token-custom-input")
+    const input = popover.querySelector(".de-cpop input")
     assert.ok(input, "the fill row offers no way out of the system")
     input.value = "#ff0066"
 
@@ -1854,7 +1854,7 @@ await checkAsync("a value typed in the picker is the value the field reads back"
       assert.equal(target.style.backgroundColor, "rgb(255, 0, 102)", "the value never painted")
       assert.equal(
         fieldText(right, "fill-color"),
-        "#ff0066",
+        "FF0066",
         "the field read back a token the element no longer obeys"
       )
     } finally {

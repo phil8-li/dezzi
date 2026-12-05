@@ -14,7 +14,10 @@ import { optionsStore } from "../../options/store"
 import { styledSection } from "../../options/panel"
 import type { StyleScope } from "../../options/scopes"
 import type { EditorContext } from "../../core/context"
+import { tipAttrs } from "../../core/tooltip"
+import { colorText } from "../../core/color-math"
 import { emptySection, miniButton, numberField, propRow } from "./field"
+import { keepAlpha, registerColorRow, wellPaint } from "./color-popover"
 import type { SectionContext } from "./index"
 
 /** `#abc`, `#aabbcc` and `rgb()/rgba()` in; six-digit hex or null out. */
@@ -112,44 +115,33 @@ export function restated(color: string, alpha: number): string | null {
 }
 
 /*
- * THE WELL IS A CLASS NOW, NOT EIGHT INLINE DECLARATIONS.
+ * THE WELL IS A CLASS, NOT EIGHT INLINE DECLARATIONS.
  *
- * It was the only control in the inspector with no state feedback whatever: no
- * hover, no press, no focus beyond the UA's own ring — and, because every
- * declaration was inline, a pseudo-class rule was not merely missing but
- * impossible to write. An inline style has nowhere to hang a `:hover`.
- *
- * The geometry stays inline: the well sits inside the 24px paint well on the
- * 16px icon rung, and a size is the one thing its caller reasons about.
- * Everything that has a STATE moved to
+ * Every declaration that has a STATE (hover, press, focus, open) lives on
  * `.de-color-well` in `css/panels.ts`, where the rest of the panel's controls
- * keep theirs.
+ * keep theirs; an inline style has nowhere to hang a `:hover`. The geometry
+ * stays inline: the well sits inside the 24px paint well on the 16px icon
+ * rung, and a size is the one thing its caller reasons about. The colour is
+ * inline too, at full opacity: the row's opacity field says the alpha.
  */
-const swatchStyle = (size: number) => [`width:${size}px`, `height:${size}px`, "flex:none", "padding:0"].join(";")
+const swatchStyle = (size: number, value: string) =>
+  [`width:${size}px`, `height:${size}px`, "flex:none", "padding:0", `background:${wellPaint(value)}`].join(";")
 
 /**
- * The paint row's colour well. `paintRow` passes the 16px icon rung, so the
- * swatch sits inside the 24px well with 4px around it, as Figma's does.
+ * The paint row's colour well: a button that opens the colour popover
+ * (`color-popover.ts`). `paintRow` passes the 16px icon rung, so the swatch
+ * sits inside the 24px well with 4px around it, as Figma's does.
  */
-function swatch(value: string, label: string, onCommit: (hex: string) => void, size: number): HTMLInputElement {
-  const node = el("input", {
-    type: "color",
+function swatch(id: string, value: string, label: string, size: number): HTMLElement {
+  return el("button", {
+    type: "button",
     class: "de-color-well",
-    "aria-label": label,
-    /*
-     * `<input type=color>` can hold nothing but a six-digit hex, so a colour
-     * this module cannot convert has no honest value to show and falls back to
-     * black. That is a display compromise and not the data-loss one `withAlpha`
-     * used to make: the well only ever COMMITS on `input`, which fires when the
-     * user picks a colour, so a fallback shown here can never be written unless
-     * the user chooses it. `data-de-unparsed` marks the case for the stylesheet.
-     */
-    value: toHex(value) ?? "#000000",
-    ...(toHex(value) ? {} : { "data-de-unparsed": "" }),
-    style: swatchStyle(size),
-  }) as HTMLInputElement
-  node.addEventListener("input", () => onCommit(node.value))
-  return node
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    "data-de-field": `${id}.well`,
+    ...tipAttrs(`Pick ${label.toLowerCase()}`),
+    style: swatchStyle(size, value),
+  })
 }
 
 /* ---------- paint rows: Fill, Stroke and Effects share these ---------- */
@@ -208,7 +200,11 @@ function typedColor(raw: string): string | null {
 interface PaintRowOptions {
   /** Field-id stem: `fill`, `stroke`, `type.color`'s row uses `text`. */
   id: string
-  /** Accessible name of the swatch and the value: "Fill color". */
+  /** Whose paint it is (the selection key), so the popover never retargets another element's row. */
+  scope: string
+  /** Finds the row again after a rebuild; the row's own `data-de-row` unless its index can move. */
+  find?: string
+  /** The value's name: "Fill color". The well's is "Pick fill color". */
   label: string
   /** The colour the row shows, which may be a parked one. */
   value: string
@@ -218,7 +214,10 @@ interface PaintRowOptions {
   binding: HTMLElement | null
   /** `data-de-field` for the hex input, when a test or focus memory names it. */
   hexId?: string
+  /** Writes a colour; the row has already put its alpha back. */
   onColor(value: string): void
+  /** Draws a colour on every selected layer while a popover gesture runs. */
+  preview(value: string): void
   /** The opacity half of the well. Omitted for a paint whose alpha has no honest write. */
   alpha?: { onPreview?(alpha: number): void; onCommit(alpha: number): void }
   /** The eye. */
@@ -237,8 +236,10 @@ interface PaintRowOptions {
  */
 export function paintRow(options: PaintRowOptions): HTMLElement {
   const alpha = alphaOf(options.value)
-  const shown = toHex(options.value)?.slice(1).toUpperCase() ?? options.value
-  const well = swatch(options.value, options.label, (hex) => options.onColor(hex), tokens.icon.action)
+  const shown = colorText(options.value)
+  const well = swatch(options.id, options.value, options.label, tokens.icon.action)
+  // One owner of the row's alpha: a colour from the popover or the hex cell keeps it.
+  const write = (next: string) => options.onColor(keepAlpha(next, alpha))
 
   /*
    * Editable, as Figma's hex is. It used to be an inert span, so with no token
@@ -256,11 +257,11 @@ export function paintRow(options: PaintRowOptions): HTMLElement {
   }) as HTMLInputElement
   const commitHex = () => {
     const next = typedColor(hex.value)
-    if (!next || next === `#${shown.toLowerCase()}`) {
+    if (!next || colorText(next) === shown) {
       hex.value = shown
       return
     }
-    options.onColor(next)
+    write(next)
   }
   hex.addEventListener("change", commitHex)
   hex.addEventListener("keydown", (event) => {
@@ -315,7 +316,19 @@ export function paintRow(options: PaintRowOptions): HTMLElement {
     { class: options.live ? "de-paint-row" : "de-paint-row de-paint-row--hidden" },
     [joined, eye]
   )
-  return propRow({ id: `${options.id}.paint`, cells: [cluster], trailing: remove })
+  const row = propRow({ id: `${options.id}.paint`, cells: [cluster], trailing: remove })
+  registerColorRow(row, {
+    find: options.find ?? `[data-de-row="${options.id}.paint"]`,
+    scope: options.scope,
+    title: options.label,
+    value: options.value,
+    well,
+    field: options.binding,
+    end: true,
+    preview: (next) => options.preview(keepAlpha(next, alpha)),
+    commit: write,
+  })
+  return row
 }
 
 /**

@@ -5,8 +5,11 @@
  * other lane owns the stylesheet for the surface it draws.
  */
 
-import { tokens as t, accentFillText } from "../tokens"
-import { CONTROL_RADIUS, FOCUS_INSET, FOCUS_RING } from "./panels"
+import { tokens as t, accentFillText, nest } from "../tokens"
+import { CONTROL_RADIUS, FOCUS_INSET, FOCUS_OUTLINE, FOCUS_RING } from "./panels"
+
+/** A grid cell frames its swatch 4px out, so the swatch takes the cell's inner corner. */
+const CELL = nest({ of: '.de-token-list[data-de-view="grid"] .de-token-row', outer: t.radius.sm, inset: t.space["2xs"] })
 
 export const tokenPickerCss = `/* ---------- token field ---------- */
 /*
@@ -372,4 +375,59 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
   .de-tokenbind-detach:hover { color: ${t.color.text}; }
 }
 .de-tokenbind-detach:focus-visible { ${FOCUS_INSET} }
+
+/* ---------- the colour block ---------- */
+.de-cpop {
+  display: flex; flex-direction: column; gap: ${t.space.sm}px;
+  padding: ${t.space.md}px;
+  border-bottom: 1px solid ${t.color.border};
+}
+.de-cpop:last-child { border-bottom: none; }
+/* The two gradients are inline: they depend on the hue and on the space (sRGB or display-p3). */
+.de-cpop-area {
+  position: relative; height: ${5 * t.size.rowHeight}px;
+  border-radius: ${t.radius.sm};
+  cursor: crosshair; touch-action: none;
+}
+/* A 16px target around an 8px track: the gradient paints the content box only. */
+.de-cpop-hue {
+  position: relative; height: ${t.space.lg}px; padding: ${t.space["2xs"]}px 0;
+  background-clip: content-box;
+  border-radius: 999px; corner-shape: round;
+  cursor: pointer; touch-action: none;
+}
+.de-cpop-area:focus-visible, .de-cpop-hue:focus-visible { ${FOCUS_OUTLINE} }
+/* The thumbs sit on picked colour, as the canvas ring sits on product pixels: halo inside core, both themes. */
+.de-cpop-thumb {
+  position: absolute; translate: -50% -50%;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px ${t.color.focusHalo}, 0 0 0 3px ${t.color.focusCore};
+}
+.de-cpop-area > .de-cpop-thumb {
+  width: ${t.icon.marker}px; height: ${t.icon.marker}px;
+  border-radius: 50%; corner-shape: round;
+}
+.de-cpop-hue > .de-cpop-thumb {
+  top: 50%; width: ${t.space.sm}px; height: ${t.space.lg}px;
+  border-radius: ${t.radius.xs};
+}
+.de-cpop input { padding-left: ${t.space.sm}px; }
+/* bgHover equals bgRaised in dark, so a mini button on this card needs the raised hover. Also fixes Close. */
+@media (hover: hover) and (pointer: fine) {
+  .de-token-popover .de-mini:hover { background: ${t.color.bgRaisedHover}; }
+}
+
+/* ---------- colour tokens as a grid ---------- */
+/* Cells keep the row's states: hover, the active rule and the accent fill frame the swatch from 4px out. */
+.de-token-list[data-de-view="grid"] {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(${t.space["3xl"]}px, 1fr));
+  padding: 0 ${t.space.sm}px ${t.space.sm}px;
+}
+.de-token-list[data-de-view="grid"] .de-token-group { grid-column: 1 / -1; padding-inline: ${t.space["2xs"]}px; }
+.de-token-list[data-de-view="grid"] .de-token-row {
+  height: auto; aspect-ratio: 1;
+  padding: ${CELL.padding}; border-radius: ${CELL.outer};
+}
+.de-token-list[data-de-view="grid"] .de-token-swatch { width: 100%; height: 100%; border-radius: ${CELL.radius}; }
+.de-token-list[data-de-view="grid"] :is(.de-token-row-name, .de-token-row-check) { display: none; }
 `
