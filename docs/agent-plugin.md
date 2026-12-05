@@ -1,5 +1,9 @@
 # The DesignLayer agent plugin
 
+To set up without the plugin, paste the prompt in the README's
+[With an AI agent](../README.md#with-an-ai-agent) into your agent. It connects
+the same MCP server and points the agent at the same skill.
+
 The folder `plugin/` is one installable package for coding agents. It gives an
 agent two things:
 

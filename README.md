@@ -43,6 +43,24 @@ checkout:
 node desktop/mac/install.mjs
 ```
 
+## With an AI agent
+
+Paste this into your coding agent. On a Mac, step 4 installs a LaunchAgent that
+keeps DesignLayer running.
+
+```text
+Set up DesignLayer for me. It is a visual editor that runs beside my app's dev server. My app never imports it: do not add it to this project's package.json.
+
+1. If ~/design-layer does not exist: git clone https://github.com/phil8-li/design-layer.git ~/design-layer, then run npm install in it. It needs Node 20.9 or later.
+2. Add DesignLayer to your own MCP settings: a remote (HTTP) server named designlayer at http://127.0.0.1:5747/mcp. Never add it as a local (stdio) command. If you cannot change your own settings, tell me the exact step.
+3. Add this line to my project instructions file (AGENTS.md, CLAUDE.md or the like): "For DesignLayer work, follow ~/design-layer/plugin/skills/designlayer/SKILL.md."
+4. On a Mac with Google Chrome, run node ~/design-layer/desktop/mac/install.mjs. It installs a LaunchAgent that starts DesignLayer at login and keeps it running, and a DesignLayer app for the Dock. Anywhere else, tell me to run npx designlayer in ~/design-layer.
+5. Do not wait for DesignLayer's tools (wait_for_change, open_design_layer and the rest). They answer only while an app is open in DesignLayer, and some agents need a restart to see them. Tell me: "DesignLayer is set up. Pick this app on its start screen, change anything, and press Send to agent."
+```
+
+To get design options for a page, ask your agent: "add DesignLayer design
+options for this". They show in the **Design options** tab.
+
 ## See it
 
 | Leave notes for your agent | Use your own tokens |
@@ -59,9 +77,10 @@ The editor serves MCP at `http://127.0.0.1:5747/mcp`. Add it as a **remote** ser
 claude mcp add --transport http designlayer http://127.0.0.1:5747/mcp
 ```
 
-Then tell your agent: *"Work the DesignLayer loop: `wait_for_change`, apply it,
-`resolve_change`, repeat."* Pressing **Send to agent** in the editor hands it the
-next batch. Details: [docs/agent-handoff.md](docs/agent-handoff.md).
+Then point your agent at the skill, `plugin/skills/designlayer/SKILL.md`, or
+install the [agent plugin](docs/agent-plugin.md): the skill teaches your agent
+the loop, and pressing **Send to agent** hands it the next batch. Details:
+[docs/agent-handoff.md](docs/agent-handoff.md).
 
 DesignLayer is also an MCP App. In an agent that shows MCP apps, such as
 Antigravity, ask it to open DesignLayer or choose it in the side panel: the
