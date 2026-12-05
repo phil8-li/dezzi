@@ -93,6 +93,18 @@ export function isChrome(node: EventTarget | null): boolean {
 }
 
 /**
+ * Lets go of focus left on a chrome control, as a press on the page would
+ * have done had the editor not cancelled it (`canvas/index.ts` says why).
+ * Only chrome focus goes: the app's own field keeps its caret.
+ */
+export function releaseChromeFocus(): void {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement || active instanceof SVGElement)) return
+  if (active === document.body || !isChrome(active)) return
+  active.blur()
+}
+
+/**
  * True when the element is part of the app under edit (not chrome).
  *
  * `Element`, not `HTMLElement`: every lucide icon is an `SVGElement`, and under

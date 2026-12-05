@@ -468,8 +468,8 @@ let sequence = 0
 
 /**
  * The canvas width as the app lays out at it now, or nothing when it reads as
- * zero. The same reader as `journal.ts`'s for edits, so a note and an edit
- * made side by side record one width.
+ * zero. `journal.ts` stamps edits through it too, so a note and an edit made
+ * side by side record one width.
  */
 export function pageWidthNow(): { pageWidth?: number } {
   try {

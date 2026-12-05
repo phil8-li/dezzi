@@ -16,7 +16,7 @@
  * it does take it, it takes all of it.
  */
 
-import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome } from "../core/dom"
+import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
 import { installChromeFocusShield } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
@@ -511,20 +511,6 @@ let busy = (): boolean => false
  */
 export function notesBusy(): boolean {
   return busy()
-}
-
-/**
- * Lets go of focus a mouse click left on a chrome control, as the Inspect
- * canvas does on a press (`releaseChromeFocus` in `canvas/index.ts`, where the
- * reason is written). The vendor cancels the press, and with it the focus
- * move, so after a click on the Notes button Space still pressed that button.
- * Only chrome focus goes: the app's own field keeps its caret.
- */
-function releaseChromeFocus(): void {
-  const active = document.activeElement
-  if (!(active instanceof HTMLElement || active instanceof SVGElement)) return
-  if (active === document.body || !isChrome(active)) return
-  active.blur()
 }
 
 export function installAnnotations(context: EditorContext): void {
@@ -2068,6 +2054,8 @@ export function installAnnotations(context: EditorContext): void {
     // One gesture at a time: a second finger or a pen beside the mouse is ignored.
     if (pending && pointer !== null && event.pointerId !== pointer) return
     // An open composer keeps its caret: a press on empty page leaves it open.
+    // As the Inspect canvas does: the vendor cancels the press and its focus
+    // move, so after a click on the Notes button Space still pressed it.
     if (!composer && !isChrome(event.target)) releaseChromeFocus()
 
     originX = event.clientX

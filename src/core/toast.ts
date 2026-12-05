@@ -97,8 +97,9 @@ type View = typeof import("./toaster-view")
 export type ToastKind = "info" | "error"
 
 /**
- * One button on a toast: taking the action back, or opening the surface that
- * owns the thing the toast is about.
+ * One button on a toast: taking the action back, opening the surface that
+ * owns the thing the toast is about, or copying what the toast just copied in
+ * another form (the MCP address toast's Copy prompt, the one case so far).
  *
  * Deliberately a single optional action rather than a general options bag. A
  * toast in this chrome is a statement about something that already happened.
@@ -106,8 +107,9 @@ export type ToastKind = "info" | "error"
  * the surface that owns the thing, which is the standing rule `css/lint.ts`
  * records. So the second kind of action only opens that surface (the app
  * chooser's "Open" lands on its ready row, where the real choice is made).
- * Keeping the shape this narrow is what stops the toast layer growing into a
- * second, worse dialog.
+ * The third kind is no precedent for a fourth: it repeats the toast's own
+ * act. Keeping the shape this narrow is what stops the toast layer growing
+ * into a second, worse dialog.
  */
 export interface ToastAction {
   label: string

@@ -279,5 +279,19 @@ await check("the chrome focus guard forces focus through the helper", async () =
   assert.doesNotMatch(source, /focusable\?\.focus\(/, "the guard went back to a bare focus() call")
 })
 
+/*
+ * A press on the page lets go of chrome focus in Inspect and in Notes alike.
+ * Two private copies of that blur drift apart, so there is one, in core/dom.
+ */
+await check("one releaseChromeFocus, in core/dom, serves the Inspect and the Notes press", async () => {
+  const read = (file) => fs.readFile(path.join(PACKAGE_DIR, file), "utf8")
+  assert.match(await read("src/core/dom.ts"), /export function releaseChromeFocus\(/)
+  for (const file of ["src/canvas/index.ts", "src/annotations/canvas.ts"]) {
+    const source = await read(file)
+    assert.match(source, /import \{[^}]*\breleaseChromeFocus\b[^}]*\} from "\.\.\/core\/dom"/, `${file} does not take it from core/dom`)
+    assert.doesNotMatch(source, /(function|const) releaseChromeFocus\b/, `${file} keeps a copy of its own`)
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

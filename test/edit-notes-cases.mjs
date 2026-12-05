@@ -14,6 +14,8 @@
  */
 
 import assert from "node:assert/strict"
+import nodeFs from "node:fs"
+import nodePath from "node:path"
 import { JSDOM } from "jsdom"
 
 import { PACKAGE_DIR as PACKAGE } from "./host.mjs"
@@ -744,6 +746,14 @@ await check("a note stored before the width was recorded gets no width line", as
   host.updateAnnotation(note.id, { pageWidth: undefined })
   assert.ok(!host.buildAnnotationBrief().includes("Made at"))
   freshNotes(host)
+})
+
+await check("notes and edits read the page width through one pageWidthNow, in the annotation store", async () => {
+  const read = (file) => nodeFs.readFileSync(nodePath.join(PACKAGE, file), "utf8")
+  assert.match(read("src/annotations/store.ts"), /export function pageWidthNow\(/)
+  const journal = read("src/annotations/journal.ts")
+  assert.match(journal, /import \{[^}]*\bpageWidthNow\b[^}]*\} from "\.\/store"/, "the edit journal does not take the store's reader")
+  assert.doesNotMatch(journal, /function pageWidthNow\b/, "the edit journal keeps a width reader of its own")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
