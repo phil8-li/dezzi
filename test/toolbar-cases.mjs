@@ -743,7 +743,6 @@ check("each control wears the mark it was chosen for", () => {
    * of them at 12px, which the native lattice may not land on.
    */
   assert.equal(worn("Hide editor"), glyph("ToolClose"))
-  assert.notEqual(worn("Hide editor"), glyph("Minimize"), "the converging arrows are back")
   /*
    * The glyph shows what pressing OFFERS, not the state you are standing in:
    * in the dark it holds out a sun, in the light a moon. That is the convention

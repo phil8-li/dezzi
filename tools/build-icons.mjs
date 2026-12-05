@@ -98,7 +98,6 @@ const MAP = {
   ToolClose: legacy,
   Sun: legacy,
   Moon: legacy,
-  Minimize: { from: "corners-in", scale: 1.2 },
 
   // Panels and rows.
   Search: "magnifying-glass",
@@ -120,7 +119,6 @@ const MAP = {
   Send: "paper-plane-tilt",
   Trash: legacy,
   Code: { from: "code", scale: 0.9 },
-  Sparkles: "sparkle",
   Play: "play",
   ExternalLink: legacy,
   Pencil: "pencil-simple",
@@ -157,7 +155,6 @@ const MAP = {
   ArrowDown: "arrow-down",
   ArrowRight: "arrow-right",
   ArrowUpToLine: "arrow-line-up",
-  ArrowDownToLine: "arrow-line-down",
 
   // Text alignment: the rag, then the block against its box.
   TextAlignLeft: "text-align-left",
@@ -173,7 +170,6 @@ const MAP = {
   FlowNone: "shapes",
   FlowHorizontal: "columns",
   FlowVertical: "rows",
-  FlowWrap: "squares-four",
   GapColumn: { from: "split-horizontal", scale: 0.86 },
   GapRow: { from: "split-vertical", scale: 0.86 },
   Opacity: { from: "drop-half", scale: 0.86 },
@@ -244,7 +240,6 @@ const MAP = {
   },
 
   // Not drawn by the chrome today; kept so a name never disappears under a caller.
-  Ban: "prohibit",
   WrapText: "arrow-u-down-left",
   Constrain: "link-simple",
   // The 3x3 alignment pad's cells.
