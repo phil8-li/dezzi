@@ -317,6 +317,11 @@ const SCALARS: Record<
   "margin-right": { prefix: "mr", related: ["m", "mx"] },
   "margin-bottom": { prefix: "mb", related: ["m", "my"] },
   "margin-left": { prefix: "ml", related: ["m", "mx"] },
+  // An absolute element's offsets, the Design tab's Position row.
+  top: { prefix: "top", related: ["inset", "inset-y"] },
+  right: { prefix: "right", related: ["inset", "inset-x"] },
+  bottom: { prefix: "bottom", related: ["inset", "inset-y"] },
+  left: { prefix: "left", related: ["inset", "inset-x"] },
   width: { prefix: "w" },
   height: { prefix: "h" },
   "min-width": { prefix: "min-w" },

@@ -16,8 +16,8 @@
  *    backwards is invisible until someone selects inside a column;
  *  - a selection spanning two parents is refused with a sentence rather than
  *    with six buttons that would write something other than what they draw;
- *  - Position reads "Mixed" where the picks differ, and rotation and flips act
- *    on every selected element as one step.
+ *  - there is no X and Y readout, and rotation and flips act on every selected
+ *    element as one step.
  *
  * The strip itself is asserted against the single-selection one it replaces:
  * same six marks, same order, a different `aria-label` so `position-cases.mjs`
@@ -129,7 +129,10 @@ const ROW = { display: "flex", flexDirection: "row" }
  * share a layout" case. `real` swaps the recording stub for the actual writer,
  * so the undo case exercises the timeline rather than a fake of it.
  */
-function scene({ count = 3, parent: parentLayout = ROW, split = false, real = false } = {}) {
+let scenes = 0
+
+function scene({ count = 3, parent: parentLayout = ROW, split = false, real = false, tag = "button" } = {}) {
+  scenes += 1
   inspector.forgetSiblings()
   history.resetHistory()
   window.document.body.replaceChildren()
@@ -160,7 +163,7 @@ function scene({ count = 3, parent: parentLayout = ROW, split = false, real = fa
 
   const elements = []
   for (let index = 0; index < count; index += 1) {
-    const element = window.document.createElement("button")
+    const element = window.document.createElement(tag)
     const host = split && index === count - 1 ? other : parent
     host.append(element)
     elements.push(element)
@@ -177,7 +180,8 @@ function scene({ count = 3, parent: parentLayout = ROW, split = false, real = fa
     tagName: "button",
     componentName: "Card",
     source: { filePath: PAGE, lineNumber: 12 + index * 2, columnNumber: 4, componentName: "Card" },
-    key: `card-${index}`,
+    // Unique per scene: Rotation remembers the selection it last showed for.
+    key: `card-${scenes}-${index}`,
   }))
 
   const sent = []
@@ -227,12 +231,13 @@ function scene({ count = 3, parent: parentLayout = ROW, split = false, real = fa
       node = inspector.positionSection(context)
       return api
     },
+    // A section with no row is not drawn at all, so every lookup allows a null node.
     button: (label) =>
-      node.querySelector(`[aria-label="${label}"]`) ??
-      Array.from(node.querySelectorAll("button")).find((entry) => entry.textContent === label) ??
+      node?.querySelector(`[aria-label="${label}"]`) ??
+      Array.from(node?.querySelectorAll("button") ?? []).find((entry) => entry.textContent === label) ??
       null,
-    strip: (label) => node.querySelector(`[role="toolbar"][aria-label="${label}"]`),
-    text: () => node.textContent,
+    strip: (label) => node?.querySelector(`[role="toolbar"][aria-label="${label}"]`) ?? null,
+    text: () => node?.textContent ?? "",
     node: () => node,
     press(label) {
       const button = api.button(label)
@@ -315,21 +320,15 @@ check("a column parent distributes vertically, and a spread parent shows it", ()
   assert.equal(scene().button("Distribute horizontally").getAttribute("aria-pressed"), "false")
 })
 
-check("X and Y read Mixed when the picks sit apart, and W and H are Layout's", () => {
-  const view = scene()
+check("two picks show no X and Y row", () => {
+  const view = scene({ count: 2 })
   view.elements.forEach((element, index) => {
     element.getBoundingClientRect = () => ({ x: index * 50, y: 20, width: 40, height: 40 })
   })
   view.render()
-  const row = view.node().querySelector('[data-de-row="position.xy"]')
-  assert.deepEqual(
-    Array.from(row.querySelectorAll(".de-field-label"), (node) => node.textContent),
-    ["X", "Y"]
-  )
-  assert.deepEqual(
-    Array.from(row.querySelectorAll(".de-field-value"), (node) => node.textContent),
-    ["Mixed", "20"]
-  )
+  assert.equal(view.node().querySelector('[data-de-row="position.xy"]'), null, "the viewport readout is back")
+  assert.equal(view.node().querySelector('[data-de-row="position.offsets"]'), null, "two flex children got offsets")
+  assert.doesNotMatch(view.text(), /Mixed/)
 })
 
 /* ---------- the cross axis: one write per element ---------- */
@@ -431,7 +430,7 @@ check("a selection spanning two parents draws a sentence and no strip", () => {
 check("a shared parent that is neither flex nor grid draws no row", () => {
   const view = scene({ parent: { display: "block" } })
   assert.equal(view.strip("Align selection"), null)
-  assert.equal(view.node().querySelector('[data-de-row="position.align"]'), null, "a dead align row is still drawn")
+  assert.equal(view.node()?.querySelector('[data-de-row="position.align"]') ?? null, null, "a dead align row is still drawn")
   assert.equal(view.button("Make parent auto layout"), null)
   assert.equal(view.button("Align top"), null)
 })
@@ -522,7 +521,7 @@ console.log("\nRotation across a selection")
 const rotationField = (view) => view.node().querySelector('[data-de-field="position.rotation"]')
 
 check("differing angles read Mixed, matching ones read the angle", () => {
-  const view = scene()
+  const view = scene({ tag: "img" })
   extras.set(view.elements[1], { rotate: "45deg" })
   view.render()
   assert.equal(rotationField(view).value, "")
@@ -533,7 +532,7 @@ check("differing angles read Mixed, matching ones read the angle", () => {
 })
 
 check("a typed angle rotates every selected element in one batch", () => {
-  const view = scene({ count: 3 })
+  const view = scene({ count: 3, tag: "img" })
   const input = rotationField(view)
   input.value = "15"
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
@@ -546,7 +545,7 @@ check("a typed angle rotates every selected element in one batch", () => {
 })
 
 check("rotate 90° right turns each element from its own angle", () => {
-  const view = scene({ count: 2 })
+  const view = scene({ count: 2, tag: "img" })
   extras.set(view.elements[1], { rotate: "30deg" })
   view.render().press("Rotate 90° right")
   assert.deepEqual(
@@ -556,7 +555,7 @@ check("rotate 90° right turns each element from its own angle", () => {
 })
 
 check("a flip is pressed only when every pick is mirrored, and flips them all", () => {
-  const view = scene({ count: 2 })
+  const view = scene({ count: 2, tag: "img" })
   extras.set(view.elements[0], { scale: "-1 1" })
   view.render()
   assert.equal(view.button("Flip horizontal").getAttribute("aria-pressed"), "false")
@@ -565,7 +564,7 @@ check("a flip is pressed only when every pick is mirrored, and flips them all", 
 })
 
 check("a real writer records a selection's rotation as one undo step", () => {
-  const view = scene({ count: 3, real: true })
+  const view = scene({ count: 3, real: true, tag: "img" })
   const input = rotationField(view)
   input.value = "20"
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))

@@ -7,16 +7,18 @@
  * behind: a canvas resize of an element with a width transition (the release
  * repainted on the first frame of the tween and read 331 for a box that came
  * to rest at 380), the app resizing its own panel in interactive mode, a
- * window resize, a scroll under the X and Y readouts.
+ * window resize.
  *
  * The signals: a `ResizeObserver` and a `MutationObserver` (`style`, `class`)
  * on the selected elements, which cover every resize and every inline write
- * the app or a gesture makes; scroll and window resize, for the readouts; and
- * a slow poll as the backstop for a box that moves without changing size, such
- * as a sibling growing above it. A signal only asks for a check on the next
- * frame, so a burst of them costs one. The check compares what the panel would
- * show with what it showed and repaints only when they differ, so a box that
- * did not change is never a rebuild.
+ * the app or a gesture makes; window resize; and a slow poll as the backstop
+ * for a change with no event, such as an absolute box's offsets moving when
+ * its containing block grows. Page scroll is not a signal: nothing the tab
+ * shows depends on where the page is scrolled, so it repaints nothing. A
+ * signal only asks for a check on the next frame, so a burst of them costs
+ * one. The check compares what the panel would show with what it showed and
+ * repaints only when they differ, so a box that did not change is never a
+ * rebuild.
  *
  * Held while the person is working in the panel: a field with typed text not
  * yet committed, a scrub, a press, an open popup. A rebuild then would throw
@@ -38,14 +40,10 @@
  *   any       --track([])-->         idle
  */
 
-import { isChrome } from "../../core/dom"
-
 /** A marquee over a page can pick hundreds; the panel shows the set as one "Mixed". */
 const MAX_TRACKED = 50
 /** The backstop's period: what it catches has no event, so it can be a beat late. */
 const POLL_MS = 500
-/** A scroll repaints once it settles: a rebuild per scroll frame would cost the app its scroll. */
-const SCROLL_SETTLE_MS = 120
 /**
  * The closest two follow repaints come. A box that changes every frame — a
  * handle drag, a tween, an animation — rebuilt the whole tab every frame and
@@ -63,8 +61,10 @@ export interface Follow {
 
 /**
  * What the panel shows that layout or the app can change behind its back: each
- * element's box, rounded as the fields round it, and the two attributes its
- * sizing modes and every computed value are read from.
+ * element's size, rounded as the fields round it, an absolutely positioned
+ * element's place in its containing block (its offsets), and the two
+ * attributes its sizing modes and every computed value are read from. None of
+ * it moves when the page scrolls.
  */
 function describeGeometry(elements: readonly Element[]): string {
   let text = ""
@@ -74,7 +74,10 @@ function describeGeometry(elements: readonly Element[]): string {
       continue
     }
     const box = element.getBoundingClientRect()
-    text += `${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.width)},${Math.round(box.height)}`
+    text += `${Math.round(box.width)},${Math.round(box.height)}`
+    if (element instanceof HTMLElement && getComputedStyle(element).position === "absolute") {
+      text += `@${element.offsetLeft},${element.offsetTop}`
+    }
     text += `|${element.getAttribute("style") ?? ""}|${element.getAttribute("class") ?? ""};`
   }
   return text
@@ -100,7 +103,6 @@ export function followSelection(options: {
   let tracked: Element[] = []
   let shown = ""
   let frame = 0
-  let settle = 0
   let poll = 0
   let pressed = false
   let painted = 0
@@ -150,16 +152,6 @@ export function followSelection(options: {
   const mutated = typeof MutationObserver === "function" ? new MutationObserver(soon) : null
 
   window.addEventListener("resize", soon)
-  window.addEventListener(
-    "scroll",
-    (event) => {
-      // The panels' own scrolling moves nothing in the app.
-      if (tracked.length === 0 || isChrome(event.target)) return
-      window.clearTimeout(settle)
-      settle = window.setTimeout(soon, SCROLL_SETTLE_MS)
-    },
-    { capture: true, passive: true }
-  )
   window.addEventListener(
     "pointerdown",
     (event) => {

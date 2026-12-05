@@ -155,6 +155,15 @@ await check("a child's own alignment reads as its place in its parent or its gri
   )
 })
 
+// The Position row edits an absolute element's own offsets.
+await check("a right offset edit says Change the right offset to 12px (was -8px)", () => {
+  const record = edit("right", "-8px", "12px", { className: "absolute -right-2 top-0" })
+  assert.equal(ui.editNoteText(record), "Change the right offset to 12px (was -8px)")
+  const lines = ui.editInstructions(record)
+  assert.ok(lines.some((line) => line.includes("right-[12px]")), lines.join("\n"))
+  assert.ok(lines.some((line) => line.includes("-right-2")), `the old class is not named:\n${lines.join("\n")}`)
+})
+
 await check("a long text is cut in the sentence, never in the instructions", () => {
   const long = "Plans scale with your team, from a single seat to the whole company, with no surprises"
   const record = edit("text", "Short", long)

@@ -11,8 +11,8 @@
  *    exactly the case nobody clicks;
  *  - a parent that is neither flex nor grid draws no row at all;
  *  - Arrange is not a row here: the keys and the canvas menu keep it;
- *  - X and Y stay a readout. The moment X becomes an `<input>` it is
- *    promising a write there is no property to make;
+ *  - there is no X and Y: only an absolute element gets a Position row, and
+ *    it edits the two insets the element is anchored by;
  *  - rotation and flips write `rotate` and `scale` on the element, never
  *    `transform`, and the angle a transform already carries is counted.
  *
@@ -104,6 +104,7 @@ const inspector = await import(
 /* ---------- fixture ---------- */
 
 const PAGE = "/app/page.tsx"
+let scenes = 0
 
 /**
  * One selected element inside one parent, plus the stubs the section reads it
@@ -116,12 +117,15 @@ function scene({
   parentLine = 5,
   source = true,
   transforms = {},
+  tag = "button",
 } = {}) {
   inspector.forgetSiblings()
   window.document.body.replaceChildren()
 
   const parent = window.document.createElement("div")
-  const element = window.document.createElement("button")
+  const element = tag === "svg"
+    ? window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    : window.document.createElement(tag)
   parent.append(element)
   window.document.body.append(parent)
   layouts.set(parent, {
@@ -184,7 +188,8 @@ function scene({
       tagName: "button",
       componentName: "Card",
       source: source ? { filePath: PAGE, lineNumber: line, columnNumber: 4, componentName: "Card" } : null,
-      key: "card",
+      // One key per scene: Rotation remembers the selection it last showed for.
+      key: `card-${(scenes += 1)}`,
     },
     computed: getComputedStyle(element),
     invalidate: () => {
@@ -208,14 +213,15 @@ function scene({
     },
     // By its accessible name: the icon strips label themselves, the plain
     // buttons name themselves in their own text.
+    // A section with no row is not drawn at all, so every lookup allows a null node.
     button: (label) =>
-      node.querySelector(`[aria-label="${label}"]`) ??
-      Array.from(node.querySelectorAll("button")).find((button) => button.textContent === label) ??
+      node?.querySelector(`[aria-label="${label}"]`) ??
+      Array.from(node?.querySelectorAll("button") ?? []).find((button) => button.textContent === label) ??
       null,
-    strip: (label) => node.querySelector(`[role="toolbar"][aria-label="${label}"]`),
-    row: (id) => node.querySelector(`[data-de-row="${id}"]`),
-    rotation: () => node.querySelector('[data-de-field="position.rotation"]'),
-    text: () => node.textContent,
+    strip: (label) => node?.querySelector(`[role="toolbar"][aria-label="${label}"]`) ?? null,
+    row: (id) => node?.querySelector(`[data-de-row="${id}"]`) ?? null,
+    rotation: () => node?.querySelector('[data-de-field="position.rotation"]') ?? null,
+    text: () => node?.textContent ?? "",
     node: () => node,
     press(label) {
       const button = api.button(label)
@@ -597,29 +603,105 @@ check("two callers on one parent both hear the answer, from one request", () => 
 
 console.log("\nPosition")
 
-check("X and Y are present and read-only, and W and H have moved to Layout", () => {
-  const view = scene()
-  const row = view.row("position.xy")
+/*
+ * X and Y were a readout of the viewport box: no property behind them on an
+ * element in normal flow, and a new number on every scroll. Only an absolutely
+ * positioned element has a place of its own, and the row edits exactly that.
+ */
+check("a static paragraph in a block parent gets no Position section", () => {
+  for (const position of ["static", "relative", "sticky", "fixed"]) {
+    const view = scene({ tag: "p", parent: { display: "block" }, transforms: { position } })
+    assert.equal(view.node(), null, `a ${position} paragraph drew a Position section`)
+  }
+})
+
+const badge = (inline = {}, computed = {}) => {
+  const view = scene({
+    tag: "span",
+    parent: { display: "block" },
+    transforms: { position: "absolute", top: "-8px", right: "-8px", left: "300px", bottom: "40px", ...computed },
+  })
+  Object.assign(view.element.style, inline)
+  return view.render()
+}
+const offsetLetters = (view) =>
+  Array.from(view.row("position.offsets").querySelectorAll(".de-field-label"), (node) => node.textContent)
+
+check("an absolute badge with right and top inline shows R and T", () => {
+  const view = badge({ right: "-8px", top: "-8px" })
+  const row = view.row("position.offsets")
   assert.ok(row, "there is no Position row")
   assert.equal(row.querySelector(".de-prow-caption").textContent, "Position")
-  assert.deepEqual(
-    Array.from(row.querySelectorAll(".de-field-label"), (node) => node.textContent),
-    ["X", "Y"]
-  )
-  assert.equal(row.querySelectorAll("input").length, 0, "the readout grew a field")
-  assert.equal(row.querySelectorAll(".de-field-value").length, 2)
-  const letters = Array.from(view.node().querySelectorAll(".de-field-label"), (node) => node.textContent)
-  assert.equal(letters.includes("W"), false, "W is still drawn in Position")
-  assert.equal(letters.includes("H"), false, "H is still drawn in Position")
-  assert.doesNotMatch(view.text(), /Size/)
+  assert.deepEqual(offsetLetters(view), ["R", "T"])
+  assert.equal(view.node().querySelector('[data-de-field="position.right"]').value, "-8")
+  assert.equal(view.node().querySelector('[data-de-field="position.top"]').value, "-8")
+  assert.equal(view.node().querySelector('[data-de-field="position.right"]').getAttribute("aria-label"), "Right offset")
+  assert.equal(view.row("position.xy"), null, "the X/Y readout is still drawn")
+  // A utility class anchors the same way as an inline value.
+  const classed = badge()
+  classed.element.className = "absolute -right-2 bottom-4"
+  assert.deepEqual(offsetLetters(classed.render()), ["R", "B"])
+  // Both sides set (an inset-0 overlay): left and top.
+  const overlay = badge()
+  overlay.element.className = "inset-0"
+  assert.deepEqual(offsetLetters(overlay.render()), ["L", "T"])
+})
+
+check("with nothing authored the nearer edges are chosen", () => {
+  const view = badge()
+  const box = { offsetLeft: 300, offsetTop: 10, offsetWidth: 44, offsetHeight: 20 }
+  for (const [key, value] of Object.entries(box)) Object.defineProperty(view.element, key, { configurable: true, value })
+  Object.defineProperty(view.element, "offsetParent", { configurable: true, value: view.parent })
+  Object.defineProperty(view.parent, "clientWidth", { configurable: true, value: 360 })
+  Object.defineProperty(view.parent, "clientHeight", { configurable: true, value: 200 })
+  assert.deepEqual(offsetLetters(view.render()), ["R", "T"])
+  Object.defineProperty(view.element, "offsetLeft", { configurable: true, value: 20 })
+  Object.defineProperty(view.element, "offsetTop", { configurable: true, value: 170 })
+  assert.deepEqual(offsetLetters(view.render()), ["L", "B"])
+})
+
+check("typing 12 in R writes right: 12px and nothing else", () => {
+  const view = badge({ right: "-8px", top: "-8px" })
+  const input = view.node().querySelector('[data-de-field="position.right"]')
+  input.value = "12"
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  assert.equal(view.writes.length, 1)
+  assert.equal(lastWrite(view).target, view.element)
+  assert.deepEqual(lastWrite(view).styles, [{ property: "right", value: "12px" }])
+  assert.equal(lastWrite(view).summary, "Set right offset")
+  // Negative values are allowed: a badge hangs off its card's corner.
+  input.value = "-6"
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  assert.deepEqual(lastWrite(view).styles, [{ property: "right", value: "-6px" }])
+})
+
+check("a plain div has no Rotation row; a rotated div and an <svg> do", () => {
+  const plain = scene({ tag: "div" })
+  assert.equal(plain.row("position.rotation"), null, "a plain box drew Rotation")
+  assert.ok(scene({ tag: "div", transforms: { rotate: "45deg" } }).row("position.rotation"))
+  assert.ok(scene({ tag: "div", transforms: { scale: "-1 1" } }).row("position.rotation"), "a mirrored box lost Rotation")
+  assert.ok(scene({ tag: "svg" }).row("position.rotation"), "a vector lost Rotation")
+  assert.ok(scene({ tag: "img" }).row("position.rotation"), "an image lost Rotation")
+})
+
+check("a box set back to 0° keeps its Rotation row until the selection changes", () => {
+  const view = scene({ tag: "div", transforms: { rotate: "45deg" } })
+  layouts.get(view.element).rotate = "0deg"
+  assert.ok(view.render().row("position.rotation"), "the row vanished under the field that levelled it")
+  scene({ tag: "div" })
+  assert.equal(view.render().row("position.rotation"), null, "the row outlived a new selection")
 })
 
 check("the rows come in Figma's order", () => {
-  const captions = Array.from(scene().node().querySelectorAll(".de-prow-caption"), (node) => node.textContent)
-  assert.deepEqual(captions, ["Alignment", "Position", "Rotation"])
+  const captions = (view) => Array.from(view.node().querySelectorAll(".de-prow-caption"), (node) => node.textContent)
+  assert.deepEqual(captions(scene({ tag: "img" })), ["Alignment", "Rotation"])
+  assert.deepEqual(captions(scene({ tag: "img", transforms: { position: "absolute" } })), ["Position", "Rotation"])
 })
 
 /* ---------- rotation ---------- */
+
+// An image always has the row, so these read the row itself, not its gate.
+const turnable = (options = {}) => scene({ tag: "img", ...options })
 
 console.log("\nRotation")
 
@@ -631,7 +713,7 @@ const type = (view, value, key = "Enter", extra = {}) => {
 }
 
 check("an angle field with the angle mark, then rotate and the two flips", () => {
-  const view = scene()
+  const view = turnable()
   const row = view.row("position.rotation")
   assert.ok(row, "there is no Rotation row")
   assert.equal(row.querySelector(".de-prow-caption").textContent, "Rotation")
@@ -648,21 +730,21 @@ check("an angle field with the angle mark, then rotate and the two flips", () =>
 })
 
 check("the angle is read off computed rotate, in any unit", () => {
-  assert.equal(scene({ transforms: { rotate: "45deg" } }).rotation().value, "45")
-  assert.equal(scene({ transforms: { rotate: "0.25turn" } }).rotation().value, "90")
-  assert.equal(scene({ transforms: { rotate: "z 30deg" } }).rotation().value, "30")
-  assert.equal(scene({ transforms: { rotate: "none" } }).rotation().value, "0")
+  assert.equal(turnable({ transforms: { rotate: "45deg" } }).rotation().value, "45")
+  assert.equal(turnable({ transforms: { rotate: "0.25turn" } }).rotation().value, "90")
+  assert.equal(turnable({ transforms: { rotate: "z 30deg" } }).rotation().value, "30")
+  assert.equal(turnable({ transforms: { rotate: "none" } }).rotation().value, "0")
 })
 
 check("a transform's rotation is counted, and a commit writes only rotate's share", () => {
-  const view = scene({ transforms: { transform: "matrix(0, 1, -1, 0, 0, 0)" } })
+  const view = turnable({ transforms: { transform: "matrix(0, 1, -1, 0, 0, 0)" } })
   assert.equal(view.rotation().value, "90")
   type(view, "30")
   assert.deepEqual(lastWrite(view).styles, [{ property: "rotate", value: "-60deg" }])
 })
 
 check("Enter writes rotate on the element, never transform", () => {
-  const view = type(scene(), "30")
+  const view = type(turnable(), "30")
   assert.equal(lastWrite(view).target, view.element)
   assert.deepEqual(lastWrite(view).styles, [{ property: "rotate", value: "30deg" }])
   assert.equal(lastWrite(view).summary, "Rotate")
@@ -670,12 +752,12 @@ check("Enter writes rotate on the element, never transform", () => {
 })
 
 check("the field takes arrows, Shift steps and math", () => {
-  assert.deepEqual(lastWrite(type(scene(), "0", "ArrowUp")).styles, [{ property: "rotate", value: "1deg" }])
+  assert.deepEqual(lastWrite(type(turnable(), "0", "ArrowUp")).styles, [{ property: "rotate", value: "1deg" }])
   assert.deepEqual(
-    lastWrite(type(scene(), "0", "ArrowDown", { shiftKey: true })).styles,
+    lastWrite(type(turnable(), "0", "ArrowDown", { shiftKey: true })).styles,
     [{ property: "rotate", value: "-10deg" }]
   )
-  assert.deepEqual(lastWrite(type(scene(), "10*3")).styles, [{ property: "rotate", value: "30deg" }])
+  assert.deepEqual(lastWrite(type(turnable(), "10*3")).styles, [{ property: "rotate", value: "30deg" }])
 })
 
 /*
@@ -684,7 +766,7 @@ check("the field takes arrows, Shift steps and math", () => {
  * cannot read, never on Escape, never for reduced motion.
  */
 check("refused text shakes the field once; Escape and reduced motion do not", () => {
-  const view = scene()
+  const view = turnable()
   const input = view.rotation()
   const field = input.closest(".de-field")
   input.value = "abc"
@@ -737,24 +819,24 @@ check("the shake moves only transform and plays once", () => {
 })
 
 check("angles fold into -180..180, the range the field shows", () => {
-  assert.deepEqual(lastWrite(type(scene(), "270")).styles, [{ property: "rotate", value: "-90deg" }])
-  assert.equal(scene({ transforms: { rotate: "540deg" } }).rotation().value, "180")
+  assert.deepEqual(lastWrite(type(turnable(), "270")).styles, [{ property: "rotate", value: "-90deg" }])
+  assert.equal(turnable({ transforms: { rotate: "540deg" } }).rotation().value, "180")
 })
 
 check("Rotate 90° right adds a quarter turn clockwise", () => {
-  const view = scene().press("Rotate 90° right")
+  const view = turnable().press("Rotate 90° right")
   assert.deepEqual(lastWrite(view).styles, [{ property: "rotate", value: "90deg" }])
   assert.equal(lastWrite(view).target, view.element)
-  const late = scene({ transforms: { rotate: "135deg" } }).press("Rotate 90° right")
+  const late = turnable({ transforms: { rotate: "135deg" } }).press("Rotate 90° right")
   assert.deepEqual(lastWrite(late).styles, [{ property: "rotate", value: "-135deg" }])
 })
 
 check("Flip horizontal mirrors the x scale, and pressing it again mirrors it back", () => {
-  const view = scene()
+  const view = turnable()
   assert.equal(view.button("Flip horizontal").getAttribute("aria-pressed"), "false")
   view.press("Flip horizontal")
   assert.deepEqual(lastWrite(view).styles, [{ property: "scale", value: "-1 1" }])
-  const flipped = scene({ transforms: { scale: "-1 1" } })
+  const flipped = turnable({ transforms: { scale: "-1 1" } })
   assert.equal(flipped.button("Flip horizontal").getAttribute("aria-pressed"), "true")
   assert.equal(flipped.button("Flip vertical").getAttribute("aria-pressed"), "false")
   flipped.press("Flip horizontal")
@@ -762,9 +844,9 @@ check("Flip horizontal mirrors the x scale, and pressing it again mirrors it bac
 })
 
 check("the two flips combine, and keep a scale the element already had", () => {
-  const both = scene({ transforms: { scale: "-1 1" } }).press("Flip vertical")
+  const both = turnable({ transforms: { scale: "-1 1" } }).press("Flip vertical")
   assert.deepEqual(lastWrite(both).styles, [{ property: "scale", value: "-1 -1" }])
-  const sized = scene({ transforms: { scale: "2" } }).press("Flip vertical")
+  const sized = turnable({ transforms: { scale: "2" } }).press("Flip vertical")
   assert.deepEqual(lastWrite(sized).styles, [{ property: "scale", value: "2 -2" }])
 })
 

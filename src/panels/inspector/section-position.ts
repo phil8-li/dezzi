@@ -1,7 +1,9 @@
 /**
- * Position — Figma's rows, in Figma's order: Alignment, Position, Rotation.
+ * Position — Figma's rows, in Figma's order: Alignment, Position, Rotation,
+ * each only where CSS has something behind it. With no row the section is not
+ * drawn, so a paragraph in normal flow shows no Position at all.
  *
- * Every row is a `propRow`, so the align triples, the X/Y readouts, the angle
+ * Every row is a `propRow`, so the align triples, the offset fields, the angle
  * field and the flip triple stand on the same `1fr 1fr 24px` grid as the rest
  * of the panel, and distribute lands in the action column the other sections'
  * toggles use.
@@ -12,20 +14,27 @@
  * no CSS of its own, so it lives on the keys (⌥⌘] ⌘] ⌘[ ⌥⌘[), the canvas menu
  * and a drag in Layers, all through `core/arrange.ts`.
  *
- * X and Y are a READOUT, not fields. They come from the viewport box, which is
- * an outcome of layout rather than an input to it: there is no property to
- * write them back to on a statically positioned element. W and H moved to the
- * Layout section, which owns the box's sizing, as Figma's Dimensions row does.
+ * No X and Y. They were a readout of the viewport box, which changes on every
+ * scroll and has no property behind it on an element in normal flow. Only an
+ * absolutely positioned element has a place of its own, its `left` / `right` /
+ * `top` / `bottom`, and the Position row edits exactly those, on the sides it
+ * is anchored by. W and H live in the Layout section, which owns the box's
+ * sizing, as Figma's Dimensions row does. The rulers mark the selection's
+ * extent on the page.
  *
  * Rotation and flips write the CSS `rotate` and `scale` properties rather than
  * `transform`, so they never fight a transform the app or a drag already set.
+ * The row shows where it means something: an element already turned or
+ * mirrored, and images and vectors, which are turned as objects.
  */
 
 import { el, round } from "../../core/dom"
 import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
+import { baseUtility } from "../../core/tailwind"
 import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
 import type { Selection } from "../../core/types"
+import { layerKindOf } from "../layers"
 import { actionGroup, numberField, propRow, section, trailingToggle } from "./field"
 import {
   multiAlignment,
@@ -36,7 +45,7 @@ import {
   type Place,
 } from "./section-align"
 import type { InspectorSection, SectionContext } from "./index"
-import { MIXED } from "./multi"
+import { MIXED, computedOf, mixedNumber, sectionWriters } from "./multi"
 
 /** One size for every mark in the section, the `action` rung the toolbar uses. */
 const GLYPH = tokens.icon.action
@@ -199,28 +208,74 @@ function multiAlignRow(
 
 /* ---------- position ---------- */
 
-function readout(label: string, value: string): HTMLElement {
-  return el("div", { class: "de-field" }, [
-    // The shared label is a scrub handle (`cursor: ew-resize`), which would
-    // promise a drag a readout cannot honor.
-    el("span", { class: "de-field-label", style: "cursor:default", title: label }, [label]),
-    el("span", { class: "de-field-value" }, [value]),
-  ])
+type Side = "left" | "right" | "top" | "bottom"
+
+const SIDE_WORDS: Record<Side, { letter: string; title: string }> = {
+  left: { letter: "L", title: "Left offset" },
+  right: { letter: "R", title: "Right offset" },
+  top: { letter: "T", title: "Top offset" },
+  bottom: { letter: "B", title: "Bottom offset" },
 }
 
-/** One number for the whole selection, or "Mixed" when they differ. */
-function shared(values: number[]): string {
-  const rounded = values.map((value) => round(value, 0))
-  return rounded.every((value) => value === rounded[0]) ? String(rounded[0]) : MIXED
+/** The Tailwind utilities that set a side: its own, the axis inset and `inset-*`. */
+const SIDE_CLASS: Record<Side, RegExp> = {
+  left: /^(?:left|inset-x|inset(?!-[xy]-))-(?!auto$)/,
+  right: /^(?:right|inset-x|inset(?!-[xy]-))-(?!auto$)/,
+  top: /^(?:top|inset-y|inset(?!-[xy]-))-(?!auto$)/,
+  bottom: /^(?:bottom|inset-y|inset(?!-[xy]-))-(?!auto$)/,
 }
 
-function positionRow(picked: Selection[]): HTMLElement {
-  const boxes = picked.map((entry) => entry.element.getBoundingClientRect())
-  return propRow({
-    caption: "Position",
-    cells: [readout("X", shared(boxes.map((box) => box.x))), readout("Y", shared(boxes.map((box) => box.y)))],
-    id: "position.xy",
-  })
+/** An inset the source sets, inline or as a utility class (a stylesheet rule is not seen). */
+function authored(element: Element, side: Side): boolean {
+  const inline = (element as HTMLElement).style?.getPropertyValue(side).trim() ?? ""
+  if (inline && inline !== "auto") return true
+  return Array.from(element.classList).some((name) => SIDE_CLASS[side].test(baseUtility(name)))
+}
+
+/**
+ * The side this axis is anchored by: the one the source sets, `left` / `top`
+ * when it sets both or only that one, else the nearer edge of the containing
+ * block (the start on a tie), which is what a developer would write.
+ */
+function anchoredSide(element: Element, start: Side, end: Side): Side {
+  const fromStart = authored(element, start)
+  if (authored(element, end) && !fromStart) return end
+  if (fromStart || !(element instanceof HTMLElement)) return start
+  const horizontal = start === "left"
+  const parent = element.offsetParent as HTMLElement | null
+  const room = horizontal ? parent?.clientWidth ?? window.innerWidth : parent?.clientHeight ?? window.innerHeight
+  const before = horizontal ? element.offsetLeft : element.offsetTop
+  const after = room - before - (horizontal ? element.offsetWidth : element.offsetHeight)
+  return after < before ? end : start
+}
+
+/**
+ * The Position row, for an absolutely positioned element only: its own two
+ * insets, horizontal first. `relative` and `sticky` insets are nudges and
+ * thresholds, not placement, and a `fixed` element's are rewritten against the
+ * canvas, so a preview would jump. Several elements share the row only when
+ * they are anchored by the same sides.
+ */
+function offsetsRow(context: SectionContext, picked: Selection[]): HTMLElement | null {
+  const styles = picked.map((entry) => computedOf(context, entry))
+  if (!styles.every((style) => style.position === "absolute")) return null
+  const sides = picked.map(({ element }) => [anchoredSide(element, "left", "right"), anchoredSide(element, "top", "bottom")])
+  if (sides.some(([x, y]) => x !== sides[0][0] || y !== sides[0][1])) return null
+
+  const { commit, preview } = sectionWriters(context)
+  const field = (side: Side) => {
+    const values = styles.map((style) => Math.round(Number.parseFloat(style.getPropertyValue(side)) || 0))
+    const words = SIDE_WORDS[side]
+    return numberField({
+      id: `position.${side}`,
+      label: words.letter,
+      title: words.title,
+      ...mixedNumber(values.every((value) => value === values[0]) ? values[0] : null),
+      onPreview: (value) => preview([{ property: side, value: `${round(value)}px` }]),
+      onCommit: (value) => commit([{ property: side, value: `${round(value)}px` }], `Set ${side} offset`),
+    })
+  }
+  return propRow({ caption: "Position", cells: [field(sides[0][0]), field(sides[0][1])], id: "position.offsets" })
 }
 
 /* ---------- rotation ---------- */
@@ -271,7 +326,13 @@ function scaleOf(style: CSSStyleDeclaration): [number, number] {
 
 const serializeScale = ([x, y]: [number, number]): string => (x === 1 && y === 1 ? "none" : `${x} ${y}`)
 
-function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement {
+/**
+ * The selection the Rotation row last showed for. A row set back to 0° stays
+ * until the selection changes, so the field does not vanish under the cursor.
+ */
+let rotationShownFor = ""
+
+function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement | null {
   const { computed, writer, invalidate } = context
   const styleOf = (entry: Selection) =>
     entry === context.selection ? computed : getComputedStyle(entry.element)
@@ -281,6 +342,16 @@ function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement 
   })
   const angles = states.map(({ rotation }) => normalize(rotation.own + rotation.fromTransform))
   const mixed = angles.some((angle) => angle !== angles[0])
+
+  const key = picked.map((entry) => entry.key).join("|")
+  const turned = angles.some((angle) => angle !== 0) || states.some(({ scale }) => scale[0] < 0 || scale[1] < 0)
+  const objects = picked.every(({ element }) => {
+    const kind = layerKindOf(element, false, null)
+    return kind === "image" || kind === "vector"
+  })
+  const shown = turned || objects || rotationShownFor === key
+  rotationShownFor = shown ? key : ""
+  if (!shown) return null
 
   // One step for the whole selection when the writer can batch, the same
   // contract the multi-selection align row keeps; one element is one write.
@@ -385,10 +456,7 @@ function alignmentRow(context: SectionContext): HTMLElement | null {
 
 export const positionSection: InspectorSection = (context) => {
   const picked = context.selections?.length ? context.selections : [context.selection]
-  const body = el("div", { class: "de-stack" }, [
-    alignmentRow(context),
-    positionRow(picked),
-    rotationRow(context, picked),
-  ])
-  return section("Position", body)
+  const rows = [alignmentRow(context), offsetsRow(context, picked), rotationRow(context, picked)]
+  if (rows.every((row) => row === null)) return null
+  return section("Position", el("div", { class: "de-stack" }, rows))
 }

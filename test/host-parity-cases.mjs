@@ -259,7 +259,8 @@ const angularPanel = await panelFor(ANGULAR, "text")
 // hands over every note and edit with a resolve lifecycle behind it. Two doors
 // to one agent, and the narrower one was in the panel you use for direct
 // manipulation.
-const ALWAYS = ["Position", "Layout", "Appearance", "Fill", "Stroke", "Effects", "Classes"]
+// Position is not among them: it shows only where one of its rows applies.
+const ALWAYS = ["Layout", "Appearance", "Fill", "Stroke", "Effects", "Classes"]
 
 check("the React panel draws the sections it always has", () => {
   for (const name of ALWAYS) {
@@ -279,6 +280,21 @@ await checkAsync("a plain HTML page draws the same sections, none missing", asyn
   const htmlPanel = await panelFor({ framework: "html", tailwind: false }, "text")
   for (const name of ALWAYS) {
     assert.ok(htmlPanel.sections.includes(name), `a plain HTML page is missing the ${name} section`)
+  }
+})
+
+await checkAsync("an absolute element draws Position on React, Angular and plain HTML", async () => {
+  const lede = window.document.getElementById("lede")
+  lede.setAttribute("style", "position:absolute;top:4px;right:8px")
+  try {
+    for (const host of [REACT, ANGULAR, { framework: "html", tailwind: false }]) {
+      const panel = await panelFor(host, "lede")
+      assert.ok(panel.sections.includes("Position"), `${host.framework} drew no Position for an absolute element`)
+      assert.ok(panel.controls.includes("Right offset"), `${host.framework} drew no Right offset field`)
+      assert.ok(panel.controls.includes("Top offset"), `${host.framework} drew no Top offset field`)
+    }
+  } finally {
+    lede.removeAttribute("style")
   }
 })
 
