@@ -128,6 +128,25 @@ async function load(fixture, designSystem) {
 
 const surface = await load("stocked", STOCKED)
 
+/** Two radius tokens with one value, zero-valued tokens, and a transparent colour. */
+const EDGE = {
+  ...STOCKED,
+  name: "Edge Fixture",
+  colors: [
+    { id: "color:clear", name: "Color/Clear", category: "color", values: { default: "transparent" }, cssVar: "--fx-clear" },
+  ],
+  spacing: [
+    { id: "spacing:none", name: "spacing/none", category: "spacing", values: { default: 0 }, cssVar: "--fx-space-none" },
+    { id: "spacing:md", name: "spacing/md", category: "spacing", values: { default: 16 }, cssVar: "--fx-space-md" },
+  ],
+  radii: [
+    { id: "radius:none", name: "radius/none", category: "radius", values: { default: 0 }, cssVar: "--fx-radius-none" },
+    { id: "radius:card", name: "radius/card", category: "radius", values: { default: 12 }, cssVar: "--fx-radius-card" },
+    { id: "radius:panel", name: "radius/panel", category: "radius", values: { default: 12 }, cssVar: "--fx-radius-panel" },
+  ],
+}
+const edge = await load("edge", EDGE)
+
 /** One layer per entry, all selected, the first primary, with a recording writer. */
 function scene(lib, layers) {
   window.document.body.replaceChildren()
@@ -136,6 +155,7 @@ function scene(lib, layers) {
     if (layer.text) element.textContent = layer.text
     for (let i = 0; i < (layer.children ?? 0); i += 1) element.append(window.document.createElement("span"))
     if (layer.inline) element.setAttribute("style", layer.inline)
+    if (layer.class) element.setAttribute("class", layer.class)
     fixtures.set(element, layer.style ?? {})
     element.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 100, bottom: 50, width: 100, height: 50 })
     element.dataset.index = String(index)
@@ -433,6 +453,153 @@ await check("the chip shows only when every selected layer is bound to the same 
   assert.ok(same.host.querySelector(".de-tokenbind--bound"))
   const mixed = scene(surface, [{ inline: BOUND, style: ROUNDED }, { style: ROUNDED }]).mount(surface.appearanceSection)
   assert.equal(mixed.host.querySelector(".de-tokenbind--bound"), null)
+})
+
+
+/* ---------- a value equal to a token ---------- */
+
+console.log("\nA typed-in value equal to one token")
+
+const radiusField = (view) => view.host.querySelector('[data-de-field="appearance.radius"]').closest(".de-field")
+const matchOf = (view) => radiusField(view).getAttribute("data-de-match")
+
+/** A stylesheet for one case, gone after it. */
+function withStyle(css, run) {
+  const style = window.document.createElement("style")
+  style.textContent = css
+  window.document.head.append(style)
+  try {
+    return run()
+  } finally {
+    style.remove()
+  }
+}
+
+await check("an inline number equal to one token takes the warning ink and keeps the hexagon showing", () => {
+  const view = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }]).mount(surface.appearanceSection)
+  const field = radiusField(view)
+  assert.ok(field.classList.contains("de-tokenbind--match"), "the field is not in the matches state")
+  assert.equal(field.getAttribute("data-de-match"), "radius:md")
+  assert.equal(field.querySelector("input").value, "12", "the number is no longer drawn")
+  const button = view.apply("corner-radius")
+  assert.equal(button.getAttribute("aria-label"), "Equal to Radius/md. Apply it")
+  assert.equal(button.getAttribute("title"), "Equal to Radius/md. Apply it")
+  assert.equal(button.getAttribute("aria-pressed"), null, "a match is not a binding")
+})
+
+await check("the hexagon opens the list on that token, active but not checked, and Enter binds it", () => {
+  const view = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }]).mount(surface.appearanceSection)
+  click(view.apply("corner-radius"))
+  const active = popover().querySelector('[data-active="true"]')
+  assert.equal(active.getAttribute("data-de-choice"), "radius:md", "the list did not open on the equal token")
+  assert.equal(popover().querySelector('[aria-selected="true"]'), null, "the equal token is checked as if bound")
+  key("Enter")
+  assert.deepEqual(view.calls.at(-1).writes, [{ property: "border-radius", value: "var(--fx-radius-md, 12px)" }])
+})
+
+await check("the matches state paints the digits in lint-warning and shows the hexagon at rest", () => {
+  const css = surface.tokenPickerCss.replace(/\s+/g, " ")
+  const at = css.indexOf(".de-tokenbind--match .de-tokenbind-apply")
+  assert.ok(at >= 0, "no rule shows the hexagon on a matching field")
+  assert.match(css.slice(at, css.indexOf("}", at)), /opacity: 1/)
+  assert.match(css, /\.de-field\.de-tokenbind--match input \{ color: var\(--de-color-lint-warning/)
+  assert.match(css, /\.de-token-field-name--match,/)
+})
+
+await check("a value only the computed style equals keeps its old look", () => {
+  const view = scene(surface, [{ style: ROUNDED }]).mount(surface.appearanceSection)
+  assert.equal(matchOf(view), null)
+  assert.equal(view.apply("corner-radius").getAttribute("aria-label"), "Apply token")
+})
+
+await check("a utility, a variant, or an unknown variable may be the system's own, so it keeps the old look", () => {
+  for (const layer of [
+    { class: "rounded-lg", style: ROUNDED },
+    { class: "md:rounded-[12px]", style: ROUNDED },
+    { inline: "border-radius:var(--brand-corner)", style: ROUNDED },
+  ]) {
+    const view = scene(surface, [layer]).mount(surface.appearanceSection)
+    assert.equal(matchOf(view), null, `${JSON.stringify(layer)} shows as off-system`)
+  }
+  // Tailwind v3 compiles the scale to literals, so the rule alone would read as typed in.
+  withStyle(".rounded-lg { border-radius: 12px; }", () => {
+    const view = scene(surface, [{ class: "rounded-lg", style: ROUNDED }]).mount(surface.appearanceSection)
+    assert.equal(matchOf(view), null, "a scale utility's compiled literal shows as off-system")
+  })
+})
+
+await check("an arbitrary class and a stylesheet literal prove the value is typed in", () => {
+  const arbitrary = scene(surface, [{ class: "rounded-[12px]", style: ROUNDED }]).mount(surface.appearanceSection)
+  assert.equal(matchOf(arbitrary), "radius:md")
+  withStyle(".card { border-radius: 12px; }", () => {
+    const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
+    assert.equal(matchOf(view), "radius:md", "a 12px rule did not count as typed in")
+  })
+  // The rule says 4px and the element computes 12px: something unseen won, so nobody knows.
+  withStyle(".card { border-radius: 4px; }", () => {
+    const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
+    assert.equal(matchOf(view), null, "a literal the element does not show was trusted")
+  })
+  // A var() in the rule is a binding (the chip), never a match.
+  withStyle(".card { border-radius: var(--fx-radius-md); }", () => {
+    const view = scene(surface, [{ class: "card", style: ROUNDED }]).mount(surface.appearanceSection)
+    assert.ok(view.host.querySelector(".de-tokenbind--bound"), "the rule's var() did not bind")
+    assert.equal(view.host.querySelector("[data-de-match]"), null)
+  })
+})
+
+await check("zero, transparent and other resets never match, even when a token holds them", () => {
+  const ZERO = { borderTopLeftRadius: "0px", borderTopRightRadius: "0px", borderBottomRightRadius: "0px", borderBottomLeftRadius: "0px" }
+  for (const inline of ["border-radius:0px", "border-radius:0", "border-radius:0rem"]) {
+    const view = scene(edge, [{ inline, style: ZERO }]).mount(edge.appearanceSection)
+    assert.equal(matchOf(view), null, `${inline} shows as off-system`)
+  }
+  const view = scene(edge, [{ inline: "background-color:transparent" }])
+  view.host.replaceChildren(edge.tokenRow(view.context, "fill-color", "Fill"))
+  assert.equal(view.host.querySelector(".de-token-field-name--match"), null, "transparent shows as off-system")
+})
+
+await check("two equal tokens stay plain, with the hint that names both", () => {
+  const view = scene(edge, [{ inline: "border-radius:12px", style: ROUNDED }]).mount(edge.appearanceSection)
+  assert.equal(matchOf(view), null)
+  view.host.replaceChildren(edge.tokenRow(view.context, "corner-radius", "Corner radius"))
+  assert.equal(view.host.querySelector(".de-token-field-name--match"), null)
+  assert.match(view.host.textContent, /Could be Radius\/card or Radius\/panel\. They share this value/)
+})
+
+await check("several layers match only when every one equals the same token", () => {
+  const same = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }, { inline: "border-radius:12px", style: ROUNDED }])
+  assert.equal(matchOf(same.mount(surface.appearanceSection)), "radius:md")
+  const unknown = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }, { style: ROUNDED }])
+  assert.equal(matchOf(unknown.mount(surface.appearanceSection)), null, "a layer with no known raw form was counted")
+  const SMALL = { borderTopLeftRadius: "8px", borderTopRightRadius: "8px", borderBottomRightRadius: "8px", borderBottomLeftRadius: "8px" }
+  const two = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }, { inline: "border-radius:8px", style: SMALL }])
+  assert.equal(matchOf(two.mount(surface.appearanceSection)), null, "two different tokens read as one match")
+})
+
+await check("a token field names the equal token in the warning ink, says so, and opens on it", () => {
+  const view = scene(surface, [{ inline: "border-radius:12px", style: ROUNDED }])
+  view.host.replaceChildren(surface.tokenRow(view.context, "corner-radius", "Corner radius"))
+  const field = view.host.querySelector(".de-token-field")
+  const name = field.querySelector(".de-token-field-name--match")
+  assert.ok(name, "the name is not in the matches state")
+  assert.equal(name.textContent, "Radius/md")
+  assert.equal(name.getAttribute("title"), "Equal to Radius/md, not bound. Pick it to use the token")
+  assert.equal(field.getAttribute("aria-label"), "Corner radius token, equal to Radius/md, not bound")
+  click(field)
+  assert.equal(popover().querySelector('[data-active="true"]').getAttribute("data-de-choice"), "radius:md")
+  assert.equal(popover().querySelector('[aria-selected="true"]'), null)
+  key("Enter")
+  assert.deepEqual(view.calls.at(-1).writes, [{ property: "border-radius", value: "var(--fx-radius-md, 12px)" }])
+})
+
+await check("a token field whose raw form is unknown names the token as before", () => {
+  const view = scene(surface, [{ style: ROUNDED }])
+  view.host.replaceChildren(surface.tokenRow(view.context, "corner-radius", "Corner radius"))
+  const name = view.host.querySelector(".de-token-field-name")
+  assert.equal(name.className, "de-token-field-name")
+  assert.equal(name.textContent, "Radius/md")
+  assert.equal(view.host.querySelector(".de-token-field").getAttribute("aria-label"), "Corner radius token")
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

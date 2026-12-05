@@ -282,6 +282,8 @@ export interface FieldToken {
   id: string
   /** The bound token's display name, or null while the field holds a plain number. */
   bound: string | null
+  /** The one token a typed-in number equals, while nothing is bound: the number takes the warning ink. */
+  match?: { id: string; name: string }
   /** Opens the token list. `trigger` takes focus back; `anchor` is what the list lines up under. */
   open(trigger: HTMLElement, anchor: HTMLElement): void
   /** Writes the resolved number in place of the token. */
@@ -583,7 +585,13 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
   // `--numeric` rather than styling every `.de-field input`: tabular figures
   // stop the digits walking sideways under a scrub, but the same treatment on
   // a text field would space out prose that has no columns to keep.
-  const field = el("div", { class: options.token ? "de-field de-field--numeric de-tokenbind" : "de-field de-field--numeric" }, [
+  const match = options.token?.match
+  const field = el("div", {
+    class: options.token
+      ? `de-field de-field--numeric de-tokenbind${match ? " de-tokenbind--match" : ""}`
+      : "de-field de-field--numeric",
+    "data-de-match": match?.id,
+  }, [
     label,
     input,
     options.suffix ? el("span", { class: "de-field-suffix" }, [options.suffix]) : null,
@@ -596,16 +604,18 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
 /**
  * The hexagon at the field's end. Hidden until the field is hovered or holds
  * focus, as in Figma, but always in the tab order so a keyboard reaches it.
+ * A number equal to a token shows it at rest and says so.
  */
 function applyTokenButton(options: NumberFieldOptions, token: FieldToken, field: HTMLElement): HTMLElement {
   const name = midSentence(accessibleName(options.title, options.label))
+  const match = token.bound ? undefined : token.match
   const button = el(
     "button",
     {
       class: "de-tokenbind-apply",
       type: "button",
-      "aria-label": "Apply token",
-      title: token.bound ? `Change ${name} token` : `Apply token to ${name}`,
+      "aria-label": match ? `Equal to ${match.name}. Apply it` : "Apply token",
+      title: match ? `Equal to ${match.name}. Apply it` : token.bound ? `Change ${name} token` : `Apply token to ${name}`,
       "aria-haspopup": "listbox",
       "aria-expanded": "false",
       "aria-pressed": token.bound ? "true" : undefined,

@@ -49,6 +49,10 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
 }
 /* Nothing is bound, so this is the element's own value rather than a name. */
 .de-token-field-name--plain { color: ${t.color.textMuted}; }
+/* A typed-in value equal to one token: the design-system warning ink, never
+   \`danger\`, on the name here and on a number field's digits. */
+.de-token-field-name--match,
+.de-field.de-tokenbind--match input { color: ${t.color.lintWarning}; }
 
 /* ---------- the leading glyph slot ---------- */
 /* \`icon.action\`, which is the 16 it already was — written as the ramp rung so
@@ -277,7 +281,8 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
  * Figma's "Apply variable": a hexagon at the field's end that shows on hover
  * and keyboard focus. It keeps its slot while hidden, so the number does not
  * shift when the pointer arrives, and it stays in the tab order so a keyboard
- * reaches it. A bound field shows it all the time.
+ * reaches it. A bound field, and a number equal to a token, show it all the
+ * time.
  */
 .de-tokenbind-apply {
   flex: none; align-self: stretch;
@@ -292,7 +297,8 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
 .de-tokenbind:hover .de-tokenbind-apply,
 .de-tokenbind:focus-within .de-tokenbind-apply,
 .de-tokenbind-apply[aria-expanded="true"],
-.de-tokenbind--bound .de-tokenbind-apply { opacity: 1; }
+.de-tokenbind--bound .de-tokenbind-apply,
+.de-tokenbind--match .de-tokenbind-apply { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   .de-tokenbind-apply:hover { color: ${t.color.text}; }
 }

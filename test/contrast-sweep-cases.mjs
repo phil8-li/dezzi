@@ -448,6 +448,32 @@ check("every ink on the run card reads on the card, and the log's inks read in i
   }
 })
 
+/*
+ * A typed-in value equal to one token reads in `lintWarning` inside the field
+ * well: a token field's name, a number field's digits. The rule inherits its
+ * ground, so `KNOWN_GROUNDS` names the well, and the hovered well is measured
+ * here because a pointer over the field is the moment someone reads it.
+ */
+check("the matches ink reads in the field well, at rest and hovered, in both themes", () => {
+  const MATCH = /^\.de-token-field-name--match\b/
+  for (const { theme, results } of swept) {
+    const row = results.find((entry) => MATCH.test(entry.selector))
+    assert.ok(row, `${theme}: the sweep does not measure the matches ink`)
+    assert.equal(row.groundedBy, "--de-color-field", `${theme}: the matches ink is measured on ${row.groundedBy}`)
+    assert.match(row.ink, /--de-color-lint-warning/, `${theme}: the matches ink is ${row.ink}, not the lint-warning role`)
+  }
+  for (const [theme, selector] of THEMES) {
+    const palette = themeBlock(shellCss, selector)
+    const panel = parseColor("var(--de-color-bg)", palette)
+    const ink = parseColor("var(--de-color-lint-warning)", palette)
+    for (const well of ["--de-color-field", "--de-color-field-hover"]) {
+      const ground = over(parseColor(`var(${well})`, palette), panel)
+      const measured = ratio(over(ink, ground), ground)
+      assert.ok(measured >= 4.5, `${theme}: lint-warning is ${measured}:1 on ${well}`)
+    }
+  }
+})
+
 check("the sweep is reading the real stylesheet, not an empty one", () => {
   for (const { theme, results } of swept) {
     assert.ok(
