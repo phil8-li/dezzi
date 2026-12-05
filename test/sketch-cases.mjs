@@ -39,6 +39,12 @@ const MARKUP = `<!doctype html><html><body><main id="app">
     <div id="gap" aria-label="Hero"></div>
     <p id="long">Invoices, orders and refunds in one place for every team you run.</p>
   </section>
+  <section id="words" aria-label="Words">
+    <p id="three">Line one of a paragraph that wraps onto three lines, and ends here.</p>
+    <div id="tile">Settings<img id="pic" alt=""></div>
+    <label id="email">Email <input id="field"></label>
+    <h2 id="wide">Pricing</h2>
+  </section>
 </main></body></html>`
 
 /** An exception thrown inside a handler would otherwise pass in silence. */
@@ -52,7 +58,7 @@ const $ = (selector) => doc.querySelector(selector)
 /** Page boxes, [x, y, width, height]. Anything unlisted has no box and is never hit. */
 const PAGE = new Map([
   [doc.body, [0, 0, 1024, 2000]],
-  [$("#app"), [0, 0, 1024, 1200]],
+  [$("#app"), [0, 0, 1024, 1500]],
   [$("#pricing"), [20, 20, 900, 700]],
   [$("#title"), [40, 40, 300, 40]],
   [$("#card"), [40, 120, 320, 200]],
@@ -69,6 +75,26 @@ const PAGE = new Map([
   [$("#buy"), [60, 900, 120, 40]],
   [$("#gap"), [500, 780, 300, 200]],
   [$("#long"), [40, 1000, 600, 60]],
+  // Where an element's box and its own text differ, for "underlines".
+  [$("#words"), [20, 1190, 960, 300]],
+  [$("#three"), [40, 1200, 300, 72]],
+  [$("#tile"), [400, 1200, 200, 160]],
+  [$("#pic"), [400, 1224, 200, 96]],
+  [$("#email"), [40, 1290, 300, 30]],
+  [$("#field"), [90, 1290, 250, 30]],
+  [$("#wide"), [40, 1400, 900, 40]],
+])
+/**
+ * The lines of text an element shows itself, [x, y, width, height] on the
+ * page, as a browser's Range gives them. An element not listed has one line,
+ * its box, which is what the drawing code assumes without layout.
+ */
+const TEXT = new Map([
+  [$("#three"), [[40, 1200, 300, 24], [40, 1224, 300, 24], [40, 1248, 180, 24]]],
+  [$("#tile"), [[400, 1200, 70, 20]]],
+  [$("#email"), [[40, 1295, 45, 20]]],
+  [$("#wide"), [[40, 1400, 300, 40]]],
+  [$("#lede"), [[40, 400, 230, 20]]],
 ])
 const scroll = { x: 0, y: 0 }
 Object.defineProperty(window, "scrollX", { configurable: true, get: () => scroll.x })
@@ -103,6 +129,12 @@ window.Range.prototype.getBoundingClientRect = function box() {
   const node = this.commonAncestorContainer
   const element = node.nodeType === 1 ? node : node.parentElement
   return element.getBoundingClientRect()
+}
+window.Range.prototype.getClientRects = function lines() {
+  const node = this.startContainer
+  const element = node.nodeType === 1 ? node : node.parentElement
+  const page = TEXT.get(element) ?? (PAGE.has(element) ? [PAGE.get(element)] : [])
+  return page.map(([l, t, w, h]) => rectOf(l - scroll.x, t - scroll.y, w, h))
 }
 globalThis.DOMMatrixReadOnly = class {
   constructor() {
@@ -245,9 +277,29 @@ await check("a stroke maps back within half a pixel of the pen's own points", ()
   }
 })
 
-await check("a straight stroke keeps its two ends, and a long one at most 64 points", () => {
-  const [straight] = editor.packStrokes([line(40, 40, 600, 40, 300)], BOX)
-  assert.equal(straight.length, 2, `a straight line kept ${straight.length} points`)
+await check("a straight stroke keeps its body: saved, its width is the live line's within half a pixel", () => {
+  // 400px, as a quick underline is drawn: the inner points all lie on the
+  // chord, so only their widths can keep them.
+  const raw = line(40, 40, 440, 40, 200, 4)
+  const live = editor.penWidths(raw)
+  const [stored] = editor.packStrokes([raw], BOX)
+  assert.ok(stored.length <= 24, `a straight line kept ${stored.length} points`)
+  const back = stored.map(([fx, fy, w]) => [BOX.x + fx * BOX.width, BOX.y + fy * BOX.height, w])
+  const widthAt = (x) => {
+    const i = back.findIndex(([px]) => px >= x)
+    if (i <= 0) return back[Math.max(0, i)][2]
+    const [a, b] = [back[i - 1], back[i]]
+    return a[2] + ((b[2] - a[2]) * (x - a[0])) / (b[0] - a[0] || 1)
+  }
+  const widest = Math.max(...live.map(([, , w]) => w))
+  assert.ok(Math.abs(Math.max(...stored.map(([, , w]) => w)) - widest) <= 0.5, `stored widest ${Math.max(...stored.map(([, , w]) => w))} vs live ${widest.toFixed(2)}`)
+  for (const [x, , w] of live) assert.ok(Math.abs(widthAt(x) - w) <= 0.5, `at x ${x.toFixed(1)} the saved line is ${widthAt(x).toFixed(2)}px, the live one ${w.toFixed(2)}px`)
+  // The path drawn back from it is as wide as the live line in the middle.
+  const ys = [...editor.strokePath(stored, BOX.width, BOX.height).matchAll(/[MQLA][^MQLAZ]*/g)].flatMap((part) => part[0].slice(1).trim().split(/[ ]+/).filter((_, i, all) => part[0][0] === "A" ? i === all.length - 1 : i % 2 === 1).map(Number))
+  assert.ok(Math.max(...ys) - Math.min(...ys) >= widest - 0.5, `the saved outline is ${(Math.max(...ys) - Math.min(...ys)).toFixed(2)}px tall, the live line ${widest.toFixed(2)}px wide`)
+})
+
+await check("a long wobbly stroke keeps at most 64 points", () => {
   const wobble = Array.from({ length: 800 }, (_, i) => [40 + i, 300 + Math.sin(i / 3) * 6, i * 4])
   const [long] = editor.packStrokes([wobble], { x: 0, y: 0, width: 900, height: 700 })
   assert.ok(long.length <= 64, `${long.length} points kept`)
@@ -613,6 +665,37 @@ await check("A9: Escape or Cancel throws the draft away, strokes and words", asy
   editor.setState({ chromeHidden: false })
 })
 
+await check("A9: Escape with a stroke in hand drops it: the release opens nothing and files nothing", async () => {
+  reset()
+  const root = doc.documentElement
+  // The first stroke: no composer yet.
+  draw([[100, 100], [140, 100], [180, 110]], { up: false })
+  const first = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+  window.dispatchEvent(first)
+  assert.equal(first.defaultPrevented, true, "the keymap may answer the Escape that dropped a stroke")
+  assert.equal(root.hasAttribute("data-de-drawing"), false, "the mark outlived Escape")
+  fire(hit(180, 110), "pointermove", 220, 120)
+  fire(hit(180, 110), "pointerup", 220, 120)
+  await settle()
+  assert.equal(composer(), null, "the release after Escape opened a composer")
+  assert.equal(ink(), null, "the dropped stroke is still drawn")
+  assert.equal(editor.getState().annotating, true, "Escape left Notes mode")
+  // A second stroke: Escape closes the draft as ever, and the release does not start a new one.
+  draw(ring(120, 260, 80, 45))
+  type("never mind")
+  draw([[200, 380], [260, 240], [320, 100]], { up: false })
+  key(window, { key: "Escape" })
+  fire(hit(320, 100), "pointerup", 320, 100)
+  await settle()
+  assert.equal(composer(), null, "the release after Escape opened a composer with the half stroke")
+  assert.equal(editor.annotations().length, 0)
+  assert.equal(ink(), null)
+  // The next press is a press again.
+  draw([[120, 260], [121, 260]])
+  assert.ok(composer(), "the next click pinned nothing")
+  press("Cancel")
+})
+
 await check("A10: ⌘Z takes back the last stroke while nothing was typed since it, else it is the field's", async () => {
   reset()
   draw(ring(120, 260, 80, 45))
@@ -864,6 +947,75 @@ await check("not underlines: a level line 8px under a 1.5 line-height heading li
   assert.deepEqual(words, ['marks paragraph: "Everything in Team, plus audit logs."'])
 })
 
+/** Every word only "marks": the reading that is not sure. */
+const onlyMarks = (words) => {
+  assert.ok(words.length > 0)
+  for (const said of words) assert.match(said, /^marks /, `read as "${said}"`)
+}
+
+await check("underlines: a line under a full-width heading's text, which fills a third of its box", () => {
+  reset()
+  assert.deepEqual(marksOf([straight(44, 1434, 330, 1436)], $("#words")), [{ words: 'underlines h2 "Pricing"', selector: "#wide" }])
+  // A line that starts under the words and runs far past them, as the panel harness draws one.
+  assert.deepEqual(wordsOf([straight(44, 1435, 800, 1436)], $("#words")), ['underlines h2 "Pricing"'])
+})
+
+await check("not underlines: a strike through a paragraph's last line marks it", () => {
+  reset()
+  // The paragraph's box ends at its last line, so that line's middle is in the box's bottom third.
+  const words = wordsOf([straight(44, 1260, 210, 1260)], $("#words"))
+  onlyMarks(words)
+  assert.deepEqual(words, ['marks paragraph: "Line one of a paragraph that wraps onto ..."'])
+})
+
+await check("not underlines: a level line under a box's image, below the box's own words, marks it", () => {
+  reset()
+  onlyMarks(wordsOf([straight(420, 1340, 580, 1340)], $("#words")))
+})
+
+await check("not underlines: a level line under a field inside a label marks it, never the label's word", () => {
+  reset()
+  onlyMarks(wordsOf([straight(95, 1317, 335, 1317)], $("#words")))
+})
+
+await check("not an arrow: a question mark's dot is no barb, and a J's hook is no line", () => {
+  reset()
+  // A hook over the button, then its dot under it.
+  const hook = [...Array.from({ length: 25 }, (_, i) => {
+    const a = Math.PI + (i / 24) * Math.PI * 1.5
+    return [120 + 14 * Math.cos(a), 870 + 14 * Math.sin(a)]
+  }), ...straight(120, 884, 120, 905).slice(1)]
+  const dot = [[120, 924], [121, 926], [122, 928]]
+  onlyMarks(wordsOf([hook, dot]))
+  // A J: down past the button's top, then a curl back up.
+  const j = [...straight(150, 860, 150, 920), ...Array.from({ length: 13 }, (_, i) => {
+    const a = (i / 12) * Math.PI
+    return [138 + 12 * Math.cos(a), 920 + 12 * Math.sin(a)]
+  }).slice(1), ...straight(126, 920, 126, 908).slice(1)]
+  onlyMarks(wordsOf([j]))
+})
+
+await check("not a line: a tick over the button is no line from one thing to another", () => {
+  reset()
+  onlyMarks(wordsOf([joined(straight(90, 912, 102, 930), straight(102, 930, 150, 870))]))
+})
+
+await check("not an arrow: an L's 30px foot square to its stem, or a dash at a stroke's bent end, is no head", () => {
+  reset()
+  const words = wordsOf([straight(560, 800, 560, 900), straight(560, 900, 590, 900)])
+  for (const said of words) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+  // Nor a dash beside a stroke whose end turns a corner: a shaft runs straight into its tip.
+  const bent = wordsOf([joined(straight(300, 800, 300, 876), straight(300, 876, 324, 876)), straight(322, 878, 312, 886)])
+  for (const said of bent) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+})
+
+await check("arrow: barbs of 30px still fold into their shaft, so the arrow is one mark", () => {
+  reset()
+  const tip = [120, 906]
+  const marks = marksOf([straight(150, 798, ...tip), ...barbs([150, 798], tip, 30)])
+  assert.deepEqual(marks, [{ words: 'draws an arrow from h3 "Pro plan" to button "Buy now"', selector: "#plan", to: "#buy" }])
+})
+
 await check("arrow: a straight shaft with a two-barb head reads from the heading to the button, never crosses out", () => {
   reset()
   const tip = [120, 906]
@@ -1041,7 +1193,7 @@ await check("C19: ink shows when its pin does, and not while Not on page, finish
   editor.setState({ chromeHidden: false })
 })
 
-await check("C20: the pin sits just left of the drawing's top-left corner, off the ink", async () => {
+await check("C20: with nothing under it, the pin sits just left of the drawing's top-left corner, off the ink", async () => {
   reset()
   const note = await saveDrawing()
   await settle()
@@ -1055,6 +1207,85 @@ await check("C20: the pin sits just left of the drawing's top-left corner, off t
   assert.ok(left + 22 <= inkLeft - 4.2, `the pin reaches ${left + 22}, onto the ink at ${inkLeft}`)
   assert.ok(left + 22 >= inkLeft - 8, `the pin at ${left} is not beside the ink at ${inkLeft}`)
   assert.ok(Math.abs(top - (inkTop - 4)) <= 1, `the pin's top ${top} is not at the ink's top ${inkTop}`)
+})
+
+await check("C20: a pin whose top-left corner would cover words takes the top right, decided once and again on a resize", async () => {
+  reset()
+  // A loop under the lede's first words: its top-left corner is on "Orders
+  // and invoices", its top-right corner is past the words (the box goes on).
+  draw(ring(200, 430, 100, 26))
+  type("Shorter")
+  press("Save note")
+  await settle()
+  const note = drawingOf()
+  const anchor = note.element
+  const [ax, ay, aw, ah] = PAGE.get(anchor)
+  const inkRight = ax + Math.max(...note.strokes.flat().map(([fx]) => fx)) * aw
+  const inkLeft = ax + Math.min(...note.strokes.flat().map(([fx]) => fx)) * aw
+  const inkTop = ay + Math.min(...note.strokes.flat().map(([, fy]) => fy)) * ah
+  const inkBottom = ay + Math.max(...note.strokes.flat().map(([, fy]) => fy)) * ah
+  const spot = () => {
+    const [pin] = pins()
+    return { left: Number.parseFloat(pin.style.left), top: Number.parseFloat(pin.style.top) }
+  }
+  let at = spot()
+  assert.ok(at.left >= inkRight + 4 && at.left <= inkRight + 8, `the pin at ${at.left} is not just right of the ink's right edge ${inkRight.toFixed(1)}`)
+  assert.ok(Math.abs(at.top - (inkTop - 4)) <= 1, `the pin's top ${at.top} is not at the ink's top ${inkTop.toFixed(1)}`)
+  // Decided, not asked again: a still page and a scroll hit-test nothing.
+  const real = doc.elementsFromPoint
+  let asked = 0
+  doc.elementsFromPoint = (...args) => {
+    asked += 1
+    return real(...args)
+  }
+  await settle(4)
+  scroll.y = 10
+  window.dispatchEvent(new window.Event("scroll"))
+  await settle()
+  assert.equal(asked, 0, `the pin's corner was asked again ${asked} times on a still page and a scroll`)
+  assert.equal(spot().left, at.left)
+  scroll.y = 0
+  window.dispatchEvent(new window.Event("scroll"))
+  await settle()
+  // The words now reach past the top-right corner too. Kept until the anchor's size changes; then the bottom left.
+  TEXT.set($("#lede"), [[40, 400, 400, 20]])
+  await settle(3)
+  assert.equal(spot().left, at.left, "the corner moved without a resize")
+  PAGE.set(anchor, [ax, ay, aw, ah + 1])
+  await settle(4)
+  doc.elementsFromPoint = real
+  at = spot()
+  assert.ok(asked > 0, "a resize did not ask again")
+  assert.ok(at.left + 22 <= inkLeft - 4, `the pin at ${at.left} is not left of the ink at ${inkLeft.toFixed(1)}`)
+  assert.ok(Math.abs(at.top + 22 - (inkBottom + 4)) <= 1.5, `the pin's bottom ${at.top + 22} is not at the ink's bottom ${inkBottom.toFixed(1)}`)
+  TEXT.set($("#lede"), [[40, 400, 230, 20]])
+  PAGE.set(anchor, [ax, ay, aw, ah])
+})
+
+await check("C19: after a reload with its element gone, a drawing draws no ink and its pin sits at the stored rect", async () => {
+  reset()
+  const card = $("#card")
+  const parent = card.parentElement
+  const next = card.nextSibling
+  window.localStorage.setItem(
+    "designlayer.annotations.app:/",
+    JSON.stringify([
+      { id: "ann-gone", kind: "drawing", comment: "gone", url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 40, y: 215, width: 160, height: 90 }, selectedText: null, target: { selector: "#card", tagName: "div", text: "Start trial" }, strokes: [[[0.01, 0.5, 2], [0.5, 0.48, 3], [0.99, 0.5, 2]]] },
+    ])
+  )
+  card.remove()
+  try {
+    editor.resetAnnotationsForTest()
+    await settle(6)
+    assert.equal(editor.annotations()[0].element ?? null, null, "the note found an element that is gone")
+    assert.equal(groups().length, 0, "ink drawn for a drawing whose element is gone")
+    const [pin] = pins()
+    assert.ok(pin, "the drawing lost its pin")
+    assert.equal(pin.style.left, `${40 - 22 - 2}px`)
+    assert.equal(pin.style.top, "215px")
+  } finally {
+    parent.insertBefore(card, next)
+  }
 })
 
 console.log("\nThe label (F)")
