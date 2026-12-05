@@ -1102,6 +1102,19 @@ console.log("\nThe brief is in Agentation's format")
  * somewhere in it.
  */
 
+/** `fn`, run while the editor's panels hold `left` and `right` px of the window. */
+function withPanels(left, right, fn) {
+  const root = window.document.documentElement.style
+  root.setProperty("--de-left", `${left}px`)
+  root.setProperty("--de-right", `${right}px`)
+  try {
+    return fn()
+  } finally {
+    root.removeProperty("--de-left")
+    root.removeProperty("--de-right")
+  }
+}
+
 /** Markup from a settings page, mounted for one case and taken away again. */
 function withFixture(markup, fn) {
   const host = window.document.createElement("div")
@@ -1119,13 +1132,15 @@ check("a note reads exactly as Agentation would copy it", () => {
   editor.updateSettings({ outputDetail: "standard" })
   selectWithSource(saveButton, "/Users/someone/app/src/components/card.tsx", 42)
   note(saveButton, "This button is doing too much")
+  // The editor's panels hold 500px: the viewport is the canvas between them.
+  const brief = withPanels(240, 260, () => editor.buildAnnotationBrief())
   assert.equal(
-    editor.buildAnnotationBrief(),
+    brief,
     [
       "## Page Feedback: /",
       "**App:** app on localhost",
       "**URL:** http://localhost/",
-      `**Viewport:** ${window.innerWidth}×${window.innerHeight}`,
+      `**Viewport:** ${window.innerWidth - 500}×${window.innerHeight}`,
       "",
       '### 1. button "Save"',
       "**Location:** #app > .panel > .row > .btn",
@@ -1288,10 +1303,18 @@ check("forensic opens with Agentation's environment block and rule", () => {
   const brief = editor.buildAnnotationBrief()
   assert.match(
     brief,
-    /^## Page Feedback: \/\n\*\*App:\*\* app on localhost\n\n\*\*Environment:\*\*\n- Viewport: \d+×\d+\n- URL: http:\/\/localhost\/\n- User Agent: .+\n- Timestamp: .+\n- Device Pixel Ratio: \d+(\.\d+)?\n\n---\n\nItems with a \*\*Change:\*\* line are edits [^\n]+\n\n### 1\. button "Save"\n\*\*Full DOM Path:\*\* body > main#app > section\.panel > div\.row > button\.btn\n/
+    /^## Page Feedback: \/\n\*\*App:\*\* app on localhost\n\n\*\*Environment:\*\*\n- Viewport: \d+×\d+\n- Window: \d+×\d+\n- URL: http:\/\/localhost\/\n- User Agent: .+\n- Timestamp: .+\n- Device Pixel Ratio: \d+(\.\d+)?\n\n---\n\nItems with a \*\*Change:\*\* line are edits [^\n]+\n\n### 1\. button "Save"\n\*\*Full DOM Path:\*\* body > main#app > section\.panel > div\.row > button\.btn\n/
   )
   assert.ok(!brief.includes("**Viewport:**"), "forensic printed the viewport twice")
   assert.ok(!brief.includes("**URL:**"), "forensic printed the URL twice")
+})
+
+check("forensic names the canvas as Viewport and the whole window as Window", () => {
+  seedBrief()
+  editor.updateSettings({ outputDetail: "forensic" })
+  const brief = withPanels(240, 260, () => editor.buildAnnotationBrief())
+  assert.ok(brief.includes(`- Viewport: ${window.innerWidth - 500}×${window.innerHeight}\n`), brief)
+  assert.ok(brief.includes(`- Window: ${window.innerWidth}×${window.innerHeight}\n`), brief)
 })
 
 check("a note stored before names were captured still gets a heading and location", () => {
