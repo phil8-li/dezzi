@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url"
 import { writeBuildStamp } from "./runtime/bundle-stamp.mjs"
 import { patchSonner } from "./tools/sonner-plugin.mjs"
 import { stripCss } from "./tools/strip-css-comments.mjs"
+import { PARSER_FILE, stripJs } from "./tools/strip-js-comments.mjs"
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const tsconfig = path.join(root, "tsconfig.json")
@@ -36,8 +37,8 @@ const check = process.argv.includes("--check")
  * DevTools, which reads the function back with `Function.prototype.toString`
  * and looks for the literal `'^_^'`. The string sits in a branch that only runs
  * in development, so a production build is supposed to have dropped it — and
- * with `minify: false` esbuild folds the condition to `if (false)` and leaves
- * the body sitting there in plain sight. The hook then reports, on every single
+ * unminified, esbuild folds the condition to `if (false)` and leaves the body
+ * sitting there in plain sight. The hook then reports, on every single
  * page load and twice:
  *
  *   React is running in production mode, but dead code elimination has not
@@ -47,8 +48,8 @@ const check = process.argv.includes("--check")
  * cannot tell, and two console errors from a tool whose job is to sit quietly
  * beside somebody else's app is not a cost worth paying. The alternatives are
  * worse: `minifySyntax` clears it by comma-joining and re-declaring the
- * editor's OWN code, and turning `minify` on gives up a readable `dist/` for
- * one vendored string.
+ * editor's OWN code, and turning `minify` on gives up a readable `dist/` (see
+ * `shared` below) for one vendored string.
  *
  * Exact-once, in the spirit of `runtime/vendor-patch.mjs`: a React release that
  * renames or duplicates the probe should stop the build rather than quietly
@@ -93,13 +94,29 @@ const lazyToaster = {
 // document, and the height it measures through a transform) live in
 // `tools/sonner-plugin.mjs`, shared with the demo tools that bundle the toaster.
 
+/*
+ * `dist/` is readable and carries no prose. It is not minified: the names, the
+ * indentation and one statement per line stay, so a stack trace from someone's
+ * page or a look at what the browser got reads like the source. Its comments
+ * do not ship — the stylesheets' (`tools/strip-css-comments.mjs`) and the
+ * code's (`tools/strip-js-comments.mjs`), which esbuild keeps inside
+ * expressions when it is not minifying and which were a tenth of the editor
+ * script's gzip. The prose lives in `src/`, beside the code it explains.
+ *
+ * Every target builds with `write: false`: `run()` and the watch contexts
+ * write only what the strip produced and proved token-for-token, and `--check`
+ * compares those same bytes with `dist/`.
+ */
 const shared = {
   absWorkingDir: root,
   bundle: true,
   sourcemap: false,
   minify: false,
   legalComments: "none",
-  logLevel: "info",
+  write: false,
+  // esbuild's own size summary would report the bytes before the strip; the
+  // "Built" line below reports what was written.
+  logLevel: "warning",
   tsconfig,
   /*
    * React reads `process.env.NODE_ENV`, and there is no `process` in a browser.
@@ -158,33 +175,41 @@ const TARGETS = [
 
 /*
  * What a passing build compiled from, for `runtime/bundle-stamp.mjs`: the
- * files esbuild read, plus this script and the plugins it loads, which esbuild
- * never sees as inputs but which decide the output all the same.
+ * files esbuild read, plus this script, the plugins it loads and the parser
+ * the comment strip tokenizes with, which esbuild never sees as inputs but
+ * which decide the output all the same.
  */
 const BUILD_FILES = [
   fileURLToPath(import.meta.url),
   tsconfig,
   path.join(root, "tools", "sonner-plugin.mjs"),
   path.join(root, "tools", "strip-css-comments.mjs"),
+  path.join(root, "tools", "strip-js-comments.mjs"),
+  PARSER_FILE,
 ]
+
+/** A target's options with the comment strip last, so it sees esbuild's final output. */
+const withStrip = (options, write = false) => ({ ...options, plugins: [...(options.plugins ?? []), stripJs({ write })] })
 
 async function run() {
   const inputs = [...BUILD_FILES]
+  const built = []
+  // Every target is built and stripped before any is written or compared, so
+  // a strip that fails on one target leaves all of `dist/` as it was.
   for (const target of TARGETS) {
-    const result = await build({
-      ...target.options,
-      outfile: target.outfile,
-      write: !check,
-      metafile: true,
-    })
+    const result = await build({ ...withStrip(target.options), outfile: target.outfile, metafile: true })
     inputs.push(...Object.keys(result.metafile.inputs).map((file) => path.resolve(root, file)))
+    built.push({ target, fresh: Buffer.from(result.outputFiles?.[0]?.contents ?? new Uint8Array()) })
+  }
 
+  for (const { target, fresh } of built) {
     if (!check) {
-      console.log(`Built ${path.relative(process.cwd(), target.outfile)}`)
+      fs.mkdirSync(path.dirname(target.outfile), { recursive: true })
+      fs.writeFileSync(target.outfile, fresh)
+      console.log(`Built ${path.relative(process.cwd(), target.outfile)} (${fresh.length} bytes)`)
       continue
     }
 
-    const fresh = Buffer.from(result.outputFiles?.[0]?.contents ?? new Uint8Array())
     if (!fs.existsSync(target.outfile)) {
       console.error(`FAIL ${target.label} is missing — run \`npm run build\``)
       process.exit(1)
@@ -210,7 +235,7 @@ async function run() {
 if (watch) {
   const { context } = await import("esbuild")
   for (const target of TARGETS) {
-    const ctx = await context({ ...target.options, outfile: target.outfile })
+    const ctx = await context({ ...withStrip(target.options, true), outfile: target.outfile })
     await ctx.watch()
   }
   console.log("Watching designlayer sources…")
