@@ -63,6 +63,14 @@ const COPIED = [
     where: "`src/core/icons.ts` (path data of the glyphs kept from the pre-Phosphor set, frozen in `tools/icons/legacy-glyphs.json`)",
     licenseFile: "tools/icons/LICENSE-lucide.txt",
   },
+  {
+    name: "Scootch",
+    url: "https://scootch.dev",
+    version: "1.0.0",
+    license: "MIT",
+    where: "`src/annotations/sketch.ts` (the pen outline, ported from `src/pen.js`, and the anchor fit, from `src/Notes.jsx`)",
+    licenseFile: "tools/notices/LICENSE-scootch.txt",
+  },
 ]
 
 /**
