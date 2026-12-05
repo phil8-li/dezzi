@@ -189,6 +189,12 @@ export interface EditorState {
    */
   canvasView: boolean
   /**
+   * Rulers on the canvas's top and left edges, with their guides. A view, not
+   * a mode: it changes no gesture's meaning and no pointer owner, so it is not
+   * in the stand-down gate. Kept per app by `shell/rulers.ts`.
+   */
+  rulers: boolean
+  /**
    * The mode a held Space lent to the app, or null when no hold is on.
    *
    * While Space is held the mode reads `interactive` and this keeps the one it
@@ -236,6 +242,7 @@ const state: EditorState = {
   chromeHidden: false,
   annotating: false,
   canvasView: false,
+  rulers: false,
   spaceHold: null,
   optionSets: {},
   spacingPeek: null,

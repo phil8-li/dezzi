@@ -1086,7 +1086,7 @@ await check("the board's box is pinned, and a foreign transform or offset is tak
     "position: fixed !important",
     "top: 0 !important",
     "bottom: 0 !important",
-    "left: var(--de-board-left, 0px) !important",
+    "left: calc(var(--de-board-left, 0px) - var(--de-top, 0px)) !important",
     "right: var(--de-board-right, 0px) !important",
     "margin: 0 !important",
     "transform: none !important",
@@ -1665,6 +1665,19 @@ await check("a hash-routed app: the current frame is the hash route, and Live mo
     app.innerHTML = links
     window.history.pushState({}, "", "/")
   }
+})
+
+/*
+ * The rulers keep their room in canvas view (the live page does not relayout
+ * when the board opens), so the board reaches over the left ruler with a
+ * border of the ruler's thickness in its own ground, and its padding box, which
+ * the camera and the pointer math read, stays at the panel's edge.
+ */
+await check("the board covers the rulers' strip and keeps its padding box at the panel", () => {
+  const css = editor.boardCss
+  assert.match(css, /left: calc\(var\(--de-board-left, 0px\) - var\(--de-top, 0px\)\) !important;/)
+  assert.match(css, /border-left: var\(--de-top, 0px\) solid transparent;/)
+  assert.match(css, /\.de-board \{[^}]*top: 0 !important;/)
 })
 
 await check("destroy removes the board, its styles and its commands", () => {

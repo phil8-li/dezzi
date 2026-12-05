@@ -104,6 +104,7 @@ const bundled = await build({
         rewriteFixedOffset,
         rewriteFixedWidth,
         rewriteWidthUnits,
+        rewriteViewportUnits,
         shiftCondition,
         appMinWidthEdges,
       } from "./src/shell/app-viewport"
@@ -161,6 +162,7 @@ const reset = () => {
   for (const style of [...window.document.head.querySelectorAll("style")]) style.remove()
   window.document.documentElement.style.removeProperty("--de-left")
   window.document.documentElement.style.removeProperty("--de-right")
+  window.document.documentElement.style.removeProperty("--de-top")
 }
 
 /** Every rule in the document, whoever owns it. */
@@ -715,6 +717,183 @@ await check("the app's top layer always moves, and CDK's coordinate spaces and t
     css,
     /html\.designlayer-active, html\.designlayer-active :is\(\.cdk-overlay-container, \.cdk-overlay-popover\) \{ --de-fixed-left: 0px !important;/
   )
+})
+
+// ─────────────────────────── the rulers: the same canvas, from the top too ───
+
+/*
+ * The rulers take 20px from the top and the left (`--de-top`). A session that
+ * never shows them must get exactly the rewrite it had before: no vertical
+ * companion, no `vh` touched, no height query moved, nothing more registered.
+ */
+const TALL_SHEET =
+  ".bar { position: fixed; top: 0px; height: 100%; }" +
+  ".head { position: sticky; top: 8px; }" +
+  ".shell { height: 100vh; min-height: calc(100dvh - 2vb); }" +
+  ".cover { position: fixed; inset: 0; }" +
+  ".sheet { position: fixed; inset-block: 10px 0; }" +
+  "@media (min-height: 700px) and (max-width: 1024px) { .tall { display: block; } }"
+
+await check("with no top inset, nothing vertical is written or registered", () => {
+  reset()
+  registered.length = 0
+  addSheet(TALL_SHEET)
+  insets(240, 260)
+  const viewport = editor.installAppViewport()
+  assert.deepEqual(registered.map(({ name }) => name).sort(), ["--de-fixed-held", "--de-fixed-left", "--de-fixed-right"])
+  assert.equal(ruleFor(".bar").style.getPropertyValue("--de-fixed-top"), "")
+  assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "0px")
+  assert.equal(ruleFor(".bar").style.getPropertyValue("height"), "100%")
+  assert.equal(ruleFor(".head").style.getPropertyValue("top"), "8px")
+  assert.equal(ruleFor(".shell").style.getPropertyValue("height"), "100vh")
+  assert.equal(ruleFor(".sheet").style.getPropertyValue("inset-block"), "10px 0")
+  assert.deepEqual(mediaTexts(), ["(min-height: 700px) and (max-width: 1524px)"])
+  viewport.destroy()
+})
+
+await check("vh and its flavours are re-pointed at the canvas height", () => {
+  assert.equal(
+    editor.rewriteViewportUnits("calc(100vh - 2dvh)"),
+    "calc(calc(var(--de-vh, 1vh) * 100) - calc(var(--de-vh, 1vh) * 2))"
+  )
+  assert.equal(editor.rewriteViewportUnits("50svh 3lvh 1vb"), "calc(var(--de-vh, 1vh) * 50) calc(var(--de-vh, 1vh) * 3) calc(var(--de-vh, 1vh) * 1)")
+  assert.equal(editor.rewriteViewportUnits('url(a-2vh.png) "4vh"'), 'url(a-2vh.png) "4vh"')
+  assert.equal(editor.rewriteWidthUnits("100vh"), "100vh", "the width half moved a height")
+})
+
+await check("a height feature shifts by the top inset, and only then", () => {
+  assert.equal(
+    editor.shiftCondition("(min-height: 700px) and (max-width: 1024px)", 280, 20),
+    "(min-height: 720px) and (max-width: 1304px)"
+  )
+  assert.equal(editor.shiftCondition("(height <= 600px)", 20, 20), "(height <= 620px)")
+  assert.equal(editor.shiftCondition("(500px < height)", 20, 20), "(520px < height)")
+  assert.equal(editor.shiftCondition("(max-device-height: 600px)", 20, 20), "(max-device-height: 600px)")
+  assert.equal(editor.shiftCondition("(max-height: 600px)", 20), "(max-height: 600px)")
+})
+
+await check("a fixed header at top 0 moves below the top ruler, and its 100% height is the canvas's", () => {
+  reset()
+  addSheet(TALL_SHEET)
+  insets(260, 260)
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  registered.length = 0
+  const viewport = editor.installAppViewport()
+  assert.deepEqual(
+    registered.map(({ name }) => name).sort(),
+    ["--de-fixed-held", "--de-fixed-held-y", "--de-fixed-left", "--de-fixed-right", "--de-fixed-top"]
+  )
+  for (const definition of registered) assert.equal(definition.inherits, false, definition.name)
+  const bar = ruleFor(".bar").style
+  assert.equal(bar.getPropertyValue("--de-fixed-top"), "var(--de-top, 0px)")
+  assert.equal(bar.getPropertyValue("--de-fixed-held-y"), "calc(var(--de-top, 0px) / 100)")
+  assert.equal(bar.getPropertyValue("top"), "calc(0px + var(--de-fixed-top, 0px))")
+  assert.equal(bar.getPropertyValue("height"), "calc((100% - var(--de-fixed-held-y, 0px) * 100))")
+  // The horizontal half is the same as ever.
+  assert.equal(bar.getPropertyValue("--de-fixed-left"), "var(--de-left, 0px)")
+  assert.deepEqual(mediaTexts(), ["(min-height: 720px) and (max-width: 1544px)"])
+  viewport.destroy()
+  assert.equal(bar.getPropertyValue("top"), "0px")
+  assert.equal(bar.getPropertyValue("height"), "100%")
+  assert.equal(bar.getPropertyValue("--de-fixed-top"), "")
+  assert.deepEqual(mediaTexts(), ["(min-height: 700px) and (max-width: 1024px)"])
+})
+
+await check("a sticky header sticks below the top ruler and moves on no other side", () => {
+  reset()
+  addSheet(TALL_SHEET)
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  const viewport = editor.installAppViewport()
+  const head = ruleFor(".head").style
+  assert.equal(head.getPropertyValue("--de-fixed-top"), "var(--de-top, 0px)")
+  assert.equal(head.getPropertyValue("--de-fixed-held-y"), "0px")
+  assert.equal(head.getPropertyValue("--de-fixed-left"), "0px")
+  assert.equal(head.getPropertyValue("top"), "calc(8px + var(--de-fixed-top, 0px))")
+  viewport.destroy()
+  assert.equal(head.getPropertyValue("top"), "8px")
+})
+
+await check("a full-height layout is the canvas's height, not the window's", () => {
+  reset()
+  addSheet(TALL_SHEET)
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  const viewport = editor.installAppViewport()
+  const shell = ruleFor(".shell").style
+  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh, 1vh) * 100)")
+  assert.equal(
+    shell.getPropertyValue("min-height"),
+    "calc(calc(var(--de-vh, 1vh) * 100) - calc(var(--de-vh, 1vh) * 2))"
+  )
+  viewport.rescan()
+  assert.equal(shell.getPropertyValue("height"), "calc(var(--de-vh, 1vh) * 100)", "a second pass nested the rewrite")
+  const rule = /--de-vh:\s*([^;]+);/.exec(editor.shellCss)
+  assert.ok(rule, "--de-vh is never declared")
+  assert.match(rule[1], /100vh/)
+  assert.match(rule[1], /var\(--de-top\)/)
+  viewport.destroy()
+  assert.equal(shell.getPropertyValue("height"), "100vh")
+})
+
+await check("inset: 0 and inset-block move their top part, and come back whole", () => {
+  reset()
+  addSheet(TALL_SHEET + ".tw { position: fixed; inset: calc(var(--spacing) * 0); }")
+  window.document.documentElement.style.setProperty("--de-top", "20px")
+  const viewport = editor.installAppViewport()
+  assert.equal(ruleFor(".cover").style.getPropertyValue("top"), "calc(0px + var(--de-fixed-top, 0px))")
+  assert.equal(ruleFor(".cover").style.getPropertyValue("left"), "calc(0px + var(--de-fixed-left, 0px))")
+  assert.equal(ruleFor(".sheet").style.getPropertyValue("inset-block-start"), "calc(10px + var(--de-fixed-top, 0px))")
+  // Tailwind's var() inset: the horizontal pass splits it first, and its top still moves.
+  assert.equal(ruleFor(".tw").style.getPropertyValue("top"), "calc(calc(var(--spacing) * 0) + var(--de-fixed-top, 0px))")
+  viewport.destroy()
+  assert.equal(ruleFor(".cover").style.getPropertyValue("top"), "")
+  assert.equal(ruleFor(".cover").style.getPropertyValue("inset"), "0px")
+  assert.equal(ruleFor(".sheet").style.getPropertyValue("inset-block"), "10px 0")
+  assert.equal(ruleFor(".tw").style.getPropertyValue("inset"), "calc(var(--spacing) * 0)")
+})
+
+await check("the app's modal dialog centres below the top ruler, and the root stays put", () => {
+  const css = editor.shellCss.replace(/\s+/g, " ")
+  assert.match(css, /--de-fixed-top: var\(--de-top\) !important; --de-fixed-held-y: calc\(var\(--de-top\) \/ 100\) !important;/)
+  assert.match(css, /dialog:modal:not\(\[data-designlayer\]\)\) \{[^}]*inset-block-start: var\(--de-top\);/)
+  assert.match(css, /\.cdk-overlay-popover\) \{[^}]*--de-fixed-top: 0px !important; --de-fixed-held-y: 0px !important;/)
+  assert.match(css, /padding: var\(--de-top\) var\(--de-right\) 0 var\(--de-left\)/)
+})
+
+/*
+ * The wiring end to end: the shell writes the room when the rulers turn on,
+ * the viewport writes the vertical half on that inset change, and hiding the
+ * editor puts the room and every query back while the rulers stay on.
+ */
+await check("the rulers make room through the shell, and hiding the editor gives it back", async () => {
+  reset()
+  addSheet(TALL_SHEET)
+  editor.setState({ layersOpen: false, inspectorOpen: false, chromeHidden: false, rulers: false })
+  const shell = editor.mountShell()
+  const viewport = editor.installAppViewport()
+  const root = window.document.documentElement.style
+  assert.equal(root.getPropertyValue("--de-top"), "0px")
+  assert.equal(root.getPropertyValue("--de-left"), "0px")
+  assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "0px", "written before the rulers showed")
+
+  editor.setState({ rulers: true })
+  await frame()
+  assert.equal(root.getPropertyValue("--de-top"), "20px")
+  assert.equal(root.getPropertyValue("--de-left"), "20px")
+  assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "calc(0px + var(--de-fixed-top, 0px))")
+  assert.equal(mediaTexts()[0], "(min-height: 720px) and (max-width: 1044px)")
+
+  editor.setState({ chromeHidden: true })
+  await frame()
+  assert.equal(root.getPropertyValue("--de-top"), "0px")
+  assert.equal(root.getPropertyValue("--de-left"), "0px")
+  assert.equal(mediaTexts()[0], "(min-height: 700px) and (max-width: 1024px)")
+
+  editor.setState({ chromeHidden: false, rulers: false })
+  await frame()
+  assert.equal(root.getPropertyValue("--de-top"), "0px")
+  viewport.destroy()
+  shell.destroy()
+  editor.setState({ rulers: false })
 })
 
 // ──────────────────────────── the width line on a host with no breakpoint scale ───

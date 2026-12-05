@@ -1,8 +1,10 @@
 /**
- * The two docked-panel insets, as the rest of the editor reads them.
+ * The insets the chrome holds the app in, as the rest of the editor reads them.
  *
- * `shell.ts` is the one WRITER: `syncInsets` sets `--de-left` and `--de-right`
- * as inline custom properties on `<html>` and then calls `notifyInsets()`.
+ * `shell.ts` is the one WRITER: `syncInsets` sets `--de-left`, `--de-right` and
+ * `--de-top` as inline custom properties on `<html>` and then calls
+ * `notifyInsets()`. The left inset is the left panel plus the left ruler while
+ * the rulers show, and the top inset is the top ruler alone.
  * Everything else reads through here. A separate module rather than exports
  * on `shell.ts`, because the launcher and the drag need the same reader and
  * `shell.ts` imports them, so they could not import it back.
@@ -55,9 +57,18 @@ export function readInset(name: string): number {
   return Number.isFinite(value) ? value : 0
 }
 
-/** What the panels are holding right now, in the app's own pixels. */
-export function appInsets(): { left: number; right: number } {
-  return { left: readInset("--de-left"), right: readInset("--de-right") }
+/** What the chrome is holding right now, in the app's own pixels. */
+export function appInsets(): { left: number; right: number; top: number } {
+  return { left: readInset("--de-left"), right: readInset("--de-right"), top: readInset("--de-top") }
+}
+
+/**
+ * A window point in the app's own document coordinates: where it would be
+ * with no editor around the page. The rulers' numbers.
+ */
+export function toPage(x: number, y: number): { x: number; y: number } {
+  const { left, top } = appInsets()
+  return { x: x - left + window.scrollX, y: y - top + window.scrollY }
 }
 
 /**
