@@ -17,6 +17,8 @@
  * The anchor fit (the element under the first point, climbed until its box
  * holds the drawing) is Scootch's `anchorFor` in `src/Notes.jsx`, with the
  * element lookup left to the caller, which knows what the editor may annotate.
+ *
+ * What a drawing marks, in words (`describeStrokes`), is DesignLayer's own.
  */
 
 import type { AnnotationRect, SketchMark, SketchPoint } from "./types"
@@ -308,6 +310,345 @@ export function anchorFor(start: Element | null, box: AnnotationRect, slack = 4)
   return r.width < 1 || r.height < 1 ? body : node
 }
 
+/* -------------------------------------------------------------------------
+ * What a drawing marks, in words
+ *
+ * The agent reads text, and Scootch hands it only "N strokes". So at Save each
+ * drawing is read once into a few marks ("circles button "Start trial"") that
+ * are stored on the note and outlive the page. A wrong word is worse than none:
+ * "crosses out" makes an agent delete a button. So the words name shapes, never
+ * a request, every test is strict, and anything that fails them all is only
+ * "marks {element}". The comment says what to do; the marks say what "this" is.
+ * ---------------------------------------------------------------------- */
+
+/** A stored mark: its words, the element they name, and for an arrow or a line the element at its other end. */
+export type Mark = SketchMark & { to?: string | null }
+
+/** The elements a note may name under a page point, topmost first. */
+export type Under = (x: number, y: number) => Element[]
+
+type Pt = [number, number]
+
+interface Shape {
+  pts: Pt[]
+  /** Path length up to each point. */
+  along: number[]
+  length: number
+  box: AnnotationRect
+  closed: boolean
+  straight: boolean
+  /** Where an arrow's head is; null for a stroke with none. */
+  head: Pt | null
+  /** The end the arrow comes from. */
+  tail: Pt
+}
+
+/** A stroke this short whose ends both sit near one end of a longer one is that stroke's head. */
+const HEAD_PATH = 40
+const HEAD_REACH = 24
+/** A turn sharper than this, in degrees, is a stroke going back on itself. */
+const TURN_BACK = 120
+/** How far either side of a point its turn is measured, so a hand's wobble is not a turn. */
+const TURN_SPAN = 12
+
+const dist = (a: Pt, b: Pt): number => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+/** The area a closed path holds, by the shoelace, whichever way it went round. */
+function enclosed(pts: readonly Pt[]): number {
+  let twice = 0
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i]
+    const [x2, y2] = pts[(i + 1) % pts.length]
+    twice += x1 * y2 - x2 * y1
+  }
+  return Math.abs(twice) / 2
+}
+
+function shapeOf(stroke: readonly Sample[]): Shape {
+  // A hand's jitter on 2px samples makes a straight line's path a tenth longer
+  // than its chord; measured on the path with that jitter ironed out.
+  const pts = simplify(
+    stroke.map((s): InkPoint => [s[0], s[1], 0]),
+    1
+  ).map(([x, y]): Pt => [x, y])
+  const along = [0]
+  for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + dist(pts[i - 1], pts[i]))
+  const length = along[along.length - 1]
+  const box = strokesBox([pts])
+  const side = Math.max(box.width, box.height)
+  const ends = pts.length ? dist(pts[0], pts[pts.length - 1]) : 0
+  const shape: Shape = { pts, along, length, box, closed: false, straight: length > 0 && ends >= 0.9 * length, head: null, tail: pts[0] ?? [0, 0] }
+  // A loop holds area and goes round without turning back. A scribble whose
+  // ends happen to meet does turn back, all along, and is not a circle.
+  shape.closed =
+    side > 0 &&
+    ends <= 0.25 * side &&
+    length >= 2 * side &&
+    enclosed(pts) >= 0.35 * box.width * box.height &&
+    pts.every((_, i) => i === 0 || i === pts.length - 1 || turnAt(shape, i) <= TURN_BACK)
+  return shape
+}
+
+/** The point `s` px along a shape's path. */
+function pointAlong(shape: Shape, s: number): Pt {
+  const { pts, along } = shape
+  if (s <= 0) return pts[0]
+  for (let i = 1; i < pts.length; i++) {
+    if (along[i] >= s) {
+      const span = along[i] - along[i - 1] || 1
+      const t = (s - along[i - 1]) / span
+      return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]
+    }
+  }
+  return pts[pts.length - 1]
+}
+
+/** How sharply the path turns at point `i`, in degrees: 0 straight on, 180 straight back. */
+function turnAt(shape: Shape, i: number): number {
+  const p = shape.pts[i]
+  const before = pointAlong(shape, shape.along[i] - TURN_SPAN)
+  const after = pointAlong(shape, Math.min(shape.length, shape.along[i] + TURN_SPAN))
+  const a: Pt = [p[0] - before[0], p[1] - before[1]]
+  const b: Pt = [after[0] - p[0], after[1] - p[1]]
+  const la = Math.hypot(a[0], a[1])
+  const lb = Math.hypot(b[0], b[1])
+  if (la < 4 || lb < 4) return 0
+  return (Math.acos(clamp((a[0] * b[0] + a[1] * b[1]) / (la * lb), -1, 1)) * 180) / Math.PI
+}
+
+/**
+ * An arrow drawn in one stroke: it goes back on itself inside its last 40px,
+ * where the head is. Two guards keep other shapes out: the first half of the
+ * path never turns back (a scribble does all along), and the shaft is at least
+ * twice what follows the turn (a V is two equal arms). The head is the point
+ * of that last stretch farthest from the start, which is the tip whether the
+ * hand drew one barb or came back for a second.
+ */
+function oneStrokeHead(shape: Shape): Pt | null {
+  const { pts, along, length } = shape
+  let turned = -1
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (turnAt(shape, i) <= TURN_BACK) continue
+    if (along[i] < length / 2) return null
+    if (along[i] >= length - HEAD_PATH && turned < 0) turned = i
+  }
+  if (turned < 0 || along[turned] < 2 * (length - along[turned])) return null
+  let tip = pts[turned]
+  for (let i = turned; i < pts.length; i++) if (dist(pts[i], pts[0]) > dist(tip, pts[0])) tip = pts[i]
+  return tip
+}
+
+/** Where chords `a` and `b` cross, when each crosses the other away from its ends. */
+function crossing(a: Shape, b: Shape): Pt | null {
+  const [p, q] = [a.pts[0], a.pts[a.pts.length - 1]]
+  const [r, s] = [b.pts[0], b.pts[b.pts.length - 1]]
+  const d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
+  if (!d) return null
+  const t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d
+  const u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
+  // Barbs meet at the tip, at their ends; an X's strokes cross along them.
+  if (t < 0.15 || t > 0.85 || u < 0.15 || u > 0.85) return null
+  return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
+}
+
+const inside = (p: Pt, r: AnnotationRect): boolean => p[0] >= r.x && p[0] <= r.x + r.width && p[1] >= r.y && p[1] <= r.y + r.height
+
+const fits = (r: AnnotationRect, box: AnnotationRect, slack: number): boolean =>
+  r.x >= box.x - slack && r.y >= box.y - slack && r.x + r.width <= box.x + box.width + slack && r.y + r.height <= box.y + box.height + slack
+
+/** Text the element shows itself, not its children's. */
+const ownsText = (element: Element): boolean =>
+  Array.from(element.childNodes).some((child) => child.nodeType === 3 && (child.textContent ?? "").trim() !== "")
+
+/** One of nine places in `r`, for a point. */
+function placeIn(p: Pt, r: AnnotationRect): string {
+  const third = (v: number, start: number, side: number): number => (side > 0 ? clamp(Math.floor(((v - start) / side) * 3), 0, 2) : 1)
+  const row = ["top", "", "bottom"][third(p[1], r.y, r.height)]
+  const column = ["left", "", "right"][third(p[0], r.x, r.width)]
+  return [row, column].filter(Boolean).join(" ") || "center"
+}
+
+const depthOf = (element: Element): number => {
+  let n = 0
+  for (let at: Element | null = element; at; at = at.parentElement) n += 1
+  return n
+}
+
+/**
+ * What a drawing marks, as a few short sentences with the elements they name.
+ * `strokes` are in page px; `under` finds what a note may name at a page point,
+ * and `anchor` is what the drawing is on, which names a mark over nothing.
+ * Run once, at Save.
+ */
+export function describeStrokes(
+  strokes: readonly Sample[][],
+  anchor: Element,
+  under: Under,
+  name: (element: Element) => string,
+  locate: (element: Element) => string
+): Mark[] {
+  const body = document.body
+  const named = (element: Element | null): string => (!element || element === body ? "the page" : name(element))
+  const located = (element: Element | null): string | null => (!element || element === body ? null : locate(element))
+  const top = (p: Pt): Element | null => under(p[0], p[1])[0] ?? null
+  const shapes = strokes.filter((stroke) => stroke.length).map(shapeOf)
+
+  // Heads first, so a barb is never read as a mark of its own.
+  const heads = new Set<number>()
+  shapes.forEach((barb, i) => {
+    if (barb.length >= HEAD_PATH) return
+    const [a, b] = [barb.pts[0], barb.pts[barb.pts.length - 1]]
+    let shaft: Shape | null = null
+    let end = 0
+    let off = Infinity
+    // The shaft is a stroke of its own length, so two short barbs never make a head of each other.
+    for (const other of shapes) {
+      if (other === barb || other.closed || other.length < HEAD_PATH || other.length <= barb.length) continue
+      for (const k of [0, 1]) {
+        const tip = k ? other.pts[other.pts.length - 1] : other.pts[0]
+        const near = dist(a, tip) + dist(b, tip)
+        if (dist(a, tip) <= HEAD_REACH && dist(b, tip) <= HEAD_REACH && near < off) {
+          shaft = other
+          end = k
+          off = near
+        }
+      }
+    }
+    if (!shaft) return
+    heads.add(i)
+    const last = shaft.pts[shaft.pts.length - 1]
+    shaft.head = end ? last : shaft.pts[0]
+    shaft.tail = end ? shaft.pts[0] : last
+  })
+  for (const shape of shapes) {
+    if (shape.closed || shape.head) continue
+    shape.head = oneStrokeHead(shape)
+  }
+
+  const marks: Mark[] = []
+  const used = new Set(heads)
+  const add = (mark: Mark): void => {
+    if (!marks.some((other) => other.words === mark.words)) marks.push(mark)
+  }
+
+  const circle = (shape: Shape): Mark => {
+    const { box } = shape
+    const centre: Pt = [box.x + box.width / 2, box.y + box.height / 2]
+    const size = `${Math.round(box.width)}×${Math.round(box.height)} px`
+    let at = top(centre)
+    if (!at) {
+      const r = pageRect(anchor)
+      return { words: `circles an empty area, ${size}, at the ${placeIn(centre, r)} of ${named(anchor)}`, selector: located(anchor) }
+    }
+    if (fits(pageRect(at), box, 8)) {
+      while (at.parentElement && at.parentElement !== body && fits(pageRect(at.parentElement), box, 8)) at = at.parentElement
+      return { words: `circles ${named(at)}`, selector: located(at) }
+    }
+    while (at !== body && at.parentElement && !fits(box, pageRect(at), 8)) at = at.parentElement
+    const r = pageRect(at)
+    if (at !== body && box.width * box.height >= 0.6 * r.width * r.height) return { words: `circles ${named(at)}`, selector: located(at) }
+    // Nothing of its own inside the loop: the element's background, a gap.
+    const ground = at
+    const empty =
+      (at === body || !ownsText(at)) &&
+      [0.25, 0.5, 0.75].every((fx) =>
+        [0.25, 0.5, 0.75].every((fy) => {
+          const hit = top([box.x + box.width * fx, box.y + box.height * fy])
+          return !hit || hit === ground || hit.contains(ground)
+        })
+      )
+    if (empty) return { words: `circles an empty area, ${size}, at the ${placeIn(centre, r)} of ${named(at)}`, selector: located(at) }
+    return { words: `circles part of ${named(at)} (${size}, at its ${placeIn(centre, r)})`, selector: located(at) }
+  }
+
+  /** The element two crossing strokes cross out: the largest one each spans half of, round the crossing. */
+  const crossedOut = (a: Shape, b: Shape, x: Pt): Element | null => {
+    const spans = (element: Element): boolean => {
+      const r = pageRect(element)
+      return (
+        inside(x, r) &&
+        [a, b].every((s) => s.box.width >= 0.5 * r.width && s.box.height >= 0.5 * r.height)
+      )
+    }
+    let at = top(x)
+    if (!at || !spans(at)) return null
+    while (at.parentElement && at.parentElement !== body && spans(at.parentElement)) at = at.parentElement
+    return at
+  }
+
+  const underlined = (shape: Shape): Element | null => {
+    const { box } = shape
+    const [p, q] = [shape.pts[0], shape.pts[shape.pts.length - 1]]
+    if (Math.abs(q[1] - p[1]) > 0.2 * Math.abs(q[0] - p[0])) return null
+    const y = box.y + box.height / 2
+    const x = box.x + box.width / 2
+    const seen = new Set<Element>()
+    for (const element of [...under(x, y), ...under(x, y - 4)]) {
+      if (seen.has(element)) continue
+      seen.add(element)
+      const r = pageRect(element)
+      // The whole line lies in the band: a long sloped stroke passing through
+      // it is not under anything.
+      const inBand = box.y >= r.y + (2 * r.height) / 3 && box.y + box.height <= r.y + r.height + 4
+      if (inBand && box.width >= 0.5 * r.width && ownsText(element)) return element
+    }
+    return null
+  }
+
+  /** The deepest element under at least half of the stroke's points. */
+  const holder = (stroke: readonly Sample[]): Element => {
+    const points = thin(stroke, 32)
+    const count = new Map<Element, number>()
+    for (const [x, y] of points) for (const element of under(x, y)) count.set(element, (count.get(element) ?? 0) + 1)
+    let best: Element | null = null
+    for (const [element, n] of count) {
+      if (n * 2 < points.length) continue
+      if (!best || depthOf(element) > depthOf(best)) best = element
+    }
+    return best ?? anchor
+  }
+
+  const kept = strokes.filter((stroke) => stroke.length)
+  shapes.forEach((shape, i) => {
+    if (used.has(i)) return
+    used.add(i)
+    if (shape.closed) return add(circle(shape))
+    if (shape.straight && !shape.head) {
+      for (let j = i + 1; j < shapes.length; j++) {
+        const other = shapes[j]
+        if (used.has(j) || !other.straight || other.closed || other.head) continue
+        const x = crossing(shape, other)
+        const element = x && crossedOut(shape, other, x)
+        if (element) {
+          used.add(j)
+          return add({ words: `crosses out ${named(element)}`, selector: located(element) })
+        }
+      }
+      const line = underlined(shape)
+      if (line) return add({ words: `underlines ${named(line)}`, selector: located(line) })
+    }
+    if (shape.head) {
+      const to = top(shape.head)
+      const from = top(shape.tail)
+      if (to && (!from || from === to)) return add({ words: `points at ${named(to)}`, selector: located(to) })
+      if (to && from) return add({ words: `draws an arrow from ${named(from)} to ${named(to)}`, selector: located(from), to: located(to) })
+    } else {
+      const from = top(shape.pts[0])
+      const to = top(shape.pts[shape.pts.length - 1])
+      if (from && to && from !== to) return add({ words: `draws a line from ${named(from)} to ${named(to)}`, selector: located(from), to: located(to) })
+    }
+    const at = holder(kept[i])
+    add({ words: `marks ${named(at)}`, selector: located(at) })
+  })
+  return marks
+}
+
+/** A drawing's marks as one line for a tooltip: "Circles button "Save"; points at heading "Pro"". Empty when it has none. */
+export function marksLine(sketch: readonly SketchMark[] | undefined): string {
+  const line = (sketch ?? []).map((mark) => mark.words).join("; ")
+  return line ? line[0].toUpperCase() + line.slice(1) : ""
+}
+
 /**
  * Stored strokes the painter can map without a check, or not: an array of
  * strokes, each an array of points, each three finite numbers. Read from the
@@ -332,15 +673,17 @@ export function isStrokes(value: unknown): value is SketchPoint[][] {
 }
 
 /** Stored words for a drawing's strokes the brief can print without a check, or not. */
-export function isSketch(value: unknown): value is SketchMark[] {
+export function isSketch(value: unknown): value is Mark[] {
+  const selector = (v: unknown): boolean => v === null || typeof v === "string"
   return (
     Array.isArray(value) &&
     value.every(
       (mark) =>
         Boolean(mark) &&
         typeof mark === "object" &&
-        typeof (mark as SketchMark).words === "string" &&
-        ((mark as SketchMark).selector === null || typeof (mark as SketchMark).selector === "string")
+        typeof (mark as Mark).words === "string" &&
+        selector((mark as Mark).selector) &&
+        ((mark as Mark).to === undefined || selector((mark as Mark).to))
     )
   )
 }

@@ -1299,6 +1299,69 @@ check("a region note stored before drawings still loads as an Area selection at 
   )
 })
 
+/*
+ * A drawing's marks name shapes and the elements under them, each with its
+ * path, and the comment is the request. No point data ever reaches the brief.
+ */
+const DRAWN = [
+  { words: 'circles button "Save"', selector: "#app > .panel > .row > button.btn:nth-of-type(1)" },
+  { words: 'draws an arrow from button "Go to cart" to button "Save"', selector: "#cart", to: "#app > .panel > .row > button.btn:nth-of-type(1)" },
+  { words: "draws a line from link to /plans to paragraph: \"Invoices\"", selector: "#plans-link", to: "#lede" },
+]
+function drawing(element, comment, sketch = DRAWN) {
+  return note(element, comment, {
+    kind: "drawing",
+    rect: { x: 12.4, y: 300.6, width: 160.2, height: 90 },
+    strokes: [[[0.1, 0.1, 2], [0.9, 0.9, 2]]],
+    sketch,
+  })
+}
+
+check("a drawing's brief: its anchor in the heading, then the marks under Sketch with each element's path", () => {
+  reset()
+  drawing($(".panel"), "Make this the primary one")
+  editor.updateSettings({ outputDetail: "standard" })
+  const item = briefItem(editor.buildAnnotationBrief(), 1)
+  assert.equal(
+    item.trimEnd(),
+    [
+      "### 1. Drawing on panel",
+      "**Location:** #app > .panel",
+      "**Sketch:** shapes the designer drew; the Feedback line says what to do",
+      '- circles button "Save" (`#app > .panel > .row > button.btn:nth-of-type(1)`)',
+      '- draws an arrow from button "Go to cart" (`#cart`) to button "Save" (`#app > .panel > .row > button.btn:nth-of-type(1)`)',
+      '- draws a line from link to /plans (`#plans-link`) to paragraph: "Invoices" (`#lede`)',
+      "**Feedback:** Make this the primary one",
+    ].join("\n")
+  )
+  assert.doesNotMatch(item, /\b0\.\d|\[\[/, "point data reached the brief")
+})
+
+check("a drawing's brief in compact is one line, the comment then the marks without paths; detailed adds Position", () => {
+  reset()
+  drawing($(".panel"), "Make this the primary one")
+  editor.updateSettings({ outputDetail: "compact" })
+  assert.match(
+    editor.buildAnnotationBrief(),
+    /^1\. \*\*Drawing on panel\*\*: Make this the primary one \(circles button "Save"; draws an arrow from button "Go to cart" to button "Save"; draws a line from link to \/plans to paragraph: "Invoices"\)$/m
+  )
+  editor.updateSettings({ outputDetail: "detailed" })
+  const detailed = briefItem(editor.buildAnnotationBrief(), 1)
+  assert.match(detailed, /^\*\*Position:\*\* 12px, 301px \(160×90px\)\n[\s\S]*\*\*Sketch:\*\* shapes the designer drew; the Feedback line says what to do\n- circles button "Save"/m)
+})
+
+check("a drawing on <body> is a drawing on the page, and one with no marks prints no Sketch line", () => {
+  reset()
+  drawing(window.document.body, "Less air at the top", [{ words: "circles an empty area, 320×120 px, at the top left of the page", selector: null }])
+  drawing($(".panel"), "Older drawing", [])
+  editor.updateSettings({ outputDetail: "standard" })
+  const brief = editor.buildAnnotationBrief()
+  assert.match(briefItem(brief, 1), /^### 1\. Drawing on the page\n[\s\S]*\*\*Sketch:\*\* [^\n]+\n- circles an empty area, 320×120 px, at the top left of the page\n\*\*Feedback:\*\* Less air at the top\n/)
+  assert.doesNotMatch(briefItem(brief, 2), /Sketch/)
+  editor.updateSettings({ outputDetail: "compact" })
+  assert.match(editor.buildAnnotationBrief(), /^1\. \*\*Drawing on the page\*\*: Less air at the top \(circles an empty area, 320×120 px, at the top left of the page\)$/m)
+})
+
 check("edits read like notes, in the same numbered list", () => {
   seedBrief()
   editor.updateSettings({ outputDetail: "standard" })

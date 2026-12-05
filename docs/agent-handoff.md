@@ -235,6 +235,7 @@ compares these lists with the server and the brief writer.
 - `**Position:**`, `**Annotation at:**`: where the element is on screen.
 - `**Selected text:**`: text the designer selected on the page.
 - `**Context:**`, `**Nearby Elements:**`, `**Accessibility:**`, `**Computed Styles:**`: detail.
+- `**Sketch:**`: the shapes of a drawing, each with the element it marks; they describe shapes, and `**Feedback:**` says what to do.
 - `**Feedback:**`: a typed note. `**Change:**`: an edit, in place of `**Feedback:**`.
 - `**Instructions:**`: the exact code change for an edit.
 - `**Sent before:**`: an earlier send carried this item.
