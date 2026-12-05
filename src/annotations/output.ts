@@ -49,7 +49,7 @@ import { briefSentBefore, noteMissing } from "./change-state"
 import { attributeName, editInstructions, editNoteText, widthLine, widthPhrase } from "./edit-words"
 import { editCount, edits } from "./journal"
 import { locateSoon, ownerFields } from "./locate"
-import { annotations, annotationSettings, noteTargetResolved } from "./store"
+import { annotations, annotationSettings, noteTargetResolved, pageWidthNow } from "./store"
 import type {
   AnnotationRecord,
   AnnotationRect,
@@ -793,8 +793,13 @@ function appLabel(): string {
   return label.replace(/[\\`*_[\]<>]/g, "\\$&")
 }
 
+/**
+ * The size the app is laid out at: the canvas between the editor's panels,
+ * the width every breakpoint answers to. The window with the panels in it
+ * sent agents to the wrong breakpoint; forensic still names it as Window.
+ */
 function viewportLabel(): string {
-  return `${window.innerWidth}×${window.innerHeight}`
+  return `${pageWidthNow().pageWidth ?? window.innerWidth}×${window.innerHeight}`
 }
 
 /**
@@ -807,6 +812,7 @@ function environmentBlock(): string[] {
     "",
     "**Environment:**",
     `- Viewport: ${viewportLabel()}`,
+    `- Window: ${window.innerWidth}×${window.innerHeight}`,
     `- URL: ${pageUrl()}`,
     `- User Agent: ${navigator.userAgent}`,
     `- Timestamp: ${new Date().toISOString()}`,
