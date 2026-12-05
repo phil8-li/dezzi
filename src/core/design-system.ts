@@ -164,10 +164,16 @@ export function tokenNameParts(token: DesignSystemToken): { group: string; leaf:
  * A token with no path of its own keeps its bare leaf — the group in that case
  * is a category label this module invented, and printing `Icon/action` would
  * put a path on a token the design system never gave one.
+ *
+ * Unless that leaf is not a word. `--space-6` lists as `6` under Spacing, but
+ * a name has to stand alone too, in a drag badge and in "Change the left
+ * padding to 6 (was 20px)", where a bare number reads as six pixels. So a leaf
+ * that starts with a digit keeps the name its variable gives it: `space-6`.
  */
 export function tokenDisplayName(token: DesignSystemToken): string {
   const { group, leaf } = tokenNameParts(token)
-  return token.name.includes("/") ? `${group}/${leaf}` : leaf
+  if (token.name.includes("/")) return `${group}/${leaf}`
+  return /^\d/.test(leaf) && token.cssVar ? token.cssVar.replace(/^--/, "") : leaf
 }
 
 /**

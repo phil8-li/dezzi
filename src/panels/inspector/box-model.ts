@@ -129,14 +129,15 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     const token = reason ? undefined : fieldToken(context, [property as DesignTokenProperty], name, property)
     const bound = token?.bound
     const match = token?.match?.name
-    const text = bound ? bound.slice(bound.lastIndexOf("/") + 1) : shared === null ? "—" : String(shared)
+    // A 32px cell holds the token's last name segment (`md`, the `6` of `space-6`); the tooltip says it whole.
+    const text = bound ? token?.leaf ?? bound : shared === null ? "—" : String(shared)
     const state = bound ? "bound" : shared === null || shared === 0 ? "muted" : match ? "match" : "plain"
     // The cell shows the used px; the tooltip says how the page wrote it, before a change rewrites it in px.
     const written = bound || reason || typeof shared !== "number" ? null : writtenUnit(element, property)
     const tip = reason
       ? `${name}: ${reason}`
       : bound
-        ? `${name}: ${bound}`
+        ? `${name}: ${bound}${typeof shared === "number" ? ` (${shared}px)` : ""}`
         : written
           ? `${name}: ${written} (${text}px). A change writes px`
           : match

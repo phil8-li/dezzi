@@ -496,7 +496,8 @@ await check("BM-10 bound shows the leaf on the chip, matches the amber number, p
   const top = cellOf(box, "padding", "top")
   assert.equal(top.getAttribute("data-de-state"), "bound")
   assert.equal(top.value, "md")
-  assert.equal(top.title, "Top padding: Spacing/md")
+  // The chip holds the last name segment; the tooltip says the name whole and what it measures.
+  assert.equal(top.title, "Top padding: Spacing/md (16px)")
   assert.match(top.getAttribute("aria-description"), /^Uses Spacing\/md\. Type a number to replace it\./)
   const right = cellOf(box, "padding", "right")
   assert.equal(right.getAttribute("data-de-state"), "match")
@@ -658,6 +659,59 @@ await check("BM-14 a scrub republishes the side every frame, with the token's na
   assert.deepEqual(demo.getState().spacingPeek, { box: "padding", side: "top", label: "52" })
   pointer(top, "pointerup", 140)
   demo.setState({ spacingPeek: null })
+})
+
+/*
+ * The real-browser run's tokens: CSS variables `--space-1` to `--space-8`,
+ * which the catalog names 1 to 8 (it cuts the word that classified them).
+ */
+const steps = await load({
+  ...DEMO,
+  name: "Step System",
+  spacing: [1, 2, 3, 4, 6, 8].map((step) => ({ id: `spacing:${step}`, name: String(step), category: "spacing", values: { default: step * 4 }, cssVar: `--space-${step}` })),
+})
+
+await check("BM-17 a token named by a bare number: the 32px chip keeps its 6, and every place that names it says space-6", async () => {
+  const { context, element, writes } = scene({ layers: [{ paddingTop: "16px", paddingRight: "13px", paddingLeft: "24px" }] })
+  element.style.setProperty("padding-top", "16px")
+  element.style.setProperty("padding-left", "var(--space-6)")
+  const box = mount(steps, context)
+  const left = cellOf(box, "padding", "left")
+  assert.equal(left.getAttribute("data-de-state"), "bound")
+  // A bare 6 alone reads as six pixels, but on the raised chip of a 32px cell
+  // the name would not fit: the cell keeps the last name segment, as the list
+  // row does, and the tooltip says the rest.
+  assert.equal(left.value, "6", "the cell grew to the whole name")
+  assert.equal(left.title, "Left padding: space-6 (24px)")
+  assert.match(left.getAttribute("aria-description"), /^Uses space-6\. Type a number to replace it\./)
+  const top = cellOf(box, "padding", "top")
+  assert.equal(top.getAttribute("data-de-state"), "match")
+  assert.equal(top.title, "Top padding: equal to space-4, not bound. Pick it to use the token")
+  // The canvas peek over the bound side names the token.
+  pointer(left, "pointerover", 0)
+  assert.deepEqual(steps.getState().spacingPeek, { box: "padding", side: "left", label: "space-6" })
+  // A scrub that snaps names the token it lands on, live and in its write.
+  const right = cellOf(box, "padding", "right")
+  pointer(right, "pointerdown", 100)
+  pointer(right, "pointermove", 103)
+  await frame()
+  assert.deepEqual(steps.getState().spacingPeek, { box: "padding", side: "right", label: "space-4" })
+  pointer(right, "pointerup", 103)
+  assert.equal(writes.at(-1).list[0].value, "16px")
+  assert.equal(writes.at(-1).list[0].token?.name, "space-4")
+  // A pick from the cell's list: one history step, named for the token, whose note names it too.
+  top.focus()
+  key(top, "Enter")
+  const row = window.document.querySelector('.de-token-popover [data-de-choice="spacing:6"]')
+  assert.equal(row.querySelector(".de-token-row-name").textContent, "6", "the list row lost its short leaf")
+  assert.equal(row.querySelector(".de-token-row-name").title, "space-6")
+  // The list opens on the equal token, space-4; the next row down is space-6.
+  key(top, "ArrowDown")
+  key(top, "Enter")
+  assert.equal(writes.at(-1).summary, "Apply space-6")
+  assert.equal(writes.at(-1).list[0].token?.name, "space-6")
+  steps.setState({ spacingPeek: null })
+  top.blur()
 })
 
 console.log("\nWhat each element gets")

@@ -302,6 +302,8 @@ export interface FieldToken {
   id: string
   /** The bound token's display name, or null while the field holds a plain number. */
   bound: string | null
+  /** The bound token's last name segment (`md`, the `6` of `space-6`), for a chip with no room for the name. */
+  leaf: string | null
   /** The one token a typed-in number equals, while nothing is bound: the number takes the warning ink. */
   match?: { id: string; name: string }
   /**
@@ -703,8 +705,9 @@ function boundNumberField(options: NumberFieldOptions, token: FieldToken): HTMLE
   )
   detach.addEventListener("click", () => token.detach())
   // The leaf never clips: in a field this narrow, "Radius/…" names the group
-  // and hides the answer, so the group gives way first.
-  const cut = bound.lastIndexOf("/") + 1
+  // and hides the answer, so the group gives way first. A name a variable gave
+  // (`space-4`) splits the same way, before its step: "sp…4", never "spac…".
+  const cut = token.leaf && bound.endsWith(token.leaf) ? bound.length - token.leaf.length : bound.lastIndexOf("/") + 1
   const name = el("span", { class: "de-tokenbind-name" }, [
     cut ? el("span", { class: "de-tokenbind-group" }, [bound.slice(0, cut)]) : null,
     el("span", { class: "de-tokenbind-leaf" }, [bound.slice(cut)]),

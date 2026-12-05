@@ -457,6 +457,25 @@ await check("shows the token's name as a chip in place of the number", () => {
   closePicker()
 })
 
+await check("a token named by a bare number shows its variable's name on the chip, split before the step so the step never clips", async () => {
+  // `--radius-3` lists as 3, which on a chip reads as three pixels. The chip
+  // says radius-3, and where the field is narrow the name gives way to an
+  // ellipsis before the 3 does, as a path's group gives way before its leaf.
+  const radii = [2, 3].map((step) => ({ id: `radius:${step}`, name: String(step), category: "radius", values: { default: step * 4 }, cssVar: `--radius-${step}` }))
+  const stepped = await load("stepped", { ...STOCKED, name: "Step Fixture", radii })
+  const view = scene(stepped, [{ inline: "border-radius:var(--radius-3)", style: ROUNDED }]).mount(stepped.appearanceSection)
+  const field = view.apply("corner-radius").closest(".de-field")
+  assert.ok(field.classList.contains("de-tokenbind--bound"))
+  assert.equal(field.querySelector(".de-tokenbind-name").textContent, "radius-3")
+  assert.equal(field.querySelector(".de-tokenbind-group")?.textContent, "radius-", "the step is not the part that never clips")
+  assert.equal(field.querySelector(".de-tokenbind-leaf").textContent, "3")
+  assert.equal(field.querySelector(".de-tokenbind-chip").getAttribute("title"), "Corner radius: radius-3")
+  // A path splits where it always did.
+  const path = scene(surface, [{ inline: BOUND, style: ROUNDED }]).mount(surface.appearanceSection)
+  assert.equal(path.host.querySelector(".de-tokenbind-group").textContent, "Radius/")
+  assert.equal(path.host.querySelector(".de-tokenbind-leaf").textContent, "md")
+})
+
 await check("Detach token writes the plain number back", () => {
   const view = scene(surface, [{ inline: BOUND, style: ROUNDED }]).mount(surface.appearanceSection)
   const detach = view.host.querySelector('[aria-label="Detach token"]')

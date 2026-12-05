@@ -86,6 +86,7 @@ const bundled = await build({
       export { editNoteText } from "./src/annotations/edit-words"
       export { heldModifiers, modKey } from "./src/canvas/modifiers"
       export { canvasCss } from "./src/core/css/canvas"
+      export { tokenDisplayName } from "./src/core/design-system"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -842,6 +843,42 @@ await check("SH-44 plan 5: released with Ctrl held, the write is the raw pixel w
     assert.equal(element.style.gap, "17px")
     assert.equal(lib.edits()[0].token, undefined)
     assert.equal(lib.editNoteText(lib.edits()[0]).includes("Spacing/"), false)
+  } finally {
+    lib.config.designSystem.spacing = []
+  }
+})
+
+await check("SH-57 a token named by a bare number reads by its variable in the badge and the note: space-6, not 6", async () => {
+  // The real-browser run's tokens were `--space-1` to `--space-8`, which the
+  // catalog names 1 to 8. The badge said "6" and the row "Change the left
+  // padding to 6 (was 20px)": both read as six pixels, while the brief named
+  // --space-6 all along.
+  const named = (token) => lib.tokenDisplayName({ category: "spacing", values: {}, ...token })
+  assert.equal(named({ name: "6", cssVar: "--space-6" }), "space-6")
+  assert.equal(named({ name: "2xl", cssVar: "--spacing-2xl" }), "spacing-2xl", "a leaf that starts with a digit is not a word")
+  // A path, a word, and a number with no variable to name it by stay as they were.
+  assert.equal(named({ name: "spacing/md", cssVar: "--hx-space-md" }), "Spacing/md")
+  assert.equal(named({ name: "Spacing/6", cssVar: "--spacing-6" }), "Spacing/6")
+  assert.equal(named({ name: "brand", category: "color", cssVar: "--color-brand" }), "brand")
+  assert.equal(named({ name: "success", category: "color", cssVar: "--color-success" }), "success")
+  assert.equal(named({ name: "6" }), "6")
+  lib.config.designSystem.spacing = [1, 2, 3, 4, 6, 8].map((step) => ({
+    id: `spacing:${step}`, name: String(step), category: "spacing", values: { default: step * 4 }, cssVar: `--space-${step}`,
+  }))
+  try {
+    const element = selectCard()
+    fire(app, "pointermove", { clientX: 8, clientY: 50, buttons: 0 })
+    await frame()
+    fire(handle(), "pointerdown", { clientX: 20, clientY: 50 })
+    // 20 + 5 = 25, 1px from 24: the magnet pulls it onto --space-6.
+    fire(handle(), "pointermove", { clientX: 25, clientY: 50, buttons: 1 })
+    await frame()
+    assert.equal(element.style.paddingLeft, "24px")
+    assert.equal(badge().textContent, "space-6")
+    fire(handle(), "pointerup", { clientX: 25, clientY: 50 })
+    const [edit] = lib.edits()
+    assert.deepEqual(edit.token, { name: "space-6", cssVar: "--space-6", value: "24px", utility: null })
+    assert.equal(lib.editNoteText(edit), "Change the left padding to space-6 (was 20px)")
   } finally {
     lib.config.designSystem.spacing = []
   }
