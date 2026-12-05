@@ -958,6 +958,10 @@ export function installAppViewport(): AppViewport {
       shiftFrame = 0
       if (!shiftLate) return
       shiftLate = false
+      // The late report can be the one that raised the top inset (the panels
+      // and the stored rulers choice arrive in one boot); nothing else would
+      // write the vertical half until a stylesheet changed.
+      if (!tall && appInsets().top > 0) rescan()
       const late = inset()
       if (!same(late, shifted)) shiftQueries(late)
     })
