@@ -764,7 +764,7 @@ await check("relayed, start screen gone: every id is unknown and away, at once, 
   const states = await editor.changes([changeId])
   // Away, not forgotten: the start screen may still hold the id, so the page
   // keeps its last state and asks again later instead of giving up.
-  assert.deepEqual(states, [{ id: changeId, state: "unknown", summary: null, resolvedAt: null, deliveredAt: null, results: null, outside: null, away: true }])
+  assert.deepEqual(states, [{ id: changeId, state: "unknown", summary: null, resolvedAt: null, deliveredAt: null, results: null, items: null, outside: null, away: true }])
   assert.ok(Date.now() - start < 2500, "a state read held the chain for the whole hub timeout")
   assert.deepEqual(await editor.register({ origin: "chat", prompt: "again" }), { changeId: null })
 })

@@ -453,11 +453,29 @@ await check("a summary with no per-item note stays in the tooltip, even when thi
   Object.assign(stored[0], { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-pages", sentAs: 3 })
   window.localStorage.setItem(key, JSON.stringify(stored))
   ui.resetAnnotationsForTest()
-  ui.setChangeStateForTest({ id: "chg-pages", state: "done", summary: "Fixed the header on three pages." })
+  // The server counts three items in the brief; this page holds one of them.
+  ui.setChangeStateForTest({ id: "chg-pages", state: "done", summary: "Fixed the header on three pages.", items: 3 })
   tab.update()
   const view = ui.rowView(ui.outboxItems()[0])
   assert.equal(view.detail, null, "a summary shared by the send became one row's fact")
   assert.equal(view.sentence, "Done. Fixed the header on three pages.")
+})
+
+await check("a Done row of a send that carried this item alone shows the summary as its fact", () => {
+  reset()
+  window.localStorage.clear()
+  pin("Tighter gap")
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const stored = JSON.parse(window.localStorage.getItem(key))
+  Object.assign(stored[0], { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-alone", sentAs: 1 })
+  window.localStorage.setItem(key, JSON.stringify(stored))
+  ui.resetAnnotationsForTest()
+  ui.setChangeStateForTest({ id: "chg-alone", state: "done", summary: "Tightened the card gap.", items: 1 })
+  tab.update()
+  const view = ui.rowView(ui.outboxItems()[0])
+  assert.equal(view.detail, "Tightened the card gap.")
+  assert.equal(view.sentence, "Done. Tightened the card gap.")
+  assert.equal(rows()[0].querySelector(".de-ann-state-detail")?.textContent, ": Tightened the card gap.")
 })
 
 await check("a Done row whose run then stopped keeps no fact, even with its own note", () => {

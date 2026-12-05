@@ -458,7 +458,7 @@ await check("GET /changes answers each id in order, unknown for one this endpoin
       [working.id, "working"],
       [rejected.id, "rejected"],
     ])
-    assert.deepEqual(changes[1], { id: "chg-zzz", state: "unknown", summary: null, resolvedAt: null, deliveredAt: null, results: null, outside: null })
+    assert.deepEqual(changes[1], { id: "chg-zzz", state: "unknown", summary: null, resolvedAt: null, deliveredAt: null, results: null, items: null, outside: null })
     assert.equal(changes[0].summary, "Raised the card padding.")
     assert.ok(changes[0].resolvedAt)
     assert.deepEqual(changes[0].results, [{ item: 2, resolution: "rejected", note: "No token." }])
