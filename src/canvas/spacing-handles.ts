@@ -94,6 +94,8 @@ const BAR_LENGTH = 12
 const BAR_THICKNESS = 2
 const BAR_HIT_LENGTH = 20
 const BAR_HIT_THICKNESS = 8
+/** From the end of a flat bar to the start of its badge. */
+const BADGE_GAP = 8
 
 const SIDES: Side[] = ["top", "right", "bottom", "left"]
 
@@ -497,9 +499,15 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     handle.style.setProperty("--de-space-bar-h", `${across ? BAR_LENGTH : BAR_THICKNESS}px`)
     placeNode(handle, zone.handle.x - width / 2, zone.handle.y - height / 2, width, height)
     show(badge)
-    // Below an upright bar, beside a flat one.
+    // Below an upright bar, beside a flat one. Beside, it hangs from its start
+    // edge rather than its middle, so a token name as long as "Spacing/12"
+    // grows away from the bar instead of over it.
     if (across) placeBadge(badge, zone.handle.x, zone.handle.y + BAR_LENGTH / 2 + 14, label)
-    else placeBadge(badge, zone.handle.x + BAR_LENGTH / 2 + 18, zone.handle.y, label)
+    else {
+      const x = zone.handle.x + BAR_LENGTH / 2 + BADGE_GAP
+      placeBadge(badge, x, zone.handle.y, label)
+      badge.style.transform = `translate(${x}px, ${zone.handle.y}px) translate(0, -50%)`
+    }
   }
 
   const paintBand = (zone: SpacingZone) => {
