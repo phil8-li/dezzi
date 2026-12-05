@@ -95,17 +95,16 @@ const lazyToaster = {
 // `tools/sonner-plugin.mjs`, shared with the demo tools that bundle the toaster.
 
 /*
- * `dist/` is readable and carries no prose. It is not minified: the names, the
- * indentation and one statement per line stay, so a stack trace from someone's
- * page or a look at what the browser got reads like the source. Its comments
- * do not ship — the stylesheets' (`tools/strip-css-comments.mjs`) and the
- * code's (`tools/strip-js-comments.mjs`), which esbuild keeps inside
+ * The editor script is readable and carries no prose. It is not minified: the
+ * names, the indentation and one statement per line stay, so a stack trace
+ * from someone's page or a look at what the browser got reads like the source.
+ * Its comments do not ship — the stylesheets' (`tools/strip-css-comments.mjs`)
+ * and the code's (`tools/strip-js-comments.mjs`), which esbuild keeps inside
  * expressions when it is not minifying and which were a tenth of the editor
  * script's gzip. The prose lives in `src/`, beside the code it explains.
  *
- * Every target builds with `write: false`: `run()` and the watch contexts
- * write only what the strip produced and proved token-for-token, and `--check`
- * compares those same bytes with `dist/`.
+ * Every target builds with `write: false`: `run()` writes, and `--check`
+ * compares, the bytes the strip produced and proved token-for-token.
  */
 const shared = {
   absWorkingDir: root,
@@ -134,10 +133,13 @@ const shared = {
   define: { "process.env.NODE_ENV": '"production"' },
 }
 
-const TARGETS = [
+export const TARGETS = [
   {
     label: "designlayer bundle",
     outfile: path.join(root, "dist", "designlayer.js"),
+    // Only the script every proxied page loads loses its comments; the toaster
+    // and the token module ship as esbuild writes them.
+    strip: true,
     options: {
       ...shared,
       entryPoints: [path.join(root, "src", "index.ts")],
@@ -188,8 +190,15 @@ const BUILD_FILES = [
   PARSER_FILE,
 ]
 
-/** A target's options with the comment strip last, so it sees esbuild's final output. */
-const withStrip = (options, write = false) => ({ ...options, plugins: [...(options.plugins ?? []), stripJs({ write })] })
+/**
+ * A target's options, with the comment strip last when the target asks for it,
+ * so it sees esbuild's final output. Without the strip nothing else writes in
+ * watch mode, so esbuild does.
+ */
+const withStrip = (target, write = false) =>
+  target.strip
+    ? { ...target.options, plugins: [...(target.options.plugins ?? []), stripJs({ write })] }
+    : { ...target.options, write }
 
 async function run() {
   const inputs = [...BUILD_FILES]
@@ -197,7 +206,7 @@ async function run() {
   // Every target is built and stripped before any is written or compared, so
   // a strip that fails on one target leaves all of `dist/` as it was.
   for (const target of TARGETS) {
-    const result = await build({ ...withStrip(target.options), outfile: target.outfile, metafile: true })
+    const result = await build({ ...withStrip(target), outfile: target.outfile, metafile: true })
     inputs.push(...Object.keys(result.metafile.inputs).map((file) => path.resolve(root, file)))
     built.push({ target, fresh: Buffer.from(result.outputFiles?.[0]?.contents ?? new Uint8Array()) })
   }
@@ -232,13 +241,17 @@ async function run() {
   writeBuildStamp(root, inputs, TARGETS.map((target) => target.outfile))
 }
 
-if (watch) {
+// Imported (the strip suite builds the editor target without the strip, to
+// compare the two programs), this file only exports `TARGETS`.
+const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
+
+if (isMain && watch) {
   const { context } = await import("esbuild")
   for (const target of TARGETS) {
-    const ctx = await context({ ...withStrip(target.options, true), outfile: target.outfile })
+    const ctx = await context({ ...withStrip(target, true), outfile: target.outfile })
     await ctx.watch()
   }
   console.log("Watching designlayer sources…")
-} else {
+} else if (isMain) {
   await run()
 }

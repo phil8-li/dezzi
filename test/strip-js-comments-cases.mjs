@@ -15,9 +15,12 @@ import fs from "node:fs"
 import path from "node:path"
 import vm from "node:vm"
 import { spawnSync } from "node:child_process"
+import { build } from "esbuild"
+import { parse } from "@babel/parser"
 
 import { PACKAGE_DIR } from "./host.mjs"
-import { cutComments, PARSER_FILE, proveSameTokens, stripJsComments, tokenize } from "../tools/strip-js-comments.mjs"
+import { cutComments, PARSER_FILE, proveSameTokens, stripJs, stripJsComments, tokenize } from "../tools/strip-js-comments.mjs"
+import { TARGETS } from "../build.mjs"
 
 let passed = 0
 let failed = 0
@@ -41,25 +44,82 @@ console.log("\nThe built bundles")
 const built = spawnSync(process.execPath, [path.join(PACKAGE_DIR, "build.mjs")], { cwd: PACKAGE_DIR, encoding: "utf8" })
 assert.equal(built.status, 0, `node build.mjs failed:\n${built.stdout}${built.stderr}`)
 
-const DIST = [
-  ["designlayer.js", "script"],
-  ["toaster.js", "module"],
-  ["tokens.mjs", "module"],
-]
+const editor = fs.readFileSync(path.join(PACKAGE_DIR, "dist", "designlayer.js"), "utf8")
+const editorComments = tokenize(editor, "script", "designlayer.js").comments.map(({ start, end }) => ({ start, end, text: editor.slice(start, end) }))
+// What esbuild writes for a target before any strip, built in memory.
+const raw = async (target) => (await build({ ...target.options, outfile: target.outfile, write: false })).outputFiles[0].text
+const editorTarget = TARGETS.find((target) => target.strip)
+const unstripped = await raw(editorTarget)
 
-for (const [name, sourceType] of DIST) {
-  const text = fs.readFileSync(path.join(PACKAGE_DIR, "dist", name), "utf8")
-  check(`dist/${name} has no comment token`, () => {
-    assert.deepEqual(tokenize(text, sourceType, name).comments, [])
-  })
-  check(`stripping dist/${name} again changes nothing`, () => {
-    assert.equal(stripJsComments(text, sourceType, name), text)
+check("dist/designlayer.js keeps only esbuild's module markers and annotations", () => {
+  const other = editorComments.filter(({ text }) => !/^\/\/ (src|node_modules)\//.test(text) && !/^(\/\* [@#]__(PURE|NO_SIDE_EFFECTS)__ \*\/|\/\/ [@#]__(PURE|NO_SIDE_EFFECTS)__)$/.test(text))
+  assert.deepEqual(other.map(({ text }) => text.slice(0, 60)), [])
+})
+
+check("dist/designlayer.js keeps every module marker and annotation esbuild wrote", () => {
+  for (const kind of ["// src/", "// node_modules/", "@__PURE__", "@__NO_SIDE_EFFECTS__"]) {
+    const count = (text) => text.split(kind).length - 1
+    assert.equal(count(editor), count(unstripped), kind)
+  }
+  assert.ok(editorComments.some(({ text }) => text.startsWith("// src/")), "no // src/ marker")
+  assert.ok(editorComments.some(({ text }) => text.includes("@__PURE__")), "no @__PURE__ annotation")
+})
+
+check("each module marker in dist/designlayer.js still starts its own line", () => {
+  for (const { start, text } of editorComments.filter(({ text }) => text.startsWith("// src/") || text.startsWith("// node_modules/"))) {
+    const lineStart = editor.lastIndexOf("\n", start - 1) + 1
+    assert.match(editor.slice(lineStart, start), /^[ \t]*$/, text)
+  }
+})
+
+check("dist/designlayer.js has no source map, source URL, license comment or hashbang", () => {
+  assert.ok(!editor.startsWith("#!"), "a hashbang")
+  for (const text of ["sourceMappingURL", "sourceURL", "@license", "/*!"]) assert.ok(!editor.includes(text), text)
+})
+
+check("stripping dist/designlayer.js again changes nothing", () => {
+  assert.equal(stripJsComments(editor, "script", "designlayer.js"), editor)
+})
+
+check("dist/designlayer.js still opens with its use strict directive", () => {
+  assert.ok(editor.startsWith('"use strict";\n(() => {\n'), JSON.stringify(editor.slice(0, 40)))
+})
+
+// Positions, comments and raw text are what the strip may change; anything
+// else that differs is a different program.
+const IGNORED = new Set(["start", "end", "loc", "range", "comments", "leadingComments", "trailingComments", "innerComments", "extra", "tokens"])
+function sameTree(a, b, at = "program") {
+  if (a === b) return
+  assert.ok(a && b && typeof a === "object" && typeof b === "object", `${at}: ${JSON.stringify(a)} is ${JSON.stringify(b)}`)
+  assert.equal(Array.isArray(a), Array.isArray(b), at)
+  const keys = Object.keys(a).filter((key) => !IGNORED.has(key) && a[key] !== undefined)
+  assert.deepEqual(keys.sort(), Object.keys(b).filter((key) => !IGNORED.has(key) && b[key] !== undefined).sort(), at)
+  for (const key of keys) sameTree(a[key], b[key], `${at}.${key}${a.type ? ` (${a.type})` : ""}`)
+}
+
+check("dist/designlayer.js parses to the same program as esbuild's output with its comments", () => {
+  assert.notEqual(unstripped, editor, "the strip changed nothing, so this case proves nothing")
+  sameTree(parse(unstripped, { sourceType: "script" }).program, parse(editor, { sourceType: "script" }).program)
+})
+
+for (const target of TARGETS.filter((target) => !target.strip)) {
+  const name = path.basename(target.outfile)
+  const fresh = await raw(target)
+  check(`dist/${name} ships as esbuild writes it, comments and all`, () => {
+    assert.equal(fs.readFileSync(target.outfile, "utf8"), fresh)
   })
 }
 
-check("dist/designlayer.js still opens with its use strict directive", () => {
-  const text = fs.readFileSync(path.join(PACKAGE_DIR, "dist", "designlayer.js"), "utf8")
-  assert.ok(text.startsWith('"use strict";\n(() => {\n'), JSON.stringify(text.slice(0, 40)))
+let wrongStripError = null
+try {
+  const wrong = (source, comments) => cutComments(source, comments).replace("-", "")
+  await build({ ...editorTarget.options, stdin: { contents: "globalThis.x = -/* c */1" }, entryPoints: undefined, outfile: path.join(PACKAGE_DIR, "dist", "never-written.js"), plugins: [stripJs({ cut: wrong })], logLevel: "silent" })
+} catch (error) {
+  wrongStripError = error
+}
+check("a wrong strip inside esbuild fails the build", () => {
+  assert.ok(wrongStripError, "the build passed")
+  assert.match(wrongStripError.message, /stripping comments changed token/)
 })
 
 check("the build stamp names the strip and its parser, so editing either makes dist/ stale", () => {
@@ -133,6 +193,15 @@ check("the same input always gives the same output, and a second pass gives it b
   assert.equal(strip(once), once)
 })
 
+check("module markers alone on their line and pure annotations stay; other comments go", () => {
+  const source = "(() => {\n  // src/a.ts\n  var a = /* @__PURE__ */ f(/* arg */1) // src/not-a-marker\n  // node_modules/b/index.js\n  var b = /* @__NO_SIDE_EFFECTS__ */ () => 1\n  // @__NO_SIDE_EFFECTS__\n  function h() {}\n  /* #__PURE__ */ g()\n})()\n"
+  assert.equal(strip(source), "(() => {\n  // src/a.ts\n  var a = /* @__PURE__ */ f( 1)\n  // node_modules/b/index.js\n  var b = /* @__NO_SIDE_EFFECTS__ */ () => 1\n  // @__NO_SIDE_EFFECTS__\n  function h() {}\n  /* #__PURE__ */ g()\n})()\n")
+})
+
+check("a hashbang is not a comment to the parser, so the bundle case checks for it", () => {
+  assert.deepEqual(tokenize("#!/usr/bin/env node\n1", "script").comments, [])
+})
+
 console.log("\nThe proof")
 
 check("a strip that drops a token fails the build with the first difference", () => {
@@ -158,7 +227,12 @@ check("a strip whose output does not parse fails", () => {
 })
 
 check("a strip that leaves a comment behind fails", () => {
-  assert.throws(() => proveSameTokens("a = 1 /* c */", "a = 1 /* c */", "script", "case.js"), /still has 1 comment/)
+  assert.throws(() => proveSameTokens("a = 1 /* c */", "a = 1 /* c */", "script", "case.js"), /comment 0 should be "nothing", it is "\/\* c \*\/"/)
+})
+
+check("a strip that drops a kept comment fails", () => {
+  const source = "var a = /* @__PURE__ */ f()"
+  assert.throws(() => proveSameTokens(source, "var a = f()", "script", "case.js"), /comment 0 should be "\/\* @__PURE__ \*\/", it is "nothing"/)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
