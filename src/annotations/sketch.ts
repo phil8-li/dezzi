@@ -464,6 +464,24 @@ function oneStrokeHead(shape: Shape): Pt | null {
   return tip
 }
 
+/**
+ * An arrowhead drawn in one motion, a V: the point where it bends and its two
+ * arms' far ends. Each arm is a barb, a short straight dash, and the arms are
+ * near equal, since a tick (one short arm, one long) is the V it is not.
+ */
+function vee(shape: Shape): { bend: Pt; ends: Pt[] } | null {
+  const { pts, along, length } = shape
+  if (shape.closed || shape.straight || pts.length < 3) return null
+  const [a, b] = [pts[0], pts[pts.length - 1]]
+  const off = (p: Pt): number => offSegment([p[0], p[1], 0], [a[0], a[1], 0], [b[0], b[1], 0])
+  let k = 1
+  for (let i = 2; i < pts.length - 1; i++) if (off(pts[i]) > off(pts[k])) k = i
+  const arms = [along[k], length - along[k]]
+  if (arms.some((arm) => arm < BARB_MIN || arm >= HEAD_PATH) || Math.max(...arms) > 2 * Math.min(...arms)) return null
+  if (dist(a, pts[k]) < 0.9 * arms[0] || dist(pts[k], b) < 0.9 * arms[1]) return null
+  return { bend: pts[k], ends: [a, b] }
+}
+
 /** Where chords `a` and `b` cross, when each crosses the other away from its ends. */
 function crossing(a: Shape, b: Shape): Pt | null {
   const [p, q] = [a.pts[0], a.pts[a.pts.length - 1]]
@@ -543,7 +561,8 @@ export function describeStrokes(
   shapes.forEach((barb, i) => {
     // A barb is a short straight dash: a question mark's dot or a hook's
     // curl is not one, and read as one it made "?" an arrow.
-    if (barb.length >= HEAD_PATH || barb.length < BARB_MIN || !barb.straight) return
+    const v = vee(barb)
+    if (!v && (barb.length >= HEAD_PATH || barb.length < BARB_MIN || !barb.straight)) return
     const [a, b] = [barb.pts[0], barb.pts[barb.pts.length - 1]]
     let shaft: Shape | null = null
     let end = 0
@@ -558,6 +577,23 @@ export function describeStrokes(
         const before = k ? pointAlong(other, other.length - HEAD_REACH) : pointAlong(other, HEAD_REACH)
         const farther = k ? pointAlong(other, other.length - 2 * HEAD_REACH) : pointAlong(other, 2 * HEAD_REACH)
         if (angle(farther, before, before, tip) > SHAFT_TURN) continue
+        if (v) {
+          // The bend is at the tip and the V opens back along the shaft. Its
+          // axis, halfway between the arms, is what is tested: a hand's V sits
+          // askew, and on the real-browser run one arm lay square to the shaft
+          // while the other ran near back along it.
+          const axis = v.ends.reduce<Pt>((sum, end) => {
+            const d = dist(v.bend, end)
+            return [sum[0] + (end[0] - v.bend[0]) / d, sum[1] + (end[1] - v.bend[1]) / d]
+          }, v.bend)
+          const near = dist(v.bend, tip)
+          if (near <= HEAD_REACH && angle(tip, before, v.bend, axis) <= BARB_BACK && near < off) {
+            shaft = other
+            end = k
+            off = near
+          }
+          continue
+        }
         const [inner, outer] = dist(a, tip) <= dist(b, tip) ? [a, b] : [b, a]
         if (angle(tip, before, inner, outer) > BARB_BACK) continue
         const near = dist(a, tip) + dist(b, tip)
