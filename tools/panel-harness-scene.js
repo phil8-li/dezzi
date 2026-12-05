@@ -929,6 +929,24 @@ export function mount(options = {}) {
     arrow.style.backgroundColor = "#e5484d"
   }
   /*
+   * `color-popover` (with `--tokens=demo`): the button's fill is bound to
+   * Brand/Primary through its variable, and the shot presses the Fill well.
+   * `-field` types the fill as a copy of Brand/Primary (the matches state) and
+   * presses the token field; `-grid` (with `--tokens=palette`) remembers the
+   * grid of swatches; `-drag` holds a drag in the area; `-oklch` paints the
+   * fill in oklch. The presses wait for `openColor`, after the window's last
+   * resize, because a resize closes the popover.
+   */
+  if (String(options.scene ?? "").startsWith("color-popover")) {
+    fixture.target.style.setProperty("--hx-brand-primary", "#2f56c4")
+    fixture.target.style.backgroundColor =
+      options.scene === "color-popover-field" ? "#2f56c4"
+      : options.scene === "color-popover-oklch" ? "oklch(0.62 0.21 259.8)"
+      : "var(--hx-brand-primary)"
+    if (options.scene === "color-popover-grid") localStorage.setItem("designlayer:color-token-view", "grid")
+    else localStorage.removeItem("designlayer:color-token-view")
+  }
+  /*
    * `pad-spread`: the card spreads its two children (Auto spacing) on its
    * centre line and is selected, so the alignment pad marks its middle row.
    */
@@ -1170,6 +1188,23 @@ export function mount(options = {}) {
     return folded
   }
 
+  /** A colour popover scene's press, and for `-drag` a drag held at 80%/20% of the area. */
+  const openColor = async () => {
+    const scene = String(options.scene ?? "")
+    if (!scene.startsWith("color-popover")) return []
+    const field = scene === "color-popover-field"
+    rightPanel.querySelector(field ? '[data-de-field="design-system.fill-color"]' : '[data-de-field="fill.well"]')?.click()
+    if (scene !== "color-popover-drag") return [field ? "fill token field" : "fill well"]
+    const area = document.querySelector(".de-cpop-area")
+    const box = area.getBoundingClientRect()
+    const at = (type, x, y) =>
+      area.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, clientX: box.left + box.width * x, clientY: box.top + box.height * y }))
+    at("pointerdown", 0.3, 0.7)
+    at("pointermove", 0.8, 0.2)
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 60)))
+    return ["fill well", "a drag held at 80%/20%"]
+  }
+
   /**
    * The scene's presses, once the Changes tab shows: open the log, arm Undo,
    * press Send, or open Send to as a list so the picture shows its options
@@ -1206,6 +1241,7 @@ export function mount(options = {}) {
     contentHeight,
     showTab,
     expandAll,
+    openColor,
     inspectorWidth: tokens.size.inspectorWidth,
     sectionTitles: () => [...rightPanel.querySelectorAll(".de-section-toggle")].map(titleOf),
   }

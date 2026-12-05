@@ -106,6 +106,11 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * --tab=Design` shoots the Design tab for a paragraph in normal flow, a flex
  * row and an absolutely positioned badge, the three the simpler tab is judged on;
  * `simplifyIcon` and `simplifyNote` add a block icon and a child of a flex row.
+ *
+ * Scootch phase, wave 2: `--scene=color-popover --tokens=demo --tab=Design`
+ * opens the colour popover from the Fill well and shoots the panel and the
+ * popover together; `-field`, `-drag` and `-oklch` vary the press and the
+ * fill, and `-grid` with `--tokens=palette` shows 200 colours as swatches.
  */
 const scene = option("scene")
 /**
@@ -186,7 +191,10 @@ function pageHtml(sceneCode) {
 <script>
   // ?tokens=demo stocks a small design system, so token pickers have something
   // to offer. It is set before the scene runs because config is read at import.
-  if (new URLSearchParams(location.search).get("tokens") === "demo") {
+  // ?tokens=palette adds 200 colours (20 hue families × 10 steps, in oklch),
+  // the size of a library that carries a full default palette.
+  var stock = new URLSearchParams(location.search).get("tokens");
+  if (stock === "demo" || stock === "palette") {
     window.__DESIGNLAYER_CONFIG__ = {
       apiBase: "/__designlayer",
       host: { framework: "react", tailwind: true },
@@ -211,6 +219,22 @@ function pageHtml(sceneCode) {
         textStyles: [], uiTextStyles: [], effects: [], icons: [], motion: [],
       },
     };
+    if (stock === "palette") {
+      var families = [["Red", 25, 1], ["Orange", 55, 1], ["Amber", 75, 1], ["Yellow", 95, 1], ["Lime", 125, 1],
+        ["Green", 145, 1], ["Emerald", 160, 1], ["Teal", 180, 1], ["Cyan", 200, 1], ["Sky", 225, 1],
+        ["Blue", 255, 1], ["Indigo", 275, 1], ["Violet", 290, 1], ["Purple", 305, 1], ["Fuchsia", 320, 1],
+        ["Pink", 345, 1], ["Rose", 10, 1], ["Slate", 255, 0.15], ["Stone", 60, 0.1], ["Gray", 0, 0]];
+      var steps = [[50, 0.97, 0.02], [100, 0.93, 0.05], [200, 0.87, 0.09], [300, 0.79, 0.13], [400, 0.7, 0.16],
+        [500, 0.62, 0.18], [600, 0.54, 0.17], [700, 0.46, 0.15], [800, 0.38, 0.12], [900, 0.3, 0.09]];
+      families.forEach(function (family) {
+        steps.forEach(function (step) {
+          window.__DESIGNLAYER_CONFIG__.designSystem.colors.push({
+            id: "color:" + family[0].toLowerCase() + "-" + step[0], name: family[0] + "/" + step[0], category: "color",
+            values: { default: "oklch(" + step[1] + " " + Math.round(step[2] * family[2] * 1000) / 1000 + " " + family[1] + ")" },
+          });
+        });
+      });
+    }
   }
 </script>
 <script>${escapeForScript(sceneCode)}</script>
@@ -545,6 +569,12 @@ async function main() {
     console.log(`Cells     ${cells.join(" ")}`)
     measurements.boxCells = cells
   }
+  // A colour popover scene presses after the last resize: a resize closes the popover.
+  if (scene?.startsWith("color-popover")) {
+    const opened = await page.evaluate(() => window.__panelHarness.handle.openColor())
+    await page.waitForTimeout(120)
+    console.log(`Opened    ${opened.join(", ")}`)
+  }
 
   sections = await page.evaluate(() => window.__panelHarness.handle.sectionTitles())
   measurements.viewport = { width: 1100, height }
@@ -665,14 +695,25 @@ async function main() {
 
   for (const theme of THEMES) {
     await page.evaluate((next) => window.__panelHarness.handle.applyTheme(next), theme)
-    await page.waitForTimeout(80)
+    // A field's 150ms background tween runs on a theme switch; the popover's value field is in the shot.
+    await page.waitForTimeout(scene?.startsWith("color-popover") ? 250 : 80)
 
     const name = [state, scene, width && `w${width}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
     // The pins scene is about the canvas, so the board is the picture; with
     // --tab it is that tab's rows. The spacing scene pictures its own board.
     const region = scene === "box-model-peek" || scene === "box-model-all" ? "#harness-rail" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel"
-    await page.locator(scene?.startsWith("pins") && !tab ? "#harness-pins" : region).screenshot({ path: shot })
+    // A colour popover reaches over the canvas: the shot is the panel and the popover together.
+    const clip = scene?.startsWith("color-popover")
+      ? await page.evaluate(() => {
+          const boxes = ["#harness-panel", ".de-token-popover"].map((selector) => document.querySelector(selector)?.getBoundingClientRect()).filter(Boolean)
+          const left = Math.min(...boxes.map((b) => b.left))
+          const top = Math.min(...boxes.map((b) => b.top))
+          return { x: left, y: top, width: Math.max(...boxes.map((b) => b.right)) - left, height: Math.max(...boxes.map((b) => b.bottom)) - top }
+        })
+      : null
+    if (clip) await page.screenshot({ path: shot, clip })
+    else await page.locator(scene?.startsWith("pins") && !tab ? "#harness-pins" : region).screenshot({ path: shot })
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())
