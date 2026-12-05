@@ -558,6 +558,23 @@ await check("BM-11 a still click opens the list with focus kept in the cell; the
   assert.equal(top.getAttribute("aria-expanded"), "false")
 })
 
+await check("BM-11 Tab from a cell with its list open leaves for the next cell; the card does not trap it", () => {
+  // The color popover made every token card keep Tab inside it. A cell's list
+  // keeps focus in the cell, so the trap would pull Tab into the card's search.
+  const { context } = scene({ layers: [{ paddingTop: "14px" }] })
+  const box = mount(demo, context)
+  const top = cellOf(box, "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointerup", 100)
+  assert.ok(window.document.querySelector(".de-token-popover"), "the list opened")
+  const tab = new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+  top.dispatchEvent(tab)
+  assert.equal(tab.defaultPrevented, false, "the card took Tab from the cell")
+  assert.equal(window.document.activeElement, top, "focus moved into the card")
+  top.blur()
+  assert.equal(window.document.querySelector(".de-token-popover"), null)
+})
+
 await check("BM-12 with no spacing tokens a click only focuses, and Enter on untouched text does nothing", () => {
   const { context, writes } = scene({ layers: [{ paddingTop: "14px" }] })
   const box = mount(plain, context)
