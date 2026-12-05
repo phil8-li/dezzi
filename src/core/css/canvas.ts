@@ -389,6 +389,8 @@ html.designlayer-chrome-hidden .de-handle-hit {
   transition: opacity ${t.duration.exit} ${t.ease}, display 0s allow-discrete;
 }
 @starting-style { .de-space-band { opacity: 0; } }
+/* A margin band: the same wash with no hatch. It lies outside the box, so place and texture tell it from padding. */
+.de-space-band--margin { background: color-mix(in srgb, ${t.color.guide} 12%, transparent); }
 /* The hit box takes the pointer; the bar inside it is the drawing. */
 .de-space-handle {
   position: absolute;

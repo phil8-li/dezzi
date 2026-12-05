@@ -1,10 +1,14 @@
 /**
- * Figma's on-canvas spacing handles: the padding of any selected element, and
- * the gap of a selected flex container.
+ * Figma's on-canvas spacing handles: the padding and the margin of any
+ * selected element, and the gap of a selected flex container.
  *
- * Hovering the element's padding or the space between two children shows
- * that band with a handle and its value; dragging the handle edits the padding
- * or the gap live, and the release writes it to source as one edit.
+ * Hovering the element's padding, its margin outside the border box, or the
+ * space between two children shows that band with a handle and its value;
+ * dragging the handle edits it live, and the release writes it to source as
+ * one edit. A margin band is the padding's wash without the hatch, so place
+ * and texture tell the two apart with one colour role. A margin of 0 or less
+ * has no band (its room would lie over a neighbour), and an auto margin shows
+ * its band and `auto` but no handle, because a drag would end the centring.
  *
  * A drag that comes within reach of one of the project's spacing tokens is
  * pulled onto it, and the badge and the note name the token, so the agent
@@ -36,7 +40,7 @@
  * let go mid-drag re-answers the value at once, as Alt re-answers the sides.
  */
 
-import { el, isChrome } from "../core/dom"
+import { el, isAutoMargin, isChrome } from "../core/dom"
 import { isLocked, selectionOwnsInput, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { Selection } from "../core/types"
@@ -59,6 +63,9 @@ interface SpacingInput {
   box: Box
   border: Sides
   padding: Sides
+  /** Used pixels, which can be negative; an auto side's are the free space it took. */
+  margin: Sides
+  autoMargin: Record<Side, boolean>
   /** The main axis: "x" for a row, "y" for a column. */
   axis: Axis
   wrap: boolean
@@ -69,9 +76,11 @@ interface SpacingInput {
 }
 
 interface SpacingZone {
-  kind: "padding" | "gap"
-  /** The padding side; unset for a gap. */
+  kind: "padding" | "margin" | "gap"
+  /** The padding or margin side; unset for a gap. */
   side?: Side
+  /** An auto margin: its band and badge show, and it has no handle to drag. */
+  auto?: boolean
   /** The area drawn as the tinted band; a gap's is the gap's own size. */
   band: Box
   /** The area that answers hover; never thinner than `MIN_HIT`. */
@@ -150,6 +159,23 @@ export function spacingZones(input: SpacingInput): SpacingZone[] {
     { kind: "padding", side: "bottom", band: bottom, hit: grow(bottom, "y", "end"), handle: { x: midX, y: clampY(content.bottom), axis: "y" }, value: padding.bottom }
   )
 
+  // Margin bands lie outside the border box and run its length, corners empty.
+  // Their handles stay EDGE_CLEAR out, as padding's stay in, off the resize handle.
+  const margin = input.margin ?? { top: 0, right: 0, bottom: 0, left: 0 }
+  const outer: Record<Side, [Box, Axis, "start" | "end", number, number]> = {
+    top: [{ ...box, top: box.top - margin.top, bottom: box.top }, "y", "end", midX, Math.min(box.top - margin.top, box.top - EDGE_CLEAR)],
+    bottom: [{ ...box, top: box.bottom, bottom: box.bottom + margin.bottom }, "y", "start", midX, Math.max(box.bottom + margin.bottom, box.bottom + EDGE_CLEAR)],
+    left: [{ ...box, left: box.left - margin.left, right: box.left }, "x", "end", Math.min(box.left - margin.left, box.left - EDGE_CLEAR), midY],
+    right: [{ ...box, left: box.right, right: box.right + margin.right }, "x", "start", Math.max(box.right + margin.right, box.right + EDGE_CLEAR), midY],
+  }
+  for (const side of SIDES) {
+    if (!(margin[side] > 0)) continue
+    const [band, along, anchor, x, y] = outer[side]
+    const zone: SpacingZone = { kind: "margin", side, band, hit: grow(band, along, anchor), handle: { x, y, axis: along }, value: margin[side] }
+    if (input.autoMargin?.[side]) zone.auto = true
+    zones.push(zone)
+  }
+
   const axis = input.axis
   const startOf = (b: Box) => (axis === "x" ? b.left : b.top)
   const endOf = (b: Box) => (axis === "x" ? b.right : b.bottom)
@@ -200,9 +226,10 @@ export function spacingZones(input: SpacingInput): SpacingZone[] {
 const inside = (b: Box, x: number, y: number) => x >= b.left && x < b.right && y >= b.top && y < b.bottom
 
 /**
- * The zone under a point. Gaps win over padding, and where two padding bands
- * meet in a corner the one the point is deeper into, relative to its
- * thickness, loses: the pointer is nearer the other side's edge.
+ * The zone under a point. Gaps win over padding, and padding over margin,
+ * which lies outside the box. Where two padding bands meet in a corner the one
+ * the point is deeper into, relative to its thickness, loses: the pointer is
+ * nearer the other side's edge.
  */
 export function zoneAt(zones: SpacingZone[], x: number, y: number): SpacingZone | null {
   const gap = zones.find((zone) => zone.kind === "gap" && inside(zone.hit, x, y))
@@ -222,11 +249,12 @@ export function zoneAt(zones: SpacingZone[], x: number, y: number): SpacingZone 
       bestDepth = depth
     }
   }
-  return best
+  return best ?? zones.find((zone) => zone.kind === "margin" && inside(zone.hit, x, y)) ?? null
 }
 
-/** Whether a point is on a zone's handle hit box. */
-function overHandle(zone: Pick<SpacingZone, "handle">, x: number, y: number): boolean {
+/** Whether a point is on a zone's handle hit box. An auto margin has none. */
+export function overHandle(zone: Pick<SpacingZone, "handle" | "auto">, x: number, y: number): boolean {
+  if (zone.auto) return false
   const across = zone.handle.axis === "x"
   const halfWidth = (across ? BAR_HIT_THICKNESS : BAR_HIT_LENGTH) / 2
   const halfHeight = (across ? BAR_HIT_LENGTH : BAR_HIT_THICKNESS) / 2
@@ -235,6 +263,7 @@ function overHandle(zone: Pick<SpacingZone, "handle">, x: number, y: number): bo
 
 interface DragStart {
   padding: Sides
+  margin?: Sides
   gap: number
 }
 
@@ -307,7 +336,8 @@ export interface DragAnswer {
 /**
  * The CSS values a drag of `dx`/`dy` from `start` asks for, keyed by property.
  *
- * A handle grows its padding when dragged into the box. Alt sets the opposite
+ * A handle grows its padding when dragged into the box, and its margin when
+ * dragged away from it: the band's outer edge follows. Alt sets the opposite
  * side to the same value and Alt+Shift sets all four; letting go of a modifier
  * mid-drag puts the other sides back where they started. A gap grows when
  * dragged along the main axis.
@@ -334,12 +364,13 @@ export function dragValues(
     return { values: { gap: value }, step }
   }
   const side = zone.side as Side
-  const travel =
+  const inward =
     side === "left" ? delta.dx : side === "right" ? -delta.dx : side === "top" ? delta.dy : -delta.dy
-  const { value, step } = land(start.padding[side] + travel)
+  const outward = zone.kind === "margin"
+  const { value, step } = land((outward ? start.margin?.[side] ?? 0 : start.padding[side]) + (outward ? -inward : inward))
   const sides: Side[] =
     modifiers.alt && modifiers.shift ? SIDES : modifiers.alt ? [side, OPPOSITE[side]] : [side]
-  return { values: Object.fromEntries(sides.map((each) => [`padding-${each}`, value])), step }
+  return { values: Object.fromEntries(sides.map((each) => [`${zone.kind}-${each}`, value])), step }
 }
 
 /**
@@ -350,7 +381,8 @@ export function dragValues(
 export function changedWrites(start: DragStart, values: Record<string, number>, step: SpacingStep | null = null): StyleWrite[] {
   const writes: StyleWrite[] = []
   for (const [property, value] of Object.entries(values)) {
-    const before = property === "gap" ? start.gap : start.padding[property.slice("padding-".length) as Side]
+    const [kind, side] = property.split("-") as ["padding" | "margin" | "gap", Side]
+    const before = kind === "gap" ? start.gap : kind === "margin" ? start.margin?.[side] : start.padding[side]
     if (value === before) continue
     writes.push(stepWrite(property, value, step))
   }
@@ -373,7 +405,7 @@ export function stepWrite(property: string, value: number, step: SpacingStep | n
  */
 export function spacingTip(kind: SpacingZone["kind"], snaps: boolean, mac = isMac()): string {
   const key = (chord: { alt?: boolean; shift?: boolean; mod?: boolean }) => chordLabel(chord, mac).replace(/\+$/, "")
-  const keys = kind === "padding" ? [`${key({ alt: true })} both sides`, `${key({ alt: true, shift: true })} all four`] : []
+  const keys = kind !== "gap" ? [`${key({ alt: true })} both sides`, `${key({ alt: true, shift: true })} all four`] : []
   if (snaps) keys.push(`${key({ mod: true })} any pixel`)
   const lead = `Drag to change the ${kind}.`
   return keys.length ? `${lead} ${keys.join(", ")}.` : lead
@@ -431,6 +463,8 @@ export function readSpacing(element: Element): SpacingInput | null {
     box: boxOf(element.getBoundingClientRect()),
     border: sides("border", "-width"),
     padding: sides("padding"),
+    margin: sides("margin"),
+    autoMargin: Object.fromEntries(SIDES.map((side) => [side, isAutoMargin(element, side)])) as Record<Side, boolean>,
     axis,
     wrap: flex && Boolean(style.flexWrap) && style.flexWrap !== "nowrap",
     gap: flex ? gapOf(style, axis) : 0,
@@ -467,6 +501,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
   // hit-test above everything here.
   context.slots.overlay.prepend(layer)
   const bands = createNodePool(layer, "de-space-band")
+  const marginBands = createNodePool(layer, "de-space-band de-space-band--margin")
   const handle = el("div", { class: "de-space-handle" }, [el("div", { class: "de-space-bar" })])
   const badge = el("div", { class: "de-badge de-badge--measure de-space-badge" })
   layer.append(handle, badge)
@@ -495,6 +530,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
 
   const hideAll = () => {
     bands.flush()
+    marginBands.flush()
     handle.style.display = "none"
     badge.style.display = "none"
   }
@@ -505,17 +541,18 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
 
   /** The steps a zone's drag lands on, from the catalog in force now. */
   const stepsFor = (zone: Pick<SpacingZone, "kind" | "side">): SpacingStep[] => {
-    const property: DesignTokenProperty = zone.kind === "gap" ? "gap" : `padding-${zone.side as Side}`
+    const property: DesignTokenProperty = zone.kind === "gap" ? "gap" : `${zone.kind}-${zone.side as Side}`
     return spacingSteps(property, tokensForProperty(property))
   }
 
-  const placeHandle = (zone: SpacingZone, label = formatDistance(zone.value)) => {
+  const placeHandle = (zone: SpacingZone, label = zone.auto ? "auto" : formatDistance(zone.value)) => {
     // The bar runs across the drag axis: upright for a horizontal drag.
     const across = zone.handle.axis === "x"
     const width = across ? BAR_HIT_THICKNESS : BAR_HIT_LENGTH
     const height = across ? BAR_HIT_LENGTH : BAR_HIT_THICKNESS
-    // Flex, so the bar centers in its hit box.
-    show(handle, "flex")
+    // Flex, so the bar centers in its hit box; none on an auto margin.
+    if (zone.auto) handle.style.display = "none"
+    else show(handle, "flex")
     handle.dataset.zone = zone.side ?? "gap"
     const words = spacingTip(zone.kind, (state.kind === "drag" ? state.drag.steps : stepsFor(zone)).length >= MIN_SCALE)
     if (handle.getAttribute("data-de-tip") !== words) tip(handle, words)
@@ -540,7 +577,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     const width = band.right - band.left
     const height = band.bottom - band.top
     if (width <= 0 || height <= 0) return
-    placeNode(bands.take(), band.left, band.top, width, height)
+    placeNode((zone.kind === "margin" ? marginBands : bands).take(), band.left, band.top, width, height)
   }
 
   const paint = () => {
@@ -555,13 +592,14 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     const zones = spacingZones(input)
     if (state.kind === "drag") {
       const current = state.drag
+      const key = (zone: SpacingZone) => (zone.kind === "gap" ? "gap" : `${zone.kind}-${zone.side}`)
       for (const zone of zones) {
-        const moving = zone.kind === "gap" ? "gap" in current.values : `padding-${zone.side}` in current.values
-        if (moving) paintBand(zone)
+        if (key(zone) in current.values) paintBand(zone)
       }
       bands.flush()
+      marginBands.flush()
       const live = relocate(zones, current.zone)
-      const value = current.values[current.zone.kind === "gap" ? "gap" : `padding-${current.zone.side}`]
+      const value = current.values[key(current.zone)]
       // A snapped drag names its token, the word the note will use.
       if (live) placeHandle({ ...live, value }, current.step ? tokenDisplayName(current.step.token) : formatDistance(value))
       return
@@ -581,6 +619,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     }
     paintBand(hovered)
     bands.flush()
+    marginBands.flush()
     placeHandle(hovered)
   }
 
@@ -603,7 +642,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
   const relocate = (zones: SpacingZone[], zone: SpacingZone): SpacingZone | null =>
     zone.kind === "gap"
       ? nearestGap(zones, zone.handle.x, zone.handle.y)
-      : zones.find((each) => each.side === zone.side) ?? null
+      : zones.find((each) => each.kind === zone.kind && each.side === zone.side) ?? null
 
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(paint)
@@ -637,12 +676,12 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     if (!selection || !input) return
     // The zone the handle was drawn for, found again in the current layout.
     const shown = state.kind === "hover" ? relocate(spacingZones(input), state.zone) : null
-    if (!shown) return
+    if (!shown || shown.auto) return
     event.preventDefault()
     event.stopPropagation()
     pointerX = event.clientX
     pointerY = event.clientY
-    const start: DragStart = { padding: input.padding, gap: input.gap }
+    const start: DragStart = { padding: input.padding, margin: input.margin, gap: input.gap }
     const drag: Drag = {
       selection,
       zone: shown,
@@ -694,7 +733,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     const writes = changedWrites(finished.start, finished.values, finished.step)
     restore(finished)
     if (commit && writes.length > 0) {
-      const summary = finished.zone.kind === "gap" ? "Gap" : "Padding"
+      const summary = { gap: "Gap", padding: "Padding", margin: "Margin" }[finished.zone.kind]
       // One call, so one drag is one undo step however many sides it moved.
       writer.applyStyles(finished.selection, writes, summary)
       context.refresh()
