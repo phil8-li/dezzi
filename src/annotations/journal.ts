@@ -38,13 +38,12 @@
 
 import { isAngularHost, owningComponentName } from "../core/angular"
 import { nthOfType } from "../core/element-target"
-import { canvasWidth } from "../shell/insets"
 import type { LayerElement } from "../core/types"
 import { elementName, fullDomPath, locationPath } from "./identify"
 import { locateSoon, ownerFields } from "./locate"
 import type { AnnotationTarget, EditLanding, EditRecord, EditToken } from "./types"
 import { HISTORY_LIMIT } from "../core/history"
-import { editsLastKey, editsSessionKey, readSession, writeSession } from "./store"
+import { editsLastKey, editsSessionKey, pageWidthNow, readSession, writeSession } from "./store"
 
 /** Long enough to recognise the element, short enough not to be the row. */
 const MAX_TEXT = 120
@@ -352,16 +351,6 @@ export function recordEdit(input: {
     locateSoon(input.element, target, { text: text ? input.from : null, wantText: text, onDone: announce })
   }
   return entry.record
-}
-
-/** The canvas width as the app lays out at it now, or nothing when it reads as zero. */
-function pageWidthNow(): { pageWidth?: number } {
-  try {
-    const width = Math.round(canvasWidth())
-    return width > 0 ? { pageWidth: width } : {}
-  } catch {
-    return {}
-  }
 }
 
 /** The place a record belongs in the list, which reads in the order things happened. */

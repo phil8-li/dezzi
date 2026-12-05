@@ -16,7 +16,7 @@
  */
 
 import { registerCommand, type CommandId } from "../core/commands"
-import { isCanvasElement, isChrome } from "../core/dom"
+import { isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
 import { canvasAction, isDeepSelect, NUDGE, ownsCanvasKeys, type CanvasAction } from "../core/keymap"
 import { getResolver, isLayerCandidate, toSelectable } from "../core/resolve"
 import { activeScope, clearSelection, isLocked, selectionOwnsInput, setScope } from "../core/store"
@@ -205,26 +205,6 @@ export function installCanvas(context: EditorContext): void {
    */
   let heldClick: { target: LayerElement; hit: Element | null } | null = null
 
-  /*
-   * A press on the canvas takes the keyboard back from the chrome.
-   *
-   * While the editor owns input, the vendor's guard cancels every `mousedown`
-   * aimed at the app, and moving focus is that event's default action. So
-   * after a click on the Design tab, a toolbar button or a field, focus stayed
-   * there through the canvas click that followed, and Delete, the arrows and
-   * Escape went to that control: `ownsCanvasKeys` reads them as pressed inside
-   * the chrome and leaves them alone. Blurring does what the cancelled default
-   * would have done, and a field's blur commits what was typed in it, as
-   * clicking away from any field does. Only chrome focus is let go: the app's
-   * own field or the page's text editor keeps the caret it has.
-   */
-  const releaseChromeFocus = () => {
-    const active = document.activeElement
-    if (!(active instanceof HTMLElement || active instanceof SVGElement)) return
-    if (active === document.body || !isChrome(active)) return
-    active.blur()
-  }
-
   onDragStart(() => {
     heldClick = null
   })
@@ -233,6 +213,19 @@ export function installCanvas(context: EditorContext): void {
     heldClick = null
     if (isChrome(event.target)) return
     if (!selectionOwnsInput()) return
+    /*
+     * A press on the canvas takes the keyboard back from the chrome.
+     *
+     * While the editor owns input, the vendor's guard cancels every `mousedown`
+     * aimed at the app, and moving focus is that event's default action. So
+     * after a click on the Design tab, a toolbar button or a field, focus stayed
+     * there through the canvas click that followed, and Delete, the arrows and
+     * Escape went to that control: `ownsCanvasKeys` reads them as pressed inside
+     * the chrome and leaves them alone. Blurring does what the cancelled default
+     * would have done, and a field's blur commits what was typed in it, as
+     * clicking away from any field does. Only chrome focus is let go: the app's
+     * own field or the page's text editor keeps the caret it has.
+     */
     releaseChromeFocus()
     // Right-click belongs to the layer-stack menu, which selects for itself.
     if (event.button !== 0) return
