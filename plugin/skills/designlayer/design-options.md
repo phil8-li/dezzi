@@ -1,0 +1,85 @@
+# Design options for DesignLayer
+
+Use this when the user asks you to add design options or controls to a page.
+DesignLayer's **Design options** tab then lists them, and the designer changes
+them on the live page.
+
+The app never imports DesignLayer. Write one file in the app, for example
+`src/designlayer-options.ts`. It publishes a store on
+`window.__DESIGNLAYER_CONTROLS__` only in development, behind
+`import.meta.env.DEV` (Vite) or `process.env.NODE_ENV !== "production"`. In
+production nothing is published and every option keeps its default. To remove
+it, delete the file and the lines that read it.
+
+## The store
+
+- `getData()`: an object from path to input. A dot in the path makes a folder:
+  `"Card glow.blur"` is `blur` in the folder `Card glow`.
+- `getVisiblePaths()`: the paths to list, in order.
+- `setValueAtPath(path, value, fromPanel)`: DesignLayer calls it when the
+  designer changes a value. Save the value, then call every listener.
+- `useStore: { subscribe(listener) }` (optional): returns a function that
+  removes the listener. Without it, DesignLayer still reads again every second.
+- `scope: "app"` (optional): options for every page. They list after the page's own.
+
+`window.__DESIGNLAYER_CONTROLS__` holds one store or an array of stores. When
+an array is there, push yours onto it.
+
+## An input
+
+`{ type, value, label, settings, disabled }`. `label` replaces the last part
+of the path. `disabled: true` shows the value and blocks changes.
+
+- `BOOLEAN`: a switch. `value` is `true` or `false`.
+- `NUMBER`: a number field. With `settings: { min, max, step }` it also gets a slider.
+- `COLOR`: a text field. A hex string such as `"#6366f1"` also gets a color picker.
+- `STRING`: a text field.
+- Any type with `settings: { keys, values }` (two arrays of the same length)
+  is a choice: `keys` are the labels the designer sees, `values` what is saved.
+
+Any other type shows its value as text and cannot be changed.
+
+## Example (React)
+
+Keep the defaults in one exported object literal, so a later note can change a default.
+
+```ts
+import { useSyncExternalStore } from "react"
+
+export const DESIGN_DEFAULTS = { "Card glow.on": true, "Card glow.blur": 12, "Card glow.color": "#6366f1", "Card.density": "comfortable" }
+type Path = keyof typeof DESIGN_DEFAULTS
+const values: Record<string, unknown> = { ...DESIGN_DEFAULTS }
+const listeners = new Set<() => void>()
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+
+const store = {
+  getData: () => ({
+    "Card glow.on": { type: "BOOLEAN", value: values["Card glow.on"] },
+    "Card glow.blur": { type: "NUMBER", value: values["Card glow.blur"], settings: { min: 0, max: 40, step: 1 } },
+    "Card glow.color": { type: "COLOR", value: values["Card glow.color"] },
+    "Card.density": { type: "STRING", value: values["Card.density"], settings: { keys: ["Compact", "Comfortable"], values: ["compact", "comfortable"] } },
+  }),
+  getVisiblePaths: () => Object.keys(DESIGN_DEFAULTS),
+  setValueAtPath: (path: string, value: unknown) => { values[path] = value; listeners.forEach((listener) => listener()) },
+  useStore: { subscribe },
+}
+
+if (import.meta.env.DEV) {
+  const win = window as { __DESIGNLAYER_CONTROLS__?: unknown }
+  const list = win.__DESIGNLAYER_CONTROLS__
+  if (Array.isArray(list)) list.push(store)
+  else win.__DESIGNLAYER_CONTROLS__ = list ? [list, store] : [store]
+}
+
+export function useDesignOption<P extends Path>(path: P) {
+  return useSyncExternalStore(subscribe, () => values[path], () => DESIGN_DEFAULTS[path]) as (typeof DESIGN_DEFAULTS)[P]
+}
+```
+
+In Next.js, put `"use client"` first and write
+`process.env.NODE_ENV !== "production" && typeof window !== "undefined"` in
+place of `import.meta.env.DEV`.
+
+A component reads an option with `useDesignOption("Card glow.blur")`. When the
+designer likes a value, they send a note, and you write that value into
+`DESIGN_DEFAULTS`.

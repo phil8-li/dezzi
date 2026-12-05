@@ -146,10 +146,8 @@ const config = {
   // Optional. The Design options tab lists options from three places, and only
   // the first needs this block:
   //   1. the Leva store named here;
-  //   2. stores the app publishes on window.__DESIGNLAYER_CONTROLS__ — one, or
-  //      an array — with Leva's store methods (getData, getVisiblePaths,
-  //      setValueAtPath, useStore.subscribe); a store with scope: "app" lists
-  //      after the page's own options;
+  //   2. stores the app publishes on window.__DESIGNLAYER_CONTROLS__: see
+  //      plugin/skills/designlayer/design-options.md;
   //   3. on/off items found in the running React tree with nothing published:
   //      { label, checked, onCheckedChange } objects handed to the app's menus.
   // The list follows the page you are on.
