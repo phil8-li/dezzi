@@ -180,6 +180,12 @@ export interface AnnotationRecord {
    */
   sentAs?: number
   /**
+   * The canvas width (CSS pixels) the note was written at, as on
+   * `EditRecord`. A later rewrite keeps it: the words were about the layout
+   * the designer was looking at then. Unset on notes stored before it existed.
+   */
+  pageWidth?: number
+  /**
    * The live node, for painting only, and never persisted.
    *
    * Held so the marker can follow an element that moves — a sticky header, an

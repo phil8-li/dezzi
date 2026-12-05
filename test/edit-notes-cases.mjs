@@ -55,6 +55,8 @@ const bundled = await build({
       export { createWriter } from "./src/core/writer"
       export { installTextEditNotes } from "./src/canvas/text-edit"
       export { undo, resetHistory } from "./src/core/history"
+      export { addAnnotation, annotations, updateAnnotation, updateSettings, resetAnnotationsForTest } from "./src/annotations/store"
+      export { buildAnnotationBrief } from "./src/annotations/output"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -661,6 +663,87 @@ await check("the journal records the canvas width an edit was made at", async ()
     box.remove()
     host.resetJournalForTest()
   }
+})
+
+console.log("\nThe width a note was written at")
+
+/** No notes in memory or in storage: the store reloads what storage holds. */
+function freshNotes(host) {
+  window.localStorage.clear()
+  host.resetAnnotationsForTest()
+}
+
+const MD_DOCUMENTED = {
+  breakpoints: [{ id: "breakpoint:md", name: "md", category: "breakpoint", values: { default: 768 }, documented: true }],
+}
+const WIDTH_LINE = "Made at 390px wide, below `md` (768px). If it is for narrow screens only, keep the current value from `md` up."
+
+/** A typed note on the box, written while the canvas is `canvas` px wide (the jsdom window less the right panel). */
+function noteAt(host, canvas, comment = "Too tight on a phone") {
+  const root = window.document.documentElement.style
+  root.setProperty("--de-left", "0px")
+  root.setProperty("--de-right", `${window.innerWidth - canvas}px`)
+  try {
+    return host.addAnnotation({
+      kind: "element",
+      comment,
+      url: window.location.href,
+      rect: { x: 0, y: 0, width: 120, height: 40 },
+      target: edit("padding", "", "").target,
+      selectedText: null,
+    })
+  } finally {
+    root.removeProperty("--de-left")
+    root.removeProperty("--de-right")
+  }
+}
+
+await check("a note records the canvas width it was written at, and a rewrite after a resize keeps it", async () => {
+  const host = await load({ framework: "react", tailwind: true }, MD_DOCUMENTED)
+  freshNotes(host)
+  const note = noteAt(host, 390)
+  assert.equal(note.pageWidth, 390)
+  host.updateAnnotation(note.id, { comment: "Still too tight" })
+  assert.equal(host.annotations()[0].pageWidth, 390)
+  freshNotes(host)
+})
+
+await check("a note at 390px below `md` gets the width line at every detail level; a wide note gets none", async () => {
+  const host = await load({ framework: "react", tailwind: true }, MD_DOCUMENTED)
+  for (const outputDetail of ["standard", "detailed", "forensic"]) {
+    freshNotes(host)
+    host.updateSettings({ outputDetail })
+    noteAt(host, 390)
+    const lines = host.buildAnnotationBrief().split("\n")
+    const feedback = lines.indexOf("**Feedback:** Too tight on a phone")
+    assert.ok(feedback > 0, `${outputDetail}: ${lines.join("\n")}`)
+    // Its own unlabeled line, right after the feedback.
+    assert.equal(lines[feedback + 1], WIDTH_LINE, `${outputDetail}: ${lines.join("\n")}`)
+  }
+  freshNotes(host)
+  host.updateSettings({ outputDetail: "compact" })
+  noteAt(host, 390)
+  const compact = host.buildAnnotationBrief()
+  assert.match(compact, /: Too tight on a phone \(at 390px, below `md`\)$/m, compact)
+  assert.ok(!compact.includes("Made at"), compact)
+  for (const outputDetail of ["compact", "standard", "forensic"]) {
+    freshNotes(host)
+    host.updateSettings({ outputDetail })
+    noteAt(host, 1280)
+    const wide = host.buildAnnotationBrief()
+    assert.ok(!/Made at|\(at \d+px/.test(wide), `${outputDetail}: ${wide}`)
+  }
+  freshNotes(host)
+})
+
+await check("a note stored before the width was recorded gets no width line", async () => {
+  const host = await load({ framework: "react", tailwind: true }, MD_DOCUMENTED)
+  freshNotes(host)
+  host.updateSettings({ outputDetail: "standard" })
+  const note = noteAt(host, 390)
+  host.updateAnnotation(note.id, { pageWidth: undefined })
+  assert.ok(!host.buildAnnotationBrief().includes("Made at"))
+  freshNotes(host)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

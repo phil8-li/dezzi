@@ -19,6 +19,7 @@
  */
 
 import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, writeStored } from "../core/app-scope"
+import { canvasWidth } from "../shell/insets"
 import {
   DEFAULT_SETTINGS,
   type AnnotationRecord,
@@ -453,12 +454,27 @@ export function onSettingsChange(listener: () => void): () => void {
  */
 let sequence = 0
 
+/**
+ * The canvas width as the app lays out at it now, or nothing when it reads as
+ * zero. The same reader as `journal.ts`'s for edits, so a note and an edit
+ * made side by side record one width.
+ */
+export function pageWidthNow(): { pageWidth?: number } {
+  try {
+    const width = Math.round(canvasWidth())
+    return width > 0 ? { pageWidth: width } : {}
+  } catch {
+    return {}
+  }
+}
+
 export function addAnnotation(
   input: Omit<AnnotationRecord, "id" | "createdAt">
 ): AnnotationRecord {
   load()
   sequence += 1
   const note: AnnotationRecord = {
+    ...pageWidthNow(),
     ...input,
     id: `ann-${sequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: new Date().toISOString(),
