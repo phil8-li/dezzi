@@ -790,6 +790,17 @@ function buildBridge(nodes) {
     if (!nodes[key]) continue
     info.set(nodes[key], { tagName, ...frame("PricingPage", line), stack: [frame("PricingPage", 9)] })
   }
+  // The `simplify` card: one PlanCard (lines 30-40). The card is its root; the
+  // rest share its stack, so the header reads Text and Frame, not PlanCard.
+  const plan = {
+    simplifyCard: ["article", 30], simplifyBadge: ["span", 31], simplifyTitle: ["h3", 32],
+    simplifyText: ["p", 33], simplifyStack: ["div", 34], simplifyPrimary: ["button", 35],
+    simplifySecondary: ["button", 38],
+  }
+  for (const [key, [tagName, line]] of Object.entries(plan)) {
+    if (!nodes[key]) continue
+    info.set(nodes[key], { tagName, ...frame("PlanCard", line), stack: [frame("PlanCard", 30), frame("PricingPage", 9)] })
+  }
   // Rendered by the card, so it shares the card's owner stack and is not a root.
   info.set(nodes.heading, {
     tagName: "h2",
@@ -941,6 +952,39 @@ export function mount(options = {}) {
     fixture.card.style.marginBottom = "var(--hx-space-sm)"
     fixture.card.style.padding = "16px 18px 0"
     options.select ??= "card"
+  }
+  /*
+   * `simplify`: the three selections the simpler Design tab is judged on, in
+   * one card. A paragraph in normal flow, a flex row of two buttons, and an
+   * absolutely positioned badge pinned to the card's top right corner. Shoot
+   * with `--states=simplifyText,simplifyStack,simplifyBadge --tab=Design`.
+   */
+  if (options.scene === "simplify") {
+    const add = (tag, style, text) => {
+      const node = document.createElement(tag)
+      node.setAttribute("style", style)
+      if (text) node.textContent = text
+      return node
+    }
+    const article = add("article", "position:relative;display:block;width:360px;margin-top:32px;padding:24px;background:#ffffff;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,0.10)")
+    const badge = add("span", "position:absolute;top:-8px;right:-8px;padding:2px 8px;border-radius:999px;background:#2f56c4;color:#ffffff;font-size:12px;font-weight:600;line-height:16px", "New")
+    const title = add("h3", "margin:0;font-size:18px;font-weight:600;color:#0c1014", "Team plan")
+    const text = add("p", "margin:8px 0 0;font-size:14px;line-height:20px;color:#5f6670", "Shared libraries, unlimited notes and an agent for every seat.")
+    const stack = add("div", "display:flex;flex-direction:row;align-items:center;gap:8px;margin-top:16px;padding:8px;border-radius:12px;background:#f0f2f5")
+    const primary = add("button", "padding:6px 12px;border:0;border-radius:8px;background:#2f56c4;color:#ffffff;font:inherit", "Start trial")
+    const secondary = add("button", "padding:6px 12px;border:0;border-radius:8px;background:#ffffff;color:#0c1014;font:inherit", "Compare plans")
+    stack.append(primary, secondary)
+    article.append(badge, title, text, stack)
+    fixture.root.append(article)
+    Object.assign(fixture, {
+      simplifyCard: article,
+      simplifyBadge: badge,
+      simplifyTitle: title,
+      simplifyText: text,
+      simplifyStack: stack,
+      simplifyPrimary: primary,
+      simplifySecondary: secondary,
+    })
   }
 
   const rail = document.createElement("div")
