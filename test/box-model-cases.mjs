@@ -42,6 +42,7 @@ for (const key of [
   "window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLInputElement",
   "HTMLSelectElement", "SVGElement", "SVGSVGElement", "Event", "CustomEvent", "KeyboardEvent", "FocusEvent",
   "MouseEvent", "PointerEvent", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame",
+  "AbortController", "AbortSignal",
 ]) {
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
@@ -89,6 +90,7 @@ const bundled = await build({
       export { getState, setState, setChromeHidden, setMode, startSpaceHold, endSpaceHold } from "./src/core/store"
       export { panelsCss } from "./src/core/css/panels"
       export { tokenPickerCss } from "./src/core/css/token-picker"
+      export { mountShell } from "./src/shell/shell"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -757,6 +759,86 @@ await check("BM-16 the 200px inspector hides the Padding word and the content fr
   // The size is still said where the frame cannot be seen.
   const { context } = scene({ rect: { width: 320, height: 100 } })
   assert.equal(plain.boxModelRow(context).getAttribute("aria-description"), "Content size 320 by 100.")
+})
+
+/*
+ * Everything above drives the cell alone. In the editor the shell's focus
+ * guard (`restoreChromeFocus` in `shell.ts`, a window capture listener) runs
+ * first: it focuses the pressed field and turns `preventDefault` into a no-op.
+ * The cell read that focus as "already focused" and treated every press as a
+ * caret press, so in a real browser it never scrubbed and never opened its
+ * list. These cases mount the real shell, last, because its listeners stay.
+ */
+console.log("\nUnder the shell's focus guard")
+
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+const shell = demo.mountShell()
+/** The box inside the shell's right slot, where the chrome attribute makes the guard act. */
+function mountInShell(context) {
+  // `scene` empties the body, the shell's root with it.
+  if (!shell.root.isConnected) window.document.body.append(shell.root)
+  const box = demo.boxModelRow(context)
+  shell.slots.right.append(box)
+  return box
+}
+
+await check("BM-18 under the guard, a press that travels 8px scrubs the padding and commits once", async () => {
+  const { context, writes } = scene({ layers: [{ paddingLeft: "12px" }] })
+  const left = cellOf(mountInShell(context), "padding", "left")
+  pointer(left, "pointerdown", 100)
+  assert.equal(window.document.activeElement, left, "the guard did not focus the cell, so this case proves nothing")
+  pointer(left, "pointermove", 104)
+  pointer(left, "pointermove", 108)
+  assert.ok(left.classList.contains("de-field--scrubbing"), "the press did not start a scrub")
+  // The guard leaves the browser's text drag running beside the scrub; the
+  // digits it selects are put back to a caret at the end.
+  left.setSelectionRange(0, 1)
+  left.dispatchEvent(new window.Event("selectionchange", { bubbles: true }))
+  assert.deepEqual([left.selectionStart, left.selectionEnd], [2, 2], "the text drag's selection stayed")
+  pointer(left, "pointerup", 108)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(flat(writes[0]), { "padding-left": "20px" })
+  assert.equal(left.value, "20")
+  left.blur()
+})
+
+await check("BM-18 under the guard, a still press selects the text and opens the token list", async () => {
+  const { context, writes } = scene({ layers: [{ paddingTop: "14px" }] })
+  const top = cellOf(mountInShell(context), "padding", "top")
+  pointer(top, "pointerdown", 100)
+  pointer(top, "pointerup", 100)
+  assert.ok(window.document.querySelector(".de-token-popover"), "the list did not open")
+  assert.equal(top.getAttribute("aria-expanded"), "true")
+  assert.equal(window.document.activeElement, top)
+  assert.deepEqual([top.selectionStart, top.selectionEnd], [0, top.value.length], "the text is not selected")
+  assert.equal(writes.length, 0)
+  top.blur()
+  assert.equal(window.document.querySelector(".de-token-popover"), null)
+})
+
+await check("BM-18 under the guard, a press on a cell that already had focus places the caret and starts no scrub", async () => {
+  const { context, writes } = scene({ layers: [{ paddingLeft: "12px" }] })
+  const left = cellOf(mountInShell(context), "padding", "left")
+  left.focus()
+  await tick()
+  pointer(left, "pointerdown", 100)
+  pointer(left, "pointermove", 130)
+  assert.ok(!left.classList.contains("de-field--scrubbing"), "a caret press started a scrub")
+  pointer(left, "pointerup", 130)
+  assert.equal(writes.length, 0)
+  assert.equal(window.document.querySelector(".de-token-popover"), null, "a caret press opened the list")
+  assert.equal(window.document.activeElement, left)
+  assert.equal(left.value, "12")
+  // Focus then a press in the same task is the guard's own focus: that press
+  // is fresh, and a blur forgets the held focus.
+  left.blur()
+  left.focus()
+  pointer(left, "pointerdown", 100)
+  pointer(left, "pointermove", 110)
+  pointer(left, "pointerup", 110)
+  assert.equal(writes.length, 1, "focus given in the same task made the press a caret press")
+  left.blur()
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

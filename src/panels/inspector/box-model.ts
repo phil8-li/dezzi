@@ -227,14 +227,25 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       }
     })
     input.addEventListener("input", () => closeTokenPicker(input))
+    // The shell's focus guard focuses a chrome field at pointerdown, before
+    // this cell's own handler runs, so `activeElement` alone made every press a
+    // caret press. Focus counts as held only from the task after it arrived:
+    // the guard's focus and the press it serves share one task.
+    let held = false
+    let settling = 0
+    input.addEventListener("focus", () => {
+      settling = window.setTimeout(() => (held = input === document.activeElement), 0)
+    })
     // Not on a cell the rebuild removed: Chrome blurs a removed input, and the
     // commit would run the last edit again (`numberField` says why).
     input.addEventListener("blur", () => {
+      window.clearTimeout(settling)
+      held = false
       if (input.isConnected && input.value !== committed) commitText()
     })
 
     input.addEventListener("pointerdown", (event) => {
-      if (input.disabled || scrub || event.button !== 0 || document.activeElement === input) return
+      if (input.disabled || scrub || event.button !== 0 || (held && document.activeElement === input)) return
       event.preventDefault()
       input.setPointerCapture?.(event.pointerId)
       const startX = event.clientX
@@ -252,8 +263,20 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       let coarse = false
       let latest: { value: number; step: SpacingStep | null; sides: Side[] } = { value: start, step: null, sides: [side] }
 
+      // Under the shell's guard `preventDefault` above is a no-op, so the
+      // browser's text drag runs beside the scrub and selected the digits it
+      // passed over, and they stayed selected after the release. Cancelling
+      // `mousemove` or `selectstart`, or `user-select`, does not stop it in
+      // Chrome (measured), so a scrub puts the caret back at the end before
+      // each frame it draws, and on every selection change the drag makes while
+      // the pointer holds still.
+      const unselect = () => {
+        const end = input.value.length
+        if (moving && (input.selectionStart !== end || input.selectionEnd !== end)) input.setSelectionRange(end, end)
+      }
       const draw = () => {
         frame = 0
+        unselect()
         setState({ spacingPeek: { box, side, label: latest.step ? tokenDisplayName(latest.step.token) : String(latest.value) } })
         previews.record(() => {
           layers.forEach((entry, index) => {
@@ -316,6 +339,8 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
           input.removeEventListener("pointercancel", onEnd)
           input.removeEventListener("lostpointercapture", onEnd)
           window.removeEventListener("keydown", onKey, true)
+          input.removeEventListener("selectionchange", unselect)
+          unselect()
           previews.rewind(() => {
             const { value, step, sides } = latest
             if (exit !== "commit" || !moving || (value === start && sides.length === 1)) {
@@ -334,6 +359,7 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       input.addEventListener("pointercancel", onEnd)
       input.addEventListener("lostpointercapture", onEnd)
       window.addEventListener("keydown", onKey, true)
+      input.addEventListener("selectionchange", unselect)
     })
     return input
   }
