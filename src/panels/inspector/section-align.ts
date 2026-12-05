@@ -1,5 +1,5 @@
 /**
- * Align — flex alignment on the parent, not geometry on the child.
+ * Align — flex and grid alignment, not geometry on the child.
  *
  * The obvious implementation nudges the selected box with `transform:
  * translate()`. That is wrong twice over here: `core/tailwind.ts` has no entry
@@ -8,6 +8,17 @@
  * `layout`/`layoutId` fights Motion's own transform and breaks the app's
  * shared-element morphs. Writing `justify-content`/`align-items` on the parent
  * says the same thing in a way an agent can carry into source.
+ *
+ * ## One selected element places ITSELF where CSS lets it
+ *
+ * A flex child's cross axis has `align-self`, so "Align top" in a row writes
+ * that on the selected element: writing the parent's `align-items` moved every
+ * sibling for a press on one child. A grid child has both `justify-self` and
+ * `align-self`, so both triples are per element there. Only a flex line's main
+ * axis is the parent's `justify-content`, for the reason the multi-selection
+ * half below gives, and the row's description says that triple moves every
+ * child. A parent that is neither flex nor grid has no alignment property at
+ * all, so the row is not drawn.
  *
  * What is left here is that write path and the parent it writes to. The buttons
  * moved into `section-position.ts`, where align, distribute and arrange are
@@ -71,7 +82,12 @@ import { selectionFor } from "../../core/context"
 
 export type Place = "flex-start" | "center" | "flex-end"
 export type Axis = "horizontal" | "vertical"
-type AlignProperty = "justify-content" | "align-items"
+
+/** Grid's own words for the three places; flex takes the `flex-*` ones. */
+const GRID_PLACE: Record<Place, string> = { "flex-start": "start", center: "center", "flex-end": "end" }
+
+const isFlexDisplay = (display: string) => display === "flex" || display === "inline-flex"
+const isGridDisplay = (display: string) => display === "grid" || display === "inline-grid"
 
 /** Computed `justify-content`/`align-items` collapsed onto the three we write. */
 function writtenPlace(value: string): Place | null {
@@ -81,17 +97,37 @@ function writtenPlace(value: string): Place | null {
   return null
 }
 
+/**
+ * A child's own place on one axis. `auto` and `normal` leave it to the
+ * parent's `*-items`; `stretch` is no place, and neither is a grid's `normal`,
+ * which stretches too.
+ */
+function selfPlace(self: string, items: string, grid: boolean): Place | null {
+  if (self && self !== "auto" && self !== "normal") return writtenPlace(self)
+  if (grid && (!items || items === "normal" || items === "legacy")) return null
+  return writtenPlace(items)
+}
+
+/** The property that places one child on this axis, or null where only the parent can. */
+function selfProperty(grid: boolean, column: boolean, axis: Axis): "align-self" | "justify-self" | null {
+  if (grid) return axis === "horizontal" ? "justify-self" : "align-self"
+  return (axis === "horizontal") === column ? "align-self" : null
+}
+
 export interface ParentAlignment {
   /** The parent, in the shape the writer addresses a selection by. */
   target: Selection
   isFlex: boolean
+  isGrid: boolean
   column: boolean
   /** True when the parent's main axis is already spread. */
   distributed: boolean
-  /** Horizontal on a row is `justify-content`; on a column it is `align-items`. */
-  propertyFor(axis: Axis): AlignProperty
-  /** What the parent's computed style says that axis is set to today. */
+  /** True for a flex line's main axis, which only the parent's `justify-content` places. */
+  isMain(axis: Axis): boolean
+  /** Where the selected element sits on that axis today. */
   currentFor(axis: Axis): Place | null
+  /** Places the selected element: its own self-alignment, or the parent's `justify-content` on a flex main axis. */
+  place(axis: Axis, place: Place, summary: string): void
   write(property: string, value: string, summary: string): void
 }
 
@@ -100,26 +136,37 @@ export interface ParentAlignment {
  * to. `<body>` and `<html>` are the app's frame rather than a layout the user
  * authored, so laying the selection out inside one is not an offer we make.
  */
-export function parentAlignment({ editor, selection, writer }: SectionContext): ParentAlignment | null {
+export function parentAlignment({ editor, selection, writer, computed }: SectionContext): ParentAlignment | null {
   const parent = selection.element.parentElement
   if (!parent || parent === document.body || parent === document.documentElement) return null
 
   const target = selectionFor(editor, parent)
   const style = getComputedStyle(parent)
-  const column = style.flexDirection.startsWith("column")
-  const justify = writtenPlace(style.justifyContent)
-  const align = writtenPlace(style.alignItems)
-  const propertyFor = (axis: Axis): AlignProperty =>
-    (axis === "horizontal") === column ? "align-items" : "justify-content"
+  const grid = isGridDisplay(style.display)
+  const column = !grid && (style.flexDirection ?? "").startsWith("column")
+  const write = (property: string, value: string, summary: string) =>
+    writer.applyStyles(target, [{ property, value }], summary)
 
   return {
     target,
-    isFlex: style.display === "flex" || style.display === "inline-flex",
+    isFlex: isFlexDisplay(style.display),
+    isGrid: grid,
     column,
     distributed: style.justifyContent === "space-between",
-    propertyFor,
-    currentFor: (axis) => (propertyFor(axis) === "justify-content" ? justify : align),
-    write: (property, value, summary) => writer.applyStyles(target, [{ property, value }], summary),
+    isMain: (axis) => selfProperty(grid, column, axis) === null,
+    currentFor: (axis) => {
+      const property = selfProperty(grid, column, axis)
+      if (!property) return writtenPlace(style.justifyContent)
+      return property === "justify-self"
+        ? selfPlace(computed.justifySelf, style.justifyItems, grid)
+        : selfPlace(computed.alignSelf, style.alignItems, grid)
+    },
+    place: (axis, place, summary) => {
+      const property = selfProperty(grid, column, axis)
+      if (!property) return write("justify-content", place, summary)
+      writer.applyStyles(selection, [{ property, value: grid ? GRID_PLACE[place] : place }], summary)
+    },
+    write,
   }
 }
 
@@ -136,19 +183,18 @@ export interface MultiAlignment {
    */
   target: Selection | null
   isFlex: boolean
+  isGrid: boolean
   column: boolean
-  /** True when this axis is the parent's main axis, i.e. the packed one. */
+  /** True when this axis is a flex parent's main axis, i.e. the packed one. */
   isMain(axis: Axis): boolean
-  /** Whether every selected element already sits at `place` on the cross axis. */
-  crossIsAt(place: Place): boolean
+  /** Whether every selected element already sits at `place` on this per-element axis. */
+  isAt(axis: Axis, place: Place): boolean
   /** What the parent's main axis is set to today — the shared half of the strip. */
   mainIs(): Place | null
-  /** Cross axis: `align-self` on every selected element, as ONE history step. */
-  alignSelf(place: Place, summary: string): void
+  /** A per-element axis: `align-self` or `justify-self` on every selected element, as ONE history step. */
+  placeEach(axis: Axis, place: Place, summary: string): void
   /** Main axis: the same single write on the parent the one-element strip makes. */
   write(property: string, value: string, summary: string): void
-  /** Turns the shared parent into a flex container, the way in from `not flex`. */
-  makeFlex(): void
 }
 
 /**
@@ -179,19 +225,20 @@ export function multiAlignment({ editor, selections, writer }: SectionContext): 
       count: picked.length,
       target: null,
       isFlex: false,
+      isGrid: false,
       column: false,
       isMain: () => false,
-      crossIsAt: () => false,
+      isAt: () => false,
       mainIs: () => null,
-      alignSelf: () => {},
+      placeEach: () => {},
       write: () => {},
-      makeFlex: () => {},
     }
   }
 
   const target = selectionFor(editor, parent)
   const style = getComputedStyle(parent)
-  const column = style.flexDirection.startsWith("column")
+  const grid = isGridDisplay(style.display)
+  const column = !grid && (style.flexDirection ?? "").startsWith("column")
   const justify = writtenPlace(style.justifyContent)
   const write = (property: string, value: string, summary: string) =>
     writer.applyStyles(target, [{ property, value }], summary)
@@ -199,37 +246,39 @@ export function multiAlignment({ editor, selections, writer }: SectionContext): 
   return {
     count: picked.length,
     target,
-    isFlex: style.display === "flex" || style.display === "inline-flex",
+    isFlex: isFlexDisplay(style.display),
+    isGrid: grid,
     column,
-    // The main axis is the one the parent packs along: horizontal in a row,
-    // vertical in a column. Same fork `propertyFor` makes, said the other way
-    // round, because here the question is which WRITE to make rather than
-    // which property to name.
-    isMain: (axis) => (axis === "horizontal") !== column,
+    // The main axis is the one a flex parent packs along: horizontal in a row,
+    // vertical in a column. A grid has none: both axes are per element there.
+    isMain: (axis) => selfProperty(grid, column, axis) === null,
     /*
      * Pressed only when they ALL sit there. A strip that lit up because the
      * first of five happened to be centred would be reporting the primary
      * selection again, which is the whole failure this control exists to fix;
      * a mixed set is honestly no state at all.
      *
-     * Read off each child's computed `align-self`. An untouched item computes
-     * `auto` ("whatever the parent's `align-items` says"), which `writtenPlace`
-     * maps to no place, so a set nobody has aligned yet shows no cross-axis
-     * button pressed until one is written.
+     * Read off each child's computed `align-self` (or `justify-self`). An
+     * untouched item computes `auto` ("whatever the parent's `*-items` says"),
+     * which `writtenPlace` maps to no place, so a set nobody has aligned yet
+     * shows no per-element button pressed until one is written.
      */
-    crossIsAt: (place) =>
-      picked.every((entry) => writtenPlace(getComputedStyle(entry.element).alignSelf) === place),
+    isAt: (axis, place) =>
+      picked.every((entry) => {
+        const own = getComputedStyle(entry.element)
+        return writtenPlace(selfProperty(grid, column, axis) === "justify-self" ? own.justifySelf : own.alignSelf) === place
+      }),
     mainIs: () => justify,
-    alignSelf: (place, summary) => {
+    placeEach: (axis, place, summary) => {
+      const property = selfProperty(grid, column, axis) ?? "align-self"
       writer.applyStylesBatch(
         picked.map((entry) => ({
           selection: entry,
-          writes: [{ property: "align-self", value: place }],
+          writes: [{ property, value: grid ? GRID_PLACE[place] : place }],
         })),
         summary
       )
     },
     write,
-    makeFlex: () => write("display", "flex", "Auto layout on parent"),
   }
 }

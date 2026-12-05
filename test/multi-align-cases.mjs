@@ -89,6 +89,8 @@ globalThis.getComputedStyle = (node) => {
     justifyContent: layout.justifyContent ?? "normal",
     alignItems: layout.alignItems ?? "normal",
     alignSelf: node.style?.getPropertyValue("align-self") || layout.alignSelf || "normal",
+    justifySelf: node.style?.getPropertyValue("justify-self") || layout.justifySelf || "auto",
+    justifyItems: layout.justifyItems ?? "normal",
     getPropertyValue: (property) => extras.get(node)?.[property] ?? real.getPropertyValue(property),
   }
 }
@@ -426,13 +428,27 @@ check("a selection spanning two parents draws a sentence and no strip", () => {
   assert.match(view.text(), /same parent/)
 })
 
-check("a shared parent that is not flex offers the way in", () => {
+check("a shared parent that is neither flex nor grid draws no row", () => {
   const view = scene({ parent: { display: "block" } })
   assert.equal(view.strip("Align selection"), null)
-  assert.match(view.button("Make parent auto layout").getAttribute("aria-description"), /is not a flex container/)
-  view.press("Make parent auto layout")
-  assert.deepEqual(view.writes[0].styles, [{ property: "display", value: "flex" }])
-  assert.equal(view.writes[0].target, view.parent)
+  assert.equal(view.node().querySelector('[data-de-row="position.align"]'), null, "a dead align row is still drawn")
+  assert.equal(view.button("Make parent auto layout"), null)
+  assert.equal(view.button("Align top"), null)
+})
+
+check("three children of a grid align with justify-self in one batch", () => {
+  const view = scene({ count: 3, parent: { display: "grid" } })
+  assert.equal(view.strip("Align selection").getAttribute("aria-description"), "Aligns each element in its grid cell.")
+  view.press("Align horizontal centers")
+  assert.equal(view.batches.length, 1, "the grid align was not one batch")
+  assert.equal(view.writes.length, 0, "a grid align wrote on the parent")
+  assert.deepEqual(
+    view.batches[0].edits.map((edit) => [edit.selection.element, edit.writes]),
+    view.elements.map((element) => [element, [{ property: "justify-self", value: "center" }]])
+  )
+  view.press("Align bottom")
+  assert.deepEqual(view.batches[1].edits[0].writes, [{ property: "align-self", value: "end" }])
+  assert.equal(scene({ parent: { display: "grid" } }).button("Distribute horizontally"), null, "a grid offered distribute")
 })
 
 check("a scattered selection offers no distribute either", () => {

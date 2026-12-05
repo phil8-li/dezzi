@@ -6,8 +6,9 @@
  * of the panel, and distribute lands in the action column the other sections'
  * toggles use.
  *
- * Alignment writes on the parent as flex placement (`section-align.ts` has the
- * reasoning for why not `transform`). Arrange is not a Figma panel row and has
+ * Alignment is flex or grid placement: the element's own `align-self` (and
+ * `justify-self` in a grid), and only a flex line's main axis on the parent
+ * (`section-align.ts` has the reasoning, and why not `transform`). Arrange is not a Figma panel row and has
  * no CSS of its own, so it lives on the keys (⌥⌘] ⌘] ⌘[ ⌥⌘[), the canvas menu
  * and a drag in Layers, all through `core/arrange.ts`.
  *
@@ -25,7 +26,7 @@ import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
 import type { Selection } from "../../core/types"
-import { actionGroup, iconButton, numberField, propRow, section, trailingToggle } from "./field"
+import { actionGroup, numberField, propRow, section, trailingToggle } from "./field"
 import {
   multiAlignment,
   parentAlignment,
@@ -84,7 +85,7 @@ function describe(node: HTMLElement, name: string, detail: string): void {
  * The row itself is the `role="toolbar"`, so its accessible name finds all six
  * whether one element is selected ("Align") or several ("Align selection").
  * Ours keep a pressed state where Figma's have none: they write
- * `justify-content`/`align-items`, a setting that stays set.
+ * `align-self`, `justify-self` or `justify-content`, settings that stay set.
  */
 function alignRow(options: {
   name: string
@@ -116,34 +117,6 @@ function alignRow(options: {
 }
 
 /**
- * The Alignment row when there is no flex parent. Figma always draws the six
- * align buttons, so they stay in place, disabled, with the reason as their
- * tooltip; the way in is the action column's button.
- */
-function makeFlexRow(tagName: string, onClick: () => void): HTMLElement {
-  const reason = `<${tagName}> is not a flex container, so alignment has nothing to act on.`
-  const tracks = AXIS_TRACKS.map(({ axis, label }) => {
-    const track = actionGroup({
-      label,
-      buttons: ALIGN_BUTTONS.filter((entry) => entry.axis === axis).map((entry) => ({
-        label: entry.label,
-        glyph: mark(entry.glyph),
-        disabled: true,
-        onClick: () => {},
-      })),
-    })
-    for (const button of track.querySelectorAll<HTMLElement>("button")) {
-      describe(button, button.getAttribute("aria-label") ?? "", reason)
-    }
-    return track
-  })
-  const button = iconButton({ label: "Make parent auto layout", glyph: mark("AutoLayout"), onClick })
-  button.classList.add("de-prow-toggle")
-  describe(button, "Make parent auto layout", reason)
-  return propRow({ caption: "Alignment", cells: tracks, trailing: button, id: "position.align" })
-}
-
-/**
  * Distribute, as the alignment row's trailing action for a multi-selection —
  * where Figma puts its tidy button. One control, not two: `space-between` only
  * exists on the main axis, so a row and a column differ only in the mark.
@@ -161,19 +134,24 @@ function distributeToggle(alignment: ParentAlignment, invalidate: () => void): H
   })
 }
 
+/**
+ * One element: it aligns itself wherever CSS has a per-child property, and the
+ * description names the one triple that moves every child (a flex line's main
+ * axis, the parent's `justify-content`).
+ */
 function singleAlignRow(alignment: ParentAlignment, invalidate: () => void): HTMLElement {
-  if (!alignment.isFlex) {
-    return makeFlexRow(alignment.target.tagName, () => {
-      alignment.write("display", "flex", "Auto layout on parent")
-      invalidate()
-    })
-  }
+  const tag = alignment.target.tagName
+  const detail = alignment.isGrid
+    ? "Aligns this element in its grid cell."
+    : alignment.column
+      ? `Left, center and right align this element; top, middle and bottom move every child of <${tag}>.`
+      : `Top, middle and bottom align this element; left, center and right move every child of <${tag}>.`
   return alignRow({
     name: "Align",
-    detail: `Aligns all children of <${alignment.target.tagName}>.`,
+    detail,
     pressed: ({ axis, place }) => alignment.currentFor(axis) === place,
     press: ({ axis, place, label }) => {
-      alignment.write(alignment.propertyFor(axis), place, label)
+      alignment.place(axis, place, label)
       invalidate()
     },
   })
@@ -181,15 +159,17 @@ function singleAlignRow(alignment: ParentAlignment, invalidate: () => void): HTM
 
 /**
  * The multi-selection row: the same six marks, aligning the selection rather
- * than the parent's children. The cross axis writes `align-self` on every
- * selected element as one step; the main axis writes `justify-content` once on
- * the parent, because a flex run has no per-child position along its main axis.
+ * than the parent's children. A per-element axis writes `align-self` (or a
+ * grid's `justify-self`) on every selected element as one step; a flex main
+ * axis writes `justify-content` once on the parent, because a flex run has no
+ * per-child position along its main axis. A shared parent with no alignment
+ * property, neither flex nor grid, gets no row.
  */
 function multiAlignRow(
   multi: MultiAlignment,
   alignment: ParentAlignment | null,
   invalidate: () => void
-): HTMLElement {
+): HTMLElement | null {
   if (!multi.target) {
     return propRow({
       caption: "Alignment",
@@ -197,23 +177,20 @@ function multiAlignRow(
       id: "position.align",
     })
   }
-  if (!multi.isFlex) {
-    return makeFlexRow(multi.target.tagName, () => {
-      multi.makeFlex()
-      invalidate()
-    })
-  }
+  if (!multi.isFlex && !multi.isGrid) return null
   // Which triple places elements one by one, in the terms the user sees: on a
   // row it is the vertical triple, on a column the horizontal one.
   const perElement = multi.column ? "Left, center and right" : "Top, middle and bottom"
   const wholeSet = multi.column ? "top, middle and bottom" : "left, center and right"
   return alignRow({
     name: "Align selection",
-    detail: `${perElement} align each element; ${wholeSet} move the group.`,
-    pressed: ({ axis, place }) => (multi.isMain(axis) ? multi.mainIs() === place : multi.crossIsAt(place)),
+    detail: multi.isGrid
+      ? "Aligns each element in its grid cell."
+      : `${perElement} align each element; ${wholeSet} move the group.`,
+    pressed: ({ axis, place }) => (multi.isMain(axis) ? multi.mainIs() === place : multi.isAt(axis, place)),
     press: ({ axis, place, label }) => {
       if (multi.isMain(axis)) multi.write("justify-content", place, label)
-      else multi.alignSelf(place, `${label} (${multi.count} selected)`)
+      else multi.placeEach(axis, place, `${label} (${multi.count} selected)`)
       invalidate()
     },
     trailing: alignment?.isFlex ? distributeToggle(alignment, invalidate) : null,
@@ -388,8 +365,10 @@ function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement 
 }
 
 /**
- * The Alignment row, or null at the top of the tree: a child of `<body>` has
- * no authored parent to lay it out in.
+ * The Alignment row, or null where no CSS aligns the element: at the top of
+ * the tree (a child of `<body>` has no authored parent to lay it out in), in a
+ * parent that is neither flex nor grid, and for an absolute or fixed element,
+ * which its insets place.
  */
 function alignmentRow(context: SectionContext): HTMLElement | null {
   // Asked first; it answers null for everything but a real multi-selection.
@@ -398,7 +377,10 @@ function alignmentRow(context: SectionContext): HTMLElement | null {
   // A scattered selection gets no distribute: spreading the primary's parent
   // would act on elements that are not selected.
   if (multi) return multiAlignRow(multi, multi.target ? alignment : null, context.invalidate)
-  return alignment ? singleAlignRow(alignment, context.invalidate) : null
+  if (!alignment || (!alignment.isFlex && !alignment.isGrid)) return null
+  const position = context.computed.position
+  if (position === "absolute" || position === "fixed") return null
+  return singleAlignRow(alignment, context.invalidate)
 }
 
 export const positionSection: InspectorSection = (context) => {

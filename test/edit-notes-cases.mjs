@@ -145,6 +145,16 @@ await check("each kind of edit reads as a sentence in the Design panel's words",
   for (const [record, sentence] of cases) assert.equal(ui.editNoteText(record), sentence, record.property)
 })
 
+// The align row writes these on the selected element itself (one child, not the parent).
+await check("a child's own alignment reads as its place in its parent or its grid cell", () => {
+  assert.equal(ui.editNoteText(edit("align-self", "", "center")), "Set the alignment in its parent to center")
+  assert.equal(ui.editNoteText(edit("justify-self", "", "center")), "Set the alignment in its grid cell to center")
+  assert.equal(
+    ui.editNoteText(edit("justify-self", "auto", "end")),
+    "Change the alignment in its grid cell to end (was auto)"
+  )
+})
+
 await check("a long text is cut in the sentence, never in the instructions", () => {
   const long = "Plans scale with your team, from a single seat to the whole company, with no surprises"
   const record = edit("text", "Short", long)
