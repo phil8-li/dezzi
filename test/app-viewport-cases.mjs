@@ -110,6 +110,7 @@ const bundled = await build({
       } from "./src/shell/app-viewport"
       export { widthLine } from "./src/annotations/edit-words"
       export { mountShell } from "./src/shell/shell"
+      export { notifyInsets } from "./src/shell/insets"
       export { setState } from "./src/core/store"
       export { shellCss } from "./src/core/css"
     `,
@@ -998,6 +999,35 @@ await check("the rulers make room through the shell, and hiding the editor gives
   viewport.destroy()
   shell.destroy()
   editor.setState({ rulers: false })
+})
+
+/*
+ * Two inset reports in one frame, the second the one that raises the top
+ * inset: the panels open and the stored rulers choice arrives in one boot. The
+ * second report only marks the frame late, and the frame used to shift the
+ * queries without writing the vertical half, so the header stayed under the
+ * ruler until a stylesheet happened to change.
+ */
+await check("a top inset raised by the second report in a frame still writes the vertical half", async () => {
+  reset()
+  addSheet(TALL_SHEET)
+  const root = window.document.documentElement.style
+  root.setProperty("--de-top", "0px")
+  const viewport = editor.installAppViewport()
+  try {
+    insets(260, 0)
+    editor.notifyInsets()
+    insets(280, 0)
+    root.setProperty("--de-top", "20px")
+    editor.notifyInsets()
+    assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "0px", "the late report was answered before its frame")
+    await frame()
+    assert.equal(ruleFor(".bar").style.getPropertyValue("top"), "calc(0px + var(--de-fixed-top, 0px))", "the vertical half was never written")
+    assert.equal(ruleFor(".shell").style.getPropertyValue("height"), "calc(var(--de-vh-box, 1vh) * 100)")
+    assert.equal(mediaTexts()[0], "(min-height: 720px) and (max-width: 1304px)")
+  } finally {
+    viewport.destroy()
+  }
 })
 
 // ──────────────────────────── the width line on a host with no breakpoint scale ───
