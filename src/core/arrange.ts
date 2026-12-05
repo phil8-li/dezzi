@@ -115,7 +115,7 @@ export function arrangeRef(bridge: ArrangeBridge, element: Element): ArrangeRef 
 export const SIBLINGS_TIMEOUT_MS = 2000
 
 type SiblingsEntry =
-  | { state: "asking"; id: number; askers: Set<number>; waiters: Set<() => void>; lost: Set<() => void> }
+  | { state: "asking"; id: number; askers: Set<number>; waiters: Set<() => void> }
   | { state: "known"; lines: number[] }
 
 interface SiblingsRequest {
@@ -140,13 +140,13 @@ function parentKey(ref: ArrangeRef): string {
 }
 
 /** Puts a new or existing asker on the key, queuing a request when the key was unknown. */
-function ask(bridge: ArrangeBridge, ref: ArrangeRef, waiter: (() => void) | null, lost: (() => void) | null): void {
+function ask(bridge: ArrangeBridge, ref: ArrangeRef, waiter: () => void): void {
   const key = parentKey(ref)
   let entry = siblingsByParent.get(key)
   if (entry?.state === "known") return
   if (!entry) {
     nextRequestId += 1
-    entry = { state: "asking", id: nextRequestId, askers: new Set(), waiters: new Set(), lost: new Set() }
+    entry = { state: "asking", id: nextRequestId, askers: new Set(), waiters: new Set() }
     siblingsByParent.set(key, entry)
     const wire = wireFor(bridge)
     wire.queue.push({
@@ -155,14 +155,12 @@ function ask(bridge: ArrangeBridge, ref: ArrangeRef, waiter: (() => void) | null
       message: { type: "getSiblings", filePath: ref.parentPath, parentLine: ref.parentLine },
     })
     entry.askers.add(ref.fromLine)
-    if (waiter) entry.waiters.add(waiter)
-    if (lost) entry.lost.add(lost)
+    entry.waiters.add(waiter)
     pump(bridge, wire)
     return
   }
   entry.askers.add(ref.fromLine)
-  if (waiter) entry.waiters.add(waiter)
-  if (lost) entry.lost.add(lost)
+  entry.waiters.add(waiter)
 }
 
 function wireFor(bridge: ArrangeBridge): Wire {
@@ -210,10 +208,7 @@ function answer(bridge: ArrangeBridge, wire: Wire, message: Record<string, unkno
 function expire(bridge: ArrangeBridge, wire: Wire, id: number): void {
   if (wire.current?.id !== id) return
   const entry = siblingsByParent.get(wire.current.key)
-  if (entry?.state === "asking" && entry.id === id) {
-    siblingsByParent.delete(wire.current.key)
-    for (const lost of entry.lost) lost()
-  }
+  if (entry?.state === "asking" && entry.id === id) siblingsByParent.delete(wire.current.key)
   settle(wire)
   pump(bridge, wire)
 }
@@ -236,7 +231,7 @@ export function siblingLines(
 ): number[] | null {
   const entry = siblingsByParent.get(parentKey(ref))
   if (entry?.state === "known") return entry.lines
-  ask(bridge, ref, onReady, null)
+  ask(bridge, ref, onReady)
   return null
 }
 
@@ -293,9 +288,5 @@ export function forgetSiblings(): void {
     wire.stop?.()
   }
   wires.clear()
-  const asking = [...siblingsByParent.values()]
   siblingsByParent.clear()
-  for (const entry of asking) {
-    if (entry.state === "asking") for (const lost of entry.lost) lost()
-  }
 }
