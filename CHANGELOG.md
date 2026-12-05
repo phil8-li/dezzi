@@ -21,6 +21,29 @@ release announcement.
   "Start trial", draws an arrow from h2 "Pro" to it), each with the element's
   path, and the row's tooltip and the pin's title say it too. The pen and the anchor fit are ported from Scootch (MIT), credited in
   `THIRD_PARTY_NOTICES.md`. See [docs/using.md](docs/using.md#where-a-change-ends-up).
+- Rulers. The toolbar's new **Rulers** button (the tenth) and ⇧R frame the
+  page with a ruler along its top and left edges, in page coordinates, with
+  the selection's extent marked on both. The page moves in by 20px to make
+  room, so nothing is covered: `vh`, height breakpoints and fixed or sticky
+  headers follow the smaller canvas, as `vw` and width breakpoints already did
+  for the panels. In Inspect, drag out of a ruler to place a guide; it snaps to
+  the selection's edges and centre, moved and resized elements snap to it, and
+  each page keeps its own guides. Double-click the corner to clear them. See
+  [docs/using.md](docs/using.md#rulers-and-guides).
+- The Design tab shows margin and padding as one box, four sides each, for
+  every element: type, step or drag a side, pick its spacing token from the
+  side, and hold Option to set the opposite side too. Auto and negative
+  margins read as written, and the note and Undo keep `auto`. Pointing at a
+  side shows its band and number on the page, and the canvas shows and drags
+  margin bands outside the selected box as it does padding.
+- A press on any color well (Fill, Text color, Stroke, an effect's color,
+  Selection colors, a Design options color) opens one popover beside its row:
+  drag a saturation and brightness area and a hue slider, type a value, or
+  pick a color token from a list or a grid of swatches. A drag is one undo step
+  and one note, and an `oklch()`, `oklab()` or Display P3 color stays in its
+  own space. It replaces the browser's color panel, which on a Mac opened
+  outside the window, worked in sRGB only and filed an edit on every move. The
+  color math is ported from Scootch (MIT), credited in `THIRD_PARTY_NOTICES.md`.
 - Hold **Space** in Inspect or Notes to use the app; let go to go back to the
   mode you were in. No H-then-V round trip, and the Design tab stays where it
   was.
@@ -194,7 +217,7 @@ release announcement.
   keeps esbuild's `// src/…` module markers and `@__PURE__` marks. `build.mjs` removes them with a tokenizer, never a pattern, and
   fails the build if the result's tokens differ from esbuild's. The toaster and
   token module are unchanged. The prose stays in `src/`.
-- Dragging a padding or a gap on the canvas snaps to a nearby spacing token
+- Dragging a padding, a margin or a gap on the canvas snaps to a nearby spacing token
   when the project has a scale of three or more; the badge and the note name
   the token, and ⌘ (Ctrl elsewhere) drags by any pixel. Any selected box shows
   padding handles, text in a flex row counts for its gaps, and a gap band is the
@@ -224,6 +247,29 @@ release announcement.
   children sit on. The pad is one Tab stop; the arrow keys move the choice.
 - A raw value in a token field reads at full ink; only "—" and "Mixed" stay
   grey.
+- The Design tab writes what CSS has and shows only that. Alignment on one
+  selected child places that child: the cross axis writes `align-self` on it
+  instead of the parent's `align-items`, a grid child writes its own
+  `justify-self` and `align-self`, and only a flex line's main axis still moves
+  every child. Position shows an absolutely positioned element's own two
+  offsets (R and T for a badge pinned to a corner), Rotation on elements
+  already turned or mirrored and on images and vectors, and nothing for a
+  paragraph in normal flow; the tab no longer rebuilds on page scroll.
+- Typography's text alignment is one rail with Left, Center, Right and
+  Justify; Type settings opens Decoration and Case.
+- W reads Fill for a block that spans its container and for a stretching grid
+  item; images, icons and form controls read Hug; an absolute element reads
+  Hug and is captioned Dimensions.
+- Auto layout on an inline box writes `inline-flex` (or `inline-grid`), and
+  removing it writes `inline-block`. A typed font keeps the generic fallback
+  its stack ended on (`Inter, sans-serif`).
+- Selection colors no longer repeats a single element's own Fill and Stroke.
+  Flow's first option is named "No auto layout" (was "Freeform"), and the
+  Appearance eye is named "Hide, keep its space".
+- A raw color reads one way everywhere in the Design tab (`2F56C4`); Fill
+  printed `#2f56c4` beside Selection colors' `2F56C4`. At the 200px inspector
+  a Gap field and a paint row's matching color show their whole value: the
+  token hexagon gives way at rest and a dotted underline marks the match.
 - Each **Send to agent** starts a new session of the agent, so every task
   begins with a clean context; an answer to the agent's question still goes on
   in the session that asked.
@@ -323,6 +369,16 @@ release announcement.
 
 ### Removed
 
+- From the Design tab: the Padding row, its Individual padding toggle and the
+  margin and padding token rows (the Spacing box replaces them); the Position
+  section's Arrange row (⌥⌘] ⌘] ⌘[ ⌥⌘[, the canvas menu and a drag in Layers
+  keep the four moves), its X and Y readout (the rulers give page
+  coordinates), the six disabled align buttons and "Make parent auto layout"
+  (⇧Enter, then ⇧A); Typography's vertical text alignment rail and Justify
+  row; the browser's color input; and the text color row's eye, which wrote
+  `color: transparent` (hide an element with Appearance's eye or ⇧⌘H). Nine
+  glyphs went with them (PadHorizontal, PadVertical, four Arrange marks,
+  TextAlignTop, TextAlignMiddle, TextAlignBottom).
 - Five glyphs no control drew (ArrowDownToLine, Ban, FlowWrap, Minimize,
   Sparkles), the unreachable `theme.toggle` command, two uncalled functions
   (`runOf`, `askSiblings`) with the lost-reply path only `askSiblings` used,
