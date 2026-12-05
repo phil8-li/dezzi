@@ -100,10 +100,12 @@ const layout = await import(
  * One selected element with `children` kids, its computed style, and a writer
  * that records every write. `parent` is the parent's computed style.
  */
-function scene({ style = {}, children = 2, parent = {}, rect = { width: 200, height: 100 } } = {}) {
+function scene({ style = {}, children = 2, parent = {}, rect = { width: 200, height: 100 }, tag = "div" } = {}) {
   window.document.body.replaceChildren()
   const outer = window.document.createElement("div")
-  const element = window.document.createElement("div")
+  const element = tag === "svg"
+    ? window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    : window.document.createElement(tag)
   for (let i = 0; i < children; i += 1) element.append(window.document.createElement("span"))
   outer.append(element)
   window.document.body.append(outer)
@@ -527,6 +529,18 @@ await check("a block paragraph in normal flow reads Fill for width and Hug for h
   assert.equal(widthMode(layout.sizeControls(span.context)), "Horizontal resizing: Hug contents")
   const floated = scene({ children: 0, style: { display: "block", position: "static", float: "left" } })
   assert.equal(widthMode(layout.sizeControls(floated.context)), "Horizontal resizing: Hug contents")
+})
+
+/*
+ * Tailwind's preflight makes every image and SVG `display: block`, and they
+ * read Fill while drawn at their own size: replaced elements and form controls
+ * size `width: auto` to their content.
+ */
+await check("an <img>, an <svg> and a <button> with display:block read Hug", () => {
+  for (const tag of ["img", "svg", "button", "input"]) {
+    const { context } = scene({ tag, children: 0, style: { display: "block", position: "static", float: "none" } })
+    assert.equal(widthMode(layout.sizeControls(context)), "Horizontal resizing: Hug contents", `<${tag}> read Fill`)
+  }
 })
 
 await check("a grid item that stretches reads Fill, and one the grid centres reads Hug", () => {

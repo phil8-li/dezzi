@@ -111,6 +111,13 @@ function modeWrites(element: LayerElement, axis: Axis, mode: "hug" | "fill"): St
 /** Displays whose box spans its container's width in normal flow. */
 const BLOCK_LEVEL = new Set(["block", "flow-root", "list-item", "flex", "grid"])
 const UNSET_SELF = new Set(["", "auto", "normal", "stretch"])
+/**
+ * Replaced elements and form controls size `width: auto` to their content even
+ * at `display: block`, which Tailwind's preflight gives every image and SVG.
+ */
+const INTRINSIC = new Set([
+  "img", "svg", "video", "canvas", "iframe", "embed", "object", "input", "button", "select", "textarea",
+])
 
 /**
  * Whether the layout makes this unsized axis fill. Figma reads each as Fill
@@ -133,7 +140,8 @@ function stretchesIn(element: LayerElement, axis: Axis): boolean {
     return UNSET_SELF.has(self ?? "") && (items === "normal" || items === "stretch" || items === "legacy")
   }
   if (outer.display !== "flex" && outer.display !== "inline-flex") {
-    return axis === "width" && BLOCK_LEVEL.has(own.display) && (own.float || "none") === "none"
+    return axis === "width" && BLOCK_LEVEL.has(own.display) && (own.float || "none") === "none" &&
+      !INTRINSIC.has(element.localName.toLowerCase())
   }
   const column = (outer.flexDirection ?? "").startsWith("column")
   if ((axis === "height") === column) return Number.parseFloat(own.flexGrow) > 0
