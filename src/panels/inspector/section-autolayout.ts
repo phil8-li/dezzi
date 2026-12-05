@@ -215,6 +215,7 @@ function alignmentPad(options: {
     }
   }
   return alignPad({
+    id: "autolayout.pad",
     label: "Alignment",
     description: options.auto
       ? `Spread along the ${options.vertical ? "column" : "row"}. Pick where they sit across it.`

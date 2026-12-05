@@ -54,6 +54,7 @@ const bundled = await build({
   stdin: {
     contents: `
       export { focusControl, installFocusModality, usingKeyboard } from "./src/core/focus"
+      export { alignPad } from "./src/panels/inspector/field"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -66,7 +67,7 @@ const bundled = await build({
 const focusModule = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
-const { focusControl, installFocusModality, usingKeyboard } = focusModule
+const { alignPad, focusControl, installFocusModality, usingKeyboard } = focusModule
 
 /**
  * What the last focus call was told.
@@ -183,6 +184,37 @@ await check("the mark rides on focused chrome only, never on the app", () => {
   app.focus()
   assert.ok(!app.hasAttribute("data-de-focus"), "the app's own control was marked")
   assert.ok(!ours.hasAttribute("data-de-focus"), "the mark outlived the focus")
+})
+
+/*
+ * The alignment pad moves focus itself when an arrow moves the choice. That is
+ * a script focus, so it must go through the helper, or the cell an arrow
+ * reached would have no ring for the keyboard user who moved it.
+ */
+await check("an arrow on the alignment pad focuses the next cell with the ring", () => {
+  const pad = alignPad({
+    id: "probe.pad",
+    label: "Alignment",
+    cells: Array.from({ length: 9 }, (_, index) => ({
+      label: `cell ${index}`,
+      pressed: index === 0,
+      glyph: window.document.createElement("span"),
+      onClick() {},
+    })),
+  })
+  window.document.body.append(pad)
+  try {
+    const cells = pad.querySelectorAll("button")
+    cells[0].focus()
+    point()
+    // The arrow itself makes it a keyboard focus: modality listens in capture,
+    // before the pad stops the key from reaching the canvas.
+    cells[0].dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+    assert.equal(window.document.activeElement, cells[3], "the arrow did not move focus down a row")
+    assert.equal(lastFocusOptions.focusVisible, true, "the cell an arrow reached asked for no ring")
+  } finally {
+    pad.remove()
+  }
 })
 
 await check("standing the editor down takes both halves with it", () => {
