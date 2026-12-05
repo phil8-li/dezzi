@@ -1,0 +1,884 @@
+/**
+ * Drawing in Notes mode: the pen, the stored drawing, the anchor, and the
+ * gesture that makes one.
+ *
+ * A drag in Notes mode draws a stroke (Scootch's pen, `src/annotations/sketch.ts`);
+ * strokes add up in one composer; Save files one note of kind `drawing` whose
+ * strokes are fractions of the element whose box holds them. A click still
+ * pins, a slip is a click, and words selected before the press still make a
+ * text note.
+ *
+ * The annotation suite's stub gives every element the same 120×40 box at 0,0,
+ * which cannot tell a section from the button inside it. This suite stubs a
+ * page box per element and answers `elementsFromPoint` by hit-testing those
+ * boxes, deepest first, so the anchor climb, the composer's place and the pin
+ * beside the ink are measured against a page with a shape.
+ *
+ * Usage: node test/sketch-cases.mjs
+ */
+
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import { JSDOM, VirtualConsole } from "jsdom"
+
+import { PACKAGE_DIR } from "./host.mjs"
+
+const MARKUP = `<!doctype html><html><body><main id="app">
+  <section id="pricing">
+    <h2 id="title">Pro</h2>
+    <div id="card"><button id="cta" type="button">Start trial</button></div>
+    <p id="lede">Orders and invoices in one place.</p>
+    <a id="link" href="/next">Next</a>
+    <span id="flat"></span>
+  </section>
+</main></body></html>`
+
+/** An exception thrown inside a handler would otherwise pass in silence. */
+const virtualConsole = new VirtualConsole()
+virtualConsole.on("jsdomError", (error) => console.log(`  jsdom: ${error.message} ${error.detail?.stack?.split("\n").slice(0, 3).join(" | ") ?? ""}`))
+const dom = new JSDOM(MARKUP, { pretendToBeVisual: true, url: "http://localhost/", virtualConsole })
+const { window } = dom
+const doc = window.document
+const $ = (selector) => doc.querySelector(selector)
+
+/** Page boxes, [x, y, width, height]. Anything unlisted has no box and is never hit. */
+const PAGE = new Map([
+  [doc.body, [0, 0, 1024, 2000]],
+  [$("#app"), [0, 0, 1024, 1200]],
+  [$("#pricing"), [20, 20, 900, 700]],
+  [$("#title"), [40, 40, 300, 40]],
+  [$("#card"), [40, 120, 320, 200]],
+  [$("#cta"), [60, 240, 120, 40]],
+  [$("#lede"), [40, 400, 400, 20]],
+  [$("#link"), [500, 40, 60, 20]],
+  [$("#flat"), [590, 600, 40, 0.5]],
+])
+const scroll = { x: 0, y: 0 }
+Object.defineProperty(window, "scrollX", { configurable: true, get: () => scroll.x })
+Object.defineProperty(window, "scrollY", { configurable: true, get: () => scroll.y })
+const rectOf = (left, top, width, height) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
+window.Element.prototype.getBoundingClientRect = function box() {
+  // The composer is where its own style put it, at a card's size.
+  if (this.classList?.contains("de-ann-composer")) {
+    return rectOf(Number.parseFloat(this.style.left) || 0, Number.parseFloat(this.style.top) || 0, 320, 120)
+  }
+  const page = PAGE.get(this)
+  if (!page) return rectOf(0, 0, 0, 0)
+  return rectOf(page[0] - scroll.x, page[1] - scroll.y, page[2], page[3])
+}
+const depth = (node) => {
+  let n = 0
+  for (let at = node; at; at = at.parentElement) n += 1
+  return n
+}
+/** The page's elements under a viewport point, deepest first, unless a case states its own stack. */
+doc.elementsFromPoint = (x, y) => {
+  if (window.__stack) return window.__stack
+  const px = x + scroll.x
+  const py = y + scroll.y
+  return [...PAGE.entries()]
+    .filter(([, [l, t, w, h]]) => px >= l && px <= l + w && py >= t && py <= t + h)
+    .map(([node]) => node)
+    .sort((a, b) => depth(b) - depth(a))
+}
+/** jsdom's Range has no layout; a selection's box is its first element's. */
+window.Range.prototype.getBoundingClientRect = function box() {
+  const node = this.commonAncestorContainer
+  const element = node.nodeType === 1 ? node : node.parentElement
+  return element.getBoundingClientRect()
+}
+globalThis.DOMMatrixReadOnly = class {
+  constructor() {
+    this.m41 = 0
+    this.m42 = 0
+  }
+}
+for (const key of [
+  "window", "document", "navigator", "Node", "Element", "HTMLElement", "SVGElement", "SVGSVGElement",
+  "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "PointerEvent", "getComputedStyle",
+]) {
+  Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+}
+globalThis.requestAnimationFrame = (fn) => setTimeout(() => fn(0), 0)
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id)
+window.requestAnimationFrame = globalThis.requestAnimationFrame
+window.cancelAnimationFrame = globalThis.cancelAnimationFrame
+globalThis.fetch = async () => {
+  throw new Error("no server in this harness")
+}
+
+const { build } = await import("esbuild")
+const bundled = await build({
+  stdin: {
+    contents: `
+      export { installAnnotations, notesBusy } from "./src/annotations/canvas"
+      export { addAnnotation, annotations, markNotesSent, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
+      export { setNoteMissing, setChangeStateForTest, resetChangeStatesForTest } from "./src/annotations/change-state"
+      export { PEN, MAX_STROKES, SKETCH_BYTES, anchorFor, isStrokes, packStrokes, penOutline, penWidths, strokePath, simplify, thin } from "./src/annotations/sketch"
+      export { undo, redo, resetHistory } from "./src/core/history"
+      export { createContext } from "./src/core/context"
+      export { getState, setState } from "./src/core/store"
+      export { annotationsCss } from "./src/core/css/annotations"
+      export { isMac, SHORTCUTS } from "./src/core/keymap"
+    `,
+    resolveDir: PACKAGE_DIR,
+    loader: "ts",
+  },
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  logLevel: "silent",
+})
+const editor = await import(
+  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
+)
+
+let passed = 0
+let failed = 0
+async function check(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`  FAIL ${name}\n       ${error.message}`)
+  }
+}
+const settle = async (ticks = 3) => {
+  for (let i = 0; i < ticks; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+// ── The pen and the stored drawing ─────────────────────────────────────────
+
+console.log("\nThe pen")
+
+/** A loop round a box, as a hand draws it: `n` samples, `ms` apart. */
+const loop = (cx, cy, rx, ry, n = 48, ms = 8) =>
+  Array.from({ length: n + 1 }, (_, i) => {
+    const a = (i / n) * Math.PI * 2.1
+    return [cx + rx * Math.cos(a), cy + ry * Math.sin(a), i * ms]
+  })
+const line = (x0, y0, x1, y1, n = 40, ms = 8) =>
+  Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, i * ms])
+
+await check("the pen is Scootch's, its constants as they are, and the file credits it", () => {
+  assert.deepEqual(editor.PEN, { size: 4, thinning: 0.65, streamline: 0.6, swell: 0.4, taperIn: 10, taperOut: 30 })
+  const source = fs.readFileSync(path.join(PACKAGE_DIR, "src/annotations/sketch.ts"), "utf8")
+  const header = source.slice(0, source.indexOf("*/"))
+  assert.match(header, /Scootch/)
+  assert.match(header, /MIT, Copyright \(c\)[\s*]+2026 Sania Saleh/)
+  assert.match(header, /THIRD_PARTY_NOTICES\.md/)
+})
+
+await check("one point is a dot, a line is a filled outline that tapers at both ends", () => {
+  const dot = editor.penOutline(editor.penWidths([[10, 10, 0]]))
+  assert.match(dot, /^M[\d.]+ 10a[\d.]+ [\d.]+ 0 1 0 [\d.]+ 0a/, dot)
+  const widths = editor.penWidths(line(0, 0, 200, 0))
+  assert.ok(widths.length > 10)
+  const mid = widths[Math.floor(widths.length / 2)][2]
+  assert.ok(widths[0][2] < mid / 2, `the start does not taper: ${widths[0][2]} vs ${mid}`)
+  assert.ok(widths.at(-1)[2] < mid / 2, `the end does not taper: ${widths.at(-1)[2]} vs ${mid}`)
+  assert.ok(mid <= 4 * 1.6 && mid > 0.5, `a middle width of ${mid} is not this pen's`)
+  const outline = editor.penOutline(widths)
+  assert.match(outline, /^M.*Q.*A.*Q.*A.*Z$/, "not a curved closed outline with round ends")
+})
+
+await check("speed stands in for pressure, and a pen's own pressure wins over it", () => {
+  const slow = editor.penWidths(line(0, 0, 200, 0, 40, 40))
+  const fast = editor.penWidths(line(0, 0, 200, 0, 40, 1))
+  const middle = (points) => points[Math.floor(points.length / 2)][2]
+  assert.ok(middle(slow) > middle(fast) * 1.5, `slow ${middle(slow)} is not wider than fast ${middle(fast)}`)
+  const hard = editor.penWidths(line(0, 0, 200, 0, 40, 1).map((s) => [...s, 1]))
+  const light = editor.penWidths(line(0, 0, 200, 0, 40, 1).map((s) => [...s, 0.1]))
+  assert.ok(middle(hard) > middle(light) * 2, `pressure 1 ${middle(hard)} vs 0.1 ${middle(light)}`)
+})
+
+console.log("\nWhat a drawing stores")
+
+const BOX = { x: 20, y: 20, width: 900, height: 700 }
+
+await check("a stored point is [fx, fy, w]: fractions at 3 decimals, the width at 1, no time", () => {
+  const [stroke] = editor.packStrokes([loop(120, 260, 90, 50)], BOX)
+  assert.ok(stroke.length >= 8 && stroke.length <= 64, `${stroke.length} points`)
+  for (const point of stroke) {
+    assert.equal(point.length, 3, "a stored point carries more than x, y and width")
+    const [fx, fy, w] = point
+    assert.equal(fx, Math.round(fx * 1000) / 1000, `fx ${fx}`)
+    assert.equal(fy, Math.round(fy * 1000) / 1000, `fy ${fy}`)
+    assert.equal(w, Math.round(w * 10) / 10, `w ${w}`)
+    assert.ok(w >= 0 && w <= 6.4)
+  }
+})
+
+await check("a stroke maps back within half a pixel of the pen's own points", () => {
+  const raw = loop(300, 300, 120, 80)
+  const inked = editor.penWidths(raw)
+  const [stroke] = editor.packStrokes([raw], BOX)
+  for (const [fx, fy] of stroke) {
+    const x = BOX.x + fx * BOX.width
+    const y = BOX.y + fy * BOX.height
+    // Per axis: a thousandth of a side under 1000px is under a pixel, so
+    // rounding moves a point at most half of one.
+    const near = Math.min(...inked.map(([px, py]) => Math.max(Math.abs(px - x), Math.abs(py - y))))
+    assert.ok(near <= 0.5, `a stored point came back ${near.toFixed(2)}px from the line`)
+  }
+})
+
+await check("a straight stroke keeps its two ends, and a long one at most 64 points", () => {
+  const [straight] = editor.packStrokes([line(40, 40, 600, 40, 300)], BOX)
+  assert.equal(straight.length, 2, `a straight line kept ${straight.length} points`)
+  const wobble = Array.from({ length: 800 }, (_, i) => [40 + i, 300 + Math.sin(i / 3) * 6, i * 4])
+  const [long] = editor.packStrokes([wobble], { x: 0, y: 0, width: 900, height: 700 })
+  assert.ok(long.length <= 64, `${long.length} points kept`)
+})
+
+await check("twenty long strokes still fit in 8 KB, and the cap is 20", () => {
+  assert.equal(editor.MAX_STROKES, 20)
+  assert.equal(editor.SKETCH_BYTES, 8192)
+  const strokes = Array.from({ length: 20 }, (_, k) =>
+    Array.from({ length: 400 }, (_, i) => [40 + i * 2, 60 + k * 30 + Math.sin(i / 2) * 10, i * 4])
+  )
+  const packed = editor.packStrokes(strokes, BOX)
+  assert.equal(packed.length, 20)
+  const bytes = JSON.stringify(packed).length
+  assert.ok(bytes <= 8192, `${bytes} bytes`)
+  assert.ok(packed.every((stroke) => stroke.length >= 2))
+})
+
+await check("on an anchor taller than 1000px a fourth decimal keeps a point within a pixel", () => {
+  const tall = { x: 0, y: 0, width: 800, height: 5000 }
+  const [stroke] = editor.packStrokes([loop(300, 3000, 100, 60)], tall)
+  assert.ok(stroke.some(([, fy]) => fy !== Math.round(fy * 1000) / 1000), "the tall side kept 3 decimals (5px steps)")
+})
+
+await check("the load guard takes strokes only as arrays of [3 finite numbers]", () => {
+  assert.equal(editor.isStrokes([[[0.1, 0.2, 2]]]), true)
+  for (const bad of [null, [], [[]], [[[0.1, 0.2]]], [[[0.1, "0.2", 2]]], [[[0.1, null, 2]]], [[[0.1, 0.2, 2, 1]]], "x", [[0.1, 0.2, 2]]]) {
+    assert.equal(editor.isStrokes(bad), false, JSON.stringify(bad))
+  }
+})
+
+// ── The anchor ─────────────────────────────────────────────────────────────
+
+console.log("\nThe anchor")
+
+await check("the anchor climbs from the first point until its box holds the drawing, with 4px slack", () => {
+  const cta = $("#cta")
+  // Round the button: the card holds it.
+  assert.equal(editor.anchorFor(cta, { x: 50, y: 230, width: 140, height: 60 }), $("#card"))
+  // Inside the button by 3px over its edge: the slack keeps the button.
+  assert.equal(editor.anchorFor(cta, { x: 57, y: 238, width: 125, height: 44 }), cta)
+  // Five px over is out: the card.
+  assert.equal(editor.anchorFor(cta, { x: 55, y: 240, width: 120, height: 40 }), $("#card"))
+  // From the button to the link: the section.
+  assert.equal(editor.anchorFor(cta, { x: 60, y: 40, width: 500, height: 240 }), $("#pricing"))
+})
+
+await check("the climb stops at body, and an anchor under 1px is body", () => {
+  assert.equal(editor.anchorFor($("#cta"), { x: 0, y: 0, width: 1100, height: 2100 }), doc.body)
+  assert.equal(editor.anchorFor(null, { x: 10, y: 10, width: 10, height: 10 }), doc.body)
+  assert.equal(editor.anchorFor($("#flat"), { x: 600, y: 600, width: 0, height: 0 }), doc.body)
+})
+
+// ── The gesture ────────────────────────────────────────────────────────────
+
+const slots = {
+  overlay: doc.createElement("div"),
+  toolbar: doc.createElement("div"),
+  left: doc.createElement("div"),
+  right: doc.createElement("div"),
+}
+for (const slot of Object.values(slots)) {
+  slot.setAttribute("data-designlayer", "")
+  doc.body.append(slot)
+}
+const context = editor.createContext(
+  { elementInfo: () => null, send() {}, toast() {}, subscribe: () => () => {} },
+  slots
+)
+editor.installAnnotations(context)
+const layer = slots.overlay.querySelector(".de-ann-layer")
+const heard = []
+$("#app").addEventListener("click", () => heard.push("click"))
+// jsdom cannot follow a link; the app's own handler is what is listened for.
+$("#link").addEventListener("click", (event) => event.preventDefault())
+
+function reset() {
+  // A case that failed half way leaves its composer open for the next one.
+  if (composer()) window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  editor.resetChangeStatesForTest()
+  editor.resetAnnotationsForTest()
+  editor.resetHistory()
+  window.localStorage.clear()
+  window.__stack = undefined
+  scroll.x = 0
+  scroll.y = 0
+  PAGE.set($("#card"), [40, 120, 320, 200])
+  editor.updateSettings({ blockPageInteractions: true, hideUntilRestart: false })
+  editor.setState({ annotating: true, chromeHidden: false, interactive: false, canvasView: false })
+  heard.length = 0
+}
+
+const hit = (x, y) => doc.elementsFromPoint(x, y)[0] ?? doc.body
+const fire = (target, type, x, y, init = {}) => {
+  const event = new window.PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 1, button: 0, pointerType: "mouse", clientX: x, clientY: y, ...init,
+  })
+  target.dispatchEvent(event)
+  return event
+}
+/** A press, moves through `points`, a release: the whole hand. `up: false` keeps the button down. */
+function draw(points, { up = true, target: at, ...init } = {}) {
+  const [x0, y0] = points[0]
+  const target = at ?? hit(x0, y0)
+  fire(target, "pointerdown", x0, y0, init)
+  for (const [x, y] of points.slice(1)) fire(target, "pointermove", x, y, init)
+  if (up) fire(target, "pointerup", ...points.at(-1), init)
+}
+const ring = (cx, cy, rx, ry, n = 32) =>
+  Array.from({ length: n + 1 }, (_, i) => [cx + rx * Math.cos((i / n) * Math.PI * 2), cy + ry * Math.sin((i / n) * Math.PI * 2)])
+const composer = () => doc.querySelector(".de-ann-composer")
+const field = () => composer()?.querySelector("textarea")
+const press = (label) =>
+  Array.from(composer().querySelectorAll("button"))
+    .find((b) => b.textContent === label)
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+const type = (text) => {
+  field().value = text
+  field().dispatchEvent(new window.Event("input", { bubbles: true }))
+}
+const key = (target, init) =>
+  target.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }))
+const undoKey = () => (editor.isMac() ? { key: "z", code: "KeyZ", metaKey: true } : { key: "z", code: "KeyZ", ctrlKey: true })
+const ink = () => layer.querySelector("svg.de-ann-ink")
+const groups = () => [...(ink()?.querySelectorAll(":scope > g") ?? [])]
+const drawingOf = () => editor.annotations().find((note) => note.kind === "drawing")
+const pins = () => [...layer.querySelectorAll(".de-ann-marker")].filter((pin) => pin.style.display !== "none")
+
+/** A loop round the button, then a comment, then Save: one drawing note. */
+async function saveDrawing(comment = "Make this the primary one") {
+  draw(ring(120, 260, 80, 45))
+  type(comment)
+  press("Save note")
+  await settle()
+  return drawingOf()
+}
+
+console.log("\nThe gesture (A)")
+
+await check("A1: a press that travels 4px or more draws; one under 4px pins, as a click does", async () => {
+  reset()
+  draw([[120, 260], [122, 261]])
+  assert.ok(composer(), "a short press opened nothing")
+  press("Cancel")
+  draw(ring(120, 260, 80, 45))
+  assert.ok(composer(), "a stroke opened no composer")
+  await settle()
+  assert.ok(ink(), "a stroke drew no ink")
+  assert.equal(layer.querySelector(".de-ann-region"), null, "the dashed box is still drawn")
+  type("Make this the primary one")
+  press("Save note")
+  const notes = editor.annotations()
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].kind, "drawing")
+})
+
+await check("A1: words selected before the press keep the text path and never draw", async () => {
+  reset()
+  const lede = $("#lede")
+  const range = doc.createRange()
+  range.selectNodeContents(lede)
+  window.getSelection().removeAllRanges()
+  window.getSelection().addRange(range)
+  doc.dispatchEvent(new window.Event("selectionchange"))
+  draw([[60, 410], [120, 410], [200, 412]])
+  assert.equal(doc.documentElement.hasAttribute("data-de-drawing"), false)
+  await settle()
+  assert.equal(ink(), null, "a drag over selected words drew")
+  type("Say who it is for")
+  press("Save note")
+  const [note] = editor.annotations()
+  assert.equal(note.kind, "text")
+  assert.match(note.selectedText, /Orders and invoices/)
+  window.getSelection().removeAllRanges()
+  doc.dispatchEvent(new window.Event("selectionchange"))
+})
+
+await check("A2: a first stroke shorter than 16px is a slip: it pins on the element under the press", async () => {
+  reset()
+  draw([[120, 260], [126, 260], [131, 261]])
+  assert.ok(composer(), "the slip opened nothing")
+  type("Rename it")
+  press("Save note")
+  const [note] = editor.annotations()
+  assert.equal(note.kind, "element", "a slipped click became a drawing")
+  assert.equal(note.element, $("#cta"))
+  // 16px and more is a mark.
+  draw([[120, 260], [130, 260], [140, 260]])
+  assert.ok(composer())
+  type("This")
+  press("Save note")
+  assert.equal(editor.annotations().at(-1).kind, "drawing")
+})
+
+await check("A2: a short stroke after the first one is kept as part of the drawing", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  draw([[300, 100], [306, 100]])
+  type("A dot too")
+  press("Save note")
+  assert.equal(drawingOf().strokes.length, 2)
+})
+
+await check("A3: <html> carries data-de-drawing only while a stroke is drawn, and a second pointer is ignored", async () => {
+  reset()
+  const root = doc.documentElement
+  draw([[100, 100], [110, 100], [130, 110]], { up: false })
+  assert.equal(root.hasAttribute("data-de-drawing"), true, "no mark while drawing")
+  assert.equal(editor.notesBusy(), true, "a stroke in hand is not busy")
+  // A second finger: neither its press nor its moves start or bend anything.
+  fire(hit(400, 400), "pointerdown", 400, 400, { pointerId: 2 })
+  fire(hit(400, 400), "pointermove", 600, 600, { pointerId: 2 })
+  fire(hit(400, 400), "pointerup", 600, 600, { pointerId: 2 })
+  assert.equal(composer(), null, "a second pointer's release ended the stroke")
+  fire(hit(130, 110), "pointerup", 130, 110)
+  assert.equal(root.hasAttribute("data-de-drawing"), false, "the mark outlived the release")
+  type("x")
+  press("Save note")
+  assert.ok(drawingOf().rect.x + drawingOf().rect.width < 200, "the second pointer's moves joined the stroke")
+  // Cancelled, the mode left, the editor hidden: each takes the mark off.
+  draw([[100, 100], [130, 100]], { up: false })
+  fire(doc.body, "pointercancel", 130, 100)
+  assert.equal(root.hasAttribute("data-de-drawing"), false, "pointercancel left the mark")
+  draw([[100, 100], [130, 100]], { up: false })
+  editor.setState({ annotating: false })
+  await settle()
+  assert.equal(root.hasAttribute("data-de-drawing"), false, "leaving the mode left the mark")
+  editor.setState({ annotating: true })
+  draw([[100, 100], [130, 100]], { up: false })
+  editor.setState({ chromeHidden: true })
+  await settle()
+  assert.equal(root.hasAttribute("data-de-drawing"), false, "hiding the editor left the mark")
+  editor.setState({ chromeHidden: false })
+  fire(doc.body, "pointerup", 130, 100)
+  assert.match(editor.annotationsCss, /html\[data-de-drawing\], html\[data-de-drawing\] \* \{[^}]*user-select: none !important;[^}]*touch-action: none !important;/)
+})
+
+await check("A4: samples come from coalesced events, 2px apart, with no cap while drawing", async () => {
+  reset()
+  const target = hit(100, 100)
+  fire(target, "pointerdown", 100, 100)
+  fire(target, "pointermove", 110, 100)
+  await settle()
+  const before = groups().at(-1).querySelector("path").getAttribute("d")
+  fire(target, "pointermove", 111, 100.5)
+  await settle()
+  assert.equal(groups().at(-1).querySelector("path").getAttribute("d"), before, "a sample 1px away was kept")
+  // One move event carrying the samples since the last: the corner it went
+  // through is in the drawing, though the event itself ends elsewhere.
+  const move = new window.PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 1, clientX: 140, clientY: 100 })
+  const corner = (x, y) => new window.PointerEvent("pointermove", { pointerId: 1, clientX: x, clientY: y })
+  move.getCoalescedEvents = () => [corner(120, 100), corner(130, 300), corner(140, 100)]
+  target.dispatchEvent(move)
+  // A long tail, far past any 400-point cap, then a last mark down at 900.
+  for (let i = 0; i < 600; i += 1) fire(target, "pointermove", 140 + i * 2, 100 + (i % 2) * 3)
+  fire(target, "pointermove", 1400, 900)
+  fire(target, "pointerup", 1400, 900)
+  type("x")
+  press("Save note")
+  const { rect } = drawingOf()
+  assert.ok(rect.y + rect.height >= 299, `the coalesced corner is missing: bottom ${rect.y + rect.height}`)
+  assert.ok(rect.y + rect.height >= 899, "the end of a long stroke was cut off")
+})
+
+await check("A4: a pen's pressure is recorded and widens its line", async () => {
+  reset()
+  const path = [[100, 500], [140, 500], [180, 500], [220, 500], [260, 500], [300, 500]]
+  draw(path, { pointerType: "pen", pressure: 1 })
+  type("hard")
+  press("Save note")
+  draw(path.map(([x, y]) => [x, y + 100]), { pointerType: "pen", pressure: 0.1 })
+  type("light")
+  press("Save note")
+  const [hard, light] = editor.annotations()
+  const widest = (note) => Math.max(...note.strokes[0].map(([, , w]) => w))
+  assert.ok(widest(hard) > widest(light) * 2, `pressure 1 drew ${widest(hard)}px, 0.1 drew ${widest(light)}px`)
+})
+
+await check("A5: the composer opens under the drawing, and a second stroke moves it there in place", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  const card = composer()
+  assert.equal(card.style.top, `${260 + 45 + 8}px`, "the composer is not 8px under the stroke")
+  assert.equal(card.style.left, `${120 - 80}px`)
+  type("Make this the primary one")
+  card.style.removeProperty("--de-arrive-rise")
+  // The arrow to the heading, a stroke lower down so the box grows.
+  draw([[200, 380], [260, 240], [320, 100]])
+  assert.equal(composer(), card, "a second stroke opened a second composer")
+  assert.equal(field().value, "Make this the primary one", "the second stroke lost the text")
+  assert.equal(doc.activeElement, field(), "the second stroke took the focus")
+  assert.equal(card.style.top, `${380 + 8}px`, "the composer did not move under the new box")
+  assert.equal(card.style.getPropertyValue("--de-arrive-rise"), "", "moving it replayed its arrival")
+  await settle()
+  assert.equal(groups().at(-1).querySelectorAll("path").length, 2)
+  press("Cancel")
+})
+
+await check("A6: a drag while a note's composer is open discards it and draws", async () => {
+  reset()
+  draw([[100, 50], [100, 50]])
+  assert.ok(composer(), "no element composer to discard")
+  type("half a note")
+  draw(ring(120, 260, 80, 45))
+  assert.equal(field().value, "", "the old composer's text came along")
+  type("drawn")
+  press("Save note")
+  assert.deepEqual(editor.annotations().map((n) => n.kind), ["drawing"], "the element note was saved, or the drawing was not")
+})
+
+await check("A7: a press under 4px on the page while a drawing's composer is open does nothing", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  const card = composer()
+  type("keep me")
+  draw([[100, 50], [101, 50]])
+  assert.equal(composer(), card)
+  assert.equal(field().value, "keep me")
+  assert.equal(editor.annotations().length, 0)
+  press("Cancel")
+})
+
+await check("A8: a drawing needs words: an empty Save or Enter keeps it open and files nothing", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  const card = composer()
+  press("Save note")
+  assert.equal(composer(), card, "an empty Save closed the drawing")
+  key(field(), { key: "Enter" })
+  assert.equal(composer(), card, "an empty Enter closed the drawing")
+  assert.equal(editor.annotations().length, 0, "an empty drawing was filed")
+  type("Words")
+  key(field(), { key: "Enter" })
+  assert.equal(composer(), null)
+  assert.equal(drawingOf().comment, "Words")
+})
+
+await check("A9: Escape or Cancel throws the draft away, strokes and words", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  type("never mind")
+  key(window, { key: "Escape" })
+  await settle()
+  assert.equal(composer(), null)
+  assert.equal(editor.annotations().length, 0)
+  assert.equal(groups().length, 0, "the draft's ink stayed after Escape")
+  draw(ring(120, 260, 80, 45))
+  press("Cancel")
+  await settle()
+  assert.equal(groups().length, 0, "the draft's ink stayed after Cancel")
+  // Leaving the mode and hiding the editor do what they do to a composer.
+  draw(ring(120, 260, 80, 45))
+  editor.setState({ annotating: false })
+  await settle()
+  assert.equal(composer(), null)
+  assert.equal(groups().length, 0)
+  editor.setState({ annotating: true })
+  draw(ring(120, 260, 80, 45))
+  editor.setState({ chromeHidden: true })
+  await settle()
+  assert.equal(composer(), null)
+  assert.equal(ink(), null, "the draft's ink stayed over a hidden editor")
+  editor.setState({ chromeHidden: false })
+})
+
+await check("A10: ⌘Z takes back the last stroke while nothing was typed since it, else it is the field's", async () => {
+  reset()
+  draw(ring(120, 260, 80, 45))
+  type("Make this")
+  draw([[200, 380], [260, 240], [320, 100]])
+  await settle()
+  assert.equal(groups().at(-1).querySelectorAll("path").length, 2)
+  // Nothing typed since the arrow: it goes.
+  const first = new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...undoKey() })
+  field().dispatchEvent(first)
+  assert.equal(first.defaultPrevented, true)
+  await settle()
+  assert.equal(groups().at(-1).querySelectorAll("path").length, 1, "the arrow is still there")
+  assert.equal(field().value, "Make this")
+  // The words were typed after the loop: ⌘Z is the field's own undo now.
+  const second = new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...undoKey() })
+  field().dispatchEvent(second)
+  assert.equal(second.defaultPrevented, false, "⌘Z took a stroke instead of the typing")
+  // An empty field: the only stroke goes, and so does the composer, as Cancel.
+  type("")
+  key(field(), undoKey())
+  await settle()
+  assert.equal(composer(), null)
+  assert.equal(editor.annotations().length, 0)
+  assert.equal(groups().length, 0)
+})
+
+await check("A10: after Save, undo is Pin note and redo brings the drawing back with its strokes", async () => {
+  reset()
+  const note = await saveDrawing()
+  const strokes = JSON.stringify(note.strokes)
+  assert.equal(editor.undo(), "Pin note")
+  assert.equal(editor.annotations().length, 0)
+  editor.redo()
+  await settle()
+  assert.equal(JSON.stringify(drawingOf().strokes), strokes)
+  assert.equal(groups().length, 1, "the drawing came back without its ink")
+})
+
+await check("A11: Edit reopens a drawing with its words; the ink is at full strength meanwhile and the strokes stay", async () => {
+  reset()
+  const note = await saveDrawing("First words")
+  const strokes = JSON.stringify(note.strokes)
+  assert.equal(groups()[0].classList.contains("de-ann-ink-live"), false)
+  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-edit", { detail: { id: note.id } }))
+  await settle()
+  assert.equal(field().value, "First words")
+  assert.equal(groups()[0].classList.contains("de-ann-ink-live"), true, "the ink is quiet while its composer is open")
+  // The composer goes under the ink, not under the card it is anchored to
+  // (the stored line runs a few px inside the drawn one: the pen's streamline).
+  const top = Number.parseFloat(composer().style.top)
+  assert.ok(Math.abs(top - (260 + 45 + 8)) <= 6, `the composer sits at ${top}, not under the ink`)
+  type("New words")
+  press("Save note")
+  await settle()
+  assert.equal(drawingOf().comment, "New words")
+  assert.equal(JSON.stringify(drawingOf().strokes), strokes, "Edit changed the strokes")
+  assert.equal(groups()[0].classList.contains("de-ann-ink-live"), false)
+})
+
+await check("A12: notesBusy holds through a pending press, a stroke and an open composer", async () => {
+  reset()
+  assert.equal(editor.notesBusy(), false)
+  const target = hit(100, 100)
+  fire(target, "pointerdown", 100, 100)
+  assert.equal(editor.notesBusy(), true, "a press is not busy")
+  fire(target, "pointermove", 140, 100)
+  assert.equal(editor.notesBusy(), true, "a stroke is not busy")
+  fire(target, "pointerup", 140, 100)
+  assert.equal(editor.notesBusy(), true, "an open composer is not busy")
+  press("Cancel")
+  assert.equal(editor.notesBusy(), false)
+})
+
+await check("A: the click after a stroke never reaches the app, also with blocking off", async () => {
+  reset()
+  editor.updateSettings({ blockPageInteractions: false })
+  draw([[505, 50], [540, 50], [555, 52]])
+  $("#link").dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  assert.deepEqual(heard, [], "the link under the release was clicked")
+  press("Cancel")
+  // The next ordinary click is the app's again.
+  editor.setState({ annotating: false })
+  $("#link").dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  assert.deepEqual(heard, ["click"])
+})
+
+await check("A: a 21st drag draws nothing", async () => {
+  reset()
+  for (let i = 0; i < 21; i += 1) draw([[40, 60 + i * 20], [90, 62 + i * 20], [140, 60 + i * 20]])
+  type("Lines")
+  press("Save note")
+  assert.equal(drawingOf().strokes.length, 20)
+})
+
+console.log("\nThe record (B, E)")
+
+await check("E: a drawing is one note: kind drawing, union rect on the page, the anchor's target, strokes and sketch", async () => {
+  reset()
+  scroll.y = 100
+  // The loop round the button, as seen with the page scrolled 100px.
+  draw(ring(120, 160, 80, 45))
+  type("Make this the primary one")
+  press("Save note")
+  const note = drawingOf()
+  assert.equal(editor.annotations().length, 1)
+  assert.equal(note.element, $("#card"), "the anchor is not the box that holds the loop")
+  assert.equal(note.target.tagName, "div")
+  assert.equal(note.target.selector, "#card")
+  assert.deepEqual(note.sketch, [])
+  assert.ok(Math.abs(note.rect.x - 40) < 0.01 && Math.abs(note.rect.y - 215) < 0.01, JSON.stringify(note.rect))
+  assert.ok(Math.abs(note.rect.width - 160) < 0.01 && Math.abs(note.rect.height - 90) < 0.01, JSON.stringify(note.rect))
+  assert.ok(editor.isStrokes(note.strokes))
+  // Fractions of the card's box: the loop's left edge is 0 of the card's 320px.
+  const xs = note.strokes[0].map(([fx]) => fx)
+  assert.ok(Math.min(...xs) >= -0.01 && Math.min(...xs) <= 0.05, `left fraction ${Math.min(...xs)}`)
+  const stored = JSON.parse(window.localStorage.getItem(Object.keys(window.localStorage).find((k) => k.startsWith("designlayer.annotations."))))
+  assert.equal(stored[0].strokes[0][0].length, 3, "a stored point holds more than [fx, fy, w]")
+})
+
+await check("B16: the editor's own layer is never the anchor", async () => {
+  reset()
+  await saveDrawing("first")
+  const pin = pins()[0]
+  // Through the pin: the stack has the editor first.
+  window.__stack = [pin, layer, $("#cta"), $("#card")]
+  draw(ring(120, 260, 30, 15), { target: $("#cta") })
+  window.__stack = undefined
+  type("second")
+  press("Save note")
+  const second = editor.annotations().at(-1)
+  assert.equal(second.kind, "drawing")
+  assert.ok(!second.element.closest("[data-designlayer]"), "a drawing anchored to the editor's own layer")
+})
+
+await check("B15: stored strokes that are not [3 finite numbers] are dropped on load, and the paint never throws", async () => {
+  reset()
+  const key = "designlayer.annotations.app:/"
+  const base = { url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 40, y: 120, width: 100, height: 50 }, selectedText: null }
+  window.localStorage.setItem(
+    key,
+    JSON.stringify([
+      { ...base, id: "ann-bad", kind: "drawing", comment: "bad", target: { selector: "#card", tagName: "div", text: "" }, strokes: [[[0.1, "x", 2]]], sketch: "no" },
+      { ...base, id: "ann-good", kind: "drawing", comment: "good", target: { selector: "#card", tagName: "div", text: "" }, strokes: [[[0.1, 0.1, 2], [0.5, 0.5, 3]]], sketch: [{ words: "circles it", selector: null }] },
+    ])
+  )
+  editor.resetAnnotationsForTest()
+  const [bad, good] = editor.annotations()
+  assert.equal(bad.strokes, undefined, "bad strokes survived the load")
+  assert.equal(bad.sketch, undefined, "a bad sketch survived the load")
+  assert.equal(bad.comment, "bad", "the note itself was dropped with its strokes")
+  assert.deepEqual(good.strokes, [[[0.1, 0.1, 2], [0.5, 0.5, 3]]])
+  assert.deepEqual(good.sketch, [{ words: "circles it", selector: null }])
+  await settle(6)
+  assert.equal(groups().length, 1, "the good drawing has no ink after the load")
+})
+
+await check("B: a drawing anchored to the page itself finds <body> again after a reload", async () => {
+  reset()
+  window.localStorage.setItem(
+    "designlayer.annotations.app:/",
+    JSON.stringify([
+      { id: "ann-page", kind: "drawing", comment: "everything", url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 0, y: 0, width: 1000, height: 1900 }, selectedText: null, target: { selector: "body", tagName: "body", text: "" }, strokes: [[[0.01, 0.01, 2], [0.9, 0.9, 2]]] },
+    ])
+  )
+  editor.resetAnnotationsForTest()
+  await settle(6)
+  assert.equal(editor.annotations()[0].element, doc.body)
+  assert.equal(groups().length, 1)
+})
+
+console.log("\nThe paint (C)")
+
+await check("C17: one svg under the pins, a group per drawing, a path per stroke", async () => {
+  reset()
+  await saveDrawing("one")
+  draw([[600, 100], [650, 100], [700, 100]])
+  type("two")
+  press("Save note")
+  await settle()
+  assert.equal(layer.querySelectorAll("svg.de-ann-ink").length, 1)
+  assert.equal(layer.firstElementChild, ink(), "the ink is not under the pins")
+  assert.equal(groups().length, 2)
+  assert.deepEqual(groups().map((g) => g.querySelectorAll("path").length), [1, 1])
+})
+
+await check("C17: a scroll moves only the translate; a resize rebuilds the paths; a still page writes nothing", async () => {
+  reset()
+  await saveDrawing()
+  await settle()
+  const group = groups()[0]
+  const path = group.querySelector("path")
+  const writes = []
+  const spy = (node) => {
+    const real = node.setAttribute.bind(node)
+    node.setAttribute = (name, value) => {
+      writes.push(name)
+      real(name, value)
+    }
+  }
+  spy(group)
+  spy(path)
+  await settle(4)
+  assert.deepEqual(writes, [], `a still page wrote ${writes.join(", ")}`)
+  scroll.y = 50
+  window.dispatchEvent(new window.Event("scroll"))
+  await settle()
+  assert.deepEqual(writes, ["transform"], `a scroll wrote ${writes.join(", ")}`)
+  assert.match(group.getAttribute("transform"), /^translate\(40 70\)$/)
+  writes.length = 0
+  const before = path.getAttribute("d")
+  PAGE.set($("#card"), [40, 120, 640, 200])
+  await settle(4)
+  assert.deepEqual(writes, ["d"], `a resize wrote ${writes.join(", ")}`)
+  assert.notEqual(path.getAttribute("d"), before)
+})
+
+await check("C18: ink is accentSurface with a 1px focusHalo edge outside it, 0.55 saved and 1 live, never animated", () => {
+  const css = editor.annotationsCss
+  const rule = (selector) => new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? ""
+  const path = rule(".de-ann-ink path")
+  assert.match(path, /fill: var\(--de-color-accent-surface[^;]*;/)
+  assert.match(path, /stroke: [^;]*focus-halo|stroke: #fff|stroke: rgb/i)
+  assert.match(path, /stroke-width: 2px/)
+  assert.match(path, /paint-order: stroke fill/)
+  assert.match(rule(".de-ann-ink g"), /opacity: 0\.55/)
+  assert.match(rule(".de-ann-ink .de-ann-ink-live"), /opacity: 1/)
+  for (const selector of [".de-ann-ink", ".de-ann-ink g", ".de-ann-ink path"]) {
+    assert.doesNotMatch(rule(selector), /transition|animation/)
+  }
+  assert.doesNotMatch(css, /\.de-ann-region/, "the dashed box's rule is still in the sheet")
+})
+
+await check("C19: ink shows when its pin does, and not while Not on page, finished, or hidden", async () => {
+  reset()
+  const note = await saveDrawing()
+  await settle()
+  assert.equal(groups().length, 1)
+  editor.setNoteMissing(note.id, 0)
+  await settle()
+  assert.equal(groups().length, 0, "ink drawn for a note that is Not on page")
+  editor.setNoteMissing(note.id, null)
+  await settle()
+  assert.equal(groups().length, 1)
+  editor.markNotesSent([note.id], new Date().toISOString(), "chg-ink", undefined, new Map([[note.id, 1]]))
+  editor.setChangeStateForTest({ id: "chg-ink", state: "done", summary: "Done." })
+  await settle()
+  assert.equal(groups().length, 0, "ink drawn under a finished pin")
+  assert.equal(pins().length, 1, "the finished pin went too")
+  editor.resetChangeStatesForTest()
+  await settle()
+  editor.updateSettings({ hideUntilRestart: true })
+  await settle()
+  assert.equal(ink(), null, "ink drawn with the pins hidden")
+  editor.updateSettings({ hideUntilRestart: false })
+  editor.setState({ chromeHidden: true })
+  await settle()
+  assert.equal(ink(), null, "ink drawn over a hidden editor")
+  editor.setState({ chromeHidden: false })
+})
+
+await check("C20: the pin sits just left of the drawing's top-left corner, off the ink", async () => {
+  reset()
+  const note = await saveDrawing()
+  await settle()
+  const [pin] = pins()
+  const left = Number.parseFloat(pin.style.left)
+  const top = Number.parseFloat(pin.style.top)
+  // Where the stored ink reaches on the card (40, 120, 320 × 200).
+  const inkLeft = 40 + Math.min(...note.strokes.flat().map(([fx]) => fx)) * 320
+  const inkTop = 120 + Math.min(...note.strokes.flat().map(([, fy]) => fy)) * 200
+  // The ink's edge is half the widest line (3.2px) plus the 1px halo past its points.
+  assert.ok(left + 22 <= inkLeft - 4.2, `the pin reaches ${left + 22}, onto the ink at ${inkLeft}`)
+  assert.ok(left + 22 >= inkLeft - 8, `the pin at ${left} is not beside the ink at ${inkLeft}`)
+  assert.ok(Math.abs(top - (inkTop - 4)) <= 1, `the pin's top ${top} is not at the ink's top ${inkTop}`)
+})
+
+console.log("\nThe label (F)")
+
+await check("F: the Notes key says a drag draws", () => {
+  const row = editor.SHORTCUTS.find((entry) => entry.command === "mode.notes")
+  assert.equal(row.label, "Notes: click to pin a note, drag to draw (again to turn off)")
+})
+
+editor.setState({ annotating: false })
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed > 0 ? 1 : 0)

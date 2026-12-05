@@ -19,13 +19,29 @@
  * How the user pointed at what they are annotating.
  *
  * `element` is the common case and the only one with a live DOM node behind
- * it. `region` is a dragged box over whatever is underneath — the one mode
- * that can annotate empty space, which is why it exists at all. `text` is a
- * selection inside an element, kept distinct because the exact words are the
- * subject and an agent should be told them rather than left to guess which run
- * of text in the element was meant.
+ * it. `text` is a selection inside an element, kept distinct because the exact
+ * words are the subject and an agent should be told them rather than left to
+ * guess which run of text in the element was meant. `drawing` is strokes a
+ * drag drew, kept against the element whose box holds them
+ * (`annotations/sketch.ts`): a circle or an arrow says "this one, here",
+ * empty space included. `region` is the dashed box a drag drew before
+ * drawings existed; no gesture makes one now, and stored ones still load and
+ * print.
  */
-export type AnnotationKind = "element" | "region" | "text"
+export type AnnotationKind = "element" | "region" | "text" | "drawing"
+
+/**
+ * One point of a drawing's stroke: x and y as fractions of the anchor's
+ * border box, then the pen's width there in px (worked out from the hand's
+ * speed when it was drawn, so no timestamp is stored).
+ */
+export type SketchPoint = [number, number, number]
+
+/** What one stroke of a drawing marks, in words, for the brief. */
+export interface SketchMark {
+  words: string
+  selector: string | null
+}
 
 /*
  * A note had a status — open or resolved — and it no longer does.
@@ -185,6 +201,14 @@ export interface AnnotationRecord {
    * the designer was looking at then. Unset on notes stored before it existed.
    */
   pageWidth?: number
+  /**
+   * A `drawing`'s strokes: stroke, point, `[fx, fy, w]`. `rect` is then the
+   * union of the strokes in page coordinates, and `target` and `element` are
+   * the anchor's. Fixed at Save: Edit changes the words only.
+   */
+  strokes?: SketchPoint[][]
+  /** A `drawing`'s strokes in words, one entry per stroke, captured at Save. */
+  sketch?: SketchMark[]
   /**
    * The live node, for painting only, and never persisted.
    *

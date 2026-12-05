@@ -385,6 +385,19 @@ check("pinning a note is one Cmd+Z, and redo brings back the same note", () => {
   assert.equal(noteStore.annotations()[0].id, note.id)
 })
 
+check("a drawing undoes as Pin note, and redo brings back its strokes", () => {
+  resetNotes()
+  const strokes = [[[0.1, 0.2, 1.5], [0.6, 0.7, 3]], [[0.2, 0.9, 2]]]
+  const note = noteActions.pinNote({ ...noteInput("make this the primary one"), kind: "drawing", strokes, sketch: [] })
+  assert.equal(history.undo(), "Pin note")
+  assert.deepEqual(comments(), [])
+  history.redo()
+  const back = noteStore.annotations()[0]
+  assert.equal(back.id, note.id)
+  assert.equal(back.kind, "drawing")
+  assert.deepEqual(back.strokes, strokes, "redo brought the drawing back without its strokes")
+})
+
 check("an edit and a note undo in the order they happened", () => {
   resetNotes()
   target.style.setProperty("opacity", "1")

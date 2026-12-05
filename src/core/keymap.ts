@@ -231,7 +231,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   {
     command: "mode.notes",
     chord: { key: "c" },
-    label: "Notes: click to pin a note (again to turn off)",
+    label: "Notes: click to pin a note, drag to draw (again to turn off)",
     figma: "Add comment (C)",
     group: "Tools",
   },
