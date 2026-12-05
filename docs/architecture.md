@@ -294,7 +294,7 @@ src/shell/app-viewport.ts   the canvas as the app's viewport: vw, width breakpoi
 src/shell/agent-host.ts     a coding agent's panel around the editor: the ticket check, sends to the chat, the agent's commands
 src/canvas/                 selection, handles, measuring, text editing on the page
 src/canvas/gesture.ts       the one pointer-gesture tracker: capture, threshold, every cancel
-src/canvas/modifiers.ts     the shared Alt/Shift tracker
+src/canvas/modifiers.ts     the shared Alt/Shift/⌘ tracker (⌘ is Ctrl off a Mac)
 src/canvas/text-edit.ts     text retyped on the page becomes an edit note
 src/panels/                 left panel, layers, app chooser, controls
 src/panels/arm.ts           arm before a costly press
@@ -314,6 +314,7 @@ src/annotations/locate.ts   asks the server where an element is written, off the
 src/annotations/agent-run.ts  the run the editor started for a send: its state, activity, question, Stop and Undo, polled with the changes
 src/annotations/options.ts  an outside agent's style options on an element: the bar, the hover preview that rewinds, the pick as one writer step
 src/annotations/passes.ts   Ask agent: the passes a designer asks for on an element (review, accessibility, copy, …) as one note
+src/annotations/sketch.ts   a drawing: Scootch's pen, strokes packed as fractions of an anchor element, the anchor fit, and what each stroke marks
 src/core/react-owner.ts     React's owner chain and source position read off an element's fiber
 src/ai/transport.ts         the calls to the /agent route
 src/board/                  canvas view: frames, camera, page list
@@ -325,6 +326,7 @@ tools/build-notices.mjs     writes THIRD_PARTY_NOTICES.md
 tools/build-sonner-css.mjs  vendors Sonner's stylesheet into src/core/css/sonner-css.ts
 tools/sonner-plugin.mjs     esbuild plugin: Sonner, patched at bundle time
 tools/strip-css-comments.mjs esbuild plugin: CSS prose comments stripped at bundle time
+tools/strip-js-comments.mjs esbuild plugin: comments stripped from dist/designlayer.js (module markers and pure annotations kept), proved token-for-token
 tools/motion-budget.mjs     the motion and editor-script gzip budget npm test runs (+ motion-budget.json)
 tools/budget.json           the recorded counts test/budget-cases.mjs holds the budget to
 tools/contrast.mjs          every ink-and-fill pair the chrome renders, measured (used by a suite)

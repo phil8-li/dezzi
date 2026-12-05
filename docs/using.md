@@ -194,6 +194,10 @@ hidden and the focus is somewhere in your app — it is the way back, so it cann
 depend on the editor having the keyboard. Typing a full stop into one of the
 editor's own fields is left alone.
 
+To use the app for a moment without hiding anything, hold **Space** in Inspect
+or Notes mode. The app takes your clicks while the key is down, and letting go
+puts you back in the mode you were in.
+
 Drag that button somewhere else if it is standing where you want to look. It
 stays inside the window, it remembers where you left it, and the drag that ends
 on it does not also count as a press.
@@ -479,6 +483,12 @@ element". That covers text you retype on the page by double-clicking it, and
 layer order changed from the Layers panel or the Arrange buttons. DesignLayer
 previews the edit on the page and writes nothing to your source files.
 
+Drag a padding or a gap on the canvas, and a drag that comes near one of your
+spacing tokens snaps to it and names the token; hold **⌘** (Ctrl on Windows and
+Linux) for any pixel. In Notes mode a click pins a note, and a drag draws on
+the page: circle, underline or point at what you mean, then write the note.
+The brief tells your agent what each stroke marks.
+
 **Copy** and **Send to agent** hand the notes over as a brief with detailed
 instructions for each edit: the exact CSS, the Tailwind class to write, and
 where to make the change. Your coding agent makes each change in code, the way
@@ -528,7 +538,7 @@ Each row says what became of it, in one word after its number:
 | **Sent** | The send left the editor. No agent has taken it yet. |
 | **Working** | An agent has it. |
 | **Asking** | The agent DesignLayer started waits on you: it asks before a step, or asks you one question before it goes on. Answer it on the run card. |
-| **Done** | The agent made it. For an edit, the page now gives what you set. |
+| **Done** | The agent made it. For an edit, the page now gives what you set. The row adds what the agent said it did for that item. |
 | **Adapted** | The agent made the edit with another value. The row says what the page gives now. |
 | **Not applied** | The agent said done, but the page still gives the old value. |
 | **Rejected** | The agent did not make it. The row gives its reason. |
@@ -561,7 +571,9 @@ next send. A **Rejected** or **Not applied** row stays until you change it.
 After a send, an edit's ✕ only takes the row off the list. It never writes
 the old value back over code that changed. The next brief leaves out the
 items the agent already answered. When you bind a design token to a value,
-the brief names the token and tells the agent to use it.
+the brief names the token and tells the agent to use it. A value you typed
+that equals one token reads in amber in the Design tab, with the token's
+hexagon beside it; press the hexagon or the field, then Enter, to bind it.
 
 With a DesignLayer server that is older than the page, rows say **Sent** and
 nothing more.

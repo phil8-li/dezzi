@@ -226,6 +226,10 @@ compares these lists with the server and the brief writer.
 #### Brief labels
 
 - `**App:**`, `**URL:**`, `**Viewport:**`: the header, under `## Page Feedback: <page>`.
+  Viewport is the width the app is laid out at (the canvas between
+  DesignLayer's panels, the width its breakpoints answer to) by the window
+  height. The forensic `**Environment:**` list adds the whole window as
+  `- Window:`.
 - `**Page:**`: the page, in the brief `get_selection` returns.
 - `**Earlier changes:**`: earlier change ids that carried items again.
 - `**Location:**`, `**Full DOM Path:**`: where the element is in the page.
@@ -285,8 +289,9 @@ until a page takes it) and waits for the page's answer
 ### No MCP client?
 
 **Copy** in the Changes tab puts the same brief on the clipboard; paste it into
-any agent or chat. Every send is also saved as a markdown file under
-`.local/designlayer/requests/` in the project.
+any agent or chat. Every send is also saved as a markdown file in the requests
+folder in DesignLayer's state folder (default `.local/designlayer/requests/`)
+in the project.
 
 **Send to agent** posts to `POST /__designlayer/agent`. The route writes that
 file, queues the change for MCP, and answers `{ok, message, handoffPath,
@@ -300,8 +305,9 @@ serves the queue, `changeId` and `resolveNote` are `null`.
 
 The editor reads the state of what it sent from
 `GET /__designlayer/changes?ids=chg-a,chg-b` (1 to 50 ids). It answers
-`{changes: [{id, state, summary, resolvedAt, deliveredAt, results}]}` in the
-order asked. An id that the endpoint does not hold is `unknown`, for example
+`{changes: [{id, state, summary, resolvedAt, deliveredAt, results, items}]}` in
+the order asked. `items` is how many numbered items the send's brief carried,
+or `null` when it has none (a compact brief). An id that the endpoint does not hold is `unknown`, for example
 after a restart. If MCP is off, the endpoint is moving, or the start screen does
 not answer in time, every id is `unknown` with `away: true`, and the status is
 still 200: the editor keeps the last state it had and asks again later. Only an
@@ -539,11 +545,16 @@ second later; an item copied or sent before then goes without it.
   to use in place of the raw value.
 - When the Changes tab has counted the nearest component in more than one
   place, a line says how many and where to change only this use.
-- When the edit was made below a breakpoint the project documents, or one that
-  the element's own classes switch at, a line names the width and the
-  breakpoint. Breakpoints are min-width, so a change for narrow screens alone
-  keeps the current value from that breakpoint up. A class edit that already
-  has a viewport prefix (`lg:grid-cols-3`) gets no such line.
+- When a note or an edit was made below a breakpoint the project documents, or
+  one that the element's own classes switch at, a line names the width and the
+  breakpoint. On a host with no breakpoint scale and no Tailwind (Angular,
+  plain CSS), the breakpoint is the app's own nearest `min-width` edge above
+  the width, named by its pixels ("below 768px"). Breakpoints are min-width,
+  so a change for narrow screens alone keeps the current value from that
+  breakpoint up. A class edit that already has a viewport prefix
+  (`lg:grid-cols-3`) gets no such line. For a note it is its own line after
+  `**Feedback:**`; the compact brief adds "(at 390px, below `md`)" to the
+  note's line.
 
 ```md
 ### 1. container
@@ -649,7 +660,9 @@ Each row in the Changes tab shows the state of the change that carried it:
 **Sent** (no agent has it yet), **Working** (an agent has it), **Done** or
 **Rejected**. When a change becomes done or rejected, one toast says so and
 quotes your summary. A rejected row shows your reason under its sentence: the
-item's `note`, else the change's `summary`. An item with its own result in
+item's `note`, else the change's `summary`. A done row shows the item's `note`
+after the word, else your `summary` when the change carried that item alone,
+else the word only. An item with its own result in
 `items` shows that result; the other items show the change's resolution.
 
 For a direct edit, the editor also checks what the page now gives. If your code
