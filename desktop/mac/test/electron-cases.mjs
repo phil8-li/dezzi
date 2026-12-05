@@ -51,7 +51,7 @@ const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex")
 const freshHome = () => fs.mkdtempSync(path.join(tempHome, "home-"))
 const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile()) : [])
 
-// Electron 45.2.3's own Info.plist, trimmed to the keys the rebrand touches
+// Electron 35.7.5's own Info.plist, trimmed to the keys the rebrand touches
 // and one it must not.
 const STOCK_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,7 +68,7 @@ const STOCK_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundleName</key>
 	<string>Electron</string>
 	<key>CFBundleShortVersionString</key>
-	<string>45.2.3</string>
+	<string>35.7.5</string>
 	<key>LSEnvironment</key>
 	<dict>
 		<key>MallocNanoZone</key>
@@ -106,7 +106,7 @@ await check("the plist is renamed DesignLayer, keeps its executable, and carries
   assert.equal(plistValue(out, "CFBundleIdentifier"), "dev.designlayer.app")
   assert.equal(plistValue(out, "CFBundleIconFile"), "designlayer.icns")
   assert.equal(plistValue(out, "CFBundleExecutable"), "Electron", "the binary's name changed")
-  assert.equal(plistValue(out, "DesignLayerElectron"), "45.2.3")
+  assert.equal(plistValue(out, "DesignLayerElectron"), "35.7.5")
   assert.match(out, /<key>MallocNanoZone<\/key>/, "a nested dict was lost")
   assert.match(out, /<\/dict>\n<\/plist>\n$/, "the plist no longer ends as one")
   // A second pass changes nothing: the key is set, not added again.
@@ -130,6 +130,9 @@ await check("the entry is a module package and a main.mjs of two static imports 
 await check("buildApp moves the checked app into ~/Applications, renames it, and writes the icon and the entry", async () => {
   const home = freshHome()
   const staged = fakeElectronApp(path.join(home, "Library", "Application Support", "DesignLayer", "ElectronDownload"))
+  fs.writeFileSync(path.join(staged, "Contents", "Resources", "electron.icns"), "stock-electron")
+  const old = new Date("1980-01-01T00:00:00Z")
+  fs.utimesSync(staged, old, old)
   const icons = []
   const built = await app.buildApp({
     home,
@@ -147,14 +150,27 @@ await check("buildApp moves the checked app into ~/Applications, renames it, and
   assert.equal(app.electronInstalled(home), true)
   // Built inside the staged copy, which then moved into place.
   assert.deepEqual(icons, [path.join(staged, "Contents", "Resources")])
+  assert.equal(fs.readFileSync(path.join(bundle, "Contents", "Resources", "electron.icns"), "utf8"), "icns")
+  assert.ok(fs.statSync(bundle).mtimeMs > Date.parse("2020-01-01T00:00:00Z"), "bundle kept stale 1980 mtime")
   const plist = fs.readFileSync(path.join(bundle, "Contents", "Info.plist"), "utf8")
   assert.equal(plistValue(plist, "CFBundleName"), "DesignLayer")
-  assert.equal(app.installedElectronVersion(home), "45.2.3")
+  assert.equal(app.installedElectronVersion(home), "35.7.5")
   assert.ok(fs.existsSync(path.join(bundle, "Contents", "Resources", "app", "main.mjs")))
   assert.ok(fs.existsSync(path.join(bundle, "Contents", "Resources", "app", "package.json")))
   // A failed icon keeps Electron's, rather than naming a file that is not there.
   await app.buildApp({ home, deskUrl: "http://localhost:3454", icon: async () => false })
   assert.equal(plistValue(fs.readFileSync(path.join(bundle, "Contents", "Info.plist"), "utf8"), "CFBundleIconFile"), "electron.icns")
+})
+
+await check("preferredElectronApp picks a writable system Applications folder and falls back to ~/Applications", () => {
+  const home = freshHome()
+  const sysApps = path.join(home, "SysApplications")
+  fs.mkdirSync(sysApps, { recursive: true })
+  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: sysApps } }), path.join(sysApps, "DesignLayer.app"))
+  assert.equal(app.electronApp(home, { env: { DESIGNLAYER_APPS_DIR: sysApps } }), path.join(sysApps, "DesignLayer.app"))
+  // Missing or empty DESIGNLAYER_APPS_DIR stays in ~/Applications.
+  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: "" } }), path.join(home, "Applications", "DesignLayer.app"))
+  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: path.join(home, "Missing") } }), path.join(home, "Applications", "DesignLayer.app"))
 })
 
 await check("buildApp failing at the icon or the plist leaves nothing at ~/Applications/DesignLayer.app, and a re-run works", async () => {
@@ -250,15 +266,65 @@ await check("an app at ~/Applications/DesignLayer.app that this installer did no
   assert.deepEqual(app.removeElectronFiles(home), { removed: [theirs], left: [] })
 })
 
-await check("the icon is built with sips and iconutil from icons/icon-512.png", async () => {
+await check("the icon is built with sips and iconutil from icons/icon-512.png on the macOS 824/1024 grid", async () => {
   const calls = []
   const dir = fs.mkdtempSync(path.join(tempHome, "res-"))
   const ok = await app.buildIcon(dir, { run: async (cmd, argv) => (calls.push([cmd, argv]), { code: 0 }) })
   assert.equal(ok, true)
-  assert.ok(calls.slice(0, -1).every(([cmd, argv]) => cmd === "/usr/bin/sips" && argv.includes(path.join(MAC, "icons", "icon-512.png"))))
+  const sips = calls.slice(0, -1)
+  assert.ok(sips.every(([cmd, argv]) => cmd === "/usr/bin/sips" && argv.includes(path.join(MAC, "icons", "icon-512.png"))))
+  // The 512 px entry scales artwork to 412 px (824/1024), leaving 50 px transparent margin per side.
+  const at512 = sips.find(([, argv]) => argv.at(-1).endsWith("icon_512x512.png"))
+  assert.deepEqual(at512[1].slice(0, 3), ["-z", "412", "412"])
   assert.deepEqual(calls.at(-1).slice(0, 1), ["/usr/bin/iconutil"])
   assert.equal(calls.at(-1)[1].at(-1), path.join(dir, "designlayer.icns"))
   assert.equal(await app.buildIcon(dir, { run: async () => ({ code: 1 }) }), false)
+})
+
+await check("padMacIconPng centers resized artwork onto a transparent square matching macOS icon padding", async () => {
+  const { default: zlib } = await import("node:zlib")
+  const dir = fs.mkdtempSync(path.join(tempHome, "pad-"))
+  const png = path.join(dir, "sample.png")
+  // Build a tiny 26x26 opaque blue PNG (simulating sips output for a 32x32 canvas).
+  const w = 26, h = 26
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const crcTable = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const chunk = (type, data) => {
+    const name = Buffer.from(type, "ascii")
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0)
+    const body = Buffer.concat([name, data])
+    let c = 0xffffffff; for (let i = 0; i < body.length; i++) c = crcTable[(c ^ body[i]) & 0xff] ^ (c >>> 8)
+    const crc = Buffer.alloc(4); crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0)
+    return Buffer.concat([len, body, crc])
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6
+  const raw = Buffer.alloc(h * (w * 4 + 1))
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 4 + 1)] = 0
+    for (let x = 0; x < w; x++) {
+      const o = y * (w * 4 + 1) + 1 + x * 4
+      raw[o] = 74; raw[o + 1] = 93; raw[o + 2] = 249; raw[o + 3] = 255
+    }
+  }
+  fs.writeFileSync(png, Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]))
+  app.padMacIconPng(png, 32)
+  const out = fs.readFileSync(png)
+  assert.equal(out.readUInt32BE(16), 32)
+  assert.equal(out.readUInt32BE(20), 32)
+  // Decode IDAT and verify top-left corner is transparent (alpha=0) and center pixel is opaque blue.
+  let off = 8; const idats = []
+  while (off + 12 <= out.length) {
+    const len = out.readUInt32BE(off), type = out.toString("ascii", off + 4, off + 8)
+    if (type === "IDAT") idats.push(out.subarray(off + 8, off + 8 + len))
+    off += 12 + len
+  }
+  const pixels = zlib.inflateSync(Buffer.concat(idats))
+  const at = (x, y) => pixels.subarray(y * (32 * 4 + 1) + 1 + x * 4, y * (32 * 4 + 1) + 1 + x * 4 + 4)
+  assert.equal(at(0, 0)[3], 0, "corner pixel was not transparent")
+  assert.equal(at(2, 2)[3], 0, "margin pixel was not transparent")
+  assert.deepEqual([...at(3, 3)], [74, 93, 249, 255], "centered artwork did not start at (3,3)")
+  assert.deepEqual([...at(28, 28)], [74, 93, 249, 255], "centered artwork did not reach (28,28)")
+  assert.equal(at(29, 29)[3], 0, "bottom-right margin pixel was not transparent")
 })
 
 console.log("download")
@@ -300,10 +366,10 @@ await check("a download that fails says so, with the version, and names the rele
         throw new Error("getaddrinfo ENOTFOUND github.com")
       },
     }),
-    (error) => error.kind === "download" && error.message === "Could not download Electron 45.2.3: getaddrinfo ENOTFOUND github.com. Nothing was installed."
+    (error) => error.kind === "download" && error.message === "Could not download Electron 35.7.5: getaddrinfo ENOTFOUND github.com. Nothing was installed."
   )
-  assert.deepEqual(asked, ["https://github.com/electron/electron/releases/download/v45.2.3/electron-v45.2.3-darwin-x64.zip"])
-  assert.equal(app.ELECTRON.zips.arm64.sha256, "4d7c429064087a47b855d9bd06c76ead4819b7f02b385de232d4a5c37ecef55f")
+  assert.deepEqual(asked, ["https://github.com/electron/electron/releases/download/v35.7.5/electron-v35.7.5-darwin-x64.zip"])
+  assert.equal(app.ELECTRON.zips.arm64.sha256, "2fe3a3cfad607a8c1627f6f2bb9834f959c665ef575b663206db11929634b92f")
 })
 
 console.log("start check")
@@ -322,7 +388,7 @@ await check("Santa without an allow rule answers blocked, and Electron is never 
     exists: (file) => file === "/usr/local/bin/santactl",
     run: async (cmd, argv) => {
       ran.push(cmd)
-      return cmd === "/usr/local/bin/santactl" ? { code: 0, stdout: SANTA_BLOCKED(argv[1]), stderr: "" } : { code: 0, stdout: "45.2.3", stderr: "" }
+      return cmd === "/usr/local/bin/santactl" ? { code: 0, stdout: SANTA_BLOCKED(argv[1]), stderr: "" } : { code: 0, stdout: "35.7.5", stderr: "" }
     },
   })
   assert.equal(result.ok, false)
@@ -342,7 +408,7 @@ await check("Santa with allow rules goes on to the version probe, Electron run a
     exists: () => true,
     run: async (cmd, argv, options) => {
       ran.push([cmd, argv, options?.env])
-      return cmd.endsWith("santactl") ? { code: 0, stdout: "Rule                   : Allowed (Binary)\n", stderr: "" } : { code: 0, stdout: "45.2.3\n", stderr: "" }
+      return cmd.endsWith("santactl") ? { code: 0, stdout: "Rule                   : Allowed (Binary)\n", stderr: "" } : { code: 0, stdout: "35.7.5\n", stderr: "" }
     },
   })
   assert.deepEqual(result, { ok: true })
@@ -352,7 +418,7 @@ await check("Santa with allow rules goes on to the version probe, Electron run a
 await check("a SIGKILL answers killed, exit 0 with the version answers ok, anything else failed", async () => {
   const noSanta = { app: "/s/Electron.app", exists: () => false }
   assert.deepEqual(await app.startCheck({ ...noSanta, run: async () => ({ code: null, signal: "SIGKILL", stdout: "", stderr: "" }) }), { ok: false, reason: "killed" })
-  assert.deepEqual(await app.startCheck({ ...noSanta, run: async () => ({ code: 0, signal: null, stdout: "45.2.3\n", stderr: "" }) }), { ok: true })
+  assert.deepEqual(await app.startCheck({ ...noSanta, run: async () => ({ code: 0, signal: null, stdout: "35.7.5\n", stderr: "" }) }), { ok: true })
   const other = await app.startCheck({ ...noSanta, run: async () => ({ code: 1, signal: null, stdout: "", stderr: "dyld: missing" }) })
   assert.equal(other.reason, "failed")
   assert.match(other.detail, /dyld: missing/)
@@ -514,7 +580,7 @@ function fakeElectron({ lock = true, dark = true } = {}) {
     }
   }
   fake.app = {
-    userAgentFallback: "Mozilla/5.0 (Macintosh) Chrome/140.0.0.0 Electron/45.2.3 Safari/537.36",
+    userAgentFallback: "Mozilla/5.0 (Macintosh) Chrome/140.0.0.0 Electron/35.7.5 Safari/537.36",
     setName: (name) => log.push(["setName", name]),
     setPath: (key, value) => log.push(["setPath", key, value]),
     requestSingleInstanceLock: () => (log.push(["lock"]), lock),
@@ -536,7 +602,7 @@ function fakeElectron({ lock = true, dark = true } = {}) {
 }
 
 /** Starts the shell on a fake, the desk answering unless `desk` says otherwise. */
-async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(), desk = () => true, exists = () => false, retryMs = 3000, onFake = () => {}, slow = false } = {}) {
+async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(), desk = () => true, exists = () => false, resourcesPath, retryMs = 3000, onFake = () => {}, slow = false } = {}) {
   const fake = fakeElectron({ lock, dark })
   onFake(fake)
   const runs = []
@@ -552,6 +618,7 @@ async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(),
     },
     run: async (cmd, a) => (runs.push([cmd, a]), { code: 0 }),
     exists,
+    resourcesPath,
     sleep: () => new Promise((resolve) => (slow ? setTimeout(resolve, 5) : setImmediate(resolve))),
     upWaitMs: 20000,
     upStepMs: 500,
@@ -588,6 +655,24 @@ await check("the first window draws its strip in the title bar and loads the des
   assert.match(fake.app.userAgentFallback, /^Mozilla\/5\.0/, "the user agent lost Electron's own")
   const { DESK_LIGHT } = await import("../shell-page.mjs")
   assert.equal((await shellOn({ dark: false })).first.opts.backgroundColor, DESK_LIGHT.ground)
+})
+
+await check("startShell sets the Dock icon and About panel options, preferring the padded bundled PNG", async () => {
+  const dockIcons = []
+  let about = null
+  await shellOn({
+    resourcesPath: "/App/Contents/Resources",
+    exists: (p) => String(p).endsWith("designlayer-icon.png") || String(p).endsWith("icon-512.png"),
+    onFake: (f) => {
+      f.app.dock = { setIcon: (p) => dockIcons.push(p) }
+      f.app.setAboutPanelOptions = (opts) => (about = opts)
+    },
+  })
+  assert.equal(dockIcons.length, 1)
+  assert.equal(dockIcons[0], path.join("/App/Contents/Resources", "designlayer-icon.png"))
+  assert.equal(about.applicationName, "DesignLayer")
+  assert.match(about.applicationVersion, /^\d+\.\d+\.\d+/)
+  assert.equal(about.iconPath, dockIcons[0])
 })
 
 await check("--window=<desk url> on the command line opens there; any other URL opens the desk", async () => {
@@ -896,10 +981,10 @@ await check("install.mjs --electron --dry-run prints the plan and changes nothin
   const home = freshHome()
   const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron", "--dry-run"], { encoding: "utf8", env: installEnv(home) })
   assert.match(out, /\[1\/7\] Preflight/)
-  assert.match(out, /\[2\/7\] Electron 45\.2\.3/)
+  assert.match(out, /\[2\/7\] Electron 35\.7\.5/)
   const zip = app.ELECTRON.zips[process.arch]
   if (zip) {
-    assert.ok(out.includes(`https://github.com/electron/electron/releases/download/v45.2.3/${zip.name}`), out)
+    assert.ok(out.includes(`https://github.com/electron/electron/releases/download/v35.7.5/${zip.name}`), out)
     assert.ok(out.includes(zip.sha256), out)
   }
   assert.match(out, /santactl fileinfo/)
@@ -908,6 +993,18 @@ await check("install.mjs --electron --dry-run prints the plan and changes nothin
   assert.ok(out.includes(`/usr/bin/open "${path.join(home, "Applications", "DesignLayer.app")}"`), out)
   assert.match(out, /Dry run: nothing was written/)
   assert.deepEqual(fs.readdirSync(home, { recursive: true }), [], "the dry run wrote something")
+})
+
+await check("install.mjs --electron --dry-run targets a writable system Applications directory when configured", () => {
+  const home = freshHome()
+  const sysApps = path.join(home, "SysApplications")
+  fs.mkdirSync(sysApps, { recursive: true })
+  const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron", "--dry-run"], {
+    encoding: "utf8",
+    env: installEnv(home, { DESIGNLAYER_APPS_DIR: sysApps }),
+  })
+  assert.ok(out.includes(`[5/7] Build ${path.join(sysApps, "DesignLayer.app")}`), out)
+  assert.ok(out.includes(`/usr/bin/open "${path.join(sysApps, "DesignLayer.app")}"`), out)
 })
 
 await check("a zip that does not match its checksum refuses the install, exits 1, and leaves no file", () => {
@@ -964,7 +1061,7 @@ await check("install.mjs --status names the window that is installed", () => {
   fs.writeFileSync(path.join(target, "Contents", "Info.plist"), app.rebrandPlist(STOCK_PLIST))
   const before = files(home).sort()
   const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--status"], { encoding: "utf8", env: installEnv(home) })
-  assert.ok(out.includes(`App: ${target} (Electron 45.2.3)`), out)
+  assert.ok(out.includes(`App: ${target} (Electron 35.7.5)`), out)
   assert.doesNotMatch(out, /App shim:/)
   assert.deepEqual(files(home).sort(), before, "--status changed files")
 })
@@ -1027,7 +1124,7 @@ async function pageKind(userAgent) {
 
 await check("the Electron window's user agent makes the page an app window; a browser tab stays a tab", async () => {
   const chrome = "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
-  assert.equal(await pageKind(`${chrome} Electron/45.2.3 ${UA_TOKEN}`), "/api/events?client=app")
+  assert.equal(await pageKind(`${chrome} Electron/35.7.5 ${UA_TOKEN}`), "/api/events?client=app")
   assert.equal(await pageKind(chrome), "/api/events?client=tab")
 })
 

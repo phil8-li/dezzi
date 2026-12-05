@@ -21,10 +21,19 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
-import { electronProfileDir } from "./electron-app.mjs"
+import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
 import { DESK_LIGHT, offlinePage } from "./shell-page.mjs"
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(HERE, "..", "..")
+const APP_ICON = path.join(HERE, "icons", "icon-512.png")
+const APP_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version || "0.1.0"
+  } catch {
+    return "0.1.0"
+  }
+})()
 const DARK_GROUND = "#1a1a1a"
 // The strip height the page falls back to (shell-page.mjs, --strip-h).
 const STRIP_HEIGHT = 38
@@ -54,6 +63,7 @@ export function startShell(electron, options = {}) {
     fetch: fetchImpl = globalThis.fetch,
     run = defaultRun,
     exists = fs.existsSync,
+    resourcesPath = process.resourcesPath,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     uid = process.getuid?.() ?? 0,
     upWaitMs = 20000,
@@ -306,6 +316,17 @@ export function startShell(electron, options = {}) {
 
   const ready = app.whenReady().then(async () => {
     app.userAgentFallback = `${app.userAgentFallback ?? ""} ${UA_TOKEN}`.trim()
+    // Prefer the macOS-grid-inset PNG written into Contents/Resources so the Dock
+    // and Cmd+Tab switcher match native app icon sizes instead of full-bleed 512 px.
+    const bundledIcon = resourcesPath ? path.join(resourcesPath, DOCK_ICON_FILE) : null
+    const iconPath = bundledIcon && exists(bundledIcon) ? bundledIcon : exists(APP_ICON) ? APP_ICON : null
+    if (iconPath) app.dock?.setIcon?.(iconPath)
+    app.setAboutPanelOptions?.({
+      applicationName: "DesignLayer",
+      applicationVersion: APP_VERSION,
+      version: process.versions?.electron ? `Electron ${process.versions.electron}` : "",
+      ...(iconPath ? { iconPath } : {}),
+    })
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
       callback(granted(permission, details?.requestingUrl ?? ""))
     )
