@@ -16,6 +16,8 @@ them, and your coding agent makes every change in code over MCP.
 ![DesignLayer editing a live Next.js page: layers on the left, the selected headline in the middle, the design inspector on the right](docs/images/hero.webp)
 
 - **Edit, and keep it.** Layout, spacing, typography, fill, effects and delete — each edit becomes a note your agent writes into real source.
+- **Margin and padding as a box.** The Design tab draws an element's margin and padding as nested boxes, four sides each, the way a browser's inspector does.
+- **Rulers and guides.** One toolbar button frames the page with rulers in page coordinates; drag out guides that elements snap to.
 - **Your design system, not ours.** Token pickers, components, and icons come from whatever your app already loads.
 - **Comment instead of coding.** Pin notes on elements and send them with your edit notes, and the source they point at, to Claude Code, Cursor, VS Code, or any MCP client.
 - **Draw on the page.** In Notes mode, drag to circle, underline or point; the brief tells your agent what each stroke marks.
