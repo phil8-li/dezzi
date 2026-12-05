@@ -80,7 +80,6 @@ import {
   type DesignTokenProperty,
 } from "../../core/design-system"
 import { el } from "../../core/dom"
-import { declaredValue } from "../../core/tailwind"
 import { activeDesignSystem } from "../../libraries/store"
 import type { Selection } from "../../core/types"
 import type { StyleWrite } from "../../core/writer"
@@ -241,23 +240,9 @@ function reportedValue(spec: RowSpec): string {
   return spec.inlineValue.trim() || spec.computedValue
 }
 
-/**
- * What the page's stylesheets declare for this row's axis, when no inline value
- * outranks them. Not for the compound axes: one rule's `font-size` or `width`
- * is not a whole text style or icon size.
- */
-function ruleFor(spec: RowSpec): { value: string; selector: string } | null {
-  if (spec.inlineValue.trim() || NO_RAW_FORM.has(spec.property)) return null
-  return declaredValue(spec.target.element, tokenCssProperty(spec.property))
-}
-
-function authoredFor(spec: RowSpec): DesignSystemMatch[] {
-  const classes = Array.from(spec.target.element.classList)
-  return authoredTokenMatches(spec.property, spec.inlineValue, classes, activeDesignSystem(), ruleFor(spec))
-}
-
 function matchFor(spec: RowSpec): DesignSystemMatch[] {
-  const authored = authoredFor(spec)
+  const classes = Array.from(spec.target.element.classList)
+  const authored = authoredTokenMatches(spec.property, spec.inlineValue, classes)
   if (authored.length) return authored
   return computedMatches(spec, reportedValue(spec))
 }
@@ -294,19 +279,20 @@ function computedMatches(spec: RowSpec, value: string): DesignSystemMatch[] {
 const NEVER_MATCHES =
   /^(?:(?:-?0(?:\.0+)?[a-z%]*)(?:\s+-?0(?:\.0+)?[a-z%]*)*|none|transparent|auto|normal|inherit|initial|unset|revert|revert-layer|currentcolor|#0000|#00000000|rgba\(0,\s*0,\s*0,\s*0\))$/i
 
+/** Any colour with a zero alpha, in the comma or the slash syntax: `rgb(0 0 0 / 0)` is transparent too. */
+const ZERO_ALPHA = /(?:\/\s*|,[^,]*,[^,]*,\s*)0(?:\.0+)?%?\s*\)$/
+
 /**
  * The literal that proves this value is typed in rather than taken from the
- * system, or null when nothing proves it: an inline value, an arbitrary class
- * (`p-[16px]`), or a stylesheet rule's value, never a `var()`. A plain
- * utility on the axis is a doubt, not a literal.
+ * system, or null when nothing proves it: an inline value or an arbitrary
+ * class (`p-[16px]`), never a `var()`. A plain utility on the axis is a doubt,
+ * not a literal, and so is a stylesheet rule: the editor does not walk the
+ * cascade, so it cannot tell a rule's literal from one a later rule overrides.
  */
 function rawLiteral(spec: RowSpec): string | null {
   const inline = spec.inlineValue.trim()
   if (inline) return inline.includes("var(") ? null : inline
-  const arbitrary = arbitraryLiteral(spec.property, Array.from(spec.target.element.classList))
-  if (arbitrary !== undefined) return arbitrary
-  const rule = ruleFor(spec)
-  return rule && !rule.value.includes("var(") ? rule.value : null
+  return arbitraryLiteral(spec.property, Array.from(spec.target.element.classList)) ?? null
 }
 
 /**
@@ -321,11 +307,20 @@ function rawLiteral(spec: RowSpec): string | null {
 function matchedToken(spec: RowSpec, found?: DesignSystemMatch[]): DesignSystemToken | null {
   if (NO_RAW_FORM.has(spec.property)) return null
   const literal = rawLiteral(spec)
-  if (!literal || NEVER_MATCHES.test(literal) || NEVER_MATCHES.test(reportedValue(spec).trim())) return null
+  if (!literal || [literal, reportedValue(spec).trim()].some((value) => NEVER_MATCHES.test(value) || ZERO_ALPHA.test(value))) return null
   const matches = found ?? matchFor(spec)
   if (matches.length !== 1 || matches[0].ambiguous || matches[0].via !== "computed") return null
   const own = computedMatches(spec, normalizedCssValue(spec.property, literal))
   return own.length === 1 && own[0].token.id === matches[0].token.id ? matches[0].token : null
+}
+
+/**
+ * The token one element's raw value equals on this axis, by the same gate as
+ * every token field: for Selection colors, so its row and the Fill row cannot
+ * disagree about one colour.
+ */
+export function matchedTokenOf(target: Selection, property: DesignTokenProperty): DesignSystemToken | null {
+  return matchedToken(specFor(property, "", target, getComputedStyle(target.element)))
 }
 
 /** One token every selected layer matches on every axis, else null (multi-select is all or nothing). */
@@ -585,8 +580,8 @@ export function tokenControl(
 /**
  * The token every selected layer is bound to on every one of `axes`, or null.
  *
- * Authored evidence only: a `var()` the element or a stylesheet rule declares,
- * or a utility class that names the token. A computed match is a value that happens to equal a
+ * Authored evidence only: a `var()` the element declares or a utility class
+ * that names the token. A computed match is a value that happens to equal a
  * step on the scale, and on a spacing scale nearly every number does; drawing
  * those as bound would hide the number in almost every padding field.
  */
@@ -598,7 +593,8 @@ function authoredBinding(
   let found: DesignSystemToken | null = null
   for (const entry of selectedOf(context)) {
     for (const axis of axes) {
-      const matches = authoredFor(resolveSpec(context, axis, label, { target: entry, computed: computedOf(context, entry) }))
+      const spec = resolveSpec(context, axis, label, { target: entry, computed: computedOf(context, entry) })
+      const matches = authoredTokenMatches(axis, spec.inlineValue, Array.from(entry.element.classList))
       if (matches.length !== 1 || matches[0].ambiguous) return null
       if (found && found.id !== matches[0].token.id) return null
       found = matches[0].token

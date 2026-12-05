@@ -517,28 +517,12 @@ function tokenVariables(token: DesignSystemToken): string[] {
   return unique([...(token.cssVar ? [token.cssVar] : []), ...Object.values(token.cssVars ?? {})])
 }
 
-/**
- * A stylesheet value that is one variable and nothing else: `var(--x)`, with or
- * without a fallback, or wrapped once as `hsl(var(--x))`. A `calc()` over a
- * variable, or a colour with its own alpha, is not that token.
- */
-const WHOLE_VAR = /^(?:var\(\s*(--[\w-]+)\s*(?:,[^]*)?\)|[a-z]+\(\s*var\(\s*(--[\w-]+)\s*\)\s*\))$/i
-
-/**
- * Finds explicit CSS-variable, utility, alias, scalar and stylesheet-rule
- * source bindings.
- *
- * `rule` is what the page's own stylesheets declare for the axis
- * (`declaredValue` in `tailwind.ts`). It is the last evidence asked for: an
- * inline value beats every rule, and a utility the element carries already
- * says what the class is for.
- */
+/** Finds explicit CSS-variable, utility, alias, and scalar source bindings. */
 export function authoredTokenMatches(
   property: DesignTokenProperty,
   inlineValue: string,
   classNames: readonly string[],
-  registry: DesignSystemCatalog = activeDesignSystem(),
-  rule: { value: string; selector: string } | null = null
+  registry: DesignSystemCatalog = activeDesignSystem()
 ): DesignSystemMatch[] {
   const tokens = tokensForProperty(property, registry)
   const index = catalogIndex(registry)
@@ -604,16 +588,6 @@ export function authoredTokenMatches(
         )
       }
     }
-  }
-
-  // Angular component styles, CSS modules and plain CSS write the variable in a
-  // rule, where neither of the scans above can see it.
-  const ruleVar = !inlineValue.trim() && !evidence.size && rule ? WHOLE_VAR.exec(rule.value.trim()) : null
-  if (ruleVar) {
-    const variable = ruleVar[1] ?? ruleVar[2]
-    add(byVariable(variable), `rule ${rule?.selector}`)
-    const alias = index.aliasByVar.get(variable)
-    if (alias) add(alias.tokenIds, `rule ${rule?.selector}`, !alias.ambiguous)
   }
 
   const matches = [...evidence]
