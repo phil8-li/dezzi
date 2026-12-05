@@ -1448,6 +1448,9 @@ check("the sheet prints the hold under Pointer", () => {
   assert.ok(text.includes("hold Space"))
   assert.ok(text.includes("Use the app while held"))
   assert.ok(text.includes("Hand tool (hold Space)"))
+  // A spacing drag's Option, on the canvas handles and in the Spacing box alike.
+  assert.ok(text.includes("⌥ spacing drag"))
+  assert.ok(text.includes("Change the opposite side too; with ⇧, all four"))
   window.dispatchEvent(press({ key: "Escape" }))
   releaseAll()
 })
