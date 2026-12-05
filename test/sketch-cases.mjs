@@ -841,8 +841,8 @@ await check("crosses out: two straight strokes that cross on the button, each sp
 await check("crosses out: one straight stroke alone never does, nor two that touch only at their ends", () => {
   reset()
   never(wordsOf([straight(52, 894, 188, 946)]))
-  // A V over the button: the strokes meet at their ends.
-  never(wordsOf([straight(52, 894, 120, 946), straight(120, 946, 188, 894)]))
+  // A V on the button, as two barbs are: the strokes meet at their ends, inside it.
+  never(wordsOf([straight(52, 894, 120, 935), straight(120, 935, 188, 894)]))
   // An X far larger than the button spans less than half of nothing it crosses.
   never(wordsOf([straight(30, 790, 470, 1150), straight(30, 1150, 470, 790)]))
 })
