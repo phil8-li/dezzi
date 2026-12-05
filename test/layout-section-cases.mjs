@@ -349,7 +349,8 @@ await check("the pad is one Tab stop, the arrows move the choice, and focus land
   assert.deepEqual(stops(packed.cells), [3], "the pad is not one Tab stop on its chosen cell")
   assert.ok(packed.cells.every((cell, index) => index === 3 || cell.getAttribute("tabindex") === "-1"))
 
-  // The canvas nudges the selection on the same keys; none may get past the pad.
+  // The canvas already ignores keys from chrome (`isChromeEvent`); the pad also
+  // keeps its arrows from reaching any other listener.
   let leaked = 0
   const spy = () => (leaked += 1)
   window.addEventListener("keydown", spy)
@@ -375,7 +376,7 @@ await check("the pad is one Tab stop, the arrows move the choice, and focus land
     edge.cells[8].focus()
     key(edge.cells[8], "ArrowDown")
     assert.equal(edge.writes.length, 0)
-    assert.equal(leaked, 0, "an arrow on the pad reached the window, where the canvas nudges")
+    assert.equal(leaked, 0, "an arrow on the pad reached the window")
   } finally {
     window.removeEventListener("keydown", spy)
   }
@@ -727,8 +728,16 @@ await check("a 2px wobble on a label writes nothing, and a still click puts the 
   assert.equal(input.selectionStart, 0)
   assert.equal(input.selectionEnd, input.value.length, "the field's text is not selected")
 
-  // Past the threshold it scrubs at the old rate, measured from the press.
+  // A press the system cancels inside the dead zone is no click.
   input.blur()
+  at("pointerdown", 10)
+  at("pointermove", 11)
+  at("pointercancel", 11)
+  await settle()
+  assert.notEqual(window.document.activeElement, input, "a cancelled press put the caret in the field")
+  assert.deepEqual(commits, [], "a cancelled press filed a change")
+
+  // Past the threshold it scrubs at the old rate, measured from the press.
   at("pointerdown", 10)
   at("pointermove", 13)
   assert.equal(field.classList.contains("de-field--scrubbing"), true, "3px of travel did not start the scrub")

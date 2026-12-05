@@ -22,6 +22,7 @@
  */
 
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { JSDOM } from "jsdom"
 
 import { PACKAGE_DIR } from "./host.mjs"
@@ -688,6 +689,15 @@ check("refused text shakes the field once; Escape and reduced motion do not", ()
   field.dispatchEvent(new window.Event("animationend", { bubbles: true }))
   assert.equal(field.hasAttribute("data-de-rejected"), false, "the shake did not clear when it ended")
 
+  // Leaving the field with text it cannot read refuses it as Enter does. Blur
+  // only counts on a field in the page, so put it there.
+  if (!field.isConnected) window.document.body.append(field)
+  input.value = "abc"
+  input.dispatchEvent(new window.Event("blur"))
+  assert.equal(input.value, "0", "blur kept the refused text")
+  assert.equal(field.hasAttribute("data-de-rejected"), true, "a refused value on blur did not shake the field")
+  field.dispatchEvent(new window.Event("animationend", { bubbles: true }))
+
   input.value = "abc"
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
   assert.equal(input.value, "0")
@@ -705,6 +715,17 @@ check("refused text shakes the field once; Escape and reduced motion do not", ()
   } finally {
     delete window.matchMedia
   }
+})
+
+check("the shake moves only transform and plays once", () => {
+  const css = readFileSync(new URL("../src/core/css/panels.ts", import.meta.url), "utf8")
+  const frames = /@keyframes de-field-reject \{([^]*?)\n\}/.exec(css)
+  assert.ok(frames, "the shake keyframes are gone")
+  const properties = [...frames[1].matchAll(/([a-z-]+)\s*:/g)].map((found) => found[1])
+  assert.deepEqual([...new Set(properties)], ["transform"], "the shake animates more than transform")
+  const rule = /\.de-field\[data-de-rejected\] \{ animation: ([^;]+); \}/.exec(css)
+  assert.ok(rule, "the shake rule is gone")
+  assert.doesNotMatch(rule[1], /infinite|\b\d+\s*$/, "the shake repeats")
 })
 
 check("angles fold into -180..180, the range the field shows", () => {
