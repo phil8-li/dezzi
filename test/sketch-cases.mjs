@@ -1040,6 +1040,88 @@ await check("arrow: one drawn in one stroke, with one barb or two, has its head 
   assert.deepEqual(two, one)
 })
 
+// The real-browser run's own drawing (.local/scootch/e2e2/phase-e2e.mjs,
+// scenarios 15 and 1): its point lists, each move made in two steps as the
+// run's mouse made it, and its page's places moved onto this suite's page.
+/** The far end of a barb `length` long from the tip, turned `turn` degrees off straight back along the shaft. */
+const barbEnd = (tip, tail, turn, length) => {
+  const back = [tail[0] - tip[0], tail[1] - tip[1]]
+  const len = Math.hypot(back[0], back[1])
+  const u = [back[0] / len, back[1] / len]
+  const a = (turn * Math.PI) / 180
+  return [tip[0] + (u[0] * Math.cos(a) - u[1] * Math.sin(a)) * length, tip[1] + (u[0] * Math.sin(a) + u[1] * Math.cos(a)) * length]
+}
+const steps = (from, to, n) => Array.from({ length: n + 1 }, (_, i) => [from[0] + ((to[0] - from[0]) * i) / n, from[1] + ((to[1] - from[1]) * i) / n])
+const moved = (points, [dx, dy] = [0, 0]) =>
+  points.flatMap((p, i) => (i ? [[(points[i - 1][0] + p[0]) / 2, (points[i - 1][1] + p[1]) / 2], p] : [p])).map(([x, y]) => [x + dx, y + dy])
+/** A head drawn as one stroke: out along one arm, in to the tip, out along the other. */
+const vee = (tip, tail, turn, length) => joined(straight(...barbEnd(tip, tail, turn, length), ...tip), straight(...tip, ...barbEnd(tip, tail, -turn, length)))
+
+await check("arrow: a head drawn as one V stroke folds into its shaft (the real-browser run's scenario 15)", () => {
+  reset()
+  // On the run's page the card's corner was 202,360 and the heading's middle 96: tail 502,430, tip 352,96.
+  const [tail, tip] = [[502, 430], [352, 96]]
+  const shift = [-162, -36]
+  const vA = barbEnd(tip, tail, 35, 14)
+  const vB = barbEnd(tip, tail, -35, 14)
+  const marks = marksOf([moved(steps(tail, tip, 24), shift), moved([...steps(vA, tip, 3), ...steps(tip, vB, 3).slice(1)], shift)], $("#pricing"))
+  assert.deepEqual(marks, [{ words: 'draws an arrow from section to h2 "Pro"', selector: "#pricing", to: "#title" }])
+})
+
+await check("arrow: scenario 1's V head, five points through the tip, folds too, and its tip in a box's empty space is the box", () => {
+  reset()
+  // The run's tail was 30px right of #btn-a (on #btn-b, box 341,196), its tip 6px under the heading.
+  const [tail, tip] = [[359, 218], [402, 126]]
+  const shift = [-239, 42]
+  const head = [[tip[0] - 4, tip[1] + 24], [tip[0] - 2, tip[1] + 12], [tip[0], tip[1]], [tip[0] + 10, tip[1] + 6], [tip[0] + 22, tip[1] + 10]]
+  const marks = marksOf([moved(steps(tail, tip, 20), shift), moved(head, shift)], $("#pricing"))
+  assert.deepEqual(marks, [{ words: 'draws an arrow from button "Start trial" to container', selector: "#cta", to: "#card" }])
+})
+
+await check("not a head: a check mark at or beside a line's end, one arm short and one long, is not an arrow", () => {
+  reset()
+  const shaft = straight(150, 798, 120, 906)
+  // At the tip: in 13px, out 37px, both near back along the shaft.
+  const atEnd = wordsOf([shaft, joined(straight(110, 898, 120, 906), straight(120, 906, 146, 880))])
+  for (const said of atEnd) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+  assert.deepEqual(atEnd, ['draws a line from h3 "Pro plan" to button "Buy now"', "marks section [Plans]"])
+  const beside = wordsOf([shaft, joined(straight(150, 910, 160, 918), straight(160, 918, 186, 892))])
+  for (const said of beside) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+})
+
+await check("not a head: a V far from a shaft's end, at a line's middle, or alone reads as it did", () => {
+  reset()
+  const [tail, tip] = [[150, 798], [120, 906]]
+  // Its bend 40px past the tip, square off the shaft's line.
+  const far = wordsOf([straight(...tail, ...tip), vee([160, 900], tail, 35, 14)])
+  assert.deepEqual(far, ['draws a line from h3 "Pro plan" to button "Buy now"', "marks section [Plans]"])
+  const middle = wordsOf([straight(...tail, ...tip), vee([135, 852], tail, 35, 14)])
+  assert.deepEqual(middle, ['draws a line from h3 "Pro plan" to button "Buy now"', 'marks paragraph: "Everything in Team, plus audit logs."'])
+  assert.deepEqual(wordsOf([vee([640, 880], [700, 980], 35, 14)]), ["marks div [Hero]"])
+})
+
+await check("not a head: a round curl at a line's end, bending through the tip with no straight arms, is no V", () => {
+  reset()
+  const [tail, tip] = [[150, 798], [120, 906]]
+  const len = Math.hypot(tail[0] - tip[0], tail[1] - tip[1])
+  const u = [(tail[0] - tip[0]) / len, (tail[1] - tip[1]) / len]
+  const r = 8
+  const curl = Array.from({ length: 25 }, (_, i) => {
+    const a = ((i / 24) * 240 - 120) * (Math.PI / 180)
+    return [tip[0] + r * u[0] - r * (u[0] * Math.cos(a) - u[1] * Math.sin(a)), tip[1] + r * u[1] - r * (u[0] * Math.sin(a) + u[1] * Math.cos(a))]
+  })
+  const words = wordsOf([straight(...tail, ...tip), curl])
+  for (const said of words) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+})
+
+await check("not a head: a V at the tip whose arms open forward, a fork, is not an arrow", () => {
+  reset()
+  const [tail, tip] = [[150, 798], [120, 906]]
+  const words = wordsOf([straight(...tail, ...tip), vee(tip, tail, 145, 14)])
+  for (const said of words) assert.doesNotMatch(said, /arrow|points at/, `read as "${said}"`)
+  assert.deepEqual(words, ['draws a line from h3 "Pro plan" to button "Buy now"', 'marks button "Buy now"'])
+})
+
 await check("points at: an arrow that starts and ends over one element", () => {
   reset()
   const tip = [740, 940]
