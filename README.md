@@ -51,10 +51,10 @@ keeps DesignLayer running.
 ```text
 Set up DesignLayer for me. It is a visual editor that runs beside my app's dev server. My app never imports it: do not add it to this project's package.json.
 
-1. If ~/design-layer does not exist: git clone https://github.com/phil8-li/design-layer.git ~/design-layer, then run npm install in it. It needs Node 20.9 or later.
+1. If I already have a DesignLayer checkout, use it in place of ~/design-layer. If ~/design-layer does not exist: git clone https://github.com/phil8-li/design-layer.git ~/design-layer, then run npm install in it. It needs Node 20.9 or later.
 2. Add DesignLayer to your own MCP settings: a remote (HTTP) server named designlayer at http://127.0.0.1:5747/mcp. Never add it as a local (stdio) command. If you cannot change your own settings, tell me the exact step.
-3. Add this line to my project instructions file (AGENTS.md, CLAUDE.md or the like): "For DesignLayer work, follow ~/design-layer/plugin/skills/designlayer/SKILL.md."
-4. On a Mac with Google Chrome, run node ~/design-layer/desktop/mac/install.mjs. It installs a LaunchAgent that starts DesignLayer at login and keeps it running, and a DesignLayer app for the Dock. Anywhere else, tell me to run npx designlayer in ~/design-layer.
+3. Add this line to my own instructions file for this project (for example CLAUDE.local.md), or ask me which file to use: "For DesignLayer work, follow ~/design-layer/plugin/skills/designlayer/SKILL.md."
+4. On a Mac with Google Chrome, run node ~/design-layer/desktop/mac/install.mjs. It installs a LaunchAgent that starts DesignLayer at login and keeps it running, and a DesignLayer app for the Dock. If DesignLayer is already in my Dock, skip this step. It takes up to two minutes and opens the DesignLayer window. If it fails, show me its last lines. Anywhere else, tell me to run npx designlayer in ~/design-layer.
 5. Do not wait for DesignLayer's tools (wait_for_change, open_design_layer and the rest). They answer only while an app is open in DesignLayer, and some agents need a restart to see them. Tell me: "DesignLayer is set up. Pick this app on its start screen, change anything, and press Send to agent."
 ```
 

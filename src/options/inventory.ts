@@ -182,6 +182,23 @@ export function plainLabel(value: unknown): string {
   return typeof value === "string" ? value.replace(/[\u200B-\u200D\uFEFF]/g, "").trim() : ""
 }
 
+/**
+ * A key with no label, as words: `hoverPreset` → `Hover preset`. Agents publish
+ * raw keys; the designer reads words. The key itself stays on `key` and `path`,
+ * so a filter for it still matches.
+ */
+export function readableKey(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .map((word, index) => (index > 0 && !/^[A-Z]{2,}$/.test(word) ? word.toLowerCase() : word))
+    .join(" ")
+  return words ? words[0].toUpperCase() + words.slice(1) : key
+}
+
 function isSaveDefaultButton(type: string, label: string): boolean {
   return type === "BUTTON" && /^save as default$/i.test(label)
 }
@@ -308,9 +325,9 @@ export function buildTree(
     if (!parent) continue
 
     const type = typeof input.type === "string" ? input.type : "UNKNOWN"
-    const label = plainLabel(input.label) || key
+    const label = plainLabel(input.label) || readableKey(key)
 
-    if (isSaveDefaultButton(type, label)) {
+    if (isSaveDefaultButton(type, plainLabel(input.label) || key)) {
       parent.hasSaveDefault = true
       continue
     }

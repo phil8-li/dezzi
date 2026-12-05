@@ -84,15 +84,16 @@ Call `resolve_change` with:
   Good: "The card padding is larger and the heading uses the page title size."
   Bad: "Updated Card.tsx: p-4 -> p-6."
 
-List items in `items` by `number` (the item's number in the brief): each
-exception, and each applied item whose `note` the designer should read.
+When you did some items and not others, resolve with the main result and list
+only the exceptions in `items`:
 
 ```json
 { "id": "chg-...", "resolution": "applied",
   "summary": "Made the button blue and moved it under the title.",
-  "items": [{ "number": 2, "resolution": "applied", "note": "Raised the card padding to spacing/6." },
-    { "number": 3, "resolution": "rejected", "note": "No token is 20px, so the radius stays 16px." }] }
+  "items": [{ "number": 3, "resolution": "rejected", "note": "No token is 20px, so the radius stays 16px." }] }
 ```
+
+`number` is the item's number in the brief.
 
 ### A change for a new session
 

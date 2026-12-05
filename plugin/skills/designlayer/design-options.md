@@ -41,14 +41,19 @@ Any other type shows its value as text and cannot be changed.
 
 ## Example (React)
 
-Keep the defaults in one exported object literal, so a later note can change a default.
+Keep the defaults in one exported object literal, one object per folder, so
+Apply to code, or your agent, can change a default. Give each file its own `id`.
 
 ```ts
 import { useSyncExternalStore } from "react"
 
-export const DESIGN_DEFAULTS = { "Card glow.on": true, "Card glow.blur": 12, "Card glow.color": "#6366f1", "Card.density": "comfortable" }
-type Path = keyof typeof DESIGN_DEFAULTS
-const values: Record<string, unknown> = { ...DESIGN_DEFAULTS }
+export const DESIGN_DEFAULTS = {
+  "Card glow": { on: true, blur: 12, color: "#6366f1" },
+  Card: { density: "comfortable" },
+}
+type Defaults = typeof DESIGN_DEFAULTS
+const values: Record<string, unknown> = Object.fromEntries(Object.entries(DESIGN_DEFAULTS)
+  .flatMap(([folder, keys]) => Object.entries(keys).map(([key, value]) => [`${folder}.${key}`, value])))
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
@@ -60,7 +65,7 @@ const store = {
     "Card glow.color": { type: "COLOR", value: values["Card glow.color"] },
     "Card.density": { type: "STRING", value: values["Card.density"], settings: { keys: ["Compact", "Comfortable"], values: ["compact", "comfortable"] } },
   }),
-  getVisiblePaths: () => Object.keys(DESIGN_DEFAULTS),
+  getVisiblePaths: () => Object.keys(values),
   setValueAtPath: (path: string, value: unknown) => { values[path] = value; listeners.forEach((listener) => listener()) },
   useStore: { subscribe },
 }
@@ -72,8 +77,9 @@ if (import.meta.env.DEV) {
   win.__DESIGNLAYER_CONTROLS__ = [...others.filter((other) => other.id !== store.id), store]
 }
 
-export function useDesignOption<P extends Path>(path: P) {
-  return useSyncExternalStore(subscribe, () => values[path], () => DESIGN_DEFAULTS[path]) as (typeof DESIGN_DEFAULTS)[P]
+export function useDesignOption<F extends keyof Defaults, K extends keyof Defaults[F]>(folder: F, key: K) {
+  const path = `${folder}.${String(key)}`
+  return useSyncExternalStore(subscribe, () => values[path], () => DESIGN_DEFAULTS[folder][key]) as Defaults[F][K]
 }
 ```
 
@@ -82,6 +88,6 @@ than list it twice. In Next.js, put `"use client"` first and write
 `process.env.NODE_ENV !== "production" && typeof window !== "undefined"` in
 place of `import.meta.env.DEV`.
 
-A component reads an option with `useDesignOption("Card glow.blur")`. When the
+A component reads an option with `useDesignOption("Card glow", "blur")`. When the
 designer likes a value, they send a note, and you write that value into
 `DESIGN_DEFAULTS`.

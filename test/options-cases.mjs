@@ -372,6 +372,35 @@ async function inventoryCases() {
     assert.equal(nested.visible, false)
   })
 
+  // Agents publish options with raw keys once design-options.md teaches them how.
+  check("a key with no label reads as words; the filter still finds the raw key", () => {
+    const tree = inventory.buildTree(
+      {
+        "Card.hoverPreset": { type: "STRING", value: "Lift" },
+        "Card.cardCSSRadius": { type: "NUMBER", value: 12 },
+        "Card.glow_blur": { type: "NUMBER", value: 4 },
+        "Card.labelled": { type: "BOOLEAN", label: "Has a label", value: true },
+      },
+      ["Card.hoverPreset", "Card.cardCSSRadius", "Card.glow_blur", "Card.labelled"],
+      []
+    )
+    const controls = tree.sections[0].controls
+    assert.deepEqual(controls.map((control) => control.label), ["Hover preset", "Card CSS radius", "Glow blur", "Has a label"])
+    assert.deepEqual(controls.map((control) => control.key), ["hoverPreset", "cardCSSRadius", "glow_blur", "labelled"])
+    const found = inventory.filterTree(tree.sections, "hoverPreset")
+    assert.deepEqual(found[0].controls.map((control) => control.key), ["hoverPreset"])
+  })
+
+  check("with nothing set up, the empty tab says to ask your agent", () => {
+    const config = globalThis.__DESIGNLAYER_CONFIG__
+    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    try {
+      assert.match(inventory.readInventory().reason, /ask your agent to add them/)
+    } finally {
+      globalThis.__DESIGNLAYER_CONFIG__ = config
+    }
+  })
+
   check("bounds published beside the value count as bounds too", () => {
     const tree = inventory.buildTree(
       { "Page.radius": { type: "NUMBER", label: "Corner radius", value: 12, min: 0, max: 32, step: 2 } },
