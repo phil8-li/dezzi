@@ -29,10 +29,9 @@
  * mirrored, and images and vectors, which are turned as objects.
  */
 
-import { el, round } from "../../core/dom"
+import { anchoredSide, el, round, type Inset } from "../../core/dom"
 import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
-import { baseUtility } from "../../core/tailwind"
 import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
 import type { Selection } from "../../core/types"
 import { layerKindOf } from "../layers"
@@ -209,9 +208,7 @@ function multiAlignRow(
 
 /* ---------- position ---------- */
 
-type Side = "left" | "right" | "top" | "bottom"
-
-const SIDE_WORDS: Record<Side, { letter: string; title: string }> = {
+const SIDE_WORDS: Record<Inset, { letter: string; title: string }> = {
   left: { letter: "L", title: "Left offset" },
   right: { letter: "R", title: "Right offset" },
   top: { letter: "T", title: "Top offset" },
@@ -219,43 +216,9 @@ const SIDE_WORDS: Record<Side, { letter: string; title: string }> = {
 }
 
 /**
- * The Tailwind utilities that set a side: its own, the axis inset and
- * `inset-*`, but not v4's `inset-shadow-*` and `inset-ring-*`, which are shadows.
- */
-const SIDE_CLASS: Record<Side, RegExp> = {
-  left: /^(?:left|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
-  right: /^(?:right|inset-x|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
-  top: /^(?:top|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
-  bottom: /^(?:bottom|inset-y|inset(?!-[xy]-|-shadow-|-ring-))-(?!auto$)/,
-}
-
-/** An inset the source sets, inline or as a utility class (a stylesheet rule is not seen). */
-function authored(element: Element, side: Side): boolean {
-  const inline = (element as HTMLElement).style?.getPropertyValue(side).trim() ?? ""
-  if (inline && inline !== "auto") return true
-  return Array.from(element.classList).some((name) => SIDE_CLASS[side].test(baseUtility(name)))
-}
-
-/**
- * The side this axis is anchored by: the one the source sets, `left` / `top`
- * when it sets both or only that one, else the nearer edge of the containing
- * block (the start on a tie), which is what a developer would write.
- */
-function anchoredSide(element: Element, start: Side, end: Side): Side {
-  const fromStart = authored(element, start)
-  if (authored(element, end) && !fromStart) return end
-  if (fromStart || !(element instanceof HTMLElement)) return start
-  const horizontal = start === "left"
-  const parent = element.offsetParent as HTMLElement | null
-  const room = horizontal ? parent?.clientWidth ?? window.innerWidth : parent?.clientHeight ?? window.innerHeight
-  const before = horizontal ? element.offsetLeft : element.offsetTop
-  const after = room - before - (horizontal ? element.offsetWidth : element.offsetHeight)
-  return after < before ? end : start
-}
-
-/**
  * The Position row, for an absolutely positioned element only: its own two
- * insets, horizontal first. `relative` and `sticky` insets are nudges and
+ * insets, horizontal first, on the sides `anchoredSide` reads, which a canvas
+ * move writes too. `relative` and `sticky` insets are nudges and
  * thresholds, not placement, and a `fixed` element's are rewritten against the
  * canvas, so a preview would jump. Several elements share the row only when
  * they are anchored by the same sides.
@@ -267,7 +230,7 @@ function offsetsRow(context: SectionContext, picked: Selection[]): HTMLElement |
   if (sides.some(([x, y]) => x !== sides[0][0] || y !== sides[0][1])) return null
 
   const { commit, preview } = sectionWriters(context)
-  const field = (side: Side) => {
+  const field = (side: Inset) => {
     const values = styles.map((style) => Math.round(Number.parseFloat(style.getPropertyValue(side)) || 0))
     const words = SIDE_WORDS[side]
     return numberField({
