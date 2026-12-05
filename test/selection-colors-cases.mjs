@@ -212,6 +212,32 @@ check("one plain rectangle shows no section", () => {
   assert.equal(node, null)
 })
 
+/*
+ * A badge paints a background and a text colour, and both are its own: Fill
+ * shows them already, so the section would only say them twice.
+ */
+check("a single element whose colours are all its own draws no Selection colors", () => {
+  const { node } = mount(plain, `<span style="background-color:#2f56c4;color:#ffffff">New</span>`)
+  assert.equal(node, null, "the badge's own two colours were listed again")
+})
+
+check("a child's colour brings the section back", () => {
+  const { node } = mount(
+    plain,
+    `<span style="background-color:#2f56c4;color:#ffffff">New <b style="color:#ffcc00">!</b></span>`
+  )
+  assert.ok(node, "a colour painted by a child is shown nowhere else, so the section must draw")
+  assert.deepEqual(rows(node).map(hexOf), ["2F56C4", "FFFFFF", "FFCC00"])
+})
+
+check("a child painting the element's own colour still counts as another member", () => {
+  const { node } = mount(
+    plain,
+    `<div style="background-color:#2f56c4;color:#ffffff">Plan <span style="color:#2f56c4">Pro</span></div>`
+  )
+  assert.ok(node, "the shared colour has a child among its members, so the section draws")
+})
+
 check("an element with no colour shows no section, even with two selected", () => {
   const { node } = mount(plain, `<div><div id="a"></div><div id="b"></div></div>`, ["a", "b"])
   assert.equal(node, null)
