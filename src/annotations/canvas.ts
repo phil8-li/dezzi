@@ -44,8 +44,9 @@ import { onAgentRunChange } from "./agent-run"
 import { onHostBridgeChange } from "../shell/agent-host"
 import { SHORTCUTS, historyAction, isMac, matchShortcut, shortcutText } from "../core/keymap"
 import { icon } from "../core/icons"
-import { describeElement, outboxItems, outboxNumbers } from "./output"
-import { MAX_STROKES, anchorFor, packStrokes, pageRect, penOutline, penWidths, sketchBounds, strokeLength, strokePath, strokesBox, type Sample } from "./sketch"
+import { cssPath, describeElement, outboxItems, outboxNumbers } from "./output"
+import { MAX_STROKES, anchorFor, describeStrokes, marksLine, packStrokes, pageRect, penOutline, penWidths, sketchBounds, strokeLength, strokePath, strokesBox, type Sample } from "./sketch"
+import { elementName } from "./identify"
 import type { AnnotationKind, AnnotationRect, AnnotationRecord, AnnotationTarget, EditRecord, OutboxItem, SketchPoint } from "./types"
 
 /**
@@ -1244,7 +1245,14 @@ export function installAnnotations(context: EditorContext): void {
           selectedText: null,
           element: made.anchor,
           strokes: packStrokes(made.strokes, made.rect),
-          sketch: [],
+          // Read from the page as it is at Save, then kept: the words outlive the elements.
+          sketch: describeStrokes(
+            made.strokes,
+            made.anchor,
+            (x, y) => document.elementsFromPoint(x - window.scrollX, y - window.scrollY).filter(targetable),
+            elementName,
+            cssPath
+          ),
         })
       },
       {
@@ -1658,7 +1666,10 @@ export function installAnnotations(context: EditorContext): void {
       const missing = item.type === "note" && noteMissing(id)
       const said = withState(words, missing ? NOT_FOUND_SENTENCE : view.sentence)
       const full = missing && view.sentence ? `${said} ${view.sentence}` : said
-      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title: full, missing, left: spot.left, top: spot.top })
+      // A drawing's pin adds its marks on a second line, as its row's tooltip does.
+      const marks = item.type === "note" ? marksLine(item.note.sketch) : ""
+      const title = marks ? `${full}\n${marks}` : full
+      pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title, missing, left: spot.left, top: spot.top })
     }
     return { pins, inks }
   }

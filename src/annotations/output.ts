@@ -49,6 +49,7 @@ import { briefSentBefore, noteMissing } from "./change-state"
 import { attributeName, editInstructions, editNoteText, widthLine, widthPhrase } from "./edit-words"
 import { editCount, edits } from "./journal"
 import { locateSoon, ownerFields } from "./locate"
+import type { Mark } from "./sketch"
 import { annotations, annotationSettings, noteTargetResolved, pageWidthNow } from "./store"
 import type {
   AnnotationRecord,
@@ -875,6 +876,8 @@ interface BriefItem {
   width: { line: string; phrase: string } | null
   /** Set when an earlier send that reached the agent queue carried this item. */
   sent: { changeId: string | null } | null
+  /** What a drawing marks, under `**Sketch:**`; empty for anything else. */
+  sketch: Mark[]
 }
 
 /*
@@ -904,14 +907,21 @@ function sentLine(sent: { changeId: string | null }): string {
   return `**Sent before:** ${sent.changeId ? `in change ${sent.changeId}` : "yes"}, so check the code before you make it`
 }
 
+/** "Drawing on section "Pricing"", or "Drawing on the page" for a drawing whose anchor climbed to `body`. */
+export function drawingName(target: AnnotationTarget | null): string {
+  return !target || target.tagName === "body" ? "Drawing on the page" : `Drawing on ${targetName(target)}`
+}
+
 function noteItem(note: AnnotationRecord): BriefItem {
   const { target } = note
   const region = note.kind === "region"
+  const drawing = note.kind === "drawing"
   // The canvas found no element for it once the page settled (`noteMissing`):
   // the agent reads the captured description, and should not hunt the page.
   const gone = noteMissing(note.id) ? " (not found on the page after a reload)" : ""
+  const name = region ? "Area selection" : drawing ? drawingName(target) : target ? targetName(target) : "text selection"
   return {
-    name: `${region ? "Area selection" : target ? targetName(target) : "text selection"}${gone}`,
+    name: `${name}${gone}`,
     location: region
       ? `region at (${Math.round(note.rect.x)}, ${Math.round(note.rect.y)})`
       : target
@@ -928,6 +938,7 @@ function noteItem(note: AnnotationRecord): BriefItem {
     width: noteWidth(note),
     // An item whose run was undone is new work: the code holds none of it.
     sent: briefSentBefore({ type: "note", at: 0, note }) ? { changeId: note.sentIn ?? null } : null,
+    sketch: drawing ? ((note.sketch ?? []) as Mark[]) : [],
   }
 }
 
@@ -955,7 +966,36 @@ function editItem(edit: EditRecord): BriefItem {
     instructions: editInstructions(edit),
     width: null,
     sent: briefSentBefore({ type: "edit", at: 0, edit }) ? { changeId: edit.sentIn ?? null } : null,
+    sketch: [],
   }
+}
+
+/*
+ * The marks say what the designer drew round or at, with each element's path
+ * beside its name, and never what to do with it: the first line says so,
+ * because "circles" is easy to read as "change this one" and the comment is
+ * what says the change. No point data: an agent cannot act on coordinates.
+ */
+const SKETCH_LEAD = "**Sketch:** shapes the designer drew; the Feedback line says what to do"
+
+/** One mark as a bullet, each element's path after its name. */
+function markLine(mark: Mark): string {
+  const path = (selector: string | null | undefined): string => (selector ? ` (\`${selector}\`)` : "")
+  if (mark.to === undefined) return `- ${mark.words}${path(mark.selector)}`
+  // "draws an arrow from A to B": the first " to " outside a quoted name
+  // ends A. A link with no text is named "link to /path", so that " to " is
+  // skipped.
+  const opening = /^(draws an? (?:arrow|line) from )(link to )?/.exec(mark.words)
+  if (opening) {
+    let quoted = false
+    for (let i = opening[0].length; i < mark.words.length; i++) {
+      if (mark.words[i] === '"') quoted = !quoted
+      else if (!quoted && mark.words.startsWith(" to ", i)) {
+        return `- ${mark.words.slice(0, i)}${path(mark.selector)}${mark.words.slice(i)}${path(mark.to)}`
+      }
+    }
+  }
+  return `- ${mark.words}${path(mark.selector)}${path(mark.to)}`
 }
 
 /** `color: rgb(…); font-size: 14px` — the styles that set something. */
@@ -987,7 +1027,8 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
     const sent = item.sent ? ` (sent before${item.sent.changeId ? ` in ${item.sent.changeId}` : ""})` : ""
     const where = source ? ` (${source}${sourceChecked(item.target) ? "" : ", not checked"})` : ""
     const width = item.width?.phrase ?? ""
-    return [`${index}. **${item.name}**${where}: ${item.body}${quote}${exact}${width}${sent}`]
+    const marks = item.sketch.length ? ` (${item.sketch.map((mark) => mark.words).join("; ")})` : ""
+    return [`${index}. **${item.name}**${where}: ${item.body}${marks}${quote}${exact}${width}${sent}`]
   }
 
   const lines = [`### ${index}. ${item.name}`]
@@ -1040,6 +1081,7 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
   }
 
   if (item.sent) lines.push(sentLine(item.sent))
+  if (item.sketch.length) lines.push(SKETCH_LEAD, ...item.sketch.map(markLine))
   lines.push(`**${item.field}:** ${item.body}`)
   if (item.width) lines.push(item.width.line)
   if (item.instructions.length) lines.push("**Instructions:**", ...item.instructions.map((line) => `- ${line}`))

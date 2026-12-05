@@ -85,7 +85,7 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
       export { addAnnotation, annotations, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
-      export { buildAnnotationBrief } from "./src/annotations/output"
+      export { buildAnnotationBrief, describeElement } from "./src/annotations/output"
       export { sendState, resetSendForTest } from "./src/annotations/handover"
       export { resetAgentRunForTest } from "./src/annotations/agent-run"
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
@@ -814,6 +814,43 @@ await check("the delete toast's Undo brings the note back too", async () => {
   assert.deepEqual(groups()[0].rows, ["Only note"], "the toast's Undo did not restore the note")
   // Undone through the timeline, so Cmd+Z has nothing left to take back.
   assert.equal(ui.undo(), null, "the toast's Undo left the delete on the timeline")
+})
+
+/*
+ * A drawing's row is a note's row: the comment is its line. Its tooltip says
+ * what the drawing marks second, then what it is on, and the pin says the same.
+ */
+function drawn(element, comment, sketch) {
+  return ui.addAnnotation({
+    kind: "drawing",
+    comment,
+    rect: { x: 0, y: 0, width: 160, height: 90 },
+    target: ui.describeElement(element),
+    selectedText: null,
+    element,
+    strokes: [[[0.1, 0.1, 2], [0.9, 0.9, 2]]],
+    sketch,
+  })
+}
+
+await check("a drawing's row: the comment is its line, the marks and Drawing on its anchor are in the tooltip", async () => {
+  reset()
+  const section = mount('<section id="plans" aria-label="Plans"><button type="button">Buy now</button></section>')
+  drawn(section, "Make this the primary one", [
+    { words: 'circles button "Buy now"', selector: "#plans > button" },
+    { words: 'points at heading "Pro"', selector: "#plans > h3" },
+  ])
+  drawn(window.document.body, "Less air at the top", [])
+  tab.update()
+  const lines = Array.from(tab.node.querySelectorAll(".de-ann-item--note .de-ann-item-line"))
+  assert.deepEqual(lines.map((line) => line.textContent.trim()), ["Make this the primary one", "Less air at the top"])
+  assert.equal(lines[0].title, 'Make this the primary one\nCircles button "Buy now"; points at heading "Pro"\nDrawing on section [Plans]')
+  assert.equal(lines[1].title, "Less air at the top\nDrawing on the page")
+  assert.equal(tab.node.querySelectorAll(".de-ann-item--note .de-chip, .de-ann-item--note .de-badge").length, 0, "a drawing's row grew a chip")
+
+  press(tab.node.querySelector(".de-ann-item--note .de-mini--danger"))
+  await settle()
+  assert.equal(toasts.at(-1)[0], "Deleted the drawing on section [Plans]")
 })
 
 await check("clear-all is one undoable step, offered back on its toast", async () => {

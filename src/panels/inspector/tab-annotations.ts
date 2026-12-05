@@ -74,7 +74,8 @@ import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { onComponentUsageChange, sharedComponentPlaces, sharedComponentWarning } from "../../core/component-usage"
 import { withdrawEdit } from "../../core/withdraw"
 import { editNoteText } from "../../annotations/edit-words"
-import { outboxItems, outboxNumbers } from "../../annotations/output"
+import { drawingName, outboxItems, outboxNumbers } from "../../annotations/output"
+import { marksLine } from "../../annotations/sketch"
 import {
   AGENT_POLICIES,
   OUTPUT_DETAILS,
@@ -268,6 +269,9 @@ function noteSubject(note: AnnotationRecord): string {
   const where = whereOf(note.target)
   if (note.kind === "text" && note.selectedText) return `“${note.selectedText}” in ${where}`
   if (note.kind === "region" && !note.target) return "A region of the page, over no element"
+  // What a drawing is on, by name: its anchor is often a section with no
+  // component of its own, and "<section>" says less than the brief's heading.
+  if (note.kind === "drawing") return drawingName(note.target)
   return where
 }
 
@@ -1429,6 +1433,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    */
   function noteRow(note: AnnotationRecord, index: number): HTMLElement {
     const subject = noteSubject(note)
+    // A drawing's marks, second in the tooltip: what the comment's "this" is.
+    const marks = marksLine(note.sketch)
     const item: OutboxItem = { type: "note", at: 0, note }
     const state = rowView(item).state
 
@@ -1482,7 +1488,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     function erase(): void {
       const removed = deleteNote(note.id)
       if (!removed) return
-      editor.toast(`Deleted the note on ${noteSubject(removed.note)}`, "info", {
+      const subject = noteSubject(removed.note)
+      // "Deleted the drawing on the page", not "the note on Drawing on the page".
+      const said = removed.note.kind === "drawing" ? `Deleted the ${subject[0].toLowerCase()}${subject.slice(1)}` : `Deleted the note on ${noteSubject(removed.note)}`
+      editor.toast(said, "info", {
         label: "Undo",
         onClick: () => undoNoteStep(removed.step),
       })
@@ -1540,7 +1549,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
          * copy an agent reads, and it was never this line.
          */
         el("div", { class: "de-ann-item-body" }, [
-          el("div", { class: "de-ann-item-line", title: rowTitle([note.comment, subject], item) }, [
+          el("div", { class: "de-ann-item-line", title: rowTitle([note.comment, ...(marks ? [marks] : []), subject], item) }, [
             note.comment,
           ]),
         ]),

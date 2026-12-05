@@ -32,6 +32,13 @@ const MARKUP = `<!doctype html><html><body><main id="app">
     <a id="link" href="/next">Next</a>
     <span id="flat"></span>
   </section>
+  <section id="plans" aria-label="Plans">
+    <h3 id="plan" style="font-size: 24px; line-height: 1.5">Pro plan</h3>
+    <p id="after">Everything in Team, plus audit logs.</p>
+    <button id="buy" type="button">Buy now</button>
+    <div id="gap" aria-label="Hero"></div>
+    <p id="long">Invoices, orders and refunds in one place for every team you run.</p>
+  </section>
 </main></body></html>`
 
 /** An exception thrown inside a handler would otherwise pass in silence. */
@@ -53,6 +60,15 @@ const PAGE = new Map([
   [$("#lede"), [40, 400, 400, 20]],
   [$("#link"), [500, 40, 60, 20]],
   [$("#flat"), [590, 600, 40, 0.5]],
+  // Below the pricing section, for what a drawing marks. The heading is 24px
+  // text at a line height of 1.5, so its box is 36px tall, and the paragraph
+  // starts where it ends.
+  [$("#plans"), [20, 760, 960, 420]],
+  [$("#plan"), [40, 780, 300, 36]],
+  [$("#after"), [40, 816, 400, 40]],
+  [$("#buy"), [60, 900, 120, 40]],
+  [$("#gap"), [500, 780, 300, 200]],
+  [$("#long"), [40, 1000, 600, 60]],
 ])
 const scroll = { x: 0, y: 0 }
 Object.defineProperty(window, "scrollX", { configurable: true, get: () => scroll.x })
@@ -115,7 +131,9 @@ const bundled = await build({
       export { installAnnotations, notesBusy } from "./src/annotations/canvas"
       export { addAnnotation, annotations, markNotesSent, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { setNoteMissing, setChangeStateForTest, resetChangeStatesForTest } from "./src/annotations/change-state"
-      export { PEN, MAX_STROKES, SKETCH_BYTES, anchorFor, isStrokes, packStrokes, penOutline, penWidths, strokePath, simplify, thin } from "./src/annotations/sketch"
+      export { PEN, MAX_STROKES, SKETCH_BYTES, anchorFor, describeStrokes, isSketch, isStrokes, marksLine, packStrokes, penOutline, penWidths, strokePath, simplify, thin } from "./src/annotations/sketch"
+      export { elementName } from "./src/annotations/identify"
+      export { buildAnnotationBrief, cssPath } from "./src/annotations/output"
       export { undo, redo, resetHistory } from "./src/core/history"
       export { createContext } from "./src/core/context"
       export { getState, setState } from "./src/core/store"
@@ -704,7 +722,8 @@ await check("E: a drawing is one note: kind drawing, union rect on the page, the
   assert.equal(note.element, $("#card"), "the anchor is not the box that holds the loop")
   assert.equal(note.target.tagName, "div")
   assert.equal(note.target.selector, "#card")
-  assert.deepEqual(note.sketch, [])
+  // Read at Save with the page scrolled: the loop is round the button.
+  assert.deepEqual(note.sketch, [{ words: 'circles button "Start trial"', selector: "#cta" }])
   assert.ok(Math.abs(note.rect.x - 40) < 0.01 && Math.abs(note.rect.y - 215) < 0.01, JSON.stringify(note.rect))
   assert.ok(Math.abs(note.rect.width - 160) < 0.01 && Math.abs(note.rect.height - 90) < 0.01, JSON.stringify(note.rect))
   assert.ok(editor.isStrokes(note.strokes))
@@ -764,6 +783,169 @@ await check("B: a drawing anchored to the page itself finds <body> again after a
   await settle(6)
   assert.equal(editor.annotations()[0].element, doc.body)
   assert.equal(groups().length, 1)
+})
+
+
+console.log("\nWhat a drawing marks (the words)")
+
+/** What a note may name under a page point: never the page itself. */
+const under = (x, y) => doc.elementsFromPoint(x - scroll.x, y - scroll.y).filter((node) => node !== doc.body && node !== doc.documentElement)
+/** The marks of strokes given in page px, on `anchor`. */
+const marksOf = (strokes, anchor = $("#plans")) =>
+  editor.describeStrokes(strokes.map((points) => points.map(([x, y], i) => [x, y, i * 8])), anchor, under, editor.elementName, editor.cssPath)
+const wordsOf = (strokes, anchor) => marksOf(strokes, anchor).map((mark) => mark.words)
+/** A straight stroke sampled every 2px or so, as the canvas keeps it. */
+const straight = (x0, y0, x1, y1) => {
+  const n = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / 2))
+  return Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n])
+}
+/** Strokes joined end to start into one stroke, as a hand that never lifts. */
+const joined = (...parts) => parts.flatMap((part, i) => (i ? part.slice(1) : part))
+/** Two barbs drawn from their ends to the tip, `length` px long, as the panel harness draws them. */
+const barbs = (from, tip, length = 20) => {
+  const angle = Math.atan2(tip[1] - from[1], tip[0] - from[0])
+  return [1, -1].map((side) => {
+    const a = angle + Math.PI + side * 0.5
+    return straight(tip[0] + Math.cos(a) * length, tip[1] + Math.sin(a) * length, tip[0], tip[1])
+  })
+}
+const never = (words) => {
+  for (const said of words) assert.doesNotMatch(said, /crosses out|underlines/, `read as "${said}"`)
+}
+
+await check("circles: a loop round the button names the button, climbed from its label", () => {
+  reset()
+  const marks = marksOf([ring(120, 920, 76, 34, 48)])
+  assert.deepEqual(marks, [{ words: 'circles button "Buy now"', selector: "#buy" }])
+})
+
+await check("circles part of: a small loop inside a paragraph says its size and where in it", () => {
+  reset()
+  assert.deepEqual(wordsOf([ring(120, 1030, 50, 15, 48)]), ['circles part of paragraph: "Invoices, orders and refunds in one plac..." (100×30 px, at its left)'])
+})
+
+await check("circles an empty area: a loop in a box with nothing in it says its size and place, and over no element the page", () => {
+  reset()
+  const [mark] = marksOf([ring(580, 830, 40, 20, 48)])
+  assert.deepEqual(mark, { words: "circles an empty area, 80×40 px, at the top left of div [Hero]", selector: "#gap" })
+  // Below the app, only <body> is there.
+  assert.deepEqual(marksOf([ring(500, 1600, 60, 30, 48)], doc.body), [{ words: "circles an empty area, 120×60 px, at the bottom of the page", selector: null }])
+})
+
+await check("crosses out: two straight strokes that cross on the button, each spanning it (the one case that reads it)", () => {
+  reset()
+  const marks = marksOf([straight(52, 894, 188, 946), straight(52, 946, 188, 894)])
+  assert.deepEqual(marks, [{ words: 'crosses out button "Buy now"', selector: "#buy" }])
+})
+
+await check("crosses out: one straight stroke alone never does, nor two that touch only at their ends", () => {
+  reset()
+  never(wordsOf([straight(52, 894, 188, 946)]))
+  // A V over the button: the strokes meet at their ends.
+  never(wordsOf([straight(52, 894, 120, 946), straight(120, 946, 188, 894)]))
+  // An X far larger than the button spans less than half of nothing it crosses.
+  never(wordsOf([straight(30, 790, 470, 1150), straight(30, 1150, 470, 790)]))
+})
+
+await check("underlines: a level line in the bottom third of the heading, under its text, spanning half of it", () => {
+  reset()
+  assert.deepEqual(marksOf([straight(44, 809, 250, 811)]), [{ words: 'underlines h3 "Pro plan"', selector: "#plan" }])
+  // Up to 4px under the box still underlines it.
+  assert.deepEqual(wordsOf([straight(44, 819, 250, 819)]), ['underlines h3 "Pro plan"'])
+})
+
+await check("not underlines: a level line 8px under a 1.5 line-height heading lies in the paragraph's top", () => {
+  reset()
+  const words = wordsOf([straight(44, 824, 250, 825)])
+  never(words)
+  assert.deepEqual(words, ['marks paragraph: "Everything in Team, plus audit logs."'])
+})
+
+await check("arrow: a straight shaft with a two-barb head reads from the heading to the button, never crosses out", () => {
+  reset()
+  const tip = [120, 906]
+  const marks = marksOf([straight(150, 798, ...tip), ...barbs([150, 798], tip)])
+  never(marks.map((mark) => mark.words))
+  assert.deepEqual(marks, [{ words: 'draws an arrow from h3 "Pro plan" to button "Buy now"', selector: "#plan", to: "#buy" }])
+})
+
+await check("arrow: one drawn in one stroke, with one barb or two, has its head at the tip", () => {
+  reset()
+  const tip = [120, 906]
+  const [left, right] = barbs([300, 1030], tip, 18)
+  const back = (part) => part.slice().reverse()
+  // Shaft, then one barb back from the tip.
+  const one = wordsOf([joined(straight(300, 1030, ...tip), back(left))])
+  never(one)
+  assert.deepEqual(one, ['draws an arrow from paragraph: "Invoices, orders and refunds in one plac..." to button "Buy now"'])
+  // Shaft, out along one barb, back to the tip, out along the other.
+  const two = wordsOf([joined(straight(300, 1030, ...tip), back(left), left, back(right))])
+  never(two)
+  assert.deepEqual(two, one)
+})
+
+await check("points at: an arrow that starts and ends over one element", () => {
+  reset()
+  const tip = [740, 940]
+  assert.deepEqual(marksOf([straight(540, 800, ...tip), ...barbs([540, 800], tip)]), [{ words: "points at div [Hero]", selector: "#gap" }])
+})
+
+await check("line: an open stroke with no head between two elements", () => {
+  reset()
+  // A bow, so it is not straight either.
+  const bow = Array.from({ length: 61 }, (_, i) => [100 + i * 10, 798 + i * 2 - Math.sin((i / 60) * Math.PI) * 40])
+  assert.deepEqual(marksOf([bow]), [{ words: 'draws a line from h3 "Pro plan" to div [Hero]', selector: "#plan", to: "#gap" }])
+})
+
+await check("not crosses out: a straight corner-to-corner drag over empty space marks the box it is in", () => {
+  reset()
+  const words = wordsOf([straight(520, 800, 780, 960)])
+  never(words)
+  assert.deepEqual(words, ["marks div [Hero]"])
+})
+
+await check("not a circle: a scribble whose ends meet holds no area, so it only marks what it is on", () => {
+  reset()
+  const scribble = joined(...Array.from({ length: 6 }, (_, i) => straight(i % 2 ? 400 : 100, 1010 + i * 8, i % 2 ? 100 : 400, 1018 + i * 8)), straight(100, 1058, 104, 1012))
+  const words = wordsOf([scribble])
+  never(words)
+  assert.deepEqual(words, ['marks paragraph: "Invoices, orders and refunds in one plac..."'])
+})
+
+await check("a mark that repeats another's words is dropped, and the tooltip line joins them with a capital", () => {
+  reset()
+  const marks = marksOf([ring(120, 920, 76, 34, 48), ring(120, 920, 80, 36, 48), straight(44, 809, 250, 811)])
+  assert.deepEqual(marks.map((mark) => mark.words), ['circles button "Buy now"', 'underlines h3 "Pro plan"'])
+  assert.equal(editor.marksLine(marks), 'Circles button "Buy now"; underlines h3 "Pro plan"')
+  assert.equal(editor.marksLine([]), "")
+  assert.equal(editor.marksLine(undefined), "")
+})
+
+await check("the load guard keeps a mark's second element, and drops a bad one", () => {
+  assert.equal(editor.isSketch([{ words: "draws a line from a to b", selector: "#a", to: "#b" }]), true)
+  assert.equal(editor.isSketch([{ words: "points at b", selector: null, to: null }]), true)
+  assert.equal(editor.isSketch([{ words: "points at b", selector: null, to: 3 }]), false)
+})
+
+await check("Save stores the marks of a loop round the button and an arrow to it from the heading", async () => {
+  reset()
+  const tip = [120, 244]
+  draw(ring(120, 260, 80, 45))
+  for (const stroke of [straight(150, 70, ...tip), ...barbs([150, 70], tip)]) draw(stroke)
+  type("Make this the primary one")
+  press("Save note")
+  await settle()
+  const note = drawingOf()
+  assert.deepEqual(note.sketch, [
+    { words: 'circles button "Start trial"', selector: "#cta" },
+    { words: 'draws an arrow from h2 "Pro" to button "Start trial"', selector: "#title", to: "#cta" },
+  ])
+  assert.ok(!JSON.stringify(note.sketch).match(/\d+\.\d/), "point data reached the marks")
+  // The pin follows the row's tooltip: the comment, then the marks.
+  await settle()
+  const [pin] = pins()
+  assert.equal(pin.title, 'Make this the primary one\nCircles button "Start trial"; draws an arrow from h2 "Pro" to button "Start trial"')
+  assert.equal(pin.getAttribute("aria-label"), "Note 1: Make this the primary one")
 })
 
 console.log("\nThe paint (C)")
