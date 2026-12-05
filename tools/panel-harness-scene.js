@@ -924,6 +924,24 @@ export function mount(options = {}) {
     fixture.card.style.justifyContent = "space-between"
     options.select ??= "card"
   }
+  /*
+   * `box-model` (with `--tokens=demo`): the card is centred by auto margins,
+   * 24px above (equal to spacing/lg), spacing/sm below through its variable,
+   * and padded 16px 18px 0 (16 equal to spacing/md, 18 equal to none, 0 muted).
+   * One picture holds every cell state but Mixed. `box-model-peek` also rests
+   * the pointer on Left padding; `box-model-all` on the box's own ground. Those
+   * two draw the canvas bands, so the page is in the picture with the panel.
+   */
+  const boxModel = String(options.scene ?? "").startsWith("box-model")
+  if (boxModel) {
+    fixture.card.style.setProperty("--hx-space-sm", "8px")
+    // Longhands: a shorthand holding a var() leaves every longhand unread
+    // (pending substitution), so no side could show bound or matching.
+    fixture.card.style.margin = "24px auto"
+    fixture.card.style.marginBottom = "var(--hx-space-sm)"
+    fixture.card.style.padding = "16px 18px 0"
+    options.select ??= "card"
+  }
 
   const rail = document.createElement("div")
   rail.id = "harness-rail"
@@ -968,6 +986,8 @@ export function mount(options = {}) {
     spacing = buildSpacingCard()
     stage.prepend(spacing.board)
     document.body.append(slots.overlay)
+  } else if (boxModel) {
+    document.body.append(slots.overlay)
   } else if (drawing) {
     pinBoard = buildPinBoard()
     stage.prepend(pinBoard.board)
@@ -987,7 +1007,7 @@ export function mount(options = {}) {
 
   installInspector(editor)
   if (pinBoard) installAnnotations(editor)
-  if (spacing) installSpacingHandles(editor, createWriter())
+  if (spacing || boxModel) installSpacingHandles(editor, createWriter())
   if (drawing) setMode("annotating")
   if (pinBoard && options.scene === "pins-composer") {
     // An agent attached, so a send can go and the composer shows its hint.

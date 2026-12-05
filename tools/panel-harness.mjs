@@ -98,6 +98,9 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  * Scootch phase: `--scene=spacing-snap --tokens=demo --tab=Design` shoots the
  * canvas spacing handles instead of the panel: a card with 12px padding, its
  * top band held mid-drag at +5px, so the badge names the token it lands on.
+ * `--scene=box-model --tokens=demo --tab=Design` shows the Spacing box with
+ * every cell state; `box-model-peek` rests the pointer on Left padding and
+ * `box-model-all` on the box's ground, and shoot the page and panel together.
  */
 const scene = option("scene")
 /**
@@ -191,9 +194,9 @@ function pageHtml(sceneCode) {
           { id: "color:brand", name: "Brand/Primary", category: "color", values: { default: "#2f56c4" }, cssVar: "--hx-brand-primary" },
         ],
         spacing: [
-          { id: "spacing:sm", name: "spacing/sm", category: "spacing", values: { default: 8 } },
-          { id: "spacing:md", name: "spacing/md", category: "spacing", values: { default: 16 } },
-          { id: "spacing:lg", name: "spacing/lg", category: "spacing", values: { default: 24 } },
+          { id: "spacing:sm", name: "spacing/sm", category: "spacing", values: { default: 8 }, cssVar: "--hx-space-sm" },
+          { id: "spacing:md", name: "spacing/md", category: "spacing", values: { default: 16 }, cssVar: "--hx-space-md" },
+          { id: "spacing:lg", name: "spacing/lg", category: "spacing", values: { default: 24 }, cssVar: "--hx-space-lg" },
         ],
         radii: [
           { id: "radius:sm", name: "radius/sm", category: "radius", values: { default: 8 }, cssVar: "--hx-radius-sm" },
@@ -523,6 +526,21 @@ async function main() {
   await page.setViewportSize({ width: 1100, height })
   await page.waitForTimeout(120)
 
+  // The Spacing box: rest the pointer where the scene says, then print each
+  // cell's text, state and whether the text is cut, which no picture proves.
+  if (scene === "box-model-peek") await page.hover('[data-de-field="box.padding.left"]')
+  if (scene === "box-model-all") await page.hover(".de-box", { position: { x: 4, y: 4 } })
+  if (scene?.startsWith("box-model")) {
+    await page.waitForTimeout(150)
+    const cells = await page.evaluate(() =>
+      [...document.querySelectorAll(".de-box-cell")].map((cell) =>
+        `${cell.getAttribute("aria-label")}=${cell.value}(${cell.getAttribute("data-de-state")}${cell.scrollWidth > cell.clientWidth ? ", CUT" : ""})`
+      )
+    )
+    console.log(`Cells     ${cells.join(" ")}`)
+    measurements.boxCells = cells
+  }
+
   sections = await page.evaluate(() => window.__panelHarness.handle.sectionTitles())
   measurements.viewport = { width: 1100, height }
   measurements.inspectorWidth = width ?? await page.evaluate(() => window.__panelHarness.handle.inspectorWidth)
@@ -648,7 +666,8 @@ async function main() {
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
     // The pins scene is about the canvas, so the board is the picture; with
     // --tab it is that tab's rows. The spacing scene pictures its own board.
-    await page.locator(scene?.startsWith("pins") && !tab ? "#harness-pins" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel").screenshot({ path: shot })
+    const region = scene === "box-model-peek" || scene === "box-model-all" ? "#harness-rail" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel"
+    await page.locator(scene?.startsWith("pins") && !tab ? "#harness-pins" : region).screenshot({ path: shot })
     written.push(shot)
 
     measurements.themes[theme] = await page.evaluate(() => window.__panelHarness.measure())
