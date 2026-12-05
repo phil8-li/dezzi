@@ -184,25 +184,35 @@ function offSegment(p: InkPoint, a: InkPoint, b: InkPoint): number {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy))
 }
 
-/** Ramer–Douglas–Peucker on x and y: drops every point within `tolerance` px of the line its neighbours keep. */
-export function simplify(points: readonly InkPoint[], tolerance: number): InkPoint[] {
+/**
+ * Ramer–Douglas–Peucker: drops every point within `tolerance` px of the line
+ * its neighbours keep and within `widthTolerance` px of the width between
+ * theirs. The width counts because a straight stroke's inner points all lie
+ * on its chord: on x and y alone it kept only its two tapered tips, and a
+ * saved underline came back as a hairline.
+ */
+export function simplify(points: readonly InkPoint[], tolerance: number, widthTolerance = Infinity): InkPoint[] {
   if (points.length < 3) return points.slice()
   const keep = new Uint8Array(points.length)
   keep[0] = 1
   keep[points.length - 1] = 1
+  const along = [0]
+  for (let i = 1; i < points.length; i++) along.push(along[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]))
   const spans: Array<[number, number]> = [[0, points.length - 1]]
   while (spans.length) {
     const [a, b] = spans.pop() as [number, number]
     let far = 0
     let index = -1
     for (let i = a + 1; i < b; i++) {
-      const off = offSegment(points[i], points[a], points[b])
+      const t = (along[i] - along[a]) / (along[b] - along[a] || 1)
+      const width = Math.abs(points[i][2] - (points[a][2] + (points[b][2] - points[a][2]) * t))
+      const off = Math.max(offSegment(points[i], points[a], points[b]) / tolerance, width / widthTolerance)
       if (off > far) {
         far = off
         index = i
       }
     }
-    if (index > 0 && far > tolerance) {
+    if (index > 0 && far > 1) {
       keep[index] = 1
       spans.push([a, index], [index, b])
     }
@@ -262,7 +272,7 @@ export function packStrokes(strokes: readonly Sample[][], box: AnnotationRect): 
   let packed: SketchPoint[][] = []
   for (const [tolerance, max] of PASSES) {
     packed = inked.map((points) =>
-      thin(simplify(points, tolerance), max).map(
+      thin(simplify(points, tolerance, 0.6 * tolerance), max).map(
         ([x, y, w]): SketchPoint => [fraction(x, box.x, box.width, px), fraction(y, box.y, box.height, py), r1(w)]
       )
     )
@@ -346,12 +356,28 @@ interface Shape {
 /** A stroke this short whose ends both sit near one end of a longer one is that stroke's head. */
 const HEAD_PATH = 40
 const HEAD_REACH = 24
+/** A barb is at least this long, so a dot is never a head. */
+const BARB_MIN = 8
+/** The most a shaft may turn in its last stretch before the tip, in degrees. */
+const SHAFT_TURN = 60
+/** The most a barb may point away from straight back along its shaft, in degrees. */
+const BARB_BACK = 80
 /** A turn sharper than this, in degrees, is a stroke going back on itself. */
 const TURN_BACK = 120
 /** How far either side of a point its turn is measured, so a hand's wobble is not a turn. */
 const TURN_SPAN = 12
 
 const dist = (a: Pt, b: Pt): number => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+/** The angle between the directions `a`→`b` and `c`→`d`, in degrees; 0 when either has no length. */
+function angle(a: Pt, b: Pt, c: Pt, d: Pt): number {
+  const u: Pt = [b[0] - a[0], b[1] - a[1]]
+  const v: Pt = [d[0] - c[0], d[1] - c[1]]
+  const lu = Math.hypot(u[0], u[1])
+  const lv = Math.hypot(v[0], v[1])
+  if (!lu || !lv) return 0
+  return (Math.acos(clamp((u[0] * v[0] + u[1] * v[1]) / (lu * lv), -1, 1)) * 180) / Math.PI
+}
 
 /** The area a closed path holds, by the shoelace, whichever way it went round. */
 function enclosed(pts: readonly Pt[]): number {
@@ -460,6 +486,25 @@ const fits = (r: AnnotationRect, box: AnnotationRect, slack: number): boolean =>
 const ownsText = (element: Element): boolean =>
   Array.from(element.childNodes).some((child) => child.nodeType === 3 && (child.textContent ?? "").trim() !== "")
 
+/**
+ * The lines of text an element shows itself, one box per line in page px, as
+ * the browser lays them out. A DOM with no layout (a test's) gives no line
+ * boxes, and the element's own box stands in for them.
+ */
+export function textLines(element: Element): AnnotationRect[] {
+  const lines: AnnotationRect[] = []
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType !== 3 || !(child.textContent ?? "").trim()) continue
+    const range = document.createRange()
+    range.selectNodeContents(child)
+    if (typeof range.getClientRects !== "function") return [pageRect(element)]
+    for (const r of Array.from(range.getClientRects())) {
+      if (r.width > 0 && r.height > 0) lines.push({ x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height })
+    }
+  }
+  return lines
+}
+
 /** One of nine places in `r`, for a point. */
 function placeIn(p: Pt, r: AnnotationRect): string {
   const third = (v: number, start: number, side: number): number => (side > 0 ? clamp(Math.floor(((v - start) / side) * 3), 0, 2) : 1)
@@ -496,7 +541,9 @@ export function describeStrokes(
   // Heads first, so a barb is never read as a mark of its own.
   const heads = new Set<number>()
   shapes.forEach((barb, i) => {
-    if (barb.length >= HEAD_PATH) return
+    // A barb is a short straight dash: a question mark's dot or a hook's
+    // curl is not one, and read as one it made "?" an arrow.
+    if (barb.length >= HEAD_PATH || barb.length < BARB_MIN || !barb.straight) return
     const [a, b] = [barb.pts[0], barb.pts[barb.pts.length - 1]]
     let shaft: Shape | null = null
     let end = 0
@@ -506,8 +553,15 @@ export function describeStrokes(
       if (other === barb || other.closed || other.length < HEAD_PATH || other.length <= barb.length) continue
       for (const k of [0, 1]) {
         const tip = k ? other.pts[other.pts.length - 1] : other.pts[0]
+        // The shaft runs straight into its tip, and the barb starts at the
+        // tip and runs back along the shaft: an L's foot or a J's hook does not.
+        const before = k ? pointAlong(other, other.length - HEAD_REACH) : pointAlong(other, HEAD_REACH)
+        const farther = k ? pointAlong(other, other.length - 2 * HEAD_REACH) : pointAlong(other, 2 * HEAD_REACH)
+        if (angle(farther, before, before, tip) > SHAFT_TURN) continue
+        const [inner, outer] = dist(a, tip) <= dist(b, tip) ? [a, b] : [b, a]
+        if (angle(tip, before, inner, outer) > BARB_BACK) continue
         const near = dist(a, tip) + dist(b, tip)
-        if (dist(a, tip) <= HEAD_REACH && dist(b, tip) <= HEAD_REACH && near < off) {
+        if (dist(inner, tip) <= HEAD_REACH && dist(outer, tip) <= Math.max(HEAD_REACH, 1.2 * barb.length) && near < off) {
           shaft = other
           end = k
           off = near
@@ -581,18 +635,29 @@ export function describeStrokes(
     const [p, q] = [shape.pts[0], shape.pts[shape.pts.length - 1]]
     if (Math.abs(q[1] - p[1]) > 0.2 * Math.abs(q[0] - p[0])) return null
     const y = box.y + box.height / 2
-    const x = box.x + box.width / 2
     const seen = new Set<Element>()
-    for (const element of [...under(x, y), ...under(x, y - 4)]) {
+    // Probed along the stroke, which can run well past a short heading's words.
+    const probes = [0.25, 0.5, 0.75].flatMap((f) => [...under(box.x + box.width * f, y), ...under(box.x + box.width * f, y - 4)])
+    for (const element of probes) {
       if (seen.has(element)) continue
       seen.add(element)
-      const r = pageRect(element)
-      // The line's level is in the band, and all of it is within a hand's
-      // wobble (2px) of the band: a long sloped stroke passing through it is
-      // not under anything.
-      const [low, high] = [r.y + (2 * r.height) / 3, r.y + r.height + 4]
-      const inBand = y >= low && y <= high && box.y >= low - 2 && box.y + box.height <= high + 2
-      if (inBand && box.width >= 0.5 * r.width && ownsText(element)) return element
+      // Tested against the lines of the element's own text, not its box: a
+      // box's bottom third can hold an image, a field or a paragraph's last
+      // line struck through, and a heading's words can fill a third of a
+      // full-width block.
+      const style = getComputedStyle(element)
+      for (const text of textLines(element)) {
+        // The line box, leading included, as a heading's own box is.
+        const leading = Math.max(0, (Number.parseFloat(style.lineHeight) || 0) - text.height) / 2
+        const r = { y: text.y - leading, height: text.height + 2 * leading }
+        // The line's level is in the band, and all of it is within a hand's
+        // wobble (2px) of the band: a long sloped stroke passing through it is
+        // not under anything.
+        const [low, high] = [r.y + (2 * r.height) / 3, r.y + r.height + 4]
+        const inBand = y >= low && y <= high && box.y >= low - 2 && box.y + box.height <= high + 2
+        const span = Math.min(box.x + box.width, text.x + text.width) - Math.max(box.x, text.x)
+        if (inBand && span >= 0.5 * text.width) return element
+      }
     }
     return null
   }
@@ -634,7 +699,9 @@ export function describeStrokes(
       const from = top(shape.tail)
       if (to && (!from || from === to)) return add({ words: `points at ${named(to)}`, selector: located(to) })
       if (to && from) return add({ words: `draws an arrow from ${named(from)} to ${named(to)}`, selector: located(from), to: located(to) })
-    } else {
+    } else if (dist(shape.pts[0], shape.pts[shape.pts.length - 1]) >= 0.8 * shape.length) {
+      // Only a stroke that goes somewhere is a line from one thing to another:
+      // a tick, a hook or a curl is not.
       const from = top(shape.pts[0])
       const to = top(shape.pts[shape.pts.length - 1])
       if (from && to && from !== to) return add({ words: `draws a line from ${named(from)} to ${named(to)}`, selector: located(from), to: located(to) })

@@ -427,7 +427,8 @@ function drawingOn(element, comment = "Circle this") {
   })
 }
 
-await check("a drawing's pin sits just left of its ink's top-left corner, not on its element's corner", async () => {
+// The first of four corners: `sketch-cases` C20 covers the top right, taken when words are under this one.
+await check("a drawing's pin sits just left of its ink's top-left corner when nothing is under it, not on its element's corner", async () => {
   reset()
   drawingOn(lede)
   sentNote(button, "An ordinary note")

@@ -45,7 +45,7 @@ import { onHostBridgeChange } from "../shell/agent-host"
 import { SHORTCUTS, historyAction, isMac, matchShortcut, shortcutText } from "../core/keymap"
 import { icon } from "../core/icons"
 import { cssPath, describeElement, outboxItems, outboxNumbers } from "./output"
-import { MAX_STROKES, anchorFor, describeStrokes, marksLine, packStrokes, pageRect, penOutline, penWidths, sketchBounds, strokeLength, strokePath, strokesBox, type Sample } from "./sketch"
+import { MAX_STROKES, anchorFor, describeStrokes, marksLine, packStrokes, pageRect, penOutline, penWidths, sketchBounds, strokeLength, strokePath, strokesBox, textLines, type Sample } from "./sketch"
 import { elementName } from "./identify"
 import type { AnnotationKind, AnnotationRect, AnnotationRecord, AnnotationTarget, EditRecord, OutboxItem, SketchPoint } from "./types"
 
@@ -607,6 +607,8 @@ export function installAnnotations(context: EditorContext): void {
   /** The stroke under the pointer, and the press time its samples count from. */
   let stroke: Sample[] | null = null
   let strokeAt = 0
+  /** Escape dropped the stroke in hand: its release files nothing. */
+  let escaped = false
   /** The click a browser sends after a stroke's release: never the app's, whatever blocking says. */
   let swallowClick = false
   /** The saved drawing whose composer is open: its ink shows at full strength meanwhile. */
@@ -1522,7 +1524,73 @@ export function installAnnotations(context: EditorContext): void {
    * positioned out of view is still in the tab order and Tab would walk pins
    * nobody can see.
    */
-  const noteAnchor = (note: AnnotationRecord, now: number): Anchor & { ink?: Box } => {
+  /*
+   * A DRAWING'S PIN CORNER. A pin sits beside what it marks, never on it, and
+   * a drawing's top-left corner is often a word of the page: an arrowhead's
+   * corner put the pin on "Upgrade" in the subtitle under it. So the pin tries
+   * the four corners of the ink's box, each just outside it, in this order:
+   * top left, top right, bottom left, bottom right, and takes the first whose
+   * disc covers no text an element shows itself and no other drawing's ink;
+   * with none free, the top left. Decided once, the first time the drawing is
+   * laid out in view (after its Save, or after a reload), and again only when
+   * its anchor's size changes: a hit test per frame would cost a layout read
+   * per drawing on every frame of a scroll.
+   */
+  const corners = new Map<string, { width: number; height: number; spot: number }>()
+  const DISC_PROBES: ReadonlyArray<readonly [number, number]> = [[0.5, 0.5], [0.15, 0.5], [0.85, 0.5], [0.5, 0.15], [0.5, 0.85]]
+  const meets = (a: Box, b: Box): boolean =>
+    a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height
+  const inkCorner = (note: AnnotationRecord, box: Box, anchor: DOMRect, edges: { left: number; right: number; top: number }): Point => {
+    const step = MARKER + FAN_GAP
+    const spots = [0, 1, 2, 3].map(
+      (corner): Box => ({
+        left: corner % 2 ? box.left + box.width + INK_PAD + FAN_GAP : box.left - INK_PAD - step,
+        top: corner < 2 ? box.top - INK_PAD : box.top + box.height + INK_PAD - MARKER,
+        width: MARKER,
+        height: MARKER,
+      })
+    )
+    const known = corners.get(note.id)
+    let spot = known && known.width === anchor.width && known.height === anchor.height ? known.spot : -1
+    if (spot < 0) {
+      const others = annotations().flatMap((other): Box[] => {
+        const live = other.id !== note.id && other.element?.isConnected ? other.element : null
+        const ink = live ? drawingBox(other, boxOf(live.getBoundingClientRect())) : null
+        return ink ? [ink] : []
+      })
+      const free = (disc: Box): boolean | null => {
+        if (disc.left < edges.left || disc.left + MARKER > edges.right || disc.top < edges.top) return false
+        if (others.some((ink) => meets(ink, disc))) return false
+        // `elementsFromPoint` sees nothing past the window: a spot out of it is not known yet.
+        if (disc.left < 0 || disc.top < 0 || disc.left + MARKER > window.innerWidth || disc.top + MARKER > window.innerHeight) return null
+        const seen = new Set<Element>()
+        for (const [fx, fy] of DISC_PROBES) {
+          for (const node of document.elementsFromPoint(disc.left + MARKER * fx, disc.top + MARKER * fy)) {
+            if (seen.has(node) || !targetable(node)) continue
+            seen.add(node)
+            const lines = textLines(node)
+            if (lines.some((line) => meets({ left: line.x - window.scrollX, top: line.y - window.scrollY, width: line.width, height: line.height }, disc))) return false
+          }
+        }
+        return true
+      }
+      for (let i = 0; i < spots.length; i++) {
+        const verdict = free(spots[i])
+        if (verdict === null) break
+        if (verdict) {
+          spot = i
+          break
+        }
+        if (i === spots.length - 1) spot = 0
+      }
+      if (spot >= 0) corners.set(note.id, { width: anchor.width, height: anchor.height, spot })
+    }
+    // Where `pinSlot` puts its first pin for an open box: one step left, on the same top.
+    const chosen = spots[Math.max(0, spot)]
+    return { left: chosen.left + step, top: chosen.top }
+  }
+
+  const noteAnchor = (note: AnnotationRecord, now: number, edges: { left: number; right: number; top: number }): Anchor & { ink?: Box } => {
     let live = note.element?.isConnected ? note.element : null
     if (!live && now - (attempted.get(note.id) ?? -Infinity) >= REATTACH_MS) {
       attempted.set(note.id, now)
@@ -1533,11 +1601,11 @@ export function installAnnotations(context: EditorContext): void {
         ? live.getBoundingClientRect()
         : { left: note.rect.x - window.scrollX, top: note.rect.y - window.scrollY }
     if (live && live.isConnected && "right" in rect) {
-      // A drawing's pin sits just left of its ink's top-left corner, measured
-      // as an open box: on the anchor's corner it would land on a section's
-      // heading, and on the ink it would hide the mark.
+      // A drawing's pin sits just outside a corner of its ink (`inkCorner`),
+      // measured as an open box: on the anchor's corner it would land on a
+      // section's heading, and on the ink it would hide the mark.
       const box = drawingBox(note, rect)
-      if (box) return { left: box.left - INK_PAD, top: box.top - INK_PAD, ink: boxOf(rect) }
+      if (box) return { ...inkCorner(note, box, rect, edges), ink: boxOf(rect) }
       return { left: rect.left, top: rect.top, right: rect.right, element: live }
     }
     return { left: rect.left, top: rect.top }
@@ -1623,8 +1691,9 @@ export function installAnnotations(context: EditorContext): void {
     // a panel opens or the editor hides.
     const edges = items.length ? { ...bounds(), top: 0 } : null
     for (const item of items) {
-      const anchor: (Anchor & { ink?: Box }) | null = item.type === "note" ? noteAnchor(item.note, now) : editAnchor(item.edit)
-      if (!anchor || !edges) continue
+      if (!edges) continue
+      const anchor: (Anchor & { ink?: Box }) | null = item.type === "note" ? noteAnchor(item.note, now, edges) : editAnchor(item.edit)
+      if (!anchor) continue
       // Ink is drawn when its pin is: never for a note whose element is
       // missing (`noteAnchor` gives no ink then) and never once the pin is
       // finished. Culled by its own box, which can reach into view while the
@@ -2023,6 +2092,7 @@ export function installAnnotations(context: EditorContext): void {
     dragging = false
     started = null
     pointer = null
+    escaped = false
     dropStroke()
   }
 
@@ -2064,6 +2134,7 @@ export function installAnnotations(context: EditorContext): void {
     dragging = false
     pointer = event.pointerId
     swallowClick = false
+    escaped = false
     strokeAt = event.timeStamp
     // Read at the START of the gesture, not the end. With blocking off the
     // press itself collapses the selection, and by pointerup the words the
@@ -2149,14 +2220,15 @@ export function installAnnotations(context: EditorContext): void {
     stroke = null
     dragging = false
 
-    if (drawn) {
+    if (drawn || escaped) {
+      escaped = false
       // The browser sends that click in the same task as this release, if at
       // all; a click later is someone's next one.
       swallowClick = true
       setTimeout(() => {
         swallowClick = false
       }, 0)
-      finishStroke(drawn)
+      if (drawn) finishStroke(drawn)
       return
     }
     // A drawing's composer is open: a click, a selection's release and a drag
@@ -2234,8 +2306,27 @@ export function installAnnotations(context: EditorContext): void {
     dragging = false
     started = null
     pointer = null
+    escaped = false
     dropStroke()
     wake()
+  }
+
+  /*
+   * Escape with a stroke in hand drops that stroke, and its release files
+   * nothing: the hand's work goes, as Escape takes a draft's. Before, the
+   * release still filed the half stroke, as a fresh drawing when the same
+   * Escape had closed the draft's card. That card's own Escape listener comes
+   * later on `window` and still runs; with no card open the key is the
+   * stroke's alone, so the keymap does not also answer it.
+   */
+  const onStrokeKey = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || !stroke) return
+    escaped = true
+    dropStroke()
+    wake()
+    if (composer) return
+    Event.prototype.preventDefault.call(event)
+    Event.prototype.stopPropagation.call(event)
   }
 
   /*
@@ -2278,6 +2369,7 @@ export function installAnnotations(context: EditorContext): void {
   window.addEventListener("pointerup", onPointerUp, true)
   window.addEventListener("pointercancel", onPointerCancel, true)
   window.addEventListener("dragstart", onDragStart, true)
+  window.addEventListener("keydown", onStrokeKey, true)
 
   // Blocking `click` alone is not enough, which is what the selection lane gets
   // away with: a dropdown written against the native pattern closes on
