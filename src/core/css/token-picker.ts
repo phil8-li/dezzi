@@ -54,9 +54,13 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
    ink. Only "—" and "Mixed", which are not values, take the muted one. */
 .de-token-field-name--unset { color: ${t.color.textMuted}; }
 /* A typed-in value equal to one token: the design-system warning ink, never
-   \`danger\`, on the name here and on a number field's digits. */
+   \`danger\`, and a dotted underline, so the state never rests on color. It is
+   the one sign, at every width, on the name here, a number field's digits and
+   a Spacing box cell: the hexagon beside a field is the control that binds.
+   Two signs for one state (hexagon above, underline below) read as two states. */
 .de-token-field-name--match,
-.de-field.de-tokenbind--match input { color: ${t.color.lintWarning}; }
+.de-field.de-tokenbind--match input,
+.de-box-cell[data-de-state="match"] { color: ${t.color.lintWarning}; text-decoration: underline dotted; }
 /* The number field's hexagon at rest, same glyph and ink, as a mark: the
    field around it is the control. */
 .de-token-field-glyph { flex: none; display: flex; color: ${t.color.textMuted}; }
@@ -314,21 +318,19 @@ export const tokenPickerCss = `/* ---------- token field ---------- */
  * A value is never cut. A field with a chevron (Gap) at the 200px inspector
  * cannot hold a three-digit number, the chevron and the hexagon, so there the
  * hexagon at rest gives way and comes back on hover and focus. A matching
- * number then keeps a cue that is not color: the Spacing box's dotted underline.
+ * number keeps its dotted underline, which it wears at every width.
  * The query measures the content box: 74px at 200px, 91.5px at 236px, where
  * the hexagon fits and stays.
  */
 .de-tokenbind:has(.de-field-trailing):not(.de-tokenbind--bound) { container-type: inline-size; }
 @container (inline-size < 84px) {
   .de-tokenbind:not(:hover, :focus-within) .de-tokenbind-apply:not([aria-expanded="true"]) { display: none; }
-  .de-tokenbind--match input { text-decoration: underline dotted; }
 }
 /* The same for a token field's hexagon: a raw color is six digits (2F56C4),
    and at 200px (50px of content; 71px at 236px) they and the hexagon do not fit. */
 .de-token-field:has(.de-token-field-glyph) { container-type: inline-size; }
 @container (inline-size < 60px) {
   .de-token-field:not(:hover, :focus-visible, [aria-expanded="true"]) .de-token-field-glyph { display: none; }
-  .de-token-field-name--match { text-decoration: underline dotted; }
 }
 .de-tokenbind-apply[disabled] { color: ${t.color.textDisabled}; cursor: default; }
 /* Nothing to scrub while a token holds the value. */

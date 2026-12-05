@@ -88,6 +88,7 @@ const bundled = await build({
       export { finishScrubs } from "./src/panels/inspector/field"
       export { getState, setState, setChromeHidden, setMode, startSpaceHold, endSpaceHold } from "./src/core/store"
       export { panelsCss } from "./src/core/css/panels"
+      export { tokenPickerCss } from "./src/core/css/token-picker"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -504,8 +505,11 @@ await check("BM-10 bound shows the leaf on the chip, matches the amber number, p
   assert.equal(right.title, "Right padding: equal to Spacing/md, not bound. Pick it to use the token")
   assert.equal(cellOf(box, "padding", "bottom").getAttribute("data-de-state"), "plain")
   assert.equal(cellOf(box, "padding", "left").getAttribute("data-de-state"), "muted")
-  // Neither state rests on colour alone.
-  assert.match(rule(demo.panelsCss, '.de-box-cell[data-de-state="match"]'), /text-decoration: underline dotted/)
+  // Neither state rests on colour alone. A matching cell wears the one rule
+  // every matching field wears, so the box and the Gap field above it say
+  // "matches" with the same sign, and the box keeps no copy of its own.
+  assert.match(rule(demo.tokenPickerCss, '.de-box-cell[data-de-state="match"]'), /text-decoration: underline dotted/)
+  assert.ok(!demo.panelsCss.includes('.de-box-cell[data-de-state="match"] {'), "the box draws matches with a rule of its own")
   assert.match(rule(demo.panelsCss, '.de-box-cell[data-de-state="bound"]'), /background:/)
 })
 

@@ -266,12 +266,13 @@ await check("a Gap field too narrow for its number, its chevron and the hexagon 
   // value (25) need 89, so the hexagon gives way at 200px and stays at 236px.
   assert.ok(Number(query[1]) > 74 && Number(query[1]) <= 89, `the rule starts at ${query[1]}px`)
   assert.match(query[2], /\.de-tokenbind:not\(:hover, :focus-within\) \.de-tokenbind-apply:not\(\[aria-expanded="true"\]\) \{ display: none; \}/)
-  // The amber ink stays, and a matching number keeps a cue that is not color.
-  assert.match(query[2], /\.de-tokenbind--match input \{ text-decoration: underline dotted; \}/)
-  assert.match(css, /\.de-field\.de-tokenbind--match input \{ color:/)
+  // Only the hexagon gives way: the amber ink and the dotted underline are the
+  // matches rule's at every width, so the narrow rule adds no sign of its own.
+  assert.doesNotMatch(query[2], /text-decoration/, "the narrow field draws a sign the wide one does not")
+  assert.match(css, /\.de-field\.de-tokenbind--match input,[^{]*\{ color:[^}]*text-decoration: underline dotted;/)
 })
 
-await check("a paint row's matching color keeps its six digits at 200px: the hexagon at rest gives way to a dotted underline", () => {
+await check("a paint row's matching color keeps its six digits at 200px: the hexagon at rest gives way, the dotted underline stays", () => {
   // The color popover spells a raw color as six digits (2F56C4) on every paint
   // row and in Selection colors; at the 200px inspector those digits and the
   // matches hexagon do not fit together, and the value was cut ("2F…").
@@ -284,7 +285,29 @@ await check("a paint row's matching color keeps its six digits at 200px: the hex
   // where six digits and the hexagon fit.
   assert.ok(Number(query[1]) > 50 && Number(query[1]) <= 71, `the rule starts at ${query[1]}px`)
   assert.match(query[2], /\.de-token-field:not\(:hover, :focus-visible, \[aria-expanded="true"\]\) \.de-token-field-glyph \{ display: none; \}/)
-  assert.match(query[2], /\.de-token-field-name--match \{ text-decoration: underline dotted; \}/)
+  assert.doesNotMatch(query[2], /text-decoration/, "the narrow token field draws a sign the wide one does not")
+  assert.match(css, /\.de-token-field-name--match,[^{]*\{ color:[^}]*text-decoration: underline dotted;/)
+})
+
+await check("matches has one sign at every width: one rule gives a token field's name, a number field's digits and a Spacing box cell the warning ink and a dotted underline", () => {
+  // At 260px a Gap field said "matches" with the hexagon at rest, and the
+  // Spacing box under it said the same with a dotted underline: two signs for
+  // one state. The underline is the sign everywhere; the hexagon stays where
+  // it was, as the control that binds.
+  const css = surface.tokenPickerCss.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ")
+  const head = '.de-token-field-name--match, .de-field.de-tokenbind--match input, .de-box-cell[data-de-state="match"] {'
+  const at = css.indexOf(head)
+  assert.ok(at >= 0, "the three places a value matches a token are not one rule")
+  assert.match(css.slice(at, css.indexOf("}", at)), /\{ color: var\(--de-color-lint-warning[^;]*; text-decoration: underline dotted; $/)
+  // A rule at the top level, so no container width or media query turns it off...
+  const depth = [...css.slice(0, at)].reduce((open, char) => open + (char === "{" ? 1 : char === "}" ? -1 : 0), 0)
+  assert.equal(depth, 0, "the matches rule sits inside an at-rule")
+  // ...and no narrow rule draws a second sign or takes this one away.
+  for (const block of css.matchAll(/@container [^{]*\{(.*?\}) \}/g)) {
+    assert.doesNotMatch(block[1], /text-decoration/, `a width decides the sign: ${block[0]}`)
+  }
+  // The hexagon is unchanged: at rest on a matching field, giving way only where it does not fit.
+  assert.match(css, /\.de-tokenbind--match \.de-tokenbind-apply \{ opacity: 1; \}/)
 })
 
 await check("a field with no token axis draws no token button", () => {
@@ -549,7 +572,7 @@ await check("the matches state paints the digits in lint-warning and shows the h
   const at = css.indexOf(".de-tokenbind--match .de-tokenbind-apply")
   assert.ok(at >= 0, "no rule shows the hexagon on a matching field")
   assert.match(css.slice(at, css.indexOf("}", at)), /opacity: 1/)
-  assert.match(css, /\.de-field\.de-tokenbind--match input \{ color: var\(--de-color-lint-warning/)
+  assert.match(css, /\.de-field\.de-tokenbind--match input,[^{]*\{ color: var\(--de-color-lint-warning/)
   assert.match(css, /\.de-token-field-name--match,/)
   // A token field's hexagon takes the number field's resting ink and never shrinks out of a narrow field.
   assert.match(css, /\.de-token-field-glyph \{ flex: none; display: flex; color: var\(--de-color-text-muted/)
