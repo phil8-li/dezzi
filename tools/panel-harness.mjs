@@ -114,6 +114,14 @@ const tab = (args.find((arg) => arg.startsWith("--tab=")) ?? "").slice("--tab=".
  */
 const scene = option("scene")
 /**
+ * Scootch phase, wave 2: `--scene=rulers --tab=Design` shoots the whole window
+ * instead of the panel: the rulers on, the card's band on both, two guides on
+ * the card and a third held mid-drag with its badge, and the ten-tool bar.
+ * `--window=<px>` sets the window's width (default 1100); with `--width=236`,
+ * `--window=620` is a coding agent's side panel.
+ */
+const windowWidth = Number(option("window")) || 1100
+/**
  * `--width=<px>` narrows the inspector, as a coding agent's side panel does
  * (the inspector's floor is 200px); the shots gain `-w<px>`.
  * `--reduced-motion` renders with `prefers-reduced-motion: reduce`; the shots
@@ -495,7 +503,7 @@ async function main() {
   // an Adapted row can name the token it landed on.
   if (option("tokens")) query.set("tokens", option("tokens"))
   const url = pathToFileURL(htmlPath).href + (query.size ? `?${query}` : "")
-  await page.setViewportSize({ width: 1100, height: 900 })
+  await page.setViewportSize({ width: windowWidth, height: 900 })
   await page.goto(url)
   await page.waitForSelector("html[data-harness-ready]", { timeout: 15000 })
   if (width) {
@@ -552,7 +560,7 @@ async function main() {
   // a Figma frame.
   const needed = await page.evaluate(() => window.__panelHarness.handle.contentHeight())
   const height = Math.max(900, Math.min(needed, 6000))
-  await page.setViewportSize({ width: 1100, height })
+  await page.setViewportSize({ width: windowWidth, height })
   await page.waitForTimeout(120)
 
   // The Spacing box: rest the pointer where the scene says, then print each
@@ -577,7 +585,7 @@ async function main() {
   }
 
   sections = await page.evaluate(() => window.__panelHarness.handle.sectionTitles())
-  measurements.viewport = { width: 1100, height }
+  measurements.viewport = { width: windowWidth, height }
   measurements.inspectorWidth = width ?? await page.evaluate(() => window.__panelHarness.handle.inspectorWidth)
   measurements.reducedMotion = reducedMotion
   measurements.pinArc = await page.evaluate(() => {
@@ -698,11 +706,11 @@ async function main() {
     // A field's 150ms background tween runs on a theme switch; the popover's value field is in the shot.
     await page.waitForTimeout(scene?.startsWith("color-popover") ? 250 : 80)
 
-    const name = [state, scene, width && `w${width}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
+    const name = [state, scene, width && `w${width}`, windowWidth !== 1100 && `window${windowWidth}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
     // The pins scene is about the canvas, so the board is the picture; with
     // --tab it is that tab's rows. The spacing scene pictures its own board.
-    const region = scene === "box-model-peek" || scene === "box-model-all" ? "#harness-rail" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel"
+    const region = scene === "box-model-peek" || scene === "box-model-all" || scene === "rulers" ? "#harness-rail" : scene === "spacing-snap" ? "#harness-spacing" : "#harness-panel"
     // A colour popover reaches over the canvas: the shot is the panel and the popover together.
     const clip = scene?.startsWith("color-popover")
       ? await page.evaluate(() => {
