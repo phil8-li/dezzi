@@ -54,6 +54,7 @@ for (const key of [
   "CustomEvent",
   "MouseEvent",
   "KeyboardEvent",
+  "PointerEvent",
 ]) {
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
@@ -88,6 +89,8 @@ const bundled = await build({
       export { positionSection } from "./src/panels/inspector/section-position"
       export { forgetSiblings, siblingLines, SIBLINGS_TIMEOUT_MS } from "./src/core/arrange"
       export { SHORTCUTS } from "./src/core/keymap"
+      export { installTransform } from "./src/canvas/transform"
+      export { createWriter } from "./src/core/writer"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -723,6 +726,57 @@ check("a badge a stylesheet pins by right and top shows R and T, read off the co
   view.element.computedStyleMap = () => ({ get: (side) => ({ toString: () => rule[side] ?? "auto" }) })
   assert.deepEqual(offsetLetters(view.render()), ["R", "T"])
   assert.equal(view.node().querySelector('[data-de-field="position.right"]').value, "-8")
+})
+
+/*
+ * The canvas's own drag, then the row. The move went into a translate, which
+ * the row does not read, so the box sat elsewhere and the row still said
+ * `L 40  T 40`. Read through jsdom's own computed style, which carries the
+ * inline values a write leaves, as a browser's does.
+ */
+check("after a canvas drag the row shows the moved offsets", () => {
+  const fixtureStyle = globalThis.getComputedStyle
+  globalThis.getComputedStyle = (node, pseudo) => window.getComputedStyle(node, pseudo)
+  // Enough of a matrix to read the translate the drag's preview leaves.
+  globalThis.DOMMatrixReadOnly ??= class {
+    constructor(source = "") {
+      const found = /translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/.exec(source)
+      this.m41 = found ? Number(found[1]) : 0
+      this.m42 = found ? Number(found[2]) : 0
+    }
+  }
+  try {
+    window.document.body.replaceChildren()
+    const card = window.document.createElement("div")
+    card.setAttribute("style", "position: relative")
+    const box = window.document.createElement("span")
+    box.setAttribute("style", "position: absolute; left: 40px; top: 40px")
+    card.append(box)
+    window.document.body.append(card)
+    const selection = { element: box, tagName: "span", componentName: "Card", source: null, key: `card-${(scenes += 1)}` }
+    inspector.installTransform({ getState: () => ({ tool: "move", selection: [selection] }), refresh() {} }, inspector.createWriter())
+    const fire = (type, x, buttons) =>
+      box.dispatchEvent(
+        new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons, clientX: x, clientY: x / 2 })
+      )
+    fire("pointerdown", 0, 1)
+    fire("pointermove", 24, 1)
+    fire("pointerup", 24, 0)
+    const node = inspector.positionSection({
+      editor: { bridge: { elementInfo: () => null, send() {}, subscribe: () => () => {} } },
+      writer: { applyStyles() {} },
+      selection,
+      computed: getComputedStyle(box),
+      invalidate() {},
+    })
+    const row = node?.querySelector('[data-de-row="position.offsets"]')
+    assert.ok(row, "there is no Position row")
+    assert.deepEqual(Array.from(row.querySelectorAll(".de-field-label"), (label) => label.textContent), ["L", "T"])
+    assert.deepEqual(Array.from(row.querySelectorAll("input"), (input) => input.value), ["64", "52"], "the row still reads where the box was")
+    assert.equal(box.style.transform, "")
+  } finally {
+    globalThis.getComputedStyle = fixtureStyle
+  }
 })
 
 check("typing 12 in R writes right: 12px and nothing else", () => {

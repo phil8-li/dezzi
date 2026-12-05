@@ -33,9 +33,17 @@
  * pointerdown, after this lane has seen it (a Cmd press deep-selects a child, a
  * plain press on a deep-selected leaf selects its layer), so what moves is what
  * the outline shows.
+ *
+ * What a release writes depends on how the element is placed. An absolutely
+ * positioned element has a place of its own, its `left` / `right` / `top` /
+ * `bottom`, which its Position row shows and edits, so its move (and a west or
+ * north resize's shift of its origin) writes those and leaves its transform as
+ * it was. A translate there sat on top of offsets the row still read: the
+ * element moved and the panel said it had not. Everything else moves by its
+ * translate, since no offset places it.
  */
 
-import { holdTransitions, isChrome, round, saveInline } from "../core/dom"
+import { anchoredSide, holdTransitions, insetSet, isChrome, round, saveInline, type Inset } from "../core/dom"
 import {
   clampInto,
   lengthCompanions,
@@ -65,6 +73,14 @@ interface DragTarget {
   offsetY: number
   /** The rotate, scale and skew the element had at pointerdown; see `linearOf`. */
   linear: Linear
+  /**
+   * Which insets the page sets on an absolutely positioned element, read when
+   * the gesture starts, or null for any other element. Non-null means the
+   * release writes offsets (`offsetWrites`), not a transform.
+   */
+  insets: Insets | null
+  /** The screen shift the last frame drew, which an offsets release writes. */
+  shift: { x: number; y: number }
   /**
    * Puts the inline declarations back as the gesture found them. An empty
    * string and `0px` are different states — one leaves the stylesheet in
@@ -256,6 +272,72 @@ function settledTransform(x: number, y: number, linear: Linear): string {
   return placed(linear, x, y)
 }
 
+/** Each axis's two insets, start first. */
+const AXIS_INSETS = { x: ["left", "right"], y: ["top", "bottom"] } as const
+
+/** Whether the page sets each axis's start and end inset. */
+type Insets = Record<keyof typeof AXIS_INSETS, [start: boolean, end: boolean]>
+
+/** Which insets an absolutely positioned element sets, or null for any other element. */
+function insetsOf(element: LayerElement): Insets | null {
+  if (getComputedStyle(element).position !== "absolute") return null
+  const read = ([start, end]: readonly [Inset, Inset]): [boolean, boolean] => [insetSet(element, start), insetSet(element, end)]
+  return { x: read(AXIS_INSETS.x), y: read(AXIS_INSETS.y) }
+}
+
+/**
+ * The offsets that move an absolutely positioned element by a screen shift,
+ * per axis that moved a whole pixel, in whole pixels from the used values,
+ * rounded as its Position row rounds. A move keeps the box's size: the start
+ * side grows by the shift, the end side shrinks by it, a box set by both moves
+ * both, and a box set by neither (at its static position) gets the side its
+ * Position row shows.
+ *
+ * `origin` is the shift a west or north resize gives the origin. There only
+ * the start side moves, from its used value when the page sets neither side
+ * (the static position is laid out from the start), because the new length
+ * already moves the far edge; a box held by its end side alone keeps that edge
+ * by itself and draws no shift on that axis.
+ */
+function offsetWrites(element: LayerElement, insets: Insets, dx: number, dy: number, origin = false): StyleWrite[] {
+  const style = getComputedStyle(element)
+  const writes: StyleWrite[] = []
+  const write = (side: Inset, by: number) => {
+    // An inline pixel value first: it is what the last nudge wrote, while the
+    // computed one is mid-tween on an element with `transition: left`, and a
+    // held arrow stepping from it lost most of its steps (3px for 10 presses).
+    const inline = element.style.getPropertyValue(side).trim()
+    const used = Number.parseFloat(inline.endsWith("px") ? inline : style.getPropertyValue(side)) || 0
+    writes.push({ property: side, value: `${Math.round(used + by)}px` })
+  }
+  for (const [axis, shift] of [["x", dx], ["y", dy]] as const) {
+    if (!Math.round(shift)) continue
+    const [start, end] = AXIS_INSETS[axis]
+    const [fromStart, fromEnd] = insets[axis]
+    if (origin) {
+      if (fromStart || !fromEnd) write(start, shift)
+      continue
+    }
+    if (fromStart) write(start, shift)
+    if (fromEnd) write(end, -shift)
+    if (fromStart || fromEnd) continue
+    const side = anchoredSide(element, start, end)
+    write(side, side === start ? shift : -shift)
+  }
+  return writes
+}
+
+/**
+ * What moving the element by (dx, dy) writes, for the arrow-key nudge: the
+ * offsets of an absolutely positioned element, as a drag's release writes
+ * them, and the translate of anything else.
+ */
+export function moveWrites(element: LayerElement, dx: number, dy: number): StyleWrite[] {
+  const insets = insetsOf(element)
+  if (insets) return offsetWrites(element, insets, dx, dy)
+  return [{ property: "transform", value: translateBy(element, dx, dy) }]
+}
+
 export function installTransform(context: EditorContext, writer: Writer): void {
   installModifiers()
   let state: DragState = { kind: "idle" }
@@ -269,12 +351,15 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     selections.map((selection) => {
       const element = selection.element
       const matrix = readMatrix(element)
+      const insets = insetsOf(element)
       return {
         selection,
         element,
         offsetX: matrix.m41,
         offsetY: matrix.m42,
         linear: linearOf(matrix),
+        insets,
+        shift: { x: 0, y: 0 },
         restore: saveInline(element, PREVIEWED),
         releaseTransitions: holdTransitions(element),
       }
@@ -468,6 +553,7 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       const shiftX = proposed.left - startRect.left
       const shiftY = proposed.top - startRect.top
       for (const target of gesture.targets) {
+        target.shift = { x: shiftX, y: shiftY }
         target.element.style.transform = placed(target.linear, target.offsetX + shiftX, target.offsetY + shiftY)
       }
       return
@@ -493,6 +579,12 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       primary.element.style.height = `${lengths.height}px`
       if (handle.includes("n")) shiftY = startSize.height - lengths.height
     }
+    // An absolutely positioned box held by its end side alone keeps its far
+    // edge still by itself; a shift on top moved that edge by the growth.
+    const { insets } = primary
+    if (insets?.x[1] && !insets.x[0]) shiftX = 0
+    if (insets?.y[1] && !insets.y[0]) shiftY = 0
+    primary.shift = { x: shiftX, y: shiftY }
     if (/[wn]/.test(handle)) {
       primary.element.style.transform = placed(primary.linear, primary.offsetX + shiftX, primary.offsetY + shiftY)
     }
@@ -535,7 +627,12 @@ export function installTransform(context: EditorContext, writer: Writer): void {
         )
         writes.push(...mergeWrites(...axes.map((axis) => lengthWrites(element, axis, finished.lengths[axis] ?? 0))))
       }
-      if (shifted) writes.push({ property: "transform", value: settledTransform(x, y, target.linear) })
+      // Read after the rewind, so the used values are the ones the gesture
+      // started from and its transform stays the one it had.
+      if (shifted && target.insets) {
+        const { x: dx, y: dy } = target.shift
+        writes.push(...offsetWrites(element, target.insets, dx, dy, finished.mode === "resize"))
+      } else if (shifted) writes.push({ property: "transform", value: settledTransform(x, y, target.linear) })
       // Every property the gesture settled in one edit, so a resize that also
       // shifted the origin is one step on the timeline rather than three.
       if (writes.length) edits.push({ selection: target.selection, writes })

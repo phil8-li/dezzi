@@ -95,6 +95,7 @@ const bundled = await build({
   stdin: {
     contents: `
       export { installTransform, translateBy } from "./src/canvas/transform"
+      export { editNoteText } from "./src/annotations/edit-words"
       export { createWriter } from "./src/core/writer"
       export * as history from "./src/core/history"
       export { edits, resetJournalForTest } from "./src/annotations/journal"
@@ -672,6 +673,210 @@ check("DW-19 a resized inline box becomes inline-block, or the length means noth
   }
   assert.equal(span.style.display, "inline-block")
   assert.equal(span.style.width, "120px")
+})
+
+// ── An absolutely positioned element ───────────────────────────────────────
+
+/*
+ * Its Position row shows and edits its own offsets, so a move changes those
+ * and leaves its transform as it was. It used to write `translate(...)` on top
+ * of offsets the row still read: the box moved and the row said `L 40  T 40`.
+ * jsdom has no computed style map, so which sides are set is read as Firefox
+ * reads it, from the inline value; `position-cases.mjs` covers the map.
+ */
+
+console.log("\nAn absolutely positioned element")
+
+/** What a release noted, as `property: from → to`, in the order it wrote them. */
+const changes = () => editor.edits().map((edit) => `${edit.property}: ${edit.from} → ${edit.to}`)
+
+check("DW-28 a drag of a box placed by left and top writes left and top, and no transform", () => {
+  const element = mount('<div class="badge" style="position: absolute; left: 40px; top: 40px; width: 100px; height: 50px">Badge</div>')
+  reset(selectionFor(element))
+  drag(element, [
+    [0, 0],
+    [24, 12],
+  ])
+  assert.equal(element.style.left, "64px")
+  assert.equal(element.style.top, "52px")
+  assert.equal(element.style.transform, "", "the move went into a transform the Position row does not read")
+  assert.deepEqual(changes(), ["left: 40px → 64px", "top: 40px → 52px"])
+  // The words a typed offset gets, so the row and the brief read as the field would.
+  assert.equal(editor.editNoteText(editor.edits()[0]), "Change the left offset to 64px (was 40px)")
+  assert.equal(history.undo(), "Move")
+  assert.equal(history.canUndo(), false)
+  assert.equal(element.style.left, "40px")
+  assert.equal(element.style.top, "40px")
+})
+
+check("DW-29 a box placed by its right side: right goes down as the box goes right", () => {
+  const element = mount('<div class="badge" style="position: absolute; right: -8px; top: -8px">New</div>')
+  reset(selectionFor(element))
+  drag(element, [
+    [0, 0],
+    [30, 0],
+  ])
+  assert.equal(element.style.right, "-38px")
+  assert.equal(element.style.left, "", "the box took a left offset it is not placed by")
+  assert.equal(element.style.transform, "")
+  // The axis the drag did not move is not written.
+  assert.deepEqual(changes(), ["right: -8px → -38px"])
+})
+
+check("DW-30 a box stretched by both sides moves both, so it keeps its size", () => {
+  const element = mount('<div class="overlay" style="position: absolute; left: 0px; right: 0px; top: 10px; height: 20px">Overlay</div>')
+  reset(selectionFor(element))
+  drag(element, [
+    [0, 0],
+    [20, 5],
+  ])
+  assert.equal(element.style.left, "20px")
+  assert.equal(element.style.right, "-20px")
+  assert.equal(element.style.top, "15px")
+  assert.equal(element.style.transform, "")
+})
+
+/**
+ * Runs `fn` with the element's `auto` insets read as Chrome reads them: the
+ * used pixels. jsdom reports `auto`, which no move could start from.
+ */
+function withUsedInsets(element, used, fn) {
+  const real = globalThis.getComputedStyle
+  globalThis.getComputedStyle = (node, pseudo) => {
+    const style = real(node, pseudo)
+    if (node !== element) return style
+    return new Proxy(style, {
+      get(target, key) {
+        if (key === "getPropertyValue") {
+          return (property) => {
+            const value = target.getPropertyValue(property)
+            return value === "auto" && used[property] ? used[property] : value
+          }
+        }
+        const value = Reflect.get(target, key)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+    })
+  }
+  try {
+    fn()
+  } finally {
+    globalThis.getComputedStyle = real
+  }
+}
+
+check("DW-31 a box with no offsets moves on the side its Position row shows, from its used value", () => {
+  // 40×20 in a 300×150 card, 16px from one side and 244px from the other.
+  for (const [offsetLeft, expected] of [
+    [16, ["left: 16px → 56px", "top: 12px → 22px"]],
+    [244, ["right: 16px → -24px", "top: 12px → 22px"]],
+  ]) {
+    const card = mount('<div class="card" style="position: relative"><div class="tag" style="position: absolute">Tag</div></div>')
+    const element = card.firstElementChild
+    for (const [key, value] of Object.entries({ offsetParent: card, offsetLeft, offsetTop: 12, offsetWidth: 40, offsetHeight: 20 })) {
+      Object.defineProperty(element, key, { configurable: true, value })
+    }
+    Object.defineProperty(card, "clientWidth", { configurable: true, value: 300 })
+    Object.defineProperty(card, "clientHeight", { configurable: true, value: 150 })
+    const used = { left: `${offsetLeft}px`, right: `${300 - offsetLeft - 40}px`, top: "12px", bottom: "118px" }
+    withUsedInsets(element, used, () => {
+      reset(selectionFor(element))
+      drag(element, [
+        [0, 0],
+        [40, 10],
+      ])
+    })
+    assert.deepEqual(changes(), expected)
+    assert.equal(element.style.transform, "")
+  }
+})
+
+check("DW-32 a rotated box keeps its transform and moves by its offsets", () => {
+  // A transform's own rotation: the translation a preview adds sits outside the turn.
+  const turned = mount('<div class="card" style="position: absolute; left: 10px; top: 20px; transform: matrix(0.98, 0.17, -0.17, 0.98, 0, 0)">Card</div>')
+  reset(selectionFor(turned))
+  drag(turned, [
+    [0, 0],
+    [40, 0],
+  ])
+  assert.equal(turned.style.transform, "matrix(0.98, 0.17, -0.17, 0.98, 0, 0)", "the rotation was rewritten")
+  assert.equal(turned.style.left, "50px")
+  assert.deepEqual(noted(), ["left"])
+})
+
+check("DW-33 relative, fixed and sticky boxes still move by translate, as a box in flow does", () => {
+  for (const position of ["relative", "fixed", "sticky"]) {
+    const element = mount(`<div class="card" style="position: ${position}; left: 10px; top: 4px">Card</div>`)
+    reset(selectionFor(element))
+    drag(element, [
+      [0, 0],
+      [30, 0],
+    ])
+    assert.equal(element.style.transform, "translate(30px, 0px)", position)
+    assert.equal(element.style.left, "10px", `${position}: an offset that is not its place was written`)
+    assert.deepEqual(noted(), ["transform"], position)
+  }
+})
+
+check("DW-34 a selection of an absolute box and a card in flow moves each its own way, as one step", () => {
+  const badge = mount('<div class="badge" style="position: absolute; left: 40px; top: 8px">New</div>')
+  const card = mount('<div class="card">Card</div>')
+  reset(selectionFor(badge), selectionFor(card))
+  drag(card, [
+    [0, 0],
+    [25, 0],
+  ])
+  assert.equal(badge.style.left, "65px")
+  assert.equal(badge.style.transform, "")
+  assert.equal(card.style.transform, "translate(25px, 0px)")
+  assert.deepEqual(noted().sort(), ["left", "transform"])
+  assert.equal(history.undo(), "Move")
+  assert.equal(history.canUndo(), false, "the drag took more than one step")
+  assert.equal(badge.style.left, "40px")
+  assert.equal(card.style.transform, "none")
+})
+
+check("DW-35 a west resize of an absolute box writes its width and its left offset, one step that undo takes back", () => {
+  const element = mount('<div class="panel" style="position: absolute; left: 40px; top: 10px; width: 100px; height: 50px">Panel</div>')
+  reset(selectionFor(element))
+  handle.dataset.handle = "w"
+  try {
+    drag(handle, [
+      [0, 0],
+      [-30, 0],
+    ])
+  } finally {
+    handle.dataset.handle = "se"
+  }
+  assert.equal(element.style.width, "130px")
+  assert.equal(element.style.left, "10px")
+  assert.equal(element.style.transform, "", "the origin's shift went into a transform")
+  assert.deepEqual(noted(), ["width", "left"])
+  assert.equal(history.undo(), "Resize")
+  assert.equal(history.canUndo(), false, "the resize took more than one step")
+  assert.equal(element.style.width, "100px")
+  assert.equal(element.style.left, "40px")
+})
+
+check("DW-36 a resize from the far side of a box placed by its end sides keeps those ends still", () => {
+  const element = mount('<div class="badge" style="position: absolute; right: 16px; bottom: 8px; width: 100px; height: 50px">New</div>')
+  reset(selectionFor(element))
+  handle.dataset.handle = "nw"
+  try {
+    fire(handle, "pointerdown", { clientX: 0, clientY: 0 })
+    fire(handle, "pointermove", { clientX: -30, clientY: -20 })
+    // Its right and bottom hold it as it grows; a shift on top moved them by the growth.
+    assert.equal(element.style.transform, "translate(0px, 0px)", "the preview shifted a box its end sides hold")
+    fire(handle, "pointerup", {})
+  } finally {
+    handle.dataset.handle = "se"
+  }
+  assert.equal(element.style.width, "130px")
+  assert.equal(element.style.height, "70px")
+  assert.equal(element.style.right, "16px")
+  assert.equal(element.style.bottom, "8px")
+  assert.equal(element.style.transform, "")
+  assert.deepEqual(noted(), ["width", "height"])
 })
 
 // ── The order of the release ───────────────────────────────────────────────

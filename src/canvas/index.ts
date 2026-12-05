@@ -26,7 +26,7 @@ import type { LayerElement } from "../core/types"
 import { cancelGestures } from "./gesture"
 import { installModifiers } from "./modifiers"
 import { dipHoverOutline, installSelectionFrame, releaseHoverDip } from "./selection"
-import { installTransform, onDragStart, translateBy } from "./transform"
+import { installTransform, moveWrites, onDragStart } from "./transform"
 import { installSnapping } from "./snapping"
 import { installSpacingHandles } from "./spacing-handles"
 import { installMarquee } from "./marquee"
@@ -279,11 +279,13 @@ export function installCanvas(context: EditorContext): void {
     if (!delta || state.selection.length === 0) return
     event.preventDefault()
     const step = event.shiftKey ? 10 : 1
-    // One batch, so nudging five cards is one undo step, as dragging them is.
+    // One batch, so nudging five cards is one undo step, as dragging them is,
+    // and each moves as a drag would move it: by its offsets when it is
+    // absolutely positioned, by its translate otherwise.
     writer.applyStylesBatch(
       state.selection.map((entry) => ({
         selection: entry,
-        writes: [{ property: "transform", value: translateBy(entry.element, delta[0] * step, delta[1] * step) }],
+        writes: moveWrites(entry.element, delta[0] * step, delta[1] * step),
       })),
       `Nudge ${step}px`
     )

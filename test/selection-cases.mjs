@@ -1028,6 +1028,65 @@ async function canvasCases(window) {
     $("card2").style.transform = ""
   })
 
+  /*
+   * An absolutely positioned element's Position row shows its offsets, so a
+   * nudge moves those, as a drag does (`drag-write-cases.mjs`): a translate
+   * on top left the row reading where the element had been.
+   */
+  check("a nudge moves an absolute box by its offsets and a box in flow by translate, in one step", () => {
+    reset()
+    history.resetHistory()
+    const badge = $("card2")
+    badge.setAttribute("style", "position: absolute; right: 12px; top: 8px")
+    try {
+      context.selectMany([$("card"), badge])
+      press({ key: "ArrowRight", cancelable: true })
+      assert.equal($("card").style.transform, "translate(1px, 0px)")
+      assert.equal(badge.style.right, "11px", "the box placed by its right side did not move right")
+      assert.equal(badge.style.transform, "", "the absolute box was moved by a transform its Position row does not read")
+      press({ key: "ArrowDown", shiftKey: true, cancelable: true })
+      assert.equal(badge.style.top, "18px")
+      assert.equal($("card").style.transform, "translate(1px, 10px)")
+      assert.equal(history.undo(), "Nudge 10px")
+      assert.equal(history.undo(), "Nudge 1px")
+      assert.equal(history.canUndo(), false, "a nudge took one step per element")
+      assert.equal(badge.style.right, "12px")
+      assert.equal(badge.style.top, "8px")
+    } finally {
+      badge.removeAttribute("style")
+      $("card").style.transform = ""
+    }
+  })
+
+  check("a held arrow on a box whose left is mid-tween steps from the offset the last nudge wrote", () => {
+    reset()
+    history.resetHistory()
+    const badge = $("card2")
+    badge.setAttribute("style", "position: absolute; left: 40px; top: 8px; transition: left .2s")
+    // What a browser reports while `transition: left` runs: a value between
+    // the old offset and the new one. Stepping from it lost most presses.
+    const real = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (node, pseudo) => {
+      const style = real(node, pseudo)
+      if (node !== badge) return style
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === "getPropertyValue") return (property) => (property === "left" ? "40.2px" : target.getPropertyValue(property))
+          const value = Reflect.get(target, key)
+          return typeof value === "function" ? value.bind(target) : value
+        },
+      })
+    }
+    try {
+      context.selectMany([badge])
+      for (let count = 0; count < 3; count += 1) press({ key: "ArrowRight", cancelable: true })
+      assert.equal(badge.style.left, "43px", "a press stepped from the tween's value, not from the one it wrote")
+    } finally {
+      globalThis.getComputedStyle = real
+      badge.removeAttribute("style")
+    }
+  })
+
   check("the canvas keys are commands too: select.parent and select.child run without a key", () => {
     reset()
     pointer($("title"), { metaKey: true })
