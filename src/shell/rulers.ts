@@ -37,6 +37,7 @@ import { readJsonPref, readPref, writeJsonPref, writePref } from "../core/prefs"
 import { editorStandDownChanged, selectionOwnsInput } from "../core/store"
 import { tip } from "../core/tooltip"
 import { tokens } from "../core/tokens"
+import { onAnnotationsChange } from "../annotations/store"
 import { routeOf } from "../board/pages"
 import { trackPointer } from "../canvas/gesture"
 import { onSelectionBounds, type SelectionBounds } from "../canvas/selection"
@@ -144,17 +145,24 @@ export function installRulers(context: EditorContext): void {
   const save = () => writeJsonPref(key(), guides)
   /** Only when the list empties or fills: a paint runs on every scroll frame. */
   let cornerAny: boolean | null = null
-  /** Each page keeps its own list; a route change is noticed at the next paint. */
+  /**
+   * Each page keeps its own list. A router's `pushState` fires no event, so
+   * the route is read again wherever the guides are read, and at the notes'
+   * page poll (`followPage` announces the move); a change repaints.
+   */
   const follow = () => {
     const now = routeOf(window.location)
     if (now === route) return
     route = now
     guides = readJsonPref(key(), parseGuides) ?? []
+    schedule()
   }
+  onAnnotationsChange(follow)
 
   shownGuides = () => {
     const lines = { x: [] as number[], y: [] as number[] }
     if (!shown()) return lines
+    follow()
     const { left } = appInsets()
     for (const guide of guides) {
       lines[guide.axis].push(guide.axis === "y" ? guide.at - window.scrollY + THICK : guide.at - window.scrollX + left)
