@@ -1056,5 +1056,39 @@ await check("a shared MCP address shows the switch on and locked, and a press se
   }
 })
 
+await check("the MCP address toast offers Copy prompt, which copies a connect-and-loop sentence with the live address", async () => {
+  const written = []
+  const saved = Object.getOwnPropertyDescriptor(window.navigator, "clipboard")
+  Object.defineProperty(window.navigator, "clipboard", {
+    value: { writeText: (text) => (written.push(text), Promise.resolve()) },
+    configurable: true,
+  })
+  try {
+    reset()
+    await settle()
+    const copy = tab.node.querySelector('button[title="Copy MCP address"]')
+    assert.ok(copy, "no MCP address Copy")
+    copy.dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
+    await settle()
+    assert.deepEqual(written, [AGENT_ATTACHED.url], "the address Copy no longer copies the bare address")
+    const [message, kind, action] = toasts.at(-1)
+    assert.equal(message.title, "Copied the MCP address")
+    assert.equal(kind, "info")
+    assert.equal(action?.label, "Copy prompt")
+    action.onClick()
+    await settle()
+    assert.equal(
+      written.at(-1),
+      `Connect to DesignLayer: add ${AGENT_ATTACHED.url} as a remote (HTTP) MCP server named designlayer, then call wait_for_change and work each change it returns until I say stop.`
+    )
+    assert.deepEqual(toasts.at(-1)[0], { title: "Copied the prompt", description: "Paste it into your agent’s chat." })
+    // The tool the sentence names is one the server lists.
+    const server = await import("node:fs").then((fs) => fs.readFileSync(new URL("../server/mcp.mjs", import.meta.url), "utf8"))
+    assert.ok(server.includes('name: "wait_for_change"'), "the prompt names a tool the MCP server does not have")
+  } finally {
+    Object.defineProperty(window.navigator, "clipboard", saved)
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
