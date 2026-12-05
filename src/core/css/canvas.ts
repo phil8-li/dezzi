@@ -1,6 +1,7 @@
 /** Canvas chrome: outlines, handles, guides, badges, marquee. */
 
 import { tokens as t, accentFillText } from "../tokens"
+import { FOCUS_INSET } from "./panels"
 
 /**
  * The head start the panels take before they begin leaving, transcribed rather
@@ -35,6 +36,7 @@ export const canvasCss = `/* ---------- canvas chrome ---------- */
 .de-rulers { position: fixed; inset: 0; pointer-events: none; }
 .de-ruler, .de-ruler-corner { position: absolute; display: block; pointer-events: auto; background: ${t.color.bg}; }
 .de-ruler-corner { border: 0; box-shadow: inset -1px -1px ${t.color.border}; }
+.de-ruler-corner:focus-visible { ${FOCUS_INSET} }
 /* A guide is its 1px line inside an 8px grab strip, the line on a whole pixel. */
 .de-ruler-guide { position: absolute; box-sizing: border-box; background: ${t.color.guide} content-box; pointer-events: none; }
 .de-rulers[data-live] .de-ruler-guide { pointer-events: auto; }

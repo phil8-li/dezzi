@@ -410,7 +410,7 @@ check("every spacing value in the shipped stylesheet is on the kit's scale", () 
    * `space["3xs"]` and `space["2xs"]`.
    */
   const DERIVED = new Set([
-    "gap: clamp(2px, round(down, (100vw - var(--de-bar-left) - var(--de-bar-right) - 352px) / 9, 1px), 4px)",
+    "gap: clamp(2px, round(down, (100vw - var(--de-bar-left) - var(--de-bar-right) - var(--de-top, 0px) - 352px) / 9, 1px), 4px)",
   ])
   /*
    * A concentric container's padding, which is the same exemption arrived at a
