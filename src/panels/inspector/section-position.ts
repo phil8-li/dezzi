@@ -29,11 +29,12 @@
  * mirrored, and images and vectors, which are turned as objects.
  */
 
-import { anchoredSide, el, round, type Inset } from "../../core/dom"
+import { anchoredSide, el, heldByWindow, insetSet, round, type Inset } from "../../core/dom"
 import { icon, type IconName } from "../../core/icons"
 import { tokens } from "../../core/tokens"
 import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
 import type { Selection } from "../../core/types"
+import { appInsets } from "../../shell/insets"
 import { layerKindOf } from "../layers"
 import { actionGroup, numberField, propRow, section, trailingToggle } from "./field"
 import {
@@ -216,6 +217,18 @@ const SIDE_WORDS: Record<Inset, { letter: string; title: string }> = {
 }
 
 /**
+ * An offset as the page has it. An element the window holds, at its static
+ * position, counts the root's padding, which is the editor's inset on that
+ * side, so the inset comes off; a typed value is written as typed, the page's
+ * own number. A side the page sets is its own number already.
+ */
+function pageOffset(element: Element, style: CSSStyleDeclaration, side: Inset): number {
+  const used = Number.parseFloat(style.getPropertyValue(side)) || 0
+  if ((side !== "left" && side !== "top") || insetSet(element, side) || !heldByWindow(element)) return used
+  return used - appInsets()[side]
+}
+
+/**
  * The Position row, for an absolutely positioned element only: its own two
  * insets, horizontal first, on the sides `anchoredSide` reads, which a canvas
  * move writes too. `relative` and `sticky` insets are nudges and
@@ -231,7 +244,7 @@ function offsetsRow(context: SectionContext, picked: Selection[]): HTMLElement |
 
   const { commit, preview } = sectionWriters(context)
   const field = (side: Inset) => {
-    const values = styles.map((style) => Math.round(Number.parseFloat(style.getPropertyValue(side)) || 0))
+    const values = styles.map((style, index) => Math.round(pageOffset(picked[index].element, style, side)))
     const words = SIDE_WORDS[side]
     return numberField({
       id: `position.${side}`,
