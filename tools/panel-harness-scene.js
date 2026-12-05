@@ -795,7 +795,8 @@ function buildBridge(nodes) {
   const plan = {
     simplifyCard: ["article", 30], simplifyBadge: ["span", 31], simplifyTitle: ["h3", 32],
     simplifyText: ["p", 33], simplifyStack: ["div", 34], simplifyPrimary: ["button", 35],
-    simplifySecondary: ["button", 38],
+    simplifySecondary: ["button", 38], simplifyIcon: ["svg", 39], simplifyFoot: ["div", 40],
+    simplifyNote: ["span", 41],
   }
   for (const [key, [tagName, line]] of Object.entries(plan)) {
     if (!nodes[key]) continue
@@ -958,6 +959,10 @@ export function mount(options = {}) {
    * one card. A paragraph in normal flow, a flex row of two buttons, and an
    * absolutely positioned badge pinned to the card's top right corner. Shoot
    * with `--states=simplifyText,simplifyStack,simplifyBadge --tab=Design`.
+   * Two more for the readings a review caught: a `display: block` icon in the
+   * card (W reads Hug, not Fill) and a note in a flex row left at
+   * `align-items: normal` (no vertical align cell pressed while it stretches):
+   * `--states=simplifyIcon,simplifyNote`.
    */
   if (options.scene === "simplify") {
     const add = (tag, style, text) => {
@@ -974,7 +979,14 @@ export function mount(options = {}) {
     const primary = add("button", "padding:6px 12px;border:0;border-radius:8px;background:#2f56c4;color:#ffffff;font:inherit", "Start trial")
     const secondary = add("button", "padding:6px 12px;border:0;border-radius:8px;background:#ffffff;color:#0c1014;font:inherit", "Compare plans")
     stack.append(primary, secondary)
-    article.append(badge, title, text, stack)
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    for (const [name, value] of [["viewBox", "0 0 24 24"], ["width", "24"], ["height", "24"]]) icon.setAttribute(name, value)
+    icon.setAttribute("style", "display:block;margin-top:16px;color:#2f56c4")
+    icon.innerHTML = '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>'
+    const foot = add("div", "display:flex;gap:8px;margin-top:8px;font-size:12px;color:#5f6670")
+    const note = add("span", "", "Billed yearly")
+    foot.append(note, add("span", "", "Cancel any time"))
+    article.append(badge, title, text, stack, icon, foot)
     fixture.root.append(article)
     Object.assign(fixture, {
       simplifyCard: article,
@@ -984,6 +996,9 @@ export function mount(options = {}) {
       simplifyStack: stack,
       simplifyPrimary: primary,
       simplifySecondary: secondary,
+      simplifyIcon: icon,
+      simplifyFoot: foot,
+      simplifyNote: note,
     })
   }
 
