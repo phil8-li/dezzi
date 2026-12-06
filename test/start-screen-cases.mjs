@@ -4751,7 +4751,8 @@ await check("the swatches are one radio group: named for their colors, one check
     assert.equal(root.getAttribute("data-de-accent"), "red")
     assert.equal(root.style.getPropertyValue("--de-av-k400"), "#ff4d3d")
     assert.equal($("appearance-name").textContent, "Red")
-    assert.equal(face.getAttribute("data-emotion"), "happy", "the avatar was not glad")
+    // An arrow is a keyboard action: the avatar does not hop at each press along the row.
+    assert.equal(face.getAttribute("data-emotion"), "idle", "the avatar moved on a keyboard pick")
     assert.deepEqual(dom.requests.filter((request) => request.path === "/api/appearance").map((request) => request.body), [{ accent: "red" }])
 
     // Left from the first wraps to the last, Up goes back, and a click picks.
@@ -4760,9 +4761,11 @@ await check("the swatches are one radio group: named for their colors, one check
     await settle()
     assert.deepEqual(checked(), ["pink"])
     assert.equal(dom.window.document.activeElement, swatches()[7])
+    assert.equal(face.getAttribute("data-emotion"), "idle", "the avatar moved on a keyboard pick")
     swatches()[0].click()
     await settle()
     assert.deepEqual(checked(), ["indigo"])
+    assert.equal(face.getAttribute("data-emotion"), "happy", "the avatar was not glad at a pointer pick")
     assert.equal(root.hasAttribute("data-de-accent"), false, "the default kept an attribute")
     assert.equal(root.style.getPropertyValue("--de-av-k400"), "#4a5df9")
     // Another key does nothing to the choice.
@@ -4788,6 +4791,8 @@ await check("a pick the store refuses goes back to the stored color and the toas
     assert.equal($("appearance-name").textContent, "Indigo")
     assert.equal(dom.window.document.activeElement, swatches()[0], "focus stayed on a swatch that is not chosen")
     assert.equal($("toast").querySelector(".toast-text").textContent, "Could not save the accent color. Try again.")
+    // Happy means it worked: the avatar does not smile beside the refusal.
+    assert.equal($("accent-avatar").getAttribute("data-emotion"), "idle", "the avatar kept cheering a refused pick")
   } finally {
     dom.window.close()
   }
