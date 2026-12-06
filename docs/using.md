@@ -180,6 +180,20 @@ The editor works as it does on any host. The Code tab shows HTML, and each note
 names the `class` attribute. No component names are known, because no framework
 renders the page.
 
+### Accent color
+
+DesignLayer's color is a setting. On the start screen, open **Appearance** and
+pick a swatch in the **Accent color** row: Indigo (the default), Red, Orange,
+Yellow, Green, Teal, Violet or Pink. The choice is kept on this machine, and
+every editor, the start screen and the Mac app follow it at once: selection,
+focus rings, the active tool, and the avatar.
+
+The avatar is DesignLayer's mascot, a small furry pointer with two eyes. In
+Inspect mode the pointer over your page is the avatar; in Notes mode it turns
+into a speech bubble, because a click there takes a note. It also shows up
+where DesignLayer works or waits for you, such as the launch, the waiting
+screen and the hidden editor's button.
+
 ## Getting the editor out of the way
 
 **⌘. — Ctrl+. on Windows and Linux**, the same key Figma uses, and the collapse
