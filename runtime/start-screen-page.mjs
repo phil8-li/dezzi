@@ -16,7 +16,15 @@
 
 import fs from "node:fs"
 
-import { startScreenStyle } from "./start-screen-style.mjs"
+import {
+  ACCENT_COLORS,
+  DEFAULT_ACCENT,
+  accentHex,
+  avatar,
+  avatarToneDeclarations,
+  isAccentId,
+  startScreenStyle,
+} from "./start-screen-style.mjs"
 
 /**
  * The tab icon, inline for the same reason as the style: the page fetches
@@ -30,7 +38,21 @@ const SLOW_MS = 90_000
 /** Long enough that a path is typed rather than spelled, short enough to feel live. */
 const TYPING_MS = 300
 
+/*
+ * The eight accents as the script needs them: the id, the name a swatch and
+ * the Appearance header say, and the avatar's tones as declarations for
+ * `<html>`'s style. Hex and names only, so the JSON holds no backslash or
+ * backtick for the template literal below to eat.
+ */
+const ACCENTS = ACCENT_COLORS.map(({ id, name, hex }) => ({ id, name, tones: avatarToneDeclarations(hex) }))
+
+/** The accent the page renders in: a stored id it knows, else the default. */
+export function pageAccent(stored) {
+  return isAccentId(stored) ? stored : DEFAULT_ACCENT
+}
+
 const CLIENT = `
+${avatar.avatarClientJs()}
 const $ = (id) => document.getElementById(id)
 const el = {
   form: $("form"), url: $("url"),
@@ -49,6 +71,9 @@ const el = {
   agentsSection: $("agents-section"), agentsToggle: $("agents-toggle"), agentsCount: $("agents-count"),
   agentsBody: $("agents-body"), agents: $("agents"), agentsError: $("agents-error"), agentsNotes: $("agents-notes"),
   agentsStatus: $("agents-status"),
+  appearanceSection: $("appearance-section"), appearanceToggle: $("appearance-toggle"),
+  appearanceName: $("appearance-name"), appearanceBody: $("appearance-body"),
+  accentAvatar: $("accent-avatar"), swatches: $("swatches"), waitingAvatar: $("waiting-avatar"),
   menu: $("row-menu"), toast: $("toast"),
 }
 
@@ -136,6 +161,10 @@ function setFace(next) {
   el.current.hidden = next !== "card"
   el.waiting.hidden = next !== "waiting" && next !== "lost"
   el.progress.classList.toggle("progress--stalled", next === "lost")
+  // The avatar thinks while the page waits and looks worried once contact is
+  // lost; off the wait it rests, so no loop runs behind a hidden face.
+  deAvatar.set(el.waitingAvatar, next === "lost" ? "oops" : next === "waiting" ? "think" : "idle")
+  el.appearanceSection.hidden = next !== "chooser"
   paintAgentsSection()
 }
 
@@ -1330,6 +1359,124 @@ window.addEventListener("message", (event) => {
   if (data.type === "designlayer-desk:toast") deskToast(data)
   else refreshSoon(true)
 })
+
+/*
+ * APPEARANCE: the accent color, the one setting the product has. The server
+ * renders the page in the stored accent (\`data-de-accent\` on \`<html>\`,
+ * absent for the default, and the avatar's tones in its style), and the
+ * stylesheet holds every accent's roles, so a pick re-colors the page by
+ * changing that attribute and that style. A disclosure built as Agents is:
+ * closed on arrival, open or closed for the session, the color's name where
+ * Agents has its count.
+ *
+ * A pick shows at once and is stored by POST /api/appearance. When the store
+ * refuses, the page goes back to the stored color and the toast says why, as
+ * a refused archive does. Inside the Mac app the desk is told after the store
+ * took it (designlayer-desk:accent), and it re-colors itself and every other
+ * frame; when another window changed it, the desk tells this page the same
+ * way, and the page applies it without storing or telling anyone.
+ */
+const ACCENTS = ${JSON.stringify(ACCENTS)}
+const DEFAULT_ACCENT = ${JSON.stringify(DEFAULT_ACCENT)}
+const APPEARANCE_OPEN = "designlayer.start.appearance-open"
+const accentOf = (id) => ACCENTS.find((entry) => entry.id === id)
+// What the store holds, as far as this page knows; a refused pick returns here.
+let storedAccent = accentOf(document.documentElement.dataset.deAccent) ? document.documentElement.dataset.deAccent : DEFAULT_ACCENT
+let shownAccent = storedAccent
+// Which pick is the latest: an older answer neither tells the desk nor undoes a newer pick.
+let accentAsk = 0
+const swatchList = () => [...el.swatches.querySelectorAll(".swatch")]
+
+function applyAccent(id) {
+  const accent = accentOf(id)
+  if (!accent) return
+  shownAccent = id
+  const root = document.documentElement
+  if (id === DEFAULT_ACCENT) root.removeAttribute("data-de-accent")
+  else root.setAttribute("data-de-accent", id)
+  for (const declaration of accent.tones.split(";")) {
+    const at = declaration.indexOf(":")
+    root.style.setProperty(declaration.slice(0, at), declaration.slice(at + 1))
+  }
+  el.appearanceName.textContent = accent.name
+  // One tab stop, on the chosen swatch, as a native radio group has.
+  for (const swatch of swatchList()) {
+    const chosen = swatch.dataset.accent === id
+    swatch.setAttribute("aria-checked", String(chosen))
+    swatch.tabIndex = chosen ? 0 : -1
+  }
+}
+
+async function pickAccent(id) {
+  if (!accentOf(id) || id === shownAccent) return
+  applyAccent(id)
+  deAvatar.play(el.accentAvatar, "happy")
+  const ask = ++accentAsk
+  const data = await post("/api/appearance", { accent: id })
+  if (data.error) {
+    if (ask !== accentAsk) return
+    const hadFocus = el.swatches.contains(document.activeElement)
+    applyAccent(storedAccent)
+    if (hadFocus) el.swatches.querySelector('[aria-checked="true"]').focus()
+    showToast(data.error)
+    return
+  }
+  storedAccent = data.accent || id
+  if (ask !== accentAsk) return
+  // The store's last write is this pick, so the page and the desk show it,
+  // also when the desk spoke for another window while the answer was out.
+  applyAccent(storedAccent)
+  const desk = deskOrigin()
+  if (desk) window.parent.postMessage({ type: "designlayer-desk:accent", accent: storedAccent }, desk)
+}
+
+el.swatches.addEventListener("click", (event) => {
+  const swatch = event.target.closest(".swatch")
+  if (swatch) pickAccent(swatch.dataset.accent)
+})
+// Arrows move and select, wrapping, as a native radio group does.
+el.swatches.addEventListener("keydown", (event) => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+  if (!step) return
+  event.preventDefault()
+  const list = swatchList()
+  const from = list.indexOf(event.target.closest(".swatch"))
+  const next = list[(from + step + list.length) % list.length]
+  next.focus()
+  pickAccent(next.dataset.accent)
+})
+
+function appearanceOpen() {
+  try {
+    return sessionStorage.getItem(APPEARANCE_OPEN) === "1"
+  } catch {
+    return false
+  }
+}
+function showAppearance(open) {
+  el.appearanceBody.hidden = !open
+  el.appearanceToggle.setAttribute("aria-expanded", String(open))
+}
+el.appearanceToggle.addEventListener("click", () => {
+  const open = el.appearanceBody.hidden
+  try {
+    sessionStorage.setItem(APPEARANCE_OPEN, open ? "1" : "0")
+  } catch {
+    /* a closed section next time is all this costs */
+  }
+  showAppearance(open)
+})
+showAppearance(appearanceOpen())
+applyAccent(storedAccent)
+
+window.addEventListener("message", (event) => {
+  const data = event.data
+  if (!data || data.type !== "designlayer-desk:accent") return
+  if (!IN_DESK || event.origin !== deskOrigin() || !accentOf(data.accent)) return
+  storedAccent = data.accent
+  applyAccent(data.accent)
+})
+
 window.addEventListener("focus", () => refreshSoon(false))
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refreshSoon(false)
@@ -2379,9 +2526,25 @@ boot()
 refreshAgents()
 `
 
-export function startScreenPage() {
+/** A live avatar with an id the script finds it by; \`extra\` adds attributes to its root. */
+function liveAvatar(id, size, emotion, extra = "") {
+  return avatar.avatarSvg({ form: "point", size, emotion, id }).replace("<svg ", `<svg id="${id}" ${extra}`)
+}
+
+/*
+ * The page in the person's accent from its first paint: the attribute and the
+ * avatar's tones are on \`<html>\` before the stylesheet applies, so nothing
+ * flashes indigo. \`accent\` is the stored id; an unknown one is the default.
+ */
+export function startScreenPage({ accent } = {}) {
+  const chosen = pageAccent(accent)
+  const swatches = ACCENT_COLORS.map(({ id, name }) => {
+    const checked = id === chosen
+    return `<button type="button" class="swatch" role="radio" data-accent="${id}" aria-label="${name}" aria-checked="${checked}" tabindex="${checked ? 0 : -1}" style="--swatch: ${accentHex(id)}"></button>`
+  }).join("\n        ")
+  const chosenName = ACCENT_COLORS.find(({ id }) => id === chosen).name
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${chosen === DEFAULT_ACCENT ? "" : ` data-de-accent="${chosen}"`} style="${avatarToneDeclarations(accentHex(chosen))}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2548,6 +2711,26 @@ export function startScreenPage() {
     </div>
   </div>
 
+  <!--
+    The accent color, the product's one setting; see \`pickAccent\`. Built as
+    Agents is, after it, and closed on arrival. The avatar at the row's start
+    wears the color and is glad once when a color is picked.
+  -->
+  <div class="section" id="appearance-section">
+    <button type="button" class="disclosure" id="appearance-toggle" aria-expanded="false" aria-controls="appearance-body">
+      <span class="disclosure-caret" aria-hidden="true"></span>Appearance <span class="disclosure-count" id="appearance-name">${chosenName}</span>
+    </button>
+    <div class="appearance-body" id="appearance-body" hidden>
+      <div class="accent-row">
+        ${liveAvatar("accent-avatar", 28, "idle", "data-blink ")}
+        <span class="label" id="accent-label">Accent color</span>
+        <div class="swatches" id="swatches" role="radiogroup" aria-labelledby="accent-label">
+        ${swatches}
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="waiting" id="waiting" hidden>
     <!--
       A heading, and focusable, because the form that held focus is hidden the
@@ -2563,9 +2746,9 @@ export function startScreenPage() {
       actually reads the sentence is the \`focus()\` in \`waitForEditor\`, which is
       also what rescues the keyboard.
     -->
-    <h2 class="progress" id="progress" tabindex="-1">
-      <span class="pulse" aria-hidden="true"></span><span id="progress-text"></span>
-    </h2>
+    <!-- The avatar waits with the person: thinking, or worried once contact is lost (\`setFace\`). -->
+    <div class="waiting-avatar">${liveAvatar("waiting-avatar", 40, "think")}</div>
+    <h2 class="progress" id="progress" tabindex="-1"><span id="progress-text"></span></h2>
     <p class="note" id="waiting-note">A first compile can take a minute. Progress shows in your terminal.</p>
     <!--
       Back stops the waiting and Stop stops the editor. They were one "Cancel"
