@@ -843,7 +843,9 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   min-height: var(--control-height);
 }
 .accent-row > .de-avatar { flex: none; }
-.swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+/* The label grows, so on one line the swatches end the row; wrapped, they start on the text axis. */
+.accent-row > .label { flex: 1 0 auto; }
+.swatches { display: flex; flex-wrap: wrap; gap: 4px; }
 .swatch {
   flex: none;
   width: 28px;

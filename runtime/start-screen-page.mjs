@@ -1407,14 +1407,19 @@ function applyAccent(id) {
   }
 }
 
-async function pickAccent(id) {
+// A pointer pick cheers once. An arrow pick re-colors without it: the avatar
+// never moves on a keyboard action, and arrowing along the row to compare
+// colors would make it hop at every press (DESIGN.md, Avatar, Motion).
+async function pickAccent(id, { cheer = true } = {}) {
   if (!accentOf(id) || id === shownAccent) return
   applyAccent(id)
-  deAvatar.play(el.accentAvatar, "happy")
+  if (cheer) deAvatar.play(el.accentAvatar, "happy")
   const ask = ++accentAsk
   const data = await post("/api/appearance", { accent: id })
   if (data.error) {
     if (ask !== accentAsk) return
+    // It did not work, so the avatar stops cheering beside the toast.
+    deAvatar.set(el.accentAvatar, "idle")
     const hadFocus = el.swatches.contains(document.activeElement)
     applyAccent(storedAccent)
     if (hadFocus) el.swatches.querySelector('[aria-checked="true"]').focus()
@@ -1443,7 +1448,7 @@ el.swatches.addEventListener("keydown", (event) => {
   const from = list.indexOf(event.target.closest(".swatch"))
   const next = list[(from + step + list.length) % list.length]
   next.focus()
-  pickAccent(next.dataset.accent)
+  pickAccent(next.dataset.accent, { cheer: false })
 })
 
 function appearanceOpen() {
