@@ -60,7 +60,7 @@ browser tab before you say it works.
 | `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `designlayer` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
-| `tools/` | generators (`build-icons`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
+| `tools/` | generators (`build-icons`, `build-avatar`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
 | `desktop/mac/` | the Mac Dock app (LaunchAgent + Chrome web app, or the optional Electron window: `electron-app.mjs`, `electron-shell.mjs`) |
 | `launch/` | double-click launcher for a remote dev box |
 | `docs/` | user documentation |
@@ -77,8 +77,10 @@ File list (`src/` by folder): [docs/architecture.md](docs/architecture.md#layout
   Large media belongs in phil8-li/design-layer-landing-page;
   `test/updater-cases.mjs` fails on an LFS path.
 - **Generated files:** `src/core/icons.ts` (from `tools/build-icons.mjs`), the
-  Sonner CSS (`tools/build-sonner-css.mjs`) and `THIRD_PARTY_NOTICES.md`
-  (`tools/build-notices.mjs`). Edit the generator, re-run it, and let
+  app and tab icons `desktop/mac/icons/app-icon.svg` and `runtime/favicon.svg`
+  (from `tools/build-avatar.mjs`; `desktop/mac/make-icons.mjs` then renders the
+  PNGs and `mark.svg`), the Sonner CSS (`tools/build-sonner-css.mjs`) and
+  `THIRD_PARTY_NOTICES.md` (`tools/build-notices.mjs`). Edit the generator, re-run it, and let
   `npm run verify` confirm.
 - **New dependencies** must be MIT, ISC, BSD, Apache-2.0 or similar. No GPL,
   AGPL, PolyForm, or unlicensed code. Run `node tools/build-notices.mjs` after
