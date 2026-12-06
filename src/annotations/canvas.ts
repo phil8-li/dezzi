@@ -36,6 +36,7 @@ import {
   updateSettings,
 } from "./store"
 import { pinNote, restoreAfterReload, rewriteNote } from "./actions"
+import { clearComposerAfterImages, mountComposerAvatar, type ComposerAvatar } from "./composer-avatar"
 import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
 import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
@@ -854,12 +855,16 @@ export function installAnnotations(context: EditorContext): void {
       holdOpen = null
     }
 
+    /** Whether the card is closing on a saved note: the avatar answers it. */
+    let saved = false
     const close = (): void => {
       releaseHold()
       stopHint()
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
-      if (composer) playExit(composer)
+      const leaving = composer
+      if (leaving && face) face.close(saved, () => playExit(leaving), layer)
+      else if (leaving) playExit(leaving)
       composer?.remove()
       composer = null
       dismiss = () => {}
@@ -875,6 +880,7 @@ export function installAnnotations(context: EditorContext): void {
       // same thing as cancelling — and a pin with nothing to say would be one
       // more marker on the page that an agent has to be told to ignore.
       if (comment) commit(comment)
+      saved = Boolean(comment)
       close()
       return Boolean(comment)
     }
@@ -927,7 +933,10 @@ export function installAnnotations(context: EditorContext): void {
 
     text.addEventListener("input", () => {
       grow()
-      if (card) settle(card)
+      if (card) {
+        settle(card)
+        face?.seat()
+      }
     })
 
     /*
@@ -988,6 +997,8 @@ export function installAnnotations(context: EditorContext): void {
     card.addEventListener("mouseup", (event) => Event.prototype.stopPropagation.call(event))
 
     composer = card
+    // Before the field takes focus: the avatar glances at it as it does.
+    const face: ComposerAvatar | null = mountComposerAvatar(card, text)
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
     // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`
@@ -1005,6 +1016,7 @@ export function installAnnotations(context: EditorContext): void {
     if (window.parent !== window && !document.hasFocus()) window.focus()
     text.focus({ preventScroll: true })
     position()
+    face.seat()
 
     // `pointerup` opens this card before the same gesture's `mouseup`/`click`
     // fires. With page clicks unblocked, clicking a `<label>` or button can
@@ -1033,6 +1045,7 @@ export function installAnnotations(context: EditorContext): void {
     return (box: Box) => {
       if (composer !== card) return
       place(card, box, false)()
+      face.seat()
       if (!card.contains(document.activeElement)) text.focus({ preventScroll: true })
     }
   }
@@ -2085,6 +2098,9 @@ export function installAnnotations(context: EditorContext): void {
   const leave = (): void => {
     showing = false
     dismiss()
+    // A save's after-image is the mode answering a note; with the mode gone
+    // it would be one more statement that a click will annotate.
+    clearComposerAfterImages()
     outline?.remove()
     outline = null
     hovered = null
@@ -2447,6 +2463,7 @@ export function installAnnotations(context: EditorContext): void {
   let pagePath = window.location.pathname
   const onRoute = (): void => {
     pagePath = window.location.pathname
+    clearComposerAfterImages()
     followPage()
     attempted.clear()
     routeAt = performance.now()
@@ -2526,6 +2543,7 @@ export function installAnnotations(context: EditorContext): void {
   function teardown(): void {
     disarmJudge()
     dismiss()
+    clearComposerAfterImages()
     unsubscribe()
     stopNotes()
     stopEdits()

@@ -37,6 +37,10 @@ export const shellCss =
   // Early, and never later: every surface below draws glyphs, and this only
   // ever toggles `display` on a `<g>` nothing else in the sheet selects.
   iconsCss +
+  // The avatar's own sheet, once: every live avatar in the chrome (the note
+  // composer, the empty Changes tab) reads its rig and poses from here. Its
+  // classes are all `de-av`-prefixed, so its place in the order is free.
+  avatarCss() +
   toolbarCss +
   panelsCss +
   // After `panels`, because the tab host re-lays out `.de-panel-body` for the

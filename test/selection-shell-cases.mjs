@@ -1699,5 +1699,120 @@ await check("reduced motion keeps the crossfade and drops the travel", () => {
   assert.match(block[0], /transform: none !important/)
 })
 
+/*
+ * The cursor over the app is the avatar (moments 7 and 8). jsdom applies no
+ * `cursor`, so these hold the parts the editor owns: the two mode classes, the
+ * pressed attribute, and the rules the cursor sheet writes. The computed
+ * cursor is measured in Chromium by `.local/avatar/tmp/editor/cursor-e2e.mjs`.
+ */
+await check("Notes mode puts designlayer-annotating on <html> beside designlayer-inspecting", () => {
+  const html = window.document.documentElement
+  try {
+    editorModule.setState({ chromeHidden: false, canvasView: false })
+    editorModule.setMode("inspecting")
+    assert.equal(html.classList.contains("designlayer-inspecting"), true)
+    assert.equal(html.classList.contains("designlayer-annotating"), false, "Inspect carries the Notes class")
+    editorModule.setMode("annotating")
+    assert.equal(html.classList.contains("designlayer-inspecting"), true)
+    assert.equal(html.classList.contains("designlayer-annotating"), true, "Notes mode has no class of its own")
+    editorModule.setState({ chromeHidden: true })
+    assert.equal(html.classList.contains("designlayer-annotating"), false, "a hidden editor kept the Notes class")
+    assert.equal(html.classList.contains("designlayer-inspecting"), false)
+    editorModule.setState({ chromeHidden: false })
+    assert.equal(html.classList.contains("designlayer-annotating"), true)
+    editorModule.setState({ canvasView: true })
+    assert.equal(html.classList.contains("designlayer-annotating"), false, "canvas view kept the Notes class")
+    editorModule.setState({ canvasView: false })
+    editorModule.setMode("interactive")
+    assert.equal(html.classList.contains("designlayer-annotating"), false, "interactive mode kept the Notes class")
+    assert.equal(html.classList.contains("designlayer-inspecting"), false)
+  } finally {
+    editorModule.setState({ chromeHidden: false, canvasView: false })
+    editorModule.setMode("inspecting")
+  }
+})
+
+await check("a press on the page shows the pressed frame until release, cancel or blur", () => {
+  const html = window.document.documentElement
+  const page = window.document.createElement("a")
+  page.href = "#"
+  window.document.body.append(page)
+  const press = (type, target = page, init = {}) =>
+    target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, ...init }))
+  const down = () => html.hasAttribute("data-de-pointer-down")
+  try {
+    editorModule.setMode("inspecting")
+    press("pointerdown", page, { buttons: 1 })
+    assert.equal(down(), true, "a press on the page did not shut the avatar's eyes")
+    press("pointerup")
+    assert.equal(down(), false, "the release kept the pressed frame")
+    press("pointerdown", page, { buttons: 1 })
+    press("pointercancel")
+    assert.equal(down(), false, "a cancelled press kept the pressed frame")
+    press("pointerdown", page, { buttons: 1 })
+    window.dispatchEvent(new window.Event("blur"))
+    assert.equal(down(), false, "losing the window kept the pressed frame")
+    // A release outside the window: the next move with no button opens the eyes.
+    press("pointerdown", page, { buttons: 1 })
+    press("pointermove", page, { buttons: 0 })
+    assert.equal(down(), false, "a move with no button down kept the pressed frame")
+    // Notes mode, a stroke included: the same attribute.
+    editorModule.setMode("annotating")
+    press("pointerdown", page, { buttons: 1 })
+    press("pointermove", page, { buttons: 1 })
+    assert.equal(down(), true, "a Notes press, or a stroke, did not show the pressed frame")
+    press("pointerup")
+    assert.equal(down(), false)
+    // The chrome is not the page, and the app's own mode is not the editor's.
+    editorModule.setMode("inspecting")
+    press("pointerdown", context.slots.toolbar, { buttons: 1 })
+    assert.equal(down(), false, "a press on the chrome showed the page cursor's pressed frame")
+    press("pointerup", context.slots.toolbar)
+    editorModule.setMode("interactive")
+    press("pointerdown", page, { buttons: 1 })
+    assert.equal(down(), false, "interactive mode showed the pressed frame on the app")
+    press("pointerup")
+    // A mode change mid-press opens the eyes.
+    editorModule.setMode("inspecting")
+    press("pointerdown", page, { buttons: 1 })
+    editorModule.setMode("interactive")
+    assert.equal(down(), false, "handing the app the pointer kept the pressed frame")
+  } finally {
+    press("pointerup")
+    page.remove()
+    editorModule.setMode("inspecting")
+  }
+})
+
+await check("the cursor sheet draws the avatar on page elements only, with a fallback", () => {
+  editorModule.setMode("annotating")
+  editorModule.setMode("inspecting")
+  const sheet = window.document.getElementById("designlayer-cursor")
+  assert.notEqual(sheet, null, "no cursor sheet once both modes were used")
+  const text = sheet.textContent
+  for (const form of ["html.designlayer-inspecting:not(.designlayer-annotating)", "html.designlayer-inspecting.designlayer-annotating"]) {
+    assert.ok(text.includes(`${form}, ${form} :where(`), `no rule for ${form}`)
+    assert.ok(text.includes(`${form}[data-de-pointer-down], ${form}[data-de-pointer-down] :where(`), `no pressed rule for ${form}`)
+  }
+  // Each rule: a plain url first, for an engine without image-set in cursor.
+  const rules = text.split("\n").filter((line) => line.includes("data:image/svg+xml"))
+  assert.equal(rules.length, 4, "four frames: point, point pressed, talk, talk pressed")
+  for (const rule of rules) {
+    assert.match(rule, /\{ cursor: url\("data:image\/svg\+xml,[^"]+"\) \d+ \d+, default !important; cursor: image-set\(url\("[^"]+"\) 1x, url\("[^"]+"\) 2x\) \d+ \d+, default !important; \}/)
+    assert.ok(rule.includes(":where(:not(:is([data-designlayer], #react-rewrite-root)"), "the rule does not leave the chrome out")
+  }
+  assert.match(text, /\[contenteditable="true"\]:focus \* \{ cursor: text !important; \}/, "text being edited lost its caret")
+})
+
+// Last: it tears down the shell every case above shares.
+await check("tearing the shell down takes the cursor sheet, the class and the listeners", () => {
+  const html = window.document.documentElement
+  editorModule.setMode("annotating")
+  shell.destroy()
+  assert.equal(window.document.getElementById("designlayer-cursor"), null)
+  assert.equal(html.classList.contains("designlayer-annotating"), false)
+  assert.equal(html.hasAttribute("data-de-pointer-down"), false)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

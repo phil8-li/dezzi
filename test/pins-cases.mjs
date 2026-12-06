@@ -453,5 +453,135 @@ await check("the ink is the layer's first child, so every pin draws over it", as
   for (const pin of pins()) assert.ok(ink.compareDocumentPosition(pin) & window.Node.DOCUMENT_POSITION_FOLLOWING)
 })
 
+console.log("\nTalking to the avatar: the composer (moment 9)")
+
+/** Opens the composer on the lede in Notes mode, the way a click does. */
+function openOnLede() {
+  editor.setState({ annotating: true })
+  window.__stack = [lede]
+  for (const type of ["pointerdown", "pointerup"]) {
+    lede.dispatchEvent(
+      new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 30, clientY: 110 })
+    )
+  }
+  const box = window.document.querySelector(".de-ann-composer")
+  assert.ok(box, "no composer opened")
+  return box
+}
+const saveIn = (box, comment) => {
+  box.querySelector("textarea").value = comment
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Save note")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+}
+const avatars = () => window.document.querySelectorAll(".de-ann-composer-avatar")
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+await check("an open composer carries a talk avatar that listens, hidden from assistive tech and the pointer", () => {
+  reset()
+  const box = openOnLede()
+  const face = box.querySelector(".de-ann-composer-avatar")
+  assert.ok(face, "the composer has no avatar")
+  assert.equal(face.getAttribute("data-form"), "talk")
+  assert.equal(face.getAttribute("aria-hidden"), "true")
+  assert.equal(face.getAttribute("width"), "36")
+  // The field took focus at open, and the pupils turned toward it once.
+  assert.equal(window.document.activeElement, box.querySelector("textarea"))
+  assert.equal(face.getAttribute("data-emotion"), "look", "the avatar did not look at the field when it took focus")
+  // Typing is no cause: no reaction per keystroke.
+  face.setAttribute("data-emotion", "idle")
+  box.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+  assert.equal(face.getAttribute("data-emotion"), "idle", "the avatar reacted to typing")
+  // The card's name and its focus order are its own.
+  assert.equal(box.getAttribute("aria-label"), "Leave a note")
+  assert.equal(face.getAttribute("tabindex"), null)
+  assert.equal(face.querySelector("[tabindex]"), null)
+  const css = editor.annotationsCss
+  const rule = /\.de-ann-composer \.de-ann-composer-avatar, \.de-ann-layer \.de-ann-composer-avatar \{([^}]*)\}/.exec(css)
+  assert.ok(rule, "no rule places the avatar")
+  assert.match(rule[1], /position: absolute/)
+  assert.match(rule[1], /pointer-events: none/)
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+})
+
+await check("Cancel and Escape take the avatar with the card, and leave nothing behind", async () => {
+  reset()
+  let box = openOnLede()
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Cancel")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  assert.equal(window.document.querySelector(".de-ann-composer"), null)
+  assert.equal(avatars().length, 0, "Cancel left the avatar behind")
+  box = openOnLede()
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  assert.equal(window.document.querySelector(".de-ann-composer"), null)
+  assert.equal(avatars().length, 0, "Escape left the avatar behind")
+  await wait(1200)
+  assert.equal(avatars().length, 0, "an avatar came back after the card closed")
+  editor.setState({ annotating: false })
+})
+
+await check("Save commits at once, then the avatar plays happy where it was and is removed when it ends", async () => {
+  reset()
+  const box = openOnLede()
+  saveIn(box, "Tighter lede")
+  // The note is committed in the same task: the avatar never delays it.
+  assert.equal(editor.annotations()[0]?.comment, "Tighter lede")
+  assert.equal(window.document.querySelector(".de-ann-composer"), null, "the card stayed for the avatar")
+  const [after] = avatars()
+  assert.ok(after, "no after-image on Save")
+  assert.ok(layer.contains(after), "the after-image is not on the overlay layer")
+  assert.equal(after.getAttribute("aria-hidden"), "true")
+  await wait(200)
+  assert.equal(after.getAttribute("data-emotion"), "happy", "the after-image did not play happy once the card had gone")
+  await wait(1000)
+  assert.equal(avatars().length, 0, "the after-image outlived its one-shot")
+  editor.setState({ annotating: false })
+})
+
+await check("turning Notes off mid-save removes the after-image at once", async () => {
+  reset()
+  saveIn(openOnLede(), "Bigger button")
+  assert.equal(avatars().length, 1)
+  editor.setState({ annotating: false })
+  assert.equal(avatars().length, 0, "the after-image stayed after Notes mode went off")
+  await wait(1200)
+  assert.equal(avatars().length, 0)
+})
+
+await check("reduced motion saves with no after-image at all", async () => {
+  reset()
+  const real = window.matchMedia
+  window.matchMedia = (query) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} })
+  try {
+    saveIn(openOnLede(), "Calmer lede")
+    assert.equal(editor.annotations()[0]?.comment, "Calmer lede")
+    assert.equal(avatars().length, 0, "reduced motion still showed an after-image")
+  } finally {
+    window.matchMedia = real
+    editor.setState({ annotating: false })
+  }
+})
+
+await check("the avatar moves to a corner with room when the card is clamped to the window's edge", () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  // The card at the window's top-left corner: no room above it or left of it.
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this.classList?.contains("de-ann-composer")) return { x: 8, y: 8, left: 8, top: 8, right: 288, bottom: 128, width: 280, height: 120 }
+    return real.call(this)
+  }
+  try {
+    const box = openOnLede()
+    const face = box.querySelector(".de-ann-composer-avatar")
+    assert.equal(face.style.top, `${120 - 18}px`, "the avatar left the window above the card")
+    assert.equal(face.style.left, `${280 - 18}px`, "the avatar left the window beside the card")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    editor.setState({ annotating: false })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
