@@ -400,6 +400,8 @@ html.designlayer-chrome-hidden .de-toolbar {
   width: ${TOOL}px; height: ${TOOL}px;
   border-radius: ${BAR.radius};
 }
+.de-toolbar svg[data-de-glyph] { overflow: visible; }
+.de-toolbar svg[data-de-glyph] > * { transform-box: view-box; }
 .de-toolbar .de-tool[aria-pressed="true"] { ${accentFill} }
 @media (hover: hover) and (pointer: fine) {
   .de-toolbar .de-tool[aria-pressed="true"]:hover { ${accentFillHover} }

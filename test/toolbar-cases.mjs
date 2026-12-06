@@ -368,11 +368,11 @@ check("the ten icons of the bar, in reading order", () => {
     [
       "Inspect",
       "Notes",
+      "Rulers",
       "Canvas view",
       "Undo",
       "Redo",
       "Switch to light mode",
-      "Rulers",
       "Show or hide left panel",
       "Show or hide inspector",
       "Hide editor",
@@ -750,6 +750,7 @@ check("each control wears the mark it was chosen for", () => {
   assert.equal(worn("Redo"), glyph("ToolRedo"))
   assert.notEqual(worn("Undo"), worn("Redo"), "both history arrows point the same way")
   assert.equal(worn("Notes"), glyph("MessageSquare"))
+  assert.equal(worn("Rulers"), glyph("Ruler"))
   assert.equal(worn("Show or hide left panel"), glyph("PanelLeft"))
   assert.equal(worn("Show or hide inspector"), glyph("PanelRight"))
   /*
@@ -1798,11 +1799,11 @@ check("the strip is one group, and the mode leads it", () => {
   assert.deepEqual(run, [
     "Inspect",
     "Notes",
+    "Rulers",
     "Canvas view",
     "Undo",
     "Redo",
     "Switch to light mode",
-    "Rulers",
     "Show or hide left panel",
     "Show or hide inspector",
     "Hide editor",
@@ -2184,11 +2185,11 @@ check("a chooser behind the bar changes neither the group count nor the order", 
   assert.deepEqual(run, [
     "Inspect",
     "Notes",
+    "Rulers",
     "Canvas view",
     "Undo",
     "Redo",
     "Switch to light mode",
-    "Rulers",
     "Show or hide left panel",
     "Show or hide inspector",
     "Hide editor",
@@ -3037,6 +3038,183 @@ check("the pill's ground says it can be moved, and nothing selects while it is",
   // And nothing about the drag is transitioned: the position is written from
   // the pointer every frame, so a transition would make the bar lag the hand.
   assert.doesNotMatch(editor.toolbarCss, /transition:[^;]*\bcursor\b/)
+})
+
+// ── Icon hover stories ────────────────────────────────────────────────────
+
+console.log("\nIcon hover stories")
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function withWaapi(run) {
+  const prevAnimate = window.Element.prototype.animate
+  const prevMatch = window.matchMedia
+  let reduced = false
+  const calls = []
+  window.matchMedia = (query) => ({
+    matches: query.includes("prefers-reduced-motion") ? reduced : false,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  window.Element.prototype.animate = function mockAnimate(frames, options = {}) {
+    let resolveFinish
+    const finished = new Promise((resolve) => {
+      resolveFinish = resolve
+    })
+    const duration = Number(options.duration ?? 0)
+    const delay = Number(options.delay ?? 0)
+    const anim = {
+      target: this,
+      frames,
+      options,
+      playState: "running",
+      playbackRate: 1,
+      currentTime: 0,
+      effect: { getComputedTiming: () => ({ endTime: duration + delay }) },
+      finished,
+      play() {
+        this.playState = "running"
+        if (this.playbackRate < 0) {
+          this.playState = "finished"
+          resolveFinish(this)
+        }
+      },
+      finish() {
+        this.playState = "finished"
+        this.currentTime = duration + delay
+        resolveFinish(this)
+      },
+      cancel() {
+        this.playState = "idle"
+        resolveFinish(this)
+      },
+    }
+    calls.push(anim)
+    return anim
+  }
+  try {
+    await run({ calls, setReduced: (next) => { reduced = next } })
+  } finally {
+    window.Element.prototype.animate = prevAnimate
+    window.matchMedia = prevMatch
+  }
+}
+
+await withWaapi(async ({ calls, setReduced }) => {
+  const hover = (button, type, init = {}) =>
+    button.dispatchEvent(new window.PointerEvent(type, { bubbles: false, pointerType: "mouse", ...init }))
+
+  await moves("every toolbar icon plays an authored hover story after 50ms without scaling", async () => {
+    // Enable Undo and Redo temporarily so all ten buttons are hoverable.
+    byLabel("Undo").disabled = false
+    byLabel("Redo").disabled = false
+    const labels = [
+      "Inspect",
+      "Notes",
+      "Rulers",
+      "Canvas view",
+      "Undo",
+      "Redo",
+      "Switch to light mode",
+      "Show or hide left panel",
+      "Show or hide inspector",
+      "Hide editor",
+    ]
+    for (const label of labels) {
+      const btn = byLabel(label)
+      const before = calls.length
+      hover(btn, "pointerenter")
+      assert.equal(calls.length, before, `${label} played before the 50ms hover-intent delay`)
+      await wait(70)
+      assert.ok(calls.length > before, `${label} played no hover story`)
+      for (const anim of calls.slice(before)) {
+        for (const frame of anim.frames) {
+          assert.doesNotMatch(String(frame.transform ?? ""), /\bscale\(/, `${label} scaled a stroked glyph`)
+          if (label === "Hide editor") {
+            assert.doesNotMatch(String(frame.transform ?? ""), /\brotate\(/, "Hide editor rotated its cross into a plus")
+          }
+        }
+      }
+      hover(btn, "pointerleave")
+      for (const anim of calls.slice(before)) anim.finish()
+      await wait(10)
+      assert.equal(btn.querySelectorAll("[data-de-fx]").length, 0, `${label} left hover fx nodes behind`)
+    }
+    // Check Moon too (light theme): adds night-sky stars and holds while hovered.
+    themeToggle().click()
+    const moonBtn = byLabel("Switch to dark mode")
+    const beforeMoon = calls.length
+    hover(moonBtn, "pointerenter")
+    await wait(70)
+    assert.ok(calls.length > beforeMoon, "Moon played no hover story")
+    assert.ok(moonBtn.querySelectorAll("[data-de-fx]").length >= 2, "Moon drew no night-sky stars")
+    hover(moonBtn, "pointerleave")
+    for (const anim of calls.slice(beforeMoon)) anim.finish()
+    await wait(10)
+    assert.equal(moonBtn.querySelectorAll("[data-de-fx]").length, 0, "Moon left hover fx nodes behind")
+    themeToggle().click()
+    byLabel("Undo").disabled = true
+    byLabel("Redo").disabled = true
+  })
+
+  await moves("touch, disabled controls, dragging, quick sweeps and reduced motion play nothing", async () => {
+    const rulers = byLabel("Rulers")
+    const undoBtn = byLabel("Undo")
+    const before = calls.length
+
+    // Quick sweep leaves before 50ms intent delay.
+    hover(rulers, "pointerenter")
+    await wait(15)
+    hover(rulers, "pointerleave")
+    await wait(60)
+    assert.equal(calls.length, before, "a quick sweep fired a hover story")
+
+    // Touch never plays a hover story.
+    hover(rulers, "pointerenter", { pointerType: "touch" })
+    await wait(70)
+    assert.equal(calls.length, before, "touch fired a hover story")
+
+    // Disabled Undo plays nothing.
+    undoBtn.disabled = true
+    hover(undoBtn, "pointerenter")
+    await wait(70)
+    assert.equal(calls.length, before, "a disabled button fired a hover story")
+
+    // Dragging toolbar plays nothing.
+    toolbar.classList.add("de-toolbar--dragging")
+    hover(rulers, "pointerenter")
+    await wait(70)
+    toolbar.classList.remove("de-toolbar--dragging")
+    assert.equal(calls.length, before, "hover played while dragging the bar")
+
+    // Reduced motion plays nothing.
+    setReduced(true)
+    hover(rulers, "pointerenter")
+    await wait(70)
+    setReduced(false)
+    assert.equal(calls.length, before, "reduced motion played a hover story")
+  })
+
+  await moves("held stories keep their marks while hovered and reverse cleanly on leave", async () => {
+    const notes = byLabel("Notes")
+    context.setMode("inspecting")
+    const before = calls.length
+    hover(notes, "pointerenter")
+    await wait(70)
+    const started = calls.slice(before)
+    assert.equal(started.length, 3, "Notes should draw three typing dots")
+    assert.equal(notes.querySelectorAll("[data-de-fx]").length, 3, "Notes dots did not mount")
+    // Finishing arrival must NOT remove the marks while still hovered.
+    for (const anim of started) anim.finish()
+    await wait(15)
+    assert.equal(notes.querySelectorAll("[data-de-fx]").length, 3, "Notes dots vanished while hovered")
+    // Leaving reverses them and removes the marks once back at rest.
+    hover(notes, "pointerleave")
+    await wait(15)
+    assert.ok(started.every((anim) => anim.playbackRate < 0), "leave did not reverse the held story")
+    assert.equal(notes.querySelectorAll("[data-de-fx]").length, 0, "leave left Notes dots behind")
+  })
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
