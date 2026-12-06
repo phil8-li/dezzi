@@ -1898,6 +1898,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The arrival (de-av-arrive, src/core/avatar.ts) is still growing in then;
   // swapping the emotion at once cut it off, the body jumping to full size in
   // one frame, so only the swap waits for it to end. Nothing else waits.
+  // "greet" also blinks from 460ms, inside the arrival, and a window that is
+  // not the launch has no greeting: its lids stay still while it arrives.
   function notLaunched() {
     fadeNext = false
     clearTimeout(greeting)
@@ -1907,6 +1909,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       body.getAnimations().some((a) => a.animationName === "de-av-arrive" && a.playState === "running")
     if (arrival) {
       arriving = true
+      stillLids(true)
       // Hidden with the sheet, the arrival is cancelled rather than ended.
       const done = (ev) => {
         if (ev.target !== body || ev.animationName !== "de-av-arrive") return
@@ -1914,6 +1917,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         avatarEl.removeEventListener("animationcancel", done)
         if (!arriving) return
         arriving = false
+        stillLids(false)
         showEmotion(wantEmotion)
       }
       avatarEl.addEventListener("animationend", done)
@@ -1929,9 +1933,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (emotion !== "oops") return
       clearTimeout(greeting)
       greeting = 0
+      if (arriving) stillLids(false)
       arriving = false
     }
     if (avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
+  }
+  // An inline stop, so the next emotion's own blink rules hold once it goes.
+  function stillLids(on) {
+    for (const lid of avatarEl.querySelectorAll(".de-av-blink")) lid.style.animation = on ? "none" : ""
   }
   function leaveBoot() {
     const sheet = $("boot")
