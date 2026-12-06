@@ -20,9 +20,20 @@
  * works with literal values: a custom property holding an unsupported value is
  * invalid at computed-value time and does not fall back to the line above.
  *
- * LAZY. A form's four images (open and pressed, 1x and 2x) are drawn the first
- * time that form is needed, and again only when the accent changes: drawing
- * them costs tens of milliseconds, which import or boot must not pay twice.
+ * PNG, NEVER SVG. A browser paints an SVG cursor again on every pointer move,
+ * and again after each layout while the pointer rests on the page. With the
+ * avatar's SVG as the cursor that was 18ms of the page's main thread per move
+ * on a screen with two device pixels per pixel (1.8ms with one), against 0.5ms
+ * for the page's own cursor: the page could not keep up with the pointer. So
+ * each frame is drawn on a canvas once and the sheet holds the PNG, which costs
+ * what the page's own cursor costs (measured in Chromium: thread time over 600
+ * moves on a page of 600 links). Until a frame's PNG is ready, and where a
+ * canvas cannot make one, the page keeps its own cursor; the SVG is never one.
+ *
+ * LAZY. A form's four images (open and pressed, at one and two device pixels
+ * per pixel) are drawn the first time that form is needed, and again only when
+ * the accent changes: drawing them costs tens of milliseconds, which import or
+ * boot must not pay twice.
  */
 
 import { avatarCursor, type AvatarForm } from "../core/avatar"
@@ -45,9 +56,56 @@ export interface CursorHandle {
   destroy(): void
 }
 
-export function installCursor(): CursorHandle {
+/** Draws an image `px` wide and high and answers with it as a PNG data URL. */
+export type CursorRaster = (image: string, px: number) => Promise<string>
+
+/** A cursor is 32 CSS pixels: `avatarCursor` draws it for that size. */
+const SIZE = 32
+
+/**
+ * The avatar's SVG drawn on a canvas, read back as PNG.
+ *
+ * A canvas that will not give the drawing back is refused, so the page keeps
+ * its own cursor: a browser that guards canvas reads against fingerprinting
+ * answers with a blank, opaque sheet, and that as a cursor is a white square.
+ * The top right pixel tells the two apart: both forms leave that corner empty.
+ */
+const canvasRaster: CursorRaster = (source, px) =>
+  new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => {
+      try {
+        const canvas = document.createElement("canvas")
+        canvas.width = canvas.height = px
+        const context = canvas.getContext("2d")
+        if (!context) throw new Error("no 2d canvas")
+        context.drawImage(image, 0, 0, px, px)
+        if (context.getImageData(px - 1, 0, 1, 1).data[3] > 127) throw new Error("the canvas did not return the drawing")
+        resolve(canvas.toDataURL("image/png"))
+      } catch (error) {
+        reject(error)
+      }
+    }
+    image.onerror = () => reject(new Error("the cursor image did not load"))
+    image.src = source
+  })
+
+/** One frame, ready for the sheet: the PNG at one and at two device pixels per pixel, and the hot spot. */
+interface Frame {
+  one: string
+  two: string
+  x: number
+  y: number
+}
+
+export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle {
   const html = document.documentElement
   const drawn = new Set<AvatarForm>()
+  // The frames in the sheet, by form and pressed state.
+  const frames = new Map<string, Frame>()
+  // Moves on with the accent and at teardown: a drawing that ends late, for a
+  // color the page no longer wears or a shell that has gone, is dropped.
+  let generation = 0
   let hex = ""
   let style: HTMLStyleElement | null = null
 
@@ -61,13 +119,13 @@ export function installCursor(): CursorHandle {
     return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_HEX
   }
 
-  const value = (form: AvatarForm, pressed: boolean): string => {
-    const one = avatarCursor(form, pressed, hex, 1)
-    const two = avatarCursor(form, pressed, hex, 2)
-    const spot = `${one.x} ${one.y}`
+  const frameKey = (form: AvatarForm, pressed: boolean) => `${form}|${pressed ? "pressed" : "open"}`
+
+  const value = (frame: Frame): string => {
+    const spot = `${frame.x} ${frame.y}`
     return [
-      `cursor: url("${one.url}") ${spot}, default !important;`,
-      `cursor: image-set(url("${one.url}") 1x, url("${two.url}") 2x) ${spot}, default !important;`,
+      `cursor: url("${frame.one}") ${spot}, default !important;`,
+      `cursor: image-set(url("${frame.one}") 1x, url("${frame.two}") 2x) ${spot}, default !important;`,
     ].join(" ")
   }
 
@@ -82,14 +140,18 @@ export function installCursor(): CursorHandle {
     const mode =
       form === "talk" ? `html.designlayer-inspecting.${ANNOTATING_CLASS}` : `html.designlayer-inspecting:not(.${ANNOTATING_CLASS})`
     const at = (prefix: string) => `${prefix}, ${prefix} ${page}`
+    const open = frames.get(frameKey(form, false))
+    const pressed = frames.get(frameKey(form, true))
+    // A frame joins the sheet when its PNG is ready. The open frame's rule
+    // also covers a press until the pressed frame arrives.
     return (
-      `${at(mode)} { ${value(form, false)} }\n` +
-      `${at(`${mode}[${POINTER_DOWN_ATTR}]`)} { ${value(form, true)} }\n`
+      (open ? `${at(mode)} { ${value(open)} }\n` : "") +
+      (pressed ? `${at(`${mode}[${POINTER_DOWN_ATTR}]`)} { ${value(pressed)} }\n` : "")
     )
   }
 
   const write = (): void => {
-    if (!drawn.size) return
+    if (!frames.size) return
     if (!style) {
       style = document.createElement("style")
       style.id = STYLE_ID
@@ -109,11 +171,33 @@ export function installCursor(): CursorHandle {
     if (style.textContent !== text) style.textContent = text
   }
 
+  // The form's two frames in the current accent, each as PNG at both sizes.
+  // A frame the sheet already holds stays until its new drawing replaces it,
+  // so a change of accent never shows the page's own cursor in between.
+  const draw = (form: AvatarForm): void => {
+    const mine = generation
+    for (const pressed of [false, true]) {
+      const one = avatarCursor(form, pressed, hex, 1)
+      const two = avatarCursor(form, pressed, hex, 2)
+      Promise.all([raster(one.url, SIZE), raster(two.url, SIZE * 2)]).then(
+        ([small, large]) => {
+          if (mine !== generation) return
+          frames.set(frameKey(form, pressed), { one: small, two: large, x: one.x, y: one.y })
+          write()
+        },
+        () => {
+          // No canvas, or the page's policy refuses the image: the page keeps
+          // its own cursors, as it did before the editor had one.
+        },
+      )
+    }
+  }
+
   const need = (form: AvatarForm): void => {
     if (drawn.has(form)) return
     if (!hex) hex = readHex()
     drawn.add(form)
-    write()
+    draw(form)
   }
 
   // The accent moves by one attribute and the tone properties on `<html>`.
@@ -133,7 +217,8 @@ export function installCursor(): CursorHandle {
     const read = readHex()
     if (read === hex) return
     hex = read
-    write()
+    generation += 1
+    for (const form of drawn) draw(form)
   })
   watcher?.observe(html, { attributes: true, attributeFilter: ["data-de-accent", "style"] })
 
@@ -169,6 +254,8 @@ export function installCursor(): CursorHandle {
       need(annotating ? "talk" : "point")
     },
     destroy() {
+      generation += 1
+      frames.clear()
       watcher?.disconnect()
       window.removeEventListener("pointerdown", down, true)
       window.removeEventListener("pointerup", up, true)

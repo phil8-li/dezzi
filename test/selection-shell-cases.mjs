@@ -85,6 +85,7 @@ const bundled = await build({
       export { controlRow } from "./src/panels/controls"
       export { shellCss } from "./src/core/css"
       export { mountShell } from "./src/shell/shell"
+      export { installCursor } from "./src/shell/cursor"
       export {
         editorOwnsInput,
         getState,
@@ -1704,10 +1705,32 @@ await check("reduced motion keeps the crossfade and drops the travel", () => {
 
 /*
  * The cursor over the app is the avatar (moments 7 and 8). jsdom applies no
- * `cursor`, so these hold the parts the editor owns: the two mode classes, the
- * pressed attribute, and the rules the cursor sheet writes. The computed
- * cursor is measured in Chromium by `.local/avatar/tmp/editor/cursor-e2e.mjs`.
+ * `cursor` and has no canvas, so these hold the parts the editor owns: the two
+ * mode classes, the pressed attribute, and the rules the cursor sheet writes
+ * once a frame's PNG is drawn. The cases that read the sheet install a cursor
+ * of their own with a stand-in for the canvas; the shell's own never draws
+ * here. The computed cursor is measured in Chromium, in a real editor.
  */
+
+/** A stand-in for the canvas: it records what it is asked to draw and answers when told to. */
+function fakeCanvas() {
+  const calls = []
+  const waiting = []
+  return {
+    calls,
+    raster: (image, px) =>
+      new Promise((resolve) => {
+        calls.push({ image, px })
+        waiting.push(() => resolve(`data:image/png;base64,${px}px-${calls.length}`))
+      }),
+    /** Finish every drawing asked for so far, and let the cursor write its sheet. */
+    async finish() {
+      for (const done of waiting.splice(0)) done()
+      await new Promise((resolve) => setTimeout(resolve))
+    },
+  }
+}
+const cursorSheet = () => window.document.getElementById("designlayer-cursor")
 await check("Notes mode puts designlayer-annotating on <html> beside designlayer-inspecting", () => {
   const html = window.document.documentElement
   try {
@@ -1787,31 +1810,97 @@ await check("a press on the page shows the pressed frame until release, cancel o
   }
 })
 
-await check("the cursor sheet draws the avatar on page elements only, with a fallback", () => {
-  editorModule.setMode("annotating")
+await check("the cursor sheet draws the avatar on page elements only, as PNG, with a fallback", async () => {
+  const canvas = fakeCanvas()
+  const cursor = editorModule.installCursor(canvas.raster)
+  try {
+    cursor.sync(true, false)
+    // An SVG cursor is painted again on every pointer move (18ms a move on a
+    // Retina screen), so the avatar's SVG is never the cursor, not even while
+    // its PNG is on the way: until then the page keeps its own.
+    assert.equal(cursorSheet(), null, "a cursor rule was written before any PNG was drawn")
+    assert.equal(canvas.calls.length, 4, "the point form is two frames, each at 32 and at 64 pixels")
+    assert.deepEqual(canvas.calls.map((call) => call.px).sort(), [32, 32, 64, 64])
+    assert.ok(canvas.calls.every((call) => call.image.startsWith("data:image/svg+xml,")), "the canvas was not handed the avatar's drawing")
+    await canvas.finish()
+    const point = "html.designlayer-inspecting:not(.designlayer-annotating)"
+    const talk = "html.designlayer-inspecting.designlayer-annotating"
+    assert.ok(cursorSheet().textContent.includes(`${point}, ${point} :where(`), "no rule for Inspect")
+    assert.ok(!cursorSheet().textContent.includes(talk), "the talk form was drawn before Notes mode needed it")
+
+    cursor.sync(true, true)
+    assert.equal(canvas.calls.length, 8, "the talk form was not drawn when Notes mode began")
+    await canvas.finish()
+    cursor.sync(true, false)
+    cursor.sync(true, true)
+    assert.equal(canvas.calls.length, 8, "a form was drawn again with no change of accent")
+
+    const text = cursorSheet().textContent
+    for (const form of [point, talk]) {
+      assert.ok(text.includes(`${form}, ${form} :where(`), `no rule for ${form}`)
+      assert.ok(text.includes(`${form}[data-de-pointer-down], ${form}[data-de-pointer-down] :where(`), `no pressed rule for ${form}`)
+    }
+    assert.ok(!text.includes("image/svg+xml"), "the sheet holds an SVG cursor")
+    // Each rule: a plain url first, for an engine without image-set in cursor.
+    const rules = text.split("\n").filter((line) => line.includes("data:image/png"))
+    assert.equal(rules.length, 4, "four frames: point, point pressed, talk, talk pressed")
+    for (const rule of rules) {
+      assert.match(rule, /\{ cursor: url\("data:image\/png;base64,32px-\d+"\) \d+ \d+, default !important; cursor: image-set\(url\("data:image\/png;base64,32px-\d+"\) 1x, url\("data:image\/png;base64,64px-\d+"\) 2x\) \d+ \d+, default !important; \}/)
+      assert.ok(rule.includes(":where(:not(:is([data-designlayer], #react-rewrite-root)"), "the rule does not leave the chrome out")
+    }
+    assert.match(text, /\[contenteditable="true"\]:focus \* \{ cursor: text !important; \}/, "text being edited lost its caret")
+    // `cursor` is inherited: the chrome's outermost nodes take the plain cursor
+    // back, weightless and not important, or the panels wear the avatar from
+    // <body> (avatar audit, moments 7 and 8). Chromium measures the result.
+    assert.ok(
+      text.includes(":where(html.designlayer-inspecting :is([data-designlayer], #react-rewrite-root):not(:is([data-designlayer], #react-rewrite-root) *)) { cursor: auto; }"),
+      "the chrome roots do not take the plain cursor back"
+    )
+  } finally {
+    cursor.destroy()
+    editorModule.setMode("inspecting")
+  }
+  assert.equal(cursorSheet(), null, "the sheet outlived its cursor")
+})
+
+await check("a frame's open rule covers a press until its pressed frame is drawn", async () => {
+  const waiting = []
+  const cursor = editorModule.installCursor((image, px) => new Promise((resolve) => waiting.push({ image, resolve: () => resolve(`data:image/png;base64,${px}px`) })))
+  try {
+    cursor.sync(true, false)
+    // The open frame's two sizes arrive; the pressed frame's do not yet.
+    for (const item of waiting.slice(0, 2)) item.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
+    const text = cursorSheet().textContent
+    assert.equal(text.split("\n").filter((line) => line.includes("data:image/png")).length, 1, "only the frame that is drawn has a rule")
+    assert.ok(!text.includes("[data-de-pointer-down]"), "a pressed rule with no drawing")
+  } finally {
+    cursor.destroy()
+    editorModule.setMode("inspecting")
+  }
+})
+
+await check("a drawing that ends after the cursor has gone writes nothing", async () => {
+  const canvas = fakeCanvas()
+  const cursor = editorModule.installCursor(canvas.raster)
+  cursor.sync(true, false)
+  cursor.destroy()
+  await canvas.finish()
+  assert.equal(cursorSheet(), null, "a late drawing put the sheet back after teardown")
   editorModule.setMode("inspecting")
-  const sheet = window.document.getElementById("designlayer-cursor")
-  assert.notEqual(sheet, null, "no cursor sheet once both modes were used")
-  const text = sheet.textContent
-  for (const form of ["html.designlayer-inspecting:not(.designlayer-annotating)", "html.designlayer-inspecting.designlayer-annotating"]) {
-    assert.ok(text.includes(`${form}, ${form} :where(`), `no rule for ${form}`)
-    assert.ok(text.includes(`${form}[data-de-pointer-down], ${form}[data-de-pointer-down] :where(`), `no pressed rule for ${form}`)
+})
+
+await check("a canvas that cannot draw leaves the page its own cursors", async () => {
+  const cursor = editorModule.installCursor(() => Promise.reject(new Error("no canvas")))
+  try {
+    cursor.sync(true, false)
+    cursor.sync(true, true)
+    await new Promise((resolve) => setTimeout(resolve))
+    assert.equal(cursorSheet(), null, "a sheet with no drawing to show")
+  } finally {
+    cursor.destroy()
+    editorModule.setMode("inspecting")
   }
-  // Each rule: a plain url first, for an engine without image-set in cursor.
-  const rules = text.split("\n").filter((line) => line.includes("data:image/svg+xml"))
-  assert.equal(rules.length, 4, "four frames: point, point pressed, talk, talk pressed")
-  for (const rule of rules) {
-    assert.match(rule, /\{ cursor: url\("data:image\/svg\+xml,[^"]+"\) \d+ \d+, default !important; cursor: image-set\(url\("[^"]+"\) 1x, url\("[^"]+"\) 2x\) \d+ \d+, default !important; \}/)
-    assert.ok(rule.includes(":where(:not(:is([data-designlayer], #react-rewrite-root)"), "the rule does not leave the chrome out")
-  }
-  assert.match(text, /\[contenteditable="true"\]:focus \* \{ cursor: text !important; \}/, "text being edited lost its caret")
-  // `cursor` is inherited: the chrome's outermost nodes take the plain cursor
-  // back, weightless and not important, or the panels wear the avatar from
-  // <body> (avatar audit, moments 7 and 8). Chromium measures the result.
-  assert.ok(
-    text.includes(":where(html.designlayer-inspecting :is([data-designlayer], #react-rewrite-root):not(:is([data-designlayer], #react-rewrite-root) *)) { cursor: auto; }"),
-    "the chrome roots do not take the plain cursor back"
-  )
 })
 
 // Last: it tears down the shell every case above shares.
@@ -1819,7 +1908,7 @@ await check("tearing the shell down takes the cursor sheet, the class and the li
   const html = window.document.documentElement
   editorModule.setMode("annotating")
   shell.destroy()
-  assert.equal(window.document.getElementById("designlayer-cursor"), null)
+  assert.equal(cursorSheet(), null)
   assert.equal(html.classList.contains("designlayer-annotating"), false)
   assert.equal(html.hasAttribute("data-de-pointer-down"), false)
 })
