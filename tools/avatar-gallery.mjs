@@ -36,7 +36,7 @@ export const BRAND_SECTIONS = ["The mark", "Meaning", "Construction", "Clear spa
 /** The moments where the avatar appears (the lead's integration spec, section 3). One row each on the design system page. */
 export const MOMENTS = [
   { name: "App icon, tab icon, plugin logo", surface: "The Dock icon, the browser tab and the plugin listing.", trigger: "None. The icon is a file.", form: "`point`, hero level on the dark tile for the app icon; the bare avatar for the tab icon.", flow: "Still.", reduced: "The same still drawing." },
-  { name: "Launch", surface: "The boot sheet of the Mac desk.", trigger: "The Mac app starts or restarts the desk.", form: "`point`, 160px, in place of the old mark and the spinner.", flow: "`greet` on a fresh launch, then `think` while the state is Starting or Restarting. `oops` when the sheet shows a sentence, such as cannot connect.", reduced: "The still logo with a fade." },
+  { name: "Launch", surface: "The boot sheet of the Mac desk.", trigger: "The Mac app starts or restarts the desk.", form: "`point`, 160px, in place of the old mark and the spinner.", flow: "`greet` in the first window of a fresh launch. The sheet stays 900ms for it, then fades. A press, a key or a scroll ends it at once. Then `think` while the state is Starting or Restarting. `oops` when the sheet shows a sentence, such as cannot connect.", reduced: "The still avatar. No greeting, no hold and no fade." },
   { name: "Offline page", surface: "The desk page that says it cannot connect.", trigger: "The desk cannot reach its server.", form: "`point`, 96px.", flow: "`oops`, held while the page shows.", reduced: "The still `oops` frame." },
   { name: "Waiting for an app", surface: "The waiting face of the start screen.", trigger: "The start screen waits for an app to answer.", form: "`point`, 40px, in place of the pulsing dot.", flow: "`think`. `oops` when the start screen loses contact or the start stalls.", reduced: "The still `think` frame, then the still `oops` frame." },
   { name: "Accent color setting", surface: "Start screen, Appearance, Accent color.", trigger: "The row shows, and the person picks a color.", form: "`point`, 28px, at the start of the row.", flow: "`idle` with the blink. `happy` once when the person picks a color.", reduced: "The still `idle` frame. The pick changes the color only." },
@@ -57,7 +57,7 @@ const EMOTIONS = {
   happy: { means: "It worked.", eyes: "Closed, with arcs that curve up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
   oops: { means: "It failed, or a surprise.", eyes: "Wide: eye scale 1.13, pupil scale 0.6, top lid 0.16, and a worry tilt of −11 degrees.", body: "A puff to 106%, then a shake of 3% to each side, in 500ms.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
   sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with arcs that curve down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes." },
-  greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks in 900ms, from 560ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
+  greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks in 480ms, from 460ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
 }
 
 /**
@@ -276,8 +276,8 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     `<div class="band${light ? " light" : " dark"}">${SIZES.map((size) => figure(`<span class="av">${light || size === 160 ? use(levelId(form, size), size) : live({ form, size, id: levelId(form, size) })}</span>`, `${size}`)).join("")}</div>`
   const s2 = `<div class="stack">${levelBand("point", false)}${levelBand("talk", false)}${levelBand("point", true)}${levelBand("talk", true)}</div>`
   const r2rows = [
-    { label: "hero", text: "256px and up. Full strands, a soft sclera gradient, glints and lids. Use it for the app icon and the launch." },
-    { label: "standard", text: "40px to 255px. Fewer, wider strands and a dark ring of fur around each eye. Use it on this page, the start screen, and empty and waiting states." },
+    { label: "hero", text: "256px and up. Full strands, a soft sclera gradient, glints and lids. Use it for the app icon." },
+    { label: "standard", text: "40px to 255px. Fewer, wider strands and a dark ring of fur around each eye. Use it for the launch at 160px, on this page, on the start screen, and in empty and waiting states." },
     { label: "small", text: "20px to 39px. Few, bold strands and larger eyes in proportion, so the eyes stay readable. Use it for the note composer, the launcher and the accent color setting." },
     { label: "glyph", text: "12px to 19px. One silhouette in currentColor with two cut-out eyes and no coat. Use it in an icon slot. Section 07 shows it." },
     { label: "cursor", text: "A 32px image with a light edge and a dark hairline. Section 07 shows it." },
@@ -348,7 +348,7 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "3. Keep it short", text: "Keep a reaction to 250ms or less, a one-shot move to 600ms or less, and the launch to 1.6s or less. Run a loop only during a real wait, and stop it when the wait ends." },
     { label: "4. Use the motion tokens", text: "Take every duration and easing from the editor's motion tokens: hover 150ms, exit 150ms, reveal 250ms, resize 320ms. Use easeSpring only for a direct-manipulation payoff. Write the reason next to any other value." },
     { label: "5. Stay out of the way", text: "Do not move on a keyboard action or a frequent action: typing, arrow nudges, scrubs, hover over rows. Do not move or cover data. Do not delay a save, a send or a tool switch: the action finishes first, and the avatar follows." },
-    { label: "6. Reduced motion", text: "When reduced motion is on, show the still frame of the new emotion at once. Remove travel, squash, hop, puff, shake, breathe, loops and the idle blink. Show the launch as the still logo with a fade." },
+    { label: "6. Reduced motion", text: "When reduced motion is on, show the still frame of the new emotion at once. Remove travel, squash, hop, puff, shake, breathe, loops and the idle blink. Show the launch as the still avatar, with no greeting, no hold and no fade." },
     { label: "7. Clean up", text: "Animate transform and opacity only. Leave no node and no timer after a state ends or a surface closes." },
   ]
 

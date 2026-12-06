@@ -859,7 +859,10 @@ export function avatarCss(): string {
     `.de-avatar[data-emotion="happy"] .de-av-body{animation:de-av-hop 600ms cubic-bezier(.22,1,.36,1)}` +
     `.de-avatar[data-emotion="oops"] .de-av-body{animation:de-av-shake 500ms cubic-bezier(.22,1,.36,1)}` +
     `.de-avatar[data-emotion="greet"] .de-av-body{animation:de-av-arrive 520ms cubic-bezier(.34,1.2,.64,1) both}` +
-    `.de-avatar[data-emotion="greet"] .de-av-blink{animation:de-av-blink2 900ms 560ms both}` +
+    // Two blinks, shut at 513 and 724ms and open again by 780ms: inside the
+    // Mac app's launch hold (GREET_HOLD_MS, 900ms), so the sheet never fades
+    // on a closed eye.
+    `.de-avatar[data-emotion="greet"] .de-av-blink{animation:de-av-blink2 480ms 460ms both}` +
     `@keyframes de-av-blink{0%,94%,100%{transform:none}96%,98%{transform:translateY(calc((1 - var(--av-lt))*${LID_TRAVEL}px))}}` +
     `@keyframes de-av-blink2{0%,22%,44%,66%,100%{transform:none}11%,55%{transform:translateY(${LID_TRAVEL}px)}}` +
     // An octagon reads as a circle at this size, and one keyframe set is one
