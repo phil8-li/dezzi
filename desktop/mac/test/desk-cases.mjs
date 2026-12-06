@@ -88,6 +88,15 @@ function request(port, { method = "GET", pathname = "/", headers = {}, body } = 
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * matchMedia for the page's cases: no query matches but reduced motion. A
+ * fresh launch holds the boot sheet for its avatar's greeting (HOLD_MS in
+ * shell-page.mjs) unless the Mac asks for reduced motion; these cases are
+ * about what the sheet says and when, so they run without the hold, and the
+ * launch has cases of its own ("the launch").
+ */
+const stillMotion = (query) => ({ matches: /reduce/.test(query) })
+
 async function until(condition, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs
   while (!(await condition())) {
@@ -202,11 +211,28 @@ await check("every glyph in the strip comes from symbols/ at the 20px title-bar 
   }
   // The header's buttons, and the tab glyphs the script carries as JSON strings.
   const html = (await request(port)).body.toString("utf8").replace(/\\"/g, '"')
-  const svgs = html.match(/<svg\b[^>]*>/g) ?? []
+  // The boot sheet's avatar is a drawing, not a strip glyph (its own cases are under "the launch").
+  const svgs = (html.match(/<svg\b[^>]*>/g) ?? []).filter((svg) => !svg.includes('class="de-avatar"'))
   assert.ok(svgs.length >= 6, `expected the strip's 6 glyphs, found ${svgs.length}`)
   for (const svg of svgs) {
     assert.ok(svg.includes('viewBox="0 -960 960 960"') && svg.includes('fill="currentColor"'), `${svg} is not a title-bar glyph`)
     assert.match(svg, /width="(16|20)"/, `${svg}: 20px in a button, 16px inside a tab`)
+  }
+})
+
+await check("the desk serves its page and the offline page in the accent the start screen stored", async () => {
+  const { writeAccent } = await import("../../../runtime/appearance.mjs")
+  try {
+    assert.equal(writeAccent("violet"), true)
+    const page = (await request(port)).body.toString("utf8")
+    assert.match(page, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
+    const offline = (await request(port, { pathname: "/offline.html" })).body.toString("utf8")
+    assert.match(offline, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
+    // An id the list does not know is the default.
+    assert.equal(writeAccent("mauve"), true)
+    assert.match((await request(port)).body.toString("utf8"), /<html lang="en" style="--de-av-k50:#f2f6ff;/)
+  } finally {
+    writeAccent("indigo")
   }
 })
 
@@ -1444,7 +1470,7 @@ await check("a handed-over page opens in a named frame, and the next one for tha
             : { ok: true, startScreen: { ready: true, url: "http://127.0.0.1:3455" } },
       })
       // Anything but "browser" is an app window.
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = stillMotion
       // jsdom logs "not implemented" for it; the page calls it after a hand-off.
       window.focus = () => {}
       window.EventSource = class {
@@ -1502,7 +1528,7 @@ await check("a running editor with no tab gets no tab, dashed or otherwise, and 
             ? { editors: [{ name: "shop-web", url: "http://127.0.0.1:4100", page: "/#/cart?step=2", pid: 7, projectRoot: "/p" }] }
             : { ok: true, startScreen: { ready: true, url: "http://127.0.0.1:3455" } },
       })
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = stillMotion
       window.EventSource = class {
         addEventListener() {}
       }
@@ -1540,7 +1566,7 @@ await check("a background tab on a restarted editor loads the new app's page whe
             ? { editors: [{ name: "pinned", url: "http://localhost:4100", page: "/#/agents/a1", pid: 7, projectRoot: "/p/pinned" }] }
             : { ok: true, startScreen: { ready: true, url: "http://127.0.0.1:3455" } },
       })
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = stillMotion
       window.EventSource = class {
         addEventListener() {}
       }
@@ -1585,7 +1611,7 @@ await check("a tab reopens on its app's last page, over the page saved with it",
             ? { editors: [{ name: "pinned", url: "http://localhost:4100", page: "/#/agents/a1", pid: 7, projectRoot: "/p/pinned" }] }
             : { ok: true, startScreen: { ready: true, url: "http://127.0.0.1:3455" } },
       })
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = stillMotion
       window.EventSource = class {
         addEventListener() {}
       }
@@ -1630,7 +1656,7 @@ await check("a tab is named by the app its frame says it shows", async () => {
             ? { editors: [{ name: "pinned", url: "http://localhost:4100", pid: 7, projectRoot: "/p/pinned" }] }
             : { ok: true, startScreen: { ready: true, url: "http://127.0.0.1:3455" } },
       })
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = stillMotion
       window.EventSource = class {
         addEventListener() {}
       }
@@ -1686,7 +1712,7 @@ await check("a tab is named by the app its frame says it shows", async () => {
  * request first, when it returns something. `gets` counts the page's asks
  * for its own window's tabs, and `errors` holds anything the page threw.
  */
-async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://127.0.0.1:3454/", setup, version = null, health = () => ({}), slow = 0, putStatus = 200, routes }) {
+async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://127.0.0.1:3454/", setup, version = null, health = () => ({}), slow = 0, putStatus = 200, routes, media = stillMotion, page = {} }) {
   const { JSDOM, VirtualConsole } = await import("jsdom")
   const { shellPage } = await import("../shell-page.mjs")
   // jsdom cannot navigate, and says so: each reload the page asks for lands here.
@@ -1707,7 +1733,7 @@ async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://1
   const streams = []
   const puts = []
   const gets = { tabs: 0 }
-  const dom = new JSDOM(shellPage({ repoRoot: "/r", version }), {
+  const dom = new JSDOM(shellPage({ repoRoot: "/r", version, ...page }), {
     url: pageUrl,
     runScripts: "dangerously",
     virtualConsole,
@@ -1742,7 +1768,7 @@ async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://1
       }
       const every = window.setInterval.bind(window)
       window.setInterval = (fn, ms) => (ms === 2000 ? ((poller = fn), 0) : every(fn, ms))
-      window.matchMedia = () => ({ matches: false })
+      window.matchMedia = media
       window.EventSource = class {
         constructor() {
           streams.push(this)
@@ -2487,7 +2513,9 @@ const sheet = (d) => ({
   shown: d.booting(),
   title: d.doc.getElementById("bootTitle").textContent,
   text: d.doc.getElementById("bootText").hidden ? null : d.doc.getElementById("bootText").textContent,
-  spinner: !d.doc.getElementById("bootSpin").hidden,
+  // Under way: the avatar thinks (or greets, at launch); without the avatar
+  // bundle, the spinner shows.
+  spinner: d.doc.getElementById("bootSpin") ? !d.doc.getElementById("bootSpin").hidden : ["think", "greet"].includes(d.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion")),
   command: !d.doc.getElementById("bootCmd").hidden,
 })
 const STARTING = { shown: true, title: "Starting…", text: null, spinner: true, command: false }
@@ -3104,6 +3132,7 @@ await check("the desk-down sheet says Can’t connect with the command, also aft
   try {
     await sleep(10)
     assert.equal(sheet(d).title, "shop is not running")
+    assert.equal(d.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "oops", "a sentence that something is wrong")
     await d.poll()
     assert.deepEqual(sheet(d), { shown: true, title: "Can’t connect", text: "Run this in Terminal:", spinner: false, command: true })
     assert.ok(d.doc.getElementById("bootCmd").textContent.trim().length > 0, "no command to run")
@@ -3159,11 +3188,11 @@ async function keyDesk(tabs = [{ id: "h1", kind: "home" }, { id: "e1", kind: "ed
       window.matchMedia = scheme
         ? (query) => ({
             get matches() {
-              return /light/.test(query) ? scheme.light : false
+              return /light/.test(query) ? scheme.light : /reduce/.test(query)
             },
             addEventListener: (type, listener) => scheme.listeners.push(listener),
           })
-        : () => ({ matches: false })
+        : stillMotion
       window.EventSource = class {
         addEventListener() {}
       }
@@ -3404,6 +3433,258 @@ await check("the desk tells each editor tab its light or dark, when the frame lo
   }
 })
 
+console.log("the launch")
+
+const avatarOf = (d) => d.doc.querySelector("#boot .de-avatar")
+const emotionOf = (d) => avatarOf(d)?.getAttribute("data-emotion")
+// The Mac with motion on: no query matches.
+const motion = () => ({ matches: false })
+const FRESH = "http://localhost:3454/"
+const RELOADED = "http://localhost:3454/?window=main"
+const homeOnly = { tabs: [{ id: "h1", kind: "home" }], active: "h1" }
+/**
+ * What the boot sheet went through, step by step: its class, `hidden` and
+ * `inert` at each change. jsdom can stall long enough to pass a 150 ms fade
+ * between two looks at a clock, so the cases read the steps, not the clock.
+ * `on` runs at a step, as the page leaves it.
+ */
+const sheetSteps = (d, on = () => {}) => {
+  const boot = d.doc.getElementById("boot")
+  const steps = []
+  new d.win.MutationObserver(() => {
+    const step = { leaving: boot.classList.contains("leaving"), hidden: boot.hidden, inert: boot.inert === true }
+    const last = steps.at(-1)
+    if (last && last.leaving === step.leaving && last.hidden === step.hidden && last.inert === step.inert) return
+    steps.push(step)
+    on(step)
+  }).observe(boot, { attributes: true, attributeFilter: ["class", "hidden", "inert"] })
+  return steps
+}
+
+await check("the boot card shows the 160px avatar in place of the mark and the spinner, and its emotion follows the state", async () => {
+  let up = false
+  const d = await multiDesk({ ...homeOnly, lists: [[], null, [], []], url: RELOADED, health: () => ({ startScreen: { ready: up } }) })
+  try {
+    const avatar = avatarOf(d)
+    assert.ok(avatar, "no avatar on the boot card")
+    assert.equal(avatar.getAttribute("width"), "160")
+    assert.equal(avatar.getAttribute("data-form"), "point")
+    assert.equal(avatar.getAttribute("aria-hidden"), "true")
+    assert.equal(d.doc.querySelector("#boot img"), null, "the 56px mark is still on the card")
+    assert.equal(d.doc.getElementById("bootSpin"), null, "the spinner is still on the card")
+    assert.deepEqual(sheet(d), STARTING)
+    assert.equal(emotionOf(d), "think")
+    await d.poll()
+    assert.equal(sheet(d).title, "Can’t connect")
+    assert.equal(sheet(d).command, true)
+    assert.equal(emotionOf(d), "oops")
+    assert.equal(sheet(d).spinner, false)
+    await d.poll()
+    assert.deepEqual(sheet(d), STARTING, "the wait came back")
+    assert.equal(emotionOf(d), "think")
+    up = true
+    await d.poll()
+    assert.equal(d.booting(), false)
+  } finally {
+    d.close()
+  }
+})
+
+await check("a fresh launch greets, then thinks while it starts; a reload and reduced motion show the wait at once", async () => {
+  // The page's timers longer than a second, as it sets them (jsdom takes
+  // long enough to build this page that a wall clock here proves little).
+  const timers = []
+  const watch = (window) => {
+    const later = window.setTimeout.bind(window)
+    window.setTimeout = (fn, ms, ...rest) => (ms > 1000 && timers.push(ms), later(fn, ms, ...rest))
+  }
+  const { AVATAR_ONE_SHOT } = await import("../../../dist/avatar.mjs")
+  const fresh = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: watch, health: () => ({ startScreen: { ready: false } }) })
+  try {
+    assert.equal(emotionOf(fresh), "greet")
+    assert.ok(timers.includes(AVATAR_ONE_SHOT.greet), `the greeting is not played for its ${AVATAR_ONE_SHOT.greet} ms`)
+    await fresh.poll()
+    assert.equal(emotionOf(fresh), "greet", "the greeting was cut short by the wait")
+    await until(() => emotionOf(fresh) !== "greet", 2500)
+    assert.equal(emotionOf(fresh), "think")
+    assert.equal(fresh.booting(), true)
+  } finally {
+    fresh.close()
+  }
+  for (const [url, media, why] of [[RELOADED, motion, "a reload"], [FRESH, stillMotion, "reduced motion"]]) {
+    const d = await multiDesk({ ...homeOnly, lists: [[]], url, media, health: () => ({ startScreen: { ready: false } }) })
+    try {
+      assert.equal(emotionOf(d), "think", `${why} greeted`)
+    } finally {
+      d.close()
+    }
+  }
+  // A desk that is down at launch cuts the greeting short: the failure shows at once.
+  const down = await multiDesk({ ...homeOnly, lists: [null], url: FRESH, media: motion })
+  try {
+    assert.equal(sheet(down).title, "Can’t connect")
+    assert.equal(emotionOf(down), "oops")
+  } finally {
+    down.close()
+  }
+})
+
+await check("a fresh launch holds the sheet for the greeting and then fades it; the frames load under it and the tabs work", async () => {
+  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1", lists: [[SHOP]], url: FRESH, media: motion })
+  try {
+    const boot = d.doc.getElementById("boot")
+    assert.equal(d.frame("h1").src, "http://localhost:3455/", "Home waited for the sheet")
+    assert.equal(d.booting(), true, "the sheet left before the greeting")
+    assert.equal(boot.classList.contains("leaving"), false)
+    // A tab click during the hold selects the tab.
+    d.doc.querySelector('.tab[data-id="a"]').click()
+    assert.equal(d.selected(), "shop")
+    assert.equal(d.frame("a").hidden, false)
+    assert.equal(d.booting(), true)
+    const steps = sheetSteps(d)
+    d.doc.querySelector('.tab[data-id="h1"]').click()
+    await until(() => boot.hidden, 2500)
+    // It faded first, drawn but not in the way of a press or of focus, and
+    // then it was hidden, with nothing of the fade left on it.
+    assert.deepEqual(steps, [{ leaving: true, hidden: false, inert: true }, { leaving: false, hidden: true, inert: false }])
+    // A later sheet (another tab, a reload of one) shows and leaves at once.
+    await d.poll()
+    assert.equal(d.booting(), false)
+  } finally {
+    d.close()
+  }
+  for (const [url, media, why] of [[RELOADED, motion, "a reload"], [FRESH, stillMotion, "reduced motion"]]) {
+    const r = await multiDesk({ ...homeOnly, lists: [[]], url, media })
+    try {
+      assert.equal(r.booting(), false, `${why} held the sheet`)
+      assert.equal(r.doc.getElementById("boot").classList.contains("leaving"), false, `${why} faded the sheet`)
+    } finally {
+      r.close()
+    }
+  }
+})
+
+await check("a state that changes during the hold or the fade wins, and the hold ends on unload", async () => {
+  const d = await multiDesk({ ...homeOnly, lists: [[], null, []], url: FRESH, media: motion })
+  try {
+    const boot = d.doc.getElementById("boot")
+    // The desk goes away the moment the fade starts.
+    let polled = null
+    sheetSteps(d, (step) => { if (step.leaving && !polled) polled = d.poll() })
+    await until(() => polled !== null, 2500)
+    await polled
+    assert.equal(boot.classList.contains("leaving"), false, "the fade went on over Can’t connect")
+    assert.equal(boot.hidden, false)
+    assert.equal(boot.inert, false)
+    assert.equal(sheet(d).title, "Can’t connect")
+    assert.equal(emotionOf(d), "oops")
+    await sleep(300)
+    assert.equal(boot.hidden, false, "the fade's end hid the newer state")
+    await d.poll()
+    assert.equal(d.booting(), false, "the sheet waited for a second fade")
+    assert.equal(boot.classList.contains("leaving"), false)
+  } finally {
+    d.close()
+  }
+  const gone = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion })
+  try {
+    gone.win.dispatchEvent(new gone.win.Event("pagehide"))
+    await sleep(1300)
+    const boot = gone.doc.getElementById("boot")
+    assert.equal(boot.classList.contains("leaving") || boot.hidden, false, "the hold's timer ran after the page went")
+  } finally {
+    gone.close()
+  }
+})
+
+await check("without the avatar bundle the boot card keeps the mark and the spinner, and nothing waits for a greeting", async () => {
+  const { shellPage } = await import("../shell-page.mjs")
+  const html = shellPage({ repoRoot: "/r", avatarKit: null })
+  assert.match(html, /<img src="\/icons\/mark.svg" alt="">\n\s*<div class="spinner" id="bootSpin"><\/div>/)
+  // No drawing, no avatar stylesheet, no avatar script.
+  assert.doesNotMatch(html, /class="de-avatar"|window\.deAvatar=|\.de-av-k400\{/)
+  assert.match(html, /<div class="card">/)
+  let up = false
+  const d = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, page: { avatarKit: null }, health: () => ({ startScreen: { ready: up } }) })
+  try {
+    assert.deepEqual(sheet(d), STARTING)
+    up = true
+    await d.poll()
+    assert.equal(d.booting(), false, "the sheet held for a greeting nobody shows")
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+})
+
+console.log("the accent color")
+
+const accentHeard = (frame) => {
+  const heard = []
+  frame.contentWindow.postMessage = (message, origin) => {
+    if (message.type === "designlayer-desk:accent") heard.push([message.accent, origin])
+  }
+  return heard
+}
+
+await check("a color picked on Home re-colors the desk with no reload and reaches every other frame, only from a Home tab on the start screen", async () => {
+  const { avatarToneDeclarations, accentHex } = await import("../../../dist/tokens.mjs")
+  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP), { id: "h2", kind: "home" }], active: "h1", lists: [[SHOP]], url: FRESH })
+  try {
+    const heard = { h1: accentHeard(d.frame("h1")), a: accentHeard(d.frame("a")), h2: accentHeard(d.frame("h2")) }
+    // A frame that loads hears the accent, as it hears the theme.
+    d.frame("h2").dispatchEvent(new d.win.Event("load"))
+    d.frame("a").dispatchEvent(new d.win.Event("load"))
+    assert.deepEqual(heard.h2, [["indigo", "http://localhost:3455"]])
+    assert.deepEqual(heard.a, [["indigo", "http://localhost:4101"]])
+    const root = d.doc.documentElement
+    const pick = (id, accent, origin) => d.say(id, { type: "designlayer-desk:accent", accent }, origin)
+    // Not from an editor's frame, another origin in a Home tab, or an id the list does not know.
+    pick("a", "red", "http://localhost:4101")
+    pick("h1", "red", "http://localhost:9999")
+    pick("h1", "chartreuse", "http://localhost:3455")
+    pick("h1", "hasOwnProperty", "http://localhost:3455")
+    pick(null, "red", "http://localhost:3455")
+    assert.equal(root.hasAttribute("data-de-accent"), false)
+    assert.equal(heard.a.length, 1)
+
+    pick("h1", "red", "http://localhost:3455")
+    assert.equal(root.getAttribute("data-de-accent"), "red")
+    for (const part of avatarToneDeclarations(accentHex("red")).split(";")) {
+      const [name, value] = part.split(":")
+      assert.equal(root.style.getPropertyValue(name), value, name)
+    }
+    assert.deepEqual(heard.a.at(-1), ["red", "http://localhost:4101"])
+    assert.deepEqual(heard.h2.at(-1), ["red", "http://localhost:3455"])
+    assert.deepEqual(heard.h1, [], "the accent went back to the Home that sent it")
+    // The same pick again tells nobody anything.
+    pick("h1", "red", "http://localhost:3455")
+    assert.equal(heard.a.length, 2)
+    // The default takes the attribute away.
+    pick("h2", "indigo", "http://localhost:3455")
+    assert.equal(root.hasAttribute("data-de-accent"), false)
+    assert.equal(root.style.getPropertyValue("--de-av-k400"), accentHex("indigo"))
+    assert.deepEqual(heard.h1, [["indigo", "http://localhost:3455"]])
+    assert.deepEqual(heard.a.at(-1), ["indigo", "http://localhost:4101"])
+    assert.equal(heard.h2.at(-1)[0], "red", "the accent went back to the Home that sent it")
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+})
+
+await check("a window opened after a pick starts in it: the page and its script begin in the stored accent", async () => {
+  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1", lists: [[SHOP]], url: FRESH, page: { accent: "green" } })
+  try {
+    assert.equal(d.doc.documentElement.getAttribute("data-de-accent"), "green")
+    const heard = accentHeard(d.frame("a"))
+    d.frame("a").dispatchEvent(new d.win.Event("load"))
+    assert.deepEqual(heard, [["green", "http://localhost:4101"]])
+  } finally {
+    d.close()
+  }
+})
+
 console.log("several windows")
 
 /**
@@ -3528,7 +3809,7 @@ function fakeApp({ lists = [[SHOP, DOCS, STUDIO]], windows = {}, openOk = true, 
             popups.push({ href, features })
             return popupsBlocked ? null : {}
           }
-          window.matchMedia = () => ({ matches: false })
+          window.matchMedia = stillMotion
           window.focus = () => {}
           window.EventSource = class {
             constructor() {
@@ -4207,6 +4488,37 @@ await check("a window asked for an editor another window shows leaves its tabs a
   }
 })
 
+await check("an accent picked in one window reaches the other windows and their frames, and no window sends it back", async () => {
+  const app = fakeApp({ lists: [[SHOP, DOCS]] })
+  try {
+    const a = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1" } })
+    app.desk.storage.set("designlayer.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "h2", kind: "home" }, tabOn("b", DOCS)], active: "h2" }))
+    const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
+    await sleep(300)
+    const frameIn = (w, id) => w.doc.querySelector(`iframe[data-id="${id}"]`)
+    const aHome = accentHeard(frameIn(a, "h1")), aEditor = accentHeard(frameIn(a, "a"))
+    const bHome = accentHeard(frameIn(b, "h2")), bEditor = accentHeard(frameIn(b, "b"))
+    // What b says on the channel about the accent: nothing, it only listens.
+    const echoed = []
+    const send = b.win.BroadcastChannel.prototype.postMessage
+    b.win.BroadcastChannel.prototype.postMessage = function (data) {
+      if (data && data.t === "accent") echoed.push(data)
+      return send.call(this, data)
+    }
+    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "designlayer-desk:accent", accent: "teal" }, origin: "http://localhost:3455", source: frameIn(a, "h1").contentWindow }))
+    assert.equal(a.doc.documentElement.getAttribute("data-de-accent"), "teal")
+    await until(() => b.doc.documentElement.getAttribute("data-de-accent") === "teal")
+    await sleep(50)
+    assert.deepEqual(aEditor, [["teal", "http://localhost:4101"]])
+    assert.deepEqual(aHome, [])
+    assert.deepEqual(bHome, [["teal", "http://localhost:3455"]])
+    assert.deepEqual(bEditor, [["teal", "http://localhost:4102"]])
+    assert.deepEqual(echoed, [], "the other window sent the accent back")
+  } finally {
+    app.closeAll()
+  }
+})
+
 console.log("archiving an app")
 
 /*
@@ -4777,6 +5089,115 @@ await check("the desk follows the Mac's light or dark appearance, and its words 
   assert.match(offline, /color-mix\(in srgb, #0c1014 14%, #3849da\)/)
 })
 
+await check("the desk renders in the stored accent with no flash, and the default renders as before", async () => {
+  const { shellPage, deskAccent } = await import("../shell-page.mjs")
+  const { ACCENT_COLORS, avatarToneDeclarations, accentHex } = await import("../../../dist/tokens.mjs")
+  const base = shellPage({ repoRoot: "/r" })
+  assert.equal(shellPage({ repoRoot: "/r", accent: "indigo" }), base)
+  assert.equal(shellPage({ repoRoot: "/r", accent: "chartreuse" }), base, "an id the list does not know")
+  assert.equal(deskAccent("constructor"), "indigo")
+  assert.ok(base.includes(`<html lang="en" style="${avatarToneDeclarations(accentHex("indigo"))}">`), "the default has an attribute, or no tones")
+  const red = shellPage({ repoRoot: "/r", accent: "red" })
+  assert.ok(red.includes(`<html lang="en" data-de-accent="red" style="${avatarToneDeclarations(accentHex("red"))}">`))
+  assert.match(red, /let accent = "red"/)
+  // Nothing else differs: the stylesheet carries every accent either way.
+  const rest = (html) => html.replace(/<html[^>]*>/, "").replace(/let accent = "[a-z]+"/, "")
+  assert.equal(rest(red), rest(base))
+  for (const { id } of ACCENT_COLORS) {
+    const rules = base.split(`:root[data-de-accent="${id}"] {`).length - 1
+    assert.equal(rules, id === "indigo" ? 0 : 2, `${id}: a rule for dark and one for light`)
+  }
+  // A stylesheet without the token bundle paints as it always did.
+  assert.equal(deskAccent("red", null), null)
+})
+
+/*
+ * Known short of the floor, and not the desk's to fix: the toast's Undo is
+ * Home's accent text (tokens.color.accentText) on Home's raised hover, the
+ * same pair the start screen and the editor's toast paint. The accent sets
+ * (src/core/tokens.ts, ACCENT_SETS) aim the dark text at 4.5:1 on a raised
+ * card, not on its hover rung, so four accents fall under it there. Each
+ * number is its floor today; the token owner's fix makes these fail, and the
+ * entry goes.
+ */
+const UNDO_HOVER_UNDER = { red: 3.95, teal: 4.3, violet: 3.95, pink: 3.95 }
+
+await check("every accent keeps the desk's contrast floors in dark and light", async () => {
+  const { tokens, ACCENT_COLORS, ACCENT_SETS, DEFAULT_ACCENT } = await import("../../../dist/tokens.mjs")
+  const { shellPage } = await import("../shell-page.mjs")
+  const { parseColor, ratio, over, themeBlock } = await import("../../../tools/contrast.mjs")
+  const html = shellPage({ repoRoot: "/r" })
+  const css = html.slice(html.indexOf("<style>") + 7, html.indexOf("</style>")).replace(/\/\*[\s\S]*?\*\//g, "")
+  const lightAt = css.indexOf("@media (prefers-color-scheme: light)")
+  const accentLightAt = css.lastIndexOf("@media (prefers-color-scheme: light)")
+  assert.ok(accentLightAt > lightAt, "the accents have no light rules")
+  const dark0 = themeBlock(css, ":root")
+  const light0 = new Map([...dark0, ...themeBlock(css.slice(lightAt), ":root")])
+  for (const { id } of ACCENT_COLORS) {
+    if (id === DEFAULT_ACCENT) continue
+    const selector = `:root[data-de-accent="${id}"]`
+    const dark = new Map([...dark0, ...themeBlock(css, selector)])
+    const light = new Map([...light0, ...themeBlock(css.slice(accentLightAt), selector)])
+    assert.equal(dark.get("--accent"), ACCENT_SETS[id].dark.ring, `${id}: the dark ring`)
+    assert.equal(light.get("--accent"), ACCENT_SETS[id].light.ring, `${id}: the light ring`)
+    for (const [name, theme] of [["dark", dark], ["light", light]]) {
+      const c = (value) => {
+        const parsed = parseColor(value, theme)
+        assert.ok(parsed, `${id} ${name}: cannot resolve ${value}`)
+        return parsed
+      }
+      const ground = c("var(--ground)"), page = c("var(--page)")
+      const on = (ink, fill) => ratio(over(c(ink), fill), fill)
+      assert.ok(on("var(--accent)", ground) >= 3, `${id} ${name}: the focus ring is ${on("var(--accent)", ground)}:1`)
+      for (const wash of ["var(--accent-wash)", "var(--accent-wash-2)"]) {
+        const pill = over(c(wash), ground)
+        assert.ok(on("var(--accent-ink)", pill) >= 4.5, `${id} ${name}: Update available is ${on("var(--accent-ink)", pill)}:1 on ${wash}`)
+      }
+      const card = over(c(tokens.color.bgRaised), page), cardHover = over(c(tokens.color.bgRaisedHover), card)
+      assert.ok(on(tokens.color.accentText, card) >= 4.5, `${id} ${name}: Undo is ${on(tokens.color.accentText, card)}:1`)
+      const hover = on(tokens.color.accentText, cardHover)
+      if (name === "dark" && UNDO_HOVER_UNDER[id]) {
+        assert.ok(hover < 4.5 && hover >= UNDO_HOVER_UNDER[id], `${id} dark: Undo on hover is ${hover}:1; when the token clears 4.5:1, drop it from UNDO_HOVER_UNDER`)
+      } else {
+        assert.ok(hover >= 4.5, `${id} ${name}: Undo on hover is ${hover}:1`)
+      }
+      for (const fill of [tokens.color.accentSurfaceText, tokens.color.accentSurfaceTextHover]) {
+        assert.ok(on(tokens.color.onAccent, c(fill)) >= 4.5, `${id} ${name}: Restore is ${on(tokens.color.onAccent, c(fill))}:1`)
+      }
+      // Home's paints follow the accent: not indigo's.
+      assert.notDeepEqual(c(tokens.color.accentSurfaceText), parseColor(tokens.color.accentSurfaceText, name === "dark" ? dark0 : light0), `${id} ${name}: Restore stayed indigo`)
+    }
+  }
+})
+
+await check("the offline page shows the avatar in oops above its title, in the stored accent, and is as before without the bundle", async () => {
+  const { offlinePage } = await import("../shell-page.mjs")
+  const { avatarToneDeclarations, accentHex } = await import("../../../dist/tokens.mjs")
+  const plain = offlinePage({ repoRoot: "/r", avatarKit: null })
+  assert.doesNotMatch(plain, /de-avatar/)
+  assert.match(plain, /<div class="c"><h1>Can’t connect<\/h1>/)
+  assert.match(plain, /^<!doctype html><html lang="en"><head>/)
+  const page = offlinePage({ repoRoot: "/r" })
+  const svg = /<svg[^>]*class="de-avatar"[^>]*>/.exec(page)?.[0]
+  assert.ok(svg, "no avatar on the offline page")
+  assert.match(svg, /data-form="point"/)
+  assert.match(svg, /data-emotion="oops"/)
+  assert.match(svg, /width="96"/)
+  assert.ok(page.indexOf(svg) < page.indexOf("<h1>Can’t connect</h1>"), "the avatar is not above the title")
+  // Live: its stylesheet is inlined; held: no script plays it back to idle.
+  assert.match(page, /\.de-avatar\[data-emotion="oops"\]/)
+  assert.doesNotMatch(page, /deAvatar/)
+  // The light stand-ins the page had are still there.
+  assert.match(page, /@media \(prefers-color-scheme: light\)\{:root\{--de-color-accent-surface-text: #3849da;/)
+  const yellow = offlinePage({ repoRoot: "/r", accent: "yellow" })
+  assert.ok(yellow.includes(`<html lang="en" data-de-accent="yellow" style="${avatarToneDeclarations(accentHex("yellow"))}">`))
+  assert.match(yellow, /\n:root\{--de-color-bg-active: #f5b700;[^}]*--de-color-accent-surface-text: #f5b700;/)
+  assert.match(yellow, /@media \(prefers-color-scheme: light\)\{:root\{--de-color-bg-active: #976f01;/)
+  // electron-shell.mjs loads it as a data: URL.
+  const url = (html) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`.length
+  assert.ok(url(page) < 200_000, `the offline page's data: URL is ${url(page)} characters`)
+})
+
 await check("an archived app's stopped tab is never revived: its sheet offers Restore, which restores and starts it", async () => {
   let list = [SHOP_APP]
   const archive = archiveRoutes({
@@ -4801,6 +5222,8 @@ await check("an archived app's stopped tab is never revived: its sheet offers Re
     await d.poll()
     assert.deepEqual(start.asks, [], "an archived app was started by selecting its tab")
     assert.deepEqual(sheet(d), { shown: true, title: "shop is archived", text: "Restore puts it back on Home and starts its editor in this tab.", spinner: false, command: false })
+    // Put away on purpose: nothing is wrong, so no "oops".
+    assert.equal(d.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "idle")
     const restore = d.doc.getElementById("bootAction")
     assert.equal(restore.hidden, false)
     assert.equal(restore.textContent, "Restore")
