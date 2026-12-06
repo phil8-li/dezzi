@@ -708,6 +708,10 @@ export function avatarSvg(options: AvatarOptions = {}): string {
   // The eye rig. A live drawing leaves every value to the stylesheet; a still
   // one writes the pose as transforms.
   const look = pose.look ?? spec.rest
+  // A closed eye's arc is drawn for its size: about 1.6 CSS px wide, and never
+  // finer than the icon's 12 units, so a small avatar asleep or glad keeps
+  // its eyes on a screen with one device pixel per CSS pixel.
+  const arcWidth = n1(Math.max(12, 1.6 / (eyes.scale * spec.scale * (size / view.size))))
   const eye = (center: Vec, side: -1 | 1, n: number) => {
     const sclera = hero ? `fill="url(#${id}e)"` : `fill="#fff"`
     const rx = EYE_RX
@@ -721,9 +725,9 @@ export function avatarSvg(options: AvatarOptions = {}): string {
     const arcPath = (flip: 1 | -1) => `M-30 ${4 * flip}Q0 ${30 * flip} 30 ${4 * flip}`
     const arc = still
       ? pose.arc
-        ? `<path d="${arcPath(pose.arc)}" fill="none" ${stroke("ink")} stroke-width="12" stroke-linecap="round" opacity="0.85"/>`
+        ? `<path d="${arcPath(pose.arc)}" fill="none" ${stroke("ink")} stroke-width="${arcWidth}" stroke-linecap="round" opacity="0.85"/>`
         : ""
-      : `<path class="de-av-arc de-av-t-ink" d="${arcPath(1)}" fill="none" stroke-width="12" stroke-linecap="round"/>`
+      : `<path class="de-av-arc de-av-t-ink" d="${arcPath(1)}" fill="none" stroke-width="${arcWidth}" stroke-linecap="round"/>`
     return (
       `<g transform="translate(${n1(center.x)} ${n1(center.y)}) scale(${eyes.scale})">` +
       `<g${t("de-av-eye", `scale(${pose.eyeScale})`)}>` +
@@ -867,7 +871,8 @@ export function avatarCss(): string {
     `@keyframes de-av-hop{30%{transform:translateY(-7%) scale(.97,1.05)}62%{transform:scale(1.04,.95)}}` +
     `@keyframes de-av-shake{0%{transform:scale(1.06)}30%{transform:translateX(-3%)}60%{transform:translateX(3%)}}` +
     `@keyframes de-av-arrive{0%{transform:scale(.6);opacity:0}45%{opacity:1}}` +
-    `@media (prefers-reduced-motion:reduce){.de-avatar *{animation:none!important;transition:none!important}}`
+    // The press squash is a held transform, not an animation: it goes too.
+    `@media (prefers-reduced-motion:reduce){.de-avatar *{animation:none!important;transition:none!important}.de-avatar .de-av-body{transform:none!important}}`
   )
 }
 

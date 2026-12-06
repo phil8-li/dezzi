@@ -145,6 +145,27 @@ check("think's still frame is told from idle at 28px: pupils up and away, and sm
   assert.doesNotMatch(think[1], /transform:/, "the think loop replaces the pupils' transform, so they snap")
 })
 
+check("a closed eye's arc is about 1.6px wide at the small sizes, and the icon's 12 units from 96px up", () => {
+  for (const form of AVATAR_FORMS) {
+    for (const size of [20, 28, 36]) {
+      const { arc } = stillEye(form, "sleep", size)
+      assert.ok(arc >= 1.5, `${form} ${size}px: the sleeping arc is ${arc.toFixed(2)}px, under the pixel a 1x screen needs`)
+    }
+    for (const size of [96, 160]) {
+      const svg = avatarSvg({ form, emotion: "sleep", size, tones, id: "m" })
+      assert.match(svg, /stroke-width="12" stroke-linecap="round" opacity/, `${form} ${size}px: the arc is not the icon's`)
+    }
+  }
+})
+
+check("reduced motion keeps the pose and drops the press squash with every other move", () => {
+  const css = avatarCss()
+  const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion"))
+  // The squash is a held transform, not an animation: the animation rule alone left it.
+  assert.ok(reduced.includes(".de-avatar .de-av-body{transform:none!important}"), "the press squash shows under reduced motion")
+  assert.ok(!reduced.includes(".de-av-lid") && !reduced.includes(".de-av-pupil{transform"), "reduced motion dropped a pose")
+})
+
 check("avatarCursor keeps its hot spot inside the 32px box, near the right corner for each form", () => {
   for (const form of AVATAR_FORMS) {
     for (const pressed of [false, true]) {
