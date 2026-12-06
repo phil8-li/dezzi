@@ -3648,6 +3648,118 @@ await check("a press, a key or a scroll ends the greeting at once, with no fade 
   }
 })
 
+/*
+ * The usual launch has an editor in front. Its frame took focus under the
+ * held sheet, and a frame keeps its own keystrokes: a key never reached the
+ * desk page, the sheet stayed until its clock, and the key acted in an editor
+ * nobody could see. Focus now stays in the page while the hold lasts and goes
+ * to the editor the moment it ends.
+ */
+const editorFront = { tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "a", lists: [[SHOP]], url: FRESH, media: motion }
+const keyInit = { key: "a", code: "KeyA", bubbles: true, cancelable: true }
+const AS_KEY = { type: "designlayer-desk:key", key: "a", code: "KeyA", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
+/** Keeps what the page posts to the editor's frame, copied out of its realm. */
+const postsTo = (frame) => {
+  const posted = []
+  frame.contentWindow.postMessage = (message, origin) => posted.push([JSON.parse(JSON.stringify(message)), origin])
+  return posted
+}
+const frontId = (d) => d.doc.querySelector('.tab[aria-selected="true"]')?.dataset.id
+
+await check("with an editor in front, focus stays in the desk page through the greeting, and a key ends it at once and still reaches the editor", async () => {
+  const clock = heldClock()
+  const d = await multiDesk({ ...editorFront, setup: clock.setup })
+  try {
+    const boot = d.doc.getElementById("boot")
+    const frame = d.frame("a")
+    assert.ok(frame, "the editor's list arrived and still no frame")
+    assert.equal(boot.hidden, false, "no greeting to end")
+    assert.notEqual(d.doc.activeElement, frame, "the editor's frame took focus under the held sheet")
+    // The other ways focus is handed to the editor wait for the hold too.
+    frame.dispatchEvent(new d.win.Event("load"))
+    d.win.dispatchEvent(new d.win.Event("focus"))
+    assert.notEqual(d.doc.activeElement, frame, "a frame load or the window's focus put focus under the held sheet")
+    const posted = postsTo(frame)
+    const steps = sheetSteps(d)
+    d.doc.body.dispatchEvent(new d.win.KeyboardEvent("keydown", keyInit))
+    assert.equal(boot.hidden, true, "a key did not end the greeting")
+    await sleep(0)
+    assert.deepEqual(steps, [{ leaving: false, hidden: true, inert: false }], "after a key the sheet still faded")
+    assert.equal(d.doc.activeElement, frame, "after the greeting the editor had no focus")
+    assert.deepEqual(posted, [[AS_KEY, SHOP.url]], "the key that ended the greeting did not reach the editor")
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+})
+
+await check("with an editor in front, the greeting's clock, a press and a scroll each end it with the editor focused", async () => {
+  const clock = heldClock()
+  const d = await multiDesk({ ...editorFront, setup: clock.setup })
+  try {
+    const frame = d.frame("a")
+    assert.notEqual(d.doc.activeElement, frame, "the editor's frame took focus under the held sheet")
+    const steps = sheetSteps(d)
+    clock.end()
+    assert.equal(d.doc.activeElement, frame, "the hold's clock ended it and left the editor without focus")
+    await until(() => d.doc.getElementById("boot").hidden, 1000)
+    assert.deepEqual(steps, FADE_THEN_HIDE, "the clock's end lost its fade")
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+  for (const type of ["pointerdown", "wheel"]) {
+    const held = heldClock()
+    const p = await multiDesk({ ...editorFront, setup: held.setup })
+    try {
+      const frame = p.frame("a")
+      assert.notEqual(p.doc.activeElement, frame, `before the ${type} the editor's frame took focus under the held sheet`)
+      p.doc.body.dispatchEvent(new p.win.Event(type, { bubbles: true }))
+      assert.equal(p.booting(), false, `a ${type} did not end the greeting`)
+      assert.equal(p.doc.activeElement, frame, `after a ${type} the editor had no focus`)
+      // Chrome's press on the sheet then takes focus to the page (its
+      // mousedown lands on nothing focusable), with no click to follow.
+      if (type !== "pointerdown") continue
+      p.doc.activeElement.blur()
+      await sleep(0)
+      assert.equal(p.doc.activeElement, frame, "after a press landed the editor had no focus")
+    } finally {
+      p.close()
+    }
+  }
+})
+
+await check("a tab key during the greeting shows its tab at once, typed in the desk page or in the editor", async () => {
+  // ⌘1, typed while focus is in the desk page, as it is during the hold.
+  const clock = heldClock()
+  const d = await multiDesk({ ...editorFront, setup: clock.setup })
+  try {
+    const posted = postsTo(d.frame("a"))
+    d.press({ key: "1", code: "Digit1" })
+    assert.equal(frontId(d), "h1", "⌘1 did not select Home")
+    assert.equal(d.booting(), false, "Home stayed under the greeting")
+    assert.equal(d.doc.getElementById("boot").classList.contains("leaving"), false, "Home waited for a fade")
+    assert.deepEqual(posted, [], "⌘1 is the desk's own key and went to the editor too")
+    d.press({ key: "2", code: "Digit2" })
+    assert.equal(frontId(d), "a")
+    assert.equal(d.doc.activeElement, d.frame("a"), "the editor shown again by ⌘2 had no focus")
+  } finally {
+    d.close()
+  }
+  // ⌘T, handed over by an editor that had focus all the same.
+  const held = heldClock()
+  const e = await multiDesk({ ...editorFront, setup: held.setup })
+  try {
+    e.say("a", { type: "designlayer-desk:tab-key", key: "t", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, SHOP.url)
+    assert.equal(e.doc.querySelectorAll(".tab[data-id]").length, 3, "⌘T opened no Home tab")
+    assert.ok(!["a", "h1"].includes(frontId(e)), "the new Home is not in front")
+    assert.equal(e.booting(), false, "the new Home stayed under the greeting")
+    assert.equal(held.cleared, true, "the hold's timer was left running")
+  } finally {
+    e.close()
+  }
+})
+
 await check("a state that changes during the fade wins, and the hold, the fade and the greeting end on unload", async () => {
   let up = false
   const clock = heldClock()
@@ -3720,6 +3832,64 @@ await check("a window opened while the app is up does not greet, and its sheet l
     assert.equal(other.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think", "the new window greeted")
     assert.equal(other.doc.getElementById("boot").hidden, true, "the sheet stayed over the new window's Home: it held for a greeting it does not show")
     assert.equal(faded, false, "the new window's sheet faded as the launch's does")
+  } finally {
+    app.closeAll()
+  }
+})
+
+/*
+ * A new window draws the greeting until it learns it is not the launch, about
+ * 150 ms in, while the arrival still grows the body in. Swapping to "think"
+ * then cut the arrival off: the body jumped to full size in one frame. Only
+ * the swap waits for the arrival; the sheet leaves at once.
+ */
+await check("a new window lets the arrival finish before it thinks, and its sheet leaves without a wait", async () => {
+  for (const [end, why] of [["animationend", "ends"], ["animationcancel", "is cancelled with the hidden sheet"]]) {
+    const app = fakeApp()
+    try {
+      await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }], active: "h1" }, media: motion })
+      // jsdom runs no CSS animations: the body says its arrival is running
+      // until a case ends it.
+      let running = true
+      const arrives = (window) => {
+        window.Element.prototype.getAnimations = function () {
+          return running && this.classList.contains("de-av-body") ? [{ animationName: "de-av-arrive", playState: "running" }] : []
+        }
+      }
+      const other = await app.open({ media: motion, setup: arrives })
+      assert.match(other.id(), /^w[a-z0-9]+$/)
+      const avatar = other.doc.querySelector("#boot .de-avatar")
+      assert.equal(other.doc.getElementById("boot").hidden, true, "the new window's sheet waited for the arrival")
+      assert.equal(other.doc.getElementById("boot").classList.contains("leaving"), false, "the new window's sheet faded")
+      assert.equal(avatar.getAttribute("data-emotion"), "greet", "the swap cut the arrival off")
+      // Another animation ending is not the arrival's end.
+      const body = avatar.querySelector(".de-av-body")
+      const blink = new other.win.Event("animationend", { bubbles: true })
+      blink.animationName = "de-av-blink"
+      body.dispatchEvent(blink)
+      assert.equal(avatar.getAttribute("data-emotion"), "greet", "another animation's end swapped the emotion")
+      running = false
+      const done = new other.win.Event(end, { bubbles: true })
+      done.animationName = "de-av-arrive"
+      body.dispatchEvent(done)
+      assert.equal(avatar.getAttribute("data-emotion"), "think", `the new window still greets after the arrival ${why}`)
+      await sleep(1700)
+      assert.equal(avatar.getAttribute("data-emotion"), "think", "the greeting's timer came back")
+    } finally {
+      app.closeAll()
+    }
+  }
+  // Reduced motion runs no arrival, and nothing waits for one.
+  const app = fakeApp()
+  try {
+    await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }], active: "h1" } })
+    const always = (window) => {
+      window.Element.prototype.getAnimations = function () {
+        return this.classList.contains("de-av-body") ? [{ animationName: "de-av-arrive", playState: "running" }] : []
+      }
+    }
+    const still = await app.open({ setup: always })
+    assert.equal(still.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think", "reduced motion waited for an arrival")
   } finally {
     app.closeAll()
   }
