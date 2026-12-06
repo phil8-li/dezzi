@@ -1216,6 +1216,80 @@ await check("a launcher dragged past the edge stops dead at it, under the hand",
 })
 
 /*
+ * A click on the disc goes from press straight to sleep.
+ *
+ * The pointerup used to pose idle and the click sleep a moment later. A style
+ * pass runs between the two, so the shut eye's white, lash band and socket
+ * ring came back for the one-frame idle and left again only after the lid's
+ * 110ms: a ring and a dash around an eye that never opened, while the disc
+ * faded out (avatar audit, launcher, round 3). The order of every pose is
+ * read from the attribute's own records, so a pose that is overwritten in the
+ * same task still counts.
+ */
+await check("a click on the disc goes press to sleep with no idle between; a drag or a release off it does not stay pressed", async () => {
+  editorModule.setState({ chromeHidden: true })
+  const fab = launcher()
+  const avatar = fab.querySelector("svg.de-avatar")
+  // jsdom lays nothing out: the disc is stated to sit at 0,0 and 40 across.
+  fab.getBoundingClientRect = () => ({ left: 0, top: 0, right: 40, bottom: 40, width: 40, height: 40, x: 0, y: 0 })
+  const watch = new window.MutationObserver(() => {})
+  watch.observe(avatar, { attributes: true, attributeFilter: ["data-emotion"], attributeOldValue: true })
+  /** The poses shown since the last call, in order, the one showing then left out. */
+  const trail = () => {
+    const values = [...watch.takeRecords().map((record) => record.oldValue), avatar.getAttribute("data-emotion")]
+    return values.filter((value, i) => i === 0 || value !== values[i - 1]).slice(1)
+  }
+  let id = 40
+  const point = (type, x, y, pointerType = "mouse") =>
+    fab.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: id, clientX: x, clientY: y, pointerType }))
+
+  // A click: the pointer rests on the disc, presses and releases on it.
+  id += 1
+  point("pointerenter", 20, 20)
+  trail()
+  point("pointerdown", 20, 20)
+  point("pointerup", 20, 20)
+  fab.click()
+  assert.deepEqual(trail(), ["press", "sleep"], "a click passed through another pose on its way to sleep")
+  assert.equal(context.getState().chromeHidden, false, "the click did not bring the editor back")
+
+  // A drag that ends on the disc: its click is the drag's tail and opens
+  // nothing, and the avatar leaves the press for the hover pose.
+  editorModule.setState({ chromeHidden: true })
+  id += 1
+  point("pointerenter", 20, 20)
+  point("pointerdown", 20, 20)
+  point("pointermove", 120, 20)
+  point("pointerup", 20, 20)
+  fab.click()
+  await settle()
+  assert.equal(avatar.getAttribute("data-emotion"), "idle", "a drag that ended on the disc left the avatar pressed")
+  assert.equal(context.getState().chromeHidden, true, "the drag also opened the editor")
+
+  // A press released off the disc gets no click: it returns to the pose it
+  // had, and to sleep when the pointer has left.
+  id += 1
+  trail()
+  point("pointerdown", 20, 20)
+  point("pointerup", 60, 20)
+  assert.deepEqual(trail(), ["press", "idle"], "a press released off the disc did not return to its pose")
+  point("pointerleave", 60, 20)
+  assert.equal(avatar.getAttribute("data-emotion"), "sleep")
+
+  // A cancelled press poses as before, and so does the keyboard's click.
+  id += 1
+  point("pointerenter", 20, 20)
+  point("pointerdown", 20, 20)
+  point("pointercancel", 20, 20)
+  assert.equal(avatar.getAttribute("data-emotion"), "idle", "a cancelled press stayed pressed")
+  fab.click()
+  assert.equal(avatar.getAttribute("data-emotion"), "sleep", "the keyboard's click did not put the avatar to sleep")
+  watch.disconnect()
+  delete fab.getBoundingClientRect
+  editorModule.setState({ chromeHidden: false })
+})
+
+/*
  * The motion, as a contract rather than as a feeling.
  *
  * What can be asserted from here is the part that has a right answer: the
