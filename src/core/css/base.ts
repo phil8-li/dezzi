@@ -1,6 +1,6 @@
 /** Root variables, the palette, vendor-UI suppression, the app inset, and stacking order. */
 
-import { tokens as t, themeDeclarations, themeProperties, themeRegistrations } from "../tokens"
+import { accentCss, tokens as t, themeDeclarations, themeProperties, themeRegistrations } from "../tokens"
 
 /*
  * The vendored React Rewrite overlay stays loaded — we drive it headlessly for
@@ -195,7 +195,7 @@ ${themeDeclarations("dark")}
 [data-designlayer][data-de-theme="light"] {
 ${themeDeclarations("light")}
 }
-`
+${accentCss()}`
 
 export const baseCss = `${paletteCss}
 /*
