@@ -164,10 +164,12 @@ const CONTROLS = "button, a, input, select, textarea"
  * fresh pair rather than a stale one.
  */
 const glyphMarks = new WeakMap<HTMLElement, { name: IconName; mark: SwapMark }>()
+const hoverResetters = new WeakMap<HTMLElement, () => void>()
 
 function drawGlyph(button: HTMLElement, name: IconName, weight: IconWeight): void {
   if (button.dataset.deWeight === weight) return
   button.dataset.deWeight = weight
+  hoverResetters.get(button)?.()
   let entry = glyphMarks.get(button)
   if (!entry || entry.name !== name) {
     entry = {
@@ -752,6 +754,7 @@ export function installToolbar(context: EditorContext): void {
 
   /** Name, tip and glyph are one fact about the theme, so one function writes them. */
   const paintTheme = (): void => {
+    hoverResetters.get(themeButton)?.()
     for (const [name, value] of Object.entries(tipAttrs(THEMES[theme].label))) {
       themeButton.setAttribute(name, value)
     }
@@ -794,12 +797,11 @@ export function installToolbar(context: EditorContext): void {
   /**
    * Rulers on the canvas's top and left edges, and their guides.
    *
-   * The third surface toggle. The chrome run reads from the page outward: how
-   * it is all painted, then the rulers, which frame the page, then the panels,
-   * which frame the rulers, then all of it away. QUIET for the panel toggles'
-   * reason: pressing it puts a frame on screen, so an accent chip would be the
-   * third report of a change nobody can miss. The one button Phil allowed past
-   * nine, for this (`tools/budget.json`).
+   * Third in the bar, right after Inspect and Notes: the three canvas tools
+   * lead the strip, followed by Canvas view, history, and the chrome controls.
+   * QUIET for the panel toggles' reason: pressing it puts a frame on screen, so
+   * an accent chip would be the third report of a change nobody can miss. The
+   * one button Phil allowed past nine, for this (`tools/budget.json`).
    */
   const rulersToggle = panelToggle({
     label: "Rulers",
@@ -867,27 +869,25 @@ export function installToolbar(context: EditorContext): void {
   // and cannot be misread as a stray gap. Left to right: the mode leads, because
   // every other control's answer depends on which mode you are in; the notes
   // toggle sits with it, because it is the other thing a click can mean; the
-  // canvas view comes third, because it is the other half of "where am I
-  // working" — one live page, or every page on a board — and it is reached for
-  // as often as the modes are; then time travel over what you did; then the
-  // chrome, from the page outward — how it is painted, the rulers that frame
-  // the page, the left panel, the right panel, and then all of it away. Hide is
-  // last because nothing is read after the control that takes the bar off
-  // screen.
+  // rulers sit third beside them, framing the page for measuring and guides;
+  // canvas view comes fourth ("one live page, or every page on a board"); then
+  // time travel over what you did; then the chrome — how it is painted, the
+  // left panel, the right panel, and then all of it away. Hide is last because
+  // nothing is read after the control that takes the bar off screen.
   //
   // The mirrored pair still has to stay adjacent and in screen order — a panel
   // on the left, a panel on the right — which is the one adjacency in this run
-  // that is load-bearing rather than conventional. The theme and the rulers
-  // lead them rather than splitting them.
+  // that is load-bearing rather than conventional. The theme leads them rather
+  // than splitting them.
   slots.toolbar.append(
     el("div", { class: "de-toolbar-group" }, [
       interactiveButton,
       annotateToggle.button,
+      rulersToggle.button,
       canvasToggle.button,
       undoButton,
       redoButton,
       themeButton,
-      rulersToggle.button,
       layersToggle.button,
       inspectorToggle.button,
       hideButton,
@@ -1140,4 +1140,530 @@ export function installToolbar(context: EditorContext): void {
   registerCommand("notes.copy", copyBrief)
 
   syncPressed()
+
+  for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
+    attachHoverStory(button, slots.toolbar)
+  }
+}
+
+/* ---------- toolbar icon hover stories ---------- */
+
+const SVG_NS = "http://www.w3.org/2000/svg"
+const HOVER_INTENT_MS = 50
+const LEAVE_RATE = -1.4
+const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)"
+let fxCounter = 0
+
+interface HoverRun {
+  holds: boolean
+  anims: Animation[]
+  /** One-shot actor motion on a held story: plays once and does not reverse on leave. */
+  actorAnims: Animation[]
+  cleanup: () => void
+  leaving: boolean
+  token: number
+}
+
+function reducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false
+}
+
+function svgNode<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number>
+): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag)
+  node.setAttribute("data-de-fx", "")
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value))
+  return node
+}
+
+function shownSvg(button: HTMLElement): SVGSVGElement | null {
+  const swap = button.querySelector(".de-swap")
+  if (!swap) return button.querySelector<SVGSVGElement>("svg[data-de-glyph]")
+  const done = swap.classList.contains("de-swap--done")
+  return swap.querySelector<SVGSVGElement>(done ? ".de-swap-done" : ".de-swap-rest")
+}
+
+function runStory(svg: SVGSVGElement): HoverRun | null {
+  if (typeof svg.animate !== "function") return null
+  const name = svg.getAttribute("data-de-glyph")
+  const filled = svg.getAttribute("fill") === "currentColor"
+  const anims: Animation[] = []
+  const actorAnims: Animation[] = []
+  const restores: Array<() => void> = []
+
+  const track = (
+    target: Element,
+    frames: Keyframe[],
+    options: KeyframeAnimationOptions,
+    bucket: Animation[] = anims
+  ): Animation => {
+    const anim = target.animate(frames, options)
+    bucket.push(anim)
+    return anim
+  }
+
+  const origin = (target: SVGElement, value: string): void => {
+    const prev = target.style.transformOrigin
+    target.style.transformOrigin = value
+    restores.push(() => {
+      target.style.transformOrigin = prev
+    })
+  }
+
+  const hideBase = (nodes: Iterable<SVGElement>): void => {
+    for (const node of nodes) {
+      const prev = node.style.opacity
+      node.style.opacity = "0"
+      restores.push(() => {
+        node.style.opacity = prev
+      })
+    }
+  }
+
+  const makeCleanup = () => () => {
+    for (const anim of [...anims, ...actorAnims]) {
+      try {
+        anim.cancel()
+      } catch {
+        // Animation may already be idle.
+      }
+    }
+    for (const restore of restores) restore()
+    for (const extra of svg.querySelectorAll("[data-de-fx]")) extra.remove()
+  }
+
+  // 1. Inspect (Cursor): clicks along its pointing nose and three click rays
+  // radiate from the tip, holding while the pointer rests.
+  if (name === "Cursor") {
+    const path = svg.querySelector<SVGPathElement>("path")
+    if (!path) return null
+    track(
+      path,
+      [
+        { transform: "translate(0px, 0px)", offset: 0 },
+        { transform: "translate(-1.8px, -1.8px)", offset: 0.28 },
+        { transform: "translate(-1.8px, -1.8px)", offset: 0.42 },
+        { transform: "translate(0.25px, 0.25px)", offset: 0.8 },
+        { transform: "translate(0px, 0px)", offset: 1 },
+      ],
+      { duration: 540, easing: EASE_OUT },
+      actorAnims
+    )
+    const rays = [
+      "M1.7 1.7 L-0.4 -0.4",
+      "M4.4 1.1 L4.8 -1.2",
+      "M1.1 4.4 L-1.2 4.8",
+    ]
+    rays.forEach((d, index) => {
+      const ray = svgNode("path", {
+        d,
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": 1.75,
+        "stroke-linecap": "round",
+        "stroke-dasharray": 4,
+      })
+      svg.append(ray)
+      track(
+        ray,
+        [
+          { strokeDashoffset: 4, opacity: 0, offset: 0 },
+          { strokeDashoffset: 3.6, opacity: 1, offset: 0.12 },
+          { strokeDashoffset: 0, opacity: 1, offset: 1 },
+        ],
+        { duration: 220, delay: 130 + index * 30, easing: EASE_OUT, fill: "both" }
+      )
+    })
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 2. Notes (MessageSquare): three message dots appear left-to-right and hold while hovered.
+  if (name === "MessageSquare") {
+    const xs = [8.3, 11.8, 15.3]
+    if (!filled) {
+      xs.forEach((cx, index) => {
+        const dot = svgNode("circle", { cx, cy: 11.8, r: 1.25, fill: "currentColor", stroke: "none" })
+        svg.append(dot)
+        track(
+          dot,
+          [
+            { opacity: 0, transform: "translate(0px, 1.8px)" },
+            { opacity: 1, transform: "translate(0px, 0px)" },
+          ],
+          { duration: 200, delay: index * 110, easing: EASE_OUT, fill: "both" }
+        )
+      })
+    } else {
+      const path = svg.querySelector<SVGPathElement>("path")
+      if (!path) return null
+      const id = `de-fx-msg-${++fxCounter}`
+      const defs = svgNode("defs", {})
+      const mask = svgNode("mask", { id, maskUnits: "userSpaceOnUse", x: 0, y: 0, width: 24, height: 24 })
+      mask.append(svgNode("rect", { x: 0, y: 0, width: 24, height: 24, fill: "white", stroke: "none" }))
+      xs.forEach((cx, index) => {
+        const dot = svgNode("circle", { cx, cy: 11.8, r: 1.35, fill: "black", stroke: "none" })
+        mask.append(dot)
+        track(
+          dot,
+          [
+            { opacity: 0, transform: "translate(0px, 1.8px)" },
+            { opacity: 1, transform: "translate(0px, 0px)" },
+          ],
+          { duration: 200, delay: index * 110, easing: EASE_OUT, fill: "both" }
+        )
+      })
+      defs.append(mask)
+      svg.prepend(defs)
+      path.setAttribute("mask", `url(#${id})`)
+      restores.push(() => path.removeAttribute("mask"))
+    }
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 3. Rulers (Ruler): two precision guides pull out from the top and left rulers
+  // into the open canvas corner, intersect, and hold while hovered.
+  if (name === "Ruler") {
+    const guides = [
+      "M16.75 11.5 V21",
+      "M11.5 16.75 H21",
+    ]
+    guides.forEach((d, index) => {
+      const line = svgNode("path", {
+        d,
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": 1.6,
+        "stroke-linecap": "round",
+        "stroke-dasharray": 10.5,
+      })
+      svg.append(line)
+      track(
+        line,
+        [
+          { strokeDashoffset: 10.5, opacity: 0, offset: 0 },
+          { strokeDashoffset: 9.8, opacity: 0.85, offset: 0.08 },
+          { strokeDashoffset: 0, opacity: 0.85, offset: 1 },
+        ],
+        { duration: 240, delay: index * 95, easing: EASE_OUT, fill: "both" }
+      )
+    })
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 4. Canvas view (Grid2x2): the joined grid opens out into four separate page
+  // frames on a canvas board and holds while hovered, in both outline and filled.
+  if (name === "Grid2x2") {
+    if (!filled) {
+      const base = Array.from(svg.children).filter((child): child is SVGElement => child instanceof SVGElement)
+      if (!base.length) return null
+      hideBase(base)
+      const frames: Array<[string, number, number]> = [
+        ["M5.7 3.9 H12 V12 H3.9 V5.7 A1.8 1.8 0 0 1 5.7 3.9 Z", -1.6, -1.6],
+        ["M12 3.9 H18.3 A1.8 1.8 0 0 1 20.1 5.7 V12 H12 Z", 1.6, -1.6],
+        ["M3.9 12 H12 V20.1 H5.7 A1.8 1.8 0 0 1 3.9 18.3 Z", -1.6, 1.6],
+        ["M12 12 H20.1 V18.3 A1.8 1.8 0 0 1 18.3 20.1 H12 Z", 1.6, 1.6],
+      ]
+      frames.forEach(([d, dx, dy], step) => {
+        const card = svgNode("path", {
+          d,
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": 2,
+          "stroke-linejoin": "round",
+        })
+        svg.append(card)
+        track(
+          card,
+          [
+            { transform: "translate(0px, 0px)" },
+            { transform: `translate(${dx}px, ${dy}px)` },
+          ],
+          { duration: 280, delay: step * 50, easing: EASE_OUT, fill: "both" }
+        )
+      })
+      return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+    }
+    const base = svg.querySelector<SVGPathElement>("path")
+    const d = base?.getAttribute("d")
+    if (!base || !d) return null
+    const subpaths = d.split(/(?=M)/).filter(Boolean)
+    if (subpaths.length !== 4) return null
+    // Source order is TL, BL, TR, BR; spread in reading order TL, TR, BL, BR.
+    const order: Array<[number, number, number]> = [
+      [0, -1.5, -1.5],
+      [2, 1.5, -1.5],
+      [1, -1.5, 1.5],
+      [3, 1.5, 1.5],
+    ]
+    hideBase([base])
+    order.forEach(([subIndex, dx, dy], step) => {
+      const tile = svgNode("path", { d: subpaths[subIndex], fill: "currentColor", stroke: "none" })
+      svg.append(tile)
+      track(
+        tile,
+        [
+          { transform: "translate(0px, 0px)" },
+          { transform: `translate(${dx}px, ${dy}px)` },
+        ],
+        { duration: 280, delay: step * 50, easing: EASE_OUT, fill: "both" }
+      )
+    })
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 5 & 6. Undo / Redo (ToolUndo, ToolRedo): mirrored hook arrows stepping back/forward.
+  if (name === "ToolUndo" || name === "ToolRedo") {
+    const dir = name === "ToolUndo" ? -1 : 1
+    const pivot = name === "ToolUndo" ? "13.5px 13.5px" : "10.5px 13.5px"
+    const parts = Array.from(svg.children).filter((child): child is SVGElement => child instanceof SVGElement)
+    if (!parts.length) return null
+    parts.forEach((part, index) => {
+      origin(part, pivot)
+      const shift = index === 0 ? dir * 2.4 : dir * 1.5
+      track(
+        part,
+        [
+          { transform: "translate(0px, 0px) rotate(0deg)", offset: 0 },
+          { transform: `translate(${shift}px, 0px) rotate(${dir * 15}deg)`, offset: 0.34 },
+          { transform: `translate(${-shift * 0.15}px, 0px) rotate(${-dir * 2.5}deg)`, offset: 0.76 },
+          { transform: "translate(0px, 0px) rotate(0deg)", offset: 1 },
+        ],
+        { duration: 600, easing: EASE_OUT }
+      )
+    })
+    return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 7a. Theme in dark mode (Sun): the sun shines — each ray pushes outward in a
+  // clockwise wave from 12 o'clock while the central disc holds still.
+  if (name === "Sun") {
+    const rays = Array.from(svg.querySelectorAll<SVGPathElement>("path"))
+    if (rays.length < 8) return null
+    const d = 1.7
+    const diag = Number((d * Math.SQRT1_2).toFixed(2))
+    // Clockwise from 12 o'clock in `legacy-glyphs.json` Sun path order.
+    const wave: Array<[number, number, number]> = [
+      [0, 0, -d],
+      [7, diag, -diag],
+      [5, d, 0],
+      [3, diag, diag],
+      [1, 0, d],
+      [6, -diag, diag],
+      [4, -d, 0],
+      [2, -diag, -diag],
+    ]
+    wave.forEach(([rayIndex, dx, dy], step) => {
+      track(
+        rays[rayIndex],
+        [
+          { transform: "translate(0px, 0px)", offset: 0 },
+          { transform: `translate(${dx}px, ${dy}px)`, offset: 0.38 },
+          { transform: "translate(0px, 0px)", offset: 1 },
+        ],
+        { duration: 320, delay: step * 50, easing: EASE_OUT }
+      )
+    })
+    return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 7b. Theme in light mode (Moon): two night-sky stars light up inside the
+  // crescent's open sky and hold while hovered.
+  if (name === "Moon") {
+    const path = svg.querySelector<SVGPathElement>("path")
+    if (!path) return null
+    origin(path, "12px 12px")
+    track(path, [{ transform: "rotate(0deg)" }, { transform: "rotate(-6deg)" }], {
+      duration: 300,
+      easing: EASE_OUT,
+      fill: "both",
+    })
+    const star = svgNode("path", {
+      d: "M16.8 3.2 V7.2 M14.8 5.2 H18.8",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.7,
+      "stroke-linecap": "round",
+    })
+    const dot = svgNode("circle", {
+      cx: 20.6,
+      cy: 8.2,
+      r: 0.95,
+      fill: "currentColor",
+      stroke: "none",
+    })
+    svg.append(star, dot)
+    track(
+      star,
+      [
+        { opacity: 0, transform: "translate(0px, 1.4px)" },
+        { opacity: 1, transform: "translate(0px, 0px)" },
+      ],
+      { duration: 240, delay: 40, easing: EASE_OUT, fill: "both" }
+    )
+    track(
+      dot,
+      [
+        { opacity: 0, transform: "translate(0px, 1.2px)" },
+        { opacity: 1, transform: "translate(0px, 0px)" },
+      ],
+      { duration: 220, delay: 160, easing: EASE_OUT, fill: "both" }
+    )
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 8 & 9. PanelLeft / PanelRight: outer frame holds; inner panel opens (when off) or retracts (when on).
+  if (name === "PanelLeft" || name === "PanelRight") {
+    const side = name === "PanelLeft" ? 1 : -1
+    if (!filled) {
+      const divider = svg.querySelector<SVGRectElement>("rect")
+      if (!divider) return null
+      track(divider, [{ transform: "translate(0px, 0px)" }, { transform: `translate(${side * 2.4}px, 0px)` }], {
+        duration: 300,
+        easing: EASE_OUT,
+        fill: "both",
+      })
+      return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+    }
+    const paths = Array.from(svg.querySelectorAll<SVGPathElement>("path"))
+    const column = paths[1]
+    if (!column) return null
+    const id = `de-fx-panel-${++fxCounter}`
+    const defs = svgNode("defs", {})
+    const clip = svgNode("clipPath", { id, clipPathUnits: "userSpaceOnUse" })
+    clip.append(svgNode("rect", { x: 5.25, y: 5.25, width: 13.5, height: 13.5, rx: 1.5 }))
+    defs.append(clip)
+    const group = svgNode("g", { "clip-path": `url(#${id})` })
+    const clone = svgNode("path", {
+      d: column.getAttribute("d") ?? "",
+      fill: "currentColor",
+      stroke: "none",
+    })
+    group.append(clone)
+    hideBase([column])
+    svg.prepend(defs)
+    svg.append(group)
+    track(clone, [{ transform: "translate(0px, 0px)" }, { transform: `translate(${-side * 2.2}px, 0px)` }], {
+      duration: 300,
+      easing: EASE_OUT,
+      fill: "both",
+    })
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 10. Hide editor (ToolClose): two crisp crossing strokes (\ then /), never turning into +.
+  if (name === "ToolClose") {
+    const arms = Array.from(svg.querySelectorAll<SVGPathElement>("path"))
+    if (arms.length < 2) return null
+    hideBase(arms)
+    const strokes = ["M5.6 5.6 L18.4 18.4", "M18.4 5.6 L5.6 18.4"]
+    strokes.forEach((d, index) => {
+      const bar = svgNode("path", {
+        d,
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": 2.25,
+        "stroke-linecap": "round",
+        "stroke-dasharray": 19,
+      })
+      svg.append(bar)
+      track(
+        bar,
+        [
+          { strokeDashoffset: 0, offset: 0 },
+          { strokeDashoffset: 19, offset: 0.24 },
+          { strokeDashoffset: 19, offset: 0.34 },
+          { strokeDashoffset: 0, offset: 1 },
+        ],
+        { duration: 340, delay: index * 220, easing: EASE_OUT, fill: "both" }
+      )
+    })
+    return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  return null
+}
+
+function attachHoverStory(button: HTMLButtonElement, toolbar: HTMLElement): void {
+  let intentTimer: number | null = null
+  let active: HoverRun | null = null
+  let seq = 0
+
+  const clearIntent = (): void => {
+    if (intentTimer === null) return
+    window.clearTimeout(intentTimer)
+    intentTimer = null
+  }
+
+  const stop = (): void => {
+    clearIntent()
+    if (!active) return
+    const run = active
+    active = null
+    run.cleanup()
+  }
+
+  hoverResetters.set(button, stop)
+
+  const finishOn = (run: HoverRun): void => {
+    const token = run.token
+    void Promise.all(run.anims.map((anim) => anim.finished.catch(() => undefined))).then(() => {
+      if (active !== run || run.token !== token) return
+      if (!run.holds || run.leaving) {
+        active = null
+        run.cleanup()
+      }
+    })
+  }
+
+  button.addEventListener("pointerenter", (event: PointerEvent) => {
+    if (event.pointerType === "touch") return
+    if (button.disabled || toolbar.classList.contains("de-toolbar--dragging") || reducedMotion()) return
+    // Re-entering a held story while it is still reversing resumes smoothly forward.
+    if (active && active.holds && active.leaving) {
+      active.leaving = false
+      active.token = ++seq
+      for (const anim of active.anims) {
+        anim.playbackRate = 1
+        anim.play()
+      }
+      return
+    }
+    if (active) return
+    clearIntent()
+    intentTimer = window.setTimeout(() => {
+      intentTimer = null
+      if (button.disabled || toolbar.classList.contains("de-toolbar--dragging") || reducedMotion()) return
+      if (active) return
+      const svg = shownSvg(button)
+      if (!svg) return
+      const run = runStory(svg)
+      if (!run) return
+      run.token = ++seq
+      active = run
+      if (!run.holds) finishOn(run)
+    }, HOVER_INTENT_MS)
+  })
+
+  const leave = (): void => {
+    clearIntent()
+    if (!active || !active.holds || active.leaving) return
+    const run = active
+    run.leaving = true
+    run.token = ++seq
+    for (const anim of run.anims) {
+      if (anim.playState === "idle") continue
+      const end = Number(anim.effect?.getComputedTiming().endTime ?? 0)
+      const now = typeof anim.currentTime === "number" ? anim.currentTime : end
+      anim.currentTime = Math.max(0, Math.min(end, now))
+      anim.playbackRate = LEAVE_RATE
+      anim.play()
+    }
+    finishOn(run)
+  }
+
+  button.addEventListener("pointerleave", leave)
+  button.addEventListener("pointercancel", leave)
+  button.addEventListener("pointerdown", stop)
 }

@@ -257,7 +257,7 @@ check("only the agreed glyphs keep their pre-Phosphor drawing", () => {
   assert.deepEqual([...KEPT].sort(), [
     "AlignCenterHorizontal", "AlignCenterVertical", "AlignEndHorizontal", "AlignEndVertical",
     "AlignStartHorizontal", "AlignStartVertical", "ExternalLink", "Grid2x2", "MessageSquare",
-    "Moon", "PanelLeft", "PanelRight", "Sun", "ToolClose", "ToolRedo", "ToolUndo", "Trash",
+    "Moon", "PanelLeft", "PanelRight", "Ruler", "Sun", "ToolClose", "ToolRedo", "ToolUndo", "Trash",
   ])
   assert.ok(!KEPT.has("Cursor"), "the pointer was asked to change to Phosphor's")
 })
@@ -462,7 +462,7 @@ check("an authored counterpart states every fill, and never floods its frame", (
  * the bar's four toggles draw. A fifth toggle reaching for a mark of bare lines
  * fails here rather than in a screenshot.
  */
-const TOGGLE_GLYPHS = ["Cursor", "MessageSquare", "PanelLeft", "PanelRight"]
+const TOGGLE_GLYPHS = ["Cursor", "MessageSquare", "PanelLeft", "PanelRight", "Ruler"]
 
 check("every toggle's mark paints real area when it fills", () => {
   for (const name of TOGGLE_GLYPHS) {
@@ -1015,6 +1015,24 @@ check("a glyph is the same size in both weights", () => {
     assert.ok(
       spread < 2,
       `${name} resizes on press: ${outline.width.toFixed(2)}x${outline.height.toFixed(2)} outline vs ${filled.width.toFixed(2)}x${filled.height.toFixed(2)} filled`
+    )
+  }
+})
+
+// Toolbar optical parity: Ruler sits beside MessageSquare and Grid2x2 and must
+// carry the same ~18x18 optical square (Phil, 2026-12-05).
+check("Ruler matches its toolbar neighbours in optical size", () => {
+  const optical = (name) => {
+    const ink = drawnInk(name, "outline")
+    return Math.sqrt(ink.width * ink.height)
+  }
+  const ruler = optical("Ruler")
+  for (const peer of ["MessageSquare", "Grid2x2", "PanelLeft"]) {
+    const ref = optical(peer)
+    const ratio = ruler / ref
+    assert.ok(
+      ratio >= 0.9 && ratio <= 1.1,
+      `Ruler optical size ${ruler.toFixed(2)} drifts from ${peer} (${ref.toFixed(2)}, ratio ${ratio.toFixed(2)})`
     )
   }
 })

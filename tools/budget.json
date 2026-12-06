@@ -14,7 +14,7 @@
     "toolbarButtons": {
       "max": 10,
       "what": "buttons in the editor toolbar's group",
-      "why": "Limit 3: no new toolbar button. Nine at HEAD; on Dec 4 2026 Phil allowed one more, for rulers only (\"I also like the ruler treatment it has, which triggers the rulers on the outter frame of the page. We can bring this functionality to our toolbar\"), so the bar holds ten, Rulers between the theme and the left panel toggle."
+      "why": "Limit 3: no new toolbar button. Nine at HEAD; on Dec 4 2026 Phil allowed one more, for rulers only (\"I also like the ruler treatment it has, which triggers the rulers on the outter frame of the page. We can bring this functionality to our toolbar\"), so the bar holds ten, with Rulers 3rd between Notes and Canvas view (Phil, Dec 5 2026)."
     },
     "inspectorTabs": {
       "max": 3,

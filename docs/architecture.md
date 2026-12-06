@@ -403,7 +403,7 @@ weight, vendored as path data by `tools/build-icons.mjs` from
 `@phosphor-icons/core` rather than imported, because the overlay bundle takes
 no runtime dependencies. Change which glyph a name draws by editing the mapping
 in that script and re-running it; `npm run verify` fails if its output has gone
-stale. Seventeen glyphs — the bottom toolbar except the pointer, ExternalLink,
+stale. Eighteen glyphs — the bottom toolbar except the pointer, ExternalLink,
 the object-align marks and Trash — keep their earlier artwork, frozen in
 `tools/icons/legacy-glyphs.json`; `DESIGN.md` has the rule. `node
 tools/icon-sticker-sheet.mjs` writes a before-and-after sheet of the whole set

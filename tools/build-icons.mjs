@@ -49,9 +49,10 @@ const SOURCE_GRID = 256
 const GRID = 24
 
 /*
- * KEPT DRAWINGS. Seventeen glyphs keep the artwork they had before the swap,
- * by the user's call: the bottom toolbar (all but the pointer), ExternalLink,
- * the six object-align marks, the two panel toggles and Trash. Their shapes are
+ * KEPT DRAWINGS. Eighteen glyphs keep the stroke / native 16-lattice artwork
+ * of the toolbar and align strips, by the user's call: the bottom toolbar (all
+ * but the pointer), ExternalLink, the six object-align marks, the two panel
+ * toggles and Trash. Their shapes are
  * frozen in `tools/icons/legacy-glyphs.json`, copied from the last generated
  * set — the design foundations kit, Lucide (ISC, `tools/icons/LICENSE-lucide.txt`)
  * and the native 16-unit lattice family. They are a STROKE family drawn at the
@@ -87,11 +88,10 @@ const legacy = { legacy: true }
  * thins the line with the drawing, so none goes below 0.8.
  */
 const MAP = {
-  // Toolbar: kept drawings, except the pointer, which ships its fill weight.
+  // Toolbar: kept drawings (native 16-lattice and 2-unit stroke), except the
+  // pointer, which ships Phosphor's fill weight.
   Cursor: { from: "cursor", filled: true },
-  // Drawn corner to corner, it inks 21 of 24 against the bar's 18; pulled in to 19,
-  // where its thin diagonal carries the same weight as its neighbours.
-  Ruler: { from: "ruler", filled: true, scale: 0.9 },
+  Ruler: legacy,
   MessageSquare: legacy,
   PanelLeft: legacy,
   PanelRight: legacy,

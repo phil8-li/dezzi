@@ -291,7 +291,7 @@ of the page, the rulers' ticks do not move with it.
 
 ## Rulers and guides
 
-Press the ruler button, seventh in the toolbar, or **⇧R**. A ruler appears
+Press the ruler button, third in the toolbar, or **⇧R**. A ruler appears
 along the top and the left of the page, outside it: the page moves in by 20px,
 so nothing is covered. The numbers are the page's own coordinates (0 is the
 page's top-left), and the selected element's extent is marked on both rulers.
@@ -349,7 +349,7 @@ What left the tab, and where it is now:
 
 ## Every page at once: canvas view
 
-Press the grid button, third in the toolbar, or **⇧1**. The page you are on
+Press the grid button, fourth in the toolbar, or **⇧1**. The page you are on
 shrinks into a frame on a board, and every other page of the app appears beside
 it, each laid out at the width you were editing at. Each frame is your real page
 running in an iframe, so fixed headers, breakpoints and data all look the way
