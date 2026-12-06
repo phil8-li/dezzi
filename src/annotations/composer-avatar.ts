@@ -7,8 +7,9 @@
  * covers the words or the pin the note is about. It stays inside the canvas
  * and off the chrome floating over it: where a left corner would hang over the
  * Layers panel or a ruler, or lie on the toolbar, it takes the right one, then
- * the middle of a side, then the corner inside the card's edge, and else it
- * does not show for that card. It listens: it opens `idle`,
+ * a side, then the corner inside the card's edge, and else it does not show
+ * for that card. No seat meets the target or a pin on it, also once the card
+ * has grown to its tallest. It listens: it opens `idle`,
  * and when the field takes focus its pupils turn toward the field, once. It
  * does not react to typing. On Save it stays where it was after the card has
  * gone and plays `happy` once, on the overlay layer, then fades out. On Cancel
@@ -42,9 +43,11 @@ export function clearComposerAfterImages(): void {
   for (const stop of [...playing]) stop()
 }
 
-/** What the note is about, in viewport px: the side the avatar keeps away from. */
+/** What the note is about, in viewport px: the side the avatar keeps away from, and a box it never meets. */
 export interface ComposerAnchor {
+  left: number
   top: number
+  width: number
   height: number
 }
 
@@ -66,6 +69,9 @@ export interface ComposerBox {
  * there and moves the card up instead). `avoid` is the floating chrome over the
  * canvas (the toolbar, an agent's options bar): the same harm as a panel, on
  * the same rung over the overlay layer, but an island rather than an edge.
+ * `pins` are the discs on the note's target, where the pin layout puts them:
+ * the ones already there and, for a new note, the one its Save adds. The
+ * target itself is the anchor `seat` was given.
  */
 export interface ComposerEdges {
   left: number
@@ -73,6 +79,7 @@ export interface ComposerEdges {
   top: number
   bottom: number
   avoid: ComposerBox[]
+  pins: ComposerBox[]
 }
 
 export interface ComposerAvatar {
@@ -94,10 +101,20 @@ export interface ComposerAvatar {
 /*
  * The seats, in the order they are tried. The away corner (top or bottom, by
  * where the card hangs from its target) on the left, then on the right, half
- * outside; then the middle of the left side, then of the right; then the away
- * corner inside the card's left edge. Never the edge toward the target.
+ * outside; then the middle of the left side, then of the right, held from the
+ * card's top; then the upper end of the left side, then of the right, held
+ * from the card's foot; then the away corner inside the card's left edge.
+ * Never the edge toward the target.
+ *
+ * Both kinds of side seat exist because the card moves two ways as it grows:
+ * down until its foot meets the window's, then up (`settle`). A seat held
+ * from the top rides up with it, onto the target and its pin when the card
+ * hangs under them; one held from the foot goes down with the foot and then
+ * stays, so it is the one left when the card sits in the toolbar's band. It
+ * starts level with the field's top, as high as the side goes, since it can
+ * only drop from there.
  */
-const SEATS = ["left", "right", "left-side", "right-side", "inside"] as const
+const SEATS = ["left", "right", "left-side", "right-side", "left-foot", "right-foot", "inside"] as const
 type Seat = (typeof SEATS)[number]
 
 /*
@@ -153,8 +170,9 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
    * the card hangs under its target, above it when the card hangs over it.
    * Against an edge of the canvas (`edges`, the ones the card is clamped to,
    * so a card held off the left panel or a ruler has no room on its left), or
-   * where the seat would lie on floating chrome (`edges().avoid`), the next of
-   * `SEATS` that has room and clears it, never the edge toward the target;
+   * where the seat would lie on floating chrome (`edges().avoid`), the target
+   * or a pin on it (`edges().pins`), the next of `SEATS` that has room and
+   * clears them all, never the edge toward the target;
    * with none, no avatar for this card. The seat is chosen when the card is
    * placed (or the window or a panel moves under it) and kept while the note
    * is typed: `follow` only holds it to its edge. The bottom seat is held by
@@ -165,13 +183,18 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
   let chosen: Seat | null = null
   /** A side seat's offset from the card's top, measured once, so growth does not walk it down the side. */
   let middle = 0
+  /** A foot-held side seat's offset from the card's foot, measured once: level with the field's top. */
+  let upper = 0
+  /** The note's target, which no seat meets. */
+  let target: ComposerBox | null = null
 
   /**
    * Where `seat` puts the avatar on a card at `box`: its inline offsets, its
    * box in viewport px, and whether it is inside the canvas's edges.
    */
   const spot = (seat: Seat, box: ComposerBox, room: ComposerEdges) => {
-    const side = seat === "left-side" || seat === "right-side"
+    const footHeld = seat === "left-foot" || seat === "right-foot"
+    const side = footHeld || seat === "left-side" || seat === "right-side"
     const up = box.top - HALF >= room.top
     const down = !side && (away === "down" || (away === null && !up && box.bottom + HALF <= window.innerHeight))
     // At the foot the actions row starts with the "⌘↵ to send now" hint and
@@ -182,23 +205,31 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     const out = down ? HALF + tokens.space["2xs"] : HALF
     const outRight = down ? HALF + tokens.space.sm : HALF
     const reach = side ? SIDE_OUT : seat === "left" ? out : outRight
-    const onRight = seat === "right" || seat === "right-side"
-    const x = onRight ? box.right + reach - COMPOSER_AVATAR_SIZE : seat === "inside" ? box.left : box.left - reach
+    const onRight = seat === "right" || seat === "right-side" || seat === "right-foot"
+    const inside = seat === "inside"
+    const x = onRight ? box.right + reach - COMPOSER_AVATAR_SIZE : inside ? box.left : box.left - reach
     // The window's foot can leave less than that below the card.
     const below = down ? Math.max(0, Math.min(reach, window.innerHeight - box.bottom)) : 0
-    const lift = side ? -middle : up ? HALF : 0
-    const y = down ? box.bottom + below - COMPOSER_AVATAR_SIZE : box.top - lift
-    const fits = onRight ? box.right + reach <= room.right : seat === "inside" || box.left - reach >= room.left
+    // Inside the card's top edge the coat stops at the field's edge, as on a
+    // side (half outside, it lay on the field's border and its focus ring),
+    // so it needs that much room above the card, or it has no seat there.
+    const lift = side ? -middle : inside ? SIDE_OUT : up ? HALF : 0
+    const y = footHeld
+      ? box.bottom - upper - COMPOSER_AVATAR_SIZE
+      : down
+        ? box.bottom + below - COMPOSER_AVATAR_SIZE
+        : box.top - lift
+    const fits = onRight ? box.right + reach <= room.right : inside || box.left - reach >= room.left
     return {
-      fits: fits && (!side || y >= room.top),
+      fits: fits && (!side || y >= room.top) && (!inside || down || y >= room.top),
       box: { left: x, top: y, right: x + COMPOSER_AVATAR_SIZE, bottom: y + COMPOSER_AVATAR_SIZE },
       style: {
-        left: onRight ? "auto" : `${seat === "inside" ? 0 : -reach}px`,
+        left: onRight ? "auto" : `${inside ? 0 : -reach}px`,
         right: onRight ? `${-reach}px` : "auto",
-        top: down ? "auto" : `${-lift}px`,
-        bottom: down ? `${-below}px` : "auto",
+        top: down || footHeld ? "auto" : `${-lift}px`,
+        bottom: footHeld ? `${upper}px` : down ? `${-below}px` : "auto",
       },
-      corner: `${onRight ? "right" : "left"} ${side ? "middle" : down ? "bottom" : "top"}`,
+      corner: `${onRight ? "right" : "left"} ${footHeld ? "upper" : side ? "middle" : down ? "bottom" : "top"}`,
     }
   }
 
@@ -206,8 +237,8 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
    * The card at its tallest: the field grows with the note up to its
    * stylesheet ceiling, down only, until the foot meets `room.bottom` and
    * `settle` moves the card up instead. A seat is chosen against the whole
-   * sweep from now to then, so no amount of typing carries it onto the chrome
-   * it was chosen to avoid.
+   * sweep from now to then, so no amount of typing carries it onto the chrome,
+   * the target or a pin it was chosen to avoid.
    */
   const tallest = (box: ComposerBox, room: ComposerEdges): ComposerBox => {
     const ceiling = Number.parseFloat(getComputedStyle(field).maxHeight)
@@ -226,18 +257,25 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     Object.assign(node.style, spot(chosen, box, room).style)
   }
 
+  /** Everything a seat keeps off: the floating chrome, the note's target and the pins on it. */
+  const blocked = (room: ComposerEdges, box: ComposerBox): boolean =>
+    [...room.avoid, ...room.pins, ...(target ? [target] : [])].some((other) => meets(box, other))
+
   const seat = (anchor?: ComposerAnchor): void => {
     const box = card.getBoundingClientRect()
     const room = edges()
-    if (anchor) away = anchor.top + anchor.height <= box.top ? "down" : anchor.top >= box.bottom ? "up" : null
+    if (anchor) {
+      away = anchor.top + anchor.height <= box.top ? "down" : anchor.top >= box.bottom ? "up" : null
+      target = { left: anchor.left, top: anchor.top, right: anchor.left + anchor.width, bottom: anchor.top + anchor.height }
+    }
     middle = Math.round((box.bottom - box.top) / 2) - HALF
+    upper = Math.round(box.bottom - box.top) - COMPOSER_AVATAR_SIZE - tokens.space.sm
     const grown = tallest(box, room)
     chosen = null
     for (const seat of SEATS) {
       const now = spot(seat, box, room)
       if (!now.fits) continue
-      const sweep = union(now.box, spot(seat, grown, room).box)
-      if (room.avoid.some((chrome) => meets(sweep, chrome))) continue
+      if (blocked(room, union(now.box, spot(seat, grown, room).box))) continue
       chosen = seat
       break
     }
@@ -255,9 +293,9 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     },
     close(saved, exit, layer) {
       const box = node.getBoundingClientRect()
-      // No seat had room, or the chrome moved over the one it had since: the
-      // save is answered by the pin, as under reduced motion.
-      const hidden = !chosen || edges().avoid.some((chrome) => meets(box, chrome))
+      // No seat had room, or the chrome, the target or the new pin is under
+      // it now: the save is answered by the pin, as under reduced motion.
+      const hidden = !chosen || blocked(edges(), box)
       // Out of the card before its copy is made: the copy drops every id, and
       // the eyes' clip paths are found by id.
       node.remove()
