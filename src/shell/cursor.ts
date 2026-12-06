@@ -8,9 +8,9 @@
  * takes a note, and either shuts its eyes while a press is down.
  *
  * WHAT IT COVERS. The host page only. The editor's chrome keeps its own
- * cursors (the reset in `css/base.ts`, the handles' inline cursors, the ruler
- * guides), so the rule names the page as "not inside a chrome root", the same
- * roots `isChrome` reads. Text the editor is editing on the page shows the
+ * cursors (the plain cursor its roots take back below, the controls' own, the
+ * handles' inline cursors, the ruler guides), so the rule names the page as
+ * "not inside a chrome root", the same roots `isChrome` reads. Text the editor is editing on the page shows the
  * text cursor. Interactive mode, a held Space, canvas view and a hidden editor
  * drop `designlayer-inspecting` (the shell's `syncMode`), so the page's own
  * cursors come back there with no rule of this module's involved.
@@ -99,7 +99,13 @@ export function installCursor(): CursorHandle {
       [...drawn].map(block).join("") +
       // Later and as strong, so it wins over the block above for the one
       // element being typed into.
-      `html.designlayer-inspecting [contenteditable="true"]:focus, html.designlayer-inspecting [contenteditable="true"]:focus * { cursor: text !important; }\n`
+      `html.designlayer-inspecting [contenteditable="true"]:focus, html.designlayer-inspecting [contenteditable="true"]:focus * { cursor: text !important; }\n` +
+      // `cursor` is inherited: left out of the rule above, a chrome root still
+      // took the avatar from <body>, and so did every panel surface that sets
+      // no cursor of its own. The outermost chrome nodes take the plain cursor
+      // back, with no weight and no `!important`, so a control's own cursor
+      // (a button's pointer, a field's caret, a resize) still wins there.
+      `:where(html.designlayer-inspecting :is(${chrome}):not(:is(${chrome}) *)) { cursor: auto; }\n`
     if (style.textContent !== text) style.textContent = text
   }
 

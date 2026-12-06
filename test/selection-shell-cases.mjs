@@ -1805,6 +1805,13 @@ await check("the cursor sheet draws the avatar on page elements only, with a fal
     assert.ok(rule.includes(":where(:not(:is([data-designlayer], #react-rewrite-root)"), "the rule does not leave the chrome out")
   }
   assert.match(text, /\[contenteditable="true"\]:focus \* \{ cursor: text !important; \}/, "text being edited lost its caret")
+  // `cursor` is inherited: the chrome's outermost nodes take the plain cursor
+  // back, weightless and not important, or the panels wear the avatar from
+  // <body> (avatar audit, moments 7 and 8). Chromium measures the result.
+  assert.ok(
+    text.includes(":where(html.designlayer-inspecting :is([data-designlayer], #react-rewrite-root):not(:is([data-designlayer], #react-rewrite-root) *)) { cursor: auto; }"),
+    "the chrome roots do not take the plain cursor back"
+  )
 })
 
 // Last: it tears down the shell every case above shares.
