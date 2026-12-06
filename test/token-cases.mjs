@@ -679,10 +679,15 @@ check("every painted colour comes from the palette, not a private property", () 
   const accentPrimitive = (property, fallback) =>
     new RegExp(`\\[data-de-accent="[a-z]+"\\]\\{[^}]*${property}:`).test(chrome.shellCss) &&
     /^var\(--de-color-[a-z-]+,/.test(fallback ?? "")
+  // An avatar tone (`--de-av-k400`, `--de-av-ink`): the avatar's ramp. It is
+  // the accent in eleven steps (`accentRamp`), which `applyAccent` declares on
+  // `<html>`, so it follows the palette's accent and is no private palette.
+  const avatarTone = (property) => /^--de-av-(k\d+|ink)$/.test(property)
   const strays = new Set()
-  for (const match of chrome.shellCss.matchAll(/(?:background|color|border(?:-color)?|fill|stroke):[^;]*?var\((--de-[a-z-]+)(?:,\s*([^)]*))?\)/g)) {
+  for (const match of chrome.shellCss.matchAll(/(?:background|color|border(?:-color)?|fill|stroke):[^;]*?var\((--de-[a-z0-9-]+)(?:,\s*([^)]*))?\)/g)) {
     if (position(match[2]?.trim())) continue
     if (accentPrimitive(match[1], match[2]?.trim())) continue
+    if (avatarTone(match[1])) continue
     if (!DARK_BLOCK.has(match[1]) && !passThrough(match[1])) strays.add(match[1])
   }
   assert.deepEqual([...strays], [], "a colour is read from a property the theme blocks do not declare")
