@@ -32,9 +32,9 @@
       "why": "Limit 5: no route without a caller. 26 at HEAD; the agent run, source locate, changes and MCP App host routes brought it to 37, each with a caller (POST /host/commands is called by DesignLayer's own MCP endpoint, server/mcp-app.mjs). Decision set D8 adds POST /agent/run/reply (38), called by the run card's answer field (src/annotations/agent-run.ts replyToRun)."
     },
     "hubRoutes": {
-      "max": 26,
+      "max": 27,
       "what": "METHOD /path keys in the start screen's route table, runtime/start-screen.mjs",
-      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller. Decision set D8 adds POST /api/agent/reply (24), called by an editor's relay (server/agent-control.mjs reply). The local agents build adds GET /api/agents and POST /api/agents (26), called by the Agents section of the start screen page (runtime/start-screen-page.mjs) to list, connect and disconnect local agents."
+      "why": "Limit 5: no route without a caller. 12 at HEAD; the agent relays, prototype archive and restore, and MCP register and changes brought it to 23, each with a caller. Decision set D8 adds POST /api/agent/reply (24), called by an editor's relay (server/agent-control.mjs reply). The local agents build adds GET /api/agents and POST /api/agents (26), called by the Agents section of the start screen page (runtime/start-screen-page.mjs) to list, connect and disconnect local agents. The accent color adds POST /api/appearance (27), called by the start screen's Appearance section when a person picks a color; it stores the choice where every editor reads it, and the page inlines the current value at render, so there is no GET."
     }
   }
 }
