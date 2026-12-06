@@ -1775,7 +1775,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // in keyboard use: a tab reached with Tab or the arrows, the rename field,
   // the tab menu. A Home tab keeps focus here. A frame focused before it has
   // loaded keeps focus through the load.
+  //
+  // Not while the launch's greeting holds the sheet (holding, below): a frame
+  // keeps its own keystrokes, so a key typed then acted in an editor nobody
+  // could see and never reached this page to end the hold. Focus stays here
+  // until the hold ends, and endHold gives it to the editor then.
   function focusFront() {
+    if (holding) return
     const t = tabs.find((x) => x.id === active)
     const f = t && t.kind === "editor" && frameOf(t.id)
     if (!f || f.hidden || press || drag || renaming || !menuEl.hidden) return
@@ -1847,9 +1853,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The fade's timer, the hold's and the greeting's.
   let bootTimer = 0, holdTimer = 0, holding = false, fadeNext = false
   let greeting = 0
+  // A new window's arrival still plays: the emotion it swaps to waits for it.
+  let arriving = false
   // What a person does when they want the app now.
   const HOLD_ENDS = ["pointerdown", "keydown", "wheel"]
-  const endHoldNow = () => endHold(true)
+  // A press on the sheet goes on to its mousedown, which in Chrome takes focus
+  // from the editor endHold just focused (the sheet is not focusable) and is
+  // followed by no click here, since the release lands in the editor's frame.
+  // So the editor is focused again once the press has landed.
+  const endHoldNow = (ev) => {
+    endHold(true)
+    if (ev.type === "pointerdown") setTimeout(focusFront)
+  }
   if (avatarEl && launched && !reducedMotion) {
     fadeNext = true
     if (avatarEl.getAttribute("data-emotion") === "greet") {
@@ -1873,24 +1888,48 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (atOnce) fadeNext = false
     const cur = tabs.find((t) => t.id === active)
     applyBoot(bootState(cur), cur)
+    // The editor in front has the keys from the moment the sheet goes. A key
+    // that ended the hold still reaches the editor through the relay below.
+    focusFront()
   }
   // A window from File › New Window opens on "/" as the launch does, and
   // learns it is not the launch when it takes an id of its own: it stops the
   // greeting for the wait it shows, and its sheet leaves as a reload's does.
+  // The arrival (de-av-arrive, src/core/avatar.ts) is still growing in then;
+  // swapping the emotion at once cut it off, the body jumping to full size in
+  // one frame, so only the swap waits for it to end. Nothing else waits.
   function notLaunched() {
     fadeNext = false
     clearTimeout(greeting)
     greeting = 0
+    const body = !reducedMotion && avatarEl && avatarEl.querySelector(".de-av-body")
+    const arrival = body && typeof body.getAnimations === "function" &&
+      body.getAnimations().some((a) => a.animationName === "de-av-arrive" && a.playState === "running")
+    if (arrival) {
+      arriving = true
+      // Hidden with the sheet, the arrival is cancelled rather than ended.
+      const done = (ev) => {
+        if (ev.target !== body || ev.animationName !== "de-av-arrive") return
+        avatarEl.removeEventListener("animationend", done)
+        avatarEl.removeEventListener("animationcancel", done)
+        if (!arriving) return
+        arriving = false
+        showEmotion(wantEmotion)
+      }
+      avatarEl.addEventListener("animationend", done)
+      avatarEl.addEventListener("animationcancel", done)
+    }
     showEmotion(wantEmotion)
     endHold(true)
   }
   function showEmotion(emotion) {
     wantEmotion = emotion
     if (!avatarEl || !window.deAvatar) return
-    if (greeting) {
+    if (greeting || arriving) {
       if (emotion !== "oops") return
       clearTimeout(greeting)
       greeting = 0
+      arriving = false
     }
     if (avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
   }
@@ -2513,6 +2552,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const t = tabOfSource(ev.source)
     const origin = t && localOrigin(ev.origin)
     if (!origin || t.id !== active || t.kind !== "editor" || origin !== localOrigin(t.url)) return
+    // A key typed in the editor is a key all the same: it ends the launch's
+    // hold, so the tab it selects is seen at once.
+    endHold(true)
     tabKey({ key: String(data.key ?? ""), metaKey: data.metaKey === true, ctrlKey: data.ctrlKey === true,
       altKey: data.altKey === true, preventDefault() {} })
   })
