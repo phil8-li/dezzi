@@ -15,13 +15,30 @@
  * this is the one place that has to say what to do about it.
  */
 
-let tokens, themeDeclarations
+let tokens, themeDeclarations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations
 try {
-  ;({ tokens, themeDeclarations } = await import("../dist/tokens.mjs"))
+  ;({ tokens, themeDeclarations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations } =
+    await import("../dist/tokens.mjs"))
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
   throw new Error("designlayer: the token bundle is missing — run `npm run build` in the package")
 }
+
+/*
+ * The avatar is built by the same `npm run build`, and a page with half its
+ * pieces is worse than a page that says what to run, so it fails the same way.
+ */
+let avatar
+try {
+  avatar = await import("../dist/avatar.mjs")
+} catch (error) {
+  if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
+  throw new Error("designlayer: the avatar bundle is missing — run `npm run build` in the package")
+}
+
+// The page module builds its swatches and its avatars from these, so the
+// bundles are loaded in one place.
+export { ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations, avatar }
 
 const { color, radius, shadow, font, type, ease, duration, cornerShape } = tokens
 
@@ -41,6 +58,25 @@ function lightTheme() {
     color-scheme: light;
 ${themeDeclarations("light", "    ")}
   }
+}`
+}
+
+/*
+ * The person's accent color, chosen under Appearance. The aliases above
+ * read the chrome's roles through `var(--de-color-…)`, so re-declaring the
+ * accent roles on `:root` re-colors every rule that uses the accent, and a
+ * pick changes one attribute rather than reloading. Indigo is the palette
+ * itself and has no rule. An attribute out-ranks the plain `:root` of the
+ * light block, so each accent's light roles sit in the same media query,
+ * after its dark ones.
+ */
+function accentThemes() {
+  const others = ACCENT_COLORS.filter(({ id }) => id !== DEFAULT_ACCENT)
+  const rule = (id, theme, indent) => `${indent}:root[data-de-accent="${id}"] {\n${accentDeclarations(id, theme, indent + "  ")}\n${indent}}`
+  return `
+${others.map(({ id }) => rule(id, "dark", "")).join("\n")}
+@media (prefers-color-scheme: light) {
+${others.map(({ id }) => rule(id, "light", "  ")).join("\n")}
 }`
 }
 
@@ -154,10 +190,11 @@ export function startScreenStyle() {
 /* Every corner is the kit's squircle; a true circle opts back out (\`.pulse\`). */
 @supports (corner-shape: round) {
   *, *::before, *::after { corner-shape: var(--corner); }
-  .pulse { corner-shape: round; }
+  .pulse, .swatch, .swatch::before { corner-shape: round; }
 }
 [hidden] { display: none !important; }
 ${lightTheme()}
+${accentThemes()}
 
 /*
  * THE CARD MOVED DOWN A RUNG, AND EVERY INK ON IT GOT LEGIBLE.
@@ -787,6 +824,55 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
    at a space, and breaks inside only where even that line is too short. */
 .agent-note code { display: inline-block; max-width: 100%; font-family: var(--mono); font-size: var(--size-label); overflow-wrap: anywhere; }
 
+/*
+ * Appearance: a disclosure built as Agents is, with the color's name where
+ * Agents has its count. One row inside, on the card's text axis: the avatar
+ * wearing the color, the label, and the eight swatches at the row's end. A
+ * swatch is a 28px target holding an 18px disc; the chosen one is ringed in
+ * the text ink with a gap of the card's ground, so the ring reads on every
+ * accent, the light ones included, and no check mark sits on the color. The
+ * disc's faint inner edge keeps yellow and orange from melting into a light
+ * card.
+ */
+.appearance-body { display: flex; flex-direction: column; gap: 8px; }
+.accent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: var(--control-height);
+}
+.accent-row > .de-avatar { flex: none; }
+.swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+.swatch {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.swatch::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
+}
+/* The focus ring stands 1px off the chosen ring, so the two never merge. */
+.swatch:focus-visible { outline-offset: 1px; }
+.swatch[aria-checked="true"]::before {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent),
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--text);
+}
+
 /* The Recent heading's qualifier: said once for the list, in the dim ink. */
 .label-qualifier { font-weight: var(--weight-body); color: var(--text-muted); }
 .sr-only {
@@ -1045,11 +1131,18 @@ a.primary { text-decoration: none; }
 /* It takes focus when the form is swapped out for it, and a heading that has
    been focused should not then draw a ring as if it were a control. */
 .progress:focus { outline: none; }
-/* The wait stopped being a wait. The dot holds still rather than going on
-   promising progress, and it takes the failure's colour so the heading and the
-   sentence under it are saying the same thing. */
+/* The wait stopped being a wait: the heading takes the failure's colour so it
+   and the sentence under it are saying the same thing, and the avatar above
+   it stops thinking and looks worried (\`oops\`, set by \`setFace\`). */
 .progress--stalled { color: var(--danger); }
-.progress--stalled .pulse { animation: none; background: var(--danger); opacity: 1; }
+/*
+ * The avatar waits with the person, above the heading, its painted edge on
+ * the card's text axis (its box starts 2px out: the coat's room). A flex box,
+ * so no line box adds a descender under the drawing: the face's 8px gap then
+ * puts the heading's caps about 14px under the painted feet, close enough to
+ * read as one unit. Measured in a render, not from the box.
+ */
+.waiting-avatar { display: flex; margin-inline-start: -2px; }
 .pulse {
   width: 8px;
   height: 8px;
@@ -1092,6 +1185,9 @@ a.primary { text-decoration: none; }
 .update-changes:empty { display: none; }
 .update-more { color: var(--text-muted); list-style: none; }
 .update > .actions { margin-top: 0; }
+
+/* The avatar's own rig and poses, once, for the two avatars on the page. */
+${avatar.avatarCss()}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
