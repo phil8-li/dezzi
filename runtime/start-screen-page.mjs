@@ -2531,9 +2531,18 @@ boot()
 refreshAgents()
 `
 
-/** A live avatar with an id the script finds it by; \`extra\` adds attributes to its root. */
+/**
+ * A live avatar with an id the script finds it by; \`extra\` adds attributes to its root.
+ *
+ * Both avatars on this page start a line on the card's text edge: the waiting
+ * face above its heading, the Accent color row before its label. So each is
+ * drawn in its bounding box (\`"box"\`), and its coat starts where the text
+ * does. The optical middle is for a box that centers the avatar; here it
+ * would indent the animal 4px from the edge it is aligned to.
+ */
+const EDGE_VIEW = avatar.avatarView("point", "box")
 function liveAvatar(id, size, emotion, extra = "") {
-  return avatar.avatarSvg({ form: "point", size, emotion, id }).replace("<svg ", `<svg id="${id}" ${extra}`)
+  return avatar.avatarSvg({ form: "point", size, emotion, id, view: EDGE_VIEW }).replace("<svg ", `<svg id="${id}" ${extra}`)
 }
 
 /*

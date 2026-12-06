@@ -23,9 +23,12 @@ release announcement.
   Notes mode the cursor becomes a speech bubble with the same two eyes, the
   note composer has it on its corner, and it smiles once when a note is saved.
   It has eight emotions (idle, look, press, think, happy, oops, sleep, greet),
-  all set by its eyes, and it holds still under reduced motion. DESIGN.md
-  (Avatar) has the rules; `node tools/avatar-gallery.mjs` builds its design
-  system page and the brand guide.
+  all set by its eyes, and it holds still under reduced motion. A tile, a
+  button or a disc centers the pointer by its face, not by its bounding box,
+  because a wedge centered by its box looks pushed up and to the left; the
+  cursor wears a thin dark edge and no white outline. DESIGN.md (Avatar) has
+  the rules; `node tools/avatar-gallery.mjs` builds its design system page and
+  the brand guide.
 - Accent color. The start screen has a new **Appearance** section with one
   setting, **Accent color**: Indigo (the default), Red, Orange, Yellow, Green,
   Teal, Violet or Pink. The start screen, the Mac app's window, every editor

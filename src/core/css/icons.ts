@@ -81,12 +81,15 @@ export const iconsCss = `/* ---------- glyph weight ---------- */
 }
 
 /*
- * NO PER-GLYPH OPTICAL CORRECTION.
+ * NO PER-GLYPH OPTICAL CORRECTION HERE.
  *
- * The previous set's arrow sat 6.3% of its box up and left of centre and was
- * nudged here. Phosphor's cursor is drawn optically centred already — its
- * alpha-weighted centroid is within 1.7% of the middle, rasterised at 120px —
- * so the nudge would now push it off. Everything centres geometrically.
+ * The first set's arrow sat 6.3% of its box up and left of centre and was
+ * nudged in this file. A glyph that needs the correction now carries it in its
+ * own drawing, where both weights and every frame of its hover story share it:
+ * the pointer is the avatar's \`point\` glyph, a wedge, and \`avatarGlyph\`
+ * (\`core/avatar.ts\`) places its optical middle on the middle of the 24 grid,
+ * not its bounding box. Phosphor's glyphs are drawn optically centred already.
+ * So every \`<svg>\` centres geometrically, and no rule here names a glyph.
  */
 
 `

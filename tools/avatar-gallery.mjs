@@ -280,7 +280,7 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "standard", text: "40px to 255px. Fewer, wider strands and a dark ring of fur around each eye. Use it for the launch at 160px, on this page, on the start screen, and in empty and waiting states." },
     { label: "small", text: "20px to 39px. Few, bold strands and larger eyes in proportion, so the eyes stay readable. Use it for the note composer, the launcher and the accent color setting." },
     { label: "glyph", text: "12px to 19px. One silhouette in currentColor with two cut-out eyes and no coat. Use it in an icon slot. Section 07 shows it." },
-    { label: "cursor", text: "A 32px image with a light edge and a dark hairline. Section 07 shows it." },
+    { label: "cursor", text: "A 32px image with a dark hairline and no white band. Section 07 shows it." },
     { label: "Pick by size", html: `Pick the level by the rendered size, and do not scale a drawing outside the range of its level. ${code("avatarSvg({ size })")} picks the coat, and ${code("avatarLevel(size)")} gives the name.` },
   ]
 
@@ -403,9 +403,10 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "When each shows", text: "point shows over the app page in Inspect while the editor owns input. talk shows in Notes mode. A press frame shows while a pointer button is down, also during a drawing." },
     { label: "Hot spots", html: `The point frames point with the tip, at x ${spots.point.x} and y ${spots.point.y}. The talk frames point with the end of the tail, at x ${spots.talk.x} and y ${spots.talk.y}. The dot on each enlarged frame marks the hot spot.` },
     { label: "32px limit", text: "A cursor image is 32 CSS px. Browsers show an image of that size everywhere, also at the edges of the viewport. A larger image does not show everywhere." },
-    { label: "The edge", text: "Each frame has a white band and a dark hairline around the silhouette, as system cursors do. The edge keeps the cursor readable on white, black, grey and the accent color. Only the cursor has an edge." },
+    { label: "The edge", text: "Each frame has a dark hairline around the silhouette and no white band. The hairline keeps the cursor readable on its own accent color. On white, black and grey the coat is sufficient. Only the cursor has an edge." },
     { label: "Try it", text: "Move the pointer over an enlarged frame. The page uses that frame as the cursor, and a press shows the press frame." },
     { label: "Glyph", html: `The glyph is the point silhouette in ${code("currentColor")} on the 24 viewBox, at the icon sizes. The outline weight is for off and the filled weight is for on. Its eyes are separate cut-out shapes, so they can blink. ${code("avatarGlyph(form)")} draws it.` },
+    { label: "Glyph middle", text: "The optical middle of the glyph is on the middle of the 24 viewBox, in both weights. The bounding box is not centered: a wedge that is centered by its bounding box looks too far up and to the left." },
     { label: "Glyph motion", text: "The glyph has no emotions. On hover it blinks once and leans toward its tip. It does not move on keyboard focus or with reduced motion." },
   ]
 
@@ -574,6 +575,11 @@ function brandPage(m, date) {
   const axisEnd = at({ x: 0, y: 330 })
   const lineL = at({ x: -k.eyeX - 160, y: k.eyeY })
   const lineR = at({ x: k.eyeX + 160, y: k.eyeY })
+  // The optical middle is the middle of the view, and the text below says it
+  // is where the eye line crosses the axis: fail when the two part.
+  const middle = { x: view.x + view.size / 2, y: view.y + view.size / 2 }
+  const crossing = at({ x: 0, y: k.eyeY })
+  if (Math.hypot(middle.x - crossing.x, middle.y - crossing.y) > 1) throw new Error("avatar-gallery: POINT.middle is no longer where the eye line crosses the axis; update the Optical middle row")
   const eyeW = 2 * k.eyeRx * k.scale
   const eyeH = 2 * k.eyeRy * k.scale
   const extent = view.size - 100 // avatarView adds 50 units of room on each side
@@ -590,6 +596,7 @@ ${L(hot, vert, "ref")}
 <path d="M${r1(hot.x)} ${r1(hot.y + arcR)}A${arcR} ${arcR} 0 0 0 ${r1(arcEnd.x)} ${r1(arcEnd.y)}" fill="none"/>
 ${L(lineL, lineR)}
 ${[eyeL, eyeR].map((e) => `<ellipse cx="${r1(e.x)}" cy="${r1(e.y)}" rx="${r1(k.eyeRx * k.scale)}" ry="${r1(k.eyeRy * k.scale)}" transform="rotate(${k.angle} ${r1(e.x)} ${r1(e.y)})" fill="none"/>`).join("")}
+<circle cx="${r1(middle.x)}" cy="${r1(middle.y)}" r="${r1(9 * u)}" class="mid"/>
 <circle cx="${r1(hot.x)}" cy="${r1(hot.y)}" r="${r1(5 * u)}" class="hot"/>
 <text x="${r1(label.x)}" y="${r1(label.y)}" font-size="${r1(13 * u)}">${k.angle}°</text>
 </svg>`
@@ -598,7 +605,7 @@ ${[eyeL, eyeR].map((e) => `<ellipse cx="${r1(e.x)}" cy="${r1(e.y)}" rx="${r1(k.e
   const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The DesignLayer app icon" }), 256), "App icon, 256px")}
 ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", label: "The avatar without the tile" })}</span>`, "The bare avatar, 160px")}`
   const r1rows = [
-    { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
+    { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. The face is on the middle of the tile. macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
     { label: "Bare avatar", text: "The tab icon uses the avatar without the tile. The coat is drawn for the size, and the colors follow the accent color." },
   ]
 
@@ -609,11 +616,12 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   ]
 
   // 03 Construction
-  const s3 = figure(`<span class="construct-wrap" style="width:${S}px;height:${S}px">${live({ form: "point", size: S, id: "construct-avatar" })}${overlay}</span>`, "Axis, lean, eye line and hot spot, at 320px")
+  const s3 = figure(`<span class="construct-wrap" style="width:${S}px;height:${S}px">${live({ form: "point", size: S, id: "construct-avatar" })}${overlay}</span>`, "Axis, lean, eye line, optical middle and hot spot, at 320px")
   const r3rows = [
     { label: "Silhouette", text: "A pointer: the tip up and to the left, two round feet at the back, and a round notch between the feet." },
     { label: "Lean", html: `The body leans ${Math.abs(k.angle)} degrees to the left of upright (${code(`POINT.angle = ${k.angle}`)} in src/core/avatar.ts). The solid line is the axis, and the thin line is upright.` },
     { label: "Eye line", html: `The eye line is square to the axis, so it leans with the body. The eyes sit ${k.eyeX * 2} units apart on it, ${k.eyeY} units behind the center of the body (${code(`POINT.eye`)}).` },
+    { label: "Optical middle", html: `The ring marks the optical middle: the point where the eye line crosses the axis (${code("POINT.middle")}). A box, a tile or a button centers this point, and not the bounding box. A wedge that is centered by its bounding box looks too far up and to the left.` },
     { label: "Eye size", html: `Each eye is ${r1(eyeW)} by ${r1(eyeH)} units on the 1024 tile (${code("EYE_RX")} ${k.eyeRx}, ${code("EYE_RY")} ${k.eyeRy}, times ${code(`POINT.scale`)} ${k.scale}). That is ${Math.round((eyeW / extent) * 100)}% and ${Math.round((eyeH / extent) * 100)}% of the body's longest side.` },
     { label: "Pupils", html: `At rest the pupils turn toward the tip (${code(`POINT.rest`)} ${k.restX}, ${k.restY}), and they turn in a little toward each other.` },
     { label: "Hot spot", html: `The dot marks the hot spot, a little past the tip (${code("POINT.hot")}). ${code("avatarHotSpot(form, size)")} gives it in pixels for any size.` },
@@ -650,7 +658,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   const r6rows = [
     { label: "Dark, white, grey", text: "The avatar reads on a dark ground, on white and on a mid grey with no edge and no plate." },
     { label: "Its own accent", text: "On its own accent color the dark tones of the coat and the white eyes carry the shape." },
-    { label: "The edge", text: "Only the cursor gets the light edge and the dark hairline, because a cursor must read on any page. Do not add an edge anywhere else." },
+    { label: "The edge", text: "Only the cursor has an edge: a dark hairline and no white band, because a cursor must read on a page in its own accent color. Do not add an edge anywhere else." },
   ]
 
   // 07 The two forms
@@ -721,6 +729,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
 .construct line,.construct path,.construct ellipse{stroke:#f5f5f7;stroke-width:1.2;vector-effect:non-scaling-stroke;opacity:.85}
 .construct .ref{stroke-dasharray:4 4;opacity:.6}
 .construct .hot{fill:#ff2d55;stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke}
+.construct .mid{fill:none;stroke:#ff2d55;stroke-width:1.5;vector-effect:non-scaling-stroke}
 .construct text{fill:#f5f5f7;font-family:inherit}
 .clear{display:block;outline:1px dashed rgba(255,255,255,.5);outline-offset:0}
 .grounds-row{display:flex;flex-wrap:wrap;gap:0;width:100%}

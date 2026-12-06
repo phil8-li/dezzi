@@ -50,13 +50,16 @@ export async function loadAvatar() {
 
 /**
  * The tab icon is the bare avatar, drawn for 16 px and kept readable at 32: a
- * browser scales one viewBox to either. Two choices come from rendering it at
- * 16 and 32 px on a light and a dark tab strip:
+ * browser scales one viewBox to either. Three choices come from rendering it
+ * at 16 and 32 px on a light and a dark tab strip:
  *   - the coat is drawn at the 16 px level (`size: 16`), whose eyes are bigger
  *     in proportion than the 32 px level's, so both pupils show at 16 px;
  *   - the view keeps 10 units of margin instead of the usual 50, so the
  *     animal fills the square. `edge` was tried and left out: at 16 px its
- *     light band and dark hairline blur into a boxy outline.
+ *     hairline blurs into a boxy outline;
+ *   - the view is the body's bounding box (`"box"`), not the optical middle
+ *     every other drawing sits on: a tab icon sits in no tile or button, so
+ *     nothing shows it off-center, and the box holds the largest animal.
  * The file carries no width or height; the browser sizes it.
  */
 const FAVICON_MARGIN = 10
@@ -94,7 +97,7 @@ function bakeGlyph({ avatarGlyph }) {
 export async function render() {
   const { avatarSvg, avatarView, accentRamp } = await loadAvatar()
   const tones = accentRamp(ACCENT)
-  const full = avatarView("point")
+  const full = avatarView("point", "box")
   const view = { x: full.x + 50 - FAVICON_MARGIN, y: full.y + 50 - FAVICON_MARGIN, size: full.size - 100 + 2 * FAVICON_MARGIN }
   const app = avatarSvg({ form: "point", tile: true, size: 1024, tones, id: "app" })
   const fav = avatarSvg({ form: "point", size: 16, view, tones, id: "fav" })

@@ -4871,6 +4871,27 @@ await check("the waiting face's avatar thinks while it waits and looks worried o
   }
 })
 
+/*
+ * Both avatars on this page start a line on the card's text edge, so each is
+ * drawn in its bounding box. The module's default view centers the pointer's
+ * optical middle, for a tile, a button or a disc that centers it (Phil,
+ * 2026-12-06); on an edge-aligned line that view indents the animal 4px.
+ */
+await check("the two avatars sit on the text edge in their bounding box, not on the optical middle", async () => {
+  const page = startScreenPage()
+  const { avatarView } = await import("../dist/avatar.mjs")
+  const box = avatarView("point", "box")
+  const middle = avatarView("point")
+  assert.ok(box.x - middle.x > 50, "the two views are the same, so this case checks nothing")
+  const r1 = (v) => Math.round(v * 10) / 10
+  const want = `viewBox="${r1(box.x)} ${r1(box.y)} ${r1(box.size)} ${r1(box.size)}"`
+  for (const id of ["accent-avatar", "waiting-avatar"]) {
+    const tag = new RegExp(`<svg id="${id}"[^>]*>`).exec(page)
+    assert.ok(tag, `no ${id}`)
+    assert.ok(tag[0].includes(want), `${id} is not drawn in its bounding box: ${/viewBox="[^"]*"/.exec(tag[0])}`)
+  }
+})
+
 await check("the page carries the avatar's stylesheet and script once", async () => {
   const page = startScreenPage()
   const { avatarCss, avatarClientJs } = await import("../dist/avatar.mjs")
