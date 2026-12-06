@@ -896,47 +896,16 @@ await check("hidden chrome hands the pointer back, exactly as interactive mode d
 })
 
 /*
- * The launcher and the mode switch draw ONE pointer.
+ * The launcher and the mode switch both wear the avatar.
  *
- * Two modules that never call each other, each asking the icon set for the
- * editor's arrow — so nothing but this holds them to the same drawing. They
- * drifted before: the set used to carry `Cursor` and `CursorOutline` as two
- * hand-authored paths kept in agreement by eye, which is how the two ended up
- * reading as different marks at their two sizes.
- *
- * The filled weight in both, because each is the editor claiming the pointer:
- * the switch fills while it is holding your clicks, and the disc only ever
- * exists in order to take them back.
- *
- * There was a third, and it went with the morph that needed it.
- * `.de-toolbar-mark` was the face the pill wore once it had become the disc: it
- * faded up inside the collapsing bar and landed directly underneath the
- * launcher, which crossfaded onto the same pixels. Two discs occupying one
- * place for the last stretch of a morph is invisible only while they are the
- * same drawing, so that mark needed this agreement harder than either surface
- * left here does. The bar fades where it stands now and no glyph of its own
- * fades up inside it, so there is no third drawing to hold to anything.
- *
- * The size comparison went with it, and had to. It read the mark against the
- * disc rather than against a literal, which was right while the two were the
- * same glyph a frame apart; these two are `tokens.icon.chrome` and
- * `tokens.icon.action` and are SUPPOSED to differ by a rung, because one sits
- * alone on a disc and the other in a row of eight. What is left is the drawing
- * and the weight, which is the whole of what the eye reads as the same mark.
- *
- * Which weight is showing is read off the root `fill`, never off the path data
- * alone. That has now been wrong in both directions. Comparing `d` told the two
- * weights apart while the set drew a separate silhouette for each, and then
- * stopped meaning anything when the family became strokes and every glyph
- * reported itself filled — a test that cannot fail rather than one that passes.
- *
- * `Cursor` is native now, and its two weights are two drawings again, for a
- * reason neither earlier set had: a native outline is an even-odd ANNULUS that
- * states its own fill, so the root flood paints nothing over it. What keeps
- * that from being the old drift is the shape of the pair — the hollow weight is
- * the solid one with a second subpath punched out of it, so the solid `d` is a
- * PREFIX of the hollow `d` and the two share an outer boundary by construction
- * rather than by agreement. That is what is asserted below.
+ * They used to draw ONE pointer glyph, held together by this case. Phil chose
+ * the avatar as the logo on Dec 5 2026 and asked for it on the toolbar and in
+ * the app's quiet moments, so the two now wear it two ways: the mode switch
+ * draws its glyph (`Cursor`, baked from `avatarGlyph`; `icon-cases.mjs` holds
+ * it to the module), and the disc, which is all there is on screen while the
+ * editor is hidden, draws the avatar itself in color, asleep. It wakes when a
+ * fine pointer rests on it or the keyboard reaches it, and blinks shut while
+ * pressed.
  */
 /*
  * The mode switch keeps BOTH weights mounted and crossfades between them
@@ -953,39 +922,56 @@ const shownIn = (button) => {
   )
 }
 
-await check("the launcher and the mode switch wear the same pointer", () => {
+await check("the launcher wears the avatar asleep and wakes on hover and focus; the mode switch wears its glyph", () => {
   editorModule.setState({ interactive: false, chromeHidden: false })
   const modeGlyph = shownIn(context.slots.toolbar.querySelector(".de-button--mode"))
-  const launcherGlyph = launcher().querySelector("svg")
-  assert.ok(modeGlyph && launcherGlyph, "one of the two draws no glyph")
-  const shapes = (svg) =>
-    Array.from(svg.querySelectorAll("path")).map((node) => node.getAttribute("d")).join("|")
-  assert.ok(shapes(modeGlyph), "the mode switch draws no path")
-  assert.equal(
-    shapes(launcherGlyph),
-    shapes(modeGlyph),
-    "the launcher and the Inspecting switch draw different pointers"
-  )
-  // Both solid, because each is the editor holding the pointer.
-  assert.equal(launcherGlyph.getAttribute("fill"), "currentColor")
+  assert.equal(modeGlyph.getAttribute("data-de-glyph"), "Cursor")
+  // Solid while the editor holds the pointer: the silhouette with its eyes cut out.
   assert.equal(modeGlyph.getAttribute("fill"), "currentColor")
-
-  // Handing the pointer back hollows the switch: Phosphor's regular cursor, the
-  // fill weight's outline with a hole in it.
+  const solid = modeGlyph.querySelectorAll("path")
+  assert.equal(solid.length, 1)
+  assert.equal(solid[0].getAttribute("fill-rule"), "evenodd", "the solid avatar glyph has no eyes cut out")
   editorModule.setState({ interactive: true })
   const handedBack = shownIn(context.slots.toolbar.querySelector(".de-button--mode"))
-  assert.equal(
-    handedBack.getAttribute("fill"),
-    "none",
-    "handing the pointer to the app left the switch drawing the solid arrow"
-  )
-  const subpaths = (svg) => (shapes(svg).match(/M/gi) ?? []).length
-  assert.notEqual(shapes(handedBack), shapes(launcherGlyph), "both surfaces draw the solid arrow")
-  assert.ok(
-    subpaths(handedBack) > subpaths(launcherGlyph),
-    "hollowing the switch punched nothing out — both surfaces draw the solid arrow"
-  )
+  assert.equal(handedBack.getAttribute("fill"), "none", "handing the pointer to the app left the switch solid")
+  assert.equal(handedBack.querySelectorAll("path").length, 3, "the hollow avatar glyph lost its eyes")
   editorModule.setState({ interactive: false })
+
+  const disc = launcher()
+  assert.equal(disc.getAttribute("aria-label"), "Show DesignLayer", "the disc lost its name")
+  const avatar = disc.querySelector("svg.de-avatar")
+  assert.ok(avatar, "the disc does not wear the avatar")
+  assert.equal(disc.querySelector("svg[data-de-glyph]"), null, "the disc still draws a glyph")
+  assert.equal(avatar.getAttribute("data-form"), "point")
+  assert.equal(avatar.getAttribute("width"), "28")
+  assert.equal(avatar.getAttribute("aria-hidden"), "true", "the avatar is announced inside a named button")
+  const emotion = () => avatar.getAttribute("data-emotion")
+  const point = (type, pointerType = "mouse") =>
+    disc.dispatchEvent(new window.PointerEvent(type, { bubbles: false, pointerType }))
+  assert.equal(emotion(), "sleep", "the hidden editor's disc is not asleep")
+  point("pointerenter", "touch")
+  assert.equal(emotion(), "sleep", "a touch woke the avatar as if it hovered")
+  point("pointerleave", "touch")
+  point("pointerenter")
+  assert.equal(emotion(), "idle", "a resting pointer did not wake the avatar")
+  point("pointerdown")
+  assert.equal(emotion(), "press", "a press did not show on the avatar")
+  point("pointerup")
+  assert.equal(emotion(), "idle", "the avatar did not come back from the press")
+  point("pointerleave")
+  assert.equal(emotion(), "sleep", "leaving did not put the avatar back to sleep")
+  // Keyboard focus wakes it; jsdom has no focus modality, so it is stated.
+  const matches = disc.matches
+  disc.matches = (selector) => selector === ":focus-visible" || matches.call(disc, selector)
+  disc.dispatchEvent(new window.FocusEvent("focus"))
+  assert.equal(emotion(), "idle", "keyboard focus did not wake the avatar")
+  disc.dispatchEvent(new window.FocusEvent("blur"))
+  assert.equal(emotion(), "sleep", "losing focus did not put the avatar back to sleep")
+  delete disc.matches
+  // The stylesheet the avatar needs ships with the chrome, and its loop stops
+  // while the disc is parked out of sight.
+  assert.match(editorModule.shellCss, /\.de-avatar\[data-emotion="sleep"\] \.de-av-body\{animation:de-av-breathe/)
+  assert.match(editorModule.shellCss, /html:not\(\.designlayer-chrome-hidden\) \.de-launcher \.de-av-body \{ animation: none; \}/)
 })
 
 await check("the bar's hide control and the launcher are the two halves of one switch", () => {

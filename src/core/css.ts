@@ -25,6 +25,7 @@ import { tokenPickerCss } from "./css/token-picker"
 import { variantsCss } from "./css/variants"
 import { shortcutsCss } from "./css/shortcuts"
 import { tooltipCss } from "./css/tooltip"
+import { avatarCss } from "./avatar"
 
 /**
  * Concatenated in source order so the cascade is unchanged. Each module is
@@ -88,6 +89,7 @@ export const shellCss =
   // audit badge can differ from a note pin — square rather than round — without
   // having to out-specify it.
   lintMarkersCss +
+  avatarCss() +
   launcherCss +
   tokenPickerCss +
   variantsCss +

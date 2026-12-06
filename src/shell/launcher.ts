@@ -14,12 +14,11 @@
  * too.
  */
 
+import { mountAvatar } from "../core/avatar"
 import { LAUNCHER_INSET } from "../core/css/launcher"
 import { TOOLBAR_HEIGHT } from "../core/css/toolbar"
 import { el } from "../core/dom"
-import { icon } from "../core/icons"
 import { readJsonPref, writeJsonPref } from "../core/prefs"
-import { tokens } from "../core/tokens"
 import { DRAG_SLACK, installDrag, type Point } from "./drag"
 
 /**
@@ -60,6 +59,14 @@ function parseCorner(value: unknown): Point | null {
   return { x, y }
 }
 
+function matchesFocusVisible(node: Element): boolean {
+  try {
+    return node.matches(":focus-visible")
+  } catch {
+    return false
+  }
+}
+
 export function createLauncher(onActivate: () => void): Launcher {
   const element = el(
     "button",
@@ -70,29 +77,52 @@ export function createLauncher(onActivate: () => void): Launcher {
       // word for it; "Show DesignLayer" is the user's.
       "aria-label": "Show DesignLayer",
     },
-    /*
-     * The filled pointer, named rather than left to the cascade: this button is
-     * never "pressed", but the mark it wears is the editor's claim on the
-     * pointer, which is the same claim the mode switch draws solid. Asking for
-     * the weight here is what keeps the two in agreement.
-     *
-     * At `display` (24) rather than at `launcher` (20), and the rung moved
-     * because the glyph did. `Cursor` is authored on the native 16 lattice now
-     * — which is what lets its hollow and solid weights be rounded as two
-     * separate boundaries, something a stroked outline cannot do — and a native
-     * glyph lands on whole device pixels only at a multiple of 8. Drawn at 20
-     * it would be the one soft mark in the chrome, on the one surface where it
-     * is the only thing on screen. 20 was picked when this mark was Lucide's and
-     * every rung was equally soft.
-     *
-     * It stayed at 24 when the disc came down to the toolbar's 40, and the
-     * proportion is better for it: 24 in 40 leaves 8 of ground on every side —
-     * the same `space.sm` the chrome uses between controls everywhere else — and
-     * is the usual pairing in a small floating action button. 24 in 44 left 10,
-     * which is not a step on the scale at all.
-     */
-    [icon("Cursor", tokens.icon.feature, "filled")]
+    []
   ) as HTMLButtonElement
+
+  /*
+   * The avatar asleep, in color: the editor is hidden and has nothing to do
+   * (Phil, 2026-12-05; character spec, moment 10). It wakes when someone
+   * reaches for it — a fine pointer resting on it or keyboard focus — and
+   * blinks shut with a squash while pressed. 28 in the toolbar-high disc
+   * leaves room for its coat, which draws outside its box. Decoration: the
+   * button keeps its name, and the drawing is `aria-hidden`.
+   */
+  const avatar = mountAvatar(element, { form: "point", size: 28, emotion: "sleep", className: "de-launcher-avatar" })
+  let hovered = false
+  let focused = false
+  let pressed = false
+  const pose = (): void => avatar.set(pressed ? "press" : hovered || focused ? "idle" : "sleep")
+  element.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch") return
+    hovered = true
+    pose()
+  })
+  element.addEventListener("pointerleave", () => {
+    hovered = false
+    pressed = false
+    pose()
+  })
+  element.addEventListener("pointerdown", () => {
+    pressed = true
+    pose()
+  })
+  for (const type of ["pointerup", "pointercancel"]) {
+    element.addEventListener(type, () => {
+      pressed = false
+      pose()
+    })
+  }
+  element.addEventListener("focus", () => {
+    // Keyboard focus only: a click focuses the button too, and a pointer that
+    // already woke it needs no second reason.
+    focused = matchesFocusVisible(element)
+    pose()
+  })
+  element.addEventListener("blur", () => {
+    focused = false
+    pose()
+  })
 
   let saved = readJsonPref(STORAGE_KEY, parseCorner)
 
@@ -130,6 +160,12 @@ export function createLauncher(onActivate: () => void): Launcher {
 
   element.addEventListener("click", () => {
     if (drag.dragEnded()) return
+    // The editor comes back and the disc goes; it should be asleep when it
+    // next arrives, not still awake from this press.
+    hovered = false
+    focused = false
+    pressed = false
+    pose()
     onActivate()
   })
 
@@ -137,6 +173,7 @@ export function createLauncher(onActivate: () => void): Launcher {
     element,
     destroy() {
       drag.destroy()
+      avatar.destroy()
       element.remove()
     },
   }
