@@ -1287,6 +1287,19 @@ await check("a click on the disc goes press to sleep with no idle between; a dra
   assert.deepEqual(trail(), ["press", "idle"], "the secondary button released on the disc left the avatar pressed")
   point("pointerleave", 60, 20)
 
+  // Control and the primary button is a secondary click too: the release is
+  // button 0 on the disc, and still no click follows. The menu's own event
+  // ends the press, also where the menu takes the release.
+  id += 1
+  point("pointerenter", 20, 20)
+  trail()
+  fab.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, ctrlKey: true, pointerId: id, clientX: 20, clientY: 20, pointerType: "mouse" }))
+  fab.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 0, ctrlKey: true, clientX: 20, clientY: 20 }))
+  assert.deepEqual(trail(), ["press", "idle"], "a Control-click left the avatar pressed: its menu did not end the press")
+  fab.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, ctrlKey: true, pointerId: id, clientX: 20, clientY: 20, pointerType: "mouse" }))
+  assert.equal(avatar.getAttribute("data-emotion"), "idle", "the release after the menu changed the pose")
+  point("pointerleave", 60, 20)
+
   // A cancelled press poses as before, and so does the keyboard's click.
   id += 1
   point("pointerenter", 20, 20)
