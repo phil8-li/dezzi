@@ -527,11 +527,11 @@ const drawnCache = new Map<string, Drawn>()
 
 const TILE: Box = { x0: 80, y0: 60, x1: 960, y1: 960 }
 
-function eyeCenters(form: AvatarForm, scale: number): { l: Vec; r: Vec; scale: number } {
+function eyeCenters(form: AvatarForm, scale: number, spread = 1 + (scale - 1) * 0.62): { l: Vec; r: Vec; scale: number } {
   const { spec } = placed(form)
   // Bigger eyes move apart so they never touch, and toward the body's middle
   // so they stay inside it.
-  const x = spec.eye.x * (1 + (scale - 1) * 0.62)
+  const x = spec.eye.x * spread
   const y = spec.eye.y + (scale - 1) * spec.eyeDrift
   return { l: V(-x, y), r: V(x, y), scale }
 }
@@ -926,8 +926,10 @@ export function avatarGlyph(form: AvatarForm, grid = 24, ink = 19): AvatarGlyph 
   const to = (p: Vec) => V(p.x * k + ox, p.y * k + oy)
   const n2 = (v: number) => (Math.round(v * 100) / 100).toString()
   const loops = contourLoops(at.sdf, TILE, 26, 0).map((loop) => loop.map(to))
-  // Sized so two eyes and the gap between them fit inside a 16px outline.
-  const eyes = eyeCenters(form, 1.4)
+  // Sized and spread so that at 16px, on a screen with one device pixel per
+  // CSS pixel, a full pixel separates the two eyes and neither touches the
+  // outline's stroke: closer, and they read as one blot.
+  const eyes = eyeCenters(form, 1.32, 1.46)
   const ellipse = (c: Vec, rx: number, ry: number) => {
     // Four arcs of a rotated ellipse, as cubic curves through the frame's own axes.
     const pts: Vec[] = []
