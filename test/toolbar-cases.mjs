@@ -3241,7 +3241,7 @@ await withWaapi(async ({ calls, setReduced }) => {
       const started = calls.slice(before)
       assert.ok(started.length > 0, `the ${weight} avatar played no story`)
       const lids = Array.from(svg.querySelectorAll("[data-de-fx]"))
-      const shut = editor.avatarGlyph("point", 24, weight === "filled" ? 20 : 18)
+      const shut = weight === "filled" ? editor.avatarGlyph("point", 24, 20) : editor.avatarGlyph("point", 24, 18, true)
       const lidShapes = lids.map((node) => node.getAttribute("d"))
       assert.deepEqual(
         lidShapes,
@@ -3263,6 +3263,18 @@ await withWaapi(async ({ calls, setReduced }) => {
       const blink = started.filter((anim) => anim.frames.some((frame) => frame.opacity === 0))
       assert.ok(blink.length > 0, "the eyes never shut")
       for (const anim of blink) assert.ok(anim.options.duration <= 200, "the blink holds longer than a blink")
+      // Eyes first, then the body: the lean holds still while the eyes shut,
+      // and is at its farthest only once they are open again (the blink ends
+      // by 200ms), so the move is seen, not spent behind closed eyes.
+      const leans = started.filter((anim) => anim.frames.some((frame) => /translate\((?!0px, 0px)/.test(String(frame.transform ?? ""))))
+      assert.ok(leans.length > 0, "the avatar did not lean")
+      for (const anim of leans) {
+        const at = (frame) => frame.offset * anim.options.duration
+        const peak = anim.frames.findIndex((frame) => /translate\((?!0px, 0px)/.test(String(frame.transform)))
+        assert.ok(at(anim.frames[peak - 1]) >= 100, `the lean starts at ${at(anim.frames[peak - 1])}ms, with the eyes still closing`)
+        assert.ok(at(anim.frames[peak]) >= 200, `the lean peaks at ${at(anim.frames[peak])}ms, behind closed eyes`)
+        assert.equal(anim.options.easing, undefined, "an easing on the whole lean moves its peak; it belongs on the keyframes")
+      }
       // Plays once: finishing it while the pointer still rests puts it back exactly.
       for (const anim of started) anim.finish()
       await wait(15)
