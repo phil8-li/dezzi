@@ -27,6 +27,7 @@ import { createContext } from "../src/core/context"
 import { shellCss } from "../src/core/css"
 import { el } from "../src/core/dom"
 import { tokens } from "../src/core/tokens"
+import { applyAccent as applyEditorAccent } from "../src/core/accent"
 import { installInspector } from "../src/panels/inspector/index"
 import { installAnnotations } from "../src/annotations/canvas"
 import { noteMcpAgent } from "../src/annotations/agent-run"
@@ -1197,6 +1198,20 @@ export function mount(options = {}) {
     return value
   }
 
+  // The editor's own writer, then every harness root that re-declares the
+  // palette on itself (the panel, and the rulers' slots), as `.de-root` does.
+  let accentId = null
+  const applyAccent = (id) => {
+    accentId = id
+    applyEditorAccent(id)
+    const value = document.documentElement.getAttribute("data-de-accent")
+    for (const node of document.querySelectorAll("[data-designlayer][data-de-theme]")) {
+      if (value) node.setAttribute("data-de-accent", value)
+      else node.removeAttribute("data-de-accent")
+    }
+    return value
+  }
+
   /** Tall enough that the whole panel is on screen with nothing scrolled off. */
   const contentHeight = () => {
     const strip = rightPanel.querySelector(".de-tabs")
@@ -1290,7 +1305,13 @@ export function mount(options = {}) {
     editor,
     afterShow,
     drawingPlan: drawing ? () => drawingPlan(pinBoard.pages, options.scene === "pins-drawing-saved") : null,
-    applyTheme,
+    // A theme switch states the theme on more roots; they take the accent too.
+    applyTheme: (next) => {
+      const value = applyTheme(next)
+      if (accentId) applyAccent(accentId)
+      return value
+    },
+    applyAccent,
     collapse,
     contentHeight,
     showTab,
