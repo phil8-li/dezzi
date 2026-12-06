@@ -95,6 +95,7 @@ const bundled = await build({
       export { undo, resetHistory } from "./src/core/history"
       export { installToolbar } from "./src/shell/toolbar"
       export { runCommand } from "./src/core/commands"
+      export { annotationsCss } from "./src/core/css/annotations"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -1142,6 +1143,11 @@ await check("the empty tab shows a talk avatar that blinks, and drops it with th
   assert.equal(empty().querySelector(".de-ann-empty-face").getAttribute("aria-hidden"), "true")
   // The line comes after the avatar, in the box the glyph had.
   assert.equal(empty().firstElementChild.className, "de-ann-empty-face")
+  // A hidden editor keeps the face mounted off screen; its blink stops there.
+  assert.ok(
+    ui.annotationsCss.includes("html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }"),
+    "the blink runs on for a face nobody can see while the editor is hidden"
+  )
   const kept = face()
   pin("Tighter heading")
   tab.update()
