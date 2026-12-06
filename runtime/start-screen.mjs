@@ -64,7 +64,9 @@ import {
   rememberPrototype,
   restorePrototype,
 } from "./prototypes.mjs"
-import { startScreenPage } from "./start-screen-page.mjs"
+import { readAccent, writeAccent } from "./appearance.mjs"
+import { pageAccent, startScreenPage } from "./start-screen-page.mjs"
+import { isAccentId } from "./start-screen-style.mjs"
 
 /*
  * Required, not imported. An ES module import of `node:http` copies every one
@@ -807,15 +809,34 @@ export async function createStartScreen({
     }, RESTART_DELAY_MS)
   })
 
-  // The page is a pure function of modules already loaded, so it is built once,
-  // on the first ask, rather than as ~73KB of template on every load.
-  let page = null
+  // The page is a pure function of modules already loaded and the stored
+  // accent, so it is built once per accent, on the first ask, rather than as
+  // a large template on every load. The accent is read on every load: another
+  // window or an editor may have changed it.
+  const pages = new Map()
+  const pageFor = (accent) => {
+    if (!pages.has(accent)) pages.set(accent, startScreenPage({ accent }))
+    return pages.get(accent)
+  }
 
   // Read-only and stateless, all of them, except `/api/start` and `/api/stop`
   // — which are the point — `POST /api/agents`, the update, and the MCP
   // routes at the end, which only an editor can call.
   const routes = {
-    "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", (page ??= startScreenPage())),
+    "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(readAccent()))),
+    /*
+     * The accent color, picked under Appearance. Stored in the machine store
+     * every editor origin copies at boot (runtime/appearance.mjs), so the
+     * editors, the desk and this page agree. The page inlines the value at
+     * render, so there is no GET.
+     */
+    "POST /api/appearance": async (req, res) => {
+      const body = await readJsonBody(req)
+      const accent = body && typeof body === "object" ? body.accent : undefined
+      if (!isAccentId(accent)) throw badRequest("That is not one of the accent colors, so nothing was changed.")
+      if (!writeAccent(accent)) throw badRequest("Could not save the accent color. Try again.", 500)
+      sendJson(res, 200, { accent })
+    },
     /*
      * Each row also says whether that app already has an editor, so opening it
      * goes to that editor instead of starting another. Worked out per answer,
