@@ -52,11 +52,11 @@ export const MOMENTS = [
 const EMOTIONS = {
   idle: { means: "Ready.", eyes: "Open. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it, a blink every 5.6s, the first one after 1.2s.", time: "No end.", loop: "The blink only, and only with data-blink." },
   look: { means: "Attention.", eyes: "Open. The pupils turn toward a target: the pointer, a field or an element.", body: "At rest.", time: "The pupils move in 150ms on easeReveal.", loop: "No." },
-  press: { means: "The person acts.", eyes: "Closed by the top lid, in 110ms.", body: "Squash to 105% wide and 92% high in 80ms, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
+  press: { means: "The person acts.", eyes: "Closed by the top lid in 110ms, with one flat ink stroke.", body: "Squash to 105% wide and 92% high in 80ms, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
   think: { means: "DesignLayer works or waits.", eyes: "Open. The pupils look up and circle once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
-  happy: { means: "It worked.", eyes: "Closed, with arcs that curve up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
+  happy: { means: "It worked.", eyes: "Closed, with one ink arc that curves up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
   oops: { means: "It failed, or a surprise.", eyes: "Wide: eye scale 1.13, pupil scale 0.6, top lid 0.16, and a worry tilt of −11 degrees.", body: "A puff to 106%, then a shake of 3% to each side, in 500ms.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
-  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with arcs that curve down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes." },
+  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with one ink arc that curves down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes." },
   greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks in 480ms, from 460ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
 }
 
@@ -306,7 +306,7 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "Lid tilt", text: "In degrees. A positive value lowers the inner corners, for focus. A negative value lowers the outer corners, for worry." },
     { label: "Eye scale", text: "From 0.8 to 1.2. It scales the whole eye." },
     { label: "Pupil scale", text: "From 0.5 to 1.2. It scales the pupil only." },
-    { label: "Closed eye", text: "A closed eye keeps one short arc in ink. The arc curves down for sleep and up for happy." },
+    { label: "Closed eye", text: "A closed eye is the lid's fur and one short stroke in ink: flat for press, curved up for happy, curved down for sleep. The white, the pupil, the lid's dark edge and the ring go while the eye is closed." },
     { label: "Properties", html: `The stylesheet reads ${code("--av-lx")}, ${code("--av-ly")}, ${code("--av-lt")}, ${code("--av-lb")}, ${code("--av-tilt")}, ${code("--av-es")} and ${code("--av-ps")}. ${code("avatarCss()")} sets them for each emotion, and the controls above set them on this avatar.` },
   ]
 
@@ -417,9 +417,9 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "Body", text: "A solid shape under the coat in k600 at the hero level, k500 at larger standard sizes and k400 below. Strands from k700 to k100 take their tone from a light above and to the left." },
     { label: "Shade", text: "k700 and k600 strands lie away from the light and in the fold above the notch." },
     { label: "Highlight", text: "k300 to k100 tips lie on the lit edge, at the top left." },
-    { label: "Lids", text: "The lids are fur: k500 at larger sizes and k400 at small sizes, with a k800 line at the edge. A closed eye sinks into the coat." },
-    { label: "Ring", text: "A ring of k600 fur sits around each eye below the hero level, so a white eye reads on a light accent." },
-    { label: "Pupil", text: "The pupil and the closed-eye arc are ink. The sclera and the glints are white. The tile glow of the app icon is k400." },
+    { label: "Lids", text: "The lids are fur: k500 at larger sizes and k400 at small sizes, with a k800 line at the edge. A closed eye sinks into the coat, and the line goes with the white." },
+    { label: "Ring", text: "A ring of k600 fur sits around each eye below the hero level, so a white eye reads on a light accent. It goes while the eye is closed." },
+    { label: "Pupil", text: "The pupil and the closed-eye stroke are ink. The sclera and the glints are white. The tile glow of the app icon is k400." },
     { label: "No hue in a drawing", html: `Take every color from ${code("accentRamp(hex)")}. A live avatar reads ${code("--de-av-k50")} to ${code("--de-av-k900")} and ${code("--de-av-ink")} from an ancestor, set by ${code("avatarToneDeclarations(hex)")}. A file with no stylesheet gets the same ramp as literals through the ${code("tones")} option.` },
   ]
 

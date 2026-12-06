@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -118,10 +119,12 @@ function stillEye(form, emotion, size) {
   const view = Number(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/.exec(svg)[1])
   const formScale = Number(/rotate\(-?[\d.]+\) scale\(([\d.]+)\)">/.exec(svg)[1])
   const eyeScale = Number(/<g transform="translate\([-\d.]+ [-\d.]+\) scale\(([\d.]+)\)">/.exec(svg)[1])
-  const [, x, y, scale] = /<g transform="translate\(-?4 0\)"><g transform="translate\((-?[\d.]+) (-?[\d.]+)\) scale\(([\d.]+)\)">/.exec(svg)
+  // A shut eye draws no pupil.
+  const at = /<g transform="translate\(-?4 0\)"><g transform="translate\((-?[\d.]+) (-?[\d.]+)\) scale\(([\d.]+)\)">/.exec(svg)
   const arc = /stroke-width="([\d.]+)" stroke-linecap="round" opacity/.exec(svg)
   const px = eyeScale * formScale * (size / view)
-  return { px, pupil: { x: Number(x) * px, y: Number(y) * px, scale: Number(scale) }, arc: arc ? Number(arc[1]) * px : null }
+  const pupil = at ? { x: Number(at[1]) * px, y: Number(at[2]) * px, scale: Number(at[3]) } : null
+  return { px, pupil, arc: arc ? Number(arc[1]) * px : null }
 }
 
 // Under reduced motion the think loop is gone and its still frame is all a
@@ -156,6 +159,106 @@ check("a closed eye's arc is about 1.6px wide at the small sizes, and the icon's
       assert.match(svg, /stroke-width="12" stroke-linecap="round" opacity/, `${form} ${size}px: the arc is not the icon's`)
     }
   }
+})
+
+// A shut eye is the lid's fur and one ink stroke (avatar audit: the pressed
+// cursor's eyes vanished, and happy at 36px showed a dash and an outline).
+const SHUT = ["press", "happy", "sleep"]
+const strokes = (svg) => svg.match(/<path d="[^"]*" fill="none" stroke="[^"]*" stroke-width="[\d.]+" stroke-linecap="round" opacity="0.85"\/>/g) ?? []
+const unpack = (url) => decodeURIComponent(url.slice("data:image/svg+xml,".length).replace(/'/g, '"'))
+
+check("the pressed cursor frame holds one flat ink stroke per eye, as wide as the arcs, in both forms and in indigo and yellow", () => {
+  for (const form of AVATAR_FORMS) {
+    for (const hex of [HEX, "#f5b700"]) {
+      const ramp = accentRamp(hex)
+      for (const scale of [1, 2]) {
+        const svg = unpack(avatarCursor(form, true, hex, scale).url)
+        const found = strokes(svg)
+        assert.equal(found.length, 2, `${form} ${hex} @${scale}: ${found.length} strokes`)
+        // The arcs' width rule at the cursor's size and view: a sleeping
+        // drawing of the same frame.
+        const view = /viewBox="([-\d.]+) ([-\d.]+) ([\d.]+)/.exec(svg).slice(1).map(Number)
+        const sleep = avatarSvg({ form, size: 32, emotion: "sleep", tones: ramp, id: "c", view: { x: view[0], y: view[1], size: view[2] } })
+        const width = /stroke-width="([\d.]+)"/.exec(strokes(sleep)[0])[1]
+        for (const s of found) {
+          assert.match(s, /d="M-30 0H30"/, `${form} ${hex}: not flat: ${s}`)
+          assert.ok(s.includes(`stroke="${ramp.ink}"`), `${form} ${hex}: not in ink: ${s}`)
+          assert.ok(s.includes(`stroke-width="${width}"`), `${form} ${hex}: width is not the arcs' ${width}: ${s}`)
+        }
+      }
+    }
+  }
+})
+
+check("a still press, happy and sleep drawing holds the lid and one stroke per eye, and no white, pupil, lash band or socket ring", () => {
+  for (const form of AVATAR_FORMS) {
+    for (const emotion of SHUT) {
+      for (const size of [28, 36, 96, 256]) {
+        const svg = avatarSvg({ form, emotion, size, tones, id: "m" })
+        const where = `${form} ${emotion} ${size}px`
+        assert.equal(strokes(svg).length, 2, `${where}: strokes`)
+        assert.doesNotMatch(svg, /<ellipse rx="45" ry="58" fill=/, `${where}: a white (or its shade) is drawn`)
+        assert.doesNotMatch(svg, /<circle r="31"/, `${where}: a pupil is drawn`)
+        assert.doesNotMatch(svg, /height="11"/, `${where}: a lash band is drawn`)
+        assert.doesNotMatch(svg, /<ellipse rx="49" ry="62"/, `${where}: a socket ring is drawn`)
+        assert.equal((svg.match(/height="300"/g) ?? []).length, 4, `${where}: both lids of both eyes`)
+      }
+    }
+    // The open emotions keep every part.
+    const idle = avatarSvg({ form, emotion: "idle", size: 36, tones, id: "m" })
+    assert.equal((idle.match(/<circle r="31"/g) ?? []).length, 2)
+    assert.equal((idle.match(/height="11"/g) ?? []).length, 2)
+    assert.equal(strokes(idle).length, 0)
+  }
+})
+
+check("the stylesheet hides the white, pupil, lash band and socket for press, happy and sleep only, once the lid has landed", () => {
+  const css = avatarCss()
+  const named = (selector) => [...selector.matchAll(/data-emotion="(\w+)"/g)].map((m) => m[1]).sort()
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1], body: m[2] }))
+  const hiding = rules.filter((r) => r.selector.includes("de-av") && /visibility:hidden|opacity:0(;|$)/.test(r.body))
+  assert.ok(hiding.length >= 3, `${hiding.length} hiding rules`)
+  for (const r of hiding) assert.deepEqual(named(r.selector), [...SHUT].sort(), `hides for the wrong emotions: ${r.selector}`)
+  const parts = hiding.map((r) => r.selector).join(" ")
+  for (const part of ["[clip-path]>ellipse", ".de-av-lid>rect+rect", ".de-av-pupil", ".de-av-eye>ellipse"]) assert.ok(parts.includes(part), `nothing hides ${part}`)
+  // They leave only once the lid has landed, and come back at once.
+  const lid = /\.de-av-lid\{transition:transform (\d+)ms/.exec(css)[1]
+  for (const r of hiding.filter((r) => r.body.includes("visibility:hidden"))) assert.ok(r.body.includes(`visibility 0s ${lid}ms`), `not delayed by the lid's ${lid}ms: ${r.body}`)
+  assert.ok(!rules.some((r) => !named(r.selector).length && /visibility/.test(r.body)), "an open eye waits to show its parts")
+  // The flat stroke is press's, and the arc happy's and sleep's.
+  assert.match(css, /\.de-avatar\[data-emotion="press"\]\{[^}]*--av-flat:\.85/)
+  for (const e of ["happy", "sleep"]) assert.match(css, new RegExp(`\\.de-avatar\\[data-emotion="${e}"\\]\\{[^}]*--av-arc:\\.85`))
+  assert.match(css, /\.de-av-flat\{opacity:var\(--av-flat,0\);transition:opacity 110ms linear\}/)
+  // No CSS `d:` (Safari has none), and no transform that thins a stroke.
+  assert.doesNotMatch(css, /[{;]d:/)
+  assert.doesNotMatch(css, /scaleY\(0\)/)
+})
+
+check("a live drawing carries the arc and the flat stroke at the same width", () => {
+  for (const form of AVATAR_FORMS) {
+    for (const size of [28, 36, 96]) {
+      const svg = avatarSvg({ form, size, emotion: "idle", id: "m" })
+      const arc = svg.match(/<path class="de-av-arc de-av-t-ink" d="[^"]+" fill="none" stroke-width="([\d.]+)"/g) ?? []
+      const flat = svg.match(/<path class="de-av-flat de-av-t-ink" d="M-30 0H30" fill="none" stroke-width="([\d.]+)"/g) ?? []
+      assert.equal(arc.length, 2)
+      assert.equal(flat.length, 2)
+      assert.equal(/stroke-width="([\d.]+)"/.exec(arc[0])[1], /stroke-width="([\d.]+)"/.exec(flat[0])[1], `${form} ${size}px`)
+    }
+  }
+})
+
+// An open drawing did not change by one byte when the shut eye did. A
+// deliberate change to an open drawing updates this digest in the same commit.
+check("an idle drawing's markup is what it was (still, live less the flat stroke, and the cursor's open frame)", () => {
+  const flat = /<path class="de-av-flat de-av-t-ink" d="M-30 0H30" fill="none" stroke-width="[\d.]+" stroke-linecap="round"\/>/g
+  const h = crypto.createHash("sha256")
+  for (const form of AVATAR_FORMS)
+    for (const size of [28, 36, 96]) {
+      h.update(avatarSvg({ form, size, emotion: "idle", tones, id: "m" }))
+      h.update(avatarSvg({ form, size, emotion: "idle", id: "m" }).replace(flat, ""))
+    }
+  for (const form of AVATAR_FORMS) h.update(avatarCursor(form, false, HEX, 1).url)
+  assert.equal(h.digest("hex"), "52bbf9d52e21756ae054f78b2c209ef2c15d0be73dae9f16165d81f791a77ac9")
 })
 
 check("reduced motion keeps the pose and drops the press squash with every other move", () => {
