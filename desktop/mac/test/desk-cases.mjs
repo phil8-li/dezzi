@@ -90,10 +90,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
  * matchMedia for the page's cases: no query matches but reduced motion. A
- * fresh launch greets on its boot sheet and fades the sheet out unless the
- * Mac asks for reduced motion; these cases are about what the sheet says and
- * when, so they run without the greeting and the fade, and the launch has
- * cases of its own ("the launch").
+ * fresh launch greets on its boot sheet, keeps the sheet for the greeting and
+ * fades it out unless the Mac asks for reduced motion; these cases are about
+ * what the sheet says and when, so they run without the greeting, the hold
+ * and the fade, and the launch has cases of its own ("the launch").
  */
 const stillMotion = (query) => ({ matches: /reduce/.test(query) })
 
@@ -3442,6 +3442,27 @@ const motion = () => ({ matches: false })
 const FRESH = "http://localhost:3454/"
 const RELOADED = "http://localhost:3454/?window=main"
 const homeOnly = { tabs: [{ id: "h1", kind: "home" }], active: "h1" }
+const { GREET_HOLD_MS } = await import("../shell-page.mjs")
+/**
+ * Takes the launch hold's clock away from the page: the hold's timer is kept
+ * here and ends when a case says so. jsdom can take longer than the hold to
+ * build this page, so a case that waits on the wall clock proves little.
+ * `end` is null when the page set no hold; `cleared` says the page cleared
+ * the timer itself.
+ */
+const HOLD_TIMER = 987654321
+const heldClock = () => {
+  const clock = { end: null, cleared: false }
+  clock.setup = (window) => {
+    const later = window.setTimeout.bind(window)
+    const clear = window.clearTimeout.bind(window)
+    window.setTimeout = (fn, ms, ...rest) => (ms === GREET_HOLD_MS ? ((clock.end = fn), HOLD_TIMER) : later(fn, ms, ...rest))
+    window.clearTimeout = (id) => (id === HOLD_TIMER ? void (clock.cleared = true) : clear(id))
+  }
+  return clock
+}
+const FADE_THEN_HIDE = [{ leaving: true, hidden: false, inert: true }, { leaving: false, hidden: true, inert: false }]
+
 /**
  * What the boot sheet went through, step by step: its class, `hidden` and
  * `inert` at each change. jsdom can stall long enough to pass a 150 ms fade
@@ -3529,45 +3550,57 @@ await check("a fresh launch greets, then thinks while it starts; a reload and re
   }
 })
 
-// The greeting never holds a ready tab back: Home, Start editing and the app
-// list are there to press the moment they are ready, greeting or not.
-await check("a fresh launch fades the sheet out the moment the tab in front is ready, however much of the greeting is left", async () => {
-  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1", lists: [[SHOP]], url: FRESH, media: motion })
+// The launch is seen (GREET_HOLD_MS in shell-page.mjs: Phil asked for the
+// moment): the sheet stays for the greeting, then fades. It never stands in
+// the way: the frames load under it, and a press, a key or a scroll ends it.
+await check("a fresh launch keeps the sheet for the greeting, then fades it out, with Home loading under it", async () => {
+  assert.ok(GREET_HOLD_MS > 0 && GREET_HOLD_MS <= 1000, `the launch hold is ${GREET_HOLD_MS} ms: the greeting is a moment, at most a second`)
+  const clock = heldClock()
+  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1", lists: [[SHOP]], url: FRESH, media: motion, setup: clock.setup })
   try {
     const boot = d.doc.getElementById("boot")
+    assert.equal(typeof clock.end, "function", `the page set no hold of ${GREET_HOLD_MS} ms`)
     assert.equal(d.frame("h1").src, "http://localhost:3455/", "Home waited for the sheet")
-    assert.ok(boot.hidden || boot.classList.contains("leaving"), "the sheet stayed over a Home that was ready")
+    assert.equal(boot.hidden, false, "the sheet left before the greeting was seen")
+    assert.equal(boot.classList.contains("leaving"), false, "the sheet faded before the greeting was seen")
+    assert.equal(emotionOf(d), "greet")
+    const steps = sheetSteps(d)
+    clock.end()
     await until(() => boot.hidden, 1000)
-    assert.equal(boot.classList.contains("leaving"), false)
-    assert.equal(boot.inert, false)
+    // It faded first, drawn but not in the way of a press or of focus, and
+    // then it was hidden, with nothing of the fade left on it.
+    assert.deepEqual(steps, FADE_THEN_HIDE)
+    // A later sheet (another tab, a reload of one) shows and leaves at once.
+    await d.poll()
+    assert.equal(d.booting(), false)
   } finally {
     d.close()
   }
-  // The start screen answers while the greeting still plays.
+  // The hold ends while the desk still starts: the sheet stays for the wait,
+  // and leaves with the launch's fade once the start screen answers.
   let up = false
-  const slow = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, health: () => ({ startScreen: { ready: up } }) })
+  const slowClock = heldClock()
+  const slow = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: slowClock.setup, health: () => ({ startScreen: { ready: up } }) })
   try {
     const boot = slow.doc.getElementById("boot")
-    assert.equal(slow.booting(), true)
+    slowClock.end()
+    assert.equal(slow.booting(), true, "the hold's end hid a desk that is still starting")
+    assert.equal(boot.classList.contains("leaving"), false)
     assert.equal(emotionOf(slow), "greet")
     const steps = sheetSteps(slow)
     up = true
     await slow.poll()
-    assert.deepEqual(steps[0], { leaving: true, hidden: false, inert: true }, "the sheet waited for the greeting")
-    assert.equal(emotionOf(slow), "greet")
+    assert.deepEqual(steps[0], { leaving: true, hidden: false, inert: true }, "the launch's sheet left without its fade")
     await until(() => boot.hidden, 1000)
-    // It faded first, drawn but not in the way of a press or of focus, and
-    // then it was hidden, with nothing of the fade left on it.
-    assert.deepEqual(steps, [{ leaving: true, hidden: false, inert: true }, { leaving: false, hidden: true, inert: false }])
-    // A later sheet (another tab, a reload of one) shows and leaves at once.
-    await slow.poll()
-    assert.equal(slow.booting(), false)
+    assert.deepEqual(steps, FADE_THEN_HIDE)
   } finally {
     slow.close()
   }
   for (const [url, media, why] of [[RELOADED, motion, "a reload"], [FRESH, stillMotion, "reduced motion"]]) {
-    const r = await multiDesk({ ...homeOnly, lists: [[]], url, media })
+    const none = heldClock()
+    const r = await multiDesk({ ...homeOnly, lists: [[]], url, media, setup: none.setup })
     try {
+      assert.equal(none.end, null, `${why} set a hold`)
       assert.equal(r.booting(), false, `${why} held the sheet`)
       assert.equal(r.doc.getElementById("boot").classList.contains("leaving"), false, `${why} faded the sheet`)
     } finally {
@@ -3576,17 +3609,59 @@ await check("a fresh launch fades the sheet out the moment the tab in front is r
   }
 })
 
-await check("a state that changes during the fade wins, and the fade and the greeting end on unload", async () => {
+await check("a press, a key or a scroll ends the greeting at once, with no fade to sit through", async () => {
+  for (const type of ["pointerdown", "keydown", "wheel"]) {
+    const clock = heldClock()
+    const d = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: clock.setup })
+    try {
+      const boot = d.doc.getElementById("boot")
+      assert.equal(boot.hidden, false, "no greeting to end")
+      const steps = sheetSteps(d)
+      d.doc.body.dispatchEvent(new d.win.Event(type, { bubbles: true }))
+      assert.equal(boot.hidden, true, `a ${type} did not end the greeting`)
+      await sleep(0)
+      assert.deepEqual(steps, [{ leaving: false, hidden: true, inert: false }], `after a ${type} the sheet still faded`)
+      assert.equal(clock.cleared, true, `after a ${type} the hold's timer was left running`)
+      // The clock, were it to fire late, finds nothing to do.
+      clock.end()
+      assert.equal(boot.hidden, true)
+      assert.equal(boot.classList.contains("leaving"), false)
+    } finally {
+      d.close()
+    }
+  }
+  // While the desk still starts, the input ends the hold and the sheet stays
+  // for the wait; ready, it leaves at once, as the person asked.
   let up = false
-  const d = await multiDesk({ ...homeOnly, lists: [[], [], null, []], url: FRESH, media: motion, health: () => ({ startScreen: { ready: up } }) })
+  const clock = heldClock()
+  const waits = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: clock.setup, health: () => ({ startScreen: { ready: up } }) })
+  try {
+    const boot = waits.doc.getElementById("boot")
+    waits.doc.body.dispatchEvent(new waits.win.Event("keydown", { bubbles: true }))
+    assert.equal(waits.booting(), true, "a key hid a desk that is still starting")
+    up = true
+    await waits.poll()
+    assert.equal(waits.booting(), false, "after a key the sheet still waited")
+    assert.equal(boot.classList.contains("leaving"), false, "after a key the sheet still faded")
+  } finally {
+    waits.close()
+  }
+})
+
+await check("a state that changes during the fade wins, and the hold, the fade and the greeting end on unload", async () => {
+  let up = false
+  const clock = heldClock()
+  const d = await multiDesk({ ...homeOnly, lists: [[], [], null, []], url: FRESH, media: motion, setup: clock.setup, health: () => ({ startScreen: { ready: up } }) })
   try {
     const boot = d.doc.getElementById("boot")
-    // The desk goes away the moment the fade starts. The fade starts inside a
-    // poll, so the next poll is asked for once that one has ended.
+    // The desk goes away the moment the fade starts: the next poll is asked
+    // for once the step that started the fade has ended.
     let polled = null
     sheetSteps(d, (step) => { if (step.leaving && !polled) polled = sleep(0).then(() => d.poll()) })
     up = true
     await d.poll()
+    assert.equal(boot.classList.contains("leaving"), false, "the sheet faded during the hold")
+    clock.end()
     await until(() => polled !== null, 2500)
     await polled
     assert.equal(boot.classList.contains("leaving"), false, "the fade went on over Can’t connect")
@@ -3604,11 +3679,13 @@ await check("a state that changes during the fade wins, and the fade and the gre
   }
   // The page goes away mid-fade, with the greeting still playing.
   let ready = false
-  const gone = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, health: () => ({ startScreen: { ready } }) })
+  const goneClock = heldClock()
+  const gone = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: goneClock.setup, health: () => ({ startScreen: { ready } }) })
   try {
     const boot = gone.doc.getElementById("boot")
     ready = true
     await gone.poll()
+    goneClock.end()
     assert.equal(boot.classList.contains("leaving"), true)
     gone.win.dispatchEvent(new gone.win.Event("pagehide"))
     await sleep(1700)
@@ -3616,6 +3693,15 @@ await check("a state that changes during the fade wins, and the fade and the gre
     assert.equal(emotionOf(gone), "greet", "the greeting's timer ran after the page went")
   } finally {
     gone.close()
+  }
+  // The page goes away during the hold.
+  const earlyClock = heldClock()
+  const early = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, setup: earlyClock.setup })
+  try {
+    early.win.dispatchEvent(new early.win.Event("pagehide"))
+    assert.equal(earlyClock.cleared, true, "the hold's timer ran after the page went")
+  } finally {
+    early.close()
   }
 })
 
@@ -3632,7 +3718,7 @@ await check("a window opened while the app is up does not greet, and its sheet l
     const other = await app.open({ media: motion, setup: watch })
     assert.match(other.id(), /^w[a-z0-9]+$/, "the second window took the main window's id")
     assert.equal(other.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think", "the new window greeted")
-    assert.equal(other.doc.getElementById("boot").hidden, true, "the sheet stayed over the new window's Home")
+    assert.equal(other.doc.getElementById("boot").hidden, true, "the sheet stayed over the new window's Home: it held for a greeting it does not show")
     assert.equal(faded, false, "the new window's sheet faded as the launch's does")
   } finally {
     app.closeAll()

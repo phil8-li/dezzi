@@ -233,6 +233,20 @@ function rootAttributes(accent, kit = ACCENTS) {
 }
 
 /**
+ * How long the boot sheet stays on a fresh launch, from the page's start: the
+ * launch greeting. Phil asked for a moment at launch ("have some animation
+ * when launching the app to have some cool hero moments", 2026-12-05). With
+ * no hold the sheet is gone about 0.2 s after first paint, because the desk is
+ * already up when the window opens, and nobody sees the avatar at all. 900 ms
+ * is the greeting and no more: the avatar arrives (520 ms), blinks twice (by
+ * 780 ms) and looks at the person, then the sheet fades. An audit rated a
+ * 1100 ms hold as a delay; this one is shorter, runs only in the app's first
+ * window, and a press, a key or a scroll ends it at once. Set it to 0 to have
+ * no hold.
+ */
+export const GREET_HOLD_MS = 900
+
+/**
  * The boot sheet's avatar: `point` at 160px in place of the 56px mark and the
  * spinner. It is drawn in `greet`, the launch; the script after it shows the
  * wait at once instead when the window is not a fresh launch (a reload has
@@ -1813,29 +1827,53 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // ("launched") first plays "greet" to its end while the sheet shows; only
   // "oops" cuts it short.
   //
-  // The greeting never holds a ready tab back (DESIGN.md, Avatar, Motion: the
-  // avatar never delays an action): the sheet leaves the moment the tab in
-  // front is ready, so the whole greeting shows only while the desk really
-  // starts. On a fresh launch it leaves with a fade in the exit timing. A
-  // reload, a new window, a sheet shown later and reduced motion leave at
-  // once, with no fade.
+  // The launch is seen. In the app's first window on a fresh launch the sheet
+  // stays until HOLD_MS after the page started (GREET_HOLD_MS, above: why,
+  // and why this long), then fades out in the exit timing. The hold is
+  // bounded and it gives way: the frames load under it at once, the strip
+  // works during it, and a press, a key or a scroll ends it at once, with no
+  // fade to sit through. A reload, a new window, a sheet shown later and
+  // reduced motion have no greeting, no hold and no fade.
   //
-  //   shown    --state ready, fresh launch-->   leaving  --150 ms-->  hidden
-  //   shown    --state ready, otherwise-->      hidden
-  //   leaving  --a state that is not ready-->   shown (the newest state wins)
+  //   holding  --HOLD_MS, or a press, a key or a scroll-->        shown
+  //   shown    --state ready, the launch's sheet, no press-->     leaving  --150 ms-->  hidden
+  //   shown    --state ready, otherwise-->                        hidden
+  //   leaving  --a state that is not ready-->                     shown (the newest state wins)
   const avatarEl = document.querySelector("#boot .de-avatar")
   const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
-  const LEAVE_MS = 150, GREET_MS = ${avatarKit ? Number(avatarKit.AVATAR_ONE_SHOT?.greet) || 1600 : 0}
+  const HOLD_MS = ${GREET_HOLD_MS}, LEAVE_MS = 150, GREET_MS = ${avatarKit ? Number(avatarKit.AVATAR_ONE_SHOT?.greet) || 1600 : 0}
   const BOOT_EMOTION = { deskDown: "oops", "not-running": "oops", "other-app": "oops", failed: "oops", archived: "idle" }
   let wantEmotion = "think"
-  // The fade's timer, and the greeting's.
-  let bootTimer = 0, fadeNext = false
+  // The fade's timer, the hold's and the greeting's.
+  let bootTimer = 0, holdTimer = 0, holding = false, fadeNext = false
   let greeting = 0
+  // What a person does when they want the app now.
+  const HOLD_ENDS = ["pointerdown", "keydown", "wheel"]
+  const endHoldNow = () => endHold(true)
   if (avatarEl && launched && !reducedMotion) {
     fadeNext = true
-    if (avatarEl.getAttribute("data-emotion") === "greet") greeting = setTimeout(() => { greeting = 0; showEmotion(wantEmotion) }, GREET_MS)
+    if (avatarEl.getAttribute("data-emotion") === "greet") {
+      greeting = setTimeout(() => { greeting = 0; showEmotion(wantEmotion) }, GREET_MS)
+      if (HOLD_MS > 0) {
+        holding = true
+        holdTimer = setTimeout(() => endHold(false), HOLD_MS)
+        for (const type of HOLD_ENDS) addEventListener(type, endHoldNow, { capture: true, passive: true })
+      }
+    }
   }
-  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(greeting) })
+  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(greeting) })
+  // The hold ends by its clock, by the person (the tab then shows at once,
+  // with no fade), or because this window is not the launch (notLaunched).
+  function endHold(atOnce) {
+    if (!holding) return
+    holding = false
+    clearTimeout(holdTimer)
+    holdTimer = 0
+    for (const type of HOLD_ENDS) removeEventListener(type, endHoldNow, { capture: true })
+    if (atOnce) fadeNext = false
+    const cur = tabs.find((t) => t.id === active)
+    applyBoot(bootState(cur), cur)
+  }
   // A window from File › New Window opens on "/" as the launch does, and
   // learns it is not the launch when it takes an id of its own: it stops the
   // greeting for the wait it shows, and its sheet leaves as a reload's does.
@@ -1844,6 +1882,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     clearTimeout(greeting)
     greeting = 0
     showEmotion(wantEmotion)
+    endHold(true)
   }
   function showEmotion(emotion) {
     wantEmotion = emotion
@@ -1857,7 +1896,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   function leaveBoot() {
     const sheet = $("boot")
-    if (sheet.hidden || sheet.classList.contains("leaving")) return
+    if (sheet.hidden || holding || sheet.classList.contains("leaving")) return
     if (!fadeNext) { sheet.hidden = true; return }
     fadeNext = false
     sheet.classList.add("leaving")
