@@ -975,6 +975,24 @@ export function avatarLook(node: Element, clientX: number, clientY: number): voi
   node.setAttribute("data-emotion", "look")
 }
 
+/**
+ * The calls of `mountAvatar` as source text, for a page Node renders (the start
+ * screen, the Mac desk, a gallery): the page puts it in a `<script>` and gets
+ * `deAvatar.set(node, emotion)`, `deAvatar.play(node, emotion, ms?)` and
+ * `deAvatar.look(node, clientX, clientY)`. Plain ES5 with no backtick and no
+ * backslash, so it survives a page that is itself a template literal.
+ */
+export function avatarClientJs(): string {
+  return (
+    `(function(){var T=${JSON.stringify(AVATAR_ONE_SHOT)},A=${JSON.stringify({ point: POINT.angle, talk: TALK.angle })};` +
+    `function set(n,e){clearTimeout(n.__avT);n.__avR=e;n.setAttribute("data-emotion",e)}` +
+    `function play(n,e,ms){clearTimeout(n.__avT);if(n.__avR==null)n.__avR=n.getAttribute("data-emotion")||"idle";n.setAttribute("data-emotion",e);n.__avT=setTimeout(function(){n.setAttribute("data-emotion",n.__avR)},ms||T[e]||600)}` +
+    `function look(n,x,y){var b=n.getBoundingClientRect(),dx=x-(b.left+b.width/2),dy=y-(b.top+b.height/2),d=Math.hypot(dx,dy)||1,f=Math.min(1,d/(Math.max(b.width,24)*1.5)),t=-(A[n.getAttribute("data-form")]||0)*Math.PI/180,ux=dx/d,uy=dy/d;` +
+    `n.style.setProperty("--de-av-look-x",((ux*Math.cos(t)-uy*Math.sin(t))*f).toFixed(2));n.style.setProperty("--de-av-look-y",((ux*Math.sin(t)+uy*Math.cos(t))*f).toFixed(2));clearTimeout(n.__avT);n.setAttribute("data-emotion","look")}` +
+    `window.deAvatar={set:set,play:play,look:look}})()`
+  )
+}
+
 /** A live avatar in `host`'s document, with the calls that drive it. */
 export function mountAvatar(host: Element, options: AvatarOptions = {}): AvatarHandle {
   const doc = host.ownerDocument
