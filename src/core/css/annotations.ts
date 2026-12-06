@@ -1310,6 +1310,9 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
    8px a side, so the sentence under it does not move. */
 .de-ann-empty-face { display: block; width: ${t.icon.feature}px; height: ${t.icon.feature}px; }
 .de-ann-empty-face .de-avatar { margin: -8px; }
+/* A hidden editor only slides the inspector away, so the face stays mounted:
+   its blink stops there, as the launcher's breath does while it is parked. */
+html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
 
 /*
  * What you do with the WHOLE session, under everything it acts on.
