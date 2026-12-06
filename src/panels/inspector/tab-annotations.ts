@@ -95,6 +95,7 @@ import { section, selectField } from "./field"
 import { runCard } from "./run-card"
 import type { InspectorTab } from "./index"
 import { tokens } from "../../core/tokens"
+import { mountAvatar, type AvatarHandle } from "../../core/avatar"
 import { plural } from "../../core/format"
 
 /*
@@ -1653,11 +1654,29 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     )
   }
 
+  /*
+   * The avatar, waiting to be talked to, in the 24px the bubble glyph held: it
+   * draws at 40 and overhangs that box, so the line under it stays where it
+   * was. Drawn while the list is empty and destroyed with its first row (its
+   * blink is a loop, and a loop runs only while its wait is on screen).
+   */
   function emptyState(): HTMLElement {
     return el("div", { class: "de-empty de-ann-empty" }, [
-      el("span", { "aria-hidden": "true" }, [icon("MessageSquare", tokens.icon.feature)]),
+      el("span", { class: "de-ann-empty-face", "aria-hidden": "true" }),
       el("div", {}, [EMPTY_DETAIL]),
     ])
+  }
+  let emptyFace: AvatarHandle | null = null
+  function paintEmptyFace(waiting: boolean): void {
+    if (!waiting) {
+      emptyFace?.destroy()
+      emptyFace = null
+      return
+    }
+    const host = empty.querySelector(".de-ann-empty-face")
+    if (emptyFace || !host) return
+    emptyFace = mountAvatar(host, { form: "talk", size: 40, emotion: "idle" })
+    emptyFace.node.setAttribute("data-blink", "")
   }
 
 
@@ -1719,6 +1738,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     place(card.node, running, inColumn(ctas) ? ctas : mcpSection)
     place(outboxSection, shown, inColumn(card.node) ? card.node : inColumn(ctas) ? ctas : mcpSection)
     place(empty, !shown, node.firstChild)
+    paintEmptyFace(!shown)
     // Last: the release measures the rebuilt column.
     hold.release()
   }

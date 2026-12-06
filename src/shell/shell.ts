@@ -23,6 +23,7 @@ import {
   setState,
   subscribe,
 } from "../core/store"
+import { installCursor } from "./cursor"
 import { notifyInsets, RULERS_PREF } from "./insets"
 import { createLauncher } from "./launcher"
 import { inkWhileScrolling, mountOverlayScrollbar } from "./overlay-scrollbar"
@@ -481,8 +482,13 @@ export function mountShell(): Shell {
   // gate's inputs moves (`editorStandDownChanged`), canvas view included:
   // keyed on two of the inputs, it went stale after Interactive → canvas view
   // → V, and the app's icons could not be selected until the next mode change.
+  // Notes mode gets its own class beside it, in the same write, and the
+  // cursor module draws the avatar form the mode needs (`./cursor`).
+  const cursor = installCursor()
   const syncMode = () => {
-    document.documentElement.classList.toggle("designlayer-inspecting", editorOwnsInput())
+    const owns = editorOwnsInput()
+    document.documentElement.classList.toggle("designlayer-inspecting", owns)
+    cursor.sync(owns, getState().annotating)
   }
 
   /*
@@ -563,6 +569,7 @@ export function mountShell(): Shell {
       resize.destroy()
       launcher.destroy()
       releaseTopLayer()
+      cursor.destroy()
       root.remove()
       document.documentElement.classList.remove("designlayer-active")
       document.documentElement.classList.remove("designlayer-inspecting")

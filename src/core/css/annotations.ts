@@ -468,6 +468,19 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * than any note in the journal, and short enough that the card still fits
  * beside the pin it belongs to.
  */
+/*
+ * The avatar the note is spoken to (\`annotations/composer-avatar.ts\`): on the
+ * card's corner, over it, and out of its way. \`pointer-events\` is restated
+ * against \`html.designlayer-inspecting svg\` in \`css/base.ts\`, which arms
+ * every svg on the page; this one must never take a press. The script writes
+ * \`left\` and \`top\` for the corner that has room. Under a save it moves to
+ * the overlay layer, which is fixed at the window's origin, so the same two
+ * properties hold its place there.
+ */
+.de-ann-composer .de-ann-composer-avatar, .de-ann-layer .de-ann-composer-avatar {
+  position: absolute; left: -18px; top: -18px; z-index: 1;
+  pointer-events: none;
+}
 .de-ann-composer-text {
   min-width: 180px;
   min-height: 56px;
@@ -1289,6 +1302,11 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   text-align: center;
   line-height: ${t.type.leadingBody};
 }
+
+/* The avatar keeps the 24px box the feature glyph had and overhangs it by
+   8px a side, so the sentence under it does not move. */
+.de-ann-empty-face { display: block; width: ${t.icon.feature}px; height: ${t.icon.feature}px; }
+.de-ann-empty-face .de-avatar { margin: -8px; }
 
 /*
  * What you do with the WHOLE session, under everything it acts on.
