@@ -19,7 +19,7 @@
  * thing a list is for. The untruncated text goes in the `title`.
  */
 
-import { tokens as t, nest } from "../tokens"
+import { accentOnPaper, tokens as t, nest } from "../tokens"
 
 /**
  * The pin, in px, and the disc that stands for it in a panel row.
@@ -364,7 +364,9 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * a light page (5.8:1) and on a dark one (3.1:1) about as well as the open
  * pin's does, and what drops is the hue, which is what the eye counts as
  * loud. The check in place of the numeral is the channel that survives a grey
- * display. White on it is 5.8:1. Measured in test/contrast-sweep-cases.mjs.
+ * display. White on it is 5.8:1: the fixed canvas white, not \`onAccent\`,
+ * which is dark on a light accent's fill and 3.3:1 on this grey. Measured in
+ * test/contrast-sweep-cases.mjs.
  */
 .de-ann-marker[data-de-pin="working"]::after {
   content: "";
@@ -381,7 +383,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
    * cost is the transform's alone. On a white page the edge melts and the
    * indigo arc is the mark.
    */
-  background: radial-gradient(circle closest-side, transparent 12.5px, ${t.color.accentSurface} 13px 14.5px, ${t.color.focusHalo} 15px 15.5px, transparent 16px);
+  background: radial-gradient(circle closest-side, transparent 12.5px, ${accentOnPaper} 13px 14.5px, ${t.color.focusHalo} 15px 15.5px, transparent 16px);
   -webkit-mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
   mask: conic-gradient(from -45deg, #000 0 90deg, transparent 90deg);
   animation: de-ann-pin-turn calc(${t.duration.reveal} * 5) linear infinite;
@@ -390,7 +392,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 @keyframes de-ann-pin-turn { to { transform: rotate(1turn); } }
 .de-ann-marker[data-de-pin="finished"] {
   background: color-mix(in srgb, ${t.color.focusCore} 64%, ${t.color.focusHalo});
-  color: ${t.color.onAccent};
+  color: ${t.color.focusHalo};
 }
 .de-ann-marker[data-de-pin="finished"] > svg { display: block; margin: 0 auto; }
 /*
@@ -404,13 +406,14 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * the white disc and its ring hold on any page. The ring sits outside the
  * disc, so a two-digit number does not touch it. The tooltip says "Not found
  * on this page."; the row says "Not found". Focus keeps its own ring (the
- * outline is shared).
+ * outline is shared). A light accent's fill does not mark white, so the ink
+ * and the ring are \`accentOnPaper\`, which is the fill for indigo.
  */
 .de-ann-marker[data-de-missing="true"] {
   background: ${t.color.focusHalo};
-  color: ${t.color.accentSurface};
+  color: ${accentOnPaper};
 }
-.de-ann-marker[data-de-missing="true"]:not(:focus-visible) { outline: 2px dashed ${t.color.accentSurface}; outline-offset: 0; }
+.de-ann-marker[data-de-missing="true"]:not(:focus-visible) { outline: 2px dashed ${accentOnPaper}; outline-offset: 0; }
 /* The row-hover rings are shadows, and they stay; only the cast goes. */
 .de-ann-marker[data-de-missing="true"]:not(:focus-visible):not(.de-ann-marker--active) { box-shadow: none; }
 

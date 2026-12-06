@@ -27,6 +27,11 @@
  * literal: several are read by JavaScript as numbers, and none varies by theme.
  */
 
+import { ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, type AccentId } from "./accent-colors"
+
+// The start screen and the desk read the accent list through `dist/tokens.mjs`.
+export * from "./accent-colors"
+
 // ─────────────────────────────────────────────────── the dark theme ────────
 
 /**
@@ -441,6 +446,197 @@ export const themeProperties = (): string[] =>
     Object.keys(roles).map((role) => customProperty(group, role))
   )
 
+// ──────────────────────────────────────────────────────── the accents ────────
+
+/**
+ * The primitives one accent's roles are built from, in one theme: a RING
+ * (focus rings, selected glyphs, strokes), a FILL with the ink ON it, a TEXT
+ * ink, and in light a TINT for the selected container.
+ */
+export interface AccentSet {
+  ring: string
+  fill: string
+  on: string
+  text: string
+  tint?: string
+  /** The accent as a mark on white paper, where the fill is too light to be one. */
+  mark?: string
+}
+
+/**
+ * Every accent a person can choose, per theme. Indigo's entries are the
+ * literals above, unchanged: it is the default and the palette's own values.
+ *
+ * The other seven were written by `tools/accent-sets.mjs`, and
+ * `test/accent-cases.mjs` re-derives them and fails on any drift. Its rules:
+ * the ring aims for indigo's 6:1 on the dark ground (4.5:1 on paper), the text
+ * clears 4.5:1 on the ground, a raised card and the selected container, and
+ * the fill carries its ink at 4.5:1 at rest and under the pointer. The ink is
+ * white when the accent gets there by darkening at most 0.10 in OKLCH
+ * lightness; otherwise the fill stays the accent and takes the dark ink, so a
+ * yellow button is yellow, not brown.
+ */
+export const ACCENT_SETS: Record<AccentId, Record<ThemeName, AccentSet>> = {
+  indigo: {
+    dark: { ring: RING_DARK, fill: INDIGO_FILL_DARK, on: ON_CHROME, text: INDIGO_TEXT_DARK },
+    light: { ring: INDIGO, fill: INDIGO, on: ON_CHROME, text: INDIGO, tint: INDIGO_TINT },
+  },
+  red: {
+    dark: { ring: "#fd6251", fill: "#e12b20", on: "#ffffff", text: "#fe6d5c" },
+    light: { ring: "#d3160f", fill: "#e12b20", on: "#ffffff", text: "#d3160f", tint: "#fdedea" },
+  },
+  orange: {
+    dark: { ring: "#ff8a1f", fill: "#ff8a1f", on: "#0c1014", text: "#fe8c2a", mark: "#a55506" },
+    light: { ring: "#a55506", fill: "#ff8a1f", on: "#0c1014", text: "#a55506", tint: "#faefe8", mark: "#a55506" },
+  },
+  yellow: {
+    dark: { ring: "#f5b700", fill: "#f5b700", on: "#0c1014", text: "#f5b700", mark: "#886507" },
+    light: { ring: "#886507", fill: "#f5b700", on: "#0c1014", text: "#886507", tint: "#f6f0e6", mark: "#886507" },
+  },
+  green: {
+    dark: { ring: "#1fb86a", fill: "#1fb86a", on: "#0c1014", text: "#2abe6f", mark: "#077a43" },
+    light: { ring: "#077a43", fill: "#1fb86a", on: "#0c1014", text: "#077a43", tint: "#eaf4ed", mark: "#077a43" },
+  },
+  teal: {
+    dark: { ring: "#12a5b8", fill: "#12a5b8", on: "#0c1014", text: "#2db2c6", mark: "#087583" },
+    light: { ring: "#087583", fill: "#12a5b8", on: "#0c1014", text: "#087583", tint: "#eaf3f4", mark: "#087583" },
+  },
+  violet: {
+    dark: { ring: "#a081fd", fill: "#8656f0", on: "#ffffff", text: "#a589fd" },
+    light: { ring: "#7b49e3", fill: "#8656f0", on: "#ffffff", text: "#7b49e3", tint: "#f1effd" },
+  },
+  pink: {
+    dark: { ring: "#fe55a7", fill: "#d72d86", on: "#ffffff", text: "#ff61ab" },
+    light: { ring: "#c91a7b", fill: "#d72d86", on: "#ffffff", text: "#c91a7b", tint: "#fcecf2" },
+  },
+}
+
+/** The palette roles an accent replaces. Every other role stays as the theme sets it. */
+export const ACCENT_ROLES = [
+  "bgActive",
+  "accent",
+  "accentSurface",
+  "accentSurfaceText",
+  "accentText",
+  "accentSurfaceHover",
+  "accentSurfaceTextHover",
+  "accentHalo",
+  "accentSoft",
+  "selectionSurface",
+  "rowSelected",
+  "rowSelectedMuted",
+  "onAccent",
+] as const satisfies ReadonlyArray<keyof typeof PALETTE.color>
+
+/**
+ * The accent roles built from one set of primitives — the same mixes the
+ * default palette writes with indigo's (`test/accent-cases.mjs` checks the two
+ * agree for indigo). The primitives can be literals or `var()` references, so
+ * one recipe serves the literal declarations and the shared CSS rules.
+ */
+function accentRoles(p: AccentSet, theme: ThemeName): Record<(typeof ACCENT_ROLES)[number], string> {
+  const hover = `color-mix(in srgb, ${INK} 14%, ${p.fill})`
+  const soft = theme === "dark" ? `color-mix(in srgb, ${p.fill} 28%, ${CHROME})` : (p.tint as string)
+  return {
+    bgActive: p.ring,
+    accent: p.ring,
+    accentSurface: p.fill,
+    accentSurfaceText: p.fill,
+    accentText: p.text,
+    accentSurfaceHover: hover,
+    accentSurfaceTextHover: hover,
+    accentHalo: `color-mix(in srgb, ${p.ring} 30%, transparent)`,
+    accentSoft: soft,
+    selectionSurface: `color-mix(in srgb, ${p.ring} ${theme === "dark" ? 18 : 12}%, transparent)`,
+    rowSelected: soft,
+    rowSelectedMuted:
+      theme === "dark" ? `color-mix(in srgb, ${p.fill} 16%, ${CHROME})` : `color-mix(in srgb, ${p.tint} 55%, ${PAPER})`,
+    onAccent: p.on,
+  }
+}
+
+/** Test seam: the recipe over indigo's literals, to hold it to the palette. */
+export const accentRolesForTest = (accent: AccentId, theme: ThemeName) => accentRoles(ACCENT_SETS[accent][theme], theme)
+
+const roleDeclarations = (roles: Record<string, string>, indent: string, separator: string) =>
+  Object.entries(roles)
+    .map(([role, value]) => `${indent}${customProperty("color", role)}: ${value};`)
+    .join(separator)
+
+/**
+ * One accent's roles in one theme as literal declarations, for a page that
+ * inlines its palette (`--de-color-accent: #fd6251;`, one per line, no `var()`).
+ * The default accent is the palette itself, so it returns `""`.
+ */
+export function accentDeclarations(accent: string, theme: ThemeName, indent = ""): string {
+  if (!isAccentId(accent) || accent === DEFAULT_ACCENT) return ""
+  return roleDeclarations(accentRoles(ACCENT_SETS[accent][theme], theme), indent, "\n")
+}
+
+/** The short primitive names the shared accent rules read. */
+const PRIMITIVE = {
+  ring: "--de-ac-ring",
+  fill: "--de-ac-fill",
+  on: "--de-ac-on",
+  text: "--de-ac-text",
+  tint: "--de-ac-tint",
+  mark: "--de-ac-mark",
+}
+const primitiveRefs: AccentSet = {
+  ring: `var(${PRIMITIVE.ring})`,
+  fill: `var(${PRIMITIVE.fill})`,
+  on: `var(${PRIMITIVE.on})`,
+  text: `var(${PRIMITIVE.text})`,
+  tint: `var(${PRIMITIVE.tint})`,
+}
+
+/**
+ * The editor CSS for the seven other accents, emitted by `css/base.ts` after
+ * the two theme blocks.
+ *
+ * Each accent declares its primitives once per theme (light only where they
+ * differ from dark), on `<html>` and `.de-root`, which both carry
+ * `data-de-accent`. One shared pair of rules then builds the roles from them,
+ * on the same three selectors the theme blocks use, so the roles stay on
+ * `:root` (where they crossfade, being registered colors), on the host's
+ * top-level subtrees (held still mid-fade) and on `.de-root` (which re-declares
+ * the theme block on itself). Each rule out-ranks the theme block it overrides
+ * by one attribute or by coming later. No attribute is indigo, and adds nothing.
+ */
+export function accentCss(): string {
+  const blocks: string[] = []
+  for (const { id } of ACCENT_COLORS) {
+    if (id === DEFAULT_ACCENT) continue
+    const { dark, light } = ACCENT_SETS[id]
+    const declare = (set: Partial<AccentSet>) =>
+      Object.entries(set)
+        .map(([name, value]) => `${PRIMITIVE[name as keyof AccentSet]}:${value}`)
+        .join(";")
+    const lightOnly = Object.fromEntries(
+      Object.entries(light).filter(([name, value]) => dark[name as keyof AccentSet] !== value)
+    )
+    blocks.push(`[data-de-accent="${id}"]{${declare(dark)}}`)
+    blocks.push(`[data-de-theme="light"][data-de-accent="${id}"]{${declare(lightOnly)}}`)
+  }
+  const shared = (theme: ThemeName) => {
+    const on = theme === "light" ? '[data-de-theme="light"][data-de-accent]' : "[data-de-accent]"
+    // A role whose recipe repeats an earlier role's reads that role instead, when it is shorter.
+    const roles: Record<string, string> = {}
+    const seen = new Map<string, string>()
+    for (const [role, value] of Object.entries(accentRoles(primitiveRefs, theme))) {
+      const earlier = seen.get(value)
+      const alias = earlier && `var(${customProperty("color", earlier)})`
+      roles[role] = alias && alias.length < value.length ? alias : value
+      if (!earlier) seen.set(value, role)
+    }
+    return (
+      `:root${on} body > :not([data-designlayer]),\n:root${on},\n[data-designlayer]${on} {\n` +
+      `${Object.entries(roles).map(([role, value]) => `${customProperty("color", role)}:${value};`).join("")}\n}`
+    )
+  }
+  return `${blocks.join("\n")}\n${shared("dark")}\n${shared("light")}\n`
+}
+
 const { cast, castSoft, castTooltip, ring, rim } = references("shadow", PALETTE.shadow)
 
 export const tokens = {
@@ -756,6 +952,14 @@ export const accentFillHover = `background: ${tokens.color.accentSurfaceHover}; 
  */
 export const accentFillText = `background: ${tokens.color.accentSurfaceText}; color: ${tokens.color.onAccent};`
 export const accentFillTextHover = `background: ${tokens.color.accentSurfaceTextHover}; color: ${tokens.color.onAccent};`
+
+/**
+ * The accent as a mark on WHITE PAPER in either theme: a note pin's numeral
+ * and ring on its white disc, the working pin's arc on the page. The fill,
+ * unless the fill is too light to mark white (an accent that takes dark ink),
+ * where the accent names a darker ink of its hue (`mark`). Indigo has none.
+ */
+export const accentOnPaper = `var(${PRIMITIVE.mark}, ${tokens.color.accentSurface})`
 
 /* ---------- concentric corners ---------- */
 

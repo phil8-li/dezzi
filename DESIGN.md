@@ -307,7 +307,7 @@ Source: `src/core/tokens.ts:41-98` (theme literals) and `:111-302` (the
 `light-` tokens are the light column of the same role.
 
 - **Indigo (`primary` #798cff, light `light-primary` #3849da):** strokes,
-  handles, focus rings, the active tool. The one accent.
+  handles, focus rings, the active tool. The default accent (see Accent color).
 - **Indigo fill (`primary-fill` #4a5df9):** a filled accent surface. Always
   paired with `on-primary` white (4.97:1 dark, 6.7:1 light); `accentFill` and
   `accentFillText` in `tokens.ts` emit both properties so the pair cannot split.
@@ -327,6 +327,40 @@ Source: `src/core/tokens.ts:41-98` (theme literals) and `:111-302` (the
   guides, ruler guides and measurements).
 - **Canvas focus ring:** `focus-core` inside `focus-halo`, fixed in both themes
   because the ring sits over product pixels.
+
+### Accent color
+
+A person picks the accent on the start screen: indigo (the default), red,
+orange, yellow, green, teal, violet or pink (`ACCENT_COLORS` in
+`src/core/accent-colors.ts`). Keep these rules:
+
+- **What follows it:** only the accent roles (`ACCENT_ROLES` in `tokens.ts`):
+  `bg-active`, `accent`, the accent fills and their hovers, `accent-text`,
+  `accent-halo`, `accent-soft`, `selection-surface`, `row-selected`,
+  `row-selected-muted` and `on-accent`. Status, guide, component and neutral
+  roles never change with it, so a red accent still has red guides beside it.
+- **Floors, in both themes:** the ring at least 3:1 on the ground (aim for
+  indigo's 6:1 in dark); the accent text at least 4.5:1 on the ground, a
+  raised card and `accent-soft`; the fill and its ink at least 4.5:1, also on
+  the hover fill; body text at least 4.5:1 on `accent-soft` and `row-selected`;
+  the light tint carries the accent text at 4.5:1. `tools/accent-sets.mjs`
+  derives each set in OKLCH (hue kept) and `test/accent-cases.mjs` holds the
+  table in `tokens.ts` to it.
+- **Ink on a light accent:** the fill carries white when the accent reaches
+  4.5:1 under white after its OKLCH lightness drops by at most 0.10.
+  Otherwise the fill stays the accent and takes the dark ink `#0c1014`, so a
+  yellow button is yellow with dark text, never brown with white. `on-accent`
+  is per accent: never assume white on an accent fill, and never use
+  `on-accent` on a fill that is not the accent (the finished pin uses
+  `focus-halo`). On white paper (a note pin's disc) use `accentOnPaper`.
+- **Where it lives:** `localStorage["designlayer.appearance"]` =
+  `{"accent":"<id>"}`, in the machine copy, so every editor origin shares it;
+  the desk sends `designlayer-desk:accent` to its frames
+  (`src/core/accent.ts`).
+- **The default adds nothing:** indigo writes no `data-de-accent`, so its
+  palette, and the frontmatter above, stay exactly as they are. Another
+  accent sets `data-de-accent="<id>"` on `<html>` and `.de-root`, and
+  `accentCss()` replaces the roles.
 
 ## Typography
 

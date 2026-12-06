@@ -75,6 +75,33 @@ export function resetDeskThemeForTest(): void {
 }
 
 /**
+ * The `type` of the message the desk posts with the accent color a person
+ * chose on the start screen: sent to every frame when it changes and to a
+ * frame when it loads. Kept here, as the desk said it, until
+ * `core/accent.ts` applies and stores it; the message can arrive before the
+ * chrome is drawn. desktop/mac/shell-page.mjs spells the same string.
+ */
+export const DESK_ACCENT_MESSAGE = "designlayer-desk:accent"
+
+let deskAccentValue: string | null = null
+const deskAccentListeners = new Set<() => void>()
+
+/** The accent id the desk last sent, unchecked; null outside the desk and before it speaks. */
+export function deskAccent(): string | null {
+  return deskAccentValue
+}
+
+export function onDeskAccentChange(listener: () => void): () => void {
+  deskAccentListeners.add(listener)
+  return () => deskAccentListeners.delete(listener)
+}
+
+/** Test seam: forget what the desk said. */
+export function resetDeskAccentForTest(): void {
+  deskAccentValue = null
+}
+
+/**
  * The `type` of the message this editor posts with one of the desk's tab keys
  * typed in it: ⌘1–9, ⌘T and ⌘W.
  *
@@ -190,8 +217,9 @@ export function tellDesk(name: string | null, page: string, win: Window = window
 }
 
 /**
- * Takes the tab name (`DESK_NAME_MESSAGE`) and the scheme
- * (`DESK_THEME_MESSAGE`) the desk sends. Only from the window this one is
+ * Takes the tab name (`DESK_NAME_MESSAGE`), the scheme
+ * (`DESK_THEME_MESSAGE`) and the accent (`DESK_ACCENT_MESSAGE`) the desk
+ * sends. Only from the window this one is
  * framed in, and only from the desk's origin: the same rule as the keys the
  * desk hands over (`shell/way-back.ts`).
  */
@@ -206,6 +234,12 @@ export function followDeskName(win: Window = window): void {
       if (!scheme || scheme === deskScheme) return
       deskScheme = scheme
       for (const listener of [...deskThemeListeners]) listener()
+      return
+    }
+    if (message.type === DESK_ACCENT_MESSAGE) {
+      if (typeof message.accent !== "string") return
+      deskAccentValue = message.accent.slice(0, 40)
+      for (const listener of [...deskAccentListeners]) listener()
       return
     }
     if (message.type !== DESK_NAME_MESSAGE) return

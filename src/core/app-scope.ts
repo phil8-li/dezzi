@@ -174,13 +174,16 @@ export function dropScoped(key: string): void {
  * is documented, not handled. `post` also treats any HTTP reply as accepted,
  * so a value the server refuses as too large is resent every boot.
  *
- * Only what is the designer's work is copied: notes and their settings. The
+ * Only what is the designer's work is copied: notes and their settings, and
+ * the accent color they chose. The
  * running-apps cache is a guess about this moment and
  * is rewritten on every menu open; copying it would be traffic with no reader.
  */
 const SYNCED_PREFIXES = [
   "designlayer.annotations.",
   "designlayer.annotation-settings",
+  // The accent color (`core/accent.ts`): chosen once on the start screen, worn by every editor.
+  "designlayer.appearance",
 ]
 
 /**

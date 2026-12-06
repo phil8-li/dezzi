@@ -56,7 +56,7 @@ const check = (name, fn) => {
 
 const bundled = await build({
   stdin: {
-    contents: `export { shellCss } from "./src/core/css"`,
+    contents: `export { shellCss } from "./src/core/css"; export { ACCENT_COLORS, ACCENT_SETS, DEFAULT_ACCENT, accentDeclarations } from "./src/core/tokens"`,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
   },
@@ -65,7 +65,7 @@ const bundled = await build({
   write: false,
   logLevel: "silent",
 })
-const { shellCss } = await import(
+const { shellCss, ACCENT_COLORS, ACCENT_SETS, DEFAULT_ACCENT, accentDeclarations } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
 
@@ -143,12 +143,37 @@ const THEMES = [
 
 console.log("The contrast sweep")
 
+/*
+ * Once per accent color as well. A chosen accent replaces the accent roles
+ * (`accentCss` in tokens.ts) and nothing else, so its palette is the theme
+ * block with those roles overridden by the literals `accentDeclarations`
+ * resolves them to, plus `--de-ac-mark`; `accent-cases` holds the CSS to the
+ * same literals.
+ */
+const accentPalette = (selector, theme, accent) => {
+  const palette = themeBlock(shellCss, selector)
+  for (const line of accentDeclarations(accent, theme).split("\n").filter(Boolean)) {
+    const at = line.indexOf(":")
+    palette.set(line.slice(0, at).trim(), line.slice(at + 1).trim().replace(/;$/, ""))
+  }
+  // The one primitive a rule reads directly: a light accent's ink on white paper.
+  if (ACCENT_SETS[accent][theme].mark) palette.set("--de-ac-mark", ACCENT_SETS[accent][theme].mark)
+  return palette
+}
+const ACCENTED = THEMES.flatMap(([theme, selector]) =>
+  ACCENT_COLORS.filter(({ id }) => id !== DEFAULT_ACCENT).map(({ id }) => [theme, selector, id])
+)
+
 const swept = THEMES.map(([theme, selector]) => {
   const palette = themeBlock(shellCss, selector)
   return { theme, ...sweep(shellCss, { theme, palette, glyphOnly: GLYPH_ONLY }) }
 })
+const sweptAccents = ACCENTED.map(([theme, selector, accent]) => {
+  const palette = accentPalette(selector, theme, accent)
+  return { theme: `${theme} ${accent}`, ...sweep(shellCss, { theme, palette, glyphOnly: GLYPH_ONLY }) }
+})
 
-for (const { theme, results } of swept) {
+for (const { theme, results } of [...swept, ...sweptAccents]) {
   check(`every ${theme} surface that sets its own ink and fill can be read`, () => {
     const under = results
       .filter((row) => row.measured < row.floor)
@@ -184,9 +209,13 @@ const cascaded = THEMES.map(([theme, selector]) => {
   const palette = themeBlock(shellCss, selector)
   return { theme, ...cascadeSweep(shellCss, { theme, palette, glyphOnly: GLYPH_ONLY }) }
 })
+const cascadedAccents = ACCENTED.map(([theme, selector, accent]) => {
+  const palette = accentPalette(selector, theme, accent)
+  return { theme: `${theme} ${accent}`, ...cascadeSweep(shellCss, { theme, palette, glyphOnly: GLYPH_ONLY }) }
+})
 const impossible = (row) => IMPOSSIBLE.some((entry) => entry.fill.test(row.selector) && entry.ink.test(row.inkFrom))
 
-for (const { theme, results } of cascaded) {
+for (const { theme, results } of [...cascaded, ...cascadedAccents]) {
   check(`every ${theme} state that keeps another rule's ink can still be read`, () => {
     const under = results
       .filter((row) => row.measured < row.floor)
