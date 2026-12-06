@@ -674,9 +674,15 @@ check("every painted colour comes from the palette, not a private property", () 
   // A property read with a length or percentage fallback is a position, not a
   // colour — the slider's `var(--de-fill, 0%)` is where its gradient stops.
   const position = (fallback) => /^-?[\d.]+(%|px)?$/.test(fallback ?? "")
+  // An accent primitive (`accentCss` in tokens.ts) read with a palette role as
+  // its fallback: a chosen accent declares it, and indigo paints the role.
+  const accentPrimitive = (property, fallback) =>
+    new RegExp(`\\[data-de-accent="[a-z]+"\\]\\{[^}]*${property}:`).test(chrome.shellCss) &&
+    /^var\(--de-color-[a-z-]+,/.test(fallback ?? "")
   const strays = new Set()
   for (const match of chrome.shellCss.matchAll(/(?:background|color|border(?:-color)?|fill|stroke):[^;]*?var\((--de-[a-z-]+)(?:,\s*([^)]*))?\)/g)) {
     if (position(match[2]?.trim())) continue
+    if (accentPrimitive(match[1], match[2]?.trim())) continue
     if (!DARK_BLOCK.has(match[1]) && !passThrough(match[1])) strays.add(match[1])
   }
   assert.deepEqual([...strays], [], "a colour is read from a property the theme blocks do not declare")

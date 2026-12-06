@@ -20,6 +20,7 @@
  * probing the page reads one value instead of waiting for a console line.
  */
 
+import { installAccent } from "./core/accent"
 import { hydrateScoped } from "./core/app-scope"
 import { whenBridgeReady } from "./core/bridge"
 import { installCompanionApi } from "./core/companion-api"
@@ -222,7 +223,12 @@ async function attach(
    * left panel looked fine while it did.
    */
   installAppViewport()
+  // The accent before the chrome paints: this origin's copy now, the machine
+  // copy once it is in. Here, after the host hydrated, because it writes on
+  // `<html>`; the desk's word waits in `shell/desk.ts` until then.
+  installAccent()
   await hydrated
+  installAccent()
   const context = createContext(bridge, shell.slots)
 
   installToolbar(context)

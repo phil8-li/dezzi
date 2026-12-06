@@ -135,6 +135,13 @@ const width = Number(option("width")) || null
  * rows unfold whole while it has focus; the shots gain `-focus`.
  */
 const focusSelector = option("focus")
+/**
+ * `--accent=<id>` paints the chrome in one of the eight accent colors, the way
+ * `applyAccent` in `src/core/accent.ts` does (the attribute on `<html>` and on
+ * every root that re-declares the palette, plus the avatar's tones); the shots
+ * gain `-<id>`. Indigo, the default, writes no attribute.
+ */
+const accent = option("accent")
 const reducedMotion = flags.has("--reduced-motion")
 
 /* ---------- scratch dir, and keeping it out of git ---------- */
@@ -252,6 +259,7 @@ function pageHtml(sceneCode) {
   var requested = new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark";
   var params = new URLSearchParams(location.search);
   var harness = DesignLayerHarness.mount({ theme: requested, select: params.get("select") || undefined, scene: params.get("scene") || undefined });
+  if (params.get("accent")) harness.applyAccent(params.get("accent"));
   window.__panelHarness = {
     handle: harness,
     measure: function () { return DesignLayerHarness.measure(harness.panel); },
@@ -502,6 +510,7 @@ async function main() {
   // `--tokens=demo` stocks the page's small design system (see `pageHtml`), so
   // an Adapted row can name the token it landed on.
   if (option("tokens")) query.set("tokens", option("tokens"))
+  if (accent) query.set("accent", accent)
   const url = pathToFileURL(htmlPath).href + (query.size ? `?${query}` : "")
   await page.setViewportSize({ width: windowWidth, height: 900 })
   await page.goto(url)
@@ -706,7 +715,7 @@ async function main() {
     // A field's 150ms background tween runs on a theme switch; the popover's value field is in the shot.
     await page.waitForTimeout(scene?.startsWith("color-popover") ? 250 : 80)
 
-    const name = [state, scene, width && `w${width}`, windowWidth !== 1100 && `window${windowWidth}`, focusSelector && "focus", reducedMotion && "reduce"].filter(Boolean).join("-")
+    const name = [state, scene, width && `w${width}`, windowWidth !== 1100 && `window${windowWidth}`, focusSelector && "focus", reducedMotion && "reduce", accent].filter(Boolean).join("-")
     const shot = path.join(OUT, name ? `panel-${name}-${theme}.png` : `panel-${theme}.png`)
     // The pins scene is about the canvas, so the board is the picture; with
     // --tab it is that tab's rows. The spacing scene pictures its own board.
