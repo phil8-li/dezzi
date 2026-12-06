@@ -173,6 +173,18 @@ export const TARGETS = [
       platform: "neutral",
     },
   },
+  {
+    // The avatar for the pages Node renders (the start screen, the Mac desk)
+    // and for the icon generator. The editor bundles the same source itself.
+    label: "avatar module",
+    outfile: path.join(root, "dist", "avatar.mjs"),
+    options: {
+      ...shared,
+      entryPoints: [path.join(root, "src", "core", "avatar.ts")],
+      format: "esm",
+      platform: "neutral",
+    },
+  },
 ]
 
 /*
