@@ -113,15 +113,16 @@ export function createLauncher(onActivate: () => void): Launcher {
   })
   element.addEventListener("pointerup", (event) => {
     pressed = false
-    // A release on the disc is followed by its click, which poses: sleep for
-    // a press, the hover pose after a drag. Posing here as well put one frame
-    // of idle between press and sleep, and the eye's parts came back around a
-    // shut eye that never opened. The drag captures the pointer, so a release
-    // off the disc lands here too; it need not be followed by a click, so it
-    // poses here.
+    // The primary button released on the disc is followed by its click, which
+    // poses: sleep for a press, the hover pose after a drag. Posing here as
+    // well put one frame of idle between press and sleep, and the eye's parts
+    // came back around a shut eye that never opened. Every other release gets
+    // no click, so it poses here: one off the disc (the drag captures the
+    // pointer, so it lands here too), and one of another button, which would
+    // otherwise leave the avatar pressed until the pointer left.
     const box = element.getBoundingClientRect()
     const on = event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom
-    if (!on) pose()
+    if (!on || event.button !== 0) pose()
   })
   element.addEventListener("focus", () => {
     // Keyboard focus only: a click focuses the button too, and a pointer that

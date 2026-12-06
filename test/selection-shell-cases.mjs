@@ -1240,8 +1240,8 @@ await check("a click on the disc goes press to sleep with no idle between; a dra
     return values.filter((value, i) => i === 0 || value !== values[i - 1]).slice(1)
   }
   let id = 40
-  const point = (type, x, y, pointerType = "mouse") =>
-    fab.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: id, clientX: x, clientY: y, pointerType }))
+  const point = (type, x, y, button = 0) =>
+    fab.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, button, pointerId: id, clientX: x, clientY: y, pointerType: "mouse" }))
 
   // A click: the pointer rests on the disc, presses and releases on it.
   id += 1
@@ -1275,6 +1275,17 @@ await check("a click on the disc goes press to sleep with no idle between; a dra
   assert.deepEqual(trail(), ["press", "idle"], "a press released off the disc did not return to its pose")
   point("pointerleave", 60, 20)
   assert.equal(avatar.getAttribute("data-emotion"), "sleep")
+
+  // Another button gets no click either: released on the disc, it returns
+  // to the pose it had, and does not leave the avatar pressed under a pointer
+  // that stays.
+  id += 1
+  point("pointerenter", 20, 20)
+  trail()
+  point("pointerdown", 20, 20, 2)
+  point("pointerup", 20, 20, 2)
+  assert.deepEqual(trail(), ["press", "idle"], "the secondary button released on the disc left the avatar pressed")
+  point("pointerleave", 60, 20)
 
   // A cancelled press poses as before, and so does the keyboard's click.
   id += 1
