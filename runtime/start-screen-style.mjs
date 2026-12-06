@@ -864,6 +864,8 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   background: var(--swatch);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
 }
+/* The focus ring stands 1px off the chosen ring, so the two never merge. */
+.swatch:focus-visible { outline-offset: 1px; }
 .swatch[aria-checked="true"]::before {
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent),
@@ -1134,12 +1136,13 @@ a.primary { text-decoration: none; }
    it stops thinking and looks worried (\`oops\`, set by \`setFace\`). */
 .progress--stalled { color: var(--danger); }
 /*
- * The avatar waits with the person, above the heading on the card's text
- * axis. Its drawing overflows its box by about 12% for the coat and a hop, so
- * the box starts 4px in and the gap under it is the section's 8px plus that
- * overflow, which puts the heading where the eye expects the next line.
+ * The avatar waits with the person, above the heading, its painted edge on
+ * the card's text axis (its box starts 2px out: the coat's room). A flex box,
+ * so no line box adds a descender under the drawing: the face's 8px gap then
+ * puts the heading's caps about 14px under the painted feet, close enough to
+ * read as one unit. Measured in a render, not from the box.
  */
-.waiting-avatar { margin-inline-start: -4px; margin-bottom: 4px; }
+.waiting-avatar { display: flex; margin-inline-start: -2px; }
 .pulse {
   width: 8px;
   height: 8px;
