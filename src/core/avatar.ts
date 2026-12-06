@@ -616,8 +616,12 @@ interface Pose {
   tilt: number
   eyeScale: number
   pupilScale: number
-  /** A closed eye keeps one short arc so it is still an eye: 1 curves down (asleep), -1 up (smiling). */
-  arc: 0 | 1 | -1
+  /**
+   * A closed eye keeps one short ink stroke so it is still an eye: 1 curves
+   * down (asleep), -1 up (smiling), "flat" is a straight line (eyes squeezed
+   * shut by a press). Every pose that shuts the top lid sets one.
+   */
+  arc: 0 | 1 | -1 | "flat"
 }
 
 const OPEN: Pose = { look: null, lidTop: 0, lidBottom: 0, tilt: 0, eyeScale: 1, pupilScale: 1, arc: 0 }
@@ -626,7 +630,7 @@ const POSES: Record<AvatarEmotion, Pose> = {
   idle: OPEN,
   // `look` reads the target from two properties a caller sets (`avatarLook`).
   look: OPEN,
-  press: { ...OPEN, lidTop: 1 },
+  press: { ...OPEN, lidTop: 1, arc: "flat" },
   // Up and away from what the form points at, with smaller pupils: the still
   // frame reads as thinking without its loop (reduced motion), and is told
   // from idle at 28px. The loop circles this same look (THINK_TURN).
@@ -720,30 +724,43 @@ export function avatarSvg(options: AvatarOptions = {}): string {
     const pupilAt = `translate(${n1(look.x * LOOK_X)} ${n1(look.y * LOOK_Y)}) scale(${pose.pupilScale})`
     const lidTop = `rotate(${-side * pose.tilt}) translate(0 ${n1(pose.lidTop * LID_TRAVEL)})`
     const lidBottom = `translate(0 ${n1(-pose.lidBottom * LID_TRAVEL)})`
-    // A closed eye keeps one short arc. A live drawing always has it and the
-    // stylesheet shows and flips it; a still one draws it only when it shows.
+    // A closed eye keeps one short stroke. A live drawing always has both
+    // strokes and the stylesheet shows one (and flips the arc); a still one
+    // draws a stroke only when it shows.
     const arcPath = (flip: 1 | -1) => `M-30 ${4 * flip}Q0 ${30 * flip} 30 ${4 * flip}`
+    // Flat across the eye's middle, where the glyph's shut frame sits. A path
+    // of its own: an arc squashed flat by a transform loses its width with it.
+    const flatPath = "M-30 0H30"
     const arc = still
       ? pose.arc
-        ? `<path d="${arcPath(pose.arc)}" fill="none" ${stroke("ink")} stroke-width="${arcWidth}" stroke-linecap="round" opacity="0.85"/>`
+        ? `<path d="${pose.arc === "flat" ? flatPath : arcPath(pose.arc)}" fill="none" ${stroke("ink")} stroke-width="${arcWidth}" stroke-linecap="round" opacity="0.85"/>`
         : ""
-      : `<path class="de-av-arc de-av-t-ink" d="${arcPath(1)}" fill="none" stroke-width="${arcWidth}" stroke-linecap="round"/>`
+      : `<path class="de-av-arc de-av-t-ink" d="${arcPath(1)}" fill="none" stroke-width="${arcWidth}" stroke-linecap="round"/>` +
+        `<path class="de-av-flat de-av-t-ink" d="${flatPath}" fill="none" stroke-width="${arcWidth}" stroke-linecap="round"/>`
+    // A shut eye is the lid's fur and its stroke, nothing else: the white's
+    // edge and the socket ring read as an outline around the stroke at small
+    // sizes, and the lash band lands at the eye's foot as a stray dash. A
+    // still drawing leaves them out; a live one keeps them and the stylesheet
+    // hides them once the lid has landed.
+    const shut = still && pose.lidTop >= 1
     return (
       `<g transform="translate(${n1(center.x)} ${n1(center.y)}) scale(${eyes.scale})">` +
       `<g${t("de-av-eye", `scale(${pose.eyeScale})`)}>` +
       // A darker ring of fur, so a white eye reads on a light accent.
-      (dt.socket ? `<ellipse rx="${rx + 4}" ry="${ry + 4}" ${paint("k600")}/>` : "") +
+      (dt.socket && !shut ? `<ellipse rx="${rx + 4}" ry="${ry + 4}" ${paint("k600")}/>` : "") +
       `<clipPath id="${id}c${n}"><ellipse rx="${rx}" ry="${ry}"/></clipPath>` +
       `<g clip-path="url(#${id}c${n})">` +
-      `<ellipse rx="${rx}" ry="${ry}" ${sclera}/>` +
-      (hero ? `<ellipse rx="${rx}" ry="${ry}" fill="url(#${id}s)"/>` : "") +
-      `<g transform="translate(${-side * CONVERGE} 0)"><g${t("de-av-pupil", pupilAt)}>` +
-      `<circle r="${PUPIL}" ${paint("ink")}/><circle cx="-11" cy="-12" r="10" fill="#fff"/>` +
-      (dt.eyeScale > 1.5 ? "" : `<circle cx="12" cy="12" r="4" fill="#fff" opacity="0.7"/>`) +
-      `</g></g>` +
+      (shut
+        ? ""
+        : `<ellipse rx="${rx}" ry="${ry}" ${sclera}/>` +
+          (hero ? `<ellipse rx="${rx}" ry="${ry}" fill="url(#${id}s)"/>` : "") +
+          `<g transform="translate(${-side * CONVERGE} 0)"><g${t("de-av-pupil", pupilAt)}>` +
+          `<circle r="${PUPIL}" ${paint("ink")}/><circle cx="-11" cy="-12" r="10" fill="#fff"/>` +
+          (dt.eyeScale > 1.5 ? "" : `<circle cx="12" cy="12" r="4" fill="#fff" opacity="0.7"/>`) +
+          `</g></g>`) +
       `<g${still ? "" : ` class="de-av-blink"`}><g${t(side === -1 ? "de-av-lid de-av-lid--l" : "de-av-lid de-av-lid--r", lidTop)}>` +
       `<rect x="${-rx - 30}" y="${-ry - 300}" width="${2 * rx + 60}" height="300" ${paint(dt.lid)}/>` +
-      `<rect x="${-rx - 30}" y="${-ry - 11}" width="${2 * rx + 60}" height="11" ${paint("k800")}/>` +
+      (shut ? "" : `<rect x="${-rx - 30}" y="${-ry - 11}" width="${2 * rx + 60}" height="11" ${paint("k800")}/>`) +
       `</g></g>` +
       `<g${t("de-av-lid de-av-lid--b", lidBottom)}><rect x="${-rx - 30}" y="${ry}" width="${2 * rx + 60}" height="300" ${paint(dt.lid)}/></g>` +
       `</g>` +
@@ -832,9 +849,24 @@ export function avatarCss(): string {
     if (p.tilt) out.push(`--av-tilt:${p.tilt}deg`)
     if (p.eyeScale !== 1) out.push(`--av-es:${p.eyeScale}`)
     if (p.pupilScale !== 1) out.push(`--av-ps:${p.pupilScale}`)
-    if (p.arc) out.push(`--av-arc:.85`, `--av-flip:${p.arc}`)
+    if (p.arc === "flat") out.push(`--av-flat:.85`)
+    else if (p.arc) out.push(`--av-arc:.85`, `--av-flip:${p.arc}`)
     return out.length ? `.de-avatar[data-emotion="${emotion}"]{${out.join(";")}}` : ""
   }
+  // A shut eye drops the white, the pupil, the lash band and the socket ring
+  // (see the eye rig in avatarSvg). The lid takes 110ms to land: the parts
+  // under it leave only then, so no frame shows an empty eye; the socket ring,
+  // outside the lid, fades as the stroke comes in. Opening, all are back at
+  // once, before the lid has moved. Reduced motion drops the delays with
+  // every other transition: the pose swaps whole.
+  const shut = AVATAR_EMOTIONS.filter((e) => POSES[e].lidTop >= 1)
+    .map((e) => `.de-avatar[data-emotion="${e}"]`)
+    .join(",")
+  const hide = "visibility:hidden;transition:visibility 0s 110ms"
+  const shutEyes =
+    `:is(${shut}) :is([clip-path]>ellipse,.de-av-lid>rect+rect){${hide}}` +
+    `:is(${shut}) .de-av-pupil{visibility:hidden;transition:transform 150ms cubic-bezier(.22,1,.36,1),visibility 0s 110ms}` +
+    `:is(${shut}) .de-av-eye>ellipse{opacity:0;transition:opacity 110ms linear}`
   const rest = AVATAR_FORMS.map((form) => `.de-avatar[data-form="${form}"]{--av-lx:${FORMS[form].rest.x};--av-ly:${FORMS[form].rest.y}}`).join("")
   return (
     paint +
@@ -850,6 +882,8 @@ export function avatarCss(): string {
     `.de-av-lid--r{transform:rotate(calc(var(--av-tilt)*-1)) translateY(calc(var(--av-lt)*${LID_TRAVEL}px))}` +
     `.de-av-lid--b{transform:translateY(calc(var(--av-lb)*-${LID_TRAVEL}px))}` +
     `.de-av-arc{opacity:var(--av-arc);transform:scaleY(var(--av-flip));transition:opacity 110ms linear}` +
+    `.de-av-flat{opacity:var(--av-flat,0);transition:opacity 110ms linear}` +
+    shutEyes +
     `.de-av-body{transition:transform 250ms cubic-bezier(.34,1.2,.64,1)}` +
     // Press: down fast, back on the spring the release transition gives it.
     `.de-avatar[data-emotion="press"] .de-av-body{transform:scale(1.05,.92);transition-duration:80ms}` +
