@@ -1,12 +1,14 @@
 /**
  * The avatar on the note composer: writing a note is talking to it.
  *
- * A `talk` avatar sits on the card's top-left corner, half outside it, while
- * the card is open. It listens: it opens `idle`, and when the field takes
- * focus its pupils turn toward the field, once. It does not react to typing.
- * On Save it stays where it was after the card has gone and plays `happy`
- * once, on the overlay layer, then leaves. On Cancel or Escape it goes with
- * the card.
+ * A `talk` avatar sits on the card's left corner away from what the note is
+ * about, half outside it, while the card is open: the top-left corner when the
+ * card hangs above its target, the bottom-left when it hangs below, so it never
+ * covers the words or the pin the note is about. It listens: it opens `idle`,
+ * and when the field takes focus its pupils turn toward the field, once. It
+ * does not react to typing. On Save it stays where it was after the card has
+ * gone and plays `happy` once, on the overlay layer, then fades out. On Cancel
+ * or Escape it goes with the card.
  *
  * It is decoration on a dialog, so it stays out of everything the dialog is:
  * `aria-hidden`, no pointer events, absolutely placed so the card keeps its
@@ -36,9 +38,15 @@ export function clearComposerAfterImages(): void {
   for (const stop of [...playing]) stop()
 }
 
+/** What the note is about, in viewport px: the side the avatar keeps away from. */
+export interface ComposerAnchor {
+  top: number
+  height: number
+}
+
 export interface ComposerAvatar {
-  /** Re-seat on the corner that has room, after the card moved or grew. */
-  seat(): void
+  /** Re-seat on the corner away from `anchor` that has room, after the card moved or grew. */
+  seat(anchor?: ComposerAnchor): void
   /**
    * The card is closing. `exit` plays the card's own exit (`playExit`); a
    * cancel rides on the copy it leaves, a save plays the after-image on `layer`.
@@ -57,26 +65,58 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement): Comp
 
   // Once: the card opens with the caret in the field, and a glance at it says
   // "I'm listening". Refocusing after a click elsewhere is not a new cause.
+  // The glance is aimed from the seat, so it waits for one (the field takes
+  // focus a line before the card is placed), and is aimed again only when
+  // the seat moves to another corner, never because a key was typed.
+  let heard = false
+  let corner = ""
+  const glance = (): void => {
+    const box = field.getBoundingClientRect()
+    face.look(box.left + Math.min(24, box.width / 2), box.top + box.height / 2)
+  }
   field.addEventListener(
     "focus",
     () => {
-      const box = field.getBoundingClientRect()
-      face.look(box.left + Math.min(24, box.width / 2), box.top + box.height / 2)
+      heard = true
+      if (corner) glance()
     },
     { once: true }
   )
 
   /*
-   * The top-left corner, half outside, unless the card was clamped against an
-   * edge of the window: then the corner on the other side of that axis, and if
-   * neither side has room, inside the card's edge.
+   * The left corner away from the anchor, half outside: below the card when
+   * the card hangs under its target, above it when the card hangs over it.
+   * The side is chosen when the card is placed, and kept while the note is
+   * typed (the card grows and settles, and is re-seated without an anchor).
+   * Against an edge of the window, the side that has room, never the one
+   * toward the target, and else inside the card's edge. The bottom seat is
+   * held by `bottom`, so it stays on the corner as the field grows.
    */
-  const seat = (): void => {
+  let away: "up" | "down" | null = null
+  const seat = (anchor?: ComposerAnchor): void => {
     const box = card.getBoundingClientRect()
-    const x = box.left - HALF >= 0 ? -HALF : box.right + HALF <= window.innerWidth ? box.width - HALF : 0
-    const y = box.top - HALF >= 0 ? -HALF : box.bottom + HALF <= window.innerHeight ? box.height - HALF : 0
-    node.style.left = `${x}px`
-    node.style.top = `${y}px`
+    if (anchor) away = anchor.top + anchor.height <= box.top ? "down" : anchor.top >= box.bottom ? "up" : null
+    const up = box.top - HALF >= 0
+    const down = away === "down" || (away === null && !up && box.bottom + HALF <= window.innerHeight)
+    // At the foot the actions row starts with the "⌘↵ to send now" hint: a
+    // step further out there, so the coat clears its first glyph (3px at -18).
+    const reach = down ? HALF + tokens.space["2xs"] : HALF
+    const right = box.left - reach < 0 && box.right + reach <= window.innerWidth
+    const left = box.left - reach >= 0 ? -reach : right ? null : 0
+    node.style.left = left === null ? "auto" : `${left}px`
+    node.style.right = left === null ? `${-reach}px` : "auto"
+    if (down) {
+      // The window's foot can leave less than that below the card.
+      node.style.top = "auto"
+      node.style.bottom = `${-Math.max(0, Math.min(reach, window.innerHeight - box.bottom))}px`
+    } else {
+      node.style.top = `${up ? -HALF : 0}px`
+      node.style.bottom = "auto"
+    }
+    const next = `${left === null ? "right" : "left"} ${down ? "bottom" : "top"}`
+    if (next === corner) return
+    corner = next
+    if (heard) glance()
   }
 
   return {
@@ -101,22 +141,35 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement): Comp
         return
       }
       // Where it was, on the overlay layer (fixed at the window's origin).
-      node.style.left = `${box.left}px`
-      node.style.top = `${box.top}px`
+      Object.assign(node.style, { left: `${box.left}px`, top: `${box.top}px`, right: "auto", bottom: "auto" })
       layer.append(node)
       let hop: ReturnType<typeof setTimeout> | undefined
+      let fade: ReturnType<typeof setTimeout> | undefined
       let done: ReturnType<typeof setTimeout> | undefined
       const stop = (): void => {
         clearTimeout(hop)
+        clearTimeout(fade)
         clearTimeout(done)
+        window.removeEventListener("scroll", stop, true)
+        window.removeEventListener("resize", stop)
         playing.delete(stop)
         face.destroy()
       }
       playing.add(stop)
-      // After the card's exit, so the hop reads as an answer to the save.
+      // It answers this save where the card was; once the page moves under
+      // it, it would hop over content it has nothing to do with.
+      window.addEventListener("scroll", stop, { capture: true, passive: true })
+      window.addEventListener("resize", stop)
+      // After the card's exit, so the hop reads as an answer to the save; it
+      // leaves in the exit timing, by the end of the one-shot, not in a blink.
+      const held = AVATAR_ONE_SHOT.happy ?? 900
       hop = setTimeout(() => {
         face.set("happy")
-        done = setTimeout(stop, AVATAR_ONE_SHOT.happy ?? 900)
+        fade = setTimeout(() => {
+          node.style.transition = `opacity ${tokens.duration.exit} ${tokens.easeExit}`
+          node.style.opacity = "0"
+        }, held - EXIT_MS)
+        done = setTimeout(stop, held)
       }, EXIT_MS)
     },
   }

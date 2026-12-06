@@ -997,7 +997,8 @@ export function installAnnotations(context: EditorContext): void {
     card.addEventListener("mouseup", (event) => Event.prototype.stopPropagation.call(event))
 
     composer = card
-    // Before the field takes focus: the avatar glances at it as it does.
+    // Before the field takes focus: the avatar hears it, and glances at it
+    // once it is seated on the card.
     const face: ComposerAvatar | null = mountComposerAvatar(card, text)
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
@@ -1016,7 +1017,7 @@ export function installAnnotations(context: EditorContext): void {
     if (window.parent !== window && !document.hasFocus()) window.focus()
     text.focus({ preventScroll: true })
     position()
-    face.seat()
+    face.seat(anchor)
 
     // `pointerup` opens this card before the same gesture's `mouseup`/`click`
     // fires. With page clicks unblocked, clicking a `<label>` or button can
@@ -1045,7 +1046,7 @@ export function installAnnotations(context: EditorContext): void {
     return (box: Box) => {
       if (composer !== card) return
       place(card, box, false)()
-      face.seat()
+      face.seat(box)
       if (!card.contains(document.activeElement)) text.focus({ preventScroll: true })
     }
   }

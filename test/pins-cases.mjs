@@ -539,6 +539,23 @@ await check("Save commits at once, then the avatar plays happy where it was and 
   editor.setState({ annotating: false })
 })
 
+await check("the after-image leaves in the exit fade, and at once when the page scrolls under it", async () => {
+  reset()
+  saveIn(openOnLede(), "Fade out")
+  let [after] = avatars()
+  await wait(150 + 900 - 150 + 40)
+  assert.equal(after.style.opacity, "0", "the after-image did not fade before it went")
+  assert.match(after.style.transition, /opacity 150ms/, "the fade is not the exit timing")
+  await wait(200)
+  assert.equal(avatars().length, 0)
+  saveIn(openOnLede(), "Scrolled away")
+  ;[after] = avatars()
+  assert.ok(after, "no after-image on Save")
+  window.dispatchEvent(new window.Event("scroll"))
+  assert.equal(avatars().length, 0, "the after-image stayed over a page that moved under it")
+  editor.setState({ annotating: false })
+})
+
 await check("turning Notes off mid-save removes the after-image at once", async () => {
   reset()
   saveIn(openOnLede(), "Bigger button")
@@ -566,7 +583,8 @@ await check("reduced motion saves with no after-image at all", async () => {
 await check("the avatar moves to a corner with room when the card is clamped to the window's edge", () => {
   reset()
   const real = window.Element.prototype.getBoundingClientRect
-  // The card at the window's top-left corner: no room above it or left of it.
+  // The card at the window's top-left corner, over its target (the lede at
+  // 10, 100): no room above it or left of it.
   window.Element.prototype.getBoundingClientRect = function box() {
     if (this.classList?.contains("de-ann-composer")) return { x: 8, y: 8, left: 8, top: 8, right: 288, bottom: 128, width: 280, height: 120 }
     return real.call(this)
@@ -574,8 +592,59 @@ await check("the avatar moves to a corner with room when the card is clamped to 
   try {
     const box = openOnLede()
     const face = box.querySelector(".de-ann-composer-avatar")
-    assert.equal(face.style.top, `${120 - 18}px`, "the avatar left the window above the card")
-    assert.equal(face.style.left, `${280 - 18}px`, "the avatar left the window beside the card")
+    // Held by the card's bottom and right edges, so it stays on the corner as
+    // the card grows; at the foot a step further out (4px), clear of the hint.
+    assert.deepEqual([face.style.top, face.style.bottom], ["auto", "-22px"], "the avatar left the window above the card")
+    assert.deepEqual([face.style.left, face.style.right], ["auto", "-22px"], "the avatar left the window beside the card")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    editor.setState({ annotating: false })
+  }
+})
+
+/*
+ * A card that opens under its target used to seat the avatar on its top-left
+ * corner, half of it in the 8px gap and the rest over the target: it hid the
+ * first letter of the line being written about, and on Save the after-image
+ * sat on the new pin (avatar audit, moment 9). It sits on the corner away
+ * from the target now.
+ */
+await check("the avatar sits on the card's corner away from its target, never over it", () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  // The lede is at 10, 100, 120 × 40. Under it (a note in the upper part of
+  // the window), then over it (one in the lower part), then over it with no
+  // room above the card: inside its top edge, not between it and the lede.
+  const cards = [
+    { left: 40, top: 148, width: 280, height: 120 },
+    { left: 40, top: 100 - 8 - 60, width: 280, height: 60 },
+    { left: 40, top: 8, width: 280, height: 84 },
+  ]
+  let card = cards[0]
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this.classList?.contains("de-ann-composer")) return { x: card.left, y: card.top, ...card, right: card.left + card.width, bottom: card.top + card.height }
+    return real.call(this)
+  }
+  try {
+    const anchor = { top: 100, bottom: 140 }
+    const open = openOnLede()
+    let face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual([face.style.left, face.style.top, face.style.bottom], ["-22px", "auto", "-22px"], "the card hangs under the lede, and the avatar is not on its bottom-left corner")
+    const top = card.top + card.height + 22 - 36
+    assert.ok(top >= anchor.bottom, `the avatar (top ${top}) covers the lede (bottom ${anchor.bottom})`)
+    // Typing re-seats it as the card grows, on the side chosen when it opened.
+    open.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+    assert.deepEqual([face.style.top, face.style.bottom], ["auto", "-22px"], "a keystroke moved the avatar toward the lede")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    card = cards[1]
+    face = openOnLede().querySelector(".de-ann-composer-avatar")
+    assert.deepEqual([face.style.left, face.style.top, face.style.bottom], ["-18px", "-18px", "auto"], "the card hangs over the lede, and the avatar is not on its top-left corner")
+    assert.ok(card.top - 18 + 36 <= anchor.top, "the avatar covers the lede from above")
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    card = cards[2]
+    face = openOnLede().querySelector(".de-ann-composer-avatar")
+    assert.deepEqual([face.style.top, face.style.bottom], ["0px", "auto"], "with no room above, the avatar went toward the lede")
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
   } finally {
     window.Element.prototype.getBoundingClientRect = real

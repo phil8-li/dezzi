@@ -476,9 +476,9 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * card's corner, over it, and out of its way. \`pointer-events\` is restated
  * against \`html.designlayer-inspecting svg\` in \`css/base.ts\`, which arms
  * every svg on the page; this one must never take a press. The script writes
- * \`left\` and \`top\` for the corner that has room. Under a save it moves to
- * the overlay layer, which is fixed at the window's origin, so the same two
- * properties hold its place there.
+ * the corner away from the target (\`left\` or \`right\`, \`top\` or \`bottom\`).
+ * Under a save it moves to the overlay layer, which is fixed at the window's
+ * origin, where \`left\` and \`top\` hold its place.
  */
 .de-ann-composer .de-ann-composer-avatar, .de-ann-layer .de-ann-composer-avatar {
   position: absolute; left: -18px; top: -18px; z-index: 1;
