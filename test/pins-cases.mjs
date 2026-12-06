@@ -593,9 +593,10 @@ await check("the avatar moves to a corner with room when the card is clamped to 
     const box = openOnLede()
     const face = box.querySelector(".de-ann-composer-avatar")
     // Held by the card's bottom and right edges, so it stays on the corner as
-    // the card grows; at the foot a step further out (4px), clear of the hint.
-    assert.deepEqual([face.style.top, face.style.bottom], ["auto", "-22px"], "the avatar left the window above the card")
-    assert.deepEqual([face.style.left, face.style.right], ["auto", "-22px"], "the avatar left the window beside the card")
+    // the card grows; at the foot on the right a step further out (8px), so
+    // its coat clears the Save button's corner.
+    assert.deepEqual([face.style.top, face.style.bottom], ["auto", "-26px"], "the avatar left the window above the card")
+    assert.deepEqual([face.style.left, face.style.right], ["auto", "-26px"], "the avatar left the window beside the card")
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
   } finally {
     window.Element.prototype.getBoundingClientRect = real
@@ -648,6 +649,78 @@ await check("the avatar sits on the card's corner away from its target, never ov
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
   } finally {
     window.Element.prototype.getBoundingClientRect = real
+    editor.setState({ annotating: false })
+  }
+})
+
+/*
+ * The card is clamped 8px inside the docked panels, but the avatar's room was
+ * measured against the window: with the Layers panel open or the rulers on, a
+ * note on anything flush with the app's left edge hung the avatar 14px over
+ * the panel's rows or the ruler, and on Save the panel, which draws over the
+ * overlay layer, cut its after-image as it turned happy (avatar audit, moment
+ * 9, round 2). Its room is the canvas now: the edges the card is clamped to.
+ */
+await check("the avatar never hangs over a docked panel or a ruler, while the note is written or after Save", () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  const root = window.document.documentElement.style
+  const size = 36
+  const px = (value) => Number.parseFloat(value)
+  const rect = (left, top) => ({ x: left, y: top, left, top, width: size, height: size, right: left + size, bottom: top + size })
+  let card = null
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this.classList?.contains("de-ann-composer")) return { x: card.left, y: card.top, ...card, right: card.left + card.width, bottom: card.top + card.height }
+    if (this.classList?.contains("de-ann-composer-avatar")) {
+      const s = this.style
+      const on = this.closest(".de-ann-composer")
+      // The after-image: on the overlay layer, fixed at the window's origin.
+      if (!on) return rect(px(s.left), px(s.top))
+      const c = on.getBoundingClientRect()
+      return rect(s.left === "auto" ? c.right - px(s.right) - size : c.left + px(s.left), s.top === "auto" ? c.bottom - px(s.bottom) - size : c.top + px(s.top))
+    }
+    return real.call(this)
+  }
+  const inside = (face, edges, when) => {
+    const r = face.getBoundingClientRect()
+    assert.ok(r.left >= edges.left, `${when}: the avatar (left ${r.left}) hangs over the left panel or ruler, which ends at ${edges.left}`)
+    assert.ok(r.right <= edges.right, `${when}: the avatar (right ${r.right}) hangs over the right panel, which starts at ${edges.right}`)
+    assert.ok(r.top >= edges.top, `${when}: the avatar (top ${r.top}) hangs over the top ruler, which ends at ${edges.top}`)
+  }
+  // The lede flush with the app's left edge; seats as [left, right, top, bottom].
+  const scenes = [
+    // The Layers panel open: the card hangs under the lede, held 8px off the
+    // panel. The bottom-right corner, a step past Save note's corner.
+    { name: "Layers open", insets: [260, 0, 0], lede: [260, 100], card: { left: 268, top: 148, width: 280, height: 120 }, seat: ["auto", "-26px", "auto", "-26px"] },
+    // The rulers alone: the card hangs over the lede at the canvas's top-left.
+    { name: "the rulers on", insets: [20, 0, 20], lede: [20, 158], card: { left: 28, top: 30, width: 280, height: 120 }, seat: ["auto", "-18px", "0px", "auto"] },
+    // A canvas with no room on either side: inside the card's edge, and at
+    // the foot the longer step, under the hint.
+    { name: "a narrow canvas", insets: [260, 1024 - 560, 0], lede: [260, 100], card: { left: 268, top: 148, width: 280, height: 120 }, seat: ["0px", "auto", "auto", "-26px"] },
+  ]
+  try {
+    for (const scene of scenes) {
+      const [left, right, top] = scene.insets
+      root.setProperty("--de-left", `${left}px`)
+      root.setProperty("--de-right", `${right}px`)
+      root.setProperty("--de-top", `${top}px`)
+      CORNERS.set(lede, scene.lede)
+      card = scene.card
+      const edges = { left, right: window.innerWidth - right, top }
+      const open = openOnLede()
+      const face = open.querySelector(".de-ann-composer-avatar")
+      assert.deepEqual([face.style.left, face.style.right, face.style.top, face.style.bottom], scene.seat, `${scene.name}: not the corner with room`)
+      inside(face, edges, `${scene.name}, writing`)
+      saveIn(open, `A note with ${scene.name}`)
+      const [after] = avatars()
+      assert.ok(after && layer.contains(after), `${scene.name}: no after-image on the overlay layer`)
+      inside(after, edges, `${scene.name}, after Save`)
+      editor.setState({ annotating: false })
+    }
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    for (const name of ["--de-left", "--de-right", "--de-top"]) root.removeProperty(name)
+    CORNERS.set(lede, [10, 100])
     editor.setState({ annotating: false })
   }
 })
