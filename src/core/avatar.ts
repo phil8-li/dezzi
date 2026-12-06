@@ -347,6 +347,8 @@ const LOOK_X = 12
 const LOOK_Y = 22
 /** The pupils turn in a little toward each other, which is most of the charm. */
 const CONVERGE = 4
+/** How far the pupils of `think` circle around its look: from up there, as far as they go and stay in the eye. */
+const THINK_TURN = V(6, 9)
 
 const POINT: FormSpec = (() => {
   const tip = V(0, -262)
@@ -625,7 +627,10 @@ const POSES: Record<AvatarEmotion, Pose> = {
   // `look` reads the target from two properties a caller sets (`avatarLook`).
   look: OPEN,
   press: { ...OPEN, lidTop: 1 },
-  think: { ...OPEN, look: V(0, -0.8) },
+  // Up and away from what the form points at, with smaller pupils: the still
+  // frame reads as thinking without its loop (reduced motion), and is told
+  // from idle at 28px. The loop circles this same look (THINK_TURN).
+  think: { ...OPEN, look: V(0.9, -0.8), pupilScale: 0.85 },
   happy: { ...OPEN, lidTop: 1, arc: -1 },
   oops: { ...OPEN, look: V(0, 0), lidTop: 0.16, tilt: -11, eyeScale: 1.13, pupilScale: 0.6 },
   sleep: { ...OPEN, lidTop: 1, arc: 1 },
@@ -853,8 +858,11 @@ export function avatarCss(): string {
     `.de-avatar[data-emotion="greet"] .de-av-blink{animation:de-av-blink2 900ms 560ms both}` +
     `@keyframes de-av-blink{0%,94%,100%{transform:none}96%,98%{transform:translateY(calc((1 - var(--av-lt))*${LID_TRAVEL}px))}}` +
     `@keyframes de-av-blink2{0%,22%,44%,66%,100%{transform:none}11%,55%{transform:translateY(${LID_TRAVEL}px)}}` +
-    // An octagon reads as a circle at this size, and one keyframe set is one loop.
-    `@keyframes de-av-think{${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `${(i * 12.5).toFixed(1)}%{transform:translate(${n1(Math.sin((i * Math.PI) / 4) * LOOK_X * 0.8)}px,${n1(-Math.cos((i * Math.PI) / 4) * LOOK_Y * 0.62)}px)}`).join("")}}` +
+    // An octagon reads as a circle at this size, and one keyframe set is one
+    // loop. It moves `translate`, which adds to the pose's transform: the loop
+    // circles the still frame, and a change of emotion still eases the pupils'
+    // place and size instead of snapping them.
+    `@keyframes de-av-think{${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `${(i * 12.5).toFixed(1)}%{translate:${n1(Math.sin((i * Math.PI) / 4) * THINK_TURN.x)}px ${n1(-Math.cos((i * Math.PI) / 4) * THINK_TURN.y)}px}`).join("")}}` +
     `@keyframes de-av-breathe{50%{transform:scale(1.025,.975)}}` +
     `@keyframes de-av-hop{30%{transform:translateY(-7%) scale(.97,1.05)}62%{transform:scale(1.04,.95)}}` +
     `@keyframes de-av-shake{0%{transform:scale(1.06)}30%{transform:translateX(-3%)}60%{transform:translateX(3%)}}` +

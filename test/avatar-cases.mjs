@@ -108,6 +108,43 @@ check("avatarCss has a rule for every emotion that sets something, the three loo
   assert.ok(/animation:none/.test(reduced) && /transition:none/.test(reduced), "it stops animation and transition")
 })
 
+/**
+ * A still drawing's eye in CSS px: how many px one unit of the eye's own frame
+ * is, the first pupil's offset and scale, and the arc's stroke, read from the
+ * markup (`tones` writes the pose as transforms).
+ */
+function stillEye(form, emotion, size) {
+  const svg = avatarSvg({ form, emotion, size, tones, id: "m" })
+  const view = Number(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/.exec(svg)[1])
+  const formScale = Number(/rotate\(-?[\d.]+\) scale\(([\d.]+)\)">/.exec(svg)[1])
+  const eyeScale = Number(/<g transform="translate\([-\d.]+ [-\d.]+\) scale\(([\d.]+)\)">/.exec(svg)[1])
+  const [, x, y, scale] = /<g transform="translate\(-?4 0\)"><g transform="translate\((-?[\d.]+) (-?[\d.]+)\) scale\(([\d.]+)\)">/.exec(svg)
+  const arc = /stroke-width="([\d.]+)" stroke-linecap="round" opacity/.exec(svg)
+  const px = eyeScale * formScale * (size / view)
+  return { px, pupil: { x: Number(x) * px, y: Number(y) * px, scale: Number(scale) }, arc: arc ? Number(arc[1]) * px : null }
+}
+
+// Under reduced motion the think loop is gone and its still frame is all a
+// person sees while an app starts. It looked like idle, ready (avatar audit,
+// moment 4): within 0.6px at 40px.
+check("think's still frame is told from idle at 28px: pupils up and away, and smaller", () => {
+  for (const form of AVATAR_FORMS) {
+    const idle = stillEye(form, "idle", 28)
+    const think = stillEye(form, "think", 28)
+    const moved = Math.hypot(think.pupil.x - idle.pupil.x, think.pupil.y - idle.pupil.y)
+    assert.ok(moved >= 1, `${form}: think's pupils sit ${moved.toFixed(2)}px from idle's at 28px`)
+    assert.ok(think.pupil.y < idle.pupil.y, `${form}: think does not look up`)
+    assert.ok(think.pupil.scale < idle.pupil.scale, `${form}: think's pupils are not smaller`)
+  }
+  // The loop circles that same look: it moves `translate`, which adds to the
+  // pose's transform, so a change of emotion still eases the pupils.
+  const css = avatarCss()
+  const think = /@keyframes de-av-think\{([^]*?)\}\}/.exec(css)
+  assert.ok(think, "no think keyframes")
+  assert.match(think[1], /translate:/)
+  assert.doesNotMatch(think[1], /transform:/, "the think loop replaces the pupils' transform, so they snap")
+})
+
 check("avatarCursor keeps its hot spot inside the 32px box, near the right corner for each form", () => {
   for (const form of AVATAR_FORMS) {
     for (const pressed of [false, true]) {

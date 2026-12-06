@@ -486,7 +486,7 @@ The avatar is DesignLayer's pointer as one small furry creature in the accent co
 | `idle` | ready | open, pupils toward the tip or the tail | rest; the blink only with `data-blink` | blink every 5.6s, first after 1.2s | the blink only |
 | `look` | attention | open, pupils toward a target (`avatarLook`) | rest | 150ms, `easeReveal` | no |
 | `press` | acting | closed (top lid) | squash to 105% × 92% | down 80ms, back 250ms `easeSpring`; holds 180ms | no |
-| `think` | working, waiting | open, pupils circle | rest | one turn per 1.4s | while set |
+| `think` | working, waiting | open, pupils up and away from the tip or the tail and smaller (look 0.9, −0.8; pupil 0.85), circling there; the still frame (reduced motion) is that look, told from `idle` at 28px | rest | one turn per 1.4s | while set |
 | `happy` | it worked | closed, arcs up | one hop with a small stretch | 600ms; holds 900ms | no |
 | `oops` | failed, surprise | wide (eye 1.13, pupil 0.6, lid 0.16, tilt −11°) | puff, then a two-step shake | 500ms; holds 1600ms or while the failure shows | no |
 | `sleep` | hidden, nothing to do | closed, arcs down | slow breath | 4s | while set |
