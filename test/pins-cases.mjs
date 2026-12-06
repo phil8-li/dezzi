@@ -1058,6 +1058,11 @@ await check("in a narrow canvas the inside seat above the card stops at the fiel
 await check("a card that lies over its target keeps the corner it had, and only a pin, its own new one included, moves it; a card clear of its target still keeps off it", async () => {
   reset()
   const real = window.Element.prototype.getBoundingClientRect
+  // The field's ceiling, so the seats are judged over the card's growth.
+  const ceiling = /\.de-ann-composer-text \{[^}]*?max-height: (\d+px)/.exec(editor.annotationsCss)?.[1]
+  const sheet = window.document.createElement("style")
+  sheet.textContent = `.de-ann-composer-text { max-height: ${ceiling}; }`
+  window.document.head.append(sheet)
   const size = 36
   const px = (value) => Number.parseFloat(value)
   const rect = (left, top, width = size, height = size) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
@@ -1092,12 +1097,13 @@ await check("a card that lies over its target keeps the corner it had, and only 
     assert.equal(avatars().length, 1, "A: no after-image for a card over its target")
     editor.setState({ annotating: false })
 
-    // B: a section the card's lower part lies over, its first line 80px
-    // down (its padding), so its pin lands below the card: the foot-left
-    // corner, as before, though that corner lies on the section.
+    // B: a section the card's lower part lies over, its first line 240px
+    // down (its padding), so its pin lands below where the foot-left corner
+    // goes even as the note grows: that corner, as before, though it lies on
+    // the section.
     reset()
     ledeBox = rect(100, 120, 800, 600)
-    lede.style.paddingTop = "80px"
+    lede.style.paddingTop = "240px"
     card = { left: 100, top: 8, width: 280, height: 125 }
     open = openOnLede()
     face = open.querySelector(".de-ann-composer-avatar")
@@ -1148,6 +1154,7 @@ await check("a card that lies over its target keeps the corner it had, and only 
     close()
   } finally {
     window.Element.prototype.getBoundingClientRect = real
+    sheet.remove()
     lede.style.paddingTop = ""
     editor.setState({ annotating: false })
   }
