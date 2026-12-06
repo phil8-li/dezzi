@@ -330,6 +330,12 @@ interface FormSpec {
   /** The hot spot of the cursor: what the form points with. */
   hot: Vec
   seed: number
+  /**
+   * The part of the tile the coat is grown over. Roots sit on a grid that
+   * starts at its corner, so moving the corner moves every strand: the
+   * pointer keeps the box the app icon was approved from.
+   */
+  box: Box
 }
 
 // The eye, in a form's frame. Both forms wear the same pair.
@@ -367,6 +373,7 @@ const POINT: FormSpec = (() => {
     crease: V(0, 200),
     hot: V(0, -292),
     seed: 11,
+    box: { x0: 120, y0: 100, x1: 920, y1: 920 },
   }
 })()
 
@@ -387,6 +394,7 @@ const TALK: FormSpec = (() => {
     crease: null,
     hot: V(-275, 335),
     seed: 23,
+    box: { x0: 80, y0: 60, x1: 960, y1: 960 },
   }
 })()
 
@@ -544,7 +552,7 @@ function draw(form: AvatarForm, spec2: Detail): Drawn {
   const origin = at.toCanvas(spec.origin)
   const fur = coat({
     sdf: at.sdf,
-    box: TILE,
+    box: spec.box,
     seed: spec.seed,
     spacing: spec2.spacing,
     len: spec2.len,
@@ -565,7 +573,7 @@ function draw(form: AvatarForm, spec2: Detail): Drawn {
       return fold * socket
     },
   })
-  const under = smoothPath(contourLoops(at.sdf, TILE, spec2.cell, spec2.inset))
+  const under = smoothPath(contourLoops(at.sdf, spec.box, spec2.cell, spec2.inset))
 
   // A few tufts lie over the rim of each eye, so the eyes sit in the coat.
   // Only the strands the coat's own flow would carry over the eye.
