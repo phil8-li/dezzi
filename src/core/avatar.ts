@@ -313,7 +313,11 @@ interface FormSpec {
   /** Degrees. The body leans by this much, and the eye line with it. */
   angle: number
   scale: number
-  /** Where the middle of the body's bounding box sits on the 1024 tile. */
+  /**
+   * Where the middle of the body's bounding box sits in the 1024 frame the
+   * form is drawn in. The coat's roots are tied to this frame, so the app icon
+   * and every view move the finished drawing instead (see `middle`).
+   */
   place: Vec
   body: Field
   eye: Vec
@@ -329,6 +333,12 @@ interface FormSpec {
   crease: Vec | null
   /** The hot spot of the cursor: what the form points with. */
   hot: Vec
+  /**
+   * The optical middle: the point of the body that a box, a tile or a button
+   * puts on its own middle. Without one it is the middle of the body's
+   * bounding box, which is right for a shape as full as its box.
+   */
+  middle?: Vec
   seed: number
   /**
    * The part of the tile the coat is grown over. Roots sit on a grid that
@@ -374,6 +384,15 @@ const POINT: FormSpec = (() => {
     tip,
     crease: V(0, 200),
     hot: V(0, -292),
+    // A wedge is not as full as its box: the box's middle lies right of the
+    // body's mass and a little below it, so a pointer centered by its box
+    // looks pushed up and to the left (Phil, 2026-12-06). The middle is where
+    // the full-size drawing's eye line crosses the axis: the face sits on the
+    // middle of its box. That point lies between the two measures of a
+    // shape's optical center, its center of mass and the middle of the
+    // smallest circle around it, within 1% of the body's height of each
+    // (`test/avatar-cases.mjs` measures both).
+    middle: V(0, 44),
     seed: 11,
     box: { x0: 120, y0: 100, x1: 920, y1: 920 },
   }
@@ -412,6 +431,8 @@ interface Placed {
   toLocal: (p: Vec) => Vec
   /** The body's bounding box on the tile, without fur. */
   bounds: Box
+  /** The optical middle on the tile (`FormSpec.middle`). */
+  middle: Vec
 }
 
 const placedCache = new Map<AvatarForm, Placed>()
@@ -440,7 +461,9 @@ function placed(form: AvatarForm): Placed {
   // Centre the leaning shape's bounding box on its place.
   const first = measure()
   center = V(512 + spec.place.x - (first.x0 + first.x1) / 2, 512 + spec.place.y - (first.y0 + first.y1) / 2)
-  const result: Placed = { spec, rad, center, sdf, toCanvas, toLocal, bounds: measure() }
+  const bounds = measure()
+  const middle = spec.middle ? toCanvas(spec.middle) : V((bounds.x0 + bounds.x1) / 2, (bounds.y0 + bounds.y1) / 2)
+  const result: Placed = { spec, rad, center, sdf, toCanvas, toLocal, bounds, middle }
   placedCache.set(form, result)
   return result
 }
@@ -650,7 +673,7 @@ export interface AvatarOptions {
   emotion?: AvatarEmotion
   /** The accessible name. Without one the drawing is hidden from assistive technology. */
   label?: string
-  /** Draw the app icon: the whole 1024 tile with its dark ground and a floor shadow. */
+  /** Draw the app icon: the whole 1024 tile with its dark ground and a floor shadow, the animal's optical middle on the tile's. */
   tile?: boolean
   /**
    * Paint with these literal tones and write each rig value as an attribute,
@@ -662,7 +685,7 @@ export interface AvatarOptions {
   /** A prefix for the ids inside the drawing, unique in its document. */
   id?: string
   className?: string
-  /** A light edge and a dark hairline around the silhouette, so a cursor reads on any page. */
+  /** A dark hairline around the silhouette, so a cursor reads on a page in its own color. */
   edge?: boolean
   /** Override the square of the tile the drawing shows. */
   view?: { x: number; y: number; size: number }
@@ -672,11 +695,20 @@ let serial = 0
 
 const LID_TRAVEL = 2 * EYE_RY
 
-/** The part of the 1024 tile a form fills, as a square with room for the coat and one hop. */
-export function avatarView(form: AvatarForm): { x: number; y: number; size: number } {
-  const b = placed(form).bounds
+/**
+ * The part of the 1024 tile a form fills, as a square with room for the coat
+ * and one hop. The square's middle is the form's optical middle, so whatever
+ * centers the drawing's box centers the animal as the eye reads it. `"box"`
+ * puts the body's bounding box in the middle instead, for a drawing nothing
+ * centers: one that starts a line on a text edge (its coat then starts where
+ * the text does), and the tab icon (the largest animal its square can hold).
+ */
+export function avatarView(form: AvatarForm, around: "middle" | "box" = "middle"): { x: number; y: number; size: number } {
+  const at = placed(form)
+  const b = at.bounds
   const size = Math.max(b.x1 - b.x0, b.y1 - b.y0) + 2 * 50
-  return { x: (b.x0 + b.x1) / 2 - size / 2, y: (b.y0 + b.y1) / 2 - size / 2, size }
+  const mid = around === "box" ? V((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) : at.middle
+  return { x: mid.x - size / 2, y: mid.y - size / 2, size }
 }
 
 /** Where a form's hot spot falls in a drawing `size` pixels wide that shows `view`. */
@@ -779,30 +811,35 @@ export function avatarSvg(options: AvatarOptions = {}): string {
   // Squash and hop happen about the feet: the lowest point of the body.
   const feet = `${n1((at.bounds.x0 + at.bounds.x1) / 2)}px ${n1(at.bounds.y1)}px`
 
-  // The edge: the silhouette grown twice, a light band and a dark hairline
-  // inside it, as system cursors have. A filter grows it, so the coat's paths
-  // are written once and a cursor image stays small.
+  // The edge: the silhouette grown by a dark hairline, so the cursor still
+  // reads on a page in its own color. A filter grows it, so the coat's paths
+  // are written once and a cursor image stays small. It had a white band
+  // outside the hairline, as system cursors have; on any page that is not
+  // white the band read as a sticker's outline, and it went (Phil, 2026-12-06).
   const k = view.size / size
   const edge = options.edge
     ? `<filter id="${id}x" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">` +
-      `<feMorphology in="SourceAlpha" operator="dilate" radius="${n1(1.7 * k)}" result="a"/><feFlood flood-color="#fff"/><feComposite in2="a" operator="in" result="h"/>` +
       `<feMorphology in="SourceAlpha" operator="dilate" radius="${n1(0.7 * k)}" result="b"/><feFlood flood-color="#0c1014" flood-opacity="0.78"/><feComposite in2="b" operator="in" result="l"/>` +
-      `<feMerge><feMergeNode in="h"/><feMergeNode in="l"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`
+      `<feMerge><feMergeNode in="l"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`
     : ""
 
-  const ground = options.tile ? tileGround(id, tones) : ""
+  // The tile seats the animal by its optical middle, not by its box, and the
+  // floor shadow moves with it: the pair is one drawing.
+  const tile = options.tile ? tileGround(id, tones) : null
+  const seat = tile ? `<g transform="translate(${n1(512 - at.middle.x)} ${n1(512 - at.middle.y)})">${tile.shadow}` : ""
   const name = options.label ? ` role="img" aria-label="${escapeAttribute(options.label)}"` : ` aria-hidden="true"`
   const cls = ["de-avatar", options.className].filter(Boolean).join(" ")
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" data-form="${form}" data-emotion="${emotion}" viewBox="${n1(view.x)} ${n1(view.y)} ${n1(view.size)} ${n1(view.size)}" width="${size}" height="${size}"${name}>` +
     defs +
-    ground +
+    (tile ? tile.ground : "") +
     edge +
+    seat +
     `<g class="de-av-body" style="transform-origin:${feet}"${options.edge ? ` filter="url(#${id}x)"` : ""}>` +
     body +
     face +
     lashes +
-    `</g></svg>`
+    `</g>${tile ? "</g>" : ""}</svg>`
   )
 }
 
@@ -810,17 +847,22 @@ function escapeAttribute(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
 }
 
-/** The app icon's ground: a dark neutral gradient, a glow in the accent, a sheen, and a floor shadow. */
-function tileGround(id: string, tones: AvatarRamp | undefined): string {
+/**
+ * The app icon's ground: a dark neutral gradient, a glow in the accent and a
+ * sheen, which fill the tile; and the floor shadow, which lies under the
+ * animal and is drawn where the animal's own place on the tile puts it.
+ */
+function tileGround(id: string, tones: AvatarRamp | undefined): { ground: string; shadow: string } {
   const glow = tones ? `stop-color="${tones.k400}"` : `class="de-av-s-k400"`
-  return (
-    `<defs><linearGradient id="${id}g" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#20232c"/><stop offset="1" stop-color="#0c1014"/></linearGradient>` +
-    `<radialGradient id="${id}w" cx="0.5" cy="0.54" r="0.58"><stop offset="0" ${glow} stop-opacity="0.5"/><stop offset="1" ${glow} stop-opacity="0"/></radialGradient>` +
-    `<radialGradient id="${id}h" cx="0.5" cy="0" r="0.7"><stop offset="0" stop-color="#fff" stop-opacity="0.07"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
-    `<filter id="${id}b" x="-30%" y="-60%" width="160%" height="220%"><feGaussianBlur stdDeviation="24"/></filter></defs>` +
-    `<rect width="1024" height="1024" fill="url(#${id}g)"/><rect width="1024" height="1024" fill="url(#${id}w)"/><rect width="1024" height="1024" fill="url(#${id}h)"/>` +
-    `<ellipse cx="512" cy="884" rx="250" ry="28" fill="#05060c" opacity="0.6" filter="url(#${id}b)"/>`
-  )
+  return {
+    ground:
+      `<defs><linearGradient id="${id}g" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#20232c"/><stop offset="1" stop-color="#0c1014"/></linearGradient>` +
+      `<radialGradient id="${id}w" cx="0.5" cy="0.54" r="0.58"><stop offset="0" ${glow} stop-opacity="0.5"/><stop offset="1" ${glow} stop-opacity="0"/></radialGradient>` +
+      `<radialGradient id="${id}h" cx="0.5" cy="0" r="0.7"><stop offset="0" stop-color="#fff" stop-opacity="0.07"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
+      `<filter id="${id}b" x="-30%" y="-60%" width="160%" height="220%"><feGaussianBlur stdDeviation="24"/></filter></defs>` +
+      `<rect width="1024" height="1024" fill="url(#${id}g)"/><rect width="1024" height="1024" fill="url(#${id}w)"/><rect width="1024" height="1024" fill="url(#${id}h)"/>`,
+    shadow: `<ellipse cx="512" cy="884" rx="250" ry="28" fill="#05060c" opacity="0.6" filter="url(#${id}b)"/>`,
+  }
 }
 
 // ───────────────────────────────────────────────────── the stylesheet ─────
@@ -938,7 +980,7 @@ export function avatarCursor(form: AvatarForm, pressed: boolean, hex: string, sc
   return result
 }
 
-/** A cursor shows the whole form with room for its edge, and no more. */
+/** A cursor shows the whole form with room for its coat and its edge, and no more. */
 function cursorView(form: AvatarForm): { x: number; y: number; size: number } {
   const b = placed(form).bounds
   const pad = 96
@@ -964,17 +1006,19 @@ export interface AvatarGlyph {
 
 /**
  * The avatar for an icon slot: its silhouette and two eyes on a `grid`-unit
- * square, drawn `ink` units across. One color, no coat: at 16px a coat is
- * noise. The icon generator bakes this into the toolbar's glyph. `outline`
- * is for a silhouette that will be stroked (2 units), with the eyes filled
- * inside it; without it the eyes are cut out of a filled silhouette.
+ * square, drawn `ink` units across, its optical middle on the square's. One
+ * color, no coat: at 16px a coat is noise. The icon generator bakes this into
+ * the toolbar's glyph. `outline` is for a silhouette that will be stroked (2
+ * units), with the eyes filled inside it; without it the eyes are cut out of a
+ * filled silhouette.
  */
 export function avatarGlyph(form: AvatarForm, grid = 24, ink = 19, outline = false): AvatarGlyph {
   const at = placed(form)
   const b = at.bounds
   const k = ink / Math.max(b.x1 - b.x0, b.y1 - b.y0)
-  const ox = grid / 2 - ((b.x0 + b.x1) / 2) * k
-  const oy = grid / 2 - ((b.y0 + b.y1) / 2) * k
+  // The optical middle on the grid's middle, as in every box (`avatarView`).
+  const ox = grid / 2 - at.middle.x * k
+  const oy = grid / 2 - at.middle.y * k
   const to = (p: Vec) => V(p.x * k + ox, p.y * k + oy)
   const n2 = (v: number) => (Math.round(v * 100) / 100).toString()
   const loops = contourLoops(at.sdf, TILE, 26, 0).map((loop) => loop.map(to))

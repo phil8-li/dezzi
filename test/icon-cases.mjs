@@ -618,15 +618,17 @@ check("chrome glyphs are marked, and host icons are not", () => {
 })
 
 /*
- * No glyph carries a per-glyph optical nudge.
+ * No glyph carries a per-glyph optical nudge in the stylesheet.
  *
- * The previous set's arrow was translated 6.3% of its box because its ink sat
- * up and left of centre. Phosphor's cursor is drawn optically centred — its
- * alpha-weighted centroid is within 1.7% of the middle, rasterised at 120px —
- * so that nudge would now push it off. jsdom cannot rasterise; what can be
- * checked is that the rule did not come back with the old number attached.
+ * The first set's arrow was translated 6.3% of its box because its ink sat up
+ * and left of centre. Phosphor's glyphs are drawn optically centred, within
+ * 1.7% of the middle, so that nudge would push one off. The pointer is the
+ * avatar's wedge now, and its correction is in its drawing: `avatarGlyph`
+ * places its optical middle on the middle of the grid, for both weights and
+ * the blink frame alike (`test/avatar-cases.mjs` measures its center of mass
+ * there). A rule here would move it a second time.
  */
-check("no glyph is optically nudged, because Phosphor centres its own", () => {
+check("no glyph is optically nudged by a rule, because each drawing is centred as drawn", () => {
   const corrections = [...shellCss.matchAll(/svg\[data-de-glyph="([A-Za-z]+)"\]\s*\{([^}]*)\}/g)]
   assert.deepEqual(
     corrections.map((match) => match[1]),
