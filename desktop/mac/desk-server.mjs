@@ -22,6 +22,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { readAccent } from "../../runtime/appearance.mjs"
 import { listEditors } from "../../runtime/editor-registry.mjs"
 import { DEFAULT_DESK_PORT } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
@@ -828,13 +829,24 @@ export async function createDeskServer({
     sendJson(res, answer.status, { ...answer.body, apps })
   }
 
+  // The accent the start screen stored, read at each render so a page loaded
+  // after a pick comes out in it with no flash. The desk never writes it: the
+  // start screen stored it before it told the desk. shellPage checks the id.
+  const storedAccent = () => {
+    try {
+      return readAccent()
+    } catch {
+      return null
+    }
+  }
+
   const routes = {
     "GET /": (_req, res) =>
-      send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version }), {
+      send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version, accent: storedAccent() }), {
         "content-security-policy": "frame-ancestors 'none'",
         "x-frame-options": "DENY",
       }),
-    "GET /offline.html": (_req, res) => send(res, 200, "text/html; charset=utf-8", offlinePage({ repoRoot })),
+    "GET /offline.html": (_req, res) => send(res, 200, "text/html; charset=utf-8", offlinePage({ repoRoot, accent: storedAccent() })),
     "GET /manifest.webmanifest": (_req, res) =>
       send(res, 200, "application/manifest+json; charset=utf-8", JSON.stringify(manifest(), null, 2)),
     "GET /sw.js": (_req, res) =>

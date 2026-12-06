@@ -143,11 +143,127 @@ export function homeLight(declarations) {
 
 let loadedTokens = null
 let loadedDeclarations = null
+// The accent list and its values, from the same bundle; null when it was never
+// built, and the page is then indigo only, as it was before accents.
+let ACCENTS = null
 try {
-  ;({ tokens: loadedTokens, themeDeclarations: loadedDeclarations } = await import("../../dist/tokens.mjs"))
+  const kit = await import("../../dist/tokens.mjs")
+  ;({ tokens: loadedTokens, themeDeclarations: loadedDeclarations } = kit)
+  if (kit.ACCENT_COLORS && kit.ACCENT_SETS && typeof kit.accentDeclarations === "function") ACCENTS = kit
 } catch {
   loadedTokens = null
 }
+
+/**
+ * The avatar (src/core/avatar.ts) for the boot sheet and the offline page.
+ * A clone that never built has no dist/avatar.mjs, and those pages then keep
+ * the mark and the spinner they had before it.
+ */
+let AVATAR_KIT = null
+try {
+  const kit = await import("../../dist/avatar.mjs")
+  if (typeof kit.avatarSvg === "function" && typeof kit.avatarCss === "function" && typeof kit.avatarClientJs === "function") AVATAR_KIT = kit
+} catch {
+  AVATAR_KIT = null
+}
+
+/**
+ * The accent a page renders in: a stored id the list knows, else the default.
+ * Null when there is no accent list (dist/ never built): the page is then
+ * painted as it always was.
+ */
+export function deskAccent(stored, kit = ACCENTS) {
+  if (!kit) return null
+  return kit.isAccentId(stored) ? stored : kit.DEFAULT_ACCENT
+}
+
+/**
+ * The desk's own accent roles for one accent and theme, beside the chrome's
+ * roles that Home's paints read (accentDeclarations).
+ *
+ * The ring is the accent's ring for the theme, as `--accent` is today. Dark
+ * keeps today's recipe: the washes are the darker fill at 16% and 26% (today's
+ * are #0c8ce9, a darker blue than the #7cc4f8 ring) and the words on them are
+ * the lighter text rung. Light keeps today's mixes of the ring (12%, 20%, 50%),
+ * but the words take the text rung darkened by 28%, not the ring by 14%: every
+ * other accent's light ring is about 3.4:1 on the strip, against indigo's 5:1,
+ * and the 14% mix left Update available under 4.5:1 on its wash.
+ * desk-cases measures every pair for every accent.
+ */
+export function deskAccentRoles(id, theme, kit = ACCENTS) {
+  const set = kit.ACCENT_SETS[id][theme]
+  const wash = theme === "dark" ? [set.fill, 16, 26] : [set.ring, 12, 20]
+  return {
+    "--accent": set.ring,
+    "--accent-wash": `color-mix(in srgb, ${wash[0]} ${wash[1]}%, transparent)`,
+    "--accent-wash-2": `color-mix(in srgb, ${wash[0]} ${wash[2]}%, transparent)`,
+    "--accent-edge": `color-mix(in srgb, ${set.ring} 50%, transparent)`,
+    "--accent-ink": theme === "dark" ? set.text : `color-mix(in srgb, ${DESK_LIGHT.ink} 28%, ${set.text})`,
+  }
+}
+
+function accentBlock(id, theme, indent, kit = ACCENTS) {
+  const own = Object.entries(deskAccentRoles(id, theme, kit)).map(([name, value]) => `${indent}${name}: ${value};`)
+  return [...own, kit.accentDeclarations(id, theme, indent)].join("\n")
+}
+
+/**
+ * Every other accent's values, switched by `data-de-accent` on <html>, so a
+ * pick re-colors the window without a reload. The default has no attribute
+ * and no rule, so what the page paints for it does not change.
+ */
+function accentRules(kit = ACCENTS) {
+  if (!kit) return ""
+  const others = kit.ACCENT_COLORS.map((a) => a.id).filter((id) => id !== kit.DEFAULT_ACCENT)
+  const rule = (id, theme, indent) => `${indent}:root[data-de-accent="${id}"] {\n${accentBlock(id, theme, indent + "  ", kit)}\n${indent}}`
+  return `  /* The other accents (deskAccentRoles). */\n${others.map((id) => rule(id, "dark", "  ")).join("\n")}\n  @media (prefers-color-scheme: light) {\n${others.map((id) => rule(id, "light", "    ")).join("\n")}\n  }\n`
+}
+
+/** The avatar's tone properties for every accent, by id (avatarToneDeclarations). */
+function accentTones(kit = ACCENTS) {
+  if (!kit) return {}
+  return Object.fromEntries(kit.ACCENT_COLORS.map((a) => [a.id, kit.avatarToneDeclarations(a.hex)]))
+}
+
+/** `data-de-accent` and the avatar tones, as attributes of <html>. */
+function rootAttributes(accent, kit = ACCENTS) {
+  if (!kit || !accent) return ""
+  const attribute = accent === kit.DEFAULT_ACCENT ? "" : ` data-de-accent="${accent}"`
+  return `${attribute} style="${accentTones(kit)[accent]}"`
+}
+
+/**
+ * The boot sheet's avatar: `point` at 160px in place of the 56px mark and the
+ * spinner. It is drawn in `greet`, the launch; the script after it shows the
+ * wait at once instead when the window is not a fresh launch (a reload has
+ * ?window= in its address, as `launched` reads it below) or the Mac asks for
+ * reduced motion, so a reload never shows a frame of the arrival.
+ */
+function bootAvatar(kit) {
+  return `      ${kit.avatarSvg({ form: "point", size: 160, emotion: "greet", id: "deBoot" })}
+      <script>${kit.avatarClientJs()}</script>
+      <script>
+        (function () {
+          var still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+          if (still || new URLSearchParams(location.search).get("window")) document.querySelector("#boot .de-avatar").setAttribute("data-emotion", "think")
+        })()
+      </script>`
+}
+
+/**
+ * With the avatar the card hangs from a fixed point: the avatar and the heading
+ * (160 + 16 + 21px) sit centered in the sheet, and a sentence, the command or
+ * Restore grow below them, so the heading does not move between states. The
+ * sheet leaves a fresh launch with a fade in the editor's exit timing (exit,
+ * 150ms, easeExit); the page script sets `hidden` when it ends.
+ */
+function bootAvatarCss(kit) {
+  return `  ${kit.avatarCss()}
+  .card.av { align-self: start; margin-top: max(24px, calc(50vh - (var(--strip-h) + 1px) / 2 - 98px)); }
+  .card .de-avatar { display: block; margin: 0 auto 16px; }
+  .sheet.leaving { opacity: 0; pointer-events: none; transition: opacity 150ms cubic-bezier(.4,0,1,1); }`
+}
+
 const HOME = homePaint(loadedTokens)
 const HOME_LIGHT = Object.entries(homeLight(loadedDeclarations)).map(([name, value]) => `      ${name}: ${value};`).join("\n")
 
@@ -174,10 +290,16 @@ export const TABS_KEY = "designlayer.desk.tabs.v1"
  */
 export const TAB_FIELDS = ["id", "kind", "url", "src", "name", "key", "app"]
 
-export function shellPage({ repoRoot, version = null }) {
+/**
+ * The desk page. `accent` is the stored accent id (runtime/appearance.mjs),
+ * checked here. `avatarKit` is a seam for the cases: null renders the page a
+ * clone without dist/avatar.mjs gets.
+ */
+export function shellPage({ repoRoot, version = null, accent: stored = null, avatarKit = AVATAR_KIT }) {
   const startCommand = `node ${repoRoot}/desktop/mac/install.mjs --start`
+  const accent = deskAccent(stored)
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${rootAttributes(accent)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -230,7 +352,7 @@ ${HOME_LIGHT}
       color-scheme: light;
     }
   }
-  * { box-sizing: border-box; }
+${accentRules()}  * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink);
     font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased; overflow: hidden; }
@@ -393,6 +515,7 @@ ${HOME_LIGHT}
     border-top-color: var(--accent); animation: spin .9s linear infinite; margin: 0 auto 14px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+${avatarKit ? bootAvatarCss(avatarKit) : ""}
   /* What an action did, and at most one action to undo it. One rhythm by ink,
      the editor's (src/core/css/toast.ts) and Home's: the sentence starts 16px
      in; the action is a text button with 8px of padding and no edge, 8px
@@ -436,9 +559,9 @@ ${HOME_LIGHT}
 </header>
 <main class="frames" id="frames">
   <section class="sheet" id="boot" aria-live="polite">
-    <div class="card">
-      <img src="/icons/mark.svg" alt="">
-      <div class="spinner" id="bootSpin"></div>
+    <div class="card${avatarKit ? " av" : ""}">
+${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
+      <div class="spinner" id="bootSpin"></div>`}
       <h1 id="bootTitle">Starting…</h1>
       <p id="bootText" hidden>Run this in Terminal:</p>
       <code class="cmd" id="bootCmd" hidden>${escapeHtml(startCommand)}</code>
@@ -538,6 +661,46 @@ ${HOME_LIGHT}
     f.contentWindow.postMessage({ type: "designlayer-desk:theme", theme }, origin)
   }
   if (lightScheme && lightScheme.addEventListener) lightScheme.addEventListener("change", () => { for (const t of tabs) tellTheme(t) })
+
+  // The accent color. The start screen stores a pick and tells the desk from
+  // its Home tab ("designlayer-desk:accent"); the desk paints itself in it
+  // (data-de-accent and the avatar's tones on <html>, as the server rendered
+  // them), tells every frame, editors and Home, and the other windows over
+  // the channel. The desk stores nothing. Each frame hears the accent when it
+  // loads, as it hears the theme. Empty when dist/ was never built.
+  const ACCENT_TONES = ${JSON.stringify(accentTones())}
+  const DEFAULT_ACCENT = ${JSON.stringify(ACCENTS ? ACCENTS.DEFAULT_ACCENT : null)}
+  let accent = ${JSON.stringify(accent)}
+  // Tab id -> the accent last sent to its frame (tellAccent).
+  const toldAccent = new Map()
+  function applyAccent(next) {
+    if (typeof next !== "string" || !Object.prototype.hasOwnProperty.call(ACCENT_TONES, next) || next === accent) return false
+    accent = next
+    const root = document.documentElement
+    if (next === DEFAULT_ACCENT) root.removeAttribute("data-de-accent")
+    else root.setAttribute("data-de-accent", next)
+    for (const part of ACCENT_TONES[next].split(";")) {
+      const at = part.indexOf(":")
+      if (at > 0) root.style.setProperty(part.slice(0, at), part.slice(at + 1))
+    }
+    return true
+  }
+  function tellAccent(t) {
+    const f = frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (!origin || !accent || toldAccent.get(t.id) === accent) return
+    toldAccent.set(t.id, accent)
+    try { f.contentWindow.postMessage({ type: "designlayer-desk:accent", accent }, origin) } catch {}
+  }
+  // A message posted while the frame still held about:blank went nowhere: a
+  // loaded frame hears the accent again.
+  framesEl.addEventListener("load", (ev) => {
+    const t = ev.target && ev.target.tagName === "IFRAME" ? tabs.find((x) => x.id === ev.target.dataset.id) : null
+    if (!t) return
+    toldAccent.delete(t.id)
+    tellAccent(t)
+  }, true)
+
   // The desk's names, with the renames it has not taken yet laid over them.
   function takeDeskNames(desk) {
     if (!desk || typeof desk !== "object") return false
@@ -603,6 +766,7 @@ ${HOME_LIGHT}
   //   bye      it is going: closed, reloading, or the app quitting
   //   claimed  its frame took an editor's socket: other windows drop their tab on it
   //   names    a rename, so every window shows it at once
+  //   accent   a color picked on Home here ("accent"): every window wears it and tells its frames
   //   archived an app was archived here ("apps", its key's spellings): its tabs go
   //   restored an app was restored here: its tabs are revived again when selected
   //   reveal   show the tab on this editor ("url"), asked by a window that has none
@@ -1573,7 +1737,7 @@ ${HOME_LIGHT}
       }
       if (f) f.hidden = t.id !== active
     }
-    for (const t of tabs) { tellName(t); tellTheme(t) }
+    for (const t of tabs) { tellName(t); tellTheme(t); tellAccent(t) }
     // Another tab in front: a Home's Undo left behind no longer holds the
     // desk's toast, and a Home that comes in front hears what the desk shows.
     if (active !== toastFront) {
@@ -1640,9 +1804,74 @@ ${HOME_LIGHT}
     if (cur.kind === "editor" && tabStatus(cur) === "stopped" && isArchived(cur)) return "archived"
     return "ready"
   }
+  //
+  // The avatar on the sheet (bootAvatar) shows what the state means: the
+  // wait, "think"; a sentence that something is wrong, "oops", held while it
+  // shows; an archived app, put away on purpose, "idle". A fresh launch
+  // ("launched") first plays "greet" to its end; only "oops" cuts it short.
+  //
+  // The launch is seen: on a fresh launch the sheet stays until HOLD_MS after
+  // the page started, however soon the desk is ready, and then fades out in
+  // the exit timing. The frames load under it at once. A reload, a sheet
+  // shown later, and reduced motion have no hold and no fade.
+  //
+  //   holding  --HOLD_MS, state ready-->      leaving  --150 ms-->  hidden
+  //   holding  --HOLD_MS, state not ready-->  shown; it leaves at once when ready
+  //   leaving  --a state that is not ready--> shown (the newest state wins)
+  const avatarEl = document.querySelector("#boot .de-avatar")
+  const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+  const HOLD_MS = 1100, LEAVE_MS = 150, GREET_MS = ${avatarKit ? Number(avatarKit.AVATAR_ONE_SHOT?.greet) || 1600 : 0}
+  const BOOT_EMOTION = { deskDown: "oops", "not-running": "oops", "other-app": "oops", failed: "oops", archived: "idle" }
+  let wantEmotion = "think"
+  // One timer for the sheet: the hold, then the fade.
+  let bootTimer = 0, holding = false, fadeNext = false
+  let greeting = 0
+  if (avatarEl && launched && !reducedMotion) {
+    holding = fadeNext = true
+    bootTimer = setTimeout(() => {
+      bootTimer = 0
+      holding = false
+      const cur = tabs.find((t) => t.id === active)
+      applyBoot(bootState(cur), cur)
+    }, HOLD_MS)
+    if (avatarEl.getAttribute("data-emotion") === "greet") greeting = setTimeout(() => { greeting = 0; showEmotion(wantEmotion) }, GREET_MS)
+  }
+  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(greeting) })
+  function showEmotion(emotion) {
+    wantEmotion = emotion
+    if (!avatarEl || !window.deAvatar) return
+    if (greeting) {
+      if (emotion !== "oops") return
+      clearTimeout(greeting)
+      greeting = 0
+    }
+    if (avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
+  }
+  function leaveBoot() {
+    const sheet = $("boot")
+    if (sheet.hidden || holding || sheet.classList.contains("leaving")) return
+    if (!fadeNext) { sheet.hidden = true; return }
+    fadeNext = false
+    sheet.classList.add("leaving")
+    sheet.inert = true
+    bootTimer = setTimeout(() => {
+      bootTimer = 0
+      sheet.classList.remove("leaving")
+      sheet.inert = false
+      sheet.hidden = true
+    }, LEAVE_MS)
+  }
   function applyBoot(state, cur) {
-    $("boot").hidden = state === "ready"
-    if (state === "ready") { $("bootAction").hidden = true; return }
+    const sheet = $("boot")
+    if (state === "ready") { $("bootAction").hidden = true; leaveBoot(); return }
+    if (sheet.classList.contains("leaving")) {
+      clearTimeout(bootTimer)
+      bootTimer = 0
+      sheet.classList.remove("leaving")
+      sheet.inert = false
+    }
+    sheet.hidden = false
+    showEmotion(BOOT_EMOTION[state] || "think")
     const name = cur ? labelOf(cur) : ""
     const address = (revival && revival.address) || (cur && cur.app ? "localhost:" + portOfApp(cur.app) : "")
     const [title, text] = {
@@ -1653,7 +1882,7 @@ ${HOME_LIGHT}
       failed: ["The editor for " + name + " did not start", (revival && revival.message) || "Reload this tab to try again."],
       archived: [name + " is archived", "Restore puts it back on Home and starts its editor in this tab."],
     }[state] || ["Starting…"]
-    $("bootSpin").hidden = Boolean(text)
+    if ($("bootSpin")) $("bootSpin").hidden = Boolean(text)
     $("bootTitle").textContent = title
     $("bootText").hidden = !text
     if (text) $("bootText").textContent = text
@@ -2004,6 +2233,7 @@ ${HOME_LIGHT}
     // A new document in the frame: it hears its tab's name and scheme again.
     toldName.delete(t.id)
     toldTheme.delete(t.id)
+    toldAccent.delete(t.id)
     // Other windows drop their tab on it too.
     post({ t: "claimed", url: origin })
     render()
@@ -2085,6 +2315,22 @@ ${HOME_LIGHT}
     const folder = typeof data.folder === "string" ? data.folder : undefined
     setName(shown || { kind: "editor", url: data.app, app: data.app, name: folder }, data.name)
     render()
+  })
+
+  // A color picked on Home (runtime/start-screen-page.mjs), which stored it
+  // already. Only from a Home tab showing the start screen, as a rename is.
+  // The desk takes it, tells every other frame and window, and never sends
+  // it back to the frame it came from.
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "designlayer-desk:accent" || typeof data.accent !== "string") return
+    const t = tabOfSource(ev.source)
+    const startScreen = homeUrl && localOrigin(homeUrl)
+    if (!t || t.kind !== "home" || !startScreen || localOrigin(ev.origin) !== startScreen) return
+    if (!applyAccent(data.accent)) return
+    toldAccent.set(t.id, accent)
+    for (const x of tabs) tellAccent(x)
+    post({ t: "accent", accent })
   })
 
   // Home showed a toast of its own, or answers for the one it shows: one of
@@ -2286,6 +2532,11 @@ ${HOME_LIGHT}
       }
       if (m.t === "state") {
         peers.set(m.from, { tabs: Array.isArray(m.tabs) ? m.tabs : [], title: String(m.title || ""), focusedAt: m.focusedAt || 0, geo: m.geo, seen: Date.now() })
+        return
+      }
+      // A window that does not know its id yet still wears the accent.
+      if (m.t === "accent") {
+        if (applyAccent(m.accent)) for (const t of tabs) tellAccent(t)
         return
       }
       if (!identified() || isGone()) return
@@ -2764,8 +3015,18 @@ ${HOME_LIGHT}
 </html>`
 }
 
-export function offlinePage({ repoRoot }) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DesignLayer</title>
+/**
+ * The page the Electron window shows when the desk does not answer, loaded as
+ * a data: URL, so it carries everything it paints. The avatar is `point` at
+ * 96px in `oops`, held, live (its stylesheet inlined), in the stored accent
+ * when one is given. Without dist/avatar.mjs the page is what it was before.
+ */
+export function offlinePage({ repoRoot, accent: stored = null, avatarKit = AVATAR_KIT }) {
+  const accent = deskAccent(stored)
+  const other = ACCENTS && accent && accent !== ACCENTS.DEFAULT_ACCENT
+  const flat = (theme) => ACCENTS.accentDeclarations(accent, theme, "").replace(/;\n/g, ";")
+  const root = avatarKit ? rootAttributes(accent) : other ? ` data-de-accent="${accent}"` : ""
+  return `<!doctype html><html lang="en"${root}><head><meta charset="utf-8"><title>DesignLayer</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
 <style>html,body{margin:0;height:100%;background:#1a1a1a;color:#fff;font:13px/1.5 -apple-system,system-ui,sans-serif}
@@ -2774,8 +3035,10 @@ p{color:rgba(255,255,255,.62);margin:0 0 12px}code{display:block;text-align:left
 border-radius:8px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
 button{margin-top:14px;height:28px;padding:0 12px;border-radius:6px;border:0;background:${HOME.accentSurface};color:${HOME.onAccent};font:inherit}
 button:hover{background:${HOME.accentSurfaceHover}}
-@media (prefers-color-scheme: light){:root{${HOME_LIGHT.trim().replace(/;\n\s*/g, ";")}}html,body{background:${DESK_LIGHT.ground};color:${DESK_LIGHT.ink}}p{color:${DESK_LIGHT.ink2}}code{background:${DESK_LIGHT.raised};border-color:${DESK_LIGHT.hair}}}</style>
-</head><body><div class="c"><h1>Can’t connect</h1>
+@media (prefers-color-scheme: light){:root{${HOME_LIGHT.trim().replace(/;\n\s*/g, ";")}}html,body{background:${DESK_LIGHT.ground};color:${DESK_LIGHT.ink}}p{color:${DESK_LIGHT.ink2}}code{background:${DESK_LIGHT.raised};border-color:${DESK_LIGHT.hair}}}${
+    other ? `\n:root{${flat("dark")}}@media (prefers-color-scheme: light){:root{${flat("light")}}}` : ""
+  }${avatarKit ? `\n${avatarKit.avatarCss()}.c .de-avatar{display:block;margin:0 auto 16px}` : ""}</style>
+</head><body><div class="c">${avatarKit ? avatarKit.avatarSvg({ form: "point", size: 96, emotion: "oops", id: "deOff" }) : ""}<h1>Can’t connect</h1>
 <p>Run this in Terminal:</p>
 <code>node ${escapeHtml(repoRoot)}/desktop/mac/install.mjs --start</code>
 <button onclick="location.reload()">Try again</button></div>
