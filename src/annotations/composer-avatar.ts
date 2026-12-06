@@ -8,11 +8,14 @@
  * and off the chrome floating over it: where a left corner would hang over the
  * Layers panel or a ruler, or lie on the toolbar, it takes the right one, then
  * a side, then the corner inside the card's edge, and else it does not show
- * for that card. No seat meets the target or a pin on it, also once the card
- * has grown to its tallest. It listens: it opens `idle`,
- * and when the field takes focus its pupils turn toward the field, once. It
- * does not react to typing. On Save it stays where it was after the card has
- * gone and plays `happy` once, on the overlay layer, then fades out. On Cancel
+ * for that card. No seat meets a pin on the target, or the target itself
+ * while the card hangs clear of it, also once the card has grown to its
+ * tallest; where a note cut back brings the seat onto one, it hides. It
+ * listens: it opens `idle`, and when the field takes focus its pupils turn
+ * toward the field, once. It does not react to typing (hiding off a pin is
+ * getting out of the way, not a reaction). On Save it stays where it was
+ * after the card has gone and plays `happy` once, on the overlay layer, then
+ * fades out. On Cancel
  * or Escape it goes with the card.
  *
  * It is decoration on a dialog, so it stays out of everything the dialog is:
@@ -185,7 +188,7 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
   let middle = 0
   /** A foot-held side seat's offset from the card's foot, measured once: level with the field's top. */
   let upper = 0
-  /** The note's target, which no seat meets. */
+  /** The note's target, which no seat meets while the card hangs clear of it (`away`). */
   let target: ComposerBox | null = null
 
   /**
@@ -248,18 +251,32 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     return { left: box.left, right: box.right, top, bottom: top + height }
   }
 
+  /*
+   * Everything a seat keeps off: the floating chrome and the pins on the
+   * target, always; the target itself only while the card hangs clear of it.
+   * A card that fits neither below nor above its target lies over it (a
+   * section, an image, a page wrapper taller than the window), and there
+   * every seat would meet it: the card already covers it, and the avatar on
+   * the card's corner takes nothing more from it.
+   */
+  const blocked = (room: ComposerEdges, box: ComposerBox): boolean =>
+    [...room.avoid, ...room.pins, ...(target && away ? [target] : [])].some((other) => meets(box, other))
+
   const apply = (box: ComposerBox, room: ComposerEdges): void => {
     if (!chosen) {
       node.style.display = "none"
       return
     }
-    node.style.display = ""
-    Object.assign(node.style, spot(chosen, box, room).style)
+    const at = spot(chosen, box, room)
+    Object.assign(node.style, at.style)
+    // Hidden, not moved, while the seat at the card's present size lies on
+    // what it keeps off: a note cut back after `settle` lifted the card keeps
+    // the lifted top, so its foot, and a seat held from it, rise toward the
+    // target and its pins. That is the avatar getting out of the way, not a
+    // reaction to typing; it shows again, on the same seat, once clear.
+    node.style.display = blocked(room, at.box) ? "none" : ""
   }
 
-  /** Everything a seat keeps off: the floating chrome, the note's target and the pins on it. */
-  const blocked = (room: ComposerEdges, box: ComposerBox): boolean =>
-    [...room.avoid, ...room.pins, ...(target ? [target] : [])].some((other) => meets(box, other))
 
   const seat = (anchor?: ComposerAnchor): void => {
     const box = card.getBoundingClientRect()
