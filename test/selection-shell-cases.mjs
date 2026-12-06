@@ -972,6 +972,9 @@ await check("the launcher wears the avatar asleep and wakes on hover and focus; 
   // while the disc is parked out of sight.
   assert.match(editorModule.shellCss, /\.de-avatar\[data-emotion="sleep"\] \.de-av-body\{animation:de-av-breathe/)
   assert.match(editorModule.shellCss, /html:not\(\.designlayer-chrome-hidden\) \.de-launcher \.de-av-body \{ animation: none; \}/)
+  // On screen it breathes twice as it falls asleep and then holds still: a
+  // hidden editor is no wait, and an endless breath redrew the page every frame.
+  assert.match(editorModule.shellCss, /html\.designlayer-chrome-hidden \.de-launcher \.de-av-body \{ animation-iteration-count: 2; \}/)
 })
 
 await check("the bar's hide control and the launcher are the two halves of one switch", () => {

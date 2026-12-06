@@ -137,10 +137,15 @@ export const launcherCss = `/* ---------- launcher ---------- */
 /*
  * The avatar inside is decoration: the button takes every press. Its sleep
  * breathes only while the disc is on screen; parked at the end of its exit
- * (the rule below), the loop would run for nobody the whole session.
+ * (the rule below), the loop would run for nobody the whole session. On
+ * screen it breathes twice as it falls asleep, then holds the still sleep
+ * frame: a hidden editor is no wait, and it can stay hidden for hours, so an
+ * endless breath would redraw the person's page every frame for a move of
+ * under a pixel. It starts again each time the avatar falls asleep.
  */
 .de-launcher-avatar { pointer-events: none; }
 html:not(.designlayer-chrome-hidden) .de-launcher .de-av-body { animation: none; }
+html.designlayer-chrome-hidden .de-launcher .de-av-body { animation-iteration-count: 2; }
 
 /*
  * It is not in the DOM only while the editor is up — it is in the DOM the whole
