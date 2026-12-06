@@ -111,6 +111,13 @@ export function createLauncher(onActivate: () => void): Launcher {
     pressed = false
     pose()
   })
+  // A secondary click, by the right button or by Control and the primary one,
+  // opens the page's menu and gets no click; the menu can also take the
+  // release. So the press ends here, on the one event every such click sends.
+  element.addEventListener("contextmenu", () => {
+    pressed = false
+    pose()
+  })
   element.addEventListener("pointerup", (event) => {
     pressed = false
     // The primary button released on the disc is followed by its click, which
