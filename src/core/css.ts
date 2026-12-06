@@ -38,7 +38,7 @@ export const shellCss =
   // ever toggles `display` on a `<g>` nothing else in the sheet selects.
   iconsCss +
   // The avatar's own sheet, once: every live avatar in the chrome (the note
-  // composer, the empty Changes tab) reads its rig and poses from here. Its
+  // composer, the empty Changes tab, the launcher) reads its rig and poses from here. Its
   // classes are all `de-av`-prefixed, so its place in the order is free.
   avatarCss() +
   toolbarCss +
@@ -93,7 +93,6 @@ export const shellCss =
   // audit badge can differ from a note pin — square rather than round — without
   // having to out-specify it.
   lintMarkersCss +
-  avatarCss() +
   launcherCss +
   tokenPickerCss +
   variantsCss +
