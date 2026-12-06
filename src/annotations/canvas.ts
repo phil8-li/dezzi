@@ -729,14 +729,18 @@ export function installAnnotations(context: EditorContext): void {
    *
    * Read per placement rather than cached: a panel can be toggled while the
    * composer is open, and Hide editor moves both edges at once.
+   *
+   * `top` is the top ruler's foot (`--de-top`). The card itself may cover the
+   * rulers, which stay under the composer; the avatar on its corner reads all
+   * three edges, so it never hangs over a panel or a ruler.
    */
-  const bounds = (): { left: number; right: number } => {
+  const bounds = (): { left: number; right: number; top: number } => {
     const style = getComputedStyle(document.documentElement)
     const read = (name: string): number => {
       const value = Number.parseFloat(style.getPropertyValue(name))
       return Number.isFinite(value) ? value : 0
     }
-    return { left: read("--de-left"), right: window.innerWidth - read("--de-right") }
+    return { left: read("--de-left"), right: window.innerWidth - read("--de-right"), top: read("--de-top") }
   }
 
   /**
@@ -998,8 +1002,8 @@ export function installAnnotations(context: EditorContext): void {
 
     composer = card
     // Before the field takes focus: the avatar hears it, and glances at it
-    // once it is seated on the card.
-    const face: ComposerAvatar | null = mountComposerAvatar(card, text)
+    // once it is seated on the card, inside the edges the card is held in.
+    const face: ComposerAvatar | null = mountComposerAvatar(card, text, bounds)
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
     // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`

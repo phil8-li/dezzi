@@ -4,7 +4,9 @@
  * A `talk` avatar sits on the card's left corner away from what the note is
  * about, half outside it, while the card is open: the top-left corner when the
  * card hangs above its target, the bottom-left when it hangs below, so it never
- * covers the words or the pin the note is about. It listens: it opens `idle`,
+ * covers the words or the pin the note is about. It stays inside the canvas:
+ * where a left corner would hang over the Layers panel or a ruler, it takes
+ * the right one. It listens: it opens `idle`,
  * and when the field takes focus its pupils turn toward the field, once. It
  * does not react to typing. On Save it stays where it was after the card has
  * gone and plays `happy` once, on the overlay layer, then fades out. On Cancel
@@ -44,6 +46,18 @@ export interface ComposerAnchor {
   height: number
 }
 
+/**
+ * Where the canvas starts and ends, in viewport px: the docked panels and the
+ * rulers. The card is clamped between them, and the avatar never hangs past
+ * them: there it would lie on a panel's rows or a ruler, and once saved its
+ * after-image, which draws under the chrome, would be cut by them.
+ */
+export interface ComposerEdges {
+  left: number
+  right: number
+  top: number
+}
+
 export interface ComposerAvatar {
   /** Re-seat on the corner away from `anchor` that has room, after the card moved or grew. */
   seat(anchor?: ComposerAnchor): void
@@ -54,7 +68,7 @@ export interface ComposerAvatar {
   close(saved: boolean, exit: () => void, layer: Element): void
 }
 
-export function mountComposerAvatar(card: HTMLElement, field: HTMLElement): ComposerAvatar {
+export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges: () => ComposerEdges): ComposerAvatar {
   const face: AvatarHandle = mountAvatar(card, {
     form: "talk",
     size: COMPOSER_AVATAR_SIZE,
@@ -88,23 +102,31 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement): Comp
    * the card hangs under its target, above it when the card hangs over it.
    * The side is chosen when the card is placed, and kept while the note is
    * typed (the card grows and settles, and is re-seated without an anchor).
-   * Against an edge of the window, the side that has room, never the one
-   * toward the target, and else inside the card's edge. The bottom seat is
-   * held by `bottom`, so it stays on the corner as the field grows.
+   * Against an edge of the canvas (`edges`, the ones the card is clamped to,
+   * so a card held off the left panel or a ruler has no room on its left),
+   * the side that has room, never the one toward the target, and else inside
+   * the card's edge. The bottom seat is held by `bottom`, so it stays on the
+   * corner as the field grows.
    */
   let away: "up" | "down" | null = null
   const seat = (anchor?: ComposerAnchor): void => {
     const box = card.getBoundingClientRect()
+    const room = edges()
     if (anchor) away = anchor.top + anchor.height <= box.top ? "down" : anchor.top >= box.bottom ? "up" : null
-    const up = box.top - HALF >= 0
+    const up = box.top - HALF >= room.top
     const down = away === "down" || (away === null && !up && box.bottom + HALF <= window.innerHeight)
-    // At the foot the actions row starts with the "⌘↵ to send now" hint: a
-    // step further out there, so the coat clears its first glyph (3px at -18).
-    const reach = down ? HALF + tokens.space["2xs"] : HALF
-    const right = box.left - reach < 0 && box.right + reach <= window.innerWidth
-    const left = box.left - reach >= 0 ? -reach : right ? null : 0
-    node.style.left = left === null ? "auto" : `${left}px`
-    node.style.right = left === null ? `${-reach}px` : "auto"
+    // At the foot the actions row starts with the "⌘↵ to send now" hint and
+    // ends with Save note, whose corner is 8px from the card's: a step further
+    // out there, so the coat clears the hint's first glyph (3px over it at
+    // -18), and a longer one on the right, clear of the button (touching it at
+    // -22), and inside the card's edge, clear of the hint above it.
+    const out = down ? HALF + tokens.space["2xs"] : HALF
+    const outRight = down ? HALF + tokens.space.sm : HALF
+    const onLeft = box.left - out >= room.left
+    const onRight = !onLeft && box.right + outRight <= room.right
+    const reach = onLeft ? out : outRight
+    node.style.left = onRight ? "auto" : `${onLeft ? -reach : 0}px`
+    node.style.right = onRight ? `${-reach}px` : "auto"
     if (down) {
       // The window's foot can leave less than that below the card.
       node.style.top = "auto"
@@ -113,7 +135,7 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement): Comp
       node.style.top = `${up ? -HALF : 0}px`
       node.style.bottom = "auto"
     }
-    const next = `${left === null ? "right" : "left"} ${down ? "bottom" : "top"}`
+    const next = `${onRight ? "right" : "left"} ${down ? "bottom" : "top"}`
     if (next === corner) return
     corner = next
     if (heard) glance()
