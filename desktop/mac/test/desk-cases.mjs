@@ -3843,7 +3843,7 @@ await check("a window opened while the app is up does not greet, and its sheet l
  * then cut the arrival off: the body jumped to full size in one frame. Only
  * the swap waits for the arrival; the sheet leaves at once.
  */
-await check("a new window lets the arrival finish before it thinks, and its sheet leaves without a wait", async () => {
+await check("a new window lets the arrival finish before it thinks, its lids still, and its sheet leaves without a wait", async () => {
   for (const [end, why] of [["animationend", "ends"], ["animationcancel", "is cancelled with the hidden sheet"]]) {
     const app = fakeApp()
     try {
@@ -3873,8 +3873,58 @@ await check("a new window lets the arrival finish before it thinks, and its shee
       done.animationName = "de-av-arrive"
       body.dispatchEvent(done)
       assert.equal(avatar.getAttribute("data-emotion"), "think", `the new window still greets after the arrival ${why}`)
+      assert.ok([...avatar.querySelectorAll(".de-av-blink")].every((lid) => lid.style.animation === ""), `the lids' stop outlived the arrival, which ${why}`)
       await sleep(1700)
       assert.equal(avatar.getAttribute("data-emotion"), "think", "the greeting's timer came back")
+    } finally {
+      app.closeAll()
+    }
+  }
+  // While the desk still starts the sheet stays over the arrival, and
+  // "greet" blinks from 460ms, inside it: a window that is not the launch
+  // has no greeting, so its lids stay still until "think" (or "oops").
+  for (const ending of ["arrival", "oops"]) {
+    let down = false
+    const app = fakeApp({
+      routes: (href) => {
+        if (down && /\/api\/(health|editors)/.test(href)) throw new Error("connection refused")
+        if (href.includes("/api/health")) return { ok: true, json: async () => ({ ok: true, startScreen: { ready: false, state: "starting" } }) }
+      },
+    })
+    try {
+      const main = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }], active: "h1" }, media: motion })
+      const lidsOf = (w) => [...w.doc.querySelectorAll("#boot .de-av-blink")]
+      assert.ok(lidsOf(main).length > 0, "the boot avatar has no blink groups")
+      assert.ok(lidsOf(main).every((lid) => lid.style.animation === ""), "the launch's greeting lost its blinks")
+      let running = true
+      let poll = null
+      const arrives = (window) => {
+        window.Element.prototype.getAnimations = function () {
+          return running && this.classList.contains("de-av-body") ? [{ animationName: "de-av-arrive", playState: "running" }] : []
+        }
+        const every = window.setInterval.bind(window)
+        window.setInterval = (fn, ms) => (ms === 2000 ? ((poll = fn), 0) : every(fn, ms))
+      }
+      const other = await app.open({ media: motion, setup: arrives })
+      assert.match(other.id(), /^w[a-z0-9]+$/)
+      const avatar = other.doc.querySelector("#boot .de-avatar")
+      assert.equal(other.doc.getElementById("boot").hidden, false, "the sheet left a desk that is still starting")
+      assert.equal(avatar.getAttribute("data-emotion"), "greet", "the swap cut the arrival off")
+      assert.ok(lidsOf(other).every((lid) => lid.style.animation === "none"), "the new window's lids blink while it arrives")
+      if (ending === "arrival") {
+        running = false
+        const done = new other.win.Event("animationend", { bubbles: true })
+        done.animationName = "de-av-arrive"
+        avatar.querySelector(".de-av-body").dispatchEvent(done)
+        assert.equal(avatar.getAttribute("data-emotion"), "think", "the new window did not think once the arrival ended")
+      } else {
+        down = true
+        poll()
+        await sleep(10)
+        assert.equal(avatar.getAttribute("data-emotion"), "oops", "oops waited for the arrival")
+      }
+      assert.equal(other.doc.getElementById("boot").hidden, false)
+      assert.ok(lidsOf(other).every((lid) => lid.style.animation === ""), `the lids' stop outlived the arrival (${ending})`)
     } finally {
       app.closeAll()
     }
