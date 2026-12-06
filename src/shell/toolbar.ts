@@ -92,6 +92,7 @@
 import { copyHandover } from "../annotations/handover"
 import { TOOLBAR_INSET } from "../core/css/toolbar"
 import { editorMode, modeChanged } from "../core/store"
+import { avatarGlyph, type AvatarGlyph } from "../core/avatar"
 import { el } from "../core/dom"
 import { focusControl } from "../core/focus"
 import { canRedo, canUndo, onHistoryChange, redo, undo } from "../core/history"
@@ -1185,6 +1186,33 @@ function shownSvg(button: HTMLElement): SVGSVGElement | null {
   return swap.querySelector<SVGSVGElement>(done ? ".de-swap-done" : ".de-swap-rest")
 }
 
+/**
+ * The inks the `Cursor` glyph is baked at (outline, filled), which
+ * `test/icon-cases.mjs` pins to `tools/icons/legacy-glyphs.json`. The blink
+ * frame comes from the same `avatarGlyph` call, so it lands on the eyes drawn.
+ */
+const CURSOR_INKS = [18, 20]
+let cursorGlyphs: AvatarGlyph[] | null = null
+
+/** The shown avatar glyph's parts, and its eyes shut, or null when the drawing is not the avatar's. */
+function avatarBlink(svg: SVGSVGElement, filled: boolean): { base: { all: SVGPathElement[]; eyes: SVGPathElement[] }; shut: SVGPathElement[] } | null {
+  cursorGlyphs ??= CURSOR_INKS.map((ink) => avatarGlyph("point", 24, ink))
+  const paths = Array.from(svg.querySelectorAll<SVGPathElement>(":scope > path"))
+  if (filled) {
+    const d = paths.length === 1 ? paths[0].getAttribute("d") : null
+    const glyph = cursorGlyphs.find((g) => g.body + g.eyes.join("") === d)
+    if (!glyph) return null
+    // The body again with the slits cut out, laid over the open drawing.
+    const lid = svgNode("path", { d: glyph.body + glyph.shut.join(""), "fill-rule": "evenodd", fill: "currentColor", stroke: "none" })
+    return { base: { all: paths, eyes: [] }, shut: [lid] }
+  }
+  const eyes = paths.slice(1)
+  const glyph = cursorGlyphs.find((g) => eyes.length === 2 && g.eyes.every((d, i) => eyes[i].getAttribute("d") === d))
+  if (!glyph) return null
+  const shut = glyph.shut.map((d) => svgNode("path", { d, fill: "currentColor", stroke: "none" }))
+  return { base: { all: paths, eyes }, shut }
+}
+
 function runStory(svg: SVGSVGElement): HoverRun | null {
   if (typeof svg.animate !== "function") return null
   const name = svg.getAttribute("data-de-glyph")
@@ -1234,49 +1262,35 @@ function runStory(svg: SVGSVGElement): HoverRun | null {
     for (const extra of svg.querySelectorAll("[data-de-fx]")) extra.remove()
   }
 
-  // 1. Inspect (Cursor): clicks along its pointing nose and three click rays
-  // radiate from the tip, holding while the pointer rests.
+  // 1. Inspect (Cursor): the avatar notices the pointer. One blink, then a
+  // small lean toward its tip that returns; it plays once and does not hold.
   if (name === "Cursor") {
-    const path = svg.querySelector<SVGPathElement>("path")
-    if (!path) return null
-    track(
-      path,
-      [
-        { transform: "translate(0px, 0px)", offset: 0 },
-        { transform: "translate(-1.8px, -1.8px)", offset: 0.28 },
-        { transform: "translate(-1.8px, -1.8px)", offset: 0.42 },
-        { transform: "translate(0.25px, 0.25px)", offset: 0.8 },
-        { transform: "translate(0px, 0px)", offset: 1 },
-      ],
-      { duration: 540, easing: EASE_OUT },
-      actorAnims
-    )
-    const rays = [
-      "M1.7 1.7 L-0.4 -0.4",
-      "M4.4 1.1 L4.8 -1.2",
-      "M1.1 4.4 L-1.2 4.8",
-    ]
-    rays.forEach((d, index) => {
-      const ray = svgNode("path", {
-        d,
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-width": 1.75,
-        "stroke-linecap": "round",
-        "stroke-dasharray": 4,
-      })
-      svg.append(ray)
+    const blink = avatarBlink(svg, filled)
+    if (!blink) return null
+    const { base, shut } = blink
+    svg.append(...shut)
+    // The eyes go first and shut for about 120ms of the 170 (character spec:
+    // a blink lasts about 180ms and shows no arc). Opacity swaps, so the
+    // stroke and the silhouette never scale.
+    const open = [1, 1, 0, 0, 1, 1]
+    const offsets = [0, 0.12, 0.18, 0.88, 0.94, 1]
+    const frames = (values: number[]): Keyframe[] => values.map((opacity, i) => ({ opacity, offset: offsets[i] }))
+    for (const eye of base.eyes) track(eye, frames(open), { duration: 170 })
+    for (const lid of shut) track(lid, frames(open.map((v) => 1 - v)), { duration: 170, fill: "both" })
+    // The lean: 0.6 of a grid unit along the line from the middle to the tip
+    // (up and left), well under the one unit the spec allows, and back.
+    for (const part of [...base.all, ...shut]) {
       track(
-        ray,
+        part,
         [
-          { strokeDashoffset: 4, opacity: 0, offset: 0 },
-          { strokeDashoffset: 3.6, opacity: 1, offset: 0.12 },
-          { strokeDashoffset: 0, opacity: 1, offset: 1 },
+          { transform: "translate(0px, 0px)", offset: 0 },
+          { transform: "translate(-0.4px, -0.45px)", offset: 0.38 },
+          { transform: "translate(0px, 0px)", offset: 1 },
         ],
-        { duration: 220, delay: 130 + index * 30, easing: EASE_OUT, fill: "both" }
+        { duration: 420, easing: EASE_OUT }
       )
-    })
-    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+    }
+    return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
   }
 
   // 2. Notes (MessageSquare): three message dots appear left-to-right and hold while hovered.

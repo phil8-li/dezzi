@@ -95,6 +95,7 @@ const bundled = await build({
       // test for the rest of the file.
       export { installDrag, DRAG_SLACK } from "./src/shell/drag"
       export { icon } from "./src/core/icons"
+      export { avatarGlyph } from "./src/core/avatar"
       export { tokens } from "./src/core/tokens"
       // Copy is a chord rather than a square now, so the only way to ask
       // whether the bar still offers it is to ask the registry the key reads.
@@ -1733,17 +1734,23 @@ check("each state is named to assistive tech and drawn in a different shape", ()
    * said `fill="none"` and the whole difference lived in `d`; the two were
    * authored apart and drifted, and the pointer jumped a few per cent on press.
    * Lucide strokes, so the weight became a paint over ONE drawing and `d` was
-   * the thing that had to hold still. Phosphor ships its fill and regular
-   * weights as two drawings, so `d` differs by design again. What has to hold
-   * is that the hollow one has a hole: more subpaths than the solid one. Their
-   * sizes are held equal by the generator and by `icon-cases.mjs`.
+   * the thing that had to hold still. The pointer is the avatar now (Phil,
+   * 2026-12-05): the hollow one is its silhouette stroked with two eyes filled
+   * in, the solid one its silhouette filled with the two eyes cut out. What has
+   * to hold is that they are two drawings, and that each keeps its two eyes.
+   * Their sizes are held equal by `icon-cases.mjs`.
    */
   const subpaths = (d) => (d.match(/M/gi) ?? []).length
   assert.notEqual(handedOver.d, inspecting.d, "both states draw the same mark")
-  assert.ok(
-    subpaths(handedOver.d) > subpaths(inspecting.d),
-    "the hollow pointer punches nothing out, so both states draw the same mark"
-  )
+  context.setMode("inspecting")
+  const solidPaths = shownGlyph(interactive()).querySelectorAll("path")
+  assert.equal(solidPaths.length, 1, "the solid avatar is one path")
+  assert.equal(solidPaths[0].getAttribute("fill-rule"), "evenodd", "the solid avatar's eyes are not cut out")
+  assert.equal(subpaths(inspecting.d), 3, "the solid avatar is a silhouette with two eyes cut out")
+  context.setMode("interactive")
+  const hollowPaths = shownGlyph(interactive()).querySelectorAll("path")
+  assert.equal(hollowPaths.length, 3, "the hollow avatar is a stroked silhouette and two filled eyes")
+  assert.equal(hollowPaths[0].getAttribute("fill"), "none", "the hollow avatar's silhouette is filled")
   assert.equal(inspecting.fill, "currentColor", "the editor holding the pointer must draw it solid")
   assert.equal(handedOver.fill, "none", "handing the pointer back must hollow it")
   context.setMode("inspecting")
@@ -3214,6 +3221,57 @@ await withWaapi(async ({ calls, setReduced }) => {
     await wait(15)
     assert.ok(started.every((anim) => anim.playbackRate < 0), "leave did not reverse the held story")
     assert.equal(notes.querySelectorAll("[data-de-fx]").length, 0, "leave left Notes dots behind")
+  })
+
+  /*
+   * Inspect is the avatar now (Phil, 2026-12-05), and its story is the avatar
+   * noticing the pointer: one blink with the module's own shut frame, and a
+   * lean toward its tip of well under one grid unit. No rays, no scale, no
+   * color or stroke change, and it plays once rather than holding.
+   */
+  await moves("the avatar on Inspect blinks once and leans toward its tip, in both weights", async () => {
+    const inspect = byLabel("Inspect")
+    for (const [mode, weight] of [["inspecting", "filled"], ["interactive", "outline"]]) {
+      context.setMode(mode)
+      const svg = shownGlyph(inspect)
+      const restMarkup = svg.outerHTML
+      const before = calls.length
+      hover(inspect, "pointerenter")
+      await wait(70)
+      const started = calls.slice(before)
+      assert.ok(started.length > 0, `the ${weight} avatar played no story`)
+      const lids = Array.from(svg.querySelectorAll("[data-de-fx]"))
+      const shut = editor.avatarGlyph("point", 24, weight === "filled" ? 20 : 18)
+      const lidShapes = lids.map((node) => node.getAttribute("d"))
+      assert.deepEqual(
+        lidShapes,
+        weight === "filled" ? [shut.body + shut.shut.join("")] : shut.shut,
+        `the ${weight} blink is not the avatar's own shut frame`
+      )
+      for (const anim of started) {
+        for (const frame of anim.frames) {
+          const keys = Object.keys(frame).filter((key) => key !== "offset" && key !== "easing")
+          assert.ok(keys.every((key) => key === "opacity" || key === "transform"), `the story animates ${keys}`)
+          const transform = String(frame.transform ?? "")
+          assert.doesNotMatch(transform, /scale|rotate/, "the avatar scaled or turned")
+          for (const [, x, y] of transform.matchAll(/translate\((-?[\d.]+)px, (-?[\d.]+)px\)/g)) {
+            assert.ok(Math.hypot(Number(x), Number(y)) < 1, `the lean travels ${x}, ${y}: a unit or more`)
+            assert.ok(Number(x) <= 0 && Number(y) <= 0, "the lean is not toward the tip (up and left)")
+          }
+        }
+      }
+      const blink = started.filter((anim) => anim.frames.some((frame) => frame.opacity === 0))
+      assert.ok(blink.length > 0, "the eyes never shut")
+      for (const anim of blink) assert.ok(anim.options.duration <= 200, "the blink holds longer than a blink")
+      // Plays once: finishing it while the pointer still rests puts it back exactly.
+      for (const anim of started) anim.finish()
+      await wait(15)
+      assert.equal(svg.querySelectorAll("[data-de-fx]").length, 0, `the ${weight} blink left its lids behind`)
+      assert.equal(svg.outerHTML, restMarkup, `the ${weight} avatar did not come back to rest exactly`)
+      hover(inspect, "pointerleave")
+      await wait(10)
+    }
+    context.setMode("inspecting")
   })
 })
 

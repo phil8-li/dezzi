@@ -88,9 +88,11 @@ const legacy = { legacy: true }
  * thins the line with the drawing, so none goes below 0.8.
  */
 const MAP = {
-  // Toolbar: kept drawings (native 16-lattice and 2-unit stroke), except the
-  // pointer, which ships Phosphor's fill weight.
-  Cursor: { from: "cursor", filled: true },
+  // Toolbar: kept drawings (native 16-lattice and 2-unit stroke). The pointer
+  // is the avatar's `point` glyph (Phil, 2026-12-05), baked into the JSON from
+  // `avatarGlyph` in `src/core/avatar.ts`; `test/icon-cases.mjs` fails when the
+  // two drift apart.
+  Cursor: legacy,
   Ruler: legacy,
   MessageSquare: legacy,
   PanelLeft: legacy,
