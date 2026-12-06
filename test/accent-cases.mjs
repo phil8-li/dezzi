@@ -115,7 +115,9 @@ for (const id of ACCENT_COLORS.map(({ id }) => id)) {
       const r = (a, b) => ratio(typeof a === "string" ? solid(a) : a, typeof b === "string" ? solid(b) : b)
       const floor = (got, min, what) => assert.ok(got >= min, `${what} is ${got}:1, under ${min}`)
       floor(r(set.ring, ground), 3, "the ring on the ground")
-      for (const [g, name] of [[ground, "ground"], [raised, "raised surface"], [soft, "soft accent surface"]]) {
+      // The raised hover is under the toast's Undo (editor and start screen).
+      const raisedHover = color("--de-color-bg-raised-hover")
+      for (const [g, name] of [[ground, "ground"], [raised, "raised surface"], [raisedHover, "raised hover"], [soft, "soft accent surface"]]) {
         floor(r(set.text, g), 4.5, `the text on the ${name}`)
       }
       floor(r(set.on, set.fill), 4.5, "the ink on the fill")

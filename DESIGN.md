@@ -341,8 +341,8 @@ orange, yellow, green, teal, violet or pink (`ACCENT_COLORS` in
   roles never change with it, so a red accent still has red guides beside it.
 - **Floors, in both themes:** the ring at least 3:1 on the ground (aim for
   indigo's 6:1 in dark); the accent text at least 4.5:1 on the ground, a
-  raised card and `accent-soft`; the fill and its ink at least 4.5:1, also on
-  the hover fill; body text at least 4.5:1 on `accent-soft` and `row-selected`;
+  raised card, `bg-raised-hover` (the toast's Undo) and `accent-soft`; the
+  fill and its ink at least 4.5:1, also on the hover fill; body text at least 4.5:1 on `accent-soft` and `row-selected`;
   the light tint carries the accent text at 4.5:1. `tools/accent-sets.mjs`
   derives each set in OKLCH (hue kept) and `test/accent-cases.mjs` holds the
   table in `tokens.ts` to it.

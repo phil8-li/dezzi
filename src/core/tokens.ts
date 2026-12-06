@@ -470,8 +470,8 @@ export interface AccentSet {
  * The other seven were written by `tools/accent-sets.mjs`, and
  * `test/accent-cases.mjs` re-derives them and fails on any drift. Its rules:
  * the ring aims for indigo's 6:1 on the dark ground (4.5:1 on paper), the text
- * clears 4.5:1 on the ground, a raised card and the selected container, and
- * the fill carries its ink at 4.5:1 at rest and under the pointer. The ink is
+ * clears 4.5:1 on the ground, a raised card, its hover (the toast's Undo) and
+ * the selected container, and the fill carries its ink at 4.5:1 at rest and under the pointer. The ink is
  * white when the accent gets there by darkening at most 0.10 in OKLCH
  * lightness; otherwise the fill stays the accent and takes the dark ink, so a
  * yellow button is yellow, not brown.
@@ -482,7 +482,7 @@ export const ACCENT_SETS: Record<AccentId, Record<ThemeName, AccentSet>> = {
     light: { ring: INDIGO, fill: INDIGO, on: ON_CHROME, text: INDIGO, tint: INDIGO_TINT },
   },
   red: {
-    dark: { ring: "#fd6251", fill: "#e12b20", on: "#ffffff", text: "#fe6d5c" },
+    dark: { ring: "#fd6251", fill: "#e12b20", on: "#ffffff", text: "#ff8271" },
     light: { ring: "#d3160f", fill: "#e12b20", on: "#ffffff", text: "#d3160f", tint: "#fdedea" },
   },
   orange: {
@@ -498,15 +498,15 @@ export const ACCENT_SETS: Record<AccentId, Record<ThemeName, AccentSet>> = {
     light: { ring: "#077a43", fill: "#1fb86a", on: "#0c1014", text: "#077a43", tint: "#eaf4ed", mark: "#077a43" },
   },
   teal: {
-    dark: { ring: "#12a5b8", fill: "#12a5b8", on: "#0c1014", text: "#2db2c6", mark: "#087583" },
+    dark: { ring: "#12a5b8", fill: "#12a5b8", on: "#0c1014", text: "#32b6c9", mark: "#087583" },
     light: { ring: "#087583", fill: "#12a5b8", on: "#0c1014", text: "#087583", tint: "#eaf3f4", mark: "#087583" },
   },
   violet: {
-    dark: { ring: "#a081fd", fill: "#8656f0", on: "#ffffff", text: "#a589fd" },
+    dark: { ring: "#a081fd", fill: "#8656f0", on: "#ffffff", text: "#ae98fd" },
     light: { ring: "#7b49e3", fill: "#8656f0", on: "#ffffff", text: "#7b49e3", tint: "#f1effd" },
   },
   pink: {
-    dark: { ring: "#fe55a7", fill: "#d72d86", on: "#ffffff", text: "#ff61ab" },
+    dark: { ring: "#fe55a7", fill: "#d72d86", on: "#ffffff", text: "#fd7bb4" },
     light: { ring: "#c91a7b", fill: "#d72d86", on: "#ffffff", text: "#c91a7b", tint: "#fcecf2" },
   },
 }
