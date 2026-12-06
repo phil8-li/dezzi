@@ -1191,12 +1191,12 @@ function shownSvg(button: HTMLElement): SVGSVGElement | null {
  * `test/icon-cases.mjs` pins to `tools/icons/legacy-glyphs.json`. The blink
  * frame comes from the same `avatarGlyph` call, so it lands on the eyes drawn.
  */
-const CURSOR_INKS = [18, 20]
+const CURSOR_INKS = { outline: 18, filled: 20 }
 let cursorGlyphs: AvatarGlyph[] | null = null
 
 /** The shown avatar glyph's parts, and its eyes shut, or null when the drawing is not the avatar's. */
 function avatarBlink(svg: SVGSVGElement, filled: boolean): { base: { all: SVGPathElement[]; eyes: SVGPathElement[] }; shut: SVGPathElement[] } | null {
-  cursorGlyphs ??= CURSOR_INKS.map((ink) => avatarGlyph("point", 24, ink))
+  cursorGlyphs ??= [avatarGlyph("point", 24, CURSOR_INKS.outline, true), avatarGlyph("point", 24, CURSOR_INKS.filled)]
   const paths = Array.from(svg.querySelectorAll<SVGPathElement>(":scope > path"))
   if (filled) {
     const d = paths.length === 1 ? paths[0].getAttribute("d") : null
@@ -1278,16 +1278,21 @@ function runStory(svg: SVGSVGElement): HoverRun | null {
     for (const eye of base.eyes) track(eye, frames(open), { duration: 170 })
     for (const lid of shut) track(lid, frames(open.map((v) => 1 - v)), { duration: 170, fill: "both" })
     // The lean: 0.6 of a grid unit along the line from the middle to the tip
-    // (up and left), well under the one unit the spec allows, and back.
+    // (up and left), well under the one unit the spec allows, and back. The
+    // body follows the eyes (character spec: eyes first, then one move): it
+    // waits 100ms, peaks at about 210ms with the eyes open again, and settles
+    // by 420ms, the 170ms blink plus a 250ms reveal. The easing is per
+    // keyframe; on the whole effect it would pull the peak to 40ms, eyes shut.
     for (const part of [...base.all, ...shut]) {
       track(
         part,
         [
           { transform: "translate(0px, 0px)", offset: 0 },
-          { transform: "translate(-0.4px, -0.45px)", offset: 0.38 },
+          { transform: "translate(0px, 0px)", offset: 0.24, easing: EASE_OUT },
+          { transform: "translate(-0.4px, -0.45px)", offset: 0.5, easing: tokens.ease },
           { transform: "translate(0px, 0px)", offset: 1 },
         ],
-        { duration: 420, easing: EASE_OUT }
+        { duration: 420 }
       )
     }
     return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }

@@ -68,9 +68,10 @@ const GLYPHS = "tools/icons/legacy-glyphs.json"
  * with the other drawings that are not Phosphor's. Only that one entry is
  * rewritten; `node tools/build-icons.mjs` then draws it into
  * `src/core/icons.ts`. The outline is the silhouette at 18 units, which the
- * kept family's 2-unit stroke paints 20 across, with two filled eyes. The
- * filled weight is the silhouette at 20 with the eyes cut out and no stroke,
- * so the stroke a pressed button adds can never close them.
+ * kept family's 2-unit stroke paints 20 across, with two filled eyes drawn
+ * for a stroked silhouette (`outline`), so ground parts them from the stroke.
+ * The filled weight is the silhouette at 20 with the eyes cut out and no
+ * stroke, so the stroke a pressed button adds can never close them.
  * `test/icon-cases.mjs` compares the drawn glyph with the module too.
  */
 export const CURSOR_INK = { outline: 18, filled: 20 }
@@ -78,7 +79,7 @@ export const CURSOR_INK = { outline: 18, filled: 20 }
 function bakeGlyph({ avatarGlyph }) {
   const file = path.join(root, GLYPHS)
   const glyphs = JSON.parse(fs.readFileSync(file, "utf8"))
-  const outline = avatarGlyph("point", 24, CURSOR_INK.outline)
+  const outline = avatarGlyph("point", 24, CURSOR_INK.outline, true)
   const filled = avatarGlyph("point", 24, CURSOR_INK.filled)
   glyphs.Cursor = {
     origin: "avatar/point",

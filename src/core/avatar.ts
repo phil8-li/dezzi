@@ -928,9 +928,11 @@ export interface AvatarGlyph {
 /**
  * The avatar for an icon slot: its silhouette and two eyes on a `grid`-unit
  * square, drawn `ink` units across. One color, no coat: at 16px a coat is
- * noise. The icon generator bakes this into the toolbar's glyph.
+ * noise. The icon generator bakes this into the toolbar's glyph. `outline`
+ * is for a silhouette that will be stroked (2 units), with the eyes filled
+ * inside it; without it the eyes are cut out of a filled silhouette.
  */
-export function avatarGlyph(form: AvatarForm, grid = 24, ink = 19): AvatarGlyph {
+export function avatarGlyph(form: AvatarForm, grid = 24, ink = 19, outline = false): AvatarGlyph {
   const at = placed(form)
   const b = at.bounds
   const k = ink / Math.max(b.x1 - b.x0, b.y1 - b.y0)
@@ -940,16 +942,19 @@ export function avatarGlyph(form: AvatarForm, grid = 24, ink = 19): AvatarGlyph 
   const n2 = (v: number) => (Math.round(v * 100) / 100).toString()
   const loops = contourLoops(at.sdf, TILE, 26, 0).map((loop) => loop.map(to))
   // Sized and spread so that at 16px, on a screen with one device pixel per
-  // CSS pixel, a full pixel separates the two eyes and neither touches the
-  // outline's stroke: closer, and they read as one blot.
-  const eyes = eyeCenters(form, 1.32, 1.46)
+  // CSS pixel, a full pixel separates the two eyes: closer, and they read as
+  // one blot. Inside a stroke they are smaller and sit lower, where the body
+  // is widest, so a pixel of ground (1.5 units) also parts each eye from the
+  // stroke's inner edge: touching it, an eye merges into the outline.
+  const eyes = outline ? eyeCenters(form, 0.8, 1.05) : eyeCenters(form, 1.32, 1.46)
+  const drop = outline ? 15 : 0
   const ellipse = (c: Vec, rx: number, ry: number) => {
     // Four arcs of a rotated ellipse, as cubic curves through the frame's own axes.
     const pts: Vec[] = []
     const steps = 12
     for (let i = 0; i < steps; i++) {
       const t = (i / steps) * Math.PI * 2
-      pts.push(to(at.toCanvas(V(c.x + Math.cos(t) * rx, c.y + Math.sin(t) * ry))))
+      pts.push(to(at.toCanvas(V(c.x + Math.cos(t) * rx, c.y + drop + Math.sin(t) * ry))))
     }
     return smoothPath([pts], n2)
   }

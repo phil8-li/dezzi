@@ -275,15 +275,16 @@ check("only the agreed glyphs keep their pre-Phosphor drawing", () => {
  * So this recomputes both weights from `avatarGlyph` and compares them.
  *
  * Outline: the silhouette drawn 18 of 24 across, stroked by the kept family's
- * 2 units, with the two eyes filled. Filled: the silhouette at 20, which is the
- * outline's painted extent (18 plus a 2-unit stroke), with the eyes cut out
- * and no stroke, so the stroke cannot close them.
+ * 2 units, with the two eyes filled and drawn for the stroke (`outline`).
+ * Filled: the silhouette at 20, which is the outline's painted extent (18 plus
+ * a 2-unit stroke), with the eyes cut out and no stroke, so the stroke cannot
+ * close them.
  */
 const CURSOR_INK = { outline: 18, filled: 20 }
 
 check("the pointer glyph is the avatar's point glyph, in both weights", () => {
-  const fix = "re-bake Cursor in tools/icons/legacy-glyphs.json from avatarGlyph(\"point\", 24, ink), then run node tools/build-icons.mjs"
-  const outline = avatarGlyph("point", 24, CURSOR_INK.outline)
+  const fix = "re-bake Cursor in tools/icons/legacy-glyphs.json from avatarGlyph(\"point\", 24, ink, outline), then run node tools/build-icons.mjs"
+  const outline = avatarGlyph("point", 24, CURSOR_INK.outline, true)
   const paths = Array.from(icon("Cursor", 16, "outline").querySelectorAll("path"))
   assert.equal(paths.length, 3, "the outline weight is one silhouette and two eyes")
   assert.equal(paths[0].getAttribute("d"), outline.body, `the silhouette drifted from the avatar: ${fix}`)
@@ -300,6 +301,46 @@ check("the pointer glyph is the avatar's point glyph, in both weights", () => {
   assert.equal(solid[0].getAttribute("fill-rule"), "evenodd", "the filled eyes are not cut out")
   assert.equal(solid[0].getAttribute("fill"), "currentColor")
   assert.equal(solid[0].getAttribute("stroke"), "none", "a stroke on the filled glyph closes its eyes")
+})
+
+/*
+ * At 16px on a screen with one device pixel per CSS pixel, an outline eye that
+ * comes within a pixel of the stroke merges into it, and the glyph reads as a
+ * triangle with a blot inside (avatar audit). One pixel there is 1.5 units of
+ * the 24 grid: that much ground between each eye and the stroke's inner edge,
+ * and between the two eyes. Measured on the drawn curves, sampled.
+ */
+check("the outline glyph's eyes keep a pixel of ground from the stroke and from each other at 16px", () => {
+  const sample = (d) => {
+    const points = []
+    let at = null
+    for (const [, cmd, args] of d.matchAll(/([MQZ])([^MQZ]*)/g)) {
+      const n = args.trim() ? args.trim().split(/[\s,]+/).map(Number) : []
+      if (cmd === "M") points.push((at = { x: n[0], y: n[1] }))
+      if (cmd === "Q") {
+        for (let t = 0.05; t <= 1.0001; t += 0.05) {
+          const u = 1 - t
+          points.push({ x: u * u * at.x + 2 * u * t * n[0] + t * t * n[2], y: u * u * at.y + 2 * u * t * n[1] + t * t * n[3] })
+        }
+        at = { x: n[2], y: n[3] }
+      }
+    }
+    return points
+  }
+  const gap = (a, b) => {
+    let least = Infinity
+    for (const p of a) for (const q of b) least = Math.min(least, Math.hypot(p.x - q.x, p.y - q.y))
+    return least
+  }
+  const svg = icon("Cursor", 16, "outline")
+  const stroke = Number(svg.getAttribute("stroke-width"))
+  const [body, ...eyes] = Array.from(svg.querySelectorAll("path")).map((p) => sample(p.getAttribute("d")))
+  for (const [i, eye] of eyes.entries()) {
+    const ground = gap(eye, body) - stroke / 2
+    assert.ok(ground >= 1.5, `eye ${i + 1} is ${ground.toFixed(2)} units from the stroke's inner edge, under one pixel at 16px`)
+  }
+  const apart = gap(eyes[0], eyes[1])
+  assert.ok(apart >= 1.5, `the eyes are ${apart.toFixed(2)} units apart, under one pixel at 16px`)
 })
 
 check("every glyph fills its outline and strokes in currentColor, at its rung's width", () => {
