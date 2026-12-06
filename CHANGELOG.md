@@ -14,6 +14,25 @@ release announcement.
 
 ### Added
 
+- The avatar. DesignLayer's pointer is now one small furry creature in the
+  accent color, drawn at every size by one module (`src/core/avatar.ts`): the
+  app icon, the tab icon and the plugin logo; the Mac app's launch, where it
+  greets you and then waits with you; the start screen's wait for an app; the
+  toolbar's **Inspect** glyph, which blinks when you point at it; the launcher,
+  where it sleeps while the editor is hidden; and the cursor over your app. In
+  Notes mode the cursor becomes a speech bubble with the same two eyes, the
+  note composer has it on its corner, and it smiles once when a note is saved.
+  It has eight emotions (idle, look, press, think, happy, oops, sleep, greet),
+  all set by its eyes, and it holds still under reduced motion. DESIGN.md
+  (Avatar) has the rules; `node tools/avatar-gallery.mjs` builds its design
+  system page and the brand guide.
+- Accent color. The start screen has a new **Appearance** section with one
+  setting, **Accent color**: Indigo (the default), Red, Orange, Yellow, Green,
+  Teal, Violet or Pink. The start screen, the Mac app's window, every editor
+  and the avatar follow the choice at once, in dark and light, and it is kept
+  for the whole Mac. Every accent keeps the contrast floors the default has; a
+  light accent such as yellow puts dark ink on its buttons. See
+  [docs/using.md](docs/using.md).
 - Draw in Notes mode. A drag draws a pen line (circle, underline, point), the
   strokes add up in one composer, and **Save** files them as one note on the
   element they mark; ⌘Z in the composer takes back the last stroke. The brief
