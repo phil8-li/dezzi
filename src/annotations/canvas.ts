@@ -776,11 +776,47 @@ export function installAnnotations(context: EditorContext): void {
   }
 
   /** The avatar's room: the card's edges, the lowest its foot goes as it grows, and the chrome to keep off. */
-  const composerRoom = (): ComposerEdges => ({
+  const composerRoom = (): Omit<ComposerEdges, "pins"> => ({
     ...bounds(),
     bottom: window.innerHeight - EDGE,
     avoid: floatingChrome(),
   })
+
+  /**
+   * How many pins the last layout fanned out from each anchor point, keyed as
+   * `layout` keys them. The composer's avatar reads it to know where the pins
+   * on its target sit, and which slot a new note's pin takes.
+   */
+  let pinsAt = new Map<string, number>()
+
+  /**
+   * The discs on `element`, where `layout` puts them (`pinSlot`, with the
+   * element's measured room): the pins already there, and with `adding` the
+   * slot a new note on it takes, the next one. The avatar keeps off all of
+   * them, so it covers no earlier note and its after-image does not land on
+   * the pin its own save adds.
+   */
+  const pinDiscs = (element: Element | null | undefined, adding: boolean): ComposerBox[] => {
+    if (!element?.isConnected) return []
+    const rect = element.getBoundingClientRect()
+    const count = (pinsAt.get(`${Math.round(rect.left)},${Math.round(rect.top)}`) ?? 0) + (adding ? 1 : 0)
+    const edges = { ...bounds(), top: 0 }
+    const room = roomOf(element, performance.now())
+    const discs: ComposerBox[] = []
+    for (let slot = 0; slot < count; slot++) {
+      const { left, top } = pinSlot({ left: rect.left, top: rect.top, right: rect.right }, edges, slot, room)
+      discs.push({ left, top, right: left + MARKER, bottom: top + MARKER })
+    }
+    return discs
+  }
+
+  /** A drawing's pin takes one of four spots just outside its ink's corners (`inkCorner`): all four. */
+  const inkDiscs = (box: Box): ComposerBox[] =>
+    [0, 1, 2, 3].map((corner) => {
+      const left = corner % 2 ? box.left + box.width + INK_PAD + FAN_GAP : box.left - INK_PAD - MARKER - FAN_GAP
+      const top = corner < 2 ? box.top - INK_PAD : box.top + box.height + INK_PAD - MARKER
+      return { left, top, right: left + MARKER, bottom: top + MARKER }
+    })
 
   /**
    * Anchored to what is being annotated, flipped above it when the popover
@@ -842,6 +878,8 @@ export function installAnnotations(context: EditorContext): void {
    * however the card goes, Save or Cancel.
    */
   interface ComposerOptions {
+    /** The pin discs on what the note is about, which the avatar keeps off (`pinDiscs`, `inkDiscs`). */
+    pins?: () => ComposerBox[]
     keepEmpty?: boolean
     undo?: (field: HTMLTextAreaElement) => boolean
     onClose?: () => void
@@ -1044,7 +1082,7 @@ export function installAnnotations(context: EditorContext): void {
     composer = card
     // Before the field takes focus: the avatar hears it, and glances at it
     // once it is seated on the card, inside the edges the card is held in.
-    const face: ComposerAvatar | null = mountComposerAvatar(card, text, composerRoom)
+    const face: ComposerAvatar | null = mountComposerAvatar(card, text, () => ({ ...composerRoom(), pins: options.pins?.() ?? [] }))
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
     // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`
@@ -1131,17 +1169,22 @@ export function installAnnotations(context: EditorContext): void {
     // `pinNote`, not the store's `addAnnotation`: pinning is a step on the one
     // undo timeline, so Cmd+Z after a note takes the note back rather than the
     // padding change made before it.
-    openComposer(gesture.box, "", (comment) => {
-      pinNote({
-        kind: gesture.kind,
-        comment,
-        url: window.location.href,
-        rect,
-        target,
-        selectedText: gesture.selectedText,
-        element: gesture.element,
-      })
-    })
+    openComposer(
+      gesture.box,
+      "",
+      (comment) => {
+        pinNote({
+          kind: gesture.kind,
+          comment,
+          url: window.location.href,
+          rect,
+          target,
+          selectedText: gesture.selectedText,
+          element: gesture.element,
+        })
+      },
+      { pins: () => pinDiscs(gesture.element, true) }
+    )
   }
 
   /**
@@ -1191,6 +1234,7 @@ export function installAnnotations(context: EditorContext): void {
       wake()
     }
     openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment), {
+      pins: () => (drawing ? inkDiscs(anchor) : pinDiscs(live, false)),
       onClose: drawing
         ? () => {
             if (editing === note.id) editing = null
@@ -1324,6 +1368,7 @@ export function installAnnotations(context: EditorContext): void {
         })
       },
       {
+        pins: () => inkDiscs(draftBox(made.strokes)),
         keepEmpty: true,
         undo: undoStroke,
         onClose: () => {
@@ -1806,6 +1851,7 @@ export function installAnnotations(context: EditorContext): void {
       const title = marks ? `${full}\n${marks}` : full
       pins.push({ id, kind: item.type, look, label, name: `Note ${label}: ${full}`, title, missing, left: spot.left, top: spot.top })
     }
+    pinsAt = taken
     return { pins, inks }
   }
 
