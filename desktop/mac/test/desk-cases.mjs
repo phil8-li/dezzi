@@ -90,10 +90,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
  * matchMedia for the page's cases: no query matches but reduced motion. A
- * fresh launch holds the boot sheet for its avatar's greeting (HOLD_MS in
- * shell-page.mjs) unless the Mac asks for reduced motion; these cases are
- * about what the sheet says and when, so they run without the hold, and the
- * launch has cases of its own ("the launch").
+ * fresh launch greets on its boot sheet and fades the sheet out unless the
+ * Mac asks for reduced motion; these cases are about what the sheet says and
+ * when, so they run without the greeting and the fade, and the launch has
+ * cases of its own ("the launch").
  */
 const stillMotion = (query) => ({ matches: /reduce/.test(query) })
 
@@ -3529,29 +3529,41 @@ await check("a fresh launch greets, then thinks while it starts; a reload and re
   }
 })
 
-await check("a fresh launch holds the sheet for the greeting and then fades it; the frames load under it and the tabs work", async () => {
+// The greeting never holds a ready tab back: Home, Start editing and the app
+// list are there to press the moment they are ready, greeting or not.
+await check("a fresh launch fades the sheet out the moment the tab in front is ready, however much of the greeting is left", async () => {
   const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1", lists: [[SHOP]], url: FRESH, media: motion })
   try {
     const boot = d.doc.getElementById("boot")
     assert.equal(d.frame("h1").src, "http://localhost:3455/", "Home waited for the sheet")
-    assert.equal(d.booting(), true, "the sheet left before the greeting")
+    assert.ok(boot.hidden || boot.classList.contains("leaving"), "the sheet stayed over a Home that was ready")
+    await until(() => boot.hidden, 1000)
     assert.equal(boot.classList.contains("leaving"), false)
-    // A tab click during the hold selects the tab.
-    d.doc.querySelector('.tab[data-id="a"]').click()
-    assert.equal(d.selected(), "shop")
-    assert.equal(d.frame("a").hidden, false)
-    assert.equal(d.booting(), true)
-    const steps = sheetSteps(d)
-    d.doc.querySelector('.tab[data-id="h1"]').click()
-    await until(() => boot.hidden, 2500)
+    assert.equal(boot.inert, false)
+  } finally {
+    d.close()
+  }
+  // The start screen answers while the greeting still plays.
+  let up = false
+  const slow = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, health: () => ({ startScreen: { ready: up } }) })
+  try {
+    const boot = slow.doc.getElementById("boot")
+    assert.equal(slow.booting(), true)
+    assert.equal(emotionOf(slow), "greet")
+    const steps = sheetSteps(slow)
+    up = true
+    await slow.poll()
+    assert.deepEqual(steps[0], { leaving: true, hidden: false, inert: true }, "the sheet waited for the greeting")
+    assert.equal(emotionOf(slow), "greet")
+    await until(() => boot.hidden, 1000)
     // It faded first, drawn but not in the way of a press or of focus, and
     // then it was hidden, with nothing of the fade left on it.
     assert.deepEqual(steps, [{ leaving: true, hidden: false, inert: true }, { leaving: false, hidden: true, inert: false }])
     // A later sheet (another tab, a reload of one) shows and leaves at once.
-    await d.poll()
-    assert.equal(d.booting(), false)
+    await slow.poll()
+    assert.equal(slow.booting(), false)
   } finally {
-    d.close()
+    slow.close()
   }
   for (const [url, media, why] of [[RELOADED, motion, "a reload"], [FRESH, stillMotion, "reduced motion"]]) {
     const r = await multiDesk({ ...homeOnly, lists: [[]], url, media })
@@ -3564,13 +3576,17 @@ await check("a fresh launch holds the sheet for the greeting and then fades it; 
   }
 })
 
-await check("a state that changes during the hold or the fade wins, and the hold ends on unload", async () => {
-  const d = await multiDesk({ ...homeOnly, lists: [[], null, []], url: FRESH, media: motion })
+await check("a state that changes during the fade wins, and the fade and the greeting end on unload", async () => {
+  let up = false
+  const d = await multiDesk({ ...homeOnly, lists: [[], [], null, []], url: FRESH, media: motion, health: () => ({ startScreen: { ready: up } }) })
   try {
     const boot = d.doc.getElementById("boot")
-    // The desk goes away the moment the fade starts.
+    // The desk goes away the moment the fade starts. The fade starts inside a
+    // poll, so the next poll is asked for once that one has ended.
     let polled = null
-    sheetSteps(d, (step) => { if (step.leaving && !polled) polled = d.poll() })
+    sheetSteps(d, (step) => { if (step.leaving && !polled) polled = sleep(0).then(() => d.poll()) })
+    up = true
+    await d.poll()
     await until(() => polled !== null, 2500)
     await polled
     assert.equal(boot.classList.contains("leaving"), false, "the fade went on over Can’t connect")
@@ -3586,14 +3602,40 @@ await check("a state that changes during the hold or the fade wins, and the hold
   } finally {
     d.close()
   }
-  const gone = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion })
+  // The page goes away mid-fade, with the greeting still playing.
+  let ready = false
+  const gone = await multiDesk({ ...homeOnly, lists: [[]], url: FRESH, media: motion, health: () => ({ startScreen: { ready } }) })
   try {
-    gone.win.dispatchEvent(new gone.win.Event("pagehide"))
-    await sleep(1300)
     const boot = gone.doc.getElementById("boot")
-    assert.equal(boot.classList.contains("leaving") || boot.hidden, false, "the hold's timer ran after the page went")
+    ready = true
+    await gone.poll()
+    assert.equal(boot.classList.contains("leaving"), true)
+    gone.win.dispatchEvent(new gone.win.Event("pagehide"))
+    await sleep(1700)
+    assert.equal(boot.hidden, false, "the fade's timer ran after the page went")
+    assert.equal(emotionOf(gone), "greet", "the greeting's timer ran after the page went")
   } finally {
     gone.close()
+  }
+})
+
+await check("a window opened while the app is up does not greet, and its sheet leaves at once", async () => {
+  const app = fakeApp()
+  try {
+    const main = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }], active: "h1" }, media: motion })
+    assert.equal(main.id(), "main")
+    let faded = false
+    const watch = (window) =>
+      new window.MutationObserver(() => {
+        if (window.document.getElementById("boot")?.classList.contains("leaving")) faded = true
+      }).observe(window.document, { subtree: true, attributes: true, attributeFilter: ["class"] })
+    const other = await app.open({ media: motion, setup: watch })
+    assert.match(other.id(), /^w[a-z0-9]+$/, "the second window took the main window's id")
+    assert.equal(other.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think", "the new window greeted")
+    assert.equal(other.doc.getElementById("boot").hidden, true, "the sheet stayed over the new window's Home")
+    assert.equal(faded, false, "the new window's sheet faded as the launch's does")
+  } finally {
+    app.closeAll()
   }
 })
 
@@ -3702,7 +3744,7 @@ function fakeApp({ lists = [[SHOP, DOCS, STUDIO]], windows = {}, openOk = true, 
   return {
     desk,
     closeAll: () => opened.forEach((w) => w.close()),
-    async open({ url = "http://localhost:3454/", at = { x: 0, y: 0 }, focused = true, popupsBlocked = false, movable = true, tabs } = {}) {
+    async open({ url = "http://localhost:3454/", at = { x: 0, y: 0 }, focused = true, popupsBlocked = false, movable = true, tabs, media = stillMotion, setup } = {}) {
       const { JSDOM } = await import("jsdom")
       const { shellPage } = await import("../shell-page.mjs")
       const popups = []
@@ -3809,7 +3851,7 @@ function fakeApp({ lists = [[SHOP, DOCS, STUDIO]], windows = {}, openOk = true, 
             popups.push({ href, features })
             return popupsBlocked ? null : {}
           }
-          window.matchMedia = stillMotion
+          window.matchMedia = media
           window.focus = () => {}
           window.EventSource = class {
             constructor() {
@@ -3819,6 +3861,7 @@ function fakeApp({ lists = [[SHOP, DOCS, STUDIO]], windows = {}, openOk = true, 
               this[type] = fn
             }
           }
+          setup?.(window)
         },
       })
       const win = dom.window
