@@ -9,6 +9,7 @@
  * hand cannot drift from the floors it was derived under.
  *
  *   node tools/accent-sets.mjs          # print the table as TypeScript
+ *   node tools/accent-sets.mjs --ratios # the measured ratios, as Markdown
  *
  * Every lightness move is taken in OKLCH, so the hue holds; chroma is given up
  * only where sRGB cannot show the color, as `accentRamp` does. Indigo is not
@@ -30,6 +31,8 @@ export const WHITE = "#ffffff"
 /** The contrast floors, and the margin each search keeps above them. */
 export const FLOORS = { ring: 3, text: 4.5, fill: 4.5 }
 const MARGIN = 0.05
+/** The light field under the pointer, the darkest control ground a ring marks. */
+const FIELD_HOVER = "#e9edf0"
 /** The ring's aim in each theme: indigo's own strength in dark (6.0 on the ground). */
 const RING_AIM = { dark: 6.0, light: 4.5 }
 /** The most a fill may darken to carry white before it takes dark ink instead. */
@@ -142,11 +145,21 @@ export function accentSet(hex) {
     const { ground } = GROUNDS.light
     const t = oklch(TINT.from)
     const tint = tone(t.L, base.C * (t.C / oklch(TINT.of).C), base.H)
-    const ringOk = (c) => contrast(c, ground) >= RING_AIM.light + MARGIN
+    // The ring also marks a pressed control on a hovered field (`#e9edf0`).
+    const ringOk = (c) => [ground, FIELD_HOVER].every((g) => contrast(c, g) >= RING_AIM.light + MARGIN)
     const ring = ringOk(hex) ? hex : walk(base, -1, ringOk)
     const textOk = (c) => [ground, tint].every((g) => contrast(c, g) >= FLOORS.text + MARGIN)
     const text = textOk(ring) ? ring : walk(oklch(ring), -1, textOk)
     sets.light = { ring, fill, on, text, tint }
+  }
+
+  // A fill that takes dark ink is too light to mark white paper (a note pin
+  // whose element is gone is a white disc on the page in both themes), so it
+  // names the light text ink for that. A white-ink fill already holds 4.5:1
+  // on white and needs no second ink.
+  if (on === DARK_INK) {
+    sets.dark.mark = sets.light.text
+    sets.light.mark = sets.light.text
   }
   return sets
 }
@@ -174,6 +187,25 @@ async function loadAccents() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { ACCENT_COLORS, DEFAULT_ACCENT } = await loadAccents()
   const sets = accentSets(ACCENT_COLORS, DEFAULT_ACCENT)
+  if (process.argv.includes("--ratios")) {
+    // The measured ratios, as a Markdown table, for a review. Indigo's row uses its literals.
+    const indigo = {
+      dark: { ring: "#798cff", fill: "#4a5df9", on: WHITE, text: "#90a3ff" },
+      light: { ring: "#3849da", fill: "#3849da", on: WHITE, text: "#3849da", tint: "#ebf1ff" },
+    }
+    console.log("| accent | theme | ring | ring:ground | fill / ink | ink:fill | ink:hover | text | text min (ground, raised, soft) | tint | mark:white |")
+    console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for (const [id, set] of [["indigo", indigo], ...Object.entries(sets)]) {
+      for (const theme of ["dark", "light"]) {
+        const p = set[theme]
+        const { ground, raised } = GROUNDS[theme]
+        const soft = softOf(theme, p)
+        const textMin = Math.min(...[ground, raised, soft].map((g) => contrast(p.text, g)))
+        console.log(`| ${id} | ${theme} | ${p.ring} | ${contrast(p.ring, ground)} | ${p.fill} / ${p.on} | ${contrast(p.on, p.fill)} | ${contrast(p.on, mix(DARK_INK, 14, p.fill))} | ${p.text} | ${textMin} | ${p.tint ?? "–"} | ${p.mark ? contrast(p.mark, WHITE) : "–"} |`)
+      }
+    }
+    process.exit(0)
+  }
   const line = (set) => `{ ${Object.entries(set).map(([k, v]) => `${k}: "${v}"`).join(", ")} }`
   for (const [id, set] of Object.entries(sets)) {
     console.log(`  ${id}: {\n    dark: ${line(set.dark)},\n    light: ${line(set.light)},\n  },`)

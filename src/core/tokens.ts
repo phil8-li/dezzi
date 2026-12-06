@@ -459,6 +459,8 @@ export interface AccentSet {
   on: string
   text: string
   tint?: string
+  /** The accent as a mark on white paper, where the fill is too light to be one. */
+  mark?: string
 }
 
 /**
@@ -481,31 +483,31 @@ export const ACCENT_SETS: Record<AccentId, Record<ThemeName, AccentSet>> = {
   },
   red: {
     dark: { ring: "#fd6251", fill: "#e12b20", on: "#ffffff", text: "#fe6d5c" },
-    light: { ring: "#e12b20", fill: "#e12b20", on: "#ffffff", text: "#d71c14", tint: "#fdedea" },
+    light: { ring: "#d3160f", fill: "#e12b20", on: "#ffffff", text: "#d3160f", tint: "#fdedea" },
   },
   orange: {
-    dark: { ring: "#ff8a1f", fill: "#ff8a1f", on: "#0c1014", text: "#fe8c2a" },
-    light: { ring: "#b75e01", fill: "#ff8a1f", on: "#0c1014", text: "#aa5704", tint: "#faefe8" },
+    dark: { ring: "#ff8a1f", fill: "#ff8a1f", on: "#0c1014", text: "#fe8c2a", mark: "#a55506" },
+    light: { ring: "#a55506", fill: "#ff8a1f", on: "#0c1014", text: "#a55506", tint: "#faefe8", mark: "#a55506" },
   },
   yellow: {
-    dark: { ring: "#f5b700", fill: "#f5b700", on: "#0c1014", text: "#f5b700" },
-    light: { ring: "#976f01", fill: "#f5b700", on: "#0c1014", text: "#8c6703", tint: "#f6f0e6" },
+    dark: { ring: "#f5b700", fill: "#f5b700", on: "#0c1014", text: "#f5b700", mark: "#886507" },
+    light: { ring: "#886507", fill: "#f5b700", on: "#0c1014", text: "#886507", tint: "#f6f0e6", mark: "#886507" },
   },
   green: {
-    dark: { ring: "#1fb86a", fill: "#1fb86a", on: "#0c1014", text: "#2abe6f" },
-    light: { ring: "#0d874b", fill: "#1fb86a", on: "#0c1014", text: "#027e45", tint: "#eaf4ed" },
+    dark: { ring: "#1fb86a", fill: "#1fb86a", on: "#0c1014", text: "#2abe6f", mark: "#077a43" },
+    light: { ring: "#077a43", fill: "#1fb86a", on: "#0c1014", text: "#077a43", tint: "#eaf4ed", mark: "#077a43" },
   },
   teal: {
-    dark: { ring: "#12a5b8", fill: "#12a5b8", on: "#0c1014", text: "#2db2c6" },
-    light: { ring: "#018292", fill: "#12a5b8", on: "#0c1014", text: "#057988", tint: "#eaf3f4" },
+    dark: { ring: "#12a5b8", fill: "#12a5b8", on: "#0c1014", text: "#2db2c6", mark: "#087583" },
+    light: { ring: "#087583", fill: "#12a5b8", on: "#0c1014", text: "#087583", tint: "#eaf3f4", mark: "#087583" },
   },
   violet: {
     dark: { ring: "#a081fd", fill: "#8656f0", on: "#ffffff", text: "#a589fd" },
-    light: { ring: "#8656f0", fill: "#8656f0", on: "#ffffff", text: "#7e4ce6", tint: "#f1effd" },
+    light: { ring: "#7b49e3", fill: "#8656f0", on: "#ffffff", text: "#7b49e3", tint: "#f1effd" },
   },
   pink: {
     dark: { ring: "#fe55a7", fill: "#d72d86", on: "#ffffff", text: "#ff61ab" },
-    light: { ring: "#d72d86", fill: "#d72d86", on: "#ffffff", text: "#cb1d7c", tint: "#fcecf2" },
+    light: { ring: "#c91a7b", fill: "#d72d86", on: "#ffffff", text: "#c91a7b", tint: "#fcecf2" },
   },
 }
 
@@ -572,7 +574,14 @@ export function accentDeclarations(accent: string, theme: ThemeName, indent = ""
 }
 
 /** The short primitive names the shared accent rules read. */
-const PRIMITIVE = { ring: "--de-ac-ring", fill: "--de-ac-fill", on: "--de-ac-on", text: "--de-ac-text", tint: "--de-ac-tint" }
+const PRIMITIVE = {
+  ring: "--de-ac-ring",
+  fill: "--de-ac-fill",
+  on: "--de-ac-on",
+  text: "--de-ac-text",
+  tint: "--de-ac-tint",
+  mark: "--de-ac-mark",
+}
 const primitiveRefs: AccentSet = {
   ring: `var(${PRIMITIVE.ring})`,
   fill: `var(${PRIMITIVE.fill})`,
@@ -611,9 +620,18 @@ export function accentCss(): string {
   }
   const shared = (theme: ThemeName) => {
     const on = theme === "light" ? '[data-de-theme="light"][data-de-accent]' : "[data-de-accent]"
+    // A role whose recipe repeats an earlier role's reads that role instead, when it is shorter.
+    const roles: Record<string, string> = {}
+    const seen = new Map<string, string>()
+    for (const [role, value] of Object.entries(accentRoles(primitiveRefs, theme))) {
+      const earlier = seen.get(value)
+      const alias = earlier && `var(${customProperty("color", earlier)})`
+      roles[role] = alias && alias.length < value.length ? alias : value
+      if (!earlier) seen.set(value, role)
+    }
     return (
       `:root${on} body > :not([data-designlayer]),\n:root${on},\n[data-designlayer]${on} {\n` +
-      `${roleDeclarations(accentRoles(primitiveRefs, theme), "", "")}\n}`
+      `${Object.entries(roles).map(([role, value]) => `${customProperty("color", role)}:${value};`).join("")}\n}`
     )
   }
   return `${blocks.join("\n")}\n${shared("dark")}\n${shared("light")}\n`
@@ -934,6 +952,14 @@ export const accentFillHover = `background: ${tokens.color.accentSurfaceHover}; 
  */
 export const accentFillText = `background: ${tokens.color.accentSurfaceText}; color: ${tokens.color.onAccent};`
 export const accentFillTextHover = `background: ${tokens.color.accentSurfaceTextHover}; color: ${tokens.color.onAccent};`
+
+/**
+ * The accent as a mark on WHITE PAPER in either theme: a note pin's numeral
+ * and ring on its white disc, the working pin's arc on the page. The fill,
+ * unless the fill is too light to mark white (an accent that takes dark ink),
+ * where the accent names a darker ink of its hue (`mark`). Indigo has none.
+ */
+export const accentOnPaper = `var(${PRIMITIVE.mark}, ${tokens.color.accentSurface})`
 
 /* ---------- concentric corners ---------- */
 
