@@ -725,5 +725,160 @@ await check("the avatar never hangs over a docked panel or a ruler, while the no
   }
 })
 
+/*
+ * The floating bottom toolbar is chrome over the canvas like a panel, but an
+ * island, and the seat ignored it: a card whose foot ended within 26px of the
+ * bar, or over it, put the avatar on a toolbar button while the note was
+ * written, and its after-image, on the overlay layer under the bar, was cut or
+ * hidden whole (avatar audit, composer round 3). The seats are tried in order
+ * now: the away corner left, right, the middle of the left side, of the right,
+ * the corner inside the card's edge, else none, against the card at its
+ * tallest. Here the window is jsdom's 1024 × 768 and the bar is the 364 × 40
+ * the editor draws, centred, 12px off the foot.
+ */
+await check("the avatar never lies on the toolbar, while the note is written or after Save, and a card far from it sits as before", async () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  const root = window.document.documentElement.style
+  const realWidth = window.innerWidth
+  const size = 36
+  const px = (value) => Number.parseFloat(value)
+  const rect = (left, top, width = size, height = size) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
+  // The field's ceiling, from the editor's own stylesheet: the card is chosen
+  // a seat against its tallest, and this harness mounts no stylesheet.
+  const ceiling = /\.de-ann-composer-text \{[^}]*?max-height: (\d+px)/.exec(editor.annotationsCss)?.[1]
+  assert.ok(ceiling, "the field has no max-height to grow to")
+  const sheet = window.document.createElement("style")
+  sheet.textContent = `.de-ann-composer-text { max-height: ${ceiling}; }`
+  window.document.head.append(sheet)
+  const bar = window.document.createElement("div")
+  bar.className = "de-toolbar"
+  window.document.body.append(bar)
+  let barBox = rect(330, 716, 364, 40)
+  let card = null
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this === bar) return barBox
+    if (this.classList?.contains("de-ann-composer")) return rect(card.left, card.top, card.width, card.height)
+    if (this.classList?.contains("de-ann-composer-avatar")) {
+      const s = this.style
+      if (s.display === "none") return rect(0, 0, 0, 0)
+      const on = this.closest(".de-ann-composer")
+      if (!on) return rect(px(s.left), px(s.top))
+      const c = on.getBoundingClientRect()
+      return rect(s.left === "auto" ? c.right - px(s.right) - size : c.left + px(s.left), s.top === "auto" ? c.bottom - px(s.bottom) - size : c.top + px(s.top))
+    }
+    return real.call(this)
+  }
+  const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  const offBar = (face, when) => {
+    const r = face.getBoundingClientRect()
+    if (!r.width) return
+    assert.ok(!meets(r, barBox), `${when}: the avatar (${r.left},${r.top} to ${r.right},${r.bottom}) lies on the toolbar (${barBox.left},${barBox.top} to ${barBox.right},${barBox.bottom})`)
+  }
+  const seatOf = (face) => [face.style.left, face.style.right, face.style.top, face.style.bottom]
+  const close = () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  // Seats as [left, right, top, bottom]. Every card is 280 × 118 and hangs
+  // 8px under the lede (120 × 40), so the away corner is at the foot.
+  const scenes = [
+    // The audit's first case: the foot 10px above the bar, over its span.
+    // Both foot corners reach into it; the middle of the left side, 8px in.
+    { name: "the foot 10px above the bar", lede: [400, 540], card: { left: 400, top: 588 }, seat: ["-28px", "auto", "41px", "auto"] },
+    // Clear of the bar now, 40px above it, but not once the note grows: the
+    // foot corner would ride down into the bar as the person typed.
+    { name: "the foot 40px above the bar", lede: [400, 510], card: { left: 400, top: 558 }, seat: ["-28px", "auto", "41px", "auto"] },
+    // The audit's second case: the foot 20px past the bar's top (the card
+    // covering the bar was so before the avatar).
+    { name: "the foot over the bar", lede: [400, 570], card: { left: 400, top: 618 }, seat: ["-28px", "auto", "41px", "auto"] },
+    // A coding agent's panel: 620 wide, the inspector at 236, the bar across
+    // the whole canvas. No room on the left for a corner or a side.
+    { name: "a 620px window", width: 620, insets: [0, 236], bar: rect(12, 716, 360, 40), lede: [20, 540], card: { left: 20, top: 588 }, seat: ["auto", "-28px", "41px", "auto"] },
+    // Low, but beside the bar: today's seat.
+    { name: "low beside the bar", lede: [40, 540], card: { left: 40, top: 588 }, seat: ["-22px", "auto", "auto", "-22px"] },
+  ]
+  try {
+    for (const scene of scenes) {
+      const [left, right] = scene.insets ?? [0, 0]
+      Object.defineProperty(window, "innerWidth", { value: scene.width ?? realWidth, configurable: true, writable: true })
+      root.setProperty("--de-left", `${left}px`)
+      root.setProperty("--de-right", `${right}px`)
+      barBox = scene.bar ?? rect(330, 716, 364, 40)
+      CORNERS.set(lede, scene.lede)
+      card = { ...scene.card, width: 280, height: 118 }
+      const open = openOnLede()
+      const face = open.querySelector(".de-ann-composer-avatar")
+      assert.deepEqual(seatOf(face), scene.seat, `${scene.name}: not the first seat that has room and clears the bar`)
+      offBar(face, `${scene.name}, writing`)
+      // Typing never moves it: not a keystroke, not the card at its tallest
+      // (grown down to the window's foot, then up, as \`settle\` holds it).
+      open.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+      assert.deepEqual(seatOf(face), scene.seat, `${scene.name}: a keystroke moved the avatar`)
+      const grown = 118 + 200 - 40
+      card = { ...card, top: Math.min(card.top, 768 - 8 - grown), height: grown }
+      open.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+      assert.equal(seatOf(face)[0], scene.seat[0], `${scene.name}: the card's growth moved the avatar to another seat`)
+      offBar(face, `${scene.name}, the card at its tallest`)
+      card = { ...scene.card, width: 280, height: 118 }
+      open.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+      saveIn(open, `A note with ${scene.name}`)
+      const [after] = avatars()
+      if (after) offBar(after, `${scene.name}, after Save`)
+      editor.setState({ annotating: false })
+    }
+
+    // Far from the bar, the very seat it had with no bar at all.
+    Object.defineProperty(window, "innerWidth", { value: realWidth, configurable: true, writable: true })
+    root.setProperty("--de-left", "0px")
+    root.setProperty("--de-right", "0px")
+    CORNERS.set(lede, [400, 100])
+    card = { left: 400, top: 148, width: 280, height: 118 }
+    bar.remove()
+    let face = openOnLede().querySelector(".de-ann-composer-avatar")
+    const before = { seat: seatOf(face), box: face.getBoundingClientRect() }
+    close()
+    window.document.body.append(bar)
+    barBox = rect(330, 716, 364, 40)
+    const open = openOnLede()
+    face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual({ seat: seatOf(face), box: face.getBoundingClientRect() }, before, "a card far from the bar moved its avatar")
+    assert.deepEqual(before.seat, ["-22px", "auto", "auto", "-22px"])
+
+    // The window resizes and the bar comes under it: it moves once, with no
+    // transition, and aims its eyes at the field again.
+    face.setAttribute("data-emotion", "idle")
+    barBox = rect(380, 260, 364, 40)
+    window.dispatchEvent(new window.Event("resize"))
+    await settle()
+    assert.notDeepEqual(seatOf(face), before.seat, "a resize that put the bar under the avatar left it there")
+    offBar(face, "after a resize")
+    assert.equal(face.style.transition, "", "the move after a resize is animated")
+    assert.equal(face.getAttribute("data-emotion"), "look", "the avatar did not look at the field again from its new seat")
+
+    // The bar moved over it with no notice (a drag): at Save, no after-image,
+    // and the note is saved all the same.
+    barBox = face.getBoundingClientRect()
+    saveIn(open, "Saved under the bar")
+    assert.ok(editor.annotations().some((note) => note.comment === "Saved under the bar"), "the save waited on the avatar")
+    assert.equal(avatars().length, 0, "the after-image played under the toolbar")
+    editor.setState({ annotating: false })
+
+    // No seat clears it: no avatar for this card, and none after Save.
+    CORNERS.set(lede, [400, 560])
+    card = { left: 400, top: 608, width: 280, height: 118 }
+    barBox = rect(300, 560, 500, 200)
+    face = openOnLede().querySelector(".de-ann-composer-avatar")
+    assert.equal(face.style.display, "none", "an avatar showed on a card with no seat off the bar")
+    saveIn(window.document.querySelector(".de-ann-composer"), "No room at all")
+    assert.equal(avatars().length, 0, "a card with no seat still played an after-image")
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    Object.defineProperty(window, "innerWidth", { value: realWidth, configurable: true, writable: true })
+    for (const name of ["--de-left", "--de-right", "--de-top"]) root.removeProperty(name)
+    bar.remove()
+    sheet.remove()
+    CORNERS.set(lede, [10, 100])
+    editor.setState({ annotating: false })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
