@@ -107,12 +107,22 @@ export function createLauncher(onActivate: () => void): Launcher {
     pressed = true
     pose()
   })
-  for (const type of ["pointerup", "pointercancel"]) {
-    element.addEventListener(type, () => {
-      pressed = false
-      pose()
-    })
-  }
+  element.addEventListener("pointercancel", () => {
+    pressed = false
+    pose()
+  })
+  element.addEventListener("pointerup", (event) => {
+    pressed = false
+    // A release on the disc is followed by its click, which poses: sleep for
+    // a press, the hover pose after a drag. Posing here as well put one frame
+    // of idle between press and sleep, and the eye's parts came back around a
+    // shut eye that never opened. The drag captures the pointer, so a release
+    // off the disc lands here too; it need not be followed by a click, so it
+    // poses here.
+    const box = element.getBoundingClientRect()
+    const on = event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom
+    if (!on) pose()
+  })
   element.addEventListener("focus", () => {
     // Keyboard focus only: a click focuses the button too, and a pointer that
     // already woke it needs no second reason.
@@ -159,7 +169,10 @@ export function createLauncher(onActivate: () => void): Launcher {
   })
 
   element.addEventListener("click", () => {
-    if (drag.dragEnded()) return
+    if (drag.dragEnded()) {
+      pose()
+      return
+    }
     // The editor comes back and the disc goes; it should be asleep when it
     // next arrives, not still awake from this press.
     hovered = false
