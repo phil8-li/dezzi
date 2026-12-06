@@ -1047,5 +1047,184 @@ await check("in a narrow canvas the inside seat above the card stops at the fiel
   }
 })
 
+/*
+ * The target is kept off only while the card hangs clear of it. A card that
+ * fits neither below nor above its target lies over it (a section, an image,
+ * a page wrapper taller than the window), and every seat met the target:
+ * the avatar left its corner, or the card had none (lead's review of the
+ * round 4 fix). Over its target, the card keeps the seat it had before the
+ * target was a box to avoid; pins and chrome are still kept off.
+ */
+await check("a card that lies over its target keeps the corner it had, and only a pin, its own new one included, moves it; a card clear of its target still keeps off it", async () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  const size = 36
+  const px = (value) => Number.parseFloat(value)
+  const rect = (left, top, width = size, height = size) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
+  let ledeBox = rect(0, 0, 1024, 2000)
+  let card = null
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this === lede) return ledeBox
+    if (this.classList?.contains("de-ann-composer")) return rect(card.left, card.top, card.width, card.height)
+    if (this.classList?.contains("de-ann-composer-avatar")) {
+      const s = this.style
+      if (s.display === "none") return rect(0, 0, 0, 0)
+      const on = this.closest(".de-ann-composer")
+      if (!on) return rect(px(s.left), px(s.top))
+      const c = on.getBoundingClientRect()
+      return rect(s.left === "auto" ? c.right - px(s.right) - size : c.left + px(s.left), s.top === "auto" ? c.bottom - px(s.bottom) - size : c.top + px(s.top))
+    }
+    return real.call(this)
+  }
+  const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  const seatOf = (face) => [face.style.left, face.style.right, face.style.top, face.style.bottom]
+  const close = () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  try {
+    // A: a page wrapper taller than the window. `place` puts the card at the
+    // window's top-left, over it; the foot-right corner, as before.
+    ledeBox = rect(0, 0, 1024, 2000)
+    card = { left: 8, top: 8, width: 280, height: 125 }
+    let open = openOnLede()
+    let face = open.querySelector(".de-ann-composer-avatar")
+    assert.notEqual(face.style.display, "none", "A: a card over a page-sized target has no avatar")
+    assert.deepEqual(seatOf(face), ["auto", "-26px", "auto", "-26px"], "A: not the corner the card had before the target was avoided")
+    saveIn(open, "A note on the whole page")
+    assert.equal(avatars().length, 1, "A: no after-image for a card over its target")
+    editor.setState({ annotating: false })
+
+    // B: a section the card's lower part lies over, its first line 80px
+    // down (its padding), so its pin lands below the card: the foot-left
+    // corner, as before, though that corner lies on the section.
+    reset()
+    ledeBox = rect(100, 120, 800, 600)
+    lede.style.paddingTop = "80px"
+    card = { left: 100, top: 8, width: 280, height: 125 }
+    open = openOnLede()
+    face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual(seatOf(face), ["-22px", "auto", "auto", "-22px"], "B: the avatar left the corner it had for a side")
+    const cornerB = face.getBoundingClientRect()
+    assert.ok(meets(cornerB, ledeBox), "B: the corner does not lie on the section; the scene proves nothing")
+    saveIn(open, "B, padded")
+    let [after] = avatars()
+    assert.ok(after, "B: no after-image for a card over its target")
+    await settle()
+    let disc = rect(px(pins()[0].style.left), px(pins()[0].style.top), 22, 22)
+    assert.ok(!meets(after.getBoundingClientRect(), disc), "B: the after-image lies on the new pin")
+    editor.setState({ annotating: false })
+
+    // B with its first line at the top: the pin this Save adds lands on the
+    // foot-left corner, so the next seat, the foot-right corner; the same
+    // with an earlier note's pin there.
+    reset()
+    lede.style.paddingTop = ""
+    // A pixel taller, so the pin layout measures its room again (it keeps a
+    // reading while the element's size holds).
+    ledeBox = rect(100, 120, 800, 601)
+    open = openOnLede()
+    face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual(seatOf(face), ["auto", "-26px", "auto", "-26px"], "B, flush: with the new pin on the foot-left corner, not the next seat")
+    saveIn(open, "B, flush")
+    ;[after] = avatars()
+    await settle()
+    disc = rect(px(pins()[0].style.left), px(pins()[0].style.top), 22, 22)
+    assert.ok(meets(cornerB, disc), `B, flush: the new pin (${disc.left},${disc.top}) is not on the foot-left corner; the scene proves nothing`)
+    assert.ok(after && !meets(after.getBoundingClientRect(), disc), "B, flush: the after-image is missing or on the new pin")
+    editor.setState({ annotating: false })
+    open = openOnLede()
+    face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual(seatOf(face), ["auto", "-26px", "auto", "-26px"], "B, flush: with an earlier pin on the foot-left corner, not the next seat")
+    assert.ok(!meets(face.getBoundingClientRect(), disc), "B, flush: the avatar lies on the earlier pin")
+    close()
+    editor.setState({ annotating: false })
+
+    // A card clear of its target, as in the audit (the lede above it): the
+    // seat still keeps off the target as the card grows over it.
+    reset()
+    ledeBox = rect(400, 100, 300, 40)
+    card = { left: 400, top: 148, width: 280, height: 118 }
+    open = openOnLede()
+    face = open.querySelector(".de-ann-composer-avatar")
+    assert.deepEqual(seatOf(face), ["-22px", "auto", "auto", "-22px"], "a card clear of its target lost its seat")
+    close()
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    lede.style.paddingTop = ""
+    editor.setState({ annotating: false })
+  }
+})
+
+/*
+ * A long note lifts the card (`settle`); cut back, the card keeps the lifted
+ * top and its foot rises, and a seat held from the foot rose with it onto the
+ * target and its pin. The avatar gets out of the way there: hidden while its
+ * box meets what it keeps off, back when clear, with no new seat and nothing
+ * animated (lead's decision on the round 4 open question).
+ */
+await check("a card cut back after a lift hides its avatar while it would cover the target or a pin, and shows it again when clear", async () => {
+  reset()
+  const real = window.Element.prototype.getBoundingClientRect
+  const size = 36
+  const px = (value) => Number.parseFloat(value)
+  const rect = (left, top, width = size, height = size) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height })
+  const ceiling = /\.de-ann-composer-text \{[^}]*?max-height: (\d+px)/.exec(editor.annotationsCss)?.[1]
+  const sheet = window.document.createElement("style")
+  sheet.textContent = `.de-ann-composer-text { max-height: ${ceiling}; }`
+  window.document.head.append(sheet)
+  const bar = window.document.createElement("div")
+  bar.className = "de-toolbar"
+  window.document.body.append(bar)
+  const barBox = rect(330, 716, 364, 40)
+  const ledeBox = rect(400, 540, 300, 40)
+  let card = { left: 400, top: 588, width: 280, height: 118 }
+  window.Element.prototype.getBoundingClientRect = function box() {
+    if (this === bar) return barBox
+    if (this === lede) return ledeBox
+    if (this.classList?.contains("de-ann-composer")) return rect(card.left, card.top, card.width, card.height)
+    if (this.classList?.contains("de-ann-composer-avatar")) {
+      const s = this.style
+      if (s.display === "none") return rect(0, 0, 0, 0)
+      const on = this.closest(".de-ann-composer")
+      if (!on) return rect(px(s.left), px(s.top))
+      const c = on.getBoundingClientRect()
+      return rect(s.left === "auto" ? c.right - px(s.right) - size : c.left + px(s.left), s.top === "auto" ? c.bottom - px(s.bottom) - size : c.top + px(s.top))
+    }
+    return real.call(this)
+  }
+  const meets = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  const type = (open) => open.querySelector("textarea").dispatchEvent(new window.Event("input", { bubbles: true }))
+  try {
+    const open = openOnLede()
+    const face = open.querySelector(".de-ann-composer-avatar")
+    const seat = [face.style.left, face.style.right, face.style.top, face.style.bottom]
+    assert.deepEqual(seat, ["-28px", "auto", "auto", "74px"], "not the foot-held side seat")
+    // Grown until `settle` lifted the top to 520, then cut back to one line:
+    // the foot rises to 638 and the seat with it, onto the lede.
+    card = { left: 400, top: 520, width: 280, height: 240 }
+    type(open)
+    assert.notEqual(face.style.display, "none", "hidden while clear of everything")
+    card = { left: 400, top: 520, width: 280, height: 118 }
+    type(open)
+    assert.ok(meets(rect(372, 638 - 74 - size), ledeBox), "the shrunk seat does not reach the lede; the scene proves nothing")
+    assert.equal(face.style.display, "none", "the avatar stayed on the lede after the note was cut back")
+    assert.deepEqual([face.style.left, face.style.right, face.style.top, face.style.bottom], seat, "hiding chose a new seat")
+    assert.equal(face.style.transition, "", "hiding is animated")
+    // Grown again: clear, so it shows, on the same seat.
+    card = { left: 400, top: 520, width: 280, height: 240 }
+    type(open)
+    assert.notEqual(face.style.display, "none", "the avatar did not come back once clear")
+    // Cut back and saved while hidden: no after-image, the note saved.
+    card = { left: 400, top: 520, width: 280, height: 118 }
+    type(open)
+    saveIn(open, "Cut back, then saved")
+    assert.ok(editor.annotations().some((note) => note.comment === "Cut back, then saved"), "the save waited on the avatar")
+    assert.equal(avatars().length, 0, "an after-image played on the lede")
+  } finally {
+    window.Element.prototype.getBoundingClientRect = real
+    bar.remove()
+    sheet.remove()
+    editor.setState({ annotating: false })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
