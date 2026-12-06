@@ -1127,5 +1127,34 @@ await check("the MCP address toast offers Copy prompt, which copies a connect-an
   }
 })
 
+// Moment 11: the empty tab's bubble glyph is the talk avatar, waiting.
+await check("the empty tab shows a talk avatar that blinks, and drops it with the first row", async () => {
+  reset()
+  const empty = () => tab.node.querySelector(".de-ann-empty")
+  const face = () => tab.node.querySelector(".de-ann-empty .de-avatar")
+  assert.ok(empty(), "the tab did not start empty")
+  assert.match(empty().textContent, /Pin a note or make an edit\./)
+  assert.ok(face(), "the empty tab has no avatar")
+  assert.equal(face().getAttribute("data-form"), "talk")
+  assert.equal(face().getAttribute("data-emotion"), "idle")
+  assert.equal(face().getAttribute("width"), "40")
+  assert.ok(face().hasAttribute("data-blink"), "the waiting avatar does not blink")
+  assert.equal(empty().querySelector(".de-ann-empty-face").getAttribute("aria-hidden"), "true")
+  // The line comes after the avatar, in the box the glyph had.
+  assert.equal(empty().firstElementChild.className, "de-ann-empty-face")
+  const kept = face()
+  pin("Tighter heading")
+  tab.update()
+  assert.equal(empty(), null, "the empty state stayed with a row in the list")
+  assert.equal(kept.isConnected, false)
+  assert.equal(kept.parentNode, null, "the avatar was hidden with the empty state, not destroyed")
+  // The store reloads a page's notes from storage, so the list empties there too.
+  window.localStorage.clear()
+  ui.resetAnnotationsForTest()
+  tab.update()
+  assert.ok(face(), "an emptied list did not get its avatar back")
+  assert.equal(tab.node.querySelectorAll(".de-ann-empty .de-avatar").length, 1)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
