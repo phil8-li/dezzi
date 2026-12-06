@@ -21,8 +21,8 @@ import { parseColor, ratio } from "./contrast.mjs"
 
 /** The theme's chrome ground and raised surface, as the palette writes them. */
 export const GROUNDS = {
-  dark: { ground: "#171717", raised: "color-mix(in srgb, #ffffff 12%, #171717)" },
-  light: { ground: "#ffffff", raised: "#ffffff" },
+  dark: { ground: "#171717", raised: "color-mix(in srgb, #ffffff 12%, #171717)", raisedHover: "color-mix(in srgb, #ffffff 16%, #171717)" },
+  light: { ground: "#ffffff", raised: "#ffffff", raisedHover: "#f8f9f9" },
 }
 /** The near-black ink of the light theme, and of a light accent's fill. */
 export const DARK_INK = "#0c1014"
@@ -130,11 +130,12 @@ export function accentSet(hex) {
   // Dark: lighter is stronger. The ring aims for indigo's 6:1 on the ground and
   // the text clears 4.5:1 on the ground, a raised card and the soft surface.
   {
-    const { ground, raised } = GROUNDS.dark
+    // The raised hover is the toast's Undo under the pointer (editor and start screen).
+    const { ground, raised, raisedHover } = GROUNDS.dark
     const soft = mix(fill, 28, ground)
     const ringOk = (c) => contrast(c, ground) >= RING_AIM.dark
     const ring = contrast(hex, ground) >= RING_AIM.dark ? hex : walk(base, +1, ringOk)
-    const textOk = (c) => [ground, raised, soft].every((g) => contrast(c, g) >= FLOORS.text + MARGIN)
+    const textOk = (c) => [ground, raised, raisedHover, soft].every((g) => contrast(c, g) >= FLOORS.text + MARGIN)
     const text = textOk(ring) ? ring : walk(oklch(ring), +1, textOk)
     sets.dark = { ring, fill, on, text }
   }
@@ -142,13 +143,13 @@ export function accentSet(hex) {
   // Light: darker is stronger. One tint step of the accent, then a ring and a
   // text ink that hold on the paper and on that tint.
   {
-    const { ground } = GROUNDS.light
+    const { ground, raisedHover } = GROUNDS.light
     const t = oklch(TINT.from)
     const tint = tone(t.L, base.C * (t.C / oklch(TINT.of).C), base.H)
     // The ring also marks a pressed control on a hovered field (`#e9edf0`).
     const ringOk = (c) => [ground, FIELD_HOVER].every((g) => contrast(c, g) >= RING_AIM.light + MARGIN)
     const ring = ringOk(hex) ? hex : walk(base, -1, ringOk)
-    const textOk = (c) => [ground, tint].every((g) => contrast(c, g) >= FLOORS.text + MARGIN)
+    const textOk = (c) => [ground, raisedHover, tint].every((g) => contrast(c, g) >= FLOORS.text + MARGIN)
     const text = textOk(ring) ? ring : walk(oklch(ring), -1, textOk)
     sets.light = { ring, fill, on, text, tint }
   }
@@ -193,14 +194,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       dark: { ring: "#798cff", fill: "#4a5df9", on: WHITE, text: "#90a3ff" },
       light: { ring: "#3849da", fill: "#3849da", on: WHITE, text: "#3849da", tint: "#ebf1ff" },
     }
-    console.log("| accent | theme | ring | ring:ground | fill / ink | ink:fill | ink:hover | text | text min (ground, raised, soft) | tint | mark:white |")
+    console.log("| accent | theme | ring | ring:ground | fill / ink | ink:fill | ink:hover | text | text min (ground, raised, raised hover, soft) | tint | mark:white |")
     console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for (const [id, set] of [["indigo", indigo], ...Object.entries(sets)]) {
       for (const theme of ["dark", "light"]) {
         const p = set[theme]
-        const { ground, raised } = GROUNDS[theme]
+        const { ground, raised, raisedHover } = GROUNDS[theme]
         const soft = softOf(theme, p)
-        const textMin = Math.min(...[ground, raised, soft].map((g) => contrast(p.text, g)))
+        const textMin = Math.min(...[ground, raised, raisedHover, soft].map((g) => contrast(p.text, g)))
         console.log(`| ${id} | ${theme} | ${p.ring} | ${contrast(p.ring, ground)} | ${p.fill} / ${p.on} | ${contrast(p.on, p.fill)} | ${contrast(p.on, mix(DARK_INK, 14, p.fill))} | ${p.text} | ${textMin} | ${p.tint ?? "–"} | ${p.mark ? contrast(p.mark, WHITE) : "–"} |`)
       }
     }

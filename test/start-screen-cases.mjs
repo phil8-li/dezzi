@@ -3848,15 +3848,6 @@ await check("the start screen follows the Mac's light or dark appearance, and it
     themes.push([`${id} dark`, new Map([...aliases, ...own(bare)])])
     themes.push([`${id} light`, new Map([...aliases, ...lightRoles, ...own(lightAccents)])])
   }
-  /*
-   * One known shortfall, the accent lane's to fix in `ACCENT_SETS`
-   * (src/core/tokens.ts): its text rung is measured on the ground, a raised
-   * card and the selected container, not on the raised HOVER rung under the
-   * toast's Undo. Four dark accents miss 4.5:1 there. Pinned by name so a fix
-   * fails this case until the entry goes, and a new miss fails it at once.
-   */
-  const RAISED_HOVER_SHORT = ["red dark", "teal dark", "violet dark", "pink dark"]
-  const short = []
   for (const [name, theme] of themes) {
     const c = (value) => {
       const parsed = parseColor(value, theme)
@@ -3874,10 +3865,6 @@ await check("the start screen follows the Mac's light or dark appearance, and it
     for (const [ink, ground] of pairs) {
       const under = fill(ground)
       const measured = ratio(over(c(ink), under), under)
-      if (measured < 4.5 && ink === "var(--accent-text)" && ground === "var(--bg-raised-hover)" && measured >= 3.9) {
-        short.push(name)
-        continue
-      }
       assert.ok(measured >= 4.5, `${name}: ${ink} on ${ground} is ${measured}:1`)
     }
     // The focus ring and the chosen row's edge are marks, owed 3:1 on the card.
@@ -3887,7 +3874,6 @@ await check("the start screen follows the Mac's light or dark appearance, and it
       assert.ok(measured >= 3, `${name}: var(--accent) on ${ground} is ${measured}:1`)
     }
   }
-  assert.deepEqual(short, RAISED_HOVER_SHORT, "the accent text on the toast's hover changed: update RAISED_HOVER_SHORT")
 })
 
 // ── Agents (GET and POST /api/agents, CONTRACT.md of the local-agents build) ──
