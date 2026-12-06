@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url"
 
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
 import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
+import { readAccent } from "../../runtime/appearance.mjs"
 import { DESK_LIGHT, offlinePage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -151,7 +152,9 @@ export function startShell(electron, options = {}) {
     backgroundColor: ground(),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   })
-  const offlineUrl = () => `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage({ repoRoot: REPO_ROOT }))}`
+  // In the stored accent, as the desk serves it: the page shows when the desk
+  // does not answer, so it reads the store itself.
+  const offlineUrl = () => `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage({ repoRoot: REPO_ROOT, accent: readAccent() }))}`
 
   let lastUsed = null
 

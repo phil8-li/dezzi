@@ -5111,17 +5111,6 @@ await check("the desk renders in the stored accent with no flash, and the defaul
   assert.equal(deskAccent("red", null), null)
 })
 
-/*
- * Known short of the floor, and not the desk's to fix: the toast's Undo is
- * Home's accent text (tokens.color.accentText) on Home's raised hover, the
- * same pair the start screen and the editor's toast paint. The accent sets
- * (src/core/tokens.ts, ACCENT_SETS) aim the dark text at 4.5:1 on a raised
- * card, not on its hover rung, so four accents fall under it there. Each
- * number is its floor today; the token owner's fix makes these fail, and the
- * entry goes.
- */
-const UNDO_HOVER_UNDER = { red: 3.95, teal: 4.3, violet: 3.95, pink: 3.95 }
-
 await check("every accent keeps the desk's contrast floors in dark and light", async () => {
   const { tokens, ACCENT_COLORS, ACCENT_SETS, DEFAULT_ACCENT } = await import("../../../dist/tokens.mjs")
   const { shellPage } = await import("../shell-page.mjs")
@@ -5156,11 +5145,7 @@ await check("every accent keeps the desk's contrast floors in dark and light", a
       const card = over(c(tokens.color.bgRaised), page), cardHover = over(c(tokens.color.bgRaisedHover), card)
       assert.ok(on(tokens.color.accentText, card) >= 4.5, `${id} ${name}: Undo is ${on(tokens.color.accentText, card)}:1`)
       const hover = on(tokens.color.accentText, cardHover)
-      if (name === "dark" && UNDO_HOVER_UNDER[id]) {
-        assert.ok(hover < 4.5 && hover >= UNDO_HOVER_UNDER[id], `${id} dark: Undo on hover is ${hover}:1; when the token clears 4.5:1, drop it from UNDO_HOVER_UNDER`)
-      } else {
-        assert.ok(hover >= 4.5, `${id} ${name}: Undo on hover is ${hover}:1`)
-      }
+      assert.ok(hover >= 4.5, `${id} ${name}: Undo on hover is ${hover}:1`)
       for (const fill of [tokens.color.accentSurfaceText, tokens.color.accentSurfaceTextHover]) {
         assert.ok(on(tokens.color.onAccent, c(fill)) >= 4.5, `${id} ${name}: Restore is ${on(tokens.color.onAccent, c(fill))}:1`)
       }
@@ -5191,8 +5176,12 @@ await check("the offline page shows the avatar in oops above its title, in the s
   assert.match(page, /@media \(prefers-color-scheme: light\)\{:root\{--de-color-accent-surface-text: #3849da;/)
   const yellow = offlinePage({ repoRoot: "/r", accent: "yellow" })
   assert.ok(yellow.includes(`<html lang="en" data-de-accent="yellow" style="${avatarToneDeclarations(accentHex("yellow"))}">`))
-  assert.match(yellow, /\n:root\{--de-color-bg-active: #f5b700;[^}]*--de-color-accent-surface-text: #f5b700;/)
-  assert.match(yellow, /@media \(prefers-color-scheme: light\)\{:root\{--de-color-bg-active: #976f01;/)
+  // The values are the token table's, read here so a re-derived accent set
+  // does not need this case edited.
+  const { ACCENT_SETS: sets } = await import("../../../dist/tokens.mjs")
+  assert.ok(yellow.includes(`\n:root{--de-color-bg-active: ${sets.yellow.dark.ring};`), "the dark accent roles are not yellow's")
+  assert.ok(yellow.includes(`--de-color-accent-surface-text: ${sets.yellow.dark.fill};`), "the dark fill is not yellow's")
+  assert.ok(yellow.includes(`@media (prefers-color-scheme: light){:root{--de-color-bg-active: ${sets.yellow.light.ring};`), "the light accent roles are not yellow's")
   // electron-shell.mjs loads it as a data: URL.
   const url = (html) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`.length
   assert.ok(url(page) < 200_000, `the offline page's data: URL is ${url(page)} characters`)
