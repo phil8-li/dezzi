@@ -44,6 +44,7 @@ const bundled = await build({
       export { icon, drawHostIcon, ICON_NAMES, LEGACY_ICON_NAMES, NATIVE_ICON_NAMES, NATIVE_ICON_SIZES } from "./src/core/icons"
       export { tokens } from "./src/core/tokens"
       export { shellCss } from "./src/core/css"
+      export { avatarGlyph } from "./src/core/avatar"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -53,7 +54,7 @@ const bundled = await build({
   write: false,
   logLevel: "silent",
 })
-const { icon, drawHostIcon, ICON_NAMES, LEGACY_ICON_NAMES, NATIVE_ICON_NAMES, NATIVE_ICON_SIZES, tokens, shellCss } = await import(
+const { icon, drawHostIcon, ICON_NAMES, LEGACY_ICON_NAMES, NATIVE_ICON_NAMES, NATIVE_ICON_SIZES, tokens, shellCss, avatarGlyph } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
 
@@ -256,10 +257,49 @@ const KEPT = new Set(LEGACY_ICON_NAMES)
 check("only the agreed glyphs keep their pre-Phosphor drawing", () => {
   assert.deepEqual([...KEPT].sort(), [
     "AlignCenterHorizontal", "AlignCenterVertical", "AlignEndHorizontal", "AlignEndVertical",
-    "AlignStartHorizontal", "AlignStartVertical", "ExternalLink", "Grid2x2", "MessageSquare",
+    "AlignStartHorizontal", "AlignStartVertical", "Cursor", "ExternalLink", "Grid2x2", "MessageSquare",
     "Moon", "PanelLeft", "PanelRight", "Ruler", "Sun", "ToolClose", "ToolRedo", "ToolUndo", "Trash",
   ])
-  assert.ok(!KEPT.has("Cursor"), "the pointer was asked to change to Phosphor's")
+  // The pointer was once asked to change to Phosphor's. Phil reversed that on
+  // Dec 5 2026: "Replace the cursor icon on the toolbar as well" — with the
+  // avatar, so it is a kept drawing again, baked from `avatarGlyph`.
+  assert.ok(KEPT.has("Cursor"), "the pointer is the avatar's glyph (Phil, 2026-12-05), not Phosphor's cursor")
+})
+
+/*
+ * The pointer is the avatar, drawn by the module and not by hand.
+ *
+ * `Cursor` is baked into `tools/icons/legacy-glyphs.json` because the icon
+ * generator cannot run TypeScript. Baked data drifts silently: a change to the
+ * avatar's silhouette or eyes would leave the toolbar wearing the old animal.
+ * So this recomputes both weights from `avatarGlyph` and compares them.
+ *
+ * Outline: the silhouette drawn 18 of 24 across, stroked by the kept family's
+ * 2 units, with the two eyes filled. Filled: the silhouette at 20, which is the
+ * outline's painted extent (18 plus a 2-unit stroke), with the eyes cut out
+ * and no stroke, so the stroke cannot close them.
+ */
+const CURSOR_INK = { outline: 18, filled: 20 }
+
+check("the pointer glyph is the avatar's point glyph, in both weights", () => {
+  const fix = "re-bake Cursor in tools/icons/legacy-glyphs.json from avatarGlyph(\"point\", 24, ink), then run node tools/build-icons.mjs"
+  const outline = avatarGlyph("point", 24, CURSOR_INK.outline)
+  const paths = Array.from(icon("Cursor", 16, "outline").querySelectorAll("path"))
+  assert.equal(paths.length, 3, "the outline weight is one silhouette and two eyes")
+  assert.equal(paths[0].getAttribute("d"), outline.body, `the silhouette drifted from the avatar: ${fix}`)
+  assert.equal(paths[0].getAttribute("fill"), "none", "the outline silhouette fills")
+  assert.deepEqual(paths.slice(1).map((p) => p.getAttribute("d")), outline.eyes, `the eyes drifted from the avatar: ${fix}`)
+  for (const eye of paths.slice(1)) {
+    assert.equal(eye.getAttribute("fill"), "currentColor", "an outline eye is not filled in currentColor")
+    assert.equal(eye.getAttribute("stroke"), "none", "an outline eye is stroked, so the two eyes grow into one")
+  }
+  const filled = avatarGlyph("point", 24, CURSOR_INK.filled)
+  const solid = Array.from(icon("Cursor", 16, "filled").querySelectorAll("path"))
+  assert.equal(solid.length, 1, "the filled weight is one path")
+  assert.equal(solid[0].getAttribute("d"), filled.body + filled.eyes.join(""), `the filled glyph drifted from the avatar: ${fix}`)
+  assert.equal(solid[0].getAttribute("fill-rule"), "evenodd", "the filled eyes are not cut out")
+  assert.equal(solid[0].getAttribute("fill"), "currentColor")
+  assert.equal(solid[0].getAttribute("stroke"), "none", "a stroke on the filled glyph closes its eyes")
 })
 
 check("every glyph fills its outline and strokes in currentColor, at its rung's width", () => {
@@ -1019,21 +1059,25 @@ check("a glyph is the same size in both weights", () => {
   }
 })
 
-// Toolbar optical parity: Ruler sits beside MessageSquare and Grid2x2 and must
-// carry the same ~18x18 optical square (Phil, 2026-12-05).
-check("Ruler matches its toolbar neighbours in optical size", () => {
+// Toolbar optical parity: Ruler and the avatar pointer sit beside
+// MessageSquare and Grid2x2 and must carry the same ~18x18 optical square
+// (Phil, 2026-12-05: a new glyph that looked smaller than its neighbours was
+// rejected).
+check("Ruler and the pointer match their toolbar neighbours in optical size", () => {
   const optical = (name) => {
     const ink = drawnInk(name, "outline")
     return Math.sqrt(ink.width * ink.height)
   }
-  const ruler = optical("Ruler")
-  for (const peer of ["MessageSquare", "Grid2x2", "PanelLeft"]) {
-    const ref = optical(peer)
-    const ratio = ruler / ref
-    assert.ok(
-      ratio >= 0.9 && ratio <= 1.1,
-      `Ruler optical size ${ruler.toFixed(2)} drifts from ${peer} (${ref.toFixed(2)}, ratio ${ratio.toFixed(2)})`
-    )
+  for (const name of ["Ruler", "Cursor"]) {
+    const own = optical(name)
+    for (const peer of ["MessageSquare", "Grid2x2", "PanelLeft"]) {
+      const ref = optical(peer)
+      const ratio = own / ref
+      assert.ok(
+        ratio >= 0.9 && ratio <= 1.1,
+        `${name} optical size ${own.toFixed(2)} drifts from ${peer} (${ref.toFixed(2)}, ratio ${ratio.toFixed(2)})`
+      )
+    }
   }
 })
 

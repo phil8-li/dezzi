@@ -134,6 +134,13 @@ export const launcherCss = `/* ---------- launcher ---------- */
  * and the same hand closes on the bar for the same reason.
  */
 .de-launcher--dragging { cursor: grabbing; }
+/*
+ * The avatar inside is decoration: the button takes every press. Its sleep
+ * breathes only while the disc is on screen; parked at the end of its exit
+ * (the rule below), the loop would run for nobody the whole session.
+ */
+.de-launcher-avatar { pointer-events: none; }
+html:not(.designlayer-chrome-hidden) .de-launcher .de-av-body { animation: none; }
 
 /*
  * It is not in the DOM only while the editor is up — it is in the DOM the whole
