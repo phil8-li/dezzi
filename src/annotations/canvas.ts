@@ -36,13 +36,20 @@ import {
   updateSettings,
 } from "./store"
 import { pinNote, restoreAfterReload, rewriteNote } from "./actions"
-import { clearComposerAfterImages, mountComposerAvatar, type ComposerAvatar } from "./composer-avatar"
+import {
+  clearComposerAfterImages,
+  mountComposerAvatar,
+  type ComposerAvatar,
+  type ComposerBox,
+  type ComposerEdges,
+} from "./composer-avatar"
 import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
 import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
 import { canSend, onSendChange, requestSend, sendSavedNote } from "./handover"
 import { onAgentRunChange } from "./agent-run"
 import { onHostBridgeChange } from "../shell/agent-host"
+import { onInsetsChange } from "../shell/insets"
 import { SHORTCUTS, historyAction, isMac, matchShortcut, shortcutText } from "../core/keymap"
 import { icon } from "../core/icons"
 import { cssPath, describeElement, outboxItems, outboxNumbers } from "./output"
@@ -744,6 +751,38 @@ export function installAnnotations(context: EditorContext): void {
   }
 
   /**
+   * The chrome that floats over the canvas while a composer is open, which the
+   * avatar on its corner keeps off: the toolbar, and an agent's options bar.
+   * Both draw over the overlay layer the after-image plays on, so they would
+   * cut it, and the avatar on the card would cover their buttons. Read per
+   * placement, as `bounds` is: the toolbar can be dragged, re-centres when a
+   * panel opens, and hides with the editor.
+   *
+   * Left out, because they cannot meet the avatar while a note is written:
+   * toasts and tooltips draw over the composer, so they cover it, never the
+   * reverse, and leave on their own; menus, the token popover and the app
+   * chooser close on the press that opens a composer; the launcher shows only
+   * while the editor is hidden. The panels and rulers are `bounds`.
+   */
+  const floatingChrome = (): ComposerBox[] => {
+    const boxes: ComposerBox[] = []
+    for (const node of document.querySelectorAll(".de-toolbar, .de-agent-options")) {
+      const style = getComputedStyle(node)
+      if (style.display === "none" || style.visibility === "hidden") continue
+      const { left, top, right, bottom, width, height } = node.getBoundingClientRect()
+      if (width && height) boxes.push({ left, top, right, bottom })
+    }
+    return boxes
+  }
+
+  /** The avatar's room: the card's edges, the lowest its foot goes as it grows, and the chrome to keep off. */
+  const composerRoom = (): ComposerEdges => ({
+    ...bounds(),
+    bottom: window.innerHeight - EDGE,
+    avoid: floatingChrome(),
+  })
+
+  /**
    * Anchored to what is being annotated, flipped above it when the popover
    * would run off the bottom. Measured after mount rather than estimated: the
    * stylesheet owns its size, and a Save button past the edge is a note that
@@ -854,6 +893,7 @@ export function installAnnotations(context: EditorContext): void {
     }
 
     let holdOpen: (() => void) | null = null
+    let stopReseat = (): void => {}
     const releaseHold = (): void => {
       holdOpen?.()
       holdOpen = null
@@ -863,6 +903,7 @@ export function installAnnotations(context: EditorContext): void {
     let saved = false
     const close = (): void => {
       releaseHold()
+      stopReseat()
       stopHint()
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
@@ -939,7 +980,7 @@ export function installAnnotations(context: EditorContext): void {
       grow()
       if (card) {
         settle(card)
-        face?.seat()
+        face?.follow()
       }
     })
 
@@ -1003,7 +1044,7 @@ export function installAnnotations(context: EditorContext): void {
     composer = card
     // Before the field takes focus: the avatar hears it, and glances at it
     // once it is seated on the card, inside the edges the card is held in.
-    const face: ComposerAvatar | null = mountComposerAvatar(card, text, bounds)
+    const face: ComposerAvatar | null = mountComposerAvatar(card, text, composerRoom)
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
     // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`
@@ -1022,6 +1063,27 @@ export function installAnnotations(context: EditorContext): void {
     text.focus({ preventScroll: true })
     position()
     face.seat(anchor)
+    /*
+     * A window resize moves the toolbar (it is centred and pinned to the
+     * foot), and a panel or the rulers move the canvas's edges: the seat is
+     * chosen again, once per frame at most, after the toolbar has re-placed
+     * itself on the same notice. Typing never gets here.
+     */
+    let reseatFrame = 0
+    const reseat = (): void => {
+      if (reseatFrame) return
+      reseatFrame = requestAnimationFrame(() => {
+        reseatFrame = 0
+        if (composer === card) face.seat()
+      })
+    }
+    window.addEventListener("resize", reseat)
+    const stopInsets = onInsetsChange(reseat)
+    stopReseat = () => {
+      cancelAnimationFrame(reseatFrame)
+      window.removeEventListener("resize", reseat)
+      stopInsets()
+    }
 
     // `pointerup` opens this card before the same gesture's `mouseup`/`click`
     // fires. With page clicks unblocked, clicking a `<label>` or button can
