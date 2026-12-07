@@ -22,9 +22,10 @@ export const PAYLOAD_FILES = [
   "package.json",
   "package-lock.json",
   "tsconfig.json",
-  // build.mjs imports these two; nothing else under tools/ is read at run time.
+  // build.mjs imports these three; nothing else under tools/ is read at run time.
   "tools/sonner-plugin.mjs",
   "tools/strip-css-comments.mjs",
+  "tools/strip-js-comments.mjs",
 ]
 
 export const PAYLOAD_DIRS = ["runtime", "server", "src", "desktop/mac"]
