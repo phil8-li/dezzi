@@ -50,14 +50,14 @@ export const MOMENTS = [
 
 /** What each emotion is, with the values the code sets (`POSES`, `avatarCss`, `AVATAR_ONE_SHOT` in src/core/avatar.ts). */
 const EMOTIONS = {
-  idle: { means: "Ready.", eyes: "Open. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it, a blink every 5.6s, the first one after 1.2s.", time: "No end.", loop: "The blink only, and only with data-blink." },
+  idle: { means: "Ready.", eyes: "Open. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it, a blink every 5.6s, the first one about 6.5s after the avatar appears.", time: "No end.", loop: "The blink only, and only with data-blink." },
   look: { means: "Attention.", eyes: "Open. The pupils turn toward a target: the pointer, a field or an element.", body: "At rest.", time: "The pupils move in 150ms on easeReveal.", loop: "No." },
   press: { means: "The person acts.", eyes: "Closed by the top lid in 110ms, with one flat ink stroke.", body: "Squash to 105% wide and 92% high in 80ms, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
-  think: { means: "DesignLayer works or waits.", eyes: "Open. The pupils look up and circle once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
+  think: { means: "DesignLayer works or waits.", eyes: "Open. The pupils look up and away, a little smaller, and circle there once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
   happy: { means: "It worked.", eyes: "Closed, with one ink arc that curves up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
   oops: { means: "It failed, or a surprise.", eyes: "Wide: eye scale 1.13, pupil scale 0.6, top lid 0.16, and a worry tilt of −11 degrees.", body: "A puff to 106%, then a shake of 3% to each side, in 500ms.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
-  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with one ink arc that curves down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes." },
-  greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks in 480ms, from 460ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
+  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with one ink arc that curves down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes. On the launcher it breathes two times, then it holds still." },
+  greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks from 460ms; the eyes are open again by 780ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
 }
 
 /**
