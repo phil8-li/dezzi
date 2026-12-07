@@ -8,7 +8,7 @@
  * names them by their rendered text is the cheapest thing that notices one
  * coming back.
  *
- * Usage: node designlayer/test/toolbar-cases.mjs
+ * Usage: node dezzi/test/toolbar-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -119,7 +119,7 @@ const openedWith = { left: editor.getState().layersOpen, inspector: editor.getSt
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   node.className = "de-toolbar"
   window.document.body.append(node)
   return node
@@ -833,7 +833,7 @@ check("clicking a toggle moves its own flag and only its own", () => {
 
 console.log("\nThe theme toggle")
 
-const THEME_KEY = "designlayer:theme"
+const THEME_KEY = "dezzi:theme"
 const documentTheme = () => window.document.documentElement.getAttribute("data-de-theme")
 
 /*
@@ -1147,9 +1147,9 @@ console.log("\nThe collapse")
 
 /** The hidden-state rules, which live in two stylesheets and must agree. */
 const barExit =
-  editor.toolbarCss.match(/html\.designlayer-chrome-hidden \.de-toolbar \{[^}]*\}/s)?.[0] ?? ""
+  editor.toolbarCss.match(/html\.dezzi-chrome-hidden \.de-toolbar \{[^}]*\}/s)?.[0] ?? ""
 const discArrive =
-  editor.launcherCss.match(/html\.designlayer-chrome-hidden \.de-launcher \{[\s\S]*?\n\}/)?.[0] ?? ""
+  editor.launcherCss.match(/html\.dezzi-chrome-hidden \.de-launcher \{[\s\S]*?\n\}/)?.[0] ?? ""
 /*
  * The bar's resting half of the same motion, and a SECOND `.de-toolbar` block
  * rather than four more lines in the geometry rule above it.
@@ -2093,7 +2093,7 @@ console.log("\nThe chooser")
 /**
  * A whole second toolbar, built against a prologue of our choosing.
  *
- * `core/config.ts` reads `__DESIGNLAYER_CONFIG__` ONCE at module load. That
+ * `core/config.ts` reads `__DEZZI_CONFIG__` ONCE at module load. That
  * is right for a page whose prologue cannot change its mind mid-session and
  * useless to a test that needs the bar built both ways, so each answer gets its
  * own module graph: the registry is keyed by the data: URL, so the bundles have
@@ -2107,7 +2107,7 @@ console.log("\nThe chooser")
  * objects, and `config.ts` reads the one the bundle actually runs on.
  */
 async function toolbarWith(chooserUrl, marker) {
-  globalThis.__DESIGNLAYER_CONFIG__ = chooserUrl === null ? undefined : { chooserUrl }
+  globalThis.__DEZZI_CONFIG__ = chooserUrl === null ? undefined : { chooserUrl }
   const lane = await build({
     stdin: {
       contents: `
@@ -2130,7 +2130,7 @@ async function toolbarWith(chooserUrl, marker) {
   const module = await import(
     `data:text/javascript;base64,${Buffer.from(lane.outputFiles[0].text).toString("base64")}`
   )
-  globalThis.__DESIGNLAYER_CONFIG__ = undefined
+  globalThis.__DEZZI_CONFIG__ = undefined
 
   const toasts = []
   const bar = slot()
@@ -2269,16 +2269,16 @@ check("a live chooser behind the session still buys the bar no way out", () => {
   assert.equal(chooser.bar.textContent.trim(), "", "the bar grew text where it draws glyphs")
 })
 
-// The launcher is the gate: `DESIGNLAYER_CHOOSER_URL` comes from a supervisor
+// The launcher is the gate: `DEZZI_CHOOSER_URL` comes from a supervisor
 // on this machine, and what it says ends up as an href in a page that can write
 // source. Loopback and http, or nothing at all.
 check("only a loopback http chooser survives the launcher", () => {
   assert.equal(
-    chooserUrlFromEnv({ DESIGNLAYER_CHOOSER_URL: "http://127.0.0.1:3455" }),
+    chooserUrlFromEnv({ DEZZI_CHOOSER_URL: "http://127.0.0.1:3455" }),
     "http://127.0.0.1:3455/"
   )
   assert.equal(
-    chooserUrlFromEnv({ DESIGNLAYER_CHOOSER_URL: "http://localhost:3455/" }),
+    chooserUrlFromEnv({ DEZZI_CHOOSER_URL: "http://localhost:3455/" }),
     "http://localhost:3455/"
   )
   for (const refused of [
@@ -2291,7 +2291,7 @@ check("only a loopback http chooser survives the launcher", () => {
     "not a url",
     "",
   ]) {
-    assert.equal(chooserUrlFromEnv({ DESIGNLAYER_CHOOSER_URL: refused }), null, refused)
+    assert.equal(chooserUrlFromEnv({ DEZZI_CHOOSER_URL: refused }), null, refused)
   }
   // Started any other way — `node cli.mjs 3000`, or `--dev` — there is no
   // chooser in existence and no default worth inventing.
@@ -2303,7 +2303,7 @@ check("the prelude carries the chooser through, and null when there is none", ()
   const payload = (runtime) => {
     const sandbox = { window: {} }
     vm.runInNewContext(browserPrelude(host, runtime), sandbox)
-    return sandbox.window.__DESIGNLAYER_CONFIG__
+    return sandbox.window.__DEZZI_CONFIG__
   }
   assert.equal(payload({ proxyPort: 4567 }).chooserUrl, null)
   assert.equal(
@@ -2926,7 +2926,7 @@ await moves("a saved corner restores the disc and never the bar", async () => {
   // Well inside the bounds on purpose. A corner saved outside them is pulled
   // back in, which is right and is covered elsewhere — it would just mask what
   // this case is actually asking, which is whether the corner was read at all.
-  window.localStorage.setItem("designlayer:launcher-position", JSON.stringify({ x: 120, y: 300 }))
+  window.localStorage.setItem("dezzi:launcher-position", JSON.stringify({ x: 120, y: 300 }))
   const restored = editor.createLauncher(() => {})
   window.document.body.append(restored.element)
   restored.element.getBoundingClientRect = rectOf(0, 0, 44, 44)
@@ -2940,7 +2940,7 @@ await moves("a saved corner restores the disc and never the bar", async () => {
   assert.deepEqual([bar.style.left, bar.style.top], before, "a saved corner moved the bar as well")
 
   restored.destroy()
-  window.localStorage.removeItem("designlayer:launcher-position")
+  window.localStorage.removeItem("dezzi:launcher-position")
   await frame()
 })
 
@@ -2985,7 +2985,7 @@ await moves("a cancelled drag of the disc does not swallow the next keyboard pre
   assert.equal(opened, 1, "the click at the end of a drag opened the editor")
 
   launcher.destroy()
-  window.localStorage.removeItem("designlayer:launcher-position")
+  window.localStorage.removeItem("dezzi:launcher-position")
   await frame()
 })
 

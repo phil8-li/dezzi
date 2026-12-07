@@ -380,7 +380,7 @@ export interface AnnotationSettings {
    */
   sendTarget: SendTarget | null
   /**
-   * What an agent DesignLayer starts may do without asking (`via: "run"`):
+   * What an agent Dezzi starts may do without asking (`via: "run"`):
    * read and edit files in the project (`edits`, the default), ask before
    * each step (`ask`), or anything (`all`). Read only while Send to is an
    * agent; the setting row shows only then.
@@ -429,7 +429,7 @@ type AnnotationScope = "app" | "editor"
 
 /**
  * Where a send goes: the chat the agent is in, one it starts for it, or an
- * agent DesignLayer starts itself (`agent:` and the catalog id, roadmap
+ * agent Dezzi starts itself (`agent:` and the catalog id, roadmap
  * phase 2).
  */
 export type SendTarget = "current" | "new" | `agent:${string}`

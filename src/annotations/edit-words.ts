@@ -608,7 +608,7 @@ function matchedTokenLine(
  *
  * It used to be said for every arbitrary value, whether the project had tokens
  * or not, and an agent told to look went looking: measured at 102 s against
- * 120 s on one send. Now it is said only when DesignLayer knows tokens on this
+ * 120 s on one send. Now it is said only when Dezzi knows tokens on this
  * axis, and it says where: the tokens that have this value when any do, else
  * the design system's name and how its tokens are written. `matchedOnly` is a
  * host the generic line already sent to its own styling: there only an equal

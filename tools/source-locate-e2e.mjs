@@ -3,7 +3,7 @@
  * Real-browser check that a note and an edit name the file and line their
  * element is written at, and the component whose JSX wrote it.
  *
- *   DESIGNLAYER_E2E_DEPS=/path/to/node_modules node tools/source-locate-e2e.mjs
+ *   DEZZI_E2E_DEPS=/path/to/node_modules node tools/source-locate-e2e.mjs
  *   ... --headed      # watch it
  *   ... --keep        # leave the temp host app on disk
  *   ... --out <dir>   # where the copied brief and the fiber probe are written (default .harness/source-locate-e2e)
@@ -17,7 +17,7 @@
  * written in <InvoiceCard>, and never tells the agent to edit <CardFrame>.
  *
  * Harness as tools/design-panel-e2e.mjs: a throwaway Vite + React host in
- * os.tmpdir() (node_modules borrowed by symlink from DESIGNLAYER_E2E_DEPS, so
+ * os.tmpdir() (node_modules borrowed by symlink from DEZZI_E2E_DEPS, so
  * the React version is whatever that folder holds; the tool prints it), Vite
  * and `cli.mjs` on free ports, and the editor under a temporary HOME of its
  * own, so no running editor and no real state folder is touched.
@@ -36,12 +36,12 @@ import { fileURLToPath } from "node:url"
 import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_modules/playwright/index.mjs"
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
+const DEPS = process.env.DEZZI_E2E_DEPS
 const args = process.argv.slice(2)
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
 const OUT = path.resolve(args.includes("--out") ? args[args.indexOf("--out") + 1] : path.join(ROOT, ".harness", "source-locate-e2e"))
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 const WAIT = 8000
 
 const children = []
@@ -167,7 +167,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
   host: { tailwind: true },
 }
@@ -243,13 +243,13 @@ async function probeFiber(page) {
 }
 
 async function main() {
-  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DESIGNLAYER_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
+  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DEZZI_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
   const reactVersion = JSON.parse(fs.readFileSync(path.join(DEPS, "react", "package.json"), "utf8")).version
   console.log(`React ${reactVersion} from ${DEPS}`)
   fs.mkdirSync(OUT, { recursive: true })
   const ports = { app: await freePort(), proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-locate-e2e-")))
-  homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-locate-home-"))
+  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-locate-e2e-")))
+  homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-locate-home-"))
   writeHost(tmpDir, ports)
   const targetLine = CARDS.split("\n").findIndex((line) => line.includes('id="target"')) + 1
 
@@ -260,11 +260,11 @@ async function main() {
   await waitHttp(`http://127.0.0.1:${ports.app}/`, vite, "vite")
   const cli = run(process.execPath,
     [path.join(ROOT, "cli.mjs"), String(ports.app),
-      "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+      "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
       "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"],
     { cwd: tmpDir, env })
   const url = `http://127.0.0.1:${ports.proxy}/`
-  await waitHttp(url, cli, "designlayer proxy")
+  await waitHttp(url, cli, "dezzi proxy")
 
   browser = await chromium.launch({ headless: !headed })
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage()

@@ -634,7 +634,7 @@ function seedPhase2(scene, target) {
  * A page to select in.
  *
  * Deliberately built with `document.createElement` rather than `el()`: `el()`
- * stamps `data-designlayer`, which is what every rule in `shellCss` is scoped
+ * stamps `data-dezzi`, which is what every rule in `shellCss` is scoped
  * under, so a fixture built with it would be styled as chrome and would also be
  * skipped by the editor's own hit filtering.
  *
@@ -917,7 +917,7 @@ async function holdRulers(stage, panel, card) {
   ]
   // A page of its own, whose list the rulers read when they next paint.
   window.history.pushState(null, "", "#/rulers")
-  window.localStorage.setItem(`designlayer:guides:${routeOf(window.location)}`, JSON.stringify(guides))
+  window.localStorage.setItem(`dezzi:guides:${routeOf(window.location)}`, JSON.stringify(guides))
   window.dispatchEvent(new Event("resize"))
   await pause()
   const top = document.querySelectorAll(".de-rulers canvas.de-ruler")[0]
@@ -940,7 +940,7 @@ export function mount(options = {}) {
   const theme = options.theme === "light" ? "light" : "dark"
 
   const style = document.createElement("style")
-  style.id = "designlayer-harness-style"
+  style.id = "dezzi-harness-style"
   style.textContent = shellCss
   document.head.append(style)
 
@@ -982,8 +982,8 @@ export function mount(options = {}) {
       options.scene === "color-popover-field" ? "#2f56c4"
       : options.scene === "color-popover-oklch" ? "oklch(0.62 0.21 259.8)"
       : "var(--hx-brand-primary)"
-    if (options.scene === "color-popover-grid") localStorage.setItem("designlayer:color-token-view", "grid")
-    else localStorage.removeItem("designlayer:color-token-view")
+    if (options.scene === "color-popover-grid") localStorage.setItem("dezzi:color-token-view", "grid")
+    else localStorage.removeItem("dezzi:color-token-view")
   }
   /*
    * `pad-spread`: the card spreads its two children (Auto spacing) on its
@@ -1140,7 +1140,7 @@ export function mount(options = {}) {
   if (pinBoard && options.scene === "pins-composer") {
     // An agent attached, so a send can go and the composer shows its hint.
     noteMcpAgent()
-    window.dispatchEvent(new CustomEvent("designlayer:annotation-compose", { detail: { element: pinBoard.pages.light.lede } }))
+    window.dispatchEvent(new CustomEvent("dezzi:annotation-compose", { detail: { element: pinBoard.pages.light.lede } }))
     const field = document.querySelector(".de-ann-composer-text")
     if (field) field.value = "Say who it is for: “Free for up to 3 people.”"
   }
@@ -1205,7 +1205,7 @@ export function mount(options = {}) {
     accentId = id
     applyEditorAccent(id)
     const value = document.documentElement.getAttribute("data-de-accent")
-    for (const node of document.querySelectorAll("[data-designlayer][data-de-theme]")) {
+    for (const node of document.querySelectorAll("[data-dezzi][data-de-theme]")) {
       if (value) node.setAttribute("data-de-accent", value)
       else node.removeAttribute("data-de-accent")
     }

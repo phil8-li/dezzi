@@ -2794,7 +2794,7 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
           renderSignIns()
         })
         .catch((error: unknown) => {
-          console.warn("[designlayer] could not list the library sign-ins", error)
+          console.warn("[dezzi] could not list the library sign-ins", error)
         })
 
       /*

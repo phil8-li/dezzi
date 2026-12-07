@@ -36,7 +36,7 @@ const readiness = await import(
 assert.equal((readiness.findHostClaim() !== null), false)
 
 const editorRoot = document.createElement("div")
-editorRoot.setAttribute("data-designlayer", "")
+editorRoot.setAttribute("data-dezzi", "")
 Object.defineProperty(editorRoot, "__reactFiber$editor", { value: {} })
 document.body.prepend(editorRoot)
 assert.equal((readiness.findHostClaim() !== null), false)
@@ -157,7 +157,7 @@ assert.equal(
  * the host is read from the config when the module loads.
  */
 {
-  globalThis.__DESIGNLAYER_CONFIG__ = { host: { framework: "html" } }
+  globalThis.__DEZZI_CONFIG__ = { host: { framework: "html" } }
   const page = new JSDOM("<!doctype html><html><body><main><h1>Static</h1></main></body></html>", {
     pretendToBeVisual: true,
   }).window
@@ -175,7 +175,7 @@ assert.equal(
   ])
   assert.equal(mounted, true, "a plain HTML page waited for a framework that never claims it")
   assert.equal(frames, 0, "a plain HTML page polled frames while it loaded")
-  delete globalThis.__DESIGNLAYER_CONFIG__
+  delete globalThis.__DEZZI_CONFIG__
 }
 
 console.log("14 passed, 0 failed")

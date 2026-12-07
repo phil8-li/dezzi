@@ -49,7 +49,7 @@ async function bundle() {
         window.__shots = {
           show(theme) {
             const style = document.createElement("style")
-            style.setAttribute("data-designlayer", "")
+            style.setAttribute("data-dezzi", "")
             style.textContent = shellCss
             document.head.append(style)
             document.documentElement.setAttribute("data-de-theme", theme)
@@ -88,7 +88,7 @@ function pageHtml(host, code) {
   #card h2 { margin: 0; font-size: 18px; } #card p { margin: 0; font-size: 15px; opacity: 0.75; }
 </style></head>
 <body><main><section id="card"><h2>Pro plan</h2><p>Plans scale with your team.</p><p>$24 a seat, billed yearly.</p></section></main>
-<script>window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://localhost:3000", name: "shots" } }</script>
+<script>window.__DEZZI_CONFIG__ = { apiBase: "/__dezzi", app: { url: "http://localhost:3000", name: "shots" } }</script>
 <script>${code}</script></body></html>`
 }
 

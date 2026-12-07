@@ -62,12 +62,12 @@
  *     gives the agent a mode that asks: an agent that names a mode that does
  *     not ask in the answer's chunk is told once more, then refused.
  *   - The agent's environment is the registry's `env` without `GIT_*` (which
- *     would point its git elsewhere), `DESIGNLAYER_*` (DesignLayer's own
+ *     would point its git elsewhere), `DEZZI_*` (Dezzi's own
  *     tokens), `CLAUDECODE`, and the parent CloudCode session's
  *     `CLOUDCODE_SERVER_*`, `CLOUDCODE_SESSION`, `CLOUDCODE_PID` and
  *     `CLOUDCODE_CONVERSATION_ID`. Its `PATH` (and `Path`) keeps only the
  *     entries the catalog may search (`isSearchableDir`): no empty or
- *     relative entry, none with a `node_modules` segment. `npx designlayer`
+ *     relative entry, none with a `node_modules` segment. `npx dezzi`
  *     puts `<project>/node_modules/.bin` first, and the agent's own
  *     `#!/usr/bin/env node` line, and every tool it starts by name, would
  *     resolve there before the real one. Runs and the check both start
@@ -214,7 +214,7 @@ const PROTECTED_NAME = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|
 const CONFIG_NAME = /\.config(\.|$)/i
 const DOT_NAME = /^\.\S*$/
 const AUTO_MODE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
-const PRIVATE_ENV = /^(GIT_|DESIGNLAYER_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSION$|PID$|CONVERSATION_ID$)/
+const PRIVATE_ENV = /^(GIT_|DEZZI_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSION$|PID$|CONVERSATION_ID$)/
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 /** Checks (probe) that may run at once; each starts a whole agent. */
 const MAX_PROBES = 2
@@ -371,7 +371,7 @@ export function failureSentence(failure, agent, stage = "turn", { timeoutMs = nu
     case "timeout":
       return timeoutMs ? `${name} did not answer in ${duration(timeoutMs)}.` : `${name} did not answer in time.`
     case "protocol":
-      return `${name} speaks a different version of the agent protocol than DesignLayer.`
+      return `${name} speaks a different version of the agent protocol than Dezzi.`
     case "rpc-error":
       return `${name} reported an error: ${firstLine(failure.message) || "no details"}.`
     case "closed":
@@ -466,7 +466,7 @@ export function isInsideRoot(root, file) {
 }
 
 /**
- * The agent's environment: the registry's, without what belongs to DesignLayer
+ * The agent's environment: the registry's, without what belongs to Dezzi
  * or its parent, and with no `PATH` entry a project could plant (see Rules).
  */
 export function agentEnv(env) {
@@ -1050,7 +1050,7 @@ export function createAgentRuns({
     const current = modeOf(entry, entry.currentModeId)
     if (!isAutoMode(current)) return { ok: true }
     const target = available.find((mode) => mode.id === "default" && !isAutoMode(mode)) ?? available.find((mode) => !isAutoMode(mode))
-    const refusal = `${agent.name} is set to make changes without asking and offers no mode that asks first, so DesignLayer did not start the run.`
+    const refusal = `${agent.name} is set to make changes without asking and offers no mode that asks first, so Dezzi did not start the run.`
     if (!target) return { ok: false, message: refusal, detail: `Current mode: ${current.id}` }
     // The agent's own word about its mode can share the answer's chunk, and
     // which of the two is the newer one is not known here. An agent that
@@ -1067,7 +1067,7 @@ export function createAgentRuns({
         return { ok: true }
       }
     }
-    return { ok: false, message: `${agent.name} did not stay in a mode that asks before it makes changes, so DesignLayer did not start the run.`, detail: `After session/set_mode it named mode ${entry.modeSaid}` }
+    return { ok: false, message: `${agent.name} did not stay in a mode that asks before it makes changes, so Dezzi did not start the run.`, detail: `After session/set_mode it named mode ${entry.modeSaid}` }
   }
 
   // ── Running ──────────────────────────────────────────────────────────────
@@ -1082,7 +1082,7 @@ export function createAgentRuns({
 
   function stopMessage(cause, run) {
     if (cause === "timeout") return `Stopped after ${duration(maxDurationMs)}, the longest one run may take.`
-    if (cause === "closing") return "Stopped because DesignLayer is closing."
+    if (cause === "closing") return "Stopped because Dezzi is closing."
     if (cause === "silent") return `Stopped: ${run.agentName} said nothing for ${duration(silenceMs)}.`
     if (cause === "mode") return `Stopped: ${run.agentName} switched to a mode that makes changes without asking.`
     return "Stopped."
@@ -1129,7 +1129,7 @@ export function createAgentRuns({
     // a repo could ship its own `cloudcode` on a PATH entry that reaches it.
     // A fixed table (`agents`, tests) names its own commands and is trusted.
     if (!agents && isInsideFolder(run.projectRoot, agent.path)) {
-      finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so DesignLayer did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
+      finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so Dezzi did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
 
@@ -1301,7 +1301,7 @@ export function createAgentRuns({
 
   async function runProbe(agentId, timeoutMs) {
     const agent = agentRow(agentId)
-    if (!agent) return { ok: false, reason: "unknown", message: "DesignLayer does not know that agent." }
+    if (!agent) return { ok: false, reason: "unknown", message: "Dezzi does not know that agent." }
     if (!agent.installed) return { ok: false, reason: "missing-binary", message: sentenceFor({ reason: "missing-binary" }, agent, "check") }
     await takeProbeSlot()
     let record = null
@@ -1309,7 +1309,7 @@ export function createAgentRuns({
       if (closed) return { ok: false, reason: "closed", message: sentenceFor({ reason: "closed" }, agent, "check") }
       // Not a project and not the home folder: an agent reads settings and
       // instructions from where it starts, and a check must read none.
-      record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-check-")) }
+      record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-check-")) }
       probing.add(record)
       const holder = record
       record.client = createAcpClient({
@@ -1617,7 +1617,7 @@ export function createAgentRuns({
 
     /** The check behind Connect; see "The check (probe)" at the top of this file. */
     probe(agentId, { timeoutMs = probeTimeoutMs } = {}) {
-      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "DesignLayer is closing, so the agent was not checked." })
+      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
       const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
       const key = String(agentId)
       let running = probes.get(key)

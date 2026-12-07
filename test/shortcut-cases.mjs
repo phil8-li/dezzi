@@ -18,7 +18,7 @@
  *     right; the wire from a key press to a mode change runs through a registry
  *     and a capture listener, and that is the half that rots.
  *
- * Usage: node designlayer/test/shortcut-cases.mjs
+ * Usage: node dezzi/test/shortcut-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -95,7 +95,7 @@ for (const key of [
  * nothing reads it.
  */
 const DESK = "http://localhost:3454"
-globalThis.__DESIGNLAYER_CONFIG__ = { deskUrl: DESK }
+globalThis.__DEZZI_CONFIG__ = { deskUrl: DESK }
 // The notes lane polls its change states; there is no server in this harness.
 globalThis.fetch = async () => {
   throw new Error("no server in this harness")
@@ -135,7 +135,7 @@ const { SHORTCUTS, chordLabel, matchShortcut, shortcutFor } = keymap
 // The attribute the editor marks its own chrome with, and the one a companion
 // declares its shadow host under. Spelled here rather than imported so a rename
 // of it is caught by this suite rather than silently agreed with.
-const CHROME_ATTR = "data-designlayer"
+const CHROME_ATTR = "data-dezzi"
 
 /** A chord, spelled as the event a browser would dispatch for it. */
 function press(chord, target = window.document.getElementById("cta")) {
@@ -471,7 +471,7 @@ const bridge = {
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -1378,7 +1378,7 @@ check("no hold while a primary button is held on the chrome: a toolbar drag or a
 check("Space on the row a mouse-opened chrome menu focused chooses the row, not a hold", () => {
   context.setMode("inspecting")
   const menu = window.document.createElement("div")
-  menu.setAttribute("data-designlayer", "")
+  menu.setAttribute("data-dezzi", "")
   menu.setAttribute("role", "menu")
   const row = window.document.createElement("button")
   row.setAttribute("role", "menuitem")

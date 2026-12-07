@@ -9,7 +9,7 @@
  * selection in place. Edits themselves are notes: the last cases pin that the
  * editor sends the vendor nothing while they happen.
  *
- * Usage: node designlayer/test/source-resolution-cases.mjs
+ * Usage: node dezzi/test/source-resolution-cases.mjs
  */
 import assert from "node:assert/strict"
 import fs from "node:fs"

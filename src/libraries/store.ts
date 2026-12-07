@@ -173,8 +173,8 @@ function challengeOf(value: unknown): LibraryChallenge | null {
  * THE ONE SERVER SENTENCE A DESIGNER MUST NEVER BE SHOWN, and what to say
  * instead.
  *
- * `routes.mjs` answers an unknown path with "No designlayer route for POST
- * /__designlayer/…". That is the correct thing to tell a developer and the
+ * `routes.mjs` answers an unknown path with "No dezzi route for POST
+ * /__dezzi/…". That is the correct thing to tell a developer and the
  * worst thing to tell the person this editor is for: it names an internal
  * routing table, it reads like a crash, and it gives no action.
  *
@@ -193,10 +193,10 @@ function challengeOf(value: unknown): LibraryChallenge | null {
  * not know.
  */
 const STALE_SERVER =
-  "This needs a restart. Restart designlayer in your terminal, then try again."
+  "This needs a restart. Restart dezzi in your terminal, then try again."
 
 function isStaleServer(message: string): boolean {
-  return /^No designlayer route for /i.test(message)
+  return /^No dezzi route for /i.test(message)
 }
 
 /**
@@ -249,7 +249,7 @@ async function failure(response: Response): Promise<Error> {
     // A body that is not JSON has nothing in it a person can act on.
   }
   if (isStaleServer(stated)) return new Error(STALE_SERVER)
-  const said = stated || `The designlayer server answered ${response.status}. Check its terminal, then try again.`
+  const said = stated || `The dezzi server answered ${response.status}. Check its terminal, then try again.`
   return challenge ? new LibraryAuthError(said, challenge) : new Error(said)
 }
 
@@ -323,7 +323,7 @@ export function loadLibraries(apiBase: string): Promise<Library[]> {
     })
     .catch((error: unknown) => {
       if (!current()) return cache
-      console.warn("[designlayer] could not load the added libraries", error)
+      console.warn("[dezzi] could not load the added libraries", error)
       // Not cached: `failed` is a state the next `loadLibraries` leaves, so the
       // next surface to ask gets a real request rather than this empty answer.
       inFlight = null
@@ -718,7 +718,7 @@ function fetchGlyphs(apiBase: string, library: Library): Promise<IconVariant[] |
       }))
     )
     .catch((error: unknown) => {
-      console.warn(`[designlayer] could not load ${library.name}'s icons`, error)
+      console.warn(`[dezzi] could not load ${library.name}'s icons`, error)
       return null
     })
 }

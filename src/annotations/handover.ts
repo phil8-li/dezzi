@@ -42,7 +42,7 @@
  * take is not handed to the queue behind the designer's back: the chat may
  * have it after all, and an agent would then do the work twice.
  *
- * ## A third way: DesignLayer starts the agent (roadmap phase 2)
+ * ## A third way: Dezzi starts the agent (roadmap phase 2)
  *
  * With **Send to** set to an installed agent (`agent:cloudcode`), the send
  * asks the editor to start that agent for it (`via: "run"`). Nothing goes on
@@ -93,9 +93,9 @@ export function sessionPrompt(brief: string): string {
  * `/goal` means something in one harness and is noise in the rest.
  */
 export function chatPrompt(brief: string, resolveNote: string | null = null): string {
-  const message = `Make these changes from DesignLayer:\n\n${brief}`
+  const message = `Make these changes from Dezzi:\n\n${brief}`
   // The server's own words, after a rule, so the agent in the chat can tell
-  // DesignLayer it is done and the row can say so.
+  // Dezzi it is done and the row can say so.
   return resolveNote ? `${message}\n\n---\n\n${resolveNote}` : message
 }
 
@@ -103,7 +103,7 @@ export function chatPrompt(brief: string, resolveNote: string | null = null): st
  * What the next brief carries: every item the agent has not answered. An
  * unsent item, and (marked "Sent before") one still sent or working. An item
  * that is done or rejected stays on the list as a receipt and is left out,
- * and so is one a run DesignLayer started is still on: that run answers it.
+ * and so is one a run Dezzi started is still on: that run answers it.
  */
 export function briefItems(items: OutboxItem[] = outboxItems()): OutboxItem[] {
   return items.filter((item) => !rowSettled(item) && !rowInLiveRun(item))
@@ -121,7 +121,7 @@ export function targetAgent(target: SendTarget): string | null {
 
 /**
  * Where the next send goes: the chat the agent is in, a new one, or an
- * installed agent DesignLayer starts.
+ * installed agent Dezzi starts.
  *
  * The designer's pick when there is one, and an agent pick only while that
  * agent is installed (before the first answer about installed agents, the
@@ -282,7 +282,7 @@ export function unsentCount(items: OutboxItem[] = outboxItems()): number {
  * page load (latched in `agent-run.ts`: one that drops off is still
  * configured, and the queue holds a send until it comes back), the agent
  * whose panel this editor is in (the send goes into its chat, or says to
- * paste it there), or an installed agent the target names, which DesignLayer
+ * paste it there), or an installed agent the target names, which Dezzi
  * starts itself.
  */
 export function sendReachable(): boolean {
@@ -336,7 +336,7 @@ let toldNoAgent = false
 /**
  * A send asked for by a key or another surface rather than by the button:
  * ⌘↵ (`notes.send`), the composer's ⌘↵ after it saved its note, a toast's
- * **Send** (`designlayer:send-request`). It sends exactly as the button does
+ * **Send** (`dezzi:send-request`). It sends exactly as the button does
  * (`sendNow`); what it adds is words for a press the button could not have
  * taken, because a disabled or absent button explains itself and a key does
  * not.
@@ -402,7 +402,7 @@ function moveSend(next: SendState): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] send listener failed", error)
+      console.warn("[dezzi] send listener failed", error)
     }
   }
 }
@@ -496,7 +496,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
 
   const request: AgentRequest = {
     // The outbox IS the request; this line is the subject, not the ask.
-    prompt: `${outboxSummary(items)} from DesignLayer`,
+    prompt: `${outboxSummary(items)} from Dezzi`,
     brief,
     origin: "prompts",
     files: filesInOutbox(items),
@@ -513,7 +513,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   const agentId = targetAgent(target)
   if (agentId) {
     /*
-     * DesignLayer starts the agent. No clipboard: the agent reads the brief
+     * Dezzi starts the agent. No clipboard: the agent reads the brief
      * from the request, and there is no chat to paste into. The server's own
      * sentence is the receipt, whatever it is.
      */
@@ -533,7 +533,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
       // An answer that is ok but not a start came from a server that does
       // not know `via: "run"`: it queued the brief, and no agent was started.
       const reason = response.ok
-        ? "This editor can’t start an agent yet. The brief is saved to the handoff file. Update DesignLayer, then send again."
+        ? "This editor can’t start an agent yet. The brief is saved to the handoff file. Update Dezzi, then send again."
         : response.message
       toast(reason, "error")
       moveSend({ kind: "failed", reason })

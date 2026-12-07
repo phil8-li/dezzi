@@ -181,7 +181,7 @@ export const canvasCss = `/* ---------- canvas chrome ---------- */
  * Scoped to the hidden class rather than carried on a class the painter writes,
  * because the painter does not know WHY it is standing down and should not have
  * to: \`hideAll()\` in \`canvas/selection.ts\` is the same call for both reasons.
- * The stylesheet already knows, because \`html.designlayer-chrome-hidden\` is
+ * The stylesheet already knows, because \`html.dezzi-chrome-hidden\` is
  * the one state in which a surface is going somewhere.
  *
  * INTERACTIVE MODE IS DELIBERATELY NOT IN THIS SELECTOR. Nothing slides then —
@@ -204,8 +204,8 @@ export const canvasCss = `/* ---------- canvas chrome ---------- */
  * being hidden, so a slower exit there would only leave a measurement hanging
  * over an app that no longer has an editor on it.
  */
-html.designlayer-chrome-hidden .de-outline,
-html.designlayer-chrome-hidden .de-handle-hit {
+html.dezzi-chrome-hidden .de-outline,
+html.dezzi-chrome-hidden .de-handle-hit {
   transition:
     opacity ${t.duration.resize} ${t.ease} ${STAND_DOWN_DELAY},
     display ${t.duration.resize} ${t.ease} ${STAND_DOWN_DELAY} allow-discrete;

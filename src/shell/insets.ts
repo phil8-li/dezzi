@@ -62,7 +62,7 @@ export function readInset(name: string): number {
  * so a reload makes the room before the app's first frame, and written by
  * `rulers.ts`.
  */
-export const RULERS_PREF = "designlayer:rulers"
+export const RULERS_PREF = "dezzi:rulers"
 
 /** What the chrome is holding right now, in the app's own pixels. */
 export function appInsets(): { left: number; right: number; top: number } {

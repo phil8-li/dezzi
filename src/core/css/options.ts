@@ -394,7 +394,7 @@ export const optionsCss = `/* ---------- options / variants ---------- */
  * \`filter: invert(1)\` was unconditional: it turned Chrome's dark ✕ white, which
  * is right on the dark chrome and wrong on paper, where it produced a white
  * glyph on a white field. \`css/base.ts\` declares \`color-scheme\` per theme on
- * \`[data-designlayer]\` now, so the agent draws the correct ✕ for the theme
+ * \`[data-dezzi]\` now, so the agent draws the correct ✕ for the theme
  * that is actually up and this correction has nothing left to correct. Only the
  * opacity stays — that is a decision about prominence, not about colour.
  */

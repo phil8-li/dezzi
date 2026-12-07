@@ -140,7 +140,7 @@ export async function navigateLive(path: string, input: NavigateEnv): Promise<Na
       win.location.hash = target.slice(cut)
       if (await pageChanged(env, before)) return settle(env, "hash")
     } catch (error) {
-      console.warn("[designlayer]", error)
+      console.warn("[dezzi]", error)
     }
     // The fragment moved and nothing routed it: load the document for real.
     if (typeof win.location.reload === "function") win.location.reload()
@@ -153,11 +153,11 @@ export async function navigateLive(path: string, input: NavigateEnv): Promise<Na
     try {
       const result = push.call(win.next!.router, path)
       if (result && typeof (result as Promise<unknown>).catch === "function") {
-        ;(result as Promise<unknown>).catch((error) => console.warn("[designlayer]", error))
+        ;(result as Promise<unknown>).catch((error) => console.warn("[dezzi]", error))
       }
       if (await arrived(env, path)) return settle(env, "router")
     } catch (error) {
-      console.warn("[designlayer]", error)
+      console.warn("[dezzi]", error)
     }
     // A router that did not arrive is not given a popstate on top: two routers'
     // worth of navigation racing is worse than one reload.
@@ -173,7 +173,7 @@ export async function navigateLive(path: string, input: NavigateEnv): Promise<Na
       win.dispatchEvent(new Popstate("popstate", { state: null }))
       if (await pageChanged(env, before)) return settle(env, "popstate")
     } catch (error) {
-      console.warn("[designlayer]", error)
+      console.warn("[dezzi]", error)
     }
   }
 

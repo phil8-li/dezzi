@@ -188,7 +188,7 @@ const bridge = {
 }
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -511,10 +511,10 @@ await check("a pass files one note per selected layer and toasts once, with Send
   assert.equal(toastActions[0].label, "Send")
   const sent = []
   const listen = (event) => sent.push(event.type)
-  window.addEventListener("designlayer:send-request", listen)
+  window.addEventListener("dezzi:send-request", listen)
   toastActions[0].onClick()
-  window.removeEventListener("designlayer:send-request", listen)
-  assert.deepEqual(sent, ["designlayer:send-request"])
+  window.removeEventListener("dezzi:send-request", listen)
+  assert.deepEqual(sent, ["dezzi:send-request"])
   lib.clearAnnotations()
 })
 
@@ -526,9 +526,9 @@ await check("Add a note… asks the composer to open on the layer", () => {
   itemNamed("Ask agent").click()
   const asked = []
   const listen = (event) => asked.push(event.detail.element)
-  window.addEventListener("designlayer:annotation-compose", listen)
+  window.addEventListener("dezzi:annotation-compose", listen)
   askRow("Add a note…").click()
-  window.removeEventListener("designlayer:annotation-compose", listen)
+  window.removeEventListener("dezzi:annotation-compose", listen)
   assert.deepEqual(asked, [$("buyA")])
   assert.equal(lib.annotations().length, 0, "the composer files the note, not the menu")
   assert.equal(menu().style.display, "none")

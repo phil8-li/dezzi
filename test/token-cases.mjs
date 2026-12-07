@@ -125,8 +125,8 @@ function themeBlock(selector) {
   return declarations
 }
 
-const DARK_BLOCK = themeBlock('\\[data-designlayer\\]\\[data-de-theme="dark"\\]')
-const LIGHT_BLOCK = themeBlock('\\[data-designlayer\\]\\[data-de-theme="light"\\]')
+const DARK_BLOCK = themeBlock('\\[data-dezzi\\]\\[data-de-theme="dark"\\]')
+const LIGHT_BLOCK = themeBlock('\\[data-dezzi\\]\\[data-de-theme="light"\\]')
 
 check("every colour role is a reference, so one stylesheet can carry two themes", () => {
   const roles = Object.entries(chrome.tokens.color)
@@ -313,7 +313,7 @@ check("the dark block still carries the contrast-tuned values it shipped with", 
  * Where the palette is declared, which is the half of this that a selector
  * typo silently breaks.
  *
- * `:root` and not `[data-designlayer]`: that attribute is on every element
+ * `:root` and not `[data-dezzi]`: that attribute is on every element
  * the chrome builds, so declaring the palette on it re-declares it on every
  * descendant and a theme flipped on the root would reach nothing inside it.
  * `:root` is also the only ancestor shared by the four roots this package
@@ -328,7 +328,7 @@ check("the palette is declared where every chrome root can inherit it", () => {
   // this case is about is the SELECTOR the values are declared on, so it looks
   // for the block rather than for the first line of the file.
   assert.match(chrome.paletteCss, /^\/\* -+ palette -+ \*\//)
-  assert.match(chrome.paletteCss, /\n:root,\n\[data-designlayer\]\[data-de-theme="dark"\]/)
+  assert.match(chrome.paletteCss, /\n:root,\n\[data-dezzi\]\[data-de-theme="dark"\]/)
   assert.match(chrome.paletteCss, /\n:root\[data-de-theme="light"\],\n/)
   // Dark first and unconditional, so a document that never gets the attribute
   // written — storage blocked, boot threw — is still the editor as it shipped.
@@ -582,7 +582,7 @@ check("a value that changes in place does not shift the row it sits in", () => {
 
   assert.deepEqual(
     declaring,
-    ["[data-designlayer]"],
+    ["[data-dezzi]"],
     "tabular figures belong once on the chrome root — see the argument in css/base.ts"
   )
 
@@ -623,7 +623,7 @@ check("macOS font smoothing is declared as a pair, once, at the root", () => {
   assert.match(webkit[0][3], /-webkit-font-smoothing:\s*antialiased/)
   assert.match(moz[0][3], /-moz-osx-font-smoothing:\s*grayscale/)
   assert.equal(selectorOf(webkit[0]), selectorOf(moz[0]), "the pair is split across two selectors")
-  assert.equal(selectorOf(webkit[0]), "[data-designlayer]", "smoothing belongs on the chrome root")
+  assert.equal(selectorOf(webkit[0]), "[data-dezzi]", "smoothing belongs on the chrome root")
 })
 
 /*
@@ -934,7 +934,7 @@ check("a semantic fill carries ink that flips with the theme, and clears the flo
 check("the chrome's corners are squircles, and its circles are left alone", () => {
   assert.match(
     chrome.shellCss,
-    /:where\(\[data-designlayer\], \[data-designlayer\] \*\)[\s\S]{0,160}?corner-shape:\s*superellipse\(2\)/,
+    /:where\(\[data-dezzi\], \[data-dezzi\] \*\)[\s\S]{0,160}?corner-shape:\s*superellipse\(2\)/,
     "no chrome-wide `corner-shape` — every corner falls back to a circular arc"
   )
   const optOut = chrome.shellCss.match(/([^{}]*)\{\s*corner-shape:\s*round;\s*\}/)
@@ -1098,7 +1098,7 @@ check("the browser prelude carries the catalog but no server filesystem paths", 
   assert.equal(prelude.includes(path.basename(workspace.designSystem.manifest)), false)
   assert.equal(prelude.includes("src/app/globals.css"), false)
 
-  const browserConfig = browserSandbox.window.__DESIGNLAYER_CONFIG__
+  const browserConfig = browserSandbox.window.__DEZZI_CONFIG__
   assert.equal(browserConfig.designSystem.colors.length, 63)
   assert.equal(browserConfig.designSystem.breakpoints.length, 5)
   assert.equal("manifest" in browserConfig.designSystem, false)
@@ -1127,7 +1127,7 @@ check("CSS and Tailwind aliases resolve to the canonical token", () => {
   })
 })
 
-globalThis.__DESIGNLAYER_CONFIG__ = browserSandbox.window.__DESIGNLAYER_CONFIG__
+globalThis.__DEZZI_CONFIG__ = browserSandbox.window.__DEZZI_CONFIG__
 const helpers = await loadEditorHelpers()
 
 console.log("\nAuthored and computed token matching")
@@ -1588,11 +1588,11 @@ async function withInspector(markup, run) {
   }
 
   const right = window.document.createElement("aside")
-  right.setAttribute("data-designlayer", "")
+  right.setAttribute("data-dezzi", "")
   window.document.body.append(right)
   const slot = () => {
     const node = window.document.createElement("div")
-    node.setAttribute("data-designlayer", "")
+    node.setAttribute("data-dezzi", "")
     window.document.body.append(node)
     return node
   }

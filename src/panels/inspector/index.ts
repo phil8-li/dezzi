@@ -688,7 +688,7 @@ export function installInspector(editor: EditorContext): void {
       try {
         node = section(PRIMARY_ONLY.has(section) ? context : shared)
       } catch (error) {
-        console.warn("[designlayer] inspector section failed", error)
+        console.warn("[dezzi] inspector section failed", error)
       }
       if (node) {
         built.push(node)
@@ -729,7 +729,7 @@ export function installInspector(editor: EditorContext): void {
       try {
         node = section(context)
       } catch (error) {
-        console.warn("[designlayer] inspector section failed", error)
+        console.warn("[dezzi] inspector section failed", error)
       }
       if (old) {
         if (node) old.replaceWith(node)

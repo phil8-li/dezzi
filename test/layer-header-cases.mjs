@@ -286,9 +286,9 @@ await check("a pass files the pass's prompt as a note and toasts with Send", () 
   assert.equal(toasts[0].action.label, "Send")
   const sent = []
   const listen = () => sent.push(true)
-  window.addEventListener("designlayer:send-request", listen)
+  window.addEventListener("dezzi:send-request", listen)
   toasts[0].action.onClick()
-  window.removeEventListener("designlayer:send-request", listen)
+  window.removeEventListener("dezzi:send-request", listen)
   assert.equal(sent.length, 1, "Send asks the Changes tab to send")
   lib.clearAnnotations()
 })
@@ -314,9 +314,9 @@ await check("Add a note… asks the composer to open on the selection", () => {
   button(header(context), "Ask agent").click()
   const asked = []
   const listen = (event) => asked.push(event.detail.element)
-  window.addEventListener("designlayer:annotation-compose", listen)
+  window.addEventListener("dezzi:annotation-compose", listen)
   askRowNamed("Add a note…").click()
-  window.removeEventListener("designlayer:annotation-compose", listen)
+  window.removeEventListener("dezzi:annotation-compose", listen)
   assert.deepEqual(asked, [element])
   assert.equal(lib.annotations().length, 0)
 })
@@ -345,7 +345,7 @@ await check("Ask agent's menu takes the arrow keys and Escape like More actions"
  */
 const canvasSlot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   return node
 }
 // jsdom lays nothing out; the canvas hit-tests every press it sees, and the

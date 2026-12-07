@@ -1,4 +1,4 @@
-# Using DesignLayer
+# Using Dezzi
 
 ## Requirements
 
@@ -35,12 +35,12 @@ dependency; its prepare script builds the browser bundle on install.
    needs them), then add it to your app:
 
    ```sh
-   git clone https://github.com/phil8-li/design-layer.git
-   cd design-layer && npm install && cd ..
-   cd your-app && npm i -D ../design-layer
+   git clone https://github.com/phil8-li/dezzi.git
+   cd dezzi && npm install && cd ..
+   cd your-app && npm i -D ../dezzi
    ```
 
-   To try it without touching your app, run `npx designlayer` inside the
+   To try it without touching your app, run `npx dezzi` inside the
    checkout and pick your app on the start screen.
 
    To hand off one immutable artifact instead, run `npm pack` in this package
@@ -52,8 +52,8 @@ dependency; its prepare script builds the browser bundle on install.
    ```json
    {
      "scripts": {
-       "design": "designlayer --dev --open 3000",
-       "verify:designlayer": "designlayer --verify"
+       "design": "dezzi --dev --open 3000",
+       "verify:dezzi": "dezzi --verify"
      }
    }
    ```
@@ -73,12 +73,12 @@ dependency; its prepare script builds the browser bundle on install.
 4. Ignore the state directory:
 
    ```
-   .local/designlayer/
+   .local/dezzi/
    ```
 
 ## Updating
 
-DesignLayer checks GitHub for new commits on `main` a few seconds after the
+Dezzi checks GitHub for new commits on `main` a few seconds after the
 start screen opens, then every six hours. When it finds some, the start screen
 shows **Update available** with what changed, and the Mac app shows the same
 in its title bar. **Update and restart** brings this copy up to date, rebuilds
@@ -90,26 +90,26 @@ against, so send them first.
 From a terminal:
 
 ```sh
-npx designlayer --check-update   # say whether main has new commits
-npx designlayer --update         # update, then restart designlayer yourself
+npx dezzi --check-update   # say whether main has new commits
+npx dezzi --update         # update, then restart dezzi yourself
 ```
 
-What gets updated depends on how DesignLayer was installed:
+What gets updated depends on how Dezzi was installed:
 
 | Install | Update |
 | --- | --- |
-| A git clone (the README, the landing page, `npm i -D ../design-layer`) | Fast-forwards `main`, then runs `npm ci` if the lockfile changed, else the build. A failed build puts the clone back on the commit it was on. |
-| The Mac download (`Design-Layer-for-Mac.zip`) | Downloads that commit's archive from GitHub, installs and checks it beside the app, then swaps the folders. The running copy is untouched until the swap. |
+| A git clone (the README, the landing page, `npm i -D ../dezzi`) | Fast-forwards `main`, then runs `npm ci` if the lockfile changed, else the build. A failed build puts the clone back on the commit it was on. |
+| The Mac download (`Dezzi-for-Mac.zip`) | Downloads that commit's archive from GitHub, installs and checks it beside the app, then swaps the folders. The running copy is untouched until the swap. |
 | A packed `.tgz` | Not updated. Install the new version the way you installed this one. |
 
 A clone with uncommitted changes, on another branch, or with commits that
 `main` does not have is never touched: the start screen says why, and you
-update it with git. Set `DESIGNLAYER_NO_UPDATE_CHECK=1` to turn the check off.
+update it with git. Set `DEZZI_NO_UPDATE_CHECK=1` to turn the check off.
 
 ## Start
 
 ```sh
-npx designlayer
+npx dezzi
 ```
 
 With no arguments it opens a start screen in your browser and asks which app to
@@ -146,11 +146,11 @@ the app you are editing.
 
 The start screen remembers every app you have edited. Under **Running apps**,
 **Recent** lists the ones that are not running now, newest first. Choose one and
-press **Start editing**: DesignLayer starts its dev server with the script it
+press **Start editing**: Dezzi starts its dev server with the script it
 used last time. To put an app away, hover its row (or Tab to it), open **More**
 (⋯) and choose **Archive app**. The app leaves every list: the start screen, the
 editor's app menu and the agent panel. Its notes, ports, last page and name
-stay. If DesignLayer started the app's editor, the editor stops. Press **Undo**
+stay. If Dezzi started the app's editor, the editor stops. Press **Undo**
 in the toast to bring it back and start it again. Later, open **Archived apps**
 at the end of the list and press **Restore**. When you open an archived app any
 other way (the address form, or a terminal start), it comes out of the archive
@@ -182,16 +182,16 @@ renders the page.
 
 ### Accent color
 
-DesignLayer's color is a setting. On the start screen, open **Appearance** and
+Dezzi's color is a setting. On the start screen, open **Appearance** and
 pick a swatch in the **Accent color** row: Indigo (the default), Red, Orange,
 Yellow, Green, Teal, Violet or Pink. The choice is kept on this machine, and
 every editor, the start screen and the Mac app follow it at once: selection,
 focus rings, the active tool, and the avatar.
 
-The avatar is DesignLayer's mascot, a small furry pointer with two eyes. In
+The avatar is Dezzi's mascot, a small furry pointer with two eyes. In
 Inspect mode the pointer over your page is the avatar; in Notes mode it turns
 into a speech bubble, because a click there takes a note. It also shows up
-where DesignLayer works or waits for you, such as the launch, the waiting
+where Dezzi works or waits for you, such as the launch, the waiting
 screen and the hidden editor's button.
 
 ## Getting the editor out of the way
@@ -228,7 +228,7 @@ load closes it again.
 ## In your coding agent's panel
 
 In a coding agent that shows MCP apps, the editor opens in a panel beside the
-chat: ask the agent to open DesignLayer. **Send to agent** then posts your notes
+chat: ask the agent to open Dezzi. **Send to agent** then posts your notes
 and edits in that chat, and the agent can open a page or select an element in
 the editor. See
 [The editor beside the chat](agent-handoff.md#the-editor-beside-the-chat).
@@ -297,7 +297,7 @@ these.
 Two limits come with the rulers. First, a sticky header moves down 20px only
 when it sticks to the page: inside a container that scrolls, it sticks at that
 container's top, as you wrote it. It still sits 20px lower inside a scrolling
-container DesignLayer does not see: one made scrollable by an inline `style`, a
+container Dezzi does not see: one made scrollable by an inline `style`, a
 `<dialog>` that the browser scrolls, or a `<body>` that scrolls instead of the
 page. So does a sticky sidebar that scrolls its own list inside another
 scrolling container. Second, in an app that scrolls an inner container instead
@@ -387,7 +387,7 @@ Collapsing the editor with **⌘.** keeps you on the board. The board takes the
 room the panels gave up, and the frames are laid out again at the new width.
 
 Which pages appear: the routes read from the project (Next `app/` and `pages/`,
-React Router and Angular route files, from `GET /__designlayer/pages`) plus the
+React Router and Angular route files, from `GET /__dezzi/pages`) plus the
 links on the page you are on. A dynamic route such as `/blog/[slug]` appears when
 the page links to a concrete one. The board shows up to 16 pages, and keeps up to
 8 of them loaded at once, loading the rest as you pan toward them.
@@ -418,14 +418,14 @@ exits.
 Each app keeps its proxy port across restarts, because some editor settings are
 still stored per browser origin: the first app gets 3456 (socket 3457), the next
 3458/3459, and so on, skipping ports already in use. The pairs are remembered in
-`~/.local/state/designlayer/ports.json`. Passing `--proxy-port`/`--ws-port` to
+`~/.local/state/dezzi/ports.json`. Passing `--proxy-port`/`--ws-port` to
 the supervisor moves the first pair; the rest follow from there. When those ports
 are free, the first editor takes them even if its app remembers another pair.
 A pair still held by a running editor of the same app stays that app's; the run
 borrows another.
 
 Notes and their settings are kept on this machine, in
-`~/.local/state/designlayer/storage/`, as well as in the browser. They follow an
+`~/.local/state/dezzi/storage/`, as well as in the browser. They follow an
 app across ports, host names and the Mac app. Notes saved before this version
 live only in the browser at the address they were made on; open that address
 (for example http://127.0.0.1:3456) once and they are brought over.
@@ -441,7 +441,7 @@ chooser behind it to return to.
 If you already know the port, name it and the start screen is skipped:
 
 ```sh
-npm run design            # designlayer --dev --open 3000
+npm run design            # dezzi --dev --open 3000
 ```
 
 If a dev server is already up on the port, it attaches to that one instead and
@@ -451,18 +451,18 @@ command started.
 Without `--dev` the app has to be running already, and the launcher says so
 rather than failing inside the vendor's health check. Without `--open`, open the
 **proxy** URL it prints — not your dev server. The line to trust is the one
-prefixed `[designlayer]`; the vendored CLI prints a banner just above it that
+prefixed `[dezzi]`; the vendored CLI prints a banner just above it that
 reports the ports it asked for rather than the ones it bound.
 
 ```
-Usage: designlayer [appPort] [options]
+Usage: dezzi [appPort] [options]
 
   (no arguments)          Open the start screen: pick a running app and its folder
   appPort                 Dev server port (default: config app.port, else framework detection)
   --start / --no-start    Force or skip the start screen (default: when no port is known)
   --dev                   Start the app's dev server too, and attach when it is up
   --dev-script <name>     npm script --dev runs (default: config app.devScript, "dev")
-  --config <path>         Config file (default: nearest designlayer.config.mjs above cwd)
+  --config <path>         Config file (default: nearest dezzi.config.mjs above cwd)
   --project-root <path>   Project the config loads against (default: the current folder)
   --start-screen-port <n> Port for the start screen (default: 3455, else any free port)
   --proxy-port <n>        Port for the editing proxy the browser loads
@@ -471,8 +471,8 @@ Usage: designlayer [appPort] [options]
   --open / --no-open      Open the editing URL on start (default: no; the start screen opens)
   --verbose               Pass the vendored CLI's verbose logging through
   --verify                Check the vendor patch still applies, then exit
-  --check-update          Say whether a newer DesignLayer is on GitHub, then exit
-  --update                Update this copy of DesignLayer to the latest, then exit
+  --check-update          Say whether a newer Dezzi is on GitHub, then exit
+  --update                Update this copy of Dezzi to the latest, then exit
   --print-config          Print the resolved config as JSON, then exit
   --help
 ```
@@ -503,7 +503,7 @@ not three.
 
 ## As a Dock app on a Mac
 
-`desktop/mac` installs DesignLayer as a Mac app, which is a nicer front door
+`desktop/mac` installs Dezzi as a Mac app, which is a nicer front door
 than a terminal for the way this is actually used: opened in the morning, left
 running, switched between apps all day.
 
@@ -512,8 +512,8 @@ shows no security prompt. The app runs from the checkout, so keep it where it
 is:
 
 ```sh
-git clone https://github.com/phil8-li/design-layer.git
-cd design-layer && npm install
+git clone https://github.com/phil8-li/dezzi.git
+cd dezzi && npm install
 node desktop/mac/install.mjs              # install and open it
 node desktop/mac/install.mjs --status     # LaunchAgent, health, start screen, app
 node desktop/mac/install.mjs --electron   # optional: an Electron window instead of the Chrome app
@@ -564,7 +564,7 @@ Every direct edit becomes a note in the Changes tab, written by the editor in
 plain words: "Change the text to “Save changes” (was “Save”)", "Change the width
 to 200px (was 120px)", "Bring it to the front of its siblings", "Delete this
 element". That covers text you retype on the page by double-clicking it, and
-layer order changed from the Layers panel, the canvas menu, or ⌘] and ⌘[. DesignLayer
+layer order changed from the Layers panel, the canvas menu, or ⌘] and ⌘[. Dezzi
 previews the edit on the page and writes nothing to your source files.
 
 Drag an element on the canvas, or nudge it with the arrow keys (Shift for
@@ -604,12 +604,12 @@ is offered.
 
 Right-click a layer, or press the speech-bubble button in the Design tab's
 header, and pick a request: **Polish**, **Tidy spacing**, **Use design tokens**,
-**Check accessibility** or **Improve copy**. DesignLayer adds a note with a
+**Check accessibility** or **Improve copy**. Dezzi adds a note with a
 written-out request to every selected layer, in the Changes tab, like a note
 you typed. Press **Send** in the toast to send it now, or keep collecting notes
 and send them together. **Add a note…** at the bottom of the list opens the
 note composer on the layer. Your team can add its own requests with `passes`
-in `designlayer.config.mjs` (see [Configuration](configuration.md#passes)).
+in `dezzi.config.mjs` (see [Configuration](configuration.md#passes)).
 
 ### When your agent asks you to choose
 
@@ -630,12 +630,12 @@ Each row says what became of it, in one word after its number:
 | --- | --- |
 | **Sent** | The send left the editor. No agent has taken it yet. |
 | **Working** | An agent has it. |
-| **Asking** | The agent DesignLayer started waits on you: it asks before a step, or asks you one question before it goes on. Answer it on the run card. |
+| **Asking** | The agent Dezzi started waits on you: it asks before a step, or asks you one question before it goes on. Answer it on the run card. |
 | **Done** | The agent made it. For an edit, the page now gives what you set. The row adds what the agent said it did for that item. |
 | **Adapted** | The agent made the edit with another value. The row says what the page gives now. |
 | **Not applied** | The agent said done, but the page still gives the old value. |
 | **Rejected** | The agent did not make it. The row gives its reason. |
-| **Stopped** | The agent DesignLayer started stopped before it finished: it failed, it needs you to sign in, or you pressed **Stop**. The row gives the reason, except after your own Stop. |
+| **Stopped** | The agent Dezzi started stopped before it finished: it failed, it needs you to sign in, or you pressed **Stop**. The row gives the reason, except after your own Stop. |
 | **Undone** | You pressed **Undo** on the run card. The files that run changed are back as they were. |
 
 Hover a row to read the state as a sentence, with the agent's summary. When a
@@ -653,7 +653,7 @@ the panel:
 Hover a pin to read its note and the state sentence. Pointing at a pin still
 lights its row, and a click on a note's pin still opens the note.
 
-For an edit, DesignLayer checks the page itself. It takes the preview off for
+For an edit, Dezzi checks the page itself. It takes the preview off for
 a moment and reads what your code gives. When the code gives the value you
 set, the preview goes and the row says **Done** at once. When the agent says
 it is done, the preview goes in every case, so the page shows what your code
@@ -670,19 +670,19 @@ tab, in every field and Spacing box side; press the field or the token's
 hexagon beside it, then Enter, to bind it. A token named by a number, such as
 `--space-6`, is called `space-6`, so it never reads as a number of pixels.
 
-With a DesignLayer server that is older than the page, rows say **Sent** and
+With a Dezzi server that is older than the page, rows say **Sent** and
 nothing more.
 
 When a change makes the dev server reload the whole page, the edits come
 back. Sent edits come back as sent rows, and the rows and the run card go on
 saying what the agent does. An edit you had not sent comes back with its
 preview when the page still gives the value you changed it from, and **⌘Z**
-takes it back. An edit DesignLayer cannot put back safely is dropped, and one
+takes it back. An edit Dezzi cannot put back safely is dropped, and one
 toast says how many: the element is gone, the page gives another value now,
 or the edit was an icon swap. Going to another page, or opening this page
 again from a link, is not a reload: unsent edits stay behind, as before.
 
-### When DesignLayer starts the agent
+### When Dezzi starts the agent
 
 You do not need an agent that is already running. When CloudCode or JetSki is
 installed on this computer, its name is in the **Send to** menu in the Changes
@@ -697,8 +697,8 @@ until you pick another.
    config, package or dot file.
 3. Press **Send to agent**.
 
-DesignLayer starts that agent's own program in your project folder. The agent
-uses its own sign-in. DesignLayer puts nothing on the clipboard for this send.
+Dezzi starts that agent's own program in your project folder. The agent
+uses its own sign-in. Dezzi puts nothing on the clipboard for this send.
 
 Each send starts a new session of the agent, so the agent begins every task
 with a clean context: nothing from an earlier send carries over. The agent's
@@ -711,7 +711,7 @@ A card under the list shows the run: the agent's name, a word for its state
 first line to read the log: where the agent works (the repository folder,
 the branch, and after the run the lines added and removed, such as
 "app · main · +12 −3"), then for a done run up to five changed lines that
-DesignLayer read from the files itself (`src/App.jsx:14  p-4 → p-6`, then
+Dezzi read from the files itself (`src/App.jsx:14  p-4 → p-6`, then
 "and 7 more lines"), then each step, and what the agent said. In a narrow
 panel the values move under the file name, and both stay whole; only a value
 longer than a whole line is cut, in its middle. Press Tab to the changed
@@ -722,7 +722,7 @@ lines, or click them, to read every line whole.
   repository, where no run can be undone. The card then says how many files it
   changed, or "Changed no files before it stopped." The rows say **Stopped**,
   and the next send carries them again.
-- DesignLayer stops a run by itself, and the card says why, when the agent
+- Dezzi stops a run by itself, and the card says why, when the agent
   says nothing for 5 minutes while no step is running ("CloudCode said nothing
   for 5 minutes. Changed 2 files."), when it switches itself to a mode that makes
   changes without asking under **Ask each time** or **Edit files**, or after
@@ -750,7 +750,7 @@ switch to it, which keeps it off the hot path of a drag.
 ### Agents on the start screen
 
 The **Agents** section of the start screen (**Home** in the Mac app) lists the
-coding agents on this Mac that DesignLayer can start. In a browser tab that
+coding agents on this Mac that Dezzi can start. In a browser tab that
 opens on **Continue editing?**, press **Open another app** to see it. Each
 agent has a row with one word:
 
@@ -758,7 +758,7 @@ agent has a row with one word:
   connected until you disconnect it, so a send needs no setup.
 - **Not connected**: you disconnected it. Press **Connect** to put it back.
 
-**Connect** checks the agent first: DesignLayer starts its program, waits up
+**Connect** checks the agent first: Dezzi starts its program, waits up
 to 15 seconds for it to answer, and stops it. The check opens no chat and
 sends nothing to a model. If the agent does not answer, a line under the list
 says why, and the agent stays as it was. To check a connected agent, press
@@ -766,9 +766,9 @@ says why, and the agent stays as it was. To check a connected agent, press
 
 **Disconnect** only takes the agent out of the **Send to** menu. It does not
 uninstall the agent, sign you out of it, or stop a run that is already going.
-DesignLayer keeps your choice in `~/.local/state/designlayer/agents.json`.
+Dezzi keeps your choice in `~/.local/state/dezzi/agents.json`.
 
-Under the rows, one line names the agents DesignLayer can start that are not
+Under the rows, one line names the agents Dezzi can start that are not
 installed: CloudCode, JetSki, Antigravity, Gemini CLI, Cursor, Claude Code and
 Codex are the whole list. Claude Code and Codex connect through an adapter
 program. When your Mac has the `claude` or `codex` CLI and not its adapter, the

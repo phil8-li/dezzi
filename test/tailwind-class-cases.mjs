@@ -37,7 +37,7 @@ const { window } = dom
 for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "SVGElement", "Event", "CustomEvent", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
-globalThis.__DESIGNLAYER_CONFIG__ = { host: { framework: "react", tailwind: true } }
+globalThis.__DEZZI_CONFIG__ = { host: { framework: "react", tailwind: true } }
 
 const { build } = await import("esbuild")
 const bundled = await build({

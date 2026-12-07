@@ -65,7 +65,7 @@
  * enable is a PATCH whose response the store adopts. A catalog assembled from
  * rows the test injected itself would pass while wired to nothing.
  *
- * Usage: node designlayer/test/library-panel-cases.mjs
+ * Usage: node dezzi/test/library-panel-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -89,7 +89,7 @@ async function check(name, fn) {
 
 // ── The world the bundle loads into ────────────────────────────────────────
 
-const API = "/__designlayer"
+const API = "/__dezzi"
 
 /**
  * A host design system with exactly one colour in it.
@@ -106,7 +106,7 @@ const HOST_COLOR = {
   values: { light: "#101319" },
 }
 
-globalThis.__DESIGNLAYER_CONFIG__ = {
+globalThis.__DEZZI_CONFIG__ = {
   apiBase: API,
   designSystem: {
     name: "Host",
@@ -842,7 +842,7 @@ console.log("\nThe instance section")
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

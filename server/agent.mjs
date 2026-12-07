@@ -133,12 +133,12 @@ async function writeHandoff(config, prompt, request) {
   // It used to hold only the subject line and a description of the selected
   // element, which was survivable while an "Ask AI" box was the surface that
   // filed these: its prompt WAS the whole intent. The outbox is not like that
-  // — its prompt is "3 notes and 2 edits from DesignLayer" and every word
+  // — its prompt is "3 notes and 2 edits from Dezzi" and every word
   // of substance is in `brief`. Leaving it out left a file on disk recording a
   // count and "No element was selected.", which is not a record of anything.
   const brief = typeof request?.brief === "string" ? request.brief.trim() : ""
   const body = [
-    `# DesignLayer request`,
+    `# Dezzi request`,
     "",
     `Captured ${new Date().toISOString()}`,
     "",
@@ -211,7 +211,7 @@ async function writeHandoff(config, prompt, request) {
   }
 
   /*
-   * A send DesignLayer works itself: the change is registered (born taken)
+   * A send Dezzi works itself: the change is registered (born taken)
    * where this editor's runs live and an agent the person installed is
    * started on it (server/agent-control.mjs). A run accepted and then failing
    * is reported on the change, not here; only a run that never started is a
@@ -331,7 +331,7 @@ export function createAgent(config) {
         // Checked before anything is written: the id picks a program from the
         // catalog, and no string from the request is ever run.
         if (typeof request.agentId !== "string" || !KNOWN_AGENTS.some((agent) => agent.id === request.agentId)) {
-          throw httpError("DesignLayer does not know that agent.", 400)
+          throw httpError("Dezzi does not know that agent.", 400)
         }
         if (request.policy !== undefined && !PERMISSION_POLICIES.includes(request.policy)) {
           throw httpError("Choose what the agent may do: ask, edits or all.", 400)

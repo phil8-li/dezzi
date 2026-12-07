@@ -56,7 +56,7 @@ const COLORS = {
 
 /** One module instance per catalog: `core/config.ts` reads the config once at load. */
 async function load(fixture, designSystem) {
-  globalThis.__DESIGNLAYER_CONFIG__ = designSystem ? { apiBase: "/__designlayer", designSystem } : undefined
+  globalThis.__DEZZI_CONFIG__ = designSystem ? { apiBase: "/__dezzi", designSystem } : undefined
   const { build } = await import("esbuild")
   const bundled = await build({
     stdin: {
@@ -152,7 +152,7 @@ const CARD = `
   <section id="card" style="background-color:#ffffff;border:1px solid #e5ebf0">
     <h2 id="title" style="color:#101418">Pro plan</h2>
     <button id="cta" style="background-color:#4a5df9;color:#ffffff">Upgrade</button>
-    <div id="chrome" data-designlayer="" style="background-color:#ff0000"></div>
+    <div id="chrome" data-dezzi="" style="background-color:#ff0000"></div>
   </section>`
 
 console.log("\nGrouping")
@@ -181,7 +181,7 @@ check("one group holds every element and property that paints it", () => {
 
 check("the editor's own chrome nodes are skipped", () => {
   const { node } = mount(plain, CARD)
-  assert.ok(!rows(node).some((row) => hexOf(row) === "FF0000"), "a data-designlayer node's colour was listed")
+  assert.ok(!rows(node).some((row) => hexOf(row) === "FF0000"), "a data-dezzi node's colour was listed")
 })
 
 check("a colour at another alpha is its own group", () => {

@@ -17,7 +17,7 @@
  *  - the loopback guard, on the port with no proxy in front of it. This endpoint
  *    can reach the handoff queue, and the queue reaches a coding agent.
  *
- * Usage: node designlayer/test/mcp-handoff-cases.mjs
+ * Usage: node dezzi/test/mcp-handoff-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -478,12 +478,12 @@ await check("a handoff request lands in the queue with its brief intact", async 
 
   const agent = createAgent({
     projectRoot: root,
-    stateDir: nodePath.join(root, ".local", "designlayer"),
+    stateDir: nodePath.join(root, ".local", "dezzi"),
     host: { framework: "angular" },
   })
 
   const reply = await agent.runAgent({
-    prompt: "2 design changes from DesignLayer",
+    prompt: "2 design changes from Dezzi",
     origin: "prompts",
     brief: "### src/app/overview.component.html\n- `<button>` — set `box-shadow` to `0 1px 2px`",
     sessionPrompt: "/goal get those done: ### src/app/overview.component.html",
@@ -529,9 +529,9 @@ await check("the agent is told the app by the name the editor shows, on one line
   const root = await fsp.mkdtemp(nodePath.join(os.tmpdir(), "de-handoff-named-"))
   const shared = handoffQueue()
   shared.clear()
-  const agent = createAgent({ projectRoot: root, stateDir: nodePath.join(root, ".local", "designlayer") })
+  const agent = createAgent({ projectRoot: root, stateDir: nodePath.join(root, ".local", "dezzi") })
   const send = (app) =>
-    agent.runAgent({ prompt: "1 note from DesignLayer", origin: "prompts", brief: "### a.tsx", app, selection: null, ancestry: [] })
+    agent.runAgent({ prompt: "1 note from Dezzi", origin: "prompts", brief: "### a.tsx", app, selection: null, ancestry: [] })
   try {
     const named = shared.get((await send("ACC ·\n eval  redesign")).changeId)
     assert.equal(named.app, "ACC · eval redesign", "the tab's name did not reach the agent")
@@ -574,7 +574,7 @@ await check("a path the browser names is a label, never something the server ope
 
   const agent = createAgent({
     projectRoot: root,
-    stateDir: nodePath.join(root, ".local", "designlayer"),
+    stateDir: nodePath.join(root, ".local", "dezzi"),
     host: { framework: "react" },
   })
 
@@ -612,7 +612,7 @@ await check("with no endpoint listening, the reply does not promise a delivery",
   handoffQueue().clear()
   const agent = createAgent({
     projectRoot: root,
-    stateDir: nodePath.join(root, ".local", "designlayer"),
+    stateDir: nodePath.join(root, ".local", "dezzi"),
     host: { framework: "react" },
     agent: { transport: "handoff" },
   })
@@ -640,11 +640,11 @@ await check("the reply names its outcome, and each outcome its own words", async
   shared.clear()
   const agent = createAgent({
     projectRoot: root,
-    stateDir: nodePath.join(root, ".local", "designlayer"),
+    stateDir: nodePath.join(root, ".local", "dezzi"),
     host: { framework: "react" },
   })
   const send = (extra = {}) =>
-    agent.runAgent({ prompt: "1 note from DesignLayer", origin: "prompts", brief: "### a.tsx", ...extra })
+    agent.runAgent({ prompt: "1 note from Dezzi", origin: "prompts", brief: "### a.tsx", ...extra })
   try {
     // No endpoint: nothing can pick it up. The Changes tab has already copied
     // the brief and says so itself, so the reply must not ask for a copy.
@@ -716,9 +716,9 @@ await check("a chat's send registers a change the chat's agent can resolve, and 
   const root = await fsp.mkdtemp(nodePath.join(os.tmpdir(), "de-chat-"))
   const shared = handoffQueue()
   shared.clear()
-  const agent = createAgent({ projectRoot: root, stateDir: nodePath.join(root, ".local", "designlayer") })
+  const agent = createAgent({ projectRoot: root, stateDir: nodePath.join(root, ".local", "dezzi") })
   const send = () =>
-    agent.runAgent({ prompt: "1 note from DesignLayer", origin: "prompts", brief: "### 1. Heading\n**Feedback:** larger", via: "chat", sessionPrompt: "/goal x" })
+    agent.runAgent({ prompt: "1 note from Dezzi", origin: "prompts", brief: "### 1. Heading\n**Feedback:** larger", via: "chat", sessionPrompt: "/goal x" })
   try {
     // No endpoint: the chat still gets the brief, with no id to resolve.
     const away = await send()
@@ -735,7 +735,7 @@ await check("a chat's send registers a change the chat's agent can resolve, and 
     assert.equal(reply.outcome, "recorded")
     assert.equal(reply.message, "The brief is saved to the handoff file.")
     assert.match(reply.changeId, /^chg-[a-z0-9-]+$/, "a chat's send still has no change id")
-    assert.match(reply.resolveNote, new RegExp(`^This is DesignLayer change ${reply.changeId}\\. When the work is done, call the DesignLayer MCP tool resolve_change with id "${reply.changeId}"`))
+    assert.match(reply.resolveNote, new RegExp(`^This is Dezzi change ${reply.changeId}\\. When the work is done, call the Dezzi MCP tool resolve_change with id "${reply.changeId}"`))
     assert.deepEqual(await parked, [], "an agent parked in wait_for_change was handed the chat's work")
     const entry = shared.get(reply.changeId)
     assert.equal(entry.status, "taken")
@@ -808,13 +808,13 @@ await check("initialize answers with a protocol version and a session", async ()
   })
   assert.equal(response.status, 200)
   assert.equal(response.body.result.protocolVersion, "2025-06-18", "the client's version, when we speak it")
-  assert.equal(response.body.result.serverInfo.name, "designlayer")
+  assert.equal(response.body.result.serverInfo.name, "dezzi")
   assert.ok(response.body.result.capabilities.tools, "a server with no tools capability is never asked for tools")
   assert.ok(response.sessionId, "the spec wants a session id on the initialize response")
   // Harnesses that defer MCP tools show only the first sentence beside the
   // server, so the name an agent is asked for has to be in it.
   const instructions = response.body.result.instructions
-  assert.match(instructions.split(". ")[0], /design layer/i, "the first sentence does not say what this server is")
+  assert.match(instructions.split(". ")[0], /dezzi/i, "the first sentence does not say what this server is")
   assert.match(instructions, /keep calling it/, "connecting has to mean waiting, or nothing hears the button")
   assert.match(instructions, /new chat session/, "the agent is not told what a send asks of it")
 })
@@ -842,7 +842,7 @@ await check("tools/list names the four that work the queue, the hands and the on
   // down the list, and `wait_for_change` is the one it has to find. Then the
   // outside agent's hands, the chores last (one `apps` tool with an action,
   // decision set D4), then the editor as an MCP App (`test/mcp-app-cases.mjs`).
-  assert.deepEqual(names, ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"])
+  assert.deepEqual(names, ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_dezzi", "get_selection"])
   // One tool for a read and three writes: its hints are the writes', and the
   // description owns the side effect an archive has.
   const apps = response.body.result.tools.find((tool) => tool.name === "apps")
@@ -866,7 +866,7 @@ await check("wait_for_change blocks, then returns what the button pushed", async
   await new Promise((resolve) => setTimeout(resolve, 120))
   queue.push({
     origin: "prompts",
-    prompt: "2 design changes from DesignLayer",
+    prompt: "2 design changes from Dezzi",
     brief: "### src/app/overview.html\n- `<button>` — box-shadow: none → 0 1px 2px",
     url: "http://127.0.0.1:3456/overview",
     files: ["src/app/overview.html"],
@@ -905,7 +905,7 @@ await check("each change tells the agent which project folder it is for", async 
 await check("a send with a session prompt tells the agent to open a new session with it", async () => {
   drain()
   const prompt = "/goal get those done: ### src/app/overview.html\n- make the shadow lighter"
-  queue.push({ origin: "prompts", prompt: "1 note from DesignLayer", brief: "### src/app/overview.html", sessionPrompt: prompt })
+  queue.push({ origin: "prompts", prompt: "1 note from Dezzi", brief: "### src/app/overview.html", sessionPrompt: prompt })
   const { payload } = await callTool("wait_for_change", { timeoutSeconds: 2, batchWindowSeconds: 0 })
   assert.equal(payload.changes[0].startNewSession, true)
   const forwarded = payload.changes[0].sessionPrompt
@@ -1004,7 +1004,7 @@ await check("resources/list names the one resource, and prompts/list answers emp
   const resources = await rpc({ jsonrpc: "2.0", id: 10, method: "resources/list" })
   const prompts = await rpc({ jsonrpc: "2.0", id: 11, method: "prompts/list" })
   // The panel document; its cases are in `test/mcp-app-cases.mjs`.
-  assert.deepEqual(resources.body.result.resources.map((resource) => resource.uri), ["ui://designlayer/editor.html"])
+  assert.deepEqual(resources.body.result.resources.map((resource) => resource.uri), ["ui://dezzi/editor.html"])
   assert.deepEqual(prompts.body.result.prompts, [])
 })
 
@@ -1327,7 +1327,7 @@ await check("an unknown tool names the ones that exist", async () => {
   const response = await callTool("frobnicate_change")
   assert.equal(response.body.result.isError, true)
   assert.equal(response.payload.code, "unknown_tool")
-  for (const name of ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"]) {
+  for (const name of ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_dezzi", "get_selection"]) {
     assert.ok(response.payload.next.includes(name), `${name} is not offered`)
   }
 })
@@ -1361,9 +1361,9 @@ async function standInEditor(projectRoot, appPort) {
       req.on("data", (chunk) => (raw += chunk))
       req.on("end", () => resolve(raw ? JSON.parse(raw) : {}))
     })
-    if (url.pathname === "/__designlayer/host/state") return send({ state: host.read() })
-    if (url.pathname === "/__designlayer/host/commands/answer") return send({ ok: host.answer(body.id, body.result) })
-    if (url.pathname === "/__designlayer/host/commands") {
+    if (url.pathname === "/__dezzi/host/state") return send({ state: host.read() })
+    if (url.pathname === "/__dezzi/host/commands/answer") return send({ ok: host.answer(body.id, body.result) })
+    if (url.pathname === "/__dezzi/host/commands") {
       const id = typeof body.wait === "string" ? body.wait : host.enqueue(body.command)
       const result = await host.waitFor(id, Number(body.waitMs) || 0)
       return send({ ok: true, id, answered: result !== null, result, listening: host.pageListening() })
@@ -1488,7 +1488,7 @@ await check("update_change cuts a long line, and refuses the wrong types and a s
   assert.equal(settled.payload.code, "settled")
 })
 
-await check("update_change leaves a change DesignLayer's own run owns to that run", async () => {
+await check("update_change leaves a change Dezzi's own run owns to that run", async () => {
   const entry = handsQueue.push({ prompt: "x", projectRoot: "/work/pricing" })
   ownedByRun = entry.id
   const { payload } = await hand("update_change", { id: entry.id, activity: "Editing" })
@@ -1606,7 +1606,7 @@ await check("a pick that takes longer than one call is waited for with the propo
 await check("the chores answer only where the start screen serves MCP", async () => {
   const refused = await hand("apps", { action: "list" }, editorHeld)
   assert.equal(refused.payload.code, "no_start_screen")
-  assert.match(refused.payload.next, /Ask the designer to open DesignLayer's start screen\./)
+  assert.match(refused.payload.next, /Ask the designer to open Dezzi's start screen\./)
   for (const action of ["archive", "restore"]) {
     assert.equal((await hand("apps", { action, key: "/work/a|3000" }, editorHeld)).payload.code, "no_start_screen")
   }
@@ -1679,8 +1679,8 @@ await check("apps rename writes the name where the Mac app keeps it, and refuses
     const named = await hand("apps", { action: "rename", key: "/work/pricing|3901", name: "  Pricing   v2 " })
     assert.deepEqual(named.data, { ok: true, name: "Pricing v2" })
     assert.deepEqual(puts[0], { method: "PUT", url: "/api/names", body: { app: "/work/pricing|3901", name: "Pricing v2" } })
-    // An editor's own key, from open_design_layer, names the same app.
-    const key = handsApp.call ? (await handsApp.call("open_design_layer", { app: "docs" })).structuredContent.target.key : null
+    // An editor's own key, from open_dezzi, names the same app.
+    const key = handsApp.call ? (await handsApp.call("open_dezzi", { app: "docs" })).structuredContent.target.key : null
     const reset = await hand("apps", { action: "rename", key, name: "" })
     assert.deepEqual(reset.data, { ok: true, name: "docs" }, "an empty name does not go back to the folder")
     assert.deepEqual(puts[1].body, { app: "/work/docs|3902", name: "" })
@@ -1904,7 +1904,7 @@ const ui = await import(
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -2218,7 +2218,7 @@ await check("the run prompt: one line of ask, the brief verbatim, the rules afte
   const { runPromptFor, resolveNoteFor } = await import("../server/mcp.mjs")
   const plain = runPromptFor({ request: "1 edit", brief: "### 1. Raise the padding", changeId: "chg-1-abc" })
   const lines = plain.split("\n")
-  assert.equal(lines[0], "Make the design changes in this DesignLayer brief, in the source of this project.")
+  assert.equal(lines[0], "Make the design changes in this Dezzi brief, in the source of this project.")
   assert.equal(lines[2], "### 1. Raise the padding")
   assert.ok(lines.includes("---"))
   assert.ok(plain.includes("- Do not start, stop or restart the dev server"))
@@ -2226,18 +2226,18 @@ await check("the run prompt: one line of ask, the brief verbatim, the rules afte
   for (const word of ["pull request", "force-push", "delete a branch", "git stash", "git reset", "git checkout --", "git clean"]) assert.ok(plain.includes(word), `the git rule names ${word}`)
   assert.ok(plain.includes("- The designer may save files while you work. Read a file again right before you edit it, and never revert a change you did not make."))
   assert.ok(plain.includes("- End with one or two plain sentences for a designer saying what changed."))
-  assert.ok(plain.includes('- Nobody reads your chat during this run. If you cannot finish without the designer\'s answer, stop: do not report the change as done, and make the last line of your last message one line that starts with "Question:" and holds your one question; the designer can answer it in DesignLayer. Otherwise, if an item is unclear, make the smallest change that fits its words, and say what you assumed in your closing sentences.'))
+  assert.ok(plain.includes('- Nobody reads your chat during this run. If you cannot finish without the designer\'s answer, stop: do not report the change as done, and make the last line of your last message one line that starts with "Question:" and holds your one question; the designer can answer it in Dezzi. Otherwise, if an item is unclear, make the smallest change that fits its words, and say what you assumed in your closing sentences.'))
   assert.ok(!plain.includes("do not ask questions"), "D8: the agent may end on one question")
   assert.ok(!plain.includes("resolve_change"), "no note without a server")
   assert.ok(!plain.includes("wait_for_change"), "no server rule without a server")
-  const withServer = runPromptFor({ request: "1 edit", brief: "### 1. Raise the padding", changeId: "chg-1-abc", mcpServer: "designlayer-run" })
-  assert.ok(withServer.endsWith(resolveNoteFor("chg-1-abc", { server: "designlayer-run" })))
+  const withServer = runPromptFor({ request: "1 edit", brief: "### 1. Raise the padding", changeId: "chg-1-abc", mcpServer: "dezzi-run" })
+  assert.ok(withServer.endsWith(resolveNoteFor("chg-1-abc", { server: "dezzi-run" })))
   const rules = withServer.split("\n---\n")[1].split("\n\n")[0].split("\n")
   assert.equal(rules.length, 7, "six rules for every run, one more with a server")
-  assert.equal(rules.at(-1), "- Use only the DesignLayer MCP server designlayer-run, and only its tool resolve_change. Do not call wait_for_change, and do not call any other DesignLayer server you may have configured.")
+  assert.equal(rules.at(-1), "- Use only the Dezzi MCP server dezzi-run, and only its tool resolve_change. Do not call wait_for_change, and do not call any other Dezzi server you may have configured.")
   assert.ok(rules.some((rule) => rule.startsWith("- Nobody reads your chat")))
-  assert.match(withServer, /call the tool resolve_change on the MCP server designlayer-run with id "chg-1-abc"/)
-  assert.match(resolveNoteFor("chg-1-abc"), /call the DesignLayer MCP tool resolve_change with id/, "the chat's note keeps its wording")
+  assert.match(withServer, /call the tool resolve_change on the MCP server dezzi-run with id "chg-1-abc"/)
+  assert.match(resolveNoteFor("chg-1-abc"), /call the Dezzi MCP tool resolve_change with id/, "the chat's note keeps its wording")
 })
 
 await check("a reply's prompts: the answer and the question fenced as data, the rules again; a new session gets the brief plus every exchange (D8)", async () => {
@@ -2255,9 +2255,9 @@ await check("a reply's prompts: the answer and the question fenced as data, the 
   const rules = runPromptFor({ request: "x", changeId: "chg-1-abc" }).split("---\n")[1]
   assert.ok(warm.endsWith(`---\n${rules}`), "the rules come again, after the quoted words")
   assert.ok(!warm.includes("resolve_change"), "no note without a server")
-  const withServer = runReplyPrompt({ question: "Q?", answer: "A.", changeId: "chg-1-abc", mcpServer: "designlayer-run" })
-  assert.ok(withServer.includes("- Use only the DesignLayer MCP server designlayer-run"))
-  assert.ok(withServer.endsWith(resolveNoteFor("chg-1-abc", { server: "designlayer-run" })))
+  const withServer = runReplyPrompt({ question: "Q?", answer: "A.", changeId: "chg-1-abc", mcpServer: "dezzi-run" })
+  assert.ok(withServer.includes("- Use only the Dezzi MCP server dezzi-run"))
+  assert.ok(withServer.endsWith(resolveNoteFor("chg-1-abc", { server: "dezzi-run" })))
   const brief = replyBrief({ brief: "### 1. Raise the padding", exchanges: [{ question: "How much?", answer: "8px." }, { question: "Top too?", answer: "Yes." }] })
   assert.ok(brief.startsWith("### 1. Raise the padding\n\n## Earlier questions on this change, and the designer's answers"))
   assert.ok(brief.endsWith('```json\n{"asked": "How much?", "answer": "8px."}\n{"asked": "Top too?", "answer": "Yes."}\n```'))

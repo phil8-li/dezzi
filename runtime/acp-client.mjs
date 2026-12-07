@@ -1,5 +1,5 @@
 /**
- * An Agent Client Protocol (ACP) v1 client over stdio: DesignLayer starts a
+ * An Agent Client Protocol (ACP) v1 client over stdio: Dezzi starts a
  * coding agent the person already installed (`cloudcode acp`, `jetski acp`, …)
  * as a child process and drives one conversation with it.
  *
@@ -8,7 +8,7 @@
  * one more thing for a company npm mirror to lag on. Protocol version 1 is
  * pinned; v2 renames methods (`authenticate` → `auth/login`) and is in beta.
  *
- * DesignLayer holds no credentials and calls no model. The agent signs in with
+ * Dezzi holds no credentials and calls no model. The agent signs in with
  * its own account; when it has not, this client reports "needs sign-in" with
  * the agent's `authMethods` and does not try to sign in for it.
  *
@@ -333,7 +333,7 @@ export function createAcpClient({
   timeouts = {},
   graceMs = 2_000,
   maxLineChars = MAX_LINE_CHARS,
-  clientInfo = { name: "designlayer", title: "DesignLayer", version: "1" },
+  clientInfo = { name: "dezzi", title: "Dezzi", version: "1" },
 } = {}) {
   if (typeof command !== "string" || !command) throw new TypeError("createAcpClient: command is required")
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) throw new TypeError("createAcpClient: args must be strings")
@@ -730,7 +730,7 @@ export function createAcpClient({
     const result = answer.result
     if (result.protocolVersion !== PROTOCOL_VERSION) {
       await closeClient()
-      return { ok: false, reason: "protocol", message: `The agent speaks ACP version ${result.protocolVersion}; DesignLayer speaks version ${PROTOCOL_VERSION}.` }
+      return { ok: false, reason: "protocol", message: `The agent speaks ACP version ${result.protocolVersion}; Dezzi speaks version ${PROTOCOL_VERSION}.` }
     }
     if (closing || finished) return gone()
     initResult = {

@@ -58,8 +58,8 @@ export const EVENTS = [
       { event: "Send into the chat beside the canvas", message: "Sent to the current chat.", kind: "info", source: "src/annotations/handover.ts", find: '"Sent to the current chat."' },
       { event: "Send to a new chat the agent could not start", message: "Sent to the current chat. This agent can’t start a new one from the panel.", kind: "info", source: "src/annotations/handover.ts", find: "This agent can’t start a new one from the panel." },
       { event: "Send from a panel that cannot post", message: "This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat.", kind: "info", source: "src/annotations/handover.ts", find: "so the brief is on the clipboard. Paste it into the chat." },
-      { event: "Send, server unreachable", message: "Could not reach the agent. Check that designlayer is running, then send again (Failed to fetch).", kind: "error", source: "src/ai/transport.ts", find: "Could not reach the agent. Check" },
-      { event: "Send, agent route answers with an error", message: "The agent route returned an error (500). Check the designlayer terminal, then send again.", kind: "error", source: "src/ai/transport.ts", find: "The agent route returned an error (" },
+      { event: "Send, server unreachable", message: "Could not reach the agent. Check that dezzi is running, then send again (Failed to fetch).", kind: "error", source: "src/ai/transport.ts", find: "Could not reach the agent. Check" },
+      { event: "Send, agent route answers with an error", message: "The agent route returned an error (500). Check the dezzi terminal, then send again.", kind: "error", source: "src/ai/transport.ts", find: "The agent route returned an error (" },
       { event: "Copy the MCP address", message: { title: "Copied the MCP address", description: "Paste it into your agent’s MCP settings." }, kind: "info", source: "src/panels/inspector/tab-annotations.ts", find: 'title: "Copied the MCP address"' },
       { event: "Copy the MCP address, server not running", message: "The MCP server is not running", kind: "error", source: "src/panels/inspector/tab-annotations.ts", find: "The MCP server is not running" },
     ],
@@ -108,7 +108,7 @@ export const EVENTS = [
     items: [
       { event: "Lint: fix findings", message: "Fixed 3 of 3", kind: "info", source: "src/lint/panel.ts", find: "`Fixed ${result.fixed.length} of ${ids.length}`" },
       { event: "Lint: some fixes failed", message: { title: "Fixed 2, 1 failed", description: "The line moved. Run Audit again to refresh." }, kind: "error", source: "src/lint/panel.ts", find: "Run Audit again to refresh." },
-      { event: "Lint: audit failed", message: "Audit failed. Check the designlayer terminal, then try again.", kind: "error", source: "src/lint/panel.ts", find: "Audit failed. Check the designlayer terminal, then try again." },
+      { event: "Lint: audit failed", message: "Audit failed. Check the dezzi terminal, then try again.", kind: "error", source: "src/lint/panel.ts", find: "Audit failed. Check the dezzi terminal, then try again." },
       { event: "Lint: finding is on another page", message: "Card.tsx:12 is not on this page. Open a page that shows it, then try again.", kind: "error", source: "src/lint/panel.ts", find: "is not on this page. Open a page that shows it, then try again." },
       { event: "Control: save as source default", message: "Updated source default for Radius", kind: "info", source: "src/panels/controls.ts", find: "`Updated source default for ${control.label}`" },
       { event: "Control: delete the saved default", message: "Deleted the saved default for Radius", kind: "info", source: "src/panels/controls.ts", find: "`Deleted the saved default for ${control.label}`" },
@@ -140,7 +140,7 @@ export const EVENTS = [
       { event: "Open in the Mac app, its window took the page", message: "Opened in the Mac app. You can close this tab.", kind: "info", source: "src/panels/mac-app.ts", find: '"Opened in the Mac app. You can close this tab."' },
       { event: "Open in the Mac app, window still starting", message: "Opening the Mac app… This page opens there once its window is up.", kind: "info", source: "src/panels/mac-app.ts", find: '"Opening the Mac app… This page opens there once its window is up."' },
       { event: "Open in the Mac app, refused", message: "The Mac app could not open this page. It refused the request.", kind: "error", source: "src/panels/mac-app.ts", find: "`The Mac app could not open this page. ${answer.message ?? \"It refused the request\"}.`" },
-      { event: "Open in the Mac app, not running", message: "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the DesignLayer folder, then try again.", kind: "error", source: "src/panels/mac-app.ts", find: '"Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the DesignLayer folder, then try again."' },
+      { event: "Open in the Mac app, not running", message: "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the Dezzi folder, then try again.", kind: "error", source: "src/panels/mac-app.ts", find: '"Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the Dezzi folder, then try again."' },
       { event: "Add a design library", message: "Added Acme UI", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Added ${library.name}`" },
       { event: "Remove a design library", message: "Removed Acme UI", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Removed ${library.name}`" },
       { event: "Sign in to a library site", message: "Signed in to figma.com", kind: "info", source: "src/libraries/libraries-section.ts", find: "`Signed in to ${answer.origin ?? \"that site\"}`" },
@@ -297,13 +297,13 @@ function page(script) {
 <html lang="en" data-de-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>DesignLayer toasts</title>
+<title>Dezzi toasts</title>
 <style id="palette"></style>
 <style>${PAGE_CSS}</style>
 </head>
 <body>
 <header>
-  <h1>DesignLayer toasts <span class="count">${total} events toast, ${SILENT.length} stay silent</span></h1>
+  <h1>Dezzi toasts <span class="count">${total} events toast, ${SILENT.length} stay silent</span></h1>
   <button id="theme">Light theme</button>
   <button id="dismiss">Dismiss all</button>
 </header>
@@ -368,8 +368,8 @@ function fire({ message, kind, action, vendor }) {
 const VARIANTS = {
   info: () => notify("Copied 2 notes and 1 edit"),
   infoBody: () => notify("Nothing to copy. Pin a note or make an edit first."),
-  error: () => notify("Audit failed. Check the designlayer terminal, then try again.", "error"),
-  errorWrap: () => notify("The agent route returned an error (500). Check the designlayer terminal, then send again.", "error"),
+  error: () => notify("Audit failed. Check the dezzi terminal, then try again.", "error"),
+  errorWrap: () => notify("The agent route returned an error (500). Check the dezzi terminal, then send again.", "error"),
   action: () => notify("Deleted the note on Card", "info", undo("Undo")),
   long: () => notify("No agent is attached over MCP, so nothing was edited. The brief is saved to the handoff file."),
   stack: () => {

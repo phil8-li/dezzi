@@ -286,16 +286,16 @@ function glyph(name, size) {
 }
 
 /**
- * Whether a window title is the desk's: "DesignLayer" on Home, or
- * "<editor> — DesignLayer" while an editor tab is active (see the title line
+ * Whether a window title is the desk's: "Dezzi" on Home, or
+ * "<editor> — Dezzi" while an editor tab is active (see the title line
  * in the page script below).
  */
 export function isDeskTitle(title) {
-  return title === "DesignLayer" || title.endsWith(" — DesignLayer")
+  return title === "Dezzi" || title.endsWith(" — Dezzi")
 }
 
 /** Where the page saves its tabs in its own storage; install.mjs reads it too. */
-export const TABS_KEY = "designlayer.desk.tabs.v1"
+export const TABS_KEY = "dezzi.desk.tabs.v1"
 
 /**
  * The fields a saved tab keeps: in the page's storage, in the desk's copy
@@ -320,7 +320,7 @@ export function shellPage({ repoRoot, version = null, accent: stored = null, ava
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
-<title>DesignLayer</title>
+<title>Dezzi</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/mark.svg" type="image/svg+xml">
 <style>
@@ -597,7 +597,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const tabsEl = $("tabs"), framesEl = $("frames")
   let health = null, editors = [], homeUrl = null, deskDown = false
   let tabs, active
-  // Tab id -> the editor origin its frame said it shows ("designlayer-desk:showing"),
+  // Tab id -> the editor origin its frame said it shows ("dezzi-desk:showing"),
   // since the frame last loaded. Not saved: it is about the frame in this window.
   const showingIn = new Map()
   // Tab id -> the name last sent to its frame (tellName).
@@ -658,7 +658,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const name = customName(t)
     if (toldName.has(t.id) && toldName.get(t.id) === name) return
     toldName.set(t.id, name)
-    f.contentWindow.postMessage({ type: "designlayer-desk:name", name }, origin)
+    f.contentWindow.postMessage({ type: "dezzi-desk:name", name }, origin)
   }
   // The editor in a tab follows the desk's light or dark (src/shell/desk.ts,
   // DESK_THEME_MESSAGE) while nobody chose a theme in a desk tab, so a light
@@ -672,12 +672,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const theme = lightScheme && lightScheme.matches ? "light" : "dark"
     if (toldTheme.get(t.id) === theme) return
     toldTheme.set(t.id, theme)
-    f.contentWindow.postMessage({ type: "designlayer-desk:theme", theme }, origin)
+    f.contentWindow.postMessage({ type: "dezzi-desk:theme", theme }, origin)
   }
   if (lightScheme && lightScheme.addEventListener) lightScheme.addEventListener("change", () => { for (const t of tabs) tellTheme(t) })
 
   // The accent color. The start screen stores a pick and tells the desk from
-  // its Home tab ("designlayer-desk:accent"); the desk paints itself in it
+  // its Home tab ("dezzi-desk:accent"); the desk paints itself in it
   // (data-de-accent and the avatar's tones on <html>, as the server rendered
   // them), tells every frame, editors and Home, and the other windows over
   // the channel. The desk stores nothing. Each frame hears the accent when it
@@ -704,7 +704,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const origin = frameOrigin(f)
     if (!origin || !accent || toldAccent.get(t.id) === accent) return
     toldAccent.set(t.id, accent)
-    try { f.contentWindow.postMessage({ type: "designlayer-desk:accent", accent }, origin) } catch {}
+    try { f.contentWindow.postMessage({ type: "dezzi-desk:accent", accent }, origin) } catch {}
   }
   // A message posted while the frame still held about:blank went nowhere: a
   // loaded frame hears the accent again.
@@ -771,7 +771,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Each window of the app names itself in its address (?window=): "main" is
   // the one the app opens with, and a tab pulled out of a window opens a
   // window of its own. Each keeps its tabs under its own key. The windows tell
-  // each other what they show over a BroadcastChannel ("designlayer-desk"),
+  // each other what they show over a BroadcastChannel ("dezzi-desk"),
   // every message carrying "from" (the sender's id) and, when meant for one
   // window, "to":
   //
@@ -803,7 +803,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const launched = !params.get("window")
   let wid = params.get("window") || "main"
   const keyOf = (w) => (w === "main" ? KEY : KEY + ":" + w)
-  const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("designlayer-desk") : null
+  const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("dezzi-desk") : null
   // Other windows, by id: { tabs, title, focusedAt, geo, seen }.
   const peers = new Map()
   // Until this window knows its id, it speaks under a name nobody else has.
@@ -1033,7 +1033,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // One toast in the window, too: Home draws its own at the same foot, and the
   // two overlapped (journey b: the desk's drawn over Home's by 35 px). The
   // desk and the Home tab in front tell each other when they show one
-  // (designlayer-desk:toast, with when it showed and whether it has an
+  // (dezzi-desk:toast, with when it showed and whether it has an
   // action), and one of the two stays (toastWins): the one with an action
   // when only one has it, so a newer plain toast never drops an Undo (round 6
   // review m4), else the newer, by the time each side stamped (review S2:
@@ -1065,7 +1065,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const t = tabs.find((x) => x.id === active && x.kind === "home")
     const f = t && frameOf(t.id)
     const origin = frameOrigin(f)
-    if (origin) try { f.contentWindow.postMessage({ type: "designlayer-desk:toast", ...extra }, origin) } catch {}
+    if (origin) try { f.contentWindow.postMessage({ type: "dezzi-desk:toast", ...extra }, origin) } catch {}
   }
   const toastFact = () => (toastEl.hidden ? { gone: true } : { shownAt: toastShownAt, action: actionUp() })
   function toast(text, ms = 3200, action = null) {
@@ -1640,12 +1640,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     }
   }
 
-  // Home's lists (runtime/start-screen-page.mjs, designlayer-desk:apps) follow
+  // Home's lists (runtime/start-screen-page.mjs, dezzi-desk:apps) follow
   // an archive, a restore or a rename done in the desk: Home refreshed only
   // after its own, and kept a tab-archived app under Running apps. Every Home
   // tab in this window hears it; a peer window's hear it over the channel.
   // A rename is told once the desk has it, or Home reads the old name back.
-  function tellHomes(type = "designlayer-desk:apps", extra = {}) {
+  function tellHomes(type = "dezzi-desk:apps", extra = {}) {
     for (const t of tabs) {
       if (t.kind !== "home") continue
       const f = frameOf(t.id)
@@ -1745,9 +1745,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         f.dataset.id = t.id
         // The editor inside reads its window.name to know it is in the app, and
         // leaves "Open in Mac app" out of its toolbar (src/shell/desk.ts).
-        f.name = "designlayer-desk:" + t.id
+        f.name = "dezzi-desk:" + t.id
         f.allow = "clipboard-read; clipboard-write; fullscreen"
-        f.title = t.kind === "home" ? "DesignLayer start screen" : labelOf(t) || "Editor"
+        f.title = t.kind === "home" ? "Dezzi start screen" : labelOf(t) || "Editor"
         f.src = url
         framesEl.append(f)
       }
@@ -1763,7 +1763,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     }
     const cur = tabs.find((t) => t.id === active)
     applyBoot(bootState(cur), cur)
-    document.title = cur && cur.kind === "editor" ? (labelOf(cur) || "Editor") + " — DesignLayer" : "DesignLayer"
+    document.title = cur && cur.kind === "editor" ? (labelOf(cur) || "Editor") + " — Dezzi" : "Dezzi"
     focusFront()
   }
 
@@ -2304,12 +2304,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Each editor frame says which app it shows and on which page
   // (src/shell/desk.ts, DESK_SHOWING_MESSAGE): on load and on every page
   // change. That is what names the tab, whatever kind it was: a Home tab that
-  // pressed Start, or a tab sent to another editor by "designlayer-desk:go".
+  // pressed Start, or a tab sent to another editor by "dezzi-desk:go".
   // It replaces a guess from the start screen's status that skipped any tab
   // without focus and any editor that already had a tab.
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:showing") return
+    if (!data || data.type !== "dezzi-desk:showing") return
     const t = tabOfSource(ev.source)
     const origin = t && localOrigin(ev.origin)
     if (!origin) return
@@ -2341,7 +2341,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // itself here; doing so left the editor it showed without a tab.
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:go" || typeof data.url !== "string") return
+    if (!data || data.type !== "dezzi-desk:go" || typeof data.url !== "string") return
     const t = tabOfSource(ev.source)
     const sender = t && localOrigin(ev.origin)
     const origin = sender && localOrigin(data.url)
@@ -2400,7 +2400,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // tab showing the start screen.
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:rename" || typeof data.app !== "string" || typeof data.name !== "string") return
+    if (!data || data.type !== "dezzi-desk:rename" || typeof data.app !== "string" || typeof data.name !== "string") return
     const t = tabOfSource(ev.source)
     const startScreen = homeUrl && localOrigin(homeUrl)
     if (!t || t.kind !== "home" || !startScreen || localOrigin(ev.origin) !== startScreen) return
@@ -2418,7 +2418,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // it back to the frame it came from.
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:accent" || typeof data.accent !== "string") return
+    if (!data || data.type !== "dezzi-desk:accent" || typeof data.accent !== "string") return
     const t = tabOfSource(ev.source)
     const startScreen = homeUrl && localOrigin(homeUrl)
     if (!t || t.kind !== "home" || !startScreen || localOrigin(ev.origin) !== startScreen) return
@@ -2433,7 +2433,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // hidden Home's toast took the visible Undo away).
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:toast") return
+    if (!data || data.type !== "dezzi-desk:toast") return
     const t = tabOfSource(ev.source)
     const startScreen = homeUrl && localOrigin(homeUrl)
     if (!t || t.kind !== "home" || t.id !== active || !startScreen || localOrigin(ev.origin) !== startScreen) return
@@ -2549,7 +2549,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const f = t && t.kind === "editor" && frameOf(t.id)
     const origin = frameOrigin(f)
     if (!origin) return
-    f.contentWindow.postMessage({ type: "designlayer-desk:key", key: ev.key, code: ev.code,
+    f.contentWindow.postMessage({ type: "dezzi-desk:key", key: ev.key, code: ev.code,
       metaKey: ev.metaKey, ctrlKey: ev.ctrlKey, shiftKey: ev.shiftKey, altKey: ev.altKey }, origin)
   }
   // The tab keys typed in the editor in front (src/shell/desk.ts,
@@ -2557,7 +2557,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // origin: a frame in the background cannot have focus.
   addEventListener("message", (ev) => {
     const data = ev.data
-    if (!data || data.type !== "designlayer-desk:tab-key") return
+    if (!data || data.type !== "dezzi-desk:tab-key") return
     const t = tabOfSource(ev.source)
     const origin = t && localOrigin(ev.origin)
     if (!origin || t.id !== active || t.kind !== "editor" || origin !== localOrigin(t.url)) return
@@ -3101,7 +3101,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // too, and says what it is in its user agent (electron-shell.mjs).
   poll().then(() => {
     if (!("EventSource" in window)) return
-    const electron = navigator.userAgent.split(" ").includes("DesignLayerMac")
+    const electron = navigator.userAgent.split(" ").includes("DezziMac")
     const kind = matchMedia("(display-mode: browser)").matches && !electron ? "tab" : "app"
     new EventSource("/api/events?client=" + kind).addEventListener("open-url", (ev) => {
       try { const url = JSON.parse(ev.data).url; if (opensHere(url)) openUrl(url) } catch {}
@@ -3124,7 +3124,7 @@ export function offlinePage({ repoRoot, accent: stored = null, avatarKit = AVATA
   const other = ACCENTS && accent && accent !== ACCENTS.DEFAULT_ACCENT
   const flat = (theme) => ACCENTS.accentDeclarations(accent, theme, "").replace(/;\n/g, ";")
   const root = avatarKit ? rootAttributes(accent) : other ? ` data-de-accent="${accent}"` : ""
-  return `<!doctype html><html lang="en"${root}><head><meta charset="utf-8"><title>DesignLayer</title>
+  return `<!doctype html><html lang="en"${root}><head><meta charset="utf-8"><title>Dezzi</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
 <style>html,body{margin:0;height:100%;background:#1a1a1a;color:#fff;font:13px/1.5 -apple-system,system-ui,sans-serif}

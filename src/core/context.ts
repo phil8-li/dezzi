@@ -82,7 +82,7 @@ export interface EditorContext {
    * only interaction that belongs on a report is unmaking it.
    */
   toast(message: ToastMessage, kind?: ToastKind, action?: ToastAction): void
-  /** Base URL for designlayer server routes, e.g. `/__designlayer`. */
+  /** Base URL for dezzi server routes, e.g. `/__dezzi`. */
   apiBase: string
 }
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * A live check of "Send to agent" with an agent DesignLayer starts itself,
+ * A live check of "Send to agent" with an agent Dezzi starts itself,
  * over the editor's HTTP contract only (PHASE2 3.1 to 3.7).
  *
  * It makes a throwaway project (a temp folder with `git init`, one small
  * React-like file and a package.json), starts an OWNER process that serves the
  * real route table of server/routes.mjs on a free loopback port, with a temp
- * HOME for DesignLayer's state and DESIGNLAYER_AGENT_HOME set to the real home
+ * HOME for Dezzi's state and DEZZI_AGENT_HOME set to the real home
  * (so a real agent finds its sign-in), then drives:
  *
  *   GET /agent/agents → POST /agent (via "run") → GET /changes once a second
@@ -26,7 +26,7 @@
  *                 is expected under "edits", and Allow is answered through 3.6. Without
  *                 it, any request is answered Reject (logged), so nothing runs unasked
  *
- * The MCP server passed to the agent is "designlayer-run" on a free port. Every
+ * The MCP server passed to the agent is "dezzi-run" on a free port. Every
  * process it starts is stopped before it exits. Nothing is written outside the
  * temp folder except what the agent itself writes under its own home.
  */
@@ -72,7 +72,7 @@ async function owner() {
   const { resolveConfig } = await import("../config.mjs")
   const { configureMcpControl } = await import("../server/mcp-control.mjs")
   const { configureAgentControl, shutdownAgentControl } = await import("../server/agent-control.mjs")
-  const { createDesignLayerRoutes } = await import("../server/routes.mjs")
+  const { createDezziRoutes } = await import("../server/routes.mjs")
   const { onExit } = await import("../runtime/exit-hooks.mjs")
   const fakeAgents = opts.agent === "fake" ? [{ id: "cloudcode", name: "Fake agent", command: process.execPath, args: [FAKE] }] : null
 
@@ -108,7 +108,7 @@ async function owner() {
   })
 
   const config = resolveConfig({ projectRoot: opts.project, ports: { mcp: opts.hub ? null : opts.mcpPort } }, { cwd: opts.project })
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((req, res) => {
     if (routes.handle(req, res)) return
     res.writeHead(404).end()
@@ -135,7 +135,7 @@ async function driver() {
   const timeoutMs = Number(option("timeout", "300")) * 1000
   if (!["fake", "cloudcode", "jetski"].includes(agent)) throw new Error("--agent is fake, cloudcode or jetski")
 
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-smoke-")))
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-smoke-")))
   const project = path.join(tmp, "project")
   const home = path.join(tmp, "home")
   fs.mkdirSync(path.join(project, "src"), { recursive: true })
@@ -157,7 +157,7 @@ async function driver() {
   const env = {
     ...process.env,
     HOME: home,
-    DESIGNLAYER_AGENT_HOME: os.homedir(),
+    DEZZI_AGENT_HOME: os.homedir(),
     ...(shortPath ? { PATH: SHORT_PATH } : {}),
     ...(agent === "fake" ? { FAKE_ACP_MODE: "mcp-http", FAKE_ACP_SCRIPT: JSON.stringify({ steps }) } : {}),
   }
@@ -204,7 +204,7 @@ async function driver() {
       ...(ask ? ["", "Before you finish, run the shell command `git status --short` in the project folder and say what it printed."] : []),
     ].join("\n")
     const sendAt = Date.now()
-    const sent = await post("/agent", { prompt: "1 edit from DesignLayer", brief, origin: "prompts", url: "/", app: "smoke", files: [FILE], via: "run", agentId, policy })
+    const sent = await post("/agent", { prompt: "1 edit from Dezzi", brief, origin: "prompts", url: "/", app: "smoke", files: [FILE], via: "run", agentId, policy })
     line(`POST /agent → ${JSON.stringify(sent.body)}`)
     if (!sent.body.ok) throw new Error(`refused: ${sent.body.message}`)
     const { changeId, runId } = sent.body
@@ -218,8 +218,8 @@ async function driver() {
       // The agent resolved it when the change settles while its run still works.
       if (view.state !== "working" && run.state && !["done", "failed", "stopped", "needs-sign-in"].includes(run.state)) facts.settledBeforeRun = true
       // The service puts the call in words; an older one passed the raw name through.
-      if (/resolve_change|Reporting the result to DesignLayer/i.test(run.activity ?? "")) facts.sawResolveCall = true
-      // A bare tool name ("read", "designlayer-run_resolve_change") is never what the card says.
+      if (/resolve_change|Reporting the result to Dezzi/i.test(run.activity ?? "")) facts.sawResolveCall = true
+      // A bare tool name ("read", "dezzi-run_resolve_change") is never what the card says.
       if (run.activity && !/\s/.test(run.activity)) facts.bareActivity.push(run.activity)
       const now = `change=${view.state} run=${run.state} activity=${JSON.stringify(run.activity ?? null)} permissions=${run.permissions?.length ?? 0} undo=${run.undo}`
       if (now !== last) {
@@ -242,7 +242,7 @@ async function driver() {
 
     const log = await get(`/agent/run?id=${runId}`)
     const stepsSeen = log.body.run?.steps ?? []
-    const resolvedItself = facts.settledBeforeRun || facts.sawResolveCall || stepsSeen.some((step) => /resolve_change|designlayer-run|Report the result to DesignLayer/i.test(step.title)) || /resolved chg-/.test(log.body.run?.text ?? "")
+    const resolvedItself = facts.settledBeforeRun || facts.sawResolveCall || stepsSeen.some((step) => /resolve_change|dezzi-run|Report the result to Dezzi/i.test(step.title)) || /resolved chg-/.test(log.body.run?.text ?? "")
     line(`GET /agent/run → ${log.status}, ${stepsSeen.length} steps: ${stepsSeen.map((step) => `${step.kind}:${step.title}`).join(" | ").slice(0, 600)}`)
     line(`agent text tail: ${JSON.stringify((log.body.run?.text ?? "").slice(-300))}`)
     line(`agent called resolve_change itself: ${resolvedItself ? "yes" : "no (the run settled it)"}`)

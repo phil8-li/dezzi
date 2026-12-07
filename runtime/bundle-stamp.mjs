@@ -119,7 +119,7 @@ export function ensureCurrentChromeBundle() {
 
   const rebuilt = runBuild()
   if (rebuilt.status === 0) {
-    console.warn("[designlayer] dist/ was behind src/ — rebuilt it before serving")
+    console.warn("[dezzi] dist/ was behind src/ — rebuilt it before serving")
     return
   }
 
@@ -129,7 +129,7 @@ export function ensureCurrentChromeBundle() {
   const reason = (rebuilt.stderr || rebuilt.error?.message || "").trim()
   console.warn(
     (reason ? `${reason}\n\n` : "") +
-      "[designlayer] dist/ does not match src/ and could not be rebuilt. The editor\n" +
+      "[dezzi] dist/ does not match src/ and could not be rebuilt. The editor\n" +
       "  in the browser is NOT the source in this tree — it is whatever was built last.\n" +
       "  Run `npm run build` in the package to see your own changes."
   )

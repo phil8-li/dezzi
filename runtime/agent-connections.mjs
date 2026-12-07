@@ -1,11 +1,11 @@
 /**
- * Which agents the designer lets DesignLayer start: the record behind the
+ * Which agents the designer lets Dezzi start: the record behind the
  * start screen's Agents section, and the rows that section shows.
  *
  * An installed agent is connected until the designer disconnects it, so
  * "Send to agent" still needs no setup. The record keeps only the exceptions:
  *
- *   ~/.local/state/designlayer/agents.json   { "version": 1, "disconnected": ["jetski"] }
+ *   ~/.local/state/dezzi/agents.json   { "version": 1, "disconnected": ["jetski"] }
  *
  * A missing, unreadable or malformed file reads as nothing disconnected,
  * never a throw: a lost record must not take Send to away. Only catalog ids

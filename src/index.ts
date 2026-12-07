@@ -1,5 +1,5 @@
 /**
- * Entry point for the Figma-style DesignLayer overlay.
+ * Entry point for the Figma-style Dezzi overlay.
  *
  * Loaded by the dev proxy (each app's editor runs on a port of its own, see
  * `runtime/editor-ports.mjs`) after the vendored React Rewrite bundle, which
@@ -15,8 +15,8 @@
  *   waiting | slow    --a lane install throws-->          failed
  *
  * Inside a canvas-view frame `boot` never runs and no phase is published.
- * The phase is published as `window.__designlayer.boot`, with a
- * `designlayer:boot` event on `window` at each move, so a tool or an agent
+ * The phase is published as `window.__dezzi.boot`, with a
+ * `dezzi:boot` event on `window` at each move, so a tool or an agent
  * probing the page reads one value instead of waiting for a console line.
  */
 
@@ -120,7 +120,7 @@ type BootPhase = "waiting" | "slow" | "attached" | "failed"
 declare global {
   interface Window {
     /** Read-only facts for tools and agents probing the page. */
-    __designlayer?: { boot: BootPhase }
+    __dezzi?: { boot: BootPhase }
   }
 }
 
@@ -133,14 +133,14 @@ let phase: BootPhase | null = null
 function setPhase(next: BootPhase): void {
   if (phase === next || phase === "attached" || phase === "failed") return
   phase = next
-  window.__designlayer = { ...window.__designlayer, boot: next }
-  window.dispatchEvent(new CustomEvent("designlayer:boot", { detail: next }))
+  window.__dezzi = { ...window.__dezzi, boot: next }
+  window.dispatchEvent(new CustomEvent("dezzi:boot", { detail: next }))
 }
 
 /** The one failure message, for a gate that gave up or a lane that threw. */
 function failBoot(error: unknown): void {
   retract(BOOT_WAIT)
-  console.warn("[designlayer]", error)
+  console.warn("[dezzi]", error)
   setPhase("failed")
   // The one message that has to reach the page rather than the console: the
   // editor is not coming up, and nothing else on screen will say so.
@@ -205,7 +205,7 @@ async function boot(): Promise<void> {
   }
   setPhase("attached")
   // Kept for the tools that still wait for it; new tools read the phase.
-  console.info("[designlayer] Figma-style overlay ready")
+  console.info("[dezzi] Figma-style overlay ready")
 }
 
 async function attach(

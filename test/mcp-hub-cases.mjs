@@ -35,7 +35,7 @@ let failed = 0
  * at "One owner when the first bind fails" in a copy outside git; it did not
  * recur here) must fail by name, not hold the runner with no output.
  */
-const CASE_DEADLINE_MS = Number(process.env.DESIGNLAYER_CASE_DEADLINE_MS) || 60_000
+const CASE_DEADLINE_MS = Number(process.env.DEZZI_CASE_DEADLINE_MS) || 60_000
 let current = "(before the first case)"
 setTimeout(() => {
   console.log(`  FAIL the suite passed its 10 minute deadline during: ${current}`)
@@ -130,7 +130,7 @@ const MCP_PORT = await freePort()
 
 let screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, mcp: { file, port: MCP_PORT } })
 const hubGet = (token = screen.mcpToken) =>
-  fetch(new URL("api/mcp", screen.url), { headers: token ? { "x-designlayer-token": token } : {} })
+  fetch(new URL("api/mcp", screen.url), { headers: token ? { "x-dezzi-token": token } : {} })
 
 let control = createMcpControl({ port: MCP_PORT, hubUrl: screen.url, token: screen.mcpToken })
 
@@ -186,7 +186,7 @@ await check("turning it on ends a parked wait as a timeout, and the session keep
 })
 
 await check("while on, a send lands in the start screen's queue and the panel reads it there", async () => {
-  const sent = await control.deliver({ origin: "prompts", prompt: "1 note from DesignLayer", brief: "### a.tsx" })
+  const sent = await control.deliver({ origin: "prompts", prompt: "1 note from Dezzi", brief: "### a.tsx" })
   assert.ok(sent.changeId, "the send was not recorded")
   assert.equal(sent.outcome, "queued", "an endpoint that listens was reported as going nowhere")
   const status = await control.status()
@@ -245,7 +245,7 @@ await check("the start screen's state routes answer only an editor it started, a
     const ask = (route, init = {}, token = screen.mcpToken) =>
       fetch(new URL(route, screen.url), {
         ...init,
-        headers: { "content-type": "application/json", ...(token ? { "x-designlayer-token": token } : {}) },
+        headers: { "content-type": "application/json", ...(token ? { "x-dezzi-token": token } : {}) },
       })
     assert.equal((await ask("api/mcp/changes?ids=chg-1", {}, null)).status, 403)
     assert.equal((await ask("api/mcp/register", { method: "POST", body: "{}" }, "not-the-token")).status, 403)
@@ -326,7 +326,7 @@ async function hubScreen(options) {
       res.writeHead(status, { "content-type": "application/json" })
       res.end(JSON.stringify(payload))
     }
-    if (!route || req.headers["x-designlayer-token"] !== hub.token) return reply(403, { error: "no" })
+    if (!route || req.headers["x-dezzi-token"] !== hub.token) return reply(403, { error: "no" })
     try {
       reply(200, await route(text ? JSON.parse(text) : null, url))
     } catch (error) {
@@ -837,7 +837,7 @@ await check("apps lists, archives and restores with the start screen's own opera
   try {
     const on = await fetch(new URL("api/mcp/stay", choreScreen.url), {
       method: "POST",
-      headers: { "content-type": "application/json", "x-designlayer-token": choreScreen.mcpToken },
+      headers: { "content-type": "application/json", "x-dezzi-token": choreScreen.mcpToken },
       body: JSON.stringify({ on: true }),
     })
     assert.equal(on.status, 200)
@@ -869,7 +869,7 @@ await check("an editor serving MCP itself refuses the chores, and names the star
     for (const action of ["list", "archive", "restore"]) {
       const refused = await tool(ownPort, null, "apps", { action, key: "/work/a|3000" })
       assert.equal(refused.code, "no_start_screen", `apps ${action} ran in an editor`)
-      assert.equal(refused.next, "Ask the designer to open DesignLayer's start screen.")
+      assert.equal(refused.next, "Ask the designer to open Dezzi's start screen.")
     }
   } finally {
     await own.close()
@@ -1024,7 +1024,7 @@ await check("through the start screen: Start mints a token bound to that folder,
     const choice = await tokens.nextChoice()
     const token = tokens.editorToken(choice)
     assert.notEqual(token, tokens.mcpToken, "the editor got the screen's own token")
-    const ask = (route, init = {}) => fetch(new URL(route, tokens.url), { ...init, headers: { "content-type": "application/json", "x-designlayer-token": token } })
+    const ask = (route, init = {}) => fetch(new URL(route, tokens.url), { ...init, headers: { "content-type": "application/json", "x-dezzi-token": token } })
     assert.equal((await ask("api/mcp")).status, 200)
     assert.equal((await ask(`api/mcp/changes?ids=chg-1&root=${encodeURIComponent(dir)}`)).status, 403)
     tokens.reportStopped("gone", choice.id)

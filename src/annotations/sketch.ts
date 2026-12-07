@@ -18,7 +18,7 @@
  * holds the drawing) is Scootch's `anchorFor` in `src/Notes.jsx`, with the
  * element lookup left to the caller, which knows what the editor may annotate.
  *
- * What a drawing marks, in words (`describeStrokes`), is DesignLayer's own.
+ * What a drawing marks, in words (`describeStrokes`), is Dezzi's own.
  */
 
 import type { AnnotationRect, SketchMark, SketchPoint } from "./types"

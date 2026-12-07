@@ -273,11 +273,11 @@ export function vendorDetectionShims(config) {
 
 async function loadRoutes(config) {
   try {
-    const { createDesignLayerRoutes } = await import("../server/routes.mjs")
-    return createDesignLayerRoutes(config)
+    const { createDezziRoutes } = await import("../server/routes.mjs")
+    return createDezziRoutes(config)
   } catch (error) {
     console.warn(
-      `[designlayer] routes unavailable — options, lint and the agent handoff will be disabled (${error.message})`
+      `[dezzi] routes unavailable — options, lint and the agent handoff will be disabled (${error.message})`
     )
     return null
   }
@@ -330,7 +330,7 @@ async function startMcpEndpoint(config, runtime, hubToken = null) {
     if (state.mode === "off") {
       if (state.error) {
         console.warn(
-          `[designlayer] MCP endpoint not started (${state.error}) — "Send to agent" still queues to ${config.apiPrefix}`
+          `[dezzi] MCP endpoint not started (${state.error}) — "Send to agent" still queues to ${config.apiPrefix}`
         )
       }
       return
@@ -339,12 +339,12 @@ async function startMcpEndpoint(config, runtime, hubToken = null) {
     publishEndpoint(config, runtime)
     console.log(
       state.mode === "hub"
-        ? `[designlayer] MCP http://${LOOPBACK}:${state.port}/mcp — served by the start screen, shared by every app`
-        : `[designlayer] MCP http://${LOOPBACK}:${state.port}/mcp — point your agent at it`
+        ? `[dezzi] MCP http://${LOOPBACK}:${state.port}/mcp — served by the start screen, shared by every app`
+        : `[dezzi] MCP http://${LOOPBACK}:${state.port}/mcp — point your agent at it`
     )
   } catch (error) {
     console.warn(
-      `[designlayer] MCP endpoint not started (${error.message}) — "Send to agent" still queues to ${config.apiPrefix}`
+      `[dezzi] MCP endpoint not started (${error.message}) — "Send to agent" still queues to ${config.apiPrefix}`
     )
   }
 }
@@ -371,7 +371,7 @@ function decodeSourcePath(value) {
  * The vendor socket's message types that write project source.
  *
  * The editor sends none of them: an edit is a note for the coding agent, and
- * DesignLayer's own writes go through its routes. But the vendor still obeys
+ * Dezzi's own writes go through its routes. But the vendor still obeys
  * them, and the handshake guard lets a client with no Origin header through
  * (any local process), so they were a second, unreviewed writer. Refused before
  * the vendor's listener sees them.
@@ -554,11 +554,11 @@ function routeSocketMessages(socket, config, verbose) {
     return originalOn.call(this, event, function routedMessage(data, ...args) {
       const route = routeEngineMessage(config, data)
       if (route.refuse) {
-        if (verbose) console.warn(`[designlayer] Refused '${route.refuse}' on the engine socket: edits are notes`)
+        if (verbose) console.warn(`[dezzi] Refused '${route.refuse}' on the engine socket: edits are notes`)
         return
       }
       if (route.drop) {
-        if (verbose) console.warn(`[designlayer] Dropped a malformed engine message (${route.drop})`)
+        if (verbose) console.warn(`[dezzi] Dropped a malformed engine message (${route.drop})`)
         return
       }
       if (route.reply) {
@@ -572,7 +572,7 @@ function routeSocketMessages(socket, config, verbose) {
 
 /**
  * Where this editor is, said in two places: the endpoint file inside the
- * project it edits (`<project>/.local/designlayer/endpoint.json`, read by the
+ * project it edits (`<project>/.local/dezzi/endpoint.json`, read by the
  * harness and by tools that know the project), and the registry entry every
  * other editor and the start screen can read (see `editor-registry.mjs` for
  * why one is not enough).
@@ -634,7 +634,7 @@ function publishEndpoint(config, runtime) {
   } catch (error) {
     // Port discovery is a convenience for the harness, never a launch blocker.
     // The project folder may be one macOS will not let this process write to.
-    console.warn(`[designlayer] could not write endpoint file (${error.message})`)
+    console.warn(`[dezzi] could not write endpoint file (${error.message})`)
   }
 }
 
@@ -862,7 +862,7 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     if (!refusedPhases.has(phase)) {
       refusedPhases.add(phase)
       const [label, pinned] = phase === "ws" ? ["WebSocket", config.ports.ws] : ["Proxy", config.ports.proxy]
-      console.error(`[designlayer] ${label} port ${pinned} is already in use, and this editor's ports are fixed, so it will not move to another port`)
+      console.error(`[dezzi] ${label} port ${pinned} is already in use, and this editor's ports are fixed, so it will not move to another port`)
     }
     const error = Object.assign(new Error(`listen EADDRINUSE: address already in use ${LOOPBACK}:${port}`), {
       code: "EADDRINUSE",
@@ -892,7 +892,7 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
         setImmediate(() => {
           const url = `http://${BROWSER_HOST}:${runtime.proxyPort}`
           console.log(
-            `[designlayer] proxy ${url} — ws ://${LOOPBACK}:${runtime.wsPort} — api ${config.apiPrefix}`
+            `[dezzi] proxy ${url} — ws ://${LOOPBACK}:${runtime.wsPort} — api ${config.apiPrefix}`
           )
           // Started here rather than earlier for one reason: `recordBoundPort`
           // names the ports by counting `http.Server`s, so a third server bound
@@ -1002,7 +1002,7 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     fs.readFileSync = function readManifestWithReact(filePath, ...args) {
       // A plain HTML folder with no package.json gets one that says only this.
       if (shims.virtualManifest && path.resolve(String(filePath)) === shims.manifestPath) {
-        const text = JSON.stringify({ private: true, devDependencies: { react: "0.0.0-designlayer-host-shim" } })
+        const text = JSON.stringify({ private: true, devDependencies: { react: "0.0.0-dezzi-host-shim" } })
         const encoding = typeof args[0] === "string" ? args[0] : args[0]?.encoding
         return encoding ? text : Buffer.from(text)
       }
@@ -1016,7 +1016,7 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
         // rather than as a dependency someone forgot to install.
         parsed.devDependencies = {
           ...parsed.devDependencies,
-          react: "0.0.0-designlayer-host-shim",
+          react: "0.0.0-dezzi-host-shim",
         }
         return JSON.stringify(parsed)
       } catch {

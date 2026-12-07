@@ -3,7 +3,7 @@
  * Real-browser check that a click on the canvas takes the keyboard back from
  * the editor's chrome, so the editor's keys act on the new selection.
  *
- *   DESIGNLAYER_E2E_DEPS=~/.cache/dl-e2e-deps/node_modules node tools/focus-e2e.mjs
+ *   DEZZI_E2E_DEPS=~/.cache/dl-e2e-deps/node_modules node tools/focus-e2e.mjs
  *   node tools/focus-e2e.mjs --only design-tab-delete
  *   node tools/focus-e2e.mjs --headed --keep
  *
@@ -36,8 +36,8 @@
  * ## What it starts and never touches
  *
  * A small Vite + React app in a temp folder (node_modules borrowed from
- * DESIGNLAYER_E2E_DEPS, default `~/.cache/dl-e2e-deps/node_modules`) and a
- * DesignLayer editor on free ports under a HOME of its own. No running
+ * DEZZI_E2E_DEPS, default `~/.cache/dl-e2e-deps/node_modules`) and a
+ * Dezzi editor on free ports under a HOME of its own. No running
  * editor, start screen or MCP endpoint is read or written. A failure leaves a
  * screenshot in `.harness/focus-e2e/` (gitignored).
  */
@@ -64,7 +64,7 @@ const only = option("--only")
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
 // Read before anything moves HOME: the cache is under the real one.
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS || path.join(os.homedir(), ".cache", "dl-e2e-deps", "node_modules")
+const DEPS = process.env.DEZZI_E2E_DEPS || path.join(os.homedir(), ".cache", "dl-e2e-deps", "node_modules")
 
 if (only && !SCENARIOS.includes(only)) {
   console.error(`unknown scenario "${only}"; one of ${SCENARIOS.join(", ")}`)
@@ -209,7 +209,7 @@ async function startVite(dir, home) {
 
 async function startEditor(dir, app, home) {
   const ports = { proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  const config = path.join(dir, "designlayer.config.mjs")
+  const config = path.join(dir, "dezzi.config.mjs")
   fs.writeFileSync(config, `export default {
   projectRoot: ${JSON.stringify(dir)},
   host: { tailwind: true },
@@ -219,9 +219,9 @@ async function startEditor(dir, app, home) {
 `)
   const child = spawnLogged(process.execPath, [path.join(ROOT, "cli.mjs"), "--config", config, "--project-root", dir, "--no-start", "--no-open", String(app.port)], {
     cwd: dir,
-    env: { ...process.env, HOME: home, DESIGNLAYER_DESK_LABEL: "", DESIGNLAYER_CHOOSER_URL: "", DESIGNLAYER_MCP_TOKEN: "" },
+    env: { ...process.env, HOME: home, DEZZI_DESK_LABEL: "", DEZZI_CHOOSER_URL: "", DEZZI_MCP_TOKEN: "" },
   })
-  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "designlayer proxy")
+  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "dezzi proxy")
   return { url: `http://localhost:${ports.proxy}/`, child }
 }
 
@@ -246,7 +246,7 @@ const focusOf = (page) =>
     const node = document.activeElement
     if (!node || node === document.body) return "body"
     const label = node.getAttribute("aria-label") || node.id || node.className || ""
-    return `${node.tagName.toLowerCase()}${label ? ` (${String(label).slice(0, 60)})` : ""}${node.closest("[data-designlayer]") ? " in the chrome" : ""}`
+    return `${node.tagName.toLowerCase()}${label ? ` (${String(label).slice(0, 60)})` : ""}${node.closest("[data-dezzi]") ? " in the chrome" : ""}`
   })
 
 const attr = (page, id, name) => page.evaluate(([target, key]) => document.getElementById(target)?.getAttribute(key) ?? null, [id, name])
@@ -314,8 +314,8 @@ async function run(name, body) {
 }
 
 async function main() {
-  check(fs.existsSync(path.join(DEPS, "vite")), `no vite under ${DEPS}; set DESIGNLAYER_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom`)
-  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-focus-e2e-")))
+  check(fs.existsSync(path.join(DEPS, "vite")), `no vite under ${DEPS}; set DEZZI_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom`)
+  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-focus-e2e-")))
   const home = path.join(tmpDir, "home")
   const dir = path.join(tmpDir, "app")
   fs.mkdirSync(home, { recursive: true })
@@ -323,11 +323,11 @@ async function main() {
   browser = await chromium.launch({ headless: !headed })
   const app = await startVite(dir, home)
   const editor = await startEditor(dir, app, home)
-  console.log(`\nDesignLayer focus  (editor ${editor.url}; app ${app.port})`)
+  console.log(`\nDezzi focus  (editor ${editor.url}; app ${app.port})`)
 
   async function open(page) {
     await page.goto(editor.url)
-    await page.waitForFunction(() => window.__designlayer?.boot === "attached", null, { timeout: 60000 })
+    await page.waitForFunction(() => window.__dezzi?.boot === "attached", null, { timeout: 60000 })
     await page.waitForSelector("#box", { timeout: 15000 })
     await sleep(500)
   }
@@ -340,7 +340,7 @@ async function main() {
       // stop the event before any later listener could look.
       window.__focusE2ePresses = []
       window.addEventListener("pointerdown", (event) => {
-        if (event.target.closest?.("[data-designlayer]")) return
+        if (event.target.closest?.("[data-dezzi]")) return
         const press = { pointerdown: false, mousedown: null }
         window.__focusE2ePresses.push(press)
         window.addEventListener("mousedown", (mouse) => {
@@ -378,7 +378,7 @@ async function main() {
   await run("toolbar-arrow", async (page) => {
     await open(page)
     await page.click("#de-tab-design")
-    await page.locator('[data-designlayer] button[aria-label^="Switch to"]').first().click()
+    await page.locator('[data-dezzi] button[aria-label^="Switch to"]').first().click()
     await clickCanvas(page, "box")
     check(await selected(page), "the canvas click did not select #box")
     const focus = await focusOf(page)

@@ -2,7 +2,7 @@
  * The LaunchAgent that keeps the desk server running, as a pure function of its
  * inputs so the exact bytes launchd reads are testable without launchd.
  *
- * Label is `dev.designlayer.desk`: a user agent in the gui domain under this
+ * Label is `dev.dezzi.desk`: a user agent in the gui domain under this
  * project's own reverse-DNS prefix.
  */
 
@@ -20,7 +20,7 @@ export function plistPath(home = os.homedir()) {
 }
 
 export function logDir(home = os.homedir()) {
-  return path.join(home, "Library", "Logs", "DesignLayer")
+  return path.join(home, "Library", "Logs", "Dezzi")
 }
 
 const escapeXml = (value) =>
@@ -58,7 +58,7 @@ export function buildPlist({ nodePath, serverPath, repoRoot, env, logFile, port 
     PATH: env?.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin",
     HOME: env?.HOME,
     LANG: env?.LANG ?? "en_US.UTF-8",
-    ...(port ? { DESIGNLAYER_DESK_PORT: String(port) } : {}),
+    ...(port ? { DEZZI_DESK_PORT: String(port) } : {}),
   }
   const dict = {
     Label: LABEL,

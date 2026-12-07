@@ -1,5 +1,5 @@
 /**
- * The prototype record (runtime/prototypes.mjs): what DesignLayer remembers of
+ * The prototype record (runtime/prototypes.mjs): what Dezzi remembers of
  * each app it edited, so the start screen can list one that is not running and
  * a person can archive and restore it.
  *
@@ -21,7 +21,7 @@ import os from "node:os"
 import path from "node:path"
 
 const REAL_HOME = process.env.HOME
-const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-prototypes-home-")))
+const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-prototypes-home-")))
 process.env.HOME = HOME
 assert.equal(os.homedir(), HOME, "HOME did not move os.homedir(), so this suite would write the real record")
 
@@ -81,7 +81,7 @@ await check("a use is remembered under the real folder and the app port", () => 
     archivedAt: null,
   })
   // The file is the one the brief names, under the state root.
-  assert.equal(prototypesFile(), path.join(HOME, ".local", "state", "designlayer", "prototypes.json"))
+  assert.equal(prototypesFile(), path.join(HOME, ".local", "state", "dezzi", "prototypes.json"))
   assert.ok(fs.existsSync(prototypesFile()))
 })
 

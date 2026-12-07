@@ -49,7 +49,7 @@ export const iconsCss = `/* ---------- glyph weight ---------- */
  *
  * ## AND THIS SELECTOR OUTRANKS EVERY OTHER GLYPH TRANSITION IN THE CHROME
  *
- * \`[data-designlayer] svg[data-de-glyph]\` is (0,2,1). \`.de-swap > svg\` and
+ * \`[data-dezzi] svg[data-de-glyph]\` is (0,2,1). \`.de-swap > svg\` and
  * \`.de-pad-cell > svg\` are (0,1,1). \`transition\` is a shorthand, so this rule
  * does not add \`stroke-width\` to their lists — it REPLACES them, resetting
  * \`transition-property\` to \`stroke-width\` alone. Both of those surfaces have
@@ -65,19 +65,19 @@ export const iconsCss = `/* ---------- glyph weight ---------- */
  * own rule and take a specificity that beats this — see \`.de-swap > svg\` in
  * \`css/annotations.ts\`, which is the pattern to copy.
  */
-[data-designlayer] svg[data-de-glyph] {
+[data-dezzi] svg[data-de-glyph] {
   transition: stroke-width ${t.duration.hover} ${t.ease};
 }
 
-[data-designlayer][aria-pressed="true"] svg[data-de-glyph],
-[data-designlayer][aria-selected="true"] svg[data-de-glyph],
-[data-designlayer] [aria-pressed="true"] svg[data-de-glyph],
-[data-designlayer] [aria-selected="true"] svg[data-de-glyph] {
+[data-dezzi][aria-pressed="true"] svg[data-de-glyph],
+[data-dezzi][aria-selected="true"] svg[data-de-glyph],
+[data-dezzi] [aria-pressed="true"] svg[data-de-glyph],
+[data-dezzi] [aria-selected="true"] svg[data-de-glyph] {
   stroke-width: calc(var(--de-icon-stroke, 0) + 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-designlayer] svg[data-de-glyph] { transition: none; }
+  [data-dezzi] svg[data-de-glyph] { transition: none; }
 }
 
 /*

@@ -47,7 +47,7 @@
  */
 
 import { registerCommand } from "../core/commands"
-import { config, type DesignLayerConfig } from "../core/config"
+import { config, type DezziConfig } from "../core/config"
 import { notify } from "../core/toast"
 import type { EditorContext } from "../core/context"
 import {
@@ -108,7 +108,7 @@ import { buildPages, fetchRoutes, MAX_PAGES, normalizeRoute, readVisited, rememb
  * ./frames, once old processes no longer need supporting (review after
  * 2027-02-01).
  */
-export function staleLauncherMessage(settings: Pick<DesignLayerConfig, "boardFrames">): string | null {
+export function staleLauncherMessage(settings: Pick<DezziConfig, "boardFrames">): string | null {
   if (settings.boardFrames) return null
   return "Restart this editor to use canvas view. It was started before canvas view was added."
 }
@@ -135,7 +135,7 @@ type Phase =
 /** How long a `location.assign` may leave this document in place before the board gives the page back. */
 const LEAVE_TIMEOUT_MS = 4000
 
-const STYLE_ID = "designlayer-board-style"
+const STYLE_ID = "dezzi-board-style"
 /*
  * A closed board stays in the box tree, out of sight and out of the work.
  *
@@ -153,8 +153,8 @@ const STYLE_ID = "designlayer-board-style"
 const CLOSED_CSS = `
 html .de-board[data-state="closed"] { display: block; visibility: hidden; content-visibility: hidden; }
 `
-const VT_STYLE_ID = "designlayer-board-vt-style"
-const VT_NAMES_STYLE_ID = "designlayer-board-vt-names"
+const VT_STYLE_ID = "dezzi-board-vt-style"
+const VT_NAMES_STYLE_ID = "dezzi-board-vt-names"
 /** Input goes quiet for this long before the board re-rasterizes and reloads. */
 const SETTLE_MS = 120
 const WHEEL_ZOOM = 0.0022
@@ -189,7 +189,7 @@ const IDLE_RELEASE_MS = 30000
 /** A prewarm the click never followed gets the same grace, after a moment to click. */
 const PREWARM_RELEASE_MS = 10000 + IDLE_RELEASE_MS
 
-const warn = (error: unknown) => console.warn("[designlayer]", error)
+const warn = (error: unknown) => console.warn("[dezzi]", error)
 
 /** A fade that runs on the compositor where it can, and is instant where it cannot. */
 function fade(node: HTMLElement, from: number, to: number, ms: number): Promise<void> {
@@ -780,7 +780,7 @@ export function installBoard(context: EditorContext): Board {
     const trusted = config.chrome.trustedSelector.trim()
     for (const node of Array.from(document.body.children)) {
       if (!(node instanceof HTMLElement) || /^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(node.tagName)) continue
-      if (node.hasAttribute("data-designlayer") || node.id.startsWith("designlayer")) continue
+      if (node.hasAttribute("data-dezzi") || node.id.startsWith("dezzi")) continue
       if (node.id === "react-rewrite-root" || node.hasAttribute("data-react-rewrite-interaction")) continue
       try {
         if (trusted && (node.matches(trusted) || node.querySelector(trusted))) continue

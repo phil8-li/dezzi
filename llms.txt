@@ -1,14 +1,14 @@
-# DesignLayer
+# Dezzi
 
 > A visual editor for a running React or Angular dev server. It proxies the app, lets a designer select and edit elements like Figma layers, writes each edit down as a plain-language note with detailed instructions, and serves MCP so a coding agent can receive the notes and make the changes in code. It is also an MCP App: an agent that shows MCP apps opens the editor in a panel beside its chat.
 
-## For agents using DesignLayer
+## For agents using Dezzi
 
 - [Agent plugin](docs/agent-plugin.md): one installable package (MCP entry + skill) per coding agent; install step per client
-- [Agent handoff (MCP)](docs/agent-handoff.md): client config, the wait_for_change / resolve_change loop, the editor in an agent's panel (MCP App: open_design_layer, get_selection), the run DesignLayer starts for a send (Send to, permissions, Stop, Undo), tool reference
+- [Agent handoff (MCP)](docs/agent-handoff.md): client config, the wait_for_change / resolve_change loop, the editor in an agent's panel (MCP App: open_dezzi, get_selection), the run Dezzi starts for a send (Send to, permissions, Stop, Undo), tool reference
 - [Chores that edit code](docs/agent-chores.md): moving a dev server to another port, where app names live, what is not supported yet
-- [Using DesignLayer](docs/using.md): install, start screen, CLI flags, shortcuts
-- [Configuration](docs/configuration.md): designlayer.config.mjs, Tailwind, design-system manifests, icons, companions
+- [Using Dezzi](docs/using.md): install, start screen, CLI flags, shortcuts
+- [Configuration](docs/configuration.md): dezzi.config.mjs, Tailwind, design-system manifests, icons, companions
 
 ## For agents editing this repository
 
@@ -21,4 +21,4 @@
 
 - [Angular hosts](docs/angular.md)
 - [Mac app](desktop/mac/README.md)
-- [Landing page](https://github.com/phil8-li/design-layer-landing-page): its own repository
+- [Landing page](https://github.com/phil8-li/dezzi-landing-page): its own repository

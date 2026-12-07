@@ -5,7 +5,7 @@
  * because some managed Macs block Electron.
  *
  * The app is stock Electron, downloaded at a pinned version and checked
- * against its release's SHA-256, then renamed to DesignLayer: the plist and
+ * against its release's SHA-256, then renamed to Dezzi: the plist and
  * the resources change, no Mach-O file does. The stock binaries are ad-hoc
  * linker-signed with `Info.plist=not bound` and `Sealed Resources=none`, so
  * editing the plist breaks no signature, and an allow rule for the stock file
@@ -59,7 +59,7 @@ function isWritableDir(dir) {
 }
 
 function systemAppsDir({ home = os.homedir(), env = process.env, platform = process.platform, systemDir = SYSTEM_APPLICATIONS } = {}) {
-  if (env.DESIGNLAYER_APPS_DIR !== undefined) return env.DESIGNLAYER_APPS_DIR || null
+  if (env.DEZZI_APPS_DIR !== undefined) return env.DEZZI_APPS_DIR || null
   if (platform !== "darwin") return null
   // Isolated test runs pass a temp HOME or a different home path: keep them out of /Applications.
   if (home !== os.homedir() || isTempHome(home)) return null
@@ -69,7 +69,7 @@ function systemAppsDir({ home = os.homedir(), env = process.env, platform = proc
 function bundleVersion(bundle) {
   try {
     const xml = fs.readFileSync(path.join(bundle, "Contents", "Info.plist"), "utf8")
-    return /<key>DesignLayerElectron<\/key>\s*<string>([^<]+)<\/string>/.exec(xml)?.[1] ?? null
+    return /<key>DezziElectron<\/key>\s*<string>([^<]+)<\/string>/.exec(xml)?.[1] ?? null
   } catch {
     return null
   }
@@ -79,26 +79,26 @@ function isOwnBundle(bundle) {
   return fs.existsSync(path.join(bundle, "Contents", "MacOS", "Electron")) && bundleVersion(bundle) !== null
 }
 
-const supportDir = (home) => path.join(home, "Library", "Application Support", "DesignLayer")
-export const userElectronApp = (home = os.homedir()) => path.join(home, "Applications", "DesignLayer.app")
+const supportDir = (home) => path.join(home, "Library", "Application Support", "Dezzi")
+export const userElectronApp = (home = os.homedir()) => path.join(home, "Applications", "Dezzi.app")
 /** Where a fresh Electron install writes: /Applications when writable, else ~/Applications. */
 export function preferredElectronApp(home = os.homedir(), options = {}) {
   const sysDir = systemAppsDir({ home, ...options })
-  if (sysDir && isWritableDir(sysDir)) return path.join(sysDir, "DesignLayer.app")
+  if (sysDir && isWritableDir(sysDir)) return path.join(sysDir, "Dezzi.app")
   return userElectronApp(home)
 }
-/** The installed DesignLayer.app (/Applications or ~/Applications), or where a fresh install will put it. */
+/** The installed Dezzi.app (/Applications or ~/Applications), or where a fresh install will put it. */
 export function electronApp(home = os.homedir(), options = {}) {
   const userApp = userElectronApp(home)
   const sysDir = systemAppsDir({ home, ...options })
-  const sysApp = sysDir ? path.join(sysDir, "DesignLayer.app") : null
+  const sysApp = sysDir ? path.join(sysDir, "Dezzi.app") : null
   if (sysApp && isOwnBundle(sysApp)) return sysApp
   if (isOwnBundle(userApp)) return userApp
   if (sysApp && isWritableDir(sysDir)) return sysApp
   return userApp
 }
 export const electronBinary = (home = os.homedir(), { app = electronApp(home) } = {}) => path.join(app, "Contents", "MacOS", "Electron")
-/** Whether the app this installer made is there: its binary, and the DesignLayerElectron key in its plist. */
+/** Whether the app this installer made is there: its binary, and the DezziElectron key in its plist. */
 export const electronInstalled = (home = os.homedir(), { app = electronApp(home) } = {}) => isOwnBundle(app)
 /** Electron's userData: its cookies, storage, the single-instance lock and the window bounds. */
 export const electronProfileDir = (home = os.homedir()) => path.join(supportDir(home), "Electron")
@@ -119,8 +119,8 @@ export const ELECTRON_EXECUTABLES = [
   "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
 ]
 
-export const ICON_FILE = "designlayer.icns"
-export const DOCK_ICON_FILE = "designlayer-icon.png"
+export const ICON_FILE = "dezzi.icns"
+export const DOCK_ICON_FILE = "dezzi-icon.png"
 // Apple macOS app icon grid: 824 px artwork centered inside a 1024 px canvas
 // (412 px inside 512 px, 50 px transparent margin per side), matching native
 // macOS apps in the Dock and Cmd+Tab switcher.
@@ -146,7 +146,7 @@ export function runFile(cmd, argv, { timeoutMs = 0, env } = {}) {
 const escapeXml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
 /**
- * Electron's Info.plist, renamed to DesignLayer. Text in, text out: the file
+ * Electron's Info.plist, renamed to Dezzi. Text in, text out: the file
  * is Electron's own XML plist and keeps its shape. CFBundleExecutable stays
  * `Electron`, the binary's real name.
  */
@@ -157,11 +157,11 @@ export function rebrandPlist(xml, { version = ELECTRON.version, iconFile = ICON_
     return addKey(text, key, value)
   }
   let out = xml
-  out = set(out, "CFBundleName", "DesignLayer")
-  out = set(out, "CFBundleDisplayName", "DesignLayer")
-  out = set(out, "CFBundleIdentifier", "dev.designlayer.app")
+  out = set(out, "CFBundleName", "Dezzi")
+  out = set(out, "CFBundleDisplayName", "Dezzi")
+  out = set(out, "CFBundleIdentifier", "dev.dezzi.app")
   out = set(out, "CFBundleIconFile", iconFile)
-  out = set(out, "DesignLayerElectron", version)
+  out = set(out, "DezziElectron", version)
   return out
 }
 
@@ -172,13 +172,13 @@ function addKey(xml, key, value) {
 }
 
 /**
- * Whether DesignLayer.app at `app` is one this installer did not make: only
- * those carry the DesignLayerElectron key. Something else at that path is
+ * Whether Dezzi.app at `app` is one this installer did not make: only
+ * those carry the DezziElectron key. Something else at that path is
  * never deleted or replaced.
  */
 export const foreignAppAt = (home = os.homedir(), { app = electronApp(home) } = {}) => fs.existsSync(app) && bundleVersion(app) === null
 
-/** The Electron version an installed app was built from (its DesignLayerElectron key), or null. */
+/** The Electron version an installed app was built from (its DezziElectron key), or null. */
 export function installedElectronVersion(home = os.homedir(), { app = electronApp(home) } = {}) {
   return bundleVersion(app)
 }
@@ -191,7 +191,7 @@ export function installedElectronVersion(home = os.homedir(), { app = electronAp
  */
 export function entryFiles({ deskUrl, shellPath = path.join(HERE, "electron-shell.mjs") }) {
   return {
-    "package.json": `${JSON.stringify({ name: "designlayer", productName: "DesignLayer", main: "main.mjs", type: "module" })}\n`,
+    "package.json": `${JSON.stringify({ name: "dezzi", productName: "Dezzi", main: "main.mjs", type: "module" })}\n`,
     "main.mjs": [
       `import * as electron from "electron"`,
       `import { startShell } from ${JSON.stringify(pathToFileURL(shellPath).href)}`,
@@ -382,8 +382,8 @@ export function padMacIconPng(file, canvasPx) {
  * Electron's runtime Dock/About API. Answers whether it wrote one.
  */
 export async function buildIcon(resourcesDir, { run = runFile, source = path.join(HERE, "icons", "icon-512.png"), tmp = os.tmpdir() } = {}) {
-  const work = fs.mkdtempSync(path.join(tmp, "designlayer-icon-"))
-  const iconset = path.join(work, "designlayer.iconset")
+  const work = fs.mkdtempSync(path.join(tmp, "dezzi-icon-"))
+  const iconset = path.join(work, "dezzi.iconset")
   fs.mkdirSync(iconset)
   try {
     for (const [name, px] of [
@@ -437,7 +437,7 @@ export class ElectronFetchError extends Error {
 
 /**
  * Puts a checked Electron.app in the staging folder and answers its path.
- * `DESIGNLAYER_ELECTRON_ZIP` names a local zip to use in place of the
+ * `DEZZI_ELECTRON_ZIP` names a local zip to use in place of the
  * download, for a Mac that cannot reach GitHub, and for tests; it is checked
  * the same way. Nothing is unzipped before the checksum matches.
  */
@@ -458,8 +458,8 @@ export async function fetchElectron({
   const file = path.join(staging, zip.name)
   let sha256
   try {
-    sha256 = env.DESIGNLAYER_ELECTRON_ZIP
-      ? await hashTo(fs.createReadStream(env.DESIGNLAYER_ELECTRON_ZIP), file)
+    sha256 = env.DEZZI_ELECTRON_ZIP
+      ? await hashTo(fs.createReadStream(env.DEZZI_ELECTRON_ZIP), file)
       : await get(electronDownloadUrl(zip.name, version), file)
   } catch (error) {
     throw new ElectronFetchError("download", `Could not download Electron ${version}: ${error.message}. Nothing was installed.`)
@@ -492,7 +492,7 @@ const santaField = (out, label) => new RegExp(`^${label}\\s*:\\s*(.*)$`, "m").ex
  * The probe is the binary as node (ELECTRON_RUN_AS_NODE=1, `-p
  * process.versions.electron`): it opens no window and no Dock icon, and it
  * answers on the stock bundle and on the rebranded one alike. `--version` is
- * answered by Electron's default app, which the DesignLayer entry replaces.
+ * answered by Electron's default app, which the Dezzi entry replaces.
  */
 export async function startCheck({ app, run = runFile, exists = fs.existsSync, santactl = "/usr/local/bin/santactl", version = ELECTRON.version } = {}) {
   if (exists(santactl)) {
@@ -515,7 +515,7 @@ export async function startCheck({ app, run = runFile, exists = fs.existsSync, s
 }
 
 /**
- * Makes DesignLayer.app (`/Applications` when writable, else `~/Applications`)
+ * Makes Dezzi.app (`/Applications` when writable, else `~/Applications`)
  * from the staged Electron.app (`source`): its icon, its renamed plist and its
  * entry are written inside the staged copy, and the copy is moved into place
  * last, so a failure on the way leaves nothing at that path (and nothing a
@@ -608,7 +608,7 @@ export function electronPids(home = os.homedir(), { list = () => execFileSync("/
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
- * Quits the running DesignLayer app (SIGTERM is Electron's clean quit) and
+ * Quits the running Dezzi app (SIGTERM is Electron's clean quit) and
  * answers whether it is gone within `timeoutMs`. Only the process running the
  * app's own binary is signalled.
  */

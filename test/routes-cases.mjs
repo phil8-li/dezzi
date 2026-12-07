@@ -23,7 +23,7 @@ import { mintTicket } from "../server/app-ticket.mjs"
 import { handoffQueue } from "../server/handoff.mjs"
 import { contentTypeRefusal } from "../server/http-json.mjs"
 import { createIconSet } from "../server/icon-set.mjs"
-import { createDesignLayerRoutes } from "../server/routes.mjs"
+import { createDezziRoutes } from "../server/routes.mjs"
 
 let passed = 0
 let failed = 0
@@ -48,7 +48,7 @@ fs.mkdirSync(path.join(root, "src"))
 
 async function serve(overrides = {}, deps = {}) {
   const config = resolveConfig({ projectRoot: root, ports: { mcp: null }, ...overrides }, { cwd: root })
-  const routes = createDesignLayerRoutes(config, deps)
+  const routes = createDezziRoutes(config, deps)
   const listener = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()
@@ -300,7 +300,7 @@ const panel = await serve()
 const post = (route, body, headers = {}) =>
   fetch(panel.at(route), { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
 
-await check("the bridge opens for a ticket DesignLayer minted, and for nothing else", async () => {
+await check("the bridge opens for a ticket Dezzi minted, and for nothing else", async () => {
   const good = await post("/host/attach", { ticket: mintTicket() })
   assert.equal(good.status, 200)
   assert.deepEqual(await good.json(), { ok: true })
@@ -329,7 +329,7 @@ await check("what the page says is selected is kept for the agent, cut to size, 
     path: "/pricing",
     title: "Pricing",
     selected: 2,
-    selection: "Selected in DesignLayer: h1\n**Page:** /pricing",
+    selection: "Selected in Dezzi: h1\n**Page:** /pricing",
     host: "antigravity",
     notes: "three",
     extra: { nested: true },
@@ -345,7 +345,7 @@ await check("what the page says is selected is kept for the agent, cut to size, 
       path: "/pricing",
       title: "Pricing",
       selected: 2,
-      selection: "Selected in DesignLayer: h1\n**Page:** /pricing",
+      selection: "Selected in Dezzi: h1\n**Page:** /pricing",
       notes: 0,
       edits: 0,
       host: "antigravity",
@@ -404,7 +404,7 @@ await check("two route tables do not read each other's selection", async () => {
 await check("a send the chat carried is kept on disk and not queued for a waiting agent", async () => {
   handoffQueue().clear()
   const before = requestFiles(panel.config).length
-  const response = await post("/agent", { prompt: "1 note from DesignLayer", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
+  const response = await post("/agent", { prompt: "1 note from Dezzi", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.outcome, "recorded")
@@ -420,7 +420,7 @@ await check("a send the chat carried, with an endpoint up, registers a change an
   queue.clear()
   queue.markEndpointListening()
   try {
-    const response = await post("/agent", { prompt: "1 note from DesignLayer", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
+    const response = await post("/agent", { prompt: "1 note from Dezzi", brief: "### 1. heading\n**Feedback:** larger", origin: "prompts", via: "chat" })
     const body = await response.json()
     assert.equal(body.outcome, "recorded")
     assert.match(body.changeId, /^chg-/)

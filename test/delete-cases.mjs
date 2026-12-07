@@ -11,7 +11,7 @@
  *   The command  — the writer, in jsdom, including undo putting the element
  *                  back between the same two siblings it came from.
  *
- * Usage: node designlayer/test/delete-cases.mjs
+ * Usage: node dezzi/test/delete-cases.mjs
  */
 
 import assert from "node:assert/strict"

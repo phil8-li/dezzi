@@ -19,7 +19,7 @@ import path from "node:path"
 
 import { resolveConfig } from "../config.mjs"
 import { createSourceLocator, normalizeQuery } from "../server/source-locate.mjs"
-import { createDesignLayerRoutes } from "../server/routes.mjs"
+import { createDezziRoutes } from "../server/routes.mjs"
 
 let passed = 0
 let failed = 0
@@ -430,7 +430,7 @@ await check("the query is trimmed to safe shapes", () => {
 console.log("\nPOST /source/locate")
 
 async function serve(config) {
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((req, res) => {
     if (!routes.handle(req, res)) {
       res.statusCode = 404

@@ -20,7 +20,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-checkpoint-cases-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-checkpoint-cases-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
@@ -128,7 +128,7 @@ await check("a project's core.fsmonitor program never runs during a snapshot, a 
   const saved = await finishCheckpoint({ runId: runId(), before })
   assert.equal(saved.available, true, saved.reason)
   assert.equal((await ignoredPaths(root, [path.join(root, "ignored.txt")])).ok, true)
-  assert.equal(fs.existsSync(sentinel), false, "DesignLayer's git ran the project's fsmonitor")
+  assert.equal(fs.existsSync(sentinel), false, "Dezzi's git ran the project's fsmonitor")
 })
 
 await check("a run's edits, creations and deletions are found, and undo puts them back", async () => {

@@ -2,7 +2,7 @@
  * What one agent run changed in a project, and the way back.
  *
  * A run is a coding agent editing the person's source with its own tools, so
- * DesignLayer never sees the writes. It sees the tree before and the tree
+ * Dezzi never sees the writes. It sees the tree before and the tree
  * after, and keeps enough of the "before" to put every touched file back.
  *
  * ## The snapshot never touches the repository
@@ -20,7 +20,7 @@
  * they were: a big untracked folder fills a temp folder that is deleted when
  * the checkpoint is written (or `discardSnapshot` is called), never the
  * repository. When the run ends, the "before" content of each touched file is
- * copied into DesignLayer's state folder (`0600` files in `0700` folders), so
+ * copied into Dezzi's state folder (`0600` files in `0700` folders), so
  * an undo next week depends on nothing in git.
  *
  * An untracked folder holding an empty `git init` is left out of the snapshot
@@ -111,7 +111,7 @@ const CHANGES = new Set(["modified", "created", "deleted"])
 const FILE_MODES = new Set(["100644", "100755"])
 const MAX_RECORD_BYTES = 64 * 1024 * 1024
 const MAX_NESTED_DEPTH = 2
-const SNAPSHOT_STORE = "designlayer-snapshot-"
+const SNAPSHOT_STORE = "dezzi-snapshot-"
 
 export function runsRoot() {
   return path.join(stateRoot(), "runs")
@@ -293,7 +293,7 @@ async function repoFilters(root, left) {
   }
   for (const [key, value] of own) {
     if (value === null || !user.has(key) || user.get(key) !== value) {
-      return { ok: false, reason: "The project's git config sets a filter command, which DesignLayer does not run, so this run cannot be undone." }
+      return { ok: false, reason: "The project's git config sets a filter command, which Dezzi does not run, so this run cannot be undone." }
     }
   }
   return { ok: true }
@@ -330,7 +330,7 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
   if (filters.timedOut) return tooSlow()
   if (!filters.ok) return { available: false, reason: filters.reason }
 
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-checkpoint-"))
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-checkpoint-"))
   const tempIndex = path.join(temp, "index")
   let store = null
   let keep = false
@@ -1162,7 +1162,7 @@ function writeBack(root, file, bytes) {
     mode = withExecutable(now.mode, executable)
   } else if (now.kind === "dir") removeEmptyTree(absolute)
   else if (now.kind !== "none" || now.alias) throw new Error("changed just now")
-  const temp = path.join(path.dirname(absolute), `.${path.basename(absolute)}.designlayer-${crypto.randomBytes(4).toString("hex")}.tmp`)
+  const temp = path.join(path.dirname(absolute), `.${path.basename(absolute)}.dezzi-${crypto.randomBytes(4).toString("hex")}.tmp`)
   const fd = fs.openSync(temp, "wx", mode ?? (executable ? 0o777 : 0o666))
   try {
     let offset = 0

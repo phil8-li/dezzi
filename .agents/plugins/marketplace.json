@@ -1,11 +1,11 @@
 {
-  "name": "designlayer",
+  "name": "dezzi",
   "interface": {
-    "displayName": "DesignLayer"
+    "displayName": "Dezzi"
   },
   "plugins": [
     {
-      "name": "designlayer",
+      "name": "dezzi",
       "source": {
         "source": "local",
         "path": "./plugin"

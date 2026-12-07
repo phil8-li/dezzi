@@ -54,7 +54,7 @@ async function checkAsync(name, fn) {
 }
 
 async function loadFixtureHost(dir) {
-  const configPath = path.join(FIXTURES, dir, "designlayer.config.mjs")
+  const configPath = path.join(FIXTURES, dir, "dezzi.config.mjs")
   const config = await loadConfig({ configPath })
   return { dir, config, catalog: config.designSystem.catalog }
 }
@@ -62,14 +62,14 @@ async function loadFixtureHost(dir) {
 /**
  * The editor's browser half, loaded as THIS host sees it.
  *
- * `src/core/config.ts` reads `window.__DESIGNLAYER_CONFIG__` once at module
+ * `src/core/config.ts` reads `window.__DEZZI_CONFIG__` once at module
  * load, exactly as it does behind the proxy, so a second host needs a second
  * module instance. The `__host` export makes each bundle's text unique and
  * therefore its data: URL a distinct module rather than a cache hit.
  */
 async function loadEditorFor(host) {
   const prelude = browserPrelude(host.config, { proxyPort: 4567 })
-  globalThis.__DESIGNLAYER_CONFIG__ = JSON.parse(
+  globalThis.__DEZZI_CONFIG__ = JSON.parse(
     prelude.slice(prelude.indexOf("=") + 1, prelude.lastIndexOf(";"))
   )
   const { build } = await import("esbuild")
@@ -115,11 +115,11 @@ async function withInspector(helpers, markup, run) {
   }
 
   const right = window.document.createElement("aside")
-  right.setAttribute("data-designlayer", "")
+  right.setAttribute("data-dezzi", "")
   window.document.body.append(right)
   const slot = () => {
     const node = window.document.createElement("div")
-    node.setAttribute("data-designlayer", "")
+    node.setAttribute("data-dezzi", "")
     window.document.body.append(node)
     return node
   }
@@ -395,7 +395,7 @@ check("a v3 host can declare its scale instead of pointing at a config file", ()
       },
       tailwind: { version: 3 },
     },
-    { configPath: path.join(FIXTURES, "relay-v3", "designlayer.config.mjs") }
+    { configPath: path.join(FIXTURES, "relay-v3", "dezzi.config.mjs") }
   ).designSystem.catalog
   assert.deepEqual(
     declared.aliases.tailwind.map((alias) => `${alias.namespace}:${alias.name}`).sort(),
@@ -442,14 +442,14 @@ check("a manifest and an adapter together are refused rather than silently ranke
           cssSources: [],
         },
       },
-      { configPath: path.join(FIXTURES, "relay-v3", "designlayer.config.mjs") }
+      { configPath: path.join(FIXTURES, "relay-v3", "dezzi.config.mjs") }
     ),
     /manifest or an adapter, not both/
   )
   assert.throws(
     () => resolveConfig(
       { designSystem: { manifest: null, adapter: () => "nope", cssSources: [] } },
-      { configPath: path.join(FIXTURES, "relay-v3", "designlayer.config.mjs") }
+      { configPath: path.join(FIXTURES, "relay-v3", "dezzi.config.mjs") }
     ),
     /adapter must return an object/
   )
@@ -497,13 +497,13 @@ check("the config's declaration overrides the manifest's", () => {
         trackingUnit: "em",
       },
     },
-    { configPath: path.join(FIXTURES, "aurora-v4", "designlayer.config.mjs") }
+    { configPath: path.join(FIXTURES, "aurora-v4", "dezzi.config.mjs") }
   ).designSystem.catalog
   assert.equal(overridden.trackingUnit, "em")
   assert.throws(
     () => resolveConfig(
       { designSystem: { manifest: null, cssSources: [], trackingUnit: "rem" } },
-      { configPath: path.join(FIXTURES, "aurora-v4", "designlayer.config.mjs") }
+      { configPath: path.join(FIXTURES, "aurora-v4", "dezzi.config.mjs") }
     ),
     /must be one of em, px/
   )

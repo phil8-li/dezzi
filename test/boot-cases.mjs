@@ -1,8 +1,8 @@
 /**
  * The boot, as tools and agents see it, and the two bridge facts it rests on.
  *
- * `src/index.ts` publishes one phase (`window.__designlayer.boot`, with a
- * `designlayer:boot` event at each move) instead of leaving tools to wait for
+ * `src/index.ts` publishes one phase (`window.__dezzi.boot`, with a
+ * `dezzi:boot` event at each move) instead of leaving tools to wait for
  * a console line. These cases drive the real entry point in jsdom down its
  * waiting → slow → failed path, which is the one a page can reach without a
  * vendor: the host claims the page, the bridge never installs, and the clock
@@ -134,7 +134,7 @@ let skew = 0
 Date.now = () => realNow() + skew
 
 await check("a bridge that never installs fails after its ten seconds, not before", async () => {
-  delete window.__DESIGNLAYER_BRIDGE__
+  delete window.__DEZZI_BRIDGE__
   const waiting = bridgeModule.whenBridgeReady()
   let settled = false
   waiting.catch(() => {}).finally(() => (settled = true))
@@ -152,21 +152,21 @@ await check("a bridge that never installs fails after its ten seconds, not befor
  */
 await check("the boot publishes waiting, then slow, then failed, as one value tools can read", async () => {
   const seen = []
-  window.addEventListener("designlayer:boot", (event) => seen.push(event.detail))
+  window.addEventListener("dezzi:boot", (event) => seen.push(event.detail))
   Object.defineProperty(window.document.getElementById("root"), "__reactFiber$fixture", { value: {} })
   const warnings = []
   const warn = console.warn
   console.warn = (...args) => warnings.push(args.join(" "))
   try {
     await bundle(`import "./src/index"`)
-    assert.equal(window.__designlayer?.boot, "waiting")
+    assert.equal(window.__dezzi?.boot, "waiting")
     await new Promise((resolve) => setTimeout(resolve, 1400))
-    assert.equal(window.__designlayer?.boot, "slow", "the wait passed 1.2 s without saying so")
+    assert.equal(window.__dezzi?.boot, "slow", "the wait passed 1.2 s without saying so")
     skew += 11_000
-    for (let i = 0; i < 20 && window.__designlayer?.boot !== "failed"; i += 1) {
+    for (let i = 0; i < 20 && window.__dezzi?.boot !== "failed"; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    assert.equal(window.__designlayer?.boot, "failed")
+    assert.equal(window.__dezzi?.boot, "failed")
     assert.deepEqual(seen, ["waiting", "slow", "failed"])
     assert.ok(warnings.some((line) => /bridge never installed/.test(line)), "the failure was not logged")
   } finally {

@@ -24,7 +24,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-service-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-service-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
@@ -92,7 +92,7 @@ const settledChange = (svc, id, root) =>
   }, `change ${id} to settle`)
 
 function send(svc, root, extra = {}) {
-  return svc.start({ projectRoot: root, change: { prompt: "1 edit from DesignLayer", brief: "### 1. Make the title say Bye", app: "demo" }, agentId: "cloudcode", policy: "edits", prompt: "1 edit from DesignLayer", brief: "### 1. Make the title say Bye", ...extra })
+  return svc.start({ projectRoot: root, change: { prompt: "1 edit from Dezzi", brief: "### 1. Make the title say Bye", app: "demo" }, agentId: "cloudcode", policy: "edits", prompt: "1 edit from Dezzi", brief: "### 1. Make the title say Bye", ...extra })
 }
 
 function alive(pid) {
@@ -141,7 +141,7 @@ await check("a run registers its change born taken (origin run), works, and the 
     assert.equal(typeof view.run.endedAt, "number")
     assert.deepEqual(Object.keys(view.run).sort(), ["activity", "agentId", "agentName", "endedAt", "files", "id", "message", "permissions", "startedAt", "state", "undo", "undoReason", "where", "proof", "question"].sort())
     assert.equal(view.run.question, null, "D8: no Question: line, no question")
-    // 1.1 and 2.11: read by DesignLayer from git and the checkpoint, not from the agent's words.
+    // 1.1 and 2.11: read by Dezzi from git and the checkpoint, not from the agent's words.
     assert.deepEqual(view.run.where, { repo: path.basename(root), branch: "main", added: 1, removed: 1 })
     assert.deepEqual(view.run.proof, { lines: [{ path: "page.tsx", line: 1, old: "Hello", new: "Bye" }], moreLines: 0, moreFiles: 0 })
   } finally {
@@ -179,7 +179,7 @@ await check("with an endpoint and an agent that speaks HTTP MCP, the agent resol
     const session = lines.find((line) => line.method === "session/new")
     assert.deepEqual(session.params.mcpServers, [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }])
     const prompt = lines.find((line) => line.method === "session/prompt").params.prompt[0].text
-    assert.match(prompt, /^Make the design changes in this DesignLayer brief/)
+    assert.match(prompt, /^Make the design changes in this Dezzi brief/)
     assert.match(prompt, /### 1\. Make the title say Bye/)
     assert.match(prompt, /\n---\n- Work only in this project folder/)
     assert.match(prompt, /Do not start, stop or restart the dev server/)
@@ -187,7 +187,7 @@ await check("with an endpoint and an agent that speaks HTTP MCP, the agent resol
     assert.match(prompt, /one or two plain sentences for a designer/)
     assert.match(prompt, new RegExp(`resolve_change on the MCP server ${RUN_MCP_SERVER} with id "${started.changeId}"`))
     assert.match(prompt, /Nobody reads your chat during this run/)
-    assert.match(prompt, new RegExp(`- Use only the DesignLayer MCP server ${RUN_MCP_SERVER}, and only its tool resolve_change\\. Do not call wait_for_change`))
+    assert.match(prompt, new RegExp(`- Use only the Dezzi MCP server ${RUN_MCP_SERVER}, and only its tool resolve_change\\. Do not call wait_for_change`))
   } finally {
     await svc.close()
     server.close()
@@ -616,9 +616,9 @@ await check("close({ immediate }) kills every agent at once", async () => {
   await until(() => !alive(pids[0]), "the agent to be gone")
 })
 
-await check("agentEnvironment: a short PATH gains the install folders and the login shell's PATH; DESIGNLAYER_AGENT_HOME becomes HOME", async () => {
+await check("agentEnvironment: a short PATH gains the install folders and the login shell's PATH; DEZZI_AGENT_HOME becomes HOME", async () => {
   let asked = 0
-  const env = await agentEnvironment({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/tmp/fake-home", DESIGNLAYER_AGENT_HOME: "/Users/someone", SHELL: "/bin/zsh" }, {
+  const env = await agentEnvironment({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/tmp/fake-home", DEZZI_AGENT_HOME: "/Users/someone", SHELL: "/bin/zsh" }, {
     askShell: async () => {
       asked += 1
       return "/Users/someone/.nvm/bin:/usr/bin"
@@ -654,7 +654,7 @@ await check("an agent found only in ~/.local/bin under a short PATH is listed an
   const root = repo()
   const svc = createAgentService({
     queue: createHandoffQueue(),
-    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME, DESIGNLAYER_AGENT_HOME: realHome, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ env: ["HOME"] }] }) },
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME, DEZZI_AGENT_HOME: realHome, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ env: ["HOME"] }] }) },
     askShell: async () => null,
   })
   try {
@@ -675,7 +675,7 @@ await check("the login shell starts in the person's home, not the project folder
   const home = fs.mkdtempSync(path.join(tmp, "shell-home-"))
   const out = path.join(tmp, "shell-pwd.txt")
   const shell = path.join(tmp, "probe-shell.sh")
-  fs.writeFileSync(shell, `#!/bin/sh\npwd > ${JSON.stringify(out)}\nprintf '__DESIGNLAYER_PATH__/probe/bin__DESIGNLAYER_PATH__'\n`)
+  fs.writeFileSync(shell, `#!/bin/sh\npwd > ${JSON.stringify(out)}\nprintf '__DEZZI_PATH__/probe/bin__DEZZI_PATH__'\n`)
   fs.chmodSync(shell, 0o755)
   const hung = path.join(tmp, "hung-shell.sh")
   // Ignores SIGTERM, the way an interactive shell does.
@@ -688,8 +688,8 @@ await check("the login shell starts in the person's home, not the project folder
     assert.equal(await loginShellPath({ SHELL: shell, HOME: home, PATH: "/usr/bin:/bin" }), "/probe/bin")
     assert.equal(fs.realpathSync(fs.readFileSync(out, "utf8").trim()), fs.realpathSync(home))
     resetLoginShellPath()
-    await loginShellPath({ SHELL: shell, HOME: home, DESIGNLAYER_AGENT_HOME: tmp, PATH: "/usr/bin:/bin" })
-    assert.equal(fs.realpathSync(fs.readFileSync(out, "utf8").trim()), tmp, "DESIGNLAYER_AGENT_HOME wins")
+    await loginShellPath({ SHELL: shell, HOME: home, DEZZI_AGENT_HOME: tmp, PATH: "/usr/bin:/bin" })
+    assert.equal(fs.realpathSync(fs.readFileSync(out, "utf8").trim()), tmp, "DEZZI_AGENT_HOME wins")
     resetLoginShellPath()
     // Two seconds, not 300 ms: on a loaded Mac the shell was killed before it had written its pid.
     assert.equal(await loginShellPath({ SHELL: hung, HOME: home, PATH: "/usr/bin:/bin" }, { timeoutMs: 2_000 }), null)
@@ -727,9 +727,9 @@ function cloudCodeCalls(root, pause = 250) {
     u("tool_call", "r1", "read", "read", "pending", { locations: [], rawInput: {} }), wait,
     u("tool_call_update", "r1", "read", "read", "in_progress", { locations: [{ path: file }], rawInput: { filePath: file } }), wait,
     u("tool_call", "t1", "tool_find", "other", "pending", { locations: [], rawInput: {} }),
-    u("tool_call_update", "t1", "tool_find", "other", "in_progress", { locations: [], rawInput: { group: "designlayer-run" } }), wait,
+    u("tool_call_update", "t1", "tool_find", "other", "in_progress", { locations: [], rawInput: { group: "dezzi-run" } }), wait,
     u("tool_call_update", "r1", "page.tsx", "read", "completed", { locations: null, rawInput: { filePath: file } }),
-    u("tool_call_update", "t1", "Loaded 14 tools", "other", "completed", { locations: null, rawInput: { group: "designlayer-run" } }), wait,
+    u("tool_call_update", "t1", "Loaded 14 tools", "other", "completed", { locations: null, rawInput: { group: "dezzi-run" } }), wait,
     u("tool_call", "s1", "skill", "other", "pending", { locations: [], rawInput: {} }),
     u("tool_call_update", "s1", "skill", "other", "in_progress", { locations: [], rawInput: { name: "portable-content-design" } }), wait,
     u("tool_call_update", "s1", "Loaded skill: portable-content-design", "other", "completed", { locations: null, rawInput: { name: "portable-content-design" } }),
@@ -739,8 +739,8 @@ function cloudCodeCalls(root, pause = 250) {
     u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }),
     u("tool_call_update", "b1", "bash", "execute", "in_progress", { locations: [], rawInput: bash }), wait,
     u("tool_call_update", "b1", bash.description, "execute", "completed", { locations: null, rawInput: bash }),
-    u("tool_call", "m1", "designlayer-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
-    u("tool_call_update", "m1", "designlayer-run_resolve_change", "other", "in_progress", { locations: [], rawInput: resolve }), wait,
+    u("tool_call", "m1", "dezzi-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
+    u("tool_call_update", "m1", "dezzi-run_resolve_change", "other", "in_progress", { locations: [], rawInput: resolve }), wait,
     u("tool_call_update", "m1", "", "other", "completed", { locations: null, rawInput: resolve }),
     { say: "Changed the title." },
   ]
@@ -781,9 +781,9 @@ await check("toolCallWords: an agent's own title is kept when it reads as words;
   assert.deepEqual(both({ title: "webfetch", kind: "fetch", status: "in_progress" }), ["Fetching a page", "Fetch a page"])
   // Names we know, whatever the server prefix; any other name as written.
   const named = [
-    ["designlayer-run_resolve_change", "Reporting the result to DesignLayer", "Report the result to DesignLayer"],
-    ["designlayer-run_get_change", "Reading the change", "Read the change"],
-    ["mcp__designlayer__update_change", "Reporting progress", "Report progress"],
+    ["dezzi-run_resolve_change", "Reporting the result to Dezzi", "Report the result to Dezzi"],
+    ["dezzi-run_get_change", "Reading the change", "Read the change"],
+    ["mcp__dezzi__update_change", "Reporting progress", "Report progress"],
     ["tool_find", "Loading tools", "Load tools"],
     ["skill", "Loading a skill", "Load a skill"],
     ["TodoWrite", "Planning the work", "Plan the work"],
@@ -815,9 +815,9 @@ await check("CloudCode's real tool calls read in words: the run's activity and t
       if (activity && seen.at(-1) !== activity) seen.push(activity)
       return view && FINAL.includes(view.run?.state) ? view : null
     }, "the replayed run to end")
-    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running git status --short", "Reporting the result to DesignLayer"])
+    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running git status --short", "Reporting the result to Dezzi"])
     const log = svc.runLog(started.runId, root)
-    assert.deepEqual(log.steps.map((step) => step.title), ["Read page.tsx", "Loaded 14 tools", "Loaded skill: portable-content-design", "Edit page.tsx", "Check short git status in project folder", "Report the result to DesignLayer"])
+    assert.deepEqual(log.steps.map((step) => step.title), ["Read page.tsx", "Loaded 14 tools", "Loaded skill: portable-content-design", "Edit page.tsx", "Check short git status in project folder", "Report the result to Dezzi"])
     assert.ok(log.steps.every((step) => step.status === "completed"))
     assert.ok(!JSON.stringify(log).includes(root))
   } finally {
@@ -928,7 +928,7 @@ await check("a cold follow-up carries every earlier question and answer of the c
     assert.equal(after.summary, "Done with both.")
     const asks = prompts(log)
     assert.equal(asks.length, 3)
-    assert.ok(asks[2].text.startsWith("Make the design changes in this DesignLayer brief"))
+    assert.ok(asks[2].text.startsWith("Make the design changes in this Dezzi brief"))
     assert.ok(asks[2].text.includes("### 1. Make the title say Bye"))
     assert.ok(asks[2].text.includes('```json\n{"asked": "Which blue?", "answer": "The brand one."}\n{"asked": "The hover state too?", "answer": "Yes."}\n```'), "both exchanges, oldest first")
   } finally {
@@ -1094,7 +1094,7 @@ await check("a strict Undo of a chain checks every run before it writes: an earl
 await check("a chain undo makes undoRun's own checks for every run before it writes: a case-only rename, a damaged copy, a file turned folder, and Undo the rest over an edit between runs (D8 re-review M3)", async () => {
   const scriptFile = path.join(tmp, "chain-checks.json")
   const { service: svc } = service({ scriptFile })
-  const blobsOf = (runId) => path.join(process.env.HOME, ".local", "state", "designlayer", "runs", runId, "blobs")
+  const blobsOf = (runId) => path.join(process.env.HOME, ".local", "state", "dezzi", "runs", runId, "blobs")
   // Run 1 runs `first` and asks; `between` runs; the answer's run creates badge.tsx (or runs `second`).
   const chain = async (root, first, between, second = [{ write: "badge.tsx", content: "<b/>\n" }]) => {
     writeScript(scriptFile, ...first, { say: "Question: Badge.tsx too?" })
@@ -1408,8 +1408,8 @@ await check("connect refuses: 400 for an id outside the catalog, 409 for missing
   const file = path.join(tmp, "connections-refuse", "agents.json")
   const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
   try {
-    assert.deepEqual(await svc.connect("tester"), { ok: false, status: 400, message: "DesignLayer does not know that agent." })
-    assert.deepEqual(await svc.disconnect("../../bin/sh"), { ok: false, status: 400, message: "DesignLayer does not know that agent." })
+    assert.deepEqual(await svc.connect("tester"), { ok: false, status: 400, message: "Dezzi does not know that agent." })
+    assert.deepEqual(await svc.disconnect("../../bin/sh"), { ok: false, status: 400, message: "Dezzi does not know that agent." })
     const adapter = await svc.connect("claude")
     assert.equal(adapter.status, 409)
     assert.equal(adapter.message, "Claude Code needs its adapter. Install it with: npm install -g @agentclientprotocol/claude-agent-acp")
@@ -1477,8 +1477,8 @@ await check("a service closed before its registry exists: connect and disconnect
   const file = path.join(tmp, "closed-early", "agents.json")
   const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
   await svc.close()
-  assert.deepEqual(await svc.connect("cloudcode"), { ok: false, status: 503, message: "DesignLayer is closing, so the agent was not checked." })
-  assert.deepEqual(await svc.disconnect("cloudcode"), { ok: false, status: 503, message: "DesignLayer is closing, so nothing was changed." })
+  assert.deepEqual(await svc.connect("cloudcode"), { ok: false, status: 503, message: "Dezzi is closing, so the agent was not checked." })
+  assert.deepEqual(await svc.disconnect("cloudcode"), { ok: false, status: 503, message: "Dezzi is closing, so nothing was changed." })
   assert.equal(fs.existsSync(file), false)
   const rows = await svc.connections()
   assert.equal(rows.find((row) => row.id === "cloudcode").state, "connected", "a closed service called an installed agent missing")
@@ -1492,7 +1492,7 @@ await check("a close while the registry is made answers 503, not a thrown error"
   const connecting = svc.connect("cloudcode")
   await svc.close()
   release(null)
-  assert.deepEqual(await connecting, { ok: false, status: 503, message: "DesignLayer is closing, so the agent was not checked." })
+  assert.deepEqual(await connecting, { ok: false, status: 503, message: "Dezzi is closing, so the agent was not checked." })
 })
 
 await check("a close during the check answers 503, keeps the version shown, and the closed service's rows come from its registry", async () => {
@@ -1508,7 +1508,7 @@ await check("a close during the check answers 503, keeps the version shown, and 
   const answer = await connecting
   await closing
   assert.equal(answer.status, 503, answer.message)
-  assert.equal(answer.message, "DesignLayer is closing, so the agent was not checked.")
+  assert.equal(answer.message, "Dezzi is closing, so the agent was not checked.")
   const row = (await svc.connections()).find((each) => each.id === "cloudcode")
   assert.deepEqual({ state: row.state, version: row.version }, { state: "connected", version: "0.0.1" })
   assert.deepEqual(svc.pids(), [])
@@ -1541,7 +1541,7 @@ await check("a record that cannot be written answers 500 with its sentence, and 
   const { service: svc } = service({ agents: CONNECT_AGENTS, connectionsFile: asFolder })
   try {
     const off = await svc.disconnect("jetski")
-    assert.deepEqual({ status: off.status, message: off.message, state: off.agent.state }, { status: 500, message: "DesignLayer could not save that JetSki is disconnected.", state: "connected" })
+    assert.deepEqual({ status: off.status, message: off.message, state: off.agent.state }, { status: 500, message: "Dezzi could not save that JetSki is disconnected.", state: "connected" })
   } finally {
     await svc.close()
   }
@@ -1554,7 +1554,7 @@ await check("a record that cannot be written answers 500 with its sentence, and 
   const { service: other } = service({ agents: CONNECT_AGENTS, connectionsFile: file })
   try {
     const on = await other.connect("jetski")
-    assert.deepEqual({ status: on.status, message: on.message, state: on.agent.state }, { status: 500, message: "DesignLayer could not save that JetSki is connected.", state: "off" })
+    assert.deepEqual({ status: on.status, message: on.message, state: on.agent.state }, { status: 500, message: "Dezzi could not save that JetSki is connected.", state: "off" })
     assert.deepEqual(recordOf(file), { version: 1, disconnected: ["jetski"] })
   } finally {
     fs.chmodSync(locked, 0o700)

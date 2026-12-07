@@ -39,7 +39,7 @@
  * quoting the agent's summary. None for `sent → working`: that is not news
  * worth interrupting for, and the row already says it.
  *
- * ## A change DesignLayer started an agent for (roadmap phase 2)
+ * ## A change Dezzi started an agent for (roadmap phase 2)
  *
  * Such a change carries `run`: the agent, its live line, the questions it
  * waits on, the files it changed and whether they can be put back. The change
@@ -100,7 +100,7 @@ export interface RunWhere {
 }
 
 /**
- * One proof of a done run, read by DesignLayer from the checkpoint: a changed
+ * One proof of a done run, read by Dezzi from the checkpoint: a changed
  * line (`old` null when added, `new` null when removed), or a whole file the
  * run created or deleted.
  */
@@ -114,7 +114,7 @@ export interface RunProof {
   moreFiles: number
 }
 
-/** What `GET /changes` says about the agent DesignLayer started for a change. */
+/** What `GET /changes` says about the agent Dezzi started for a change. */
 export interface RunInfo {
   id: string
   agentId: string
@@ -145,9 +145,9 @@ export interface ChangeInfo {
   results: ItemResult[] | null
   /** How many items the send carried, by the server's count of its brief; null when unknown. */
   items: number | null
-  /** Set when DesignLayer started an agent for this change; null otherwise. */
+  /** Set when Dezzi started an agent for this change; null otherwise. */
   run: RunInfo | null
-  /** What an agent DesignLayer did not start says it is doing (`update_change`); null until it says. */
+  /** What an agent Dezzi did not start says it is doing (`update_change`); null until it says. */
   outside: OutsideActivity | null
 }
 
@@ -204,7 +204,7 @@ function announce(): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] change state listener failed", error)
+      console.warn("[dezzi] change state listener failed", error)
     }
   }
 }
@@ -789,7 +789,7 @@ export function rowSettled(item: OutboxItem): boolean {
 }
 
 /**
- * Is a run DesignLayer started still on this row (queued, starting, working
+ * Is a run Dezzi started still on this row (queued, starting, working
  * or asking)? Then the run owns it: a second send must not carry it again,
  * or the row moves to the second change and a queued agent redoes the work
  * the live one is doing.
@@ -889,7 +889,7 @@ export function rowView(item: OutboxItem): RowView {
   if (state === "sent") {
     const sentence =
       info?.state === "unknown"
-        ? "Sent. The result is not known because DesignLayer restarted."
+        ? "Sent. The result is not known because Dezzi restarted."
         : record.sentIn && changeStatesAvailable()
           ? "Sent. No agent has taken it yet."
           : "Sent."
@@ -1012,7 +1012,7 @@ export function settleMessage(info: ChangeInfo): { message: ToastMessage; kind: 
   const description = info.summary ? `“${cut(info.summary)}”` : undefined
   const whole = items.length ? outboxSummary(items) : ""
   let title: string
-  // The agent DesignLayer started is named; any other is "your agent".
+  // The agent Dezzi started is named; any other is "your agent".
   const agent = run?.agentName ?? "Your agent"
   // A rejection, whole or in part, is something to deal with: the error kind,
   // which stays until dismissed.
@@ -1043,7 +1043,7 @@ export function changedFiles(files: readonly string[]): string {
  * sign-in is the run's sentence, as an error that waits to be read.
  */
 /*
- * A stop DesignLayer made reads "Stopped: {Agent} said nothing for 5
+ * A stop Dezzi made reads "Stopped: {Agent} said nothing for 5
  * minutes." on the card. Beside a word or a title that already says Stopped,
  * the reason goes without its lead.
  */

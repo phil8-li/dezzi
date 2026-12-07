@@ -24,7 +24,7 @@
  * `.harness/board-e2e/` (gitignored).
  *
  * Why this is a tool and not part of `npm test`: it needs a real React + Vite
- * toolchain (borrowed read-only from DESIGNLAYER_E2E_DEPS by
+ * toolchain (borrowed read-only from DEZZI_E2E_DEPS by
  * symlink), a Chromium from the globally installed Playwright, and three free
  * local ports. None of that exists in CI or in the JSDOM suites, and a run
  * takes tens of seconds rather than milliseconds.
@@ -34,8 +34,8 @@
  *      hand-rolled router, so client-side navigation is possible;
  *   2. Vite on a free port;
  *   3. `cli.mjs` against it, on free proxy / ws / MCP ports (MCP via a
- *      designlayer.config.mjs in the temp dir, since it has no CLI flag).
- * Every port is picked fresh, so other DesignLayer instances on the machine
+ *      dezzi.config.mjs in the temp dir, since it has no CLI flag).
+ * Every port is picked fresh, so other Dezzi instances on the machine
  * (3455, 3456, 5747, ...) are never touched.
  */
 
@@ -50,8 +50,8 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".harness", "board-e2e")
-// A Vite + React node_modules to borrow, named by DESIGNLAYER_E2E_DEPS.
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
+// A Vite + React node_modules to borrow, named by DEZZI_E2E_DEPS.
+const DEPS = process.env.DEZZI_E2E_DEPS
 
 const args = process.argv.slice(2)
 const flag = (name) => args.includes(name)
@@ -62,14 +62,14 @@ const keep = flag("--keep")
 
 const WAIT = 8000 // selector waits: fail fast while the feature is missing
 const BOOT_TIMEOUT = 60000
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 
 const SEL = {
   toggle: 'button[data-de-control="canvas"]',
   board: "div.de-board",
   frame: "div.de-board-frame",
   currentFrame: 'div.de-board-frame[data-current]:not([data-current="false"])',
-  iframe: 'iframe[name^="designlayer-frame:"][data-designlayer-frame]',
+  iframe: 'iframe[name^="dezzi-frame:"][data-dezzi-frame]',
   live: "button.de-board-live",
   zoomIn: 'button[data-de-zoom="in"]',
   zoomOut: 'button[data-de-zoom="out"]',
@@ -185,7 +185,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
 }
 `)
@@ -470,7 +470,7 @@ const where = (page) => {
 
 /** Undo a collapsed editor left behind by an earlier scenario (⌘. brings it back). */
 async function ensureChromeShown(page) {
-  const hidden = await page.evaluate(() => document.documentElement.classList.contains("designlayer-chrome-hidden"))
+  const hidden = await page.evaluate(() => document.documentElement.classList.contains("dezzi-chrome-hidden"))
   if (hidden) {
     await page.keyboard.press("Meta+Period")
     await sleep(400)
@@ -571,19 +571,19 @@ function scenarios(env) {
         const win = iframe.contentWindow
         const doc = iframe.contentDocument
         if (!doc || !win) return { path: iframe.name, error: "no document" }
-        const visible = [...doc.querySelectorAll('.de-root, [data-designlayer], #react-rewrite-root, .de-toolbar, .de-panel')]
+        const visible = [...doc.querySelectorAll('.de-root, [data-dezzi], #react-rewrite-root, .de-toolbar, .de-panel')]
           .filter((node) => win.getComputedStyle(node).display !== "none")
         return {
           path: iframe.name,
-          editorBooted: Boolean(win.__DESIGNLAYER_CONFIG__) || typeof win.ReactRewrite !== "undefined",
+          editorBooted: Boolean(win.__DEZZI_CONFIG__) || typeof win.ReactRewrite !== "undefined",
           visibleUi: visible.map((node) => node.className || node.id || node.tagName).slice(0, 3),
-          cleaned: Boolean(doc.getElementById("designlayer-frame-clean")),
+          cleaned: Boolean(doc.getElementById("dezzi-frame-clean")),
         }
       }), SEL.iframe)
       const dirty = report.filter((r) => r.error || r.editorBooted || r.visibleUi.length)
       check(!dirty.length, `frames carry editor UI: ${JSON.stringify(dirty)}`)
       check(report.every((r) => r.cleaned), `a frame was not given the clean-up style: ${JSON.stringify(report)}`)
-      return `${report.length} frames, no editor booted, no DesignLayer UI rendered`
+      return `${report.length} frames, no editor booted, no Dezzi UI rendered`
     },
 
     async zoom() {
@@ -713,7 +713,7 @@ function scenarios(env) {
       const viewport = page.viewportSize()
       await page.keyboard.press("Meta+Period")
       await sleep(900)
-      const hidden = await page.evaluate(() => document.documentElement.classList.contains("designlayer-chrome-hidden"))
+      const hidden = await page.evaluate(() => document.documentElement.classList.contains("dezzi-chrome-hidden"))
       check(hidden, "⌘. did not collapse the editor")
       const s = await boardState(page)
       check(s.view === "canvas" && s.state === "open", `collapsing left canvas view: ${JSON.stringify(s)}`)
@@ -919,7 +919,7 @@ async function runHost(router) {
   const ports = { app: await freePort(), proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
   console.log(`ports: app ${ports.app}, proxy ${ports.proxy}, ws ${ports.ws}, mcp ${ports.mcp}`)
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `designlayer-board-e2e-${router}-`))
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `dezzi-board-e2e-${router}-`))
   tmpDirs.push(tmpDir)
   writeHost(tmpDir, ports, router)
 
@@ -930,11 +930,11 @@ async function runHost(router) {
 
   const cli = run(process.execPath,
     [path.join(ROOT, "cli.mjs"), String(ports.app),
-      "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+      "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
       "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"],
     { cwd: tmpDir })
   const url = `http://127.0.0.1:${ports.proxy}/`
-  const cliMs = await waitHttp(url, cli, "designlayer proxy")
+  const cliMs = await waitHttp(url, cli, "dezzi proxy")
   console.log(`vite up in ${viteMs}ms, proxy up in ${cliMs}ms`)
 
   browser ??= await chromium.launch({ headless: !headed })

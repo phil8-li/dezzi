@@ -38,12 +38,12 @@ await check("the patched overlay has no vendor action menu and publishes no dock
   for (const gone of [
     "Trigger action",
     "prop-sidebar-action-menu",
-    "designLayerTriggerSelectedAction",
-    "designLayerPublishInspectorState",
-    "designLayerCleanupCoexistence",
-    "designLayerLevaPanel",
-    "--designlayer-docked-panel-width",
-    "--designlayer-docked-panel-offset",
+    "dezziTriggerSelectedAction",
+    "dezziPublishInspectorState",
+    "dezziCleanupCoexistence",
+    "dezziLevaPanel",
+    "--dezzi-docked-panel-width",
+    "--dezzi-docked-panel-offset",
     "react-rewrite-inspector-open",
   ]) {
     assert.ok(!patched.includes(gone), `still in the patched overlay: ${gone}`)
@@ -81,7 +81,7 @@ await check("a host config that still sets removed dockedPanel keys gets one lin
     console.warn = warn
   }
   const docked = lines.filter((line) => line.includes("dockedPanel"))
-  assert.deepEqual(docked, ["[designlayer] chrome.dockedPanel reads only offsetVar now; ignored widthVar, minWidth"])
+  assert.deepEqual(docked, ["[dezzi] chrome.dockedPanel reads only offsetVar now; ignored widthVar, minWidth"])
   assert.deepEqual({ ...custom.chrome.dockedPanel }, { offsetVar: "--my-panel-offset" })
   assert.deepEqual({ ...plain.chrome.dockedPanel }, { offsetVar: "--my-panel-offset" })
 })
@@ -97,9 +97,9 @@ await check("the patch keeps splices 1-3 (painter, hover, move drag)", () => {
 })
 
 await check("the patch keeps the bridge with exactly the members the editor reads", () => {
-  const install = /function designLayerInstallBridge\(\)\{[^]*?window\.__DESIGNLAYER_BRIDGE__=\{([^]*?)\}\}function /.exec(patched)
+  const install = /function dezziInstallBridge\(\)\{[^]*?window\.__DEZZI_BRIDGE__=\{([^]*?)\}\}function /.exec(patched)
   assert.ok(install, "no bridge install in the patched overlay")
-  assert.ok(patched.includes("function vc(){try{lp(),ap(),designLayerInstallBridge()}"))
+  assert.ok(patched.includes("function vc(){try{lp(),ap(),dezziInstallBridge()}"))
   const members = [...install[1].matchAll(/(?:^|,)([A-Za-z]+):/g)].map((match) => match[1])
   assert.deepEqual(members, [
     "version",
@@ -123,11 +123,11 @@ await check("the patch keeps the bridge with exactly the members the editor read
 
 await check("the trusted-chrome guards and the click shield stay", () => {
   for (const kept of [
-    "designLayerElementIsTrustedChrome",
-    "designLayerEventIsInsideTrustedChrome(e)",
-    'document.addEventListener("pointerdown",designLayerBlockPointerAction,!0)',
-    'document.removeEventListener("pointerdown",designLayerBlockPointerAction,!0)',
-    "window.__DESIGNLAYER_VENDOR_BOOT__=function(){",
+    "dezziElementIsTrustedChrome",
+    "dezziEventIsInsideTrustedChrome(e)",
+    'document.addEventListener("pointerdown",dezziBlockPointerAction,!0)',
+    'document.removeEventListener("pointerdown",dezziBlockPointerAction,!0)',
+    "window.__DEZZI_VENDOR_BOOT__=function(){",
     "function lp(){let e=window.__REACT_REWRITE_WS_PORT__;",
   ]) {
     assert.ok(patched.includes(kept), `missing from the patched overlay: ${kept}`)

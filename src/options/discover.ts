@@ -223,7 +223,7 @@ export function scanOptions(doc: Document = document): Found[] {
       }
     }
   } catch (error) {
-    console.warn("[designlayer] could not read the app's options", error)
+    console.warn("[dezzi] could not read the app's options", error)
   }
   return found
 }

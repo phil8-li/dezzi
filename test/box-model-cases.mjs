@@ -104,7 +104,7 @@ const source = bundled.outputFiles[0].text
 let loads = 0
 /** A fresh copy of the modules, read with this design system (or none). */
 async function load(designSystem) {
-  globalThis.__DESIGNLAYER_CONFIG__ = designSystem ? { host: { framework: "react" }, designSystem } : undefined
+  globalThis.__DEZZI_CONFIG__ = designSystem ? { host: { framework: "react" }, designSystem } : undefined
   loads += 1
   return import(`data:text/javascript;base64,${Buffer.from(`${source}\n//${loads}`).toString("base64")}`)
 }

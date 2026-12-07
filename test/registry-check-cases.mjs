@@ -8,7 +8,7 @@
  * that mirror, the updater included. The registry here is a local server, so
  * the suite runs offline.
  *
- * Usage: node designlayer/test/registry-check-cases.mjs
+ * Usage: node dezzi/test/registry-check-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -37,7 +37,7 @@ const tgz = (name, version) => `https://registry.npmjs.org/${name}/-/${name.spli
 const lock = (entries) => ({
   lockfileVersion: 3,
   packages: {
-    "": { name: "designlayer" },
+    "": { name: "dezzi" },
     ...Object.fromEntries(entries.map(([where, version, extra = {}]) => [where, { version, resolved: tgz(where.split("node_modules/").pop(), version), ...extra }])),
   },
 })

@@ -147,7 +147,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20))
 /** A stylesheet in the app's document, with an owner this can identify. */
 const addSheet = (css, { ours = false } = {}) => {
   const style = window.document.createElement("style")
-  if (ours) style.id = "designlayer-shell-style"
+  if (ours) style.id = "dezzi-shell-style"
   style.textContent = css
   window.document.head.append(style)
   return style
@@ -462,8 +462,8 @@ await check("the editor's own style insertions do not schedule a pass", async ()
   await tick()
   app.sheet.insertRule(".probe { width: 100vw; }", 1)
   const ours = window.document.createElement("style")
-  ours.setAttribute("data-designlayer", "")
-  ours.id = "designlayer-board-vt-style"
+  ours.setAttribute("data-dezzi", "")
+  ours.id = "dezzi-board-vt-style"
   ours.textContent = ".x { color: red; }"
   window.document.head.append(ours)
   ours.textContent = ".x { color: blue; }"
@@ -533,7 +533,7 @@ await check("auto, anchor() and a value that already reads the editor's insets a
     "inherit",
     "anchor(--trigger right)",
     "calc(var(--de-bar-right) + 16px)",
-    "calc(var(--designlayer-docked-panel-offset, 0px) + 1rem)",
+    "calc(var(--dezzi-docked-panel-offset, 0px) + 1rem)",
   ]) {
     assert.equal(editor.rewriteFixedOffset(value, "right"), null, value)
   }
@@ -711,12 +711,12 @@ await check("the app's top layer always moves, and CDK's coordinate spaces and t
   const css = editor.shellCss.replace(/\s+/g, " ")
   assert.match(
     css,
-    /:where\(dialog:modal:not\(\[data-designlayer\]\), :popover-open:not\(\[data-designlayer\]\)\) \{ --de-fixed-left: var\(--de-left\) !important;/
+    /:where\(dialog:modal:not\(\[data-dezzi\]\), :popover-open:not\(\[data-dezzi\]\)\) \{ --de-fixed-left: var\(--de-left\) !important;/
   )
-  assert.match(css, /dialog:modal:not\(\[data-designlayer\]\)\) \{ inset-inline-start: var\(--de-left\); inset-inline-end: var\(--de-right\);/)
+  assert.match(css, /dialog:modal:not\(\[data-dezzi\]\)\) \{ inset-inline-start: var\(--de-left\); inset-inline-end: var\(--de-right\);/)
   assert.match(
     css,
-    /html\.designlayer-active, html\.designlayer-active :is\(\.cdk-overlay-container, \.cdk-overlay-popover\) \{ --de-fixed-left: 0px !important;/
+    /html\.dezzi-active, html\.dezzi-active :is\(\.cdk-overlay-container, \.cdk-overlay-popover\) \{ --de-fixed-left: 0px !important;/
   )
 })
 
@@ -873,7 +873,7 @@ await check("a box that scrolls zeroes the sticky offset inside it, and a visibl
 await check("the root holds the ruler's sticky offset, pinned on the body against its overflow", () => {
   const css = editor.shellCss.replace(/\s+/g, " ")
   assert.ok(
-    /html\.designlayer-active, html\.designlayer-active > body \{ --de-sticky-top: var\(--de-top\) !important; \}/.test(css),
+    /html\.dezzi-active, html\.dezzi-active > body \{ --de-sticky-top: var\(--de-top\) !important; \}/.test(css),
     "the shell's stylesheet does not pin --de-sticky-top on the root and the body"
   )
 })
@@ -933,7 +933,7 @@ await check("a root sized in vh keeps the window, and every box inside it the ca
   assert.equal(ruleFor(":root").style.getPropertyValue("--app-height"), "100vh")
   const css = editor.shellCss.replace(/\s+/g, " ")
   assert.ok(
-    /html\.designlayer-active > \*, html\.designlayer-active::before, html\.designlayer-active::after \{ --de-vh-box: var\(--de-vh\); \}/.test(css),
+    /html\.dezzi-active > \*, html\.dezzi-active::before, html\.dezzi-active::after \{ --de-vh-box: var\(--de-vh\); \}/.test(css),
     "the shell's stylesheet does not give the boxes inside the root the canvas height"
   )
   assert.equal(css.match(/--de-vh-box:/g).length, 1, "the root sets --de-vh-box, so its own box is no longer the window")
@@ -959,7 +959,7 @@ await check("inset: 0 and inset-block move their top part, and come back whole",
 await check("the app's modal dialog centres below the top ruler, and the root stays put", () => {
   const css = editor.shellCss.replace(/\s+/g, " ")
   assert.match(css, /--de-fixed-top: var\(--de-top\) !important; --de-fixed-held-y: calc\(var\(--de-top\) \/ 100\) !important;/)
-  assert.match(css, /dialog:modal:not\(\[data-designlayer\]\)\) \{[^}]*inset-block-start: var\(--de-top\);/)
+  assert.match(css, /dialog:modal:not\(\[data-dezzi\]\)\) \{[^}]*inset-block-start: var\(--de-top\);/)
   assert.match(css, /\.cdk-overlay-popover\) \{[^}]*--de-fixed-top: 0px !important; --de-fixed-held-y: 0px !important;/)
   assert.match(css, /padding: var\(--de-top\) var\(--de-right\) 0 var\(--de-left\)/)
 })
@@ -1037,7 +1037,7 @@ await check("a top inset raised by the second report in a frame still writes the
  * once at module load, and the edges belong to that evaluation's viewport.
  */
 const angularHost = { host: { framework: "angular", tailwind: false } }
-globalThis.__DESIGNLAYER_CONFIG__ = angularHost
+globalThis.__DEZZI_CONFIG__ = angularHost
 const angularBundle = await build({
   stdin: {
     contents: `
@@ -1055,7 +1055,7 @@ const angularBundle = await build({
 const angular = await import(
   `data:text/javascript;base64,${Buffer.from(`${angularBundle.outputFiles[0].text}\n// angular`).toString("base64")}`
 )
-delete globalThis.__DESIGNLAYER_CONFIG__
+delete globalThis.__DEZZI_CONFIG__
 
 await check("with no breakpoint scale, the width line names the app's nearest min-width edge above the width", () => {
   reset()

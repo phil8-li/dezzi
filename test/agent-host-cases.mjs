@@ -16,7 +16,7 @@
  *  4. What the agent asks for is carried out, except where it would cost the
  *     designer work they have not sent.
  *
- * Usage: node designlayer/test/agent-host-cases.mjs
+ * Usage: node dezzi/test/agent-host-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -54,7 +54,7 @@ virtualConsole.on("jsdomError", (error) => {
 const dom = new JSDOM(
   `<!doctype html><html><head><title>Pricing</title></head><body>
     <main id="app"><section class="hero"><h1 id="title">Plans</h1><button class="cta">Start trial</button></section></main>
-    <aside id="chrome" data-designlayer><button id="panel-button">Layers</button></aside>
+    <aside id="chrome" data-dezzi><button id="panel-button">Layers</button></aside>
   </body></html>`,
   { pretendToBeVisual: true, url: "http://localhost:3458/pricing?plan=pro", virtualConsole }
 )
@@ -94,8 +94,8 @@ Object.defineProperty(window.navigator, "clipboard", {
 // A desk is named so the desk-tab theme cases can frame the editor in one;
 // no other case names its frame the desk's way, so none is in the desk.
 const DESK = "http://localhost:3454"
-window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" }, deskUrl: DESK }
-globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
+window.__DEZZI_CONFIG__ = { apiBase: "/__dezzi", app: { url: "http://127.0.0.1:3000", name: "pricing" }, deskUrl: DESK }
+globalThis.__DEZZI_CONFIG__ = window.__DEZZI_CONFIG__
 
 /** What the panel stand-in was posted, and at which origin it was aimed. */
 const toPanel = []
@@ -227,7 +227,7 @@ function makeBridge() {
     },
   }
 }
-window.__DESIGNLAYER_BRIDGE__ = makeBridge()
+window.__DEZZI_BRIDGE__ = makeBridge()
 
 let context = null
 let stopLane = null
@@ -484,12 +484,12 @@ await check("with a panel, the brief goes into the chat as the designer's messag
   await attachPanel()
   note()
   const brief = ui.buildAnnotationBrief()
-  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   await settle()
   const [request] = posted(HOST_MESSAGES.send)
   assert.equal(request.origin, PANEL_ORIGIN, "the brief was aimed at any origin")
   assert.equal(request.message.target, "current")
-  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}`)
+  assert.equal(request.message.text, `Make these changes from Dezzi:\n\n${brief}`)
   assert.equal(ui.sendState().kind, "sending")
   deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
   const result = await sending
@@ -510,14 +510,14 @@ await check("a chat send registers a change: the message ends with the server's 
   reset()
   await attachPanel()
   note()
-  const resolveNote = 'This is DesignLayer change chg-chat-1. When the work is done, call the DesignLayer MCP tool resolve_change with id "chg-chat-1".'
+  const resolveNote = 'This is Dezzi change chg-chat-1. When the work is done, call the Dezzi MCP tool resolve_change with id "chg-chat-1".'
   chatReply = { ok: true, message: "The brief is saved to the handoff file.", handoffPath: "/tmp/x.md", changeId: "chg-chat-1", outcome: "recorded", resolveNote }
   const brief = ui.buildAnnotationBrief()
-  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   await settle()
   const [request] = posted(HOST_MESSAGES.send)
   assert.ok(request, "the message never reached the chat")
-  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}\n\n---\n\n${resolveNote}`)
+  assert.equal(request.message.text, `Make these changes from Dezzi:\n\n${brief}\n\n---\n\n${resolveNote}`)
   deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
   const result = await sending
   assert.equal(result.changeId, "chg-chat-1")
@@ -536,12 +536,12 @@ await check("a record that takes longer than 1.5 s does not hold the send: it go
   })
   const brief = ui.buildAnnotationBrief()
   const started = Date.now()
-  const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   await new Promise((resolve) => setTimeout(resolve, 1700))
   const [request] = posted(HOST_MESSAGES.send)
   assert.ok(request, "the send waited on its record past 1.5 s")
   assert.ok(Date.now() - started < 2500)
-  assert.equal(request.message.text, `Make these changes from DesignLayer:\n\n${brief}`, "a late note reached the chat")
+  assert.equal(request.message.text, `Make these changes from Dezzi:\n\n${brief}`, "a late note reached the chat")
   deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: true, target: "current", conversationId: null })
   await sending
   release()
@@ -565,7 +565,7 @@ await check("a send for a new chat says where it actually landed", async () => {
     await attachPanel()
     ui.updateSettings({ sendTarget: "new" })
     note()
-    const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+    const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
     await settle()
     const [request] = posted(HOST_MESSAGES.send)
     assert.equal(request.message.target, "new")
@@ -589,7 +589,7 @@ await check("a chat that does not take the message leaves the list unsent, and i
     await attachPanel()
     if (asked) ui.updateSettings({ sendTarget: asked })
     note()
-    const sending = ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+    const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
     await settle()
     const [request] = posted(HOST_MESSAGES.send)
     deliver({ type: HOST_MESSAGES.sendResult, id: request.message.id, ok: false, reason })
@@ -605,7 +605,7 @@ await check("a chat that does not take the message leaves the list unsent, and i
       "the chat may have it after all, and an agent would then do the work twice"
     )
     // Still unsent, so the button comes back for another try.
-    const retry = ui.handOver({ apiBase: "/__designlayer", toast: () => {} })
+    const retry = ui.handOver({ apiBase: "/__dezzi", toast: () => {} })
     await settle()
     assert.equal(posted(HOST_MESSAGES.send).length, 2)
     deliver({ type: HOST_MESSAGES.sendResult, id: posted(HOST_MESSAGES.send)[1].message.id, ok: true, target: "current" })
@@ -627,7 +627,7 @@ await check("without a panel the send goes to the queue: a new session by defaul
   reset({ framed: false })
   note()
   const brief = ui.buildAnnotationBrief()
-  await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
   assert.equal(filed.body.via, undefined)
   assert.equal(filed.body.sessionPrompt, `/goal get those done: ${brief}`)
@@ -641,14 +641,14 @@ await check("in a panel that may not post, the send is queued and the designer i
   assert.equal(ui.sendTarget(), "new", "a chat that takes no message is not one to send to")
   note()
   const brief = ui.buildAnnotationBrief()
-  const result = await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  const result = await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   assert.equal(posted(HOST_MESSAGES.send).length, 0, "a panel that cannot post was asked to")
   const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
   assert.equal(filed.body.via, undefined, "the send was only filed, so an agent that is waiting would never get it")
   assert.equal(result.outcome, "queued")
   // What the panel would have posted, for the chat beside it: no slash
   // command, which means something in one agent and nothing in the rest.
-  assert.deepEqual(copied, [`Make these changes from DesignLayer:\n\n${brief}`])
+  assert.deepEqual(copied, [`Make these changes from Dezzi:\n\n${brief}`])
   assert.deepEqual(toasts, [
     ["This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat.", "info"],
   ])
@@ -658,7 +658,7 @@ await check("in a panel that may not post, the send is queued and the designer i
   await attachPanel(HELLO_NO_CHAT)
   agentReply = { ok: true, message: "Delivered to your agent — it was waiting.", changeId: "chg-2", outcome: "delivered" }
   note()
-  await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   assert.match(toasts.at(-1)[0], /^Delivered to your agent — it was waiting\. Also copied to the clipboard\.$/)
 })
 
@@ -668,7 +668,7 @@ await check("picked for the current chat, the queue is sent no session prompt: t
   note()
   // Read before the send: afterwards the note says it was sent before.
   const brief = ui.buildAnnotationBrief()
-  await ui.handOver({ apiBase: "/__designlayer", toast: () => {} })
+  await ui.handOver({ apiBase: "/__dezzi", toast: () => {} })
   const [filed] = requests.filter((entry) => entry.url.endsWith("/agent"))
   assert.equal(filed.body.sessionPrompt, undefined)
   assert.equal(filed.body.brief, brief)
@@ -684,7 +684,7 @@ await check("the selection is said in the brief's own words", () => {
   const said = ui.buildSelectionBrief([button])
   // Plain words that name the element: an agent's window shows the start of
   // this line as the label of the context it attaches.
-  assert.match(said, /^Selected in DesignLayer: button/, "the first line is not a label a designer could read")
+  assert.match(said, /^Selected in Dezzi: button/, "the first line is not a label a designer could read")
   assert.match(said, /\*\*Page:\*\* \/pricing\?plan=pro/)
   assert.match(said, /\*\*App:\*\* pricing/)
   assert.match(said, /\*\*URL:\*\* http:\/\/localhost:3000\/pricing\?plan=pro/, "the app's own address, not the editor's port")
@@ -694,7 +694,7 @@ await check("the selection is said in the brief's own words", () => {
   assert.match(said, /\*\*Classes:\*\* .*cta/)
   assert.equal(ui.buildSelectionBrief([]), "")
   const many = Array.from({ length: 7 }, () => button)
-  assert.match(ui.buildSelectionBrief(many), /^Selected in DesignLayer: 7 elements\n/)
+  assert.match(ui.buildSelectionBrief(many), /^Selected in Dezzi: 7 elements\n/)
   assert.match(ui.buildSelectionBrief(many), /2 more elements selected\.$/)
 })
 
@@ -716,7 +716,7 @@ await check("the page tells its server what is selected, panel or not", async ()
   const reports = requests.filter((entry) => entry.url.endsWith("/host/state"))
   assert.equal(reports.length, 2, "two selections in a row were two reports")
   assert.equal(reports[1].body.selected, 1)
-  assert.match(reports[1].body.selection, /Selected in DesignLayer/)
+  assert.match(reports[1].body.selection, /Selected in Dezzi/)
 
   // The same selection again says nothing new.
   context.select(window.document.getElementById("title"))
@@ -731,7 +731,7 @@ await check("with a panel, the selection is also its context, and clearing it cl
   context.select(window.document.querySelector(".cta"))
   await settle(260)
   const contexts = posted(HOST_MESSAGES.context)
-  assert.match(contexts.at(-1).message.text, /Selected in DesignLayer/)
+  assert.match(contexts.at(-1).message.text, /Selected in Dezzi/)
   assert.equal(contexts.at(-1).origin, PANEL_ORIGIN)
   assert.equal(requests.filter((entry) => entry.url.endsWith("/host/state")).at(-1).body.host, "test-host")
   context.select(null)
@@ -1021,7 +1021,7 @@ const themeOf = () => window.document.documentElement.getAttribute("data-de-them
 /** The toolbar on a fresh page, with its own slot, as `index.ts` mounts it. */
 function mountToolbar() {
   const slot = window.document.createElement("div")
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   window.document.body.append(slot)
   const bar = ui.createContext(makeBridge(), { overlay: null, toolbar: slot, left: null, right: null })
   ui.installToolbar(bar)
@@ -1068,8 +1068,8 @@ await check("in a light host the chrome opens light, with no press of the theme 
   await attachPanel({ ...HELLO, theme: "light" })
   assert.equal(themeOf(), "light", "the chrome stayed dark in a light host")
   assert.equal(button().getAttribute("aria-label"), "Switch to dark mode", "the button still offers the theme the chrome was already in")
-  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the host stored a choice nobody made")
-  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), null, "following the host stored a choice nobody made")
+  assert.equal(window.localStorage.getItem("dezzi:theme"), null, "following the host stored a choice nobody made")
+  assert.equal(window.localStorage.getItem("dezzi:theme:panel"), null, "following the host stored a choice nobody made")
   // The host's own switch arrives as one more hello.
   deliver({ ...HELLO, theme: "dark" })
   await settle()
@@ -1085,8 +1085,8 @@ await check("a press of the theme button wins over the host and is kept", async 
   button().click()
   assert.equal(themeOf(), "dark")
   // Kept for the panel: a browser tab's choice is its own (round 6 review M3).
-  assert.equal(window.localStorage.getItem("designlayer:theme:panel"), "dark")
-  assert.equal(window.localStorage.getItem("designlayer:theme"), null, "a press in the panel became the browser tab's choice")
+  assert.equal(window.localStorage.getItem("dezzi:theme:panel"), "dark")
+  assert.equal(window.localStorage.getItem("dezzi:theme"), null, "a press in the panel became the browser tab's choice")
   deliver({ ...HELLO, theme: "light" })
   await settle()
   assert.equal(themeOf(), "dark", "the host's theme overrode the designer's choice")
@@ -1107,7 +1107,7 @@ await check("a press of the theme button wins over the host and is kept", async 
  */
 await check("a choice made in a browser tab does not stop the panel following a light host", async () => {
   reset()
-  window.localStorage.setItem("designlayer:theme", "dark")
+  window.localStorage.setItem("dezzi:theme", "dark")
   const { slot } = mountToolbar()
   await attachPanel({ ...HELLO, theme: "light" })
   assert.equal(themeOf(), "light", "a browser tab's old choice beat the agent's light window")
@@ -1116,10 +1116,10 @@ await check("a choice made in a browser tab does not stop the panel following a 
 
 await check("a plain browser tab still opens on its own stored choice", async () => {
   reset({ framed: false })
-  window.localStorage.setItem("designlayer:theme", "light")
+  window.localStorage.setItem("dezzi:theme", "light")
   const { slot } = mountToolbar()
   assert.equal(themeOf(), "light", "a browser tab lost the choice it had before the split")
-  window.localStorage.setItem("designlayer:theme", "dark")
+  window.localStorage.setItem("dezzi:theme", "dark")
   slot.remove()
   const again = mountToolbar()
   assert.equal(themeOf(), "dark")
@@ -1136,7 +1136,7 @@ const deskWindow = { postMessage() {} }
 function inDesk() {
   reset({ framed: false })
   ui.desk.resetDeskThemeForTest()
-  window.name = "designlayer-desk:1"
+  window.name = "dezzi-desk:1"
   frame(deskWindow)
 }
 function leaveDesk() {
@@ -1150,7 +1150,7 @@ const deskSays = (theme, { source = deskWindow, origin = DESK } = {}) => {
     ui.desk.followDeskName()
     followingDesk = true
   }
-  deliver({ type: "designlayer-desk:theme", theme }, { source, origin })
+  deliver({ type: "dezzi-desk:theme", theme }, { source, origin })
 }
 
 await check("an editor in a desk tab follows the desk's light or dark, and stores nothing", async () => {
@@ -1161,8 +1161,8 @@ await check("an editor in a desk tab follows the desk's light or dark, and store
     deskSays("light")
     assert.equal(themeOf(), "light", "the editor stayed dark under a light desk")
     assert.equal(button().getAttribute("aria-label"), "Switch to dark mode")
-    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), null, "following the desk stored a choice")
-    assert.equal(window.localStorage.getItem("designlayer:theme"), null, "following the desk stored a choice")
+    assert.equal(window.localStorage.getItem("dezzi:theme:desk"), null, "following the desk stored a choice")
+    assert.equal(window.localStorage.getItem("dezzi:theme"), null, "following the desk stored a choice")
     deskSays("dark")
     assert.equal(themeOf(), "dark", "the editor did not follow the Mac turning dark")
     slot.remove()
@@ -1188,13 +1188,13 @@ await check("only the desk around the frame sets its theme: another origin or wi
 await check("in a desk tab, a press there wins over the desk; a browser tab's choice does not", async () => {
   inDesk()
   try {
-    window.localStorage.setItem("designlayer:theme", "dark")
+    window.localStorage.setItem("dezzi:theme", "dark")
     const first = mountToolbar()
     deskSays("light")
     assert.equal(themeOf(), "light", "a browser tab's choice beat the desk")
     first.button().click()
     assert.equal(themeOf(), "dark")
-    assert.equal(window.localStorage.getItem("designlayer:theme:desk"), "dark", "the desk tab's choice was not kept for desk tabs")
+    assert.equal(window.localStorage.getItem("dezzi:theme:desk"), "dark", "the desk tab's choice was not kept for desk tabs")
     deskSays("dark")
     deskSays("light")
     assert.equal(themeOf(), "dark", "the desk overrode a choice made in a desk tab")
@@ -1221,12 +1221,12 @@ await check("a desk tab paints the Mac's appearance before the desk speaks, not 
   const media = (light) => (query) => ({ matches: query === "(prefers-color-scheme: light)" ? light : false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
   const had = Object.getOwnPropertyDescriptor(window, "matchMedia")
   try {
-    window.localStorage.setItem("designlayer:theme", "dark")
+    window.localStorage.setItem("dezzi:theme", "dark")
     Object.defineProperty(window, "matchMedia", { value: media(true), configurable: true, writable: true })
     const first = mountToolbar()
     assert.equal(themeOf(), "light", "a desk tab on a light Mac painted dark before the desk spoke")
     first.slot.remove()
-    window.localStorage.setItem("designlayer:theme", "light")
+    window.localStorage.setItem("dezzi:theme", "light")
     window.matchMedia = media(false)
     const second = mountToolbar()
     assert.equal(themeOf(), "dark", "a desk tab on a dark Mac painted a browser tab's light choice")

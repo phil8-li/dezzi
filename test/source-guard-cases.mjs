@@ -29,8 +29,8 @@ function check(name, fn) {
   }
 }
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-guard-")))
-const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-guard-outside-")))
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-guard-")))
+const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-guard-outside-")))
 fs.mkdirSync(path.join(root, "src"))
 for (const file of ["..root.tsx", "src/..notes.tsx", "src/ok.tsx", ".env.local", "next.config.ts"]) {
   fs.writeFileSync(path.join(root, file), "export {}\n")

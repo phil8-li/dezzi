@@ -76,7 +76,7 @@
  * Both run on the chain, so neither lands between the two halves of a move;
  * a move carries every change, so an id keeps its state across it.
  *
- * A change an agent run owns (one DesignLayer started itself; see
+ * A change an agent run owns (one Dezzi started itself; see
  * `server/agent-control.mjs`) answers its real state, with `run`, in EVERY
  * placement: the run settles it, not an MCP endpoint, so "away" never applies
  * to it. A relayed answer from the start screen already carries `run`; in any
@@ -169,7 +169,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
     try {
       response = await fetch(new URL(pathname, hubUrl), {
         method,
-        headers: { "content-type": "application/json", "x-designlayer-token": token },
+        headers: { "content-type": "application/json", "x-dezzi-token": token },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       })
@@ -564,7 +564,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
 
     /**
      * The MCP endpoint this process serves, when it does, for an agent run
-     * DesignLayer starts here; null in every other placement.
+     * Dezzi starts here; null in every other placement.
      */
     get endpointUrl() {
       return placement.kind === "local" && typeof port === "number" && queue.endpointListening ? `http://127.0.0.1:${port}/mcp` : null

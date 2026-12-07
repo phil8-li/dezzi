@@ -34,7 +34,7 @@ import path from "node:path"
 
 import { stateRoot, writeFileAtomic } from "./state-dir.mjs"
 
-const KEY_PREFIX = "designlayer."
+const KEY_PREFIX = "dezzi."
 export const MAX_KEY_LENGTH = 512
 // A page of notes is a few kilobytes. This is far above that and far below
 // what would make one key crowd the others out of the total.

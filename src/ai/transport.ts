@@ -78,7 +78,7 @@ export async function requestAgent(apiBase: string, request: AgentRequest): Prom
 
     const payload = (await response.json().catch(() => null)) as Partial<AgentResponse> | null
     if (!payload || typeof payload.message !== "string") {
-      return { ok: false, message: `The agent route returned an error (${response.status}). Check the designlayer terminal, then send again.` }
+      return { ok: false, message: `The agent route returned an error (${response.status}). Check the dezzi terminal, then send again.` }
     }
 
     const ok = response.ok && payload.ok !== false
@@ -94,6 +94,6 @@ export async function requestAgent(apiBase: string, request: AgentRequest): Prom
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : "unknown error"
-    return { ok: false, message: `Could not reach the agent. Check that designlayer is running, then send again (${detail}).` }
+    return { ok: false, message: `Could not reach the agent. Check that dezzi is running, then send again (${detail}).` }
   }
 }

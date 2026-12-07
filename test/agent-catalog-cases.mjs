@@ -29,7 +29,7 @@ function check(name, fn) {
   }
 }
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-catalog-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-catalog-")))
 const bin = path.join(tmp, "bin")
 const other = path.join(tmp, "other")
 fs.mkdirSync(bin)
@@ -144,14 +144,14 @@ check("a command with a slash is never resolved; an unknown id is null", () => {
 })
 
 /*
- * "DesignLayer calls no model" stays true only with its other half: Send to
+ * "Dezzi calls no model" stays true only with its other half: Send to
  * starts an installed agent's own program, which calls its model with its own
  * sign-in. A sentence that says the first without the second, in its paragraph
  * or the one beside it, reads as "no model runs" to someone choosing Send to.
  */
-check("every doc that says DesignLayer calls no model also names the agent Send to starts", () => {
+check("every doc that says Dezzi calls no model also names the agent Send to starts", () => {
   const root = path.dirname(path.dirname(new URL(import.meta.url).pathname))
-  const files = ["docs/architecture.md", "docs/agent-handoff.md", "designlayer.config.example.mjs"]
+  const files = ["docs/architecture.md", "docs/agent-handoff.md", "dezzi.config.example.mjs"]
   const claim = /calls? no model|never calls a model/i
   let claims = 0
   for (const file of files) {

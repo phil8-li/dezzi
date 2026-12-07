@@ -29,7 +29,7 @@ import { createLauncher } from "./launcher"
 import { inkWhileScrolling, mountOverlayScrollbar } from "./overlay-scrollbar"
 import { mountPanelResize } from "./resize"
 
-const STYLE_ID = "designlayer-shell-style"
+const STYLE_ID = "dezzi-shell-style"
 
 export interface Shell {
   slots: EditorSlots
@@ -252,7 +252,7 @@ export function mountShell(): Shell {
     "aria-live": "polite",
     "aria-atomic": "true",
   })
-  const toolbar = el("div", { class: "de-toolbar", role: "toolbar", "aria-label": "DesignLayer" })
+  const toolbar = el("div", { class: "de-toolbar", role: "toolbar", "aria-label": "Dezzi" })
 
   const left = el("div", { class: "de-panel-body" })
   const leftPanel = el("aside", { class: "de-panel de-panel--left", "aria-label": "Left panel" }, [left])
@@ -379,7 +379,7 @@ export function mountShell(): Shell {
   root.classList.add("de-root--arriving")
   root.style.display = "none"
   document.body.append(root)
-  document.documentElement.classList.add("designlayer-active")
+  document.documentElement.classList.add("dezzi-active")
   // Above an app's modal or popover, which no z-index reaches; see `core/top-layer`.
   const releaseTopLayer = keepChromeOnTop()
   requestAnimationFrame(() =>
@@ -487,7 +487,7 @@ export function mountShell(): Shell {
   const cursor = installCursor()
   const syncMode = () => {
     const owns = editorOwnsInput()
-    document.documentElement.classList.toggle("designlayer-inspecting", owns)
+    document.documentElement.classList.toggle("dezzi-inspecting", owns)
     cursor.sync(owns, getState().annotating)
   }
 
@@ -504,7 +504,7 @@ export function mountShell(): Shell {
    */
   const syncChrome = () => {
     document.documentElement.classList.toggle(
-      "designlayer-chrome-hidden",
+      "dezzi-chrome-hidden",
       getState().chromeHidden
     )
   }
@@ -571,9 +571,9 @@ export function mountShell(): Shell {
       releaseTopLayer()
       cursor.destroy()
       root.remove()
-      document.documentElement.classList.remove("designlayer-active")
-      document.documentElement.classList.remove("designlayer-inspecting")
-      document.documentElement.classList.remove("designlayer-chrome-hidden")
+      document.documentElement.classList.remove("dezzi-active")
+      document.documentElement.classList.remove("dezzi-inspecting")
+      document.documentElement.classList.remove("dezzi-chrome-hidden")
       document.documentElement.style.removeProperty("--de-left")
       document.documentElement.style.removeProperty("--de-right")
       document.documentElement.style.removeProperty("--de-top")

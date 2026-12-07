@@ -8,7 +8,7 @@
  * the DOM. The last section installs both panels to pin that neither strip
  * carries a Code tab: the Code tab and its view were retired.
  *
- * Usage: node designlayer/test/element-code-cases.mjs
+ * Usage: node dezzi/test/element-code-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -247,7 +247,7 @@ check("a utility splits into its variants, its stem and its value", () => {
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

@@ -16,7 +16,7 @@
  *  - rotation and flips write `rotate` and `scale` on the element, never
  *    `transform`, and the angle a transform already carries is counted.
  *
- * Usage: node designlayer/test/position-cases.mjs
+ * Usage: node dezzi/test/position-cases.mjs
  */
 
 import assert from "node:assert/strict"

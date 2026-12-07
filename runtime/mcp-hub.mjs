@@ -20,7 +20,7 @@
  * `server/mcp-control.mjs`.
  *
  * It also holds the agent runs of every editor it started ("Send to" an agent
- * DesignLayer starts itself): one agent service (`runtime/agent-service.mjs`)
+ * Dezzi starts itself): one agent service (`runtime/agent-service.mjs`)
  * over this hub's own queue, for the life of the screen, reached through the
  * token-guarded `/api/agent/*` routes (`agentRoute`). A run outlives the
  * editor that started it, the way the endpoint does; the agents end with the
@@ -102,7 +102,7 @@ const MOVE_RETRY_MS = 1500
 
 /** Beside the editor registry, in the per-user state this package already keeps. */
 function mcpSettingsFile() {
-  return path.join(os.homedir(), ".local", "state", "designlayer", "mcp.json")
+  return path.join(os.homedir(), ".local", "state", "dezzi", "mcp.json")
 }
 
 export function createMcpHub({
@@ -262,7 +262,7 @@ export function createMcpHub({
     try {
       writeFileAtomic(tokenFile, `${JSON.stringify({ editors })}\n`, { mode: 0o600 })
     } catch (error) {
-      log(`[designlayer] could not save the editor tokens (${error.message})`)
+      log(`[dezzi] could not save the editor tokens (${error.message})`)
     }
   }
 
@@ -356,7 +356,7 @@ export function createMcpHub({
     try {
       writeFileAtomic(file, `${JSON.stringify({ stayBetweenApps: on })}\n`)
     } catch (error) {
-      log(`[designlayer] could not save the MCP setting (${error.message})`)
+      log(`[dezzi] could not save the MCP setting (${error.message})`)
     }
   }
 
@@ -384,7 +384,7 @@ export function createMcpHub({
       }
       server = bound
       reason = null
-      log(`[designlayer] MCP http://127.0.0.1:${port}/mcp — shared by every app you start here`)
+      log(`[dezzi] MCP http://127.0.0.1:${port}/mcp — shared by every app you start here`)
     })()
     opening = { ticket, promise }
     try {
@@ -488,7 +488,7 @@ export function createMcpHub({
       try {
         await host(readSetting() ? 0 : MOVE_RETRY_MS)
       } catch (error) {
-        log(`[designlayer] MCP not on between apps (${error.message}) — the start screen tries again when an app starts`)
+        log(`[dezzi] MCP not on between apps (${error.message}) — the start screen tries again when an app starts`)
       }
     },
 
@@ -510,7 +510,7 @@ export function createMcpHub({
       try {
         await host(MOVE_RETRY_MS)
       } catch (error) {
-        log(`[designlayer] MCP not started (${error.message})`)
+        log(`[dezzi] MCP not started (${error.message})`)
       }
     },
 

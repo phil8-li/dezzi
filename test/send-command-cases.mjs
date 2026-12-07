@@ -5,7 +5,7 @@
  * Send to agent does through one owner (`requestSend`, `canSend` and `sendNow`
  * in annotations/handover): from anywhere a key reaches the editor's
  * listener, never from a field of the host app; in the note composer, where
- * it saves the note first; and from `designlayer:send-request` on `window`.
+ * it saves the note first; and from `dezzi:send-request` on `window`.
  * With nobody to send to it only saves the note and says how to send. The
  * composer shows "⌘↵ to send now" only while a send can go.
  *
@@ -177,7 +177,7 @@ const slots = {
   right: window.document.createElement("div"),
 }
 for (const slot of Object.values(slots)) {
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   window.document.body.append(slot)
 }
 const context = editor.createContext(bridge, slots)
@@ -364,7 +364,7 @@ await check("two open notes show 2 on Send; after a send the count goes, and a n
 await check("a send with nothing on the list says the button's two sentences, from handOver too", async () => {
   reset()
   const said = []
-  const result = await editor.handOver({ apiBase: "/__designlayer", toast: (message) => said.push(message) })
+  const result = await editor.handOver({ apiBase: "/__dezzi", toast: (message) => said.push(message) })
   assert.equal(result.sent, false)
   assert.deepEqual(said, ["Nothing to send. Pin a note or make an edit first."])
   assert.equal(sends().length, 0)
@@ -390,13 +390,13 @@ await check("with nobody to send to, it sends nothing and says how to send", asy
   assert.match(editor.noAgentMessage(), /Press Ctrl\+Alt\+C to copy the notes/)
 })
 
-await check("designlayer:send-request on window runs the same send", async () => {
+await check("dezzi:send-request on window runs the same send", async () => {
   reset()
   noteOn(button, "Tighter gap")
-  window.dispatchEvent(new window.CustomEvent("designlayer:send-request"))
+  window.dispatchEvent(new window.CustomEvent("dezzi:send-request"))
   await settle()
   assert.equal(sends().length, 1)
-  window.dispatchEvent(new window.CustomEvent("designlayer:send-request"))
+  window.dispatchEvent(new window.CustomEvent("dezzi:send-request"))
   await settle()
   assert.equal(sends().length, 1, "a request with nothing new sent again")
 })

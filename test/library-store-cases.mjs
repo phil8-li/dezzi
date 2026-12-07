@@ -38,7 +38,7 @@
  * so the fixture removes that difference and the traversal cases below assert
  * the guard on its own terms.
  *
- * Usage: node designlayer/test/library-store-cases.mjs
+ * Usage: node dezzi/test/library-store-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -49,7 +49,7 @@ import path from "node:path"
 
 import { resolveConfig } from "../config.mjs"
 import { createLibraryStore } from "../server/libraries.mjs"
-import { createDesignLayerRoutes } from "../server/routes.mjs"
+import { createDezziRoutes } from "../server/routes.mjs"
 
 import { PACKAGE_DIR } from "./host.mjs"
 
@@ -102,7 +102,7 @@ async function project() {
   await write("README.md", "# Temp host\n")
   await write("node_modules/@vendor/ui/theme.css", THEME)
   await write("dist/bundle.css", THEME)
-  await write(".local/designlayer/scratch.css", THEME)
+  await write(".local/dezzi/scratch.css", THEME)
 
   const config = resolveConfig({ projectRoot: root }, { cwd: root })
   return {
@@ -445,7 +445,7 @@ await withProject("every kind is found, ranked, and nothing vendored is", async 
   for (const skipped of [
     "node_modules/@vendor/ui/theme.css",
     "dist/bundle.css",
-    ".local/designlayer/scratch.css",
+    ".local/dezzi/scratch.css",
     "package.json",
     "tsconfig.json",
   ]) {
@@ -512,7 +512,7 @@ console.log("\nThe six endpoints the browser reaches all of this through")
  */
 await checkAsync("every library endpoint answers over loopback", async () => {
   const { config, cleanup } = await project()
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()
@@ -574,7 +574,7 @@ await checkAsync("every library endpoint answers over loopback", async () => {
 
 await checkAsync("an unknown library is a 404 and a malformed id is a 400", async () => {
   const { config, cleanup } = await project()
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()

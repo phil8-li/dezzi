@@ -8,7 +8,7 @@
  * failure this guards against is precisely the normaliser silently dropping a
  * field the client added.
  *
- * Usage: node designlayer/test/options-cases.mjs
+ * Usage: node dezzi/test/options-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -149,7 +149,7 @@ async function inventoryCases() {
   globalThis.Element = dom.window.Element
   globalThis.HTMLElement = dom.window.HTMLElement
   globalThis.CustomEvent = dom.window.CustomEvent
-  globalThis.__DESIGNLAYER_CONFIG__ = {
+  globalThis.__DEZZI_CONFIG__ = {
     controls: {
       leva: {
         storeGlobal: "__STORE",
@@ -184,14 +184,14 @@ async function inventoryCases() {
    */
   check("every reason the controls tab can give names a way forward", () => {
     const reasons = []
-    const config = globalThis.__DESIGNLAYER_CONFIG__
+    const config = globalThis.__DEZZI_CONFIG__
 
     delete dom.window.__STORE
     reasons.push(["a configured store that is absent", inventory.readInventory().reason])
 
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    globalThis.__DEZZI_CONFIG__ = {}
     reasons.push(["a host with no Leva at all", inventory.readInventory().reason])
-    globalThis.__DESIGNLAYER_CONFIG__ = config
+    globalThis.__DEZZI_CONFIG__ = config
 
     dom.window.__STORE = stubStore({}, [])
     reasons.push(["a store with no controls", inventory.readInventory().reason])
@@ -227,12 +227,12 @@ async function inventoryCases() {
   })
 
   check("the tab calls the thing one name in every state it can be in", () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
+    const config = globalThis.__DEZZI_CONFIG__
     delete dom.window.__STORE
     const absent = inventory.readInventory().reason
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    globalThis.__DEZZI_CONFIG__ = {}
     const unwired = inventory.readInventory().reason
-    globalThis.__DESIGNLAYER_CONFIG__ = config
+    globalThis.__DEZZI_CONFIG__ = config
     dom.window.__STORE = stubStore({}, [])
     const empty = inventory.readInventory().reason
 
@@ -256,14 +256,14 @@ async function inventoryCases() {
    * heading costing a line and saying nothing.
    */
   check("every unavailable state leads with a headline the sentence does not repeat", () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
+    const config = globalThis.__DEZZI_CONFIG__
     const states = []
 
     delete dom.window.__STORE
     states.push(inventory.readInventory())
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    globalThis.__DEZZI_CONFIG__ = {}
     states.push(inventory.readInventory())
-    globalThis.__DESIGNLAYER_CONFIG__ = config
+    globalThis.__DEZZI_CONFIG__ = config
     dom.window.__STORE = stubStore({}, [])
     states.push(inventory.readInventory())
 
@@ -356,7 +356,7 @@ async function inventoryCases() {
     dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
     const control = inventory.readInventory().sections[0].folders[0].controls[0]
     let detail = null
-    dom.window.addEventListener("designlayer:highlight-elements", (event) => {
+    dom.window.addEventListener("dezzi:highlight-elements", (event) => {
       detail = event.detail
     }, { once: true })
     const resolved = inventory.highlightControlTargets(control)
@@ -392,12 +392,12 @@ async function inventoryCases() {
   })
 
   check("with nothing set up, the empty tab says to ask your agent", () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
     try {
       assert.match(inventory.readInventory().reason, /ask your agent to add them/)
     } finally {
-      globalThis.__DESIGNLAYER_CONFIG__ = config
+      globalThis.__DEZZI_CONFIG__ = config
     }
   })
 
@@ -442,11 +442,11 @@ async function inventoryCases() {
    * Prototype toggles usually live in the app's own state, not in Leva. A host
    * with no config at all can still hand them over on the conventional global.
    */
-  check("with no config, a store on window.__DESIGNLAYER_CONTROLS__ is listed", () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+  check("with no config, a store on window.__DEZZI_CONTROLS__ is listed", () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
     try {
-      dom.window.__DESIGNLAYER_CONTROLS__ = stubStore(
+      dom.window.__DEZZI_CONTROLS__ = stubStore(
         { "Card layout options.full-height": { type: "BOOLEAN", label: "Full-height canvas", value: false } },
         ["Card layout options.full-height"]
       )
@@ -458,14 +458,14 @@ async function inventoryCases() {
       assert.equal(control.canPersistDefault, false)
       assert.equal(inventory.setControlValue("Card layout options.full-height", true), true)
     } finally {
-      delete dom.window.__DESIGNLAYER_CONTROLS__
-      globalThis.__DESIGNLAYER_CONFIG__ = config
+      delete dom.window.__DEZZI_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
     }
   })
 
   check("every published store is listed, the configured one first", () => {
     const other = stubStore({ "Other.flag": { type: "BOOLEAN", label: "flag", value: true } }, ["Other.flag"])
-    dom.window.__DESIGNLAYER_CONTROLS__ = other
+    dom.window.__DEZZI_CONTROLS__ = other
     dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
     try {
       assert.deepEqual(
@@ -476,13 +476,13 @@ async function inventoryCases() {
       assert.equal(inventory.setControlValue("Other.flag", false), true)
       assert.deepEqual(other.writes, [["Other.flag", false]])
     } finally {
-      delete dom.window.__DESIGNLAYER_CONTROLS__
+      delete dom.window.__DEZZI_CONTROLS__
     }
   })
 
   check("the conventional global can hold a list of stores", () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
     const page = stubStore({ "This page.full": { type: "BOOLEAN", label: "Full-height canvas", value: false } }, [])
     const app = stubStore(
       { "Theme.mode": { type: "SELECT", label: "Theme", value: "dark", settings: { keys: ["Light", "Dark"], values: ["light", "dark"] } } },
@@ -490,15 +490,15 @@ async function inventoryCases() {
     )
     // Published app-wide store FIRST: it still lists after the page's own.
     app.scope = "app"
-    dom.window.__DESIGNLAYER_CONTROLS__ = [app, page, { not: "a store" }]
+    dom.window.__DEZZI_CONTROLS__ = [app, page, { not: "a store" }]
     try {
       const result = inventory.readInventory()
       assert.deepEqual(result.sections.map((section) => section.name), ["This page", "Theme"])
       assert.equal(inventory.setControlValue("Theme.mode", "light"), true)
       assert.deepEqual(app.writes, [["Theme.mode", "light"]])
     } finally {
-      delete dom.window.__DESIGNLAYER_CONTROLS__
-      globalThis.__DESIGNLAYER_CONFIG__ = config
+      delete dom.window.__DEZZI_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
     }
   })
 
@@ -600,7 +600,7 @@ async function inventoryCases() {
 
   check("discovery never reads the editor's own chrome", () => {
     const container = mount(checkoutFlow())
-    container.setAttribute("data-designlayer", "")
+    container.setAttribute("data-dezzi", "")
     try {
       assert.deepEqual(discovery.scanOptions(dom.window.document), [])
     } finally {
@@ -609,13 +609,13 @@ async function inventoryCases() {
   })
 
   await checkAsync("discovered options join the inventory, and a published twin wins", async () => {
-    const config = globalThis.__DESIGNLAYER_CONFIG__
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
     const published = stubStore(
       { "Page.full": { type: "BOOLEAN", label: "Full-height canvas", value: true } },
       ["Page.full"]
     )
-    dom.window.__DESIGNLAYER_CONTROLS__ = published
+    dom.window.__DEZZI_CONTROLS__ = published
     const container = mount(checkoutFlow())
     // A scan is reused for a quarter second; start from a fresh one.
     await new Promise((resolve) => setTimeout(resolve, 300))
@@ -633,8 +633,8 @@ async function inventoryCases() {
       assert.deepEqual(writes.at(-1), ["mesh", false])
     } finally {
       container.remove()
-      delete dom.window.__DESIGNLAYER_CONTROLS__
-      globalThis.__DESIGNLAYER_CONFIG__ = config
+      delete dom.window.__DEZZI_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
       await new Promise((resolve) => setTimeout(resolve, 300))
     }
   })
@@ -730,7 +730,7 @@ async function sourceDefaultCases() {
   const { createControlDefaults } = await import(
     path.join(PACKAGE_DIR, "server/control-defaults.mjs")
   )
-  const { createDesignLayerRoutes } = await import(
+  const { createDezziRoutes } = await import(
     path.join(PACKAGE_DIR, "server/routes.mjs")
   )
   const fixtureDir = path.join(PACKAGE_DIR, "test/.control-default-fixture")
@@ -769,7 +769,7 @@ async function sourceDefaultCases() {
   })
 
   check("a relative projectRoot resolves from the config file, not process cwd", () => {
-    const configPath = path.join(PACKAGE_DIR, ".local", "configs", "designlayer.config.mjs")
+    const configPath = path.join(PACKAGE_DIR, ".local", "configs", "dezzi.config.mjs")
     const resolved = resolveConfig(
       { projectRoot: "../.." },
       { configPath, cwd: path.join(PACKAGE_DIR, "unrelated-cwd") }
@@ -848,7 +848,7 @@ async function sourceDefaultCases() {
   })
 
   await checkAsync("loopback routes expose GET, PUT, and DELETE against the configured literal", async () => {
-    const routes = createDesignLayerRoutes(config)
+    const routes = createDezziRoutes(config)
     const server = http.createServer((request, response) => {
       if (routes.handle(request, response)) return
       response.writeHead(404).end()
@@ -895,7 +895,7 @@ async function sourceDefaultCases() {
   })
 
   await checkAsync("refuses a source-root symlink that resolves outside the project", async () => {
-    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "designlayer-outside-"))
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "dezzi-outside-"))
     const outsideFile = path.join(outsideDir, "defaults.ts")
     const linkedFile = path.join(fixtureDir, "linked-defaults.ts")
     try {
@@ -1458,8 +1458,8 @@ async function controlsPaneCases(surface) {
 
   check("a host with no control panel gets a headline, a reason and a way forward", () => {
     delete window.__STORE
-    const config = globalThis.__DESIGNLAYER_CONFIG__
-    globalThis.__DESIGNLAYER_CONFIG__ = {}
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
     try {
       tab.update()
       const state = empty()
@@ -1471,7 +1471,7 @@ async function controlsPaneCases(surface) {
       assert.match(state.textContent.slice(title.textContent.length), RECOVERY)
       assert.doesNotMatch(state.textContent, RAW_DIAGNOSTIC)
     } finally {
-      globalThis.__DESIGNLAYER_CONFIG__ = config
+      globalThis.__DEZZI_CONFIG__ = config
       window.__STORE = stubStore(MANY, MANY_VISIBLE)
     }
   })
@@ -2208,8 +2208,8 @@ async function agentOptionsCases() {
   ]) {
     Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
   }
-  window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
-  globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
+  window.__DEZZI_CONFIG__ = { apiBase: "/__dezzi", app: { url: "http://127.0.0.1:3000", name: "pricing" } }
+  globalThis.__DEZZI_CONFIG__ = window.__DEZZI_CONFIG__
   globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) })
 
   const { build } = await import("esbuild")
@@ -2250,7 +2250,7 @@ async function agentOptionsCases() {
       toasts.push(message)
     },
   }
-  window.__DESIGNLAYER_BRIDGE__ = bridge
+  window.__DEZZI_BRIDGE__ = bridge
   const context = ui.createContext(bridge, { overlay: null, toolbar: null, left: null, right: null })
 
   const card = () => window.document.getElementById("card")
@@ -2297,7 +2297,7 @@ async function agentOptionsCases() {
     const answer = ui.showOptions(context, PROPOSAL)
     const node = bar()
     assert.ok(node, "no bar")
-    assert.ok(node.hasAttribute("data-designlayer"), "the bar is not chrome")
+    assert.ok(node.hasAttribute("data-dezzi"), "the bar is not chrome")
     assert.equal(node.getAttribute("role"), "toolbar")
     assert.deepEqual([...node.children].map((child) => child.textContent), ["Your agent’s options", "Roomy", "Compact", "", "None"])
     assert.equal(ui.getState().selection[0]?.element, card(), "the element the options are for is not selected")

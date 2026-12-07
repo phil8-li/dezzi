@@ -105,20 +105,20 @@ const BLEED = 32
  * They are ONE note seen twice, so they have to light up together — a list of
  * six rows beside six pins is unreadable unless pointing at either half says
  * which half of the pair the other is. The seam is three events on `window`,
- * the same one `designlayer:highlight-elements` already uses between the
+ * the same one `dezzi:highlight-elements` already uses between the
  * options panel and the canvas, and for the same reason: the two surfaces are
  * mounted independently, neither owns the other, and an import either way
  * would make the marker layer unusable without the panel or vice versa.
  *
- *   `designlayer:annotation-hover`  panel -> canvas  `{ id: string | null }`
+ *   `dezzi:annotation-hover`  panel -> canvas  `{ id: string | null }`
  *     The pointer is on that row, or has left every row (`null`). The matching
  *     pin takes `MARKER_ACTIVE`; the stylesheet owns what that looks like.
  *
- *   `designlayer:marker-hover`      canvas -> panel  `{ id: string | null }`
+ *   `dezzi:marker-hover`      canvas -> panel  `{ id: string | null }`
  *     The mirror of it. The pointer is on that pin, or has left it (`null`),
  *     and the panel lights the matching row.
  *
- *   `designlayer:annotation-edit`   panel -> canvas  `{ id: string }`
+ *   `dezzi:annotation-edit`   panel -> canvas  `{ id: string }`
  *     Re-open that note's composer over the page, prefilled, saving back to
  *     the SAME note rather than writing a second one.
  *
@@ -126,16 +126,16 @@ const BLEED = 32
  * two halves have to be handled by one code path: a listener that only ever
  * hears "now this one" is how a highlight gets stuck on a row nobody is on.
  */
-const HOVER_EVENT = "designlayer:annotation-hover"
-const MARKER_HOVER_EVENT = "designlayer:marker-hover"
-const EDIT_EVENT = "designlayer:annotation-edit"
+const HOVER_EVENT = "dezzi:annotation-hover"
+const MARKER_HOVER_EVENT = "dezzi:marker-hover"
+const EDIT_EVENT = "dezzi:annotation-edit"
 /**
  * Another surface asks for a new note on an element: `{ element: Element }`.
  * The canvas menu's and the layer header's **Add a note…** send it. The
  * composer opens on the element exactly as a click in Notes mode would, with
  * no mode change, and the note is saved the same way (`pinNote`).
  */
-const COMPOSE_EVENT = "designlayer:annotation-compose"
+const COMPOSE_EVENT = "dezzi:annotation-compose"
 
 /**
  * What a pin says of its item's send: three looks, and no more, read off the
@@ -443,7 +443,7 @@ export function pinRoom(element: Element, box: { left: number; top: number; heig
     let sibling = node.previousSibling
     for (let seen = 0; sibling && seen < ROOM_SIBLINGS; seen += 1, sibling = sibling.previousSibling) {
       if (sibling instanceof Element) {
-        if (sibling.closest("[data-designlayer]")) continue
+        if (sibling.closest("[data-dezzi]")) continue
         consider(sibling.getBoundingClientRect())
         // An inline run that wraps ends left of the element on its last line
         // only, which its whole box hides.
@@ -458,7 +458,7 @@ export function pinRoom(element: Element, box: { left: number; top: number; heig
     }
     let next = node.nextSibling
     for (let seen = 0; next && seen < ROOM_SIBLINGS; seen += 1, next = next.nextSibling) {
-      if (!(next instanceof Element) || next.closest("[data-designlayer]")) continue
+      if (!(next instanceof Element) || next.closest("[data-dezzi]")) continue
       considerRight(next.getBoundingClientRect())
       const lines = next.getClientRects?.() ?? []
       if (lines.length > 1) for (const line of Array.from(lines)) considerRight(line)
@@ -637,7 +637,7 @@ export function installAnnotations(context: EditorContext): void {
    *
    * `layer.contains` is the guard against infinite regress, and it is the part
    * that CANNOT be dropped. In app scope `isCanvasElement` already rejected
-   * everything this module draws, because `el()` marks it `data-designlayer`;
+   * everything this module draws, because `el()` marks it `data-dezzi`;
    * in editor scope that rejection is precisely what is being turned off, so
    * the lane's own pins, composer and ink would become annotatable and
    * the first note filed would be a note about a note. Excluding this one
@@ -1578,7 +1578,7 @@ export function installAnnotations(context: EditorContext): void {
       ? new MutationObserver((records) => {
           for (const record of records) {
             const node = record.target instanceof Element ? record.target : record.target.parentElement
-            if (node && !node.closest("[data-designlayer]")) {
+            if (node && !node.closest("[data-dezzi]")) {
               pageMovedAt = performance.now()
               return
             }

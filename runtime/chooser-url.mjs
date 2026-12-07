@@ -30,7 +30,7 @@ function isLoopbackOrigin(value) {
  * The chooser screen this editor was started from, or null when there is none.
  *
  * A supervisor that keeps its chooser alive for the whole session sets
- * `DESIGNLAYER_CHOOSER_URL` on the editor process, and that is the ONLY way
+ * `DEZZI_CHOOSER_URL` on the editor process, and that is the ONLY way
  * this value arrives. Started any other way — a plain `node cli.mjs 3000`, or
  * `--dev` — there is no second screen in existence, so there is nothing to
  * guess at and no default worth inventing: the toolbar simply carries no way
@@ -43,7 +43,7 @@ function isLoopbackOrigin(value) {
  * that the injected copy should not carry.
  */
 export function chooserUrlFromEnv(env = process.env) {
-  const value = env.DESIGNLAYER_CHOOSER_URL
+  const value = env.DEZZI_CHOOSER_URL
   if (!isLoopbackOrigin(value)) return null
   const url = new URL(value)
   return url.protocol === "http:" ? url.href : null

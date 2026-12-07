@@ -25,8 +25,8 @@ import module from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
-const STAND_IN = "designlayer:lazy-jscodeshift"
-const HTTP_STAND_IN = "designlayer:required-http"
+const STAND_IN = "dezzi:lazy-jscodeshift"
+const HTTP_STAND_IN = "dezzi:required-http"
 
 /*
  * `node:http` as the vendor's modules see it, required rather than imported.

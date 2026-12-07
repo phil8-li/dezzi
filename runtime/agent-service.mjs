@@ -1,9 +1,9 @@
 /**
- * "Send to agent" with an agent DesignLayer starts itself: one object over the
+ * "Send to agent" with an agent Dezzi starts itself: one object over the
  * run registry (`runtime/agent-runs.mjs`) and one handoff queue
  * (`server/handoff.mjs`).
  *
- * A run is one change in the queue plus the fact that DesignLayer started an
+ * A run is one change in the queue plus the fact that Dezzi started an
  * agent for it. The change is registered born "taken" (origin "run"), like a
  * chat send, whether or not an MCP endpoint listens: the run settles it when
  * the agent does not (`settle`). Nothing about the change's states forks on
@@ -55,8 +55,8 @@
  * ($SHELL -ilc in the home folder, 5 s then SIGKILL, cached for the process;
  * a failure is ignored). The agent
  * gets PATH = process PATH + those folders, so the tools it starts resolve,
- * and HOME = DESIGNLAYER_AGENT_HOME when that is set (a test that moves
- * DesignLayer's HOME to a temp folder still lets the agent find its sign-in).
+ * and HOME = DEZZI_AGENT_HOME when that is set (a test that moves
+ * Dezzi's HOME to a temp folder still lets the agent find its sign-in).
  *
  * ## API
  *
@@ -123,7 +123,7 @@ import { nativeRoot } from "./run-checkpoint.mjs"
 import { changeStateView } from "../server/handoff.mjs"
 import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/mcp.mjs"
 
-export const RUN_MCP_SERVER = "designlayer-run"
+export const RUN_MCP_SERVER = "dezzi-run"
 /** R10: a brief larger than this is cut before it reaches the agent. */
 export const MAX_RUN_BRIEF_BYTES = 200 * 1024
 
@@ -141,9 +141,9 @@ const MAX_STEPS = 200
 const LOGIN_SHELL_TIMEOUT_MS = 5_000
 const LIMIT_STOPS = new Set(["refusal", "max_tokens", "max_turn_requests", "cancelled"])
 const LIVE_CALL = new Set(["pending", "in_progress"])
-const UNKNOWN_AGENT = "DesignLayer does not know that agent."
-const CLOSING_CHECK = "DesignLayer is closing, so the agent was not checked."
-const CLOSING_CHANGE = "DesignLayer is closing, so nothing was changed."
+const UNKNOWN_AGENT = "Dezzi does not know that agent."
+const CLOSING_CHECK = "Dezzi is closing, so the agent was not checked."
+const CLOSING_CHANGE = "Dezzi is closing, so nothing was changed."
 const VERSION_LIMIT = 80
 
 /** Where installers put agent binaries, searched after PATH (R9). `~` is the person's home. */
@@ -165,9 +165,9 @@ const cut = (value, limit) => {
 
 let loginPathPromise = null
 
-/** The folder the login shell starts in: DESIGNLAYER_AGENT_HOME, else HOME, else the account's home. */
+/** The folder the login shell starts in: DEZZI_AGENT_HOME, else HOME, else the account's home. */
 function shellHome(env) {
-  for (const dir of [env.DESIGNLAYER_AGENT_HOME, env.HOME]) if (typeof dir === "string" && path.isAbsolute(dir)) return dir
+  for (const dir of [env.DEZZI_AGENT_HOME, env.HOME]) if (typeof dir === "string" && path.isAbsolute(dir)) return dir
   return os.homedir()
 }
 
@@ -178,7 +178,7 @@ function shellHome(env) {
 export function loginShellPath(env = process.env, { timeoutMs = LOGIN_SHELL_TIMEOUT_MS } = {}) {
   loginPathPromise ??= new Promise((resolve) => {
     const shell = typeof env.SHELL === "string" && path.isAbsolute(env.SHELL) ? env.SHELL : "/bin/zsh"
-    const marker = "__DESIGNLAYER_PATH__"
+    const marker = "__DEZZI_PATH__"
     try {
       execFile(
         shell,
@@ -210,7 +210,7 @@ export function resetLoginShellPath() {
  * `askShell` is the login shell lookup, a seam for tests.
  */
 export async function agentEnvironment(env = process.env, { extraDirs = [], askShell = loginShellPath } = {}) {
-  const realHome = typeof env.DESIGNLAYER_AGENT_HOME === "string" && env.DESIGNLAYER_AGENT_HOME ? env.DESIGNLAYER_AGENT_HOME : null
+  const realHome = typeof env.DEZZI_AGENT_HOME === "string" && env.DEZZI_AGENT_HOME ? env.DEZZI_AGENT_HOME : null
   const home = realHome ?? env.HOME ?? os.homedir()
   const own = String(env.PATH ?? "").split(path.delimiter).filter(Boolean)
   const dirs = [...own]
@@ -288,11 +288,11 @@ const KIND_WORDS = Object.freeze({
 })
 /**
  * Tool names we know, matched on the name's end so a server prefix
- * ("designlayer-run_") does not matter. Kept short on purpose: any other name
+ * ("dezzi-run_") does not matter. Kept short on purpose: any other name
  * reads "Using {name}" as the agent wrote it.
  */
 const NAMED_TOOLS = Object.freeze([
-  ["resolve_change", "Reporting the result to DesignLayer", "Report the result to DesignLayer"],
+  ["resolve_change", "Reporting the result to Dezzi", "Report the result to Dezzi"],
   ["get_change", "Reading the change", "Read the change"],
   ["update_change", "Reporting progress", "Report progress"],
   ["tool_find", "Loading tools", "Load tools"],
@@ -300,7 +300,7 @@ const NAMED_TOOLS = Object.freeze([
   ["todowrite", "Planning the work", "Plan the work"],
 ])
 
-/** `name` ends with `end` as a whole word: `designlayer-run_resolve_change`, not `myskill`. */
+/** `name` ends with `end` as a whole word: `dezzi-run_resolve_change`, not `myskill`. */
 function endsWithName(name, end) {
   const lower = name.toLowerCase()
   if (!lower.endsWith(end)) return false
@@ -319,7 +319,7 @@ function endsWithName(name, end) {
  * The agent's own title wins when it reads as words (it has whitespace and
  * is not just one of the call's paths): "Editing src/App.jsx", "Loaded 14
  * tools". CloudCode titles a call with its tool's name ("read", "bash",
- * "designlayer-run_resolve_change"), then with a bare path or "", so those
+ * "dezzi-run_resolve_change"), then with a bare path or "", so those
  * are put in words from the call's kind, paths and command instead.
  */
 export function toolCallWords(call, { roots = [], homes = [] } = {}) {
@@ -435,7 +435,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     return null
   }
   /** The home folders a view writes as "~", longest first, so a nested one wins. */
-  const homes = [...new Set([env.DESIGNLAYER_AGENT_HOME, env.HOME, os.homedir()].filter((dir) => typeof dir === "string" && path.isAbsolute(dir) && dir.length > 1).map((dir) => dir.replace(/[\\/]+$/, "")))].sort((a, b) => b.length - a.length)
+  const homes = [...new Set([env.DEZZI_AGENT_HOME, env.HOME, os.homedir()].filter((dir) => typeof dir === "string" && path.isAbsolute(dir) && dir.length > 1).map((dir) => dir.replace(/[\\/]+$/, "")))].sort((a, b) => b.length - a.length)
 
   function ensureRegistry() {
     if (registry) return Promise.resolve(registry)
@@ -467,12 +467,12 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           try {
             forgetEvicted()
           } catch (error) {
-            log(`[designlayer] could not forget old runs: ${error?.message ?? error}`)
+            log(`[dezzi] could not forget old runs: ${error?.message ?? error}`)
           }
         })
       }
     } catch (error) {
-      log(`[designlayer] could not settle run ${view?.id}: ${error?.message ?? error}`)
+      log(`[dezzi] could not settle run ${view?.id}: ${error?.message ?? error}`)
     }
   }
 
@@ -629,7 +629,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   }
 
   /*
-   * What DesignLayer itself read from the checkpoint as proof of a done run:
+   * What Dezzi itself read from the checkpoint as proof of a done run:
    * up to PROOF_LINES `file:line old → new`, never the agent's own account.
    */
   function proofOf(view, roots) {
@@ -846,10 +846,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     },
 
     async start({ projectRoot, change = {}, agentId, policy = "edits", prompt = "", brief = "" } = {}) {
-      if (closed) return { ok: false, message: "DesignLayer is closing, so the agent was not started." }
+      if (closed) return { ok: false, message: "Dezzi is closing, so the agent was not started." }
       if (!PERMISSION_POLICIES.includes(policy)) return { ok: false, status: 400, message: "Choose what the agent may do: ask, edits or all." }
       const known = KNOWN_AGENTS.some((agent) => agent.id === agentId) || Boolean(agents?.some((agent) => agent.id === agentId))
-      if (!known) return { ok: false, status: 400, message: "DesignLayer does not know that agent." }
+      if (!known) return { ok: false, status: 400, message: "Dezzi does not know that agent." }
       const runs = await ensureRegistry()
       const row = runs.agents().find((agent) => agent.id === agentId)
       const name = row?.name ?? agentName(agentId)
@@ -931,8 +931,8 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       try {
         setConnected(recordFile(), agentId, true)
       } catch (error) {
-        log(`[designlayer] could not save the connected agents: ${error?.message ?? error}`)
-        return { ok: false, status: 500, message: `DesignLayer could not save that ${before.name} is connected.`, agent: rowOf(runs.agents(), agentId) }
+        log(`[dezzi] could not save the connected agents: ${error?.message ?? error}`)
+        return { ok: false, status: 500, message: `Dezzi could not save that ${before.name} is connected.`, agent: rowOf(runs.agents(), agentId) }
       }
       return { ok: true, agent: rowOf(runs.agents(), agentId) }
     },
@@ -945,8 +945,8 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       try {
         setConnected(recordFile(), agentId, false)
       } catch (error) {
-        log(`[designlayer] could not save the connected agents: ${error?.message ?? error}`)
-        return { ok: false, status: 500, message: `DesignLayer could not save that ${name} is disconnected.`, agent: rowOf(await detectedNow(), agentId) }
+        log(`[dezzi] could not save the connected agents: ${error?.message ?? error}`)
+        return { ok: false, status: 500, message: `Dezzi could not save that ${name} is disconnected.`, agent: rowOf(await detectedNow(), agentId) }
       }
       return { ok: true, agent: rowOf(await detectedNow(), agentId) }
     },
@@ -995,7 +995,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     },
 
     async reply(runId, projectRoot, text) {
-      if (closed) return { ok: false, message: "DesignLayer is closing, so the answer was not sent." }
+      if (closed) return { ok: false, message: "Dezzi is closing, so the answer was not sent." }
       const view = ownedRun(runId, projectRoot)
       if (!view) return { ok: false, message: "That run is not known here." }
       const changeId = byRun.get(runId)

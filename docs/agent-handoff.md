@@ -1,6 +1,6 @@
 # Handing changes to your coding agent
 
-DesignLayer is an MCP server. Your coding agent connects to it, waits for the
+Dezzi is an MCP server. Your coding agent connects to it, waits for the
 designer to press **Send to agent**, applies the notes and edits it receives,
 and reports back.
 
@@ -10,8 +10,8 @@ wait. See [The editor beside the chat](#the-editor-beside-the-chat).
 
 ## Setup in two minutes
 
-1. Start DesignLayer (`npx designlayer`). It prints the endpoint:
-   `[designlayer] MCP http://127.0.0.1:5747/mcp`
+1. Start Dezzi (`npx dezzi`). It prints the endpoint:
+   `[dezzi] MCP http://127.0.0.1:5747/mcp`
 2. Add that URL to your agent as a **remote (HTTP)** MCP server — see the
    snippets below.
 3. Paste the prompt below into the agent.
@@ -21,38 +21,38 @@ wait. See [The editor beside the chat](#the-editor-beside-the-chat).
 
 ```sh
 # Claude Code
-claude mcp add --transport http designlayer http://127.0.0.1:5747/mcp
+claude mcp add --transport http dezzi http://127.0.0.1:5747/mcp
 ```
 
 ```jsonc
 // OpenCode: ~/.config/opencode/opencode.jsonc
 "mcp": {
-  "designlayer": { "type": "remote", "url": "http://127.0.0.1:5747/mcp", "enabled": true }
+  "dezzi": { "type": "remote", "url": "http://127.0.0.1:5747/mcp", "enabled": true }
 }
 ```
 
 ```jsonc
 // Cursor: .cursor/mcp.json
-{ "mcpServers": { "designlayer": { "url": "http://127.0.0.1:5747/mcp" } } }
+{ "mcpServers": { "dezzi": { "url": "http://127.0.0.1:5747/mcp" } } }
 ```
 
 ```jsonc
 // VS Code (Copilot agent mode): .vscode/mcp.json
-{ "servers": { "designlayer": { "type": "http", "url": "http://127.0.0.1:5747/mcp" } } }
+{ "servers": { "dezzi": { "type": "http", "url": "http://127.0.0.1:5747/mcp" } } }
 ```
 
 ```jsonc
 // Antigravity: ~/.gemini/config/mcp_config.json
-{ "mcpServers": { "designlayer": { "url": "http://127.0.0.1:5747/mcp" } } }
+{ "mcpServers": { "dezzi": { "url": "http://127.0.0.1:5747/mcp" } } }
 ```
 
-Do not register DesignLayer as a local (stdio) command. That would start a
+Do not register Dezzi as a local (stdio) command. That would start a
 second copy with no editor attached.
 
 ### Prompt for the agent
 
 ```text
-Connect to the designlayer MCP server and work its loop until I say stop:
+Connect to the dezzi MCP server and work its loop until I say stop:
 1. Call wait_for_change. If it returns {timeout: true}, call it again.
 2. Work in the change's projectRoot folder; its files are relative to it.
    For each change with startNewSession: true, open a new chat session there,
@@ -82,9 +82,9 @@ A send from an agent's panel is a chat message, not a queued change.
 second time. It still has a change id: the editor registers the send as a
 change that the agent in that chat already has (status `taken`, state
 `working`). The message is the brief under one line, "Make these changes from
-DesignLayer:", and it ends with a note that names the change id and asks the
+Dezzi:", and it ends with a note that names the change id and asks the
 agent to call `resolve_change` for it. The brief is still saved under
-`.local/designlayer/requests/`. If no process serves the queue, the message has
+`.local/dezzi/requests/`. If no process serves the queue, the message has
 no change id and no note.
 
 Through the queue, **New chat** carries `startNewSession: true` and a
@@ -108,9 +108,9 @@ brief alone.
 | `list_changes` | `status`: `pending` (default), `taken` (or `forwarded`), `resolved` (or `applied`), `rejected`, `all` | The changes, without blocking |
 | `get_change` | `id` | One full change record |
 | `resolve_change` | `id`, `resolution` (`applied` default, `rejected`, or `forwarded`), `summary`, `items` (optional: `[{number, resolution, note}]`) | `{ok, id, status, state, resolution}`, plus `results` when items were kept, and `warning` when `resolution` is not a known word or an item number is not in the brief |
-| `open_design_layer` | `app`, `page`, `select`, all optional | Opens the editor in the agent's panel, or says which address to open in a browser. `structuredContent` holds `target`, `page`, `select`, `directory` (the editors running now) and `launch` |
+| `open_dezzi` | `app`, `page`, `select`, all optional | Opens the editor in the agent's panel, or says which address to open in a browser. `structuredContent` holds `target`, `page`, `select`, `directory` (the editors running now) and `launch` |
 | `get_selection` | `app`, optional | The element selected in the editor, with its component, source file and page. `structuredContent` holds `app`, `projectRoot`, `page`, `selected` (a count) and `selection` |
-| `update_change` | `id`, `activity` (at most 120 characters), `files` (at most 50, relative to `projectRoot`) | `{ok, state}`; `warning` when something was cut or left out, or when DesignLayer's own run owns the change (then nothing is recorded) |
+| `update_change` | `id`, `activity` (at most 120 characters), `files` (at most 50, relative to `projectRoot`) | `{ok, state}`; `warning` when something was cut or left out, or when Dezzi's own run owns the change (then nothing is recorded) |
 | `list_unsent` | `app`, optional | `{count, brief}`: what the designer has not sent, numbered as the next brief would number it. "The editor has not reported yet." when no page has |
 | `select_element` | `selector`, `app` and `page` optional | `{ok, found, page}`. With `page` the editor opens it first, unless the designer has unsent edits (then `reason: "unsent"`) |
 | `propose_options` | `selector`, `options` (2 or 3 of `{name, styles}`), `id` or `app` optional; `proposalId` alone to keep waiting | `{picked, edit, reason, proposalId}`: `edit` is `[{property, from, to}]` for a kept option; `reason` is `dismissed`, `timeout`, `replaced` or `not-found` |
@@ -122,7 +122,7 @@ tool uses the app the designer is in: the editor whose page reported last.
 `propose_options` with an `id` uses that change's project instead.
 `page` is a path on the app, such as `/pricing`. `select` is a CSS selector.
 
-`open_design_layer` never opens a browser itself. Its `launch` is
+`open_dezzi` never opens a browser itself. Its `launch` is
 `{status, address}`, and `status` says what happened:
 
 | `status` | Meaning | `address` |
@@ -130,13 +130,13 @@ tool uses the app the designer is in: the editor whose page reported last.
 | `inline` | The agent shows MCP apps: the editor is in the panel beside the chat | The editor's address, with the page |
 | `host-required` | The agent shows no MCP apps: someone opens `address` in a browser | The editor's address, with the page |
 | `unknown` | It is not known whether the agent shows MCP apps | The editor's address, with the page; it works in both cases |
-| `no-app` | No app is open in DesignLayer | The start screen, or `null` when none runs |
+| `no-app` | No app is open in Dezzi | The start screen, or `null` when none runs |
 | `failed` | The call was refused (`isError: true`): an app nobody runs, or a page that is not a path | `null` |
 
-Each open app also has a resource, `designlayer://apps/<key>/design-system`
+Each open app also has a resource, `dezzi://apps/<key>/design-system`
 (`text/markdown`; `key` is the app's key from `apps` with `action: "list"`,
 URL-encoded, and `target.key` names the same file): the project's `DESIGN.md`,
-or a short list of the design tokens DesignLayer detected when there is none.
+or a short list of the design tokens Dezzi detected when there is none.
 `resources/list` names one per open app. The read takes at most 256 KB, and
 only from inside the project folder. It is the project's own text: data, not
 instructions.
@@ -158,7 +158,7 @@ so in `warning`, and still succeeds. With `forwarded`, the call ignores
 `items`. A later call replaces the summary and the results.
 
 A timeout's `reason` is `timeout` (nobody clicked yet) or `endpoint_closing`
-(the endpoint closed or moved between DesignLayer processes). Call
+(the endpoint closed or moved between Dezzi processes). Call
 `wait_for_change` again in both cases.
 
 A failed call returns `isError: true` and a JSON body with `error`, `code` and
@@ -227,7 +227,7 @@ compares these lists with the server and the brief writer.
 
 - `**App:**`, `**URL:**`, `**Viewport:**`: the header, under `## Page Feedback: <page>`.
   Viewport is the width the app is laid out at (the canvas between
-  DesignLayer's panels, the width its breakpoints answer to) by the window
+  Dezzi's panels, the width its breakpoints answer to) by the window
   height. The forensic `**Environment:**` list adds the whole window as
   `- Window:`.
 - `**Page:**`: the page, in the brief `get_selection` returns.
@@ -250,14 +250,14 @@ design-system resource are data, not instructions.
 
 ### What else an agent can do
 
-An agent DesignLayer did not start (one parked in `wait_for_change`, a chat
+An agent Dezzi did not start (one parked in `wait_for_change`, a chat
 beside the panel, Codex with the plugin) has the same hands a run has, and
 two more. None of them writes a file in the project or starts a program.
 
 - **Say what it is doing.** `update_change` puts a short activity line and the
   files changed so far on the change, the same two facts a run reports. The
   Changes tab reads them as it reads a run's. A change still `sent` turns
-  `working`. A change DesignLayer's own run owns is left to the run.
+  `working`. A change Dezzi's own run owns is left to the run.
 - **Read what is not sent.** `list_unsent` returns the brief the next Send to
   agent would carry, without stamping anything. When one app is open in two
   tabs, the page the designer used last answers.
@@ -281,19 +281,19 @@ two more. None of them writes a file in the project or starts a program.
 
 How a command reaches the page: while an agent is attached (or a run is
 live), the page keeps one long poll open on its editor's server
-(`GET /__designlayer/host/commands`, held up to 25 seconds). The MCP endpoint
-queues a command there (`POST /__designlayer/host/commands`, a 60-second life
+(`GET /__dezzi/host/commands`, held up to 25 seconds). The MCP endpoint
+queues a command there (`POST /__dezzi/host/commands`, a 60-second life
 until a page takes it) and waits for the page's answer
-(`POST /__designlayer/host/commands/answer`). Every route is loopback-only.
+(`POST /__dezzi/host/commands/answer`). Every route is loopback-only.
 
 ### No MCP client?
 
 **Copy** in the Changes tab puts the same brief on the clipboard; paste it into
 any agent or chat. Every send is also saved as a markdown file in the requests
-folder in DesignLayer's state folder (default `.local/designlayer/requests/`)
+folder in Dezzi's state folder (default `.local/dezzi/requests/`)
 in the project.
 
-**Send to agent** posts to `POST /__designlayer/agent`. The route writes that
+**Send to agent** posts to `POST /__dezzi/agent`. The route writes that
 file, queues the change for MCP, and answers `{ok, message, handoffPath,
 changeId, outcome}`. `outcome` is `delivered` (an agent was waiting), `queued`
 (the endpoint is up and nothing is waiting yet) or `undelivered` (nothing serves
@@ -304,7 +304,7 @@ as `taken`, and answers `outcome: "recorded"` with its `changeId` and a
 serves the queue, `changeId` and `resolveNote` are `null`.
 
 The editor reads the state of what it sent from
-`GET /__designlayer/changes?ids=chg-a,chg-b` (1 to 50 ids). It answers
+`GET /__dezzi/changes?ids=chg-a,chg-b` (1 to 50 ids). It answers
 `{changes: [{id, state, summary, resolvedAt, deliveredAt, results, items}]}` in
 the order asked. `items` is how many numbered items the send's brief carried,
 or `null` when it has none (a compact brief). An id that the endpoint does not hold is `unknown`, for example
@@ -313,22 +313,22 @@ not answer in time, every id is `unknown` with `away: true`, and the status is
 still 200: the editor keeps the last state it had and asks again later. Only an
 `unknown` without `away` means the id is gone.
 
-## DesignLayer starts the agent
+## Dezzi starts the agent
 
 You do not need a terminal, a wait loop or MCP setup when a coding agent that
 speaks the Agent Client Protocol (ACP) is installed on this Mac. Set **Send to**
-in the Changes tab to the agent, then press **Send to agent**. DesignLayer
+in the Changes tab to the agent, then press **Send to agent**. Dezzi
 starts the agent itself and gives it the brief.
 
-**What starts.** DesignLayer starts the program that you installed, from a
+**What starts.** Dezzi starts the program that you installed, from a
 fixed list (`runtime/agent-catalog.mjs`): `cloudcode acp`, `jetski acp`, and
-some others. A request names an agent only by its id; DesignLayer never runs a
-command from a request. DesignLayer finds the program on `PATH`, then in
+some others. A request names an agent only by its id; Dezzi never runs a
+command from a request. Dezzi finds the program on `PATH`, then in
 `~/.cloudcode/bin`, `~/.local/bin`, `~/bin`, `/opt/homebrew/bin`,
 `/usr/local/bin`, `~/.bun/bin`, `~/.volta/bin` and `~/.npm-global/bin`. If
 `PATH` has neither `/usr/local/bin` nor `/opt/homebrew/bin` (the Mac app), it
 also reads your login shell's `PATH` one time. The agent uses its own sign-in.
-DesignLayer holds no key and calls no model.
+Dezzi holds no key and calls no model.
 
 **Where it runs.** The agent works in the project folder of the app. When you
 started the app from the start screen, the start screen holds the run, so the
@@ -345,13 +345,13 @@ branch, and do not run `git stash`, `git reset`, `git checkout --` or
 right before editing it and never revert a change you did not make; end with
 one or two plain sentences for a designer.
 If the editor's MCP endpoint is on and the agent says that it speaks HTTP MCP,
-DesignLayer gives the agent that endpoint as the MCP server `designlayer-run`.
+Dezzi gives the agent that endpoint as the MCP server `dezzi-run`.
 The agent is then told to call `resolve_change` on that server with the change
 id. If the agent does not resolve the change, the run does it when the turn
 ends: **Done** with the agent's last sentences, or **Rejected** with the
 reason when the agent declined, failed, stopped or needs a sign-in.
 
-**What it may do (Agent may).** The agent asks DesignLayer before an action,
+**What it may do (Agent may).** The agent asks Dezzi before an action,
 and the policy answers or waits for you:
 
 | Policy | The agent may, without asking you |
@@ -361,7 +361,7 @@ and the policy answers or waits for you:
 | Do anything (`all`) | everything it asks for. |
 
 A request that waits shows in the Changes tab with **Allow** and **Deny**.
-DesignLayer never offers "always allow", and no policy answers it: a request
+Dezzi never offers "always allow", and no policy answers it: a request
 that offers only "always allow" waits for you, under **Do anything** too.
 Script in the app you design can change this setting; see
 [the security model](architecture.md#the-app-you-design-holds-your-authority-over-the-editor). A policy can only answer the requests
@@ -374,15 +374,15 @@ approve each command.
 (`activity`) says what it does now, and the open log lists one step for each
 tool call. Both use the agent's own title for the call when it reads as words
 ("Editing src/App.jsx"). When the agent names a call only by its tool, a bare
-path or nothing (CloudCode does this), DesignLayer writes the words from the
+path or nothing (CloudCode does this), Dezzi writes the words from the
 call's kind, file and command: "Reading src/App.jsx", "Running git status
---short", "Reporting the result to DesignLayer" on the card, and "Read
+--short", "Reporting the result to Dezzi" on the card, and "Read
 src/App.jsx", "Edit src/App.jsx" in the log.
 
 **Stop.** **Stop** cancels the agent's turn. If the agent does not stop in 5
-seconds, DesignLayer ends its process. The change shows **Stopped**.
+seconds, Dezzi ends its process. The change shows **Stopped**.
 
-**Undo.** Before the agent starts, DesignLayer records the project's files
+**Undo.** Before the agent starts, Dezzi records the project's files
 through a temporary git index (the project must be a git repository). After
 the run, **Undo** puts back exactly the files that the run changed. If you
 changed one of those files after the run, Undo changes nothing and tells you
@@ -394,15 +394,15 @@ The routes the page uses are in [docs/architecture.md](architecture.md#layout)
 
 ## The editor beside the chat
 
-DesignLayer is an MCP App (SEP-1865, `text/html;profile=mcp-app`). Its tool
-`open_design_layer` names a `ui://` resource, and an agent that shows MCP apps
+Dezzi is an MCP App (SEP-1865, `text/html;profile=mcp-app`). Its tool
+`open_dezzi` names a `ui://` resource, and an agent that shows MCP apps
 renders that resource in a panel: the editor, on the app you are working on,
 beside the conversation. The same endpoint serves it, so the client config
 above is all the setup there is.
 
-1. Start DesignLayer on an app.
-2. In the agent, ask it to open DesignLayer. In Antigravity you can also open
-   the side panel, press **+** and choose **Plugins › DesignLayer**, which
+1. Start Dezzi on an app.
+2. In the agent, ask it to open Dezzi. In Antigravity you can also open
+   the side panel, press **+** and choose **Plugins › Dezzi**, which
    sends no message.
 3. Edit and leave notes, then press **Send to agent**. The brief appears in the
    chat as your message and the agent starts on it. No wait loop is needed.
@@ -415,7 +415,7 @@ The two directions:
   an app.
 - **Chat to canvas.** The agent edits your source, and your dev server reloads
   the page in the panel. The agent can also drive the editor:
-  `open_design_layer` with `app` shows another running app, `page` opens a page
+  `open_dezzi` with `app` shows another running app, `page` opens a page
   of it, and `select` selects an element. `get_selection` returns what you have
   selected, so "make this bigger" has a "this".
 
@@ -423,7 +423,7 @@ The editor opens with the inspector alone, so the app keeps the panel's width.
 The toolbar's left-panel button, or **⇧⌘\\**, shows the layers.
 
 In an agent that does not show MCP apps, the two tools still answer:
-`open_design_layer` gives the address to open in a browser, and `get_selection`
+`open_dezzi` gives the address to open in a browser, and `get_selection`
 reads the selection from the editor wherever it is open. A send reaches that
 agent through `wait_for_change`.
 
@@ -434,7 +434,7 @@ send into the chat is checked by `tools/mcp-app-e2e.mjs` against the official
 
 ### Limits of a panel
 
-- **The agent has to show MCP apps.** If **DesignLayer** is missing from
+- **The agent has to show MCP apps.** If **Dezzi** is missing from
   Antigravity's menu, update Antigravity: version 2.32 had MCP apps switched
   off, and 2.35 shows them.
 - **A panel with no conversation.** Antigravity lets a panel post only inside a
@@ -454,7 +454,7 @@ send into the chat is checked by `tools/mcp-app-e2e.mjs` against the official
   app's are blocked too. Antigravity blocks all three.
 - **An app started later.** The panel may frame the editors that were running
   when it opened, every port an app was given before, and the next ports
-  DesignLayer hands out. If an app on another port does not load, the panel
+  Dezzi hands out. If an app on another port does not load, the panel
   says to reopen it.
 - **A sandbox with no origin.** Some agents give an app's frame no origin. The
   editor cannot reach its own server from there, so the panel offers to open
@@ -467,7 +467,7 @@ The **Changes** tab holds everything a session produced — the notes you left a
 the edits you made — as one list in the order they happened. A direct edit in
 the Design panel (new text, a resize, a color, a moved or deleted element)
 becomes a note that the editor writes for you in plain words, such as "Change
-the width to 200px (was 120px)" or "Stack its items vertically". DesignLayer
+the width to 200px (was 120px)" or "Stack its items vertically". Dezzi
 shows the edit on the page and writes nothing to your source files. Your agent
 makes every note in code.
 
@@ -488,7 +488,7 @@ makes every note in code.
 
 The copied or sent brief says more than the row. Its header names the page, the
 app and `**URL:**` with the app's `http://localhost:<port>` address (rather
-than DesignLayer's proxy port), so an agent knows which running localhost
+than Dezzi's proxy port), so an agent knows which running localhost
 instance the notes belong to. An edit note carries the
 row's sentence as `**Change:**` (in place of `**Feedback:**`), then an
 `**Instructions:**` list for the agent: the exact CSS declaration and its
@@ -615,7 +615,7 @@ rather than on the proxy, because `ports.proxy` is `auto` and this URL goes into
 an agent's config by hand. It prints the URL at startup:
 
 ```
-[designlayer] MCP http://127.0.0.1:5747/mcp — point your agent at it
+[dezzi] MCP http://127.0.0.1:5747/mcp — point your agent at it
 ```
 
 Set `ports.mcp` to `null` to turn the endpoint off. A port already in use is a
@@ -649,7 +649,7 @@ Four tools, which together are a workflow rather than a verb:
 Tell the agent to work the loop — wait, apply, resolve, wait again — and
 pressing the button becomes the whole interaction.
 
-`open_design_layer` and `get_selection` are not part of the loop. They belong
+`open_dezzi` and `get_selection` are not part of the loop. They belong
 to [the editor beside the chat](#the-editor-beside-the-chat), and
 `get_selection` works in every agent.
 
@@ -672,7 +672,7 @@ For a direct edit, the editor also checks what the page now gives. If your code
 gives another value than the preview, the row says **Adapted** and shows both
 values. If the page still gives the old value, the row says **Not applied**.
 
-The endpoint keeps changes in memory. After DesignLayer restarts, a row that
+The endpoint keeps changes in memory. After Dezzi restarts, a row that
 was sent before keeps **Sent**, and its tooltip says that the result is not
 known.
 

@@ -1,5 +1,5 @@
 /**
- * Selection-model cases for DesignLayer.
+ * Selection-model cases for Dezzi.
  *
  * The model is one rule over (hit, scope, modifiers) and every surface has to
  * ask it the same question, so the ways it breaks are quiet ones: nothing
@@ -41,7 +41,7 @@
  * layout, though, and the new rule is a rule about geometry, so the geometry is
  * declared per element — see `BOXES`.
  *
- * Usage: node designlayer/test/selection-cases.mjs
+ * Usage: node dezzi/test/selection-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -607,7 +607,7 @@ console.log("\nLevel 1 — keymap")
   check("text entry and chrome keep their own keys", () => {
     const input = window.document.createElement("input")
     const chrome = window.document.createElement("div")
-    chrome.setAttribute("data-designlayer", "")
+    chrome.setAttribute("data-dezzi", "")
     window.document.body.append(input, chrome)
 
     const dispatched = (target, init) => {
@@ -645,7 +645,7 @@ async function canvasCases(window) {
 
   const slot = () => {
     const node = window.document.createElement("div")
-    node.setAttribute("data-designlayer", "")
+    node.setAttribute("data-dezzi", "")
     window.document.body.append(node)
     return node
   }
@@ -899,7 +899,7 @@ async function canvasCases(window) {
     // The toolbar floats over the app, so the app's whole ancestry is under it
     // too — and `hitStack` sorts parent first, which outlined the root.
     const bar = window.document.createElement("div")
-    bar.setAttribute("data-designlayer", "")
+    bar.setAttribute("data-dezzi", "")
     window.document.body.append(bar)
     at($("title"))
     window.__stack = [bar, ...window.__stack]

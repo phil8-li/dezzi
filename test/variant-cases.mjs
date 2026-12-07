@@ -15,7 +15,7 @@
  * is "" in the running app until that is restored; a fixture with an explicit
  * path is the only way to prove the rest of the chain works today.
  *
- * Usage: node designlayer/test/variant-cases.mjs
+ * Usage: node dezzi/test/variant-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -65,7 +65,7 @@ const { DEFAULT_VARIANT_RECOGNIZERS, parseVariantDeclarations, createVariantCata
   path.join(PACKAGE_DIR, "server", "variants.mjs")
 )
 const { resolveConfig } = await import(path.join(PACKAGE_DIR, "config.mjs"))
-const { createDesignLayerRoutes } = await import(path.join(PACKAGE_DIR, "server", "routes.mjs"))
+const { createDezziRoutes } = await import(path.join(PACKAGE_DIR, "server", "routes.mjs"))
 
 const { build } = await import("esbuild")
 const bundled = await build({
@@ -235,7 +235,7 @@ check("a Vite root-relative module path reads the project file, and a real outsi
 })
 
 await checkAsync("the route serves loopback and refuses a foreign or null Origin", async () => {
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()
@@ -339,7 +339,7 @@ console.log("\nInstance section: the source-declared axes")
 
 const writer = client.createWriter()
 
-const API_BASE = "/__designlayer"
+const API_BASE = "/__dezzi"
 const SOURCE = {
   filePath: FIXTURE_RELATIVE,
   lineNumber: 37,

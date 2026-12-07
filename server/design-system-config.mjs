@@ -87,7 +87,7 @@ function themeEntriesFromScales(scales, label) {
  * THE POLICY ON RUNNING PROJECT JAVASCRIPT, stated once for the server: this
  * process executes a project file only when the project's own build already
  * executes it and only once per start — a Tailwind config, here, at config
- * time. The dev server DesignLayer proxies has run that file already, so
+ * time. The dev server Dezzi proxies has run that file already, so
  * loading it trusts nothing new. Anything that runs again and again (the
  * checker probe in `design-lint.mjs`, which runs whenever a panel opens) reads
  * configuration files as text and leaves loading them to the tool itself, in
@@ -226,7 +226,7 @@ function tokensFromThemeEntries(themeEntries) {
  * `return` was the whole of the gap this module was opened to close: the
  * stylesheet parser existed, the alias reader existed, the v3 theme reader
  * existed, and all three sat behind a short-circuit that fired whenever nobody
- * had written a `designlayer.config.mjs`. Nothing new parses anything here. It
+ * had written a `dezzi.config.mjs`. Nothing new parses anything here. It
  * calls the readers that were already in the tree.
  *
  * The sources are concatenated rather than parsed one at a time because they are

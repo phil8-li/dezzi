@@ -239,6 +239,11 @@ release announcement.
 
 ### Changed
 
+- Renamed the product, package, CLI (`dezzi`), Mac app (`Dezzi.app`,
+  `dev.dezzi.desk`), plugin (`plugin/skills/dezzi/`), MCP server and tool
+  (`open_dezzi`), config (`dezzi.config.mjs`, with fallback reading for
+  `designlayer.config.mjs`), state folder (`~/.local/state/dezzi`), and
+  repository (`phil8-li/dezzi`) from DesignLayer to **Dezzi**.
 - The editor script every proxied page loads no longer ships source comments,
   which took 11% off its gzip size (403 KB to 359 KB, measured before this
   phase's features). `dist/designlayer.js` stays unminified and readable and

@@ -28,7 +28,7 @@ import { DRAG_SLACK, installDrag, type Point } from "./drag"
  * corner chosen on a small window can land mid-screen on a larger one. A
  * known limit, not yet a decision to change.
  */
-const STORAGE_KEY = "designlayer:launcher-position"
+const STORAGE_KEY = "dezzi:launcher-position"
 
 /**
  * The disc's box, which the clamp needs in numbers before the disc is laid out.
@@ -74,8 +74,8 @@ export function createLauncher(onActivate: () => void): Launcher {
       class: "de-launcher",
       type: "button",
       // Named for what pressing it does, not for what it is. "Launcher" is our
-      // word for it; "Show DesignLayer" is the user's.
-      "aria-label": "Show DesignLayer",
+      // word for it; "Show Dezzi" is the user's.
+      "aria-label": "Show Dezzi",
     },
     []
   ) as HTMLButtonElement

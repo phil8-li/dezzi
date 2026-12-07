@@ -25,7 +25,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-connections-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-connections-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
@@ -64,7 +64,7 @@ function modeAgent(id, name, mode) {
 // ── The record ─────────────────────────────────────────────────────────────
 
 await check("the record lives in the state folder, resolved per call", () => {
-  assert.equal(connectionsFile(), path.join(process.env.HOME, ".local", "state", "designlayer", "agents.json"))
+  assert.equal(connectionsFile(), path.join(process.env.HOME, ".local", "state", "dezzi", "agents.json"))
 })
 
 await check("a missing, unreadable, malformed or other-version record reads as nothing disconnected, never a throw", () => {
@@ -207,7 +207,7 @@ await check("POST /api/agents disconnect: 200 with the row, written at once to t
   assert.deepEqual(recordOf(connectionsFile()), { version: 1, disconnected: ["cloudcode"] })
   assert.equal(initializes(), 0, "Disconnect started the agent")
   assert.equal(rowOf(await call("GET", "api/agents"), "cloudcode").state, "off")
-  const sendTo = await call("GET", "api/agent/agents", undefined, { "x-designlayer-token": screen.mcpToken })
+  const sendTo = await call("GET", "api/agent/agents", undefined, { "x-dezzi-token": screen.mcpToken })
   assert.equal(sendTo.status, 200)
   assert.deepEqual(sendTo.body.agents.map((agent) => agent.id), ["jetski", "agy", "gemini", "tester"], "Send to still lists a disconnected agent")
 })
@@ -235,7 +235,7 @@ await check("POST /api/agents connect: two at once share one check (initialize o
 })
 
 await check("POST /api/agents 400: a body that is not { id: string, connected: boolean }, or an id outside the catalog", async () => {
-  const unknown = "DesignLayer does not know that agent."
+  const unknown = "Dezzi does not know that agent."
   const shape = "Send { id, connected } to connect or disconnect an agent."
   const cases = [
     [{ id: "tester", connected: true }, unknown],
@@ -277,7 +277,7 @@ await check("POST /api/agents 502: no answer in time, an agent that quits, anoth
   assert.match(quits.body.error, /^Antigravity quit before it could start\. Run .+ in a terminal to see why\.$/)
   assert.equal(quits.body.agent.state, "connected", "a failed check took a connected agent out")
   const v2 = await call("POST", "api/agents", { id: "gemini", connected: true })
-  assert.deepEqual({ status: v2.status, error: v2.body.error, state: v2.body.agent.state }, { status: 502, error: "Gemini CLI speaks a different version of the agent protocol than DesignLayer.", state: "connected" })
+  assert.deepEqual({ status: v2.status, error: v2.body.error, state: v2.body.agent.state }, { status: 502, error: "Gemini CLI speaks a different version of the agent protocol than Dezzi.", state: "connected" })
   assert.deepEqual(recordOf(connectionsFile()), { version: 1, disconnected: ["jetski"] }, "a failed check changed the record")
 })
 

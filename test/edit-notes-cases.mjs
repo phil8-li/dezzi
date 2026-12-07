@@ -77,7 +77,7 @@ const source = bundled.outputFiles[0].text
  */
 let evaluations = 0
 async function load(host, designSystem) {
-  globalThis.__DESIGNLAYER_CONFIG__ = host ? { host, ...(designSystem ? { designSystem } : {}) } : undefined
+  globalThis.__DEZZI_CONFIG__ = host ? { host, ...(designSystem ? { designSystem } : {}) } : undefined
   evaluations += 1
   return import(`data:text/javascript;base64,${Buffer.from(`${source}\n//${evaluations}`).toString("base64")}`)
 }
@@ -184,7 +184,7 @@ await check("a style edit names the declaration, the Tailwind swap and where to 
 
 /*
  * The token line sent an agent hunting for tokens (measured: 102 s against
- * 120 s on one send). It is said only when DesignLayer knows tokens on that
+ * 120 s on one send). It is said only when Dezzi knows tokens on that
  * axis, and it says where they are.
  */
 await check("no tokens known: the arbitrary value carries no token line", () => {

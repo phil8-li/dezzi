@@ -144,8 +144,8 @@ export const launcherCss = `/* ---------- launcher ---------- */
  * under a pixel. It starts again each time the avatar falls asleep.
  */
 .de-launcher-avatar { pointer-events: none; }
-html:not(.designlayer-chrome-hidden) .de-launcher .de-av-body { animation: none; }
-html.designlayer-chrome-hidden .de-launcher .de-av-body { animation-iteration-count: 2; }
+html:not(.dezzi-chrome-hidden) .de-launcher .de-av-body { animation: none; }
+html.dezzi-chrome-hidden .de-launcher .de-av-body { animation-iteration-count: 2; }
 
 /*
  * It is not in the DOM only while the editor is up — it is in the DOM the whole
@@ -189,7 +189,7 @@ html.designlayer-chrome-hidden .de-launcher .de-av-body { animation-iteration-co
  * overshoot; and the exit above stays because a disc that sprang on the way OUT
  * would be bouncing as it stopped existing.
  */
-html.designlayer-chrome-hidden .de-launcher {
+html.dezzi-chrome-hidden .de-launcher {
   visibility: visible;
   opacity: 1;
   transform: scale(1);
@@ -208,7 +208,7 @@ html.designlayer-chrome-hidden .de-launcher {
 }
 /* The kit's 0.98 press, which has to beat the state rule that owns
    \`transform\` above. */
-html.designlayer-chrome-hidden .de-launcher:active {
+html.dezzi-chrome-hidden .de-launcher:active {
   ${PRESS}
   transition: transform ${t.duration.hover} ${t.ease};
 }
@@ -221,7 +221,7 @@ html.designlayer-chrome-hidden .de-launcher:active {
  * class because that is the only rule it has to beat — it is the one that owns
  * \`transition\` whenever the button is on screen at all.
  */
-html.designlayer-chrome-hidden .de-launcher--dragging { transition: none; }
+html.dezzi-chrome-hidden .de-launcher--dragging { transition: none; }
 
 /*
  * Reduced motion, and the one thing \`base.ts\` cannot reach.

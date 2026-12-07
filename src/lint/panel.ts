@@ -74,7 +74,7 @@
  * `MarkerLayer` value (through `setMarkersShown`) and the marker layer reads
  * it; the store relays a change from either side, so the toggle's label always
  * follows the canvas. Row and badge light
- * each other up through `designlayer:lint-hover` and its mirror, the same
+ * each other up through `dezzi:lint-hover` and its mirror, the same
  * window-event seam the annotation layer uses, for the same reason: neither
  * surface should have to import the other to exist.
  */
@@ -283,7 +283,7 @@ export function dsLintSection(editor: EditorContext): { node: HTMLElement; updat
       editor.toast(
         error instanceof Error
           ? error.message
-          : "Audit failed. Check the designlayer terminal, then try again.",
+          : "Audit failed. Check the dezzi terminal, then try again.",
         "error"
       )
     })

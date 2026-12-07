@@ -559,7 +559,7 @@ console.log("\nThe installed handles")
 /** The properties a release left notes for, sorted: what the agent is told. */
 const noted = () => lib.edits().map((edit) => edit.property).sort()
 const overlay = window.document.getElementById("overlay")
-overlay.setAttribute("data-designlayer", "")
+overlay.setAttribute("data-dezzi", "")
 let refreshes = 0
 const context = {
   slots: { overlay },

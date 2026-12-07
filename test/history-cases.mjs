@@ -8,7 +8,7 @@
  * vendor also has an undo stack, and these cases exist partly to say why it is
  * not the one in use — it is pop-only and nothing here ever pushed to it.
  *
- * Usage: node designlayer/test/history-cases.mjs
+ * Usage: node dezzi/test/history-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -283,7 +283,7 @@ console.log("\nThe toolbar")
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -462,7 +462,7 @@ check("a step whose note was cleared by a handover undoes to nothing, not an err
  * /pricing from /settings did nothing and redo copied the note across.
  */
 const storedComments = (pathname) =>
-  JSON.parse(window.localStorage.getItem(`designlayer.annotations.app:${pathname}`) ?? "[]").map((n) => n.comment)
+  JSON.parse(window.localStorage.getItem(`dezzi.annotations.app:${pathname}`) ?? "[]").map((n) => n.comment)
 
 check("undo and redo of a note step write to the page it was taken on, after a route change", () => {
   resetNotes()

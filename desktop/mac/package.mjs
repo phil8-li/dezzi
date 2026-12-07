@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Builds the downloadable Mac package: Design-Layer-for-Mac.zip.
+ * Builds the downloadable Mac package: Dezzi-for-Mac.zip.
  *
  *   node desktop/mac/package.mjs [--out <dir>] [--fresh-deps] [--node-zip]
  *
@@ -10,7 +10,7 @@
  *                  checkout's node_modules (used automatically when it has none)
  *   --node-zip     write the zip with the built-in writer even if `zip` exists
  *
- * The zip holds one folder, `Design Layer/`, with the install .command, a
+ * The zip holds one folder, `Dezzi/`, with the install .command, a
  * README.txt and `payload/`: the files the desk server, the launcher and the
  * build read at run time, plus a prebuilt dist/. No node_modules — the
  * installer runs `npm ci --omit=dev` on the user's Mac, because the Mac app is
@@ -28,7 +28,7 @@
  * double-clicked copy from the download hits that dialog too. It ships as
  * payload/uninstall.command, and the installer writes it out with `cat` as a
  * new file, which carries no quarantine flag, to
- * ~/Library/Application Support/Design Layer/Uninstall Design Layer.command.
+ * ~/Library/Application Support/Dezzi/Uninstall Dezzi.command.
  *
  * dist/ is built in a temporary copy, never in this checkout's own dist/,
  * which a running editor may be serving.
@@ -45,9 +45,9 @@ import { SOURCE_STAMP, copyPayload } from "../../runtime/payload.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
-const PRODUCT = "Design Layer"
-const ZIP_NAME = "Design-Layer-for-Mac.zip"
-const SOURCE_URL = "https://github.com/phil8-li/design-layer"
+const PRODUCT = "Dezzi"
+const ZIP_NAME = "Dezzi-for-Mac.zip"
+const SOURCE_URL = "https://github.com/phil8-li/dezzi"
 const WHY_UNSIGNED_URL = `${SOURCE_URL}/blob/main/desktop/mac/README.md#why-it-is-built-this-way`
 
 const argv = process.argv.slice(2)
@@ -57,7 +57,7 @@ if (outIndex !== -1 && !argv[outIndex + 1]) fail("--out needs a directory")
 const OUT_DIR = outIndex === -1 ? path.join(REPO_ROOT, "dist") : path.resolve(argv[outIndex + 1])
 
 // A folder of this run's own: two runs at once each stage and delete their own.
-const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-mac-package-"))
+const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-mac-package-"))
 // Removed however the run ends, fail() (process.exit) included.
 process.on("exit", () => fs.rmSync(TEMP, { recursive: true, force: true }))
 const STAGE = path.join(TEMP, "stage")
@@ -109,7 +109,7 @@ function buildDist() {
   // The stamp records mtimes of files on this machine; it can only ever read as
   // "not current" on the user's, so it is dead weight. The launcher re-proves dist/.
   fs.rmSync(path.join(PAYLOAD, "dist", ".build-stamp.json"), { force: true })
-  if (!fs.existsSync(path.join(PAYLOAD, "dist", "designlayer.js"))) fail("build.mjs did not write dist/designlayer.js")
+  if (!fs.existsSync(path.join(PAYLOAD, "dist", "dezzi.js"))) fail("build.mjs did not write dist/dezzi.js")
 }
 
 const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
@@ -122,10 +122,10 @@ set -o pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PAYLOAD="$HERE/payload"
-SUPPORT="$HOME/Library/Application Support/Design Layer"
+SUPPORT="$HOME/Library/Application Support/Dezzi"
 APP="$SUPPORT/app"
 STAGING="$SUPPORT/app.installing"
-LOGS="$HOME/Library/Logs/DesignLayer"
+LOGS="$HOME/Library/Logs/Dezzi"
 LOG="$LOGS/install.log"
 TOTAL=7
 CURRENT="start"
@@ -184,7 +184,7 @@ fi
 
 step 4 "Copy ${PRODUCT} to $APP"
 [ -f "$PAYLOAD/package.json" ] || fail "No payload next to this script ($PAYLOAD). Unzip the whole download and run the installer from it."
-case "$STAGING" in */"Library/Application Support/Design Layer/app.installing") ;; *) fail "Unexpected install path $STAGING" ;; esac
+case "$STAGING" in */"Library/Application Support/Dezzi/app.installing") ;; *) fail "Unexpected install path $STAGING" ;; esac
 quiet rm -rf "$STAGING"
 quiet mkdir -p "$SUPPORT"
 quiet cp -R "$PAYLOAD" "$STAGING"
@@ -200,7 +200,7 @@ fi
 say "  done"
 
 step 6 "Check the editor bundle"
-if [ ! -f dist/designlayer.js ]; then
+if [ ! -f dist/dezzi.js ]; then
   say "  dist/ is missing: building it"
   quiet node build.mjs
 fi
@@ -209,7 +209,7 @@ say "  dist/ present, vendor patch applies"
 
 step 7 "Install the ${PRODUCT} app"
 cd "$HOME" || fail "Cannot enter $HOME"
-case "$APP" in */"Library/Application Support/Design Layer/app") ;; *) fail "Unexpected install path $APP" ;; esac
+case "$APP" in */"Library/Application Support/Dezzi/app") ;; *) fail "Unexpected install path $APP" ;; esac
 quiet rm -rf "$APP"
 quiet mv "$STAGING" "$APP"
 say "  installed files: $APP"
@@ -243,7 +243,7 @@ const UNINSTALL_SCRIPT = String.raw`#!/bin/bash
 # installed files. Arguments go on to install.mjs (for example --yes, --dry-run).
 set -u
 
-SUPPORT="$HOME/Library/Application Support/Design Layer"
+SUPPORT="$HOME/Library/Application Support/Dezzi"
 APP="$SUPPORT/app"
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
@@ -287,7 +287,7 @@ case "$ANSWER" in
   *) echo "  kept (delete it yourself any time)" ;;
 esac
 echo ""
-echo "Done. Logs are kept in ~/Library/Logs/DesignLayer/."
+echo "Done. Logs are kept in ~/Library/Logs/Dezzi/."
 `
 
 const README = `${PRODUCT} for Mac ${version}
@@ -310,12 +310,12 @@ so macOS first says "Apple could not verify" it "is free of malware". To
 allow it: click Done, open System Settings > Privacy & Security, scroll to
 Security, click Open Anyway, then Open.
 
-The files go to ~/Library/Application Support/Design Layer/app.
+The files go to ~/Library/Application Support/Dezzi/app.
 
 Uninstall: in Terminal, run
   bash ~/Library/Application\\ Support/Design\\ Layer/Uninstall\\ Design\\ Layer.command
 
-Logs: ~/Library/Logs/DesignLayer/ (install.log, desk.log, start-screen.log)
+Logs: ~/Library/Logs/Dezzi/ (install.log, desk.log, start-screen.log)
 
 Source: ${SOURCE_URL}
 `

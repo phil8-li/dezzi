@@ -175,7 +175,7 @@ const slots = {
   right: window.document.createElement("div"),
 }
 for (const slot of Object.values(slots)) {
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   window.document.body.append(slot)
 }
 const context = editor.createContext(bridge, slots)
@@ -612,15 +612,15 @@ await check("hover mirroring names an edit pin by the edit's id", async () => {
   const [pin] = pins()
   const heard = []
   const listen = (event) => heard.push(event.detail.id)
-  window.addEventListener("designlayer:marker-hover", listen)
+  window.addEventListener("dezzi:marker-hover", listen)
   pin.dispatchEvent(new window.PointerEvent("pointerenter"))
   pin.dispatchEvent(new window.PointerEvent("pointerleave"))
-  window.removeEventListener("designlayer:marker-hover", listen)
+  window.removeEventListener("dezzi:marker-hover", listen)
   assert.deepEqual(heard, [editor.edits()[0].id, null])
 
   // And the panel's hover lights it.
   window.dispatchEvent(
-    new window.CustomEvent("designlayer:annotation-hover", { detail: { id: editor.edits()[0].id } })
+    new window.CustomEvent("dezzi:annotation-hover", { detail: { id: editor.edits()[0].id } })
   )
   await settle()
   assert.ok(pins()[0].classList.contains("de-ann-marker--active"), "the row's hover did not light the edit pin")

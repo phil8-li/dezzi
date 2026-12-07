@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Round-trip bench: how long a DesignLayer send takes to become code, and
+ * Round-trip bench: how long a Dezzi send takes to become code, and
  * whether the code is what was asked, on each route a send can take to a
  * coding agent.
  *
@@ -38,14 +38,14 @@
  *
  *   { "page": "/#/route", "appUrl": "http://localhost:3000", "viewport": [1512, 910],
  *     "notes": [
- *       { "id": "T1", "kind": "typed", "brief": "<a one-item DesignLayer brief>" },
+ *       { "id": "T1", "kind": "typed", "brief": "<a one-item Dezzi brief>" },
  *       { "id": "E1", "kind": "edit", "edit": { "property": "padding-bottom", "from": "8px", "to": "16px" },
  *         "dom": [ { "tag": "div", "class": "mx-auto" }, ...,
  *                  { "tag": "div", "class": "px-5 pt-1 pb-2", "component": "CardShell", "text": "" } ] } ] }
  *
- * An edit's brief is written by DesignLayer's own builder (src/annotations,
+ * An edit's brief is written by Dezzi's own builder (src/annotations,
  * bundled with esbuild as test/annotation-cases.mjs does) under the config
- * DesignLayer resolves for the project copy, around a JSDOM element built from
+ * Dezzi resolves for the project copy, around a JSDOM element built from
  * `dom` (outermost first, the edited element last). `--build-only` writes the
  * built briefs to `<out>/notes-built.json` and stops.
  *
@@ -64,10 +64,10 @@
  * One clone per route under `--bench-root` (`git clone --local` of the
  * project's HEAD, its `origin` removed before any agent runs, `node_modules`
  * as an APFS clone), skipped for a route whose folder already exists under
- * `--copies`. One DesignLayer MCP endpoint per route (server/mcp.mjs on a
+ * `--copies`. One Dezzi MCP endpoint per route (server/mcp.mjs on a
  * queue of its own, free port, this process's HOME moved to a temp folder),
  * written into that copy's own cloudcode.jsonc under the server name
- * `MCP_NAME`, never `designlayer`: an agent with a global `designlayer` entry
+ * `MCP_NAME`, never `dezzi`: an agent with a global `dezzi` entry
  * (JetSki has one) let its own entry win over the client's and reached the
  * designer's live editor. The agent processes above.
  * Every prompt and brief starts with SAFETY_LINE.
@@ -99,7 +99,7 @@ export const SAFETY_LINE =
   "This is a disposable copy of the project for a timing test. Edit source files only. Do not start, stop or kill any process or server, do not open a browser, do not run a build or dev server, do not push, deploy or publish, and do not touch any folder outside this one."
 
 /** docs/agent-handoff.md, "Prompt for the agent", verbatim. */
-const LOOP_PROMPT = `Connect to the designlayer MCP server and work its loop until I say stop:
+const LOOP_PROMPT = `Connect to the dezzi MCP server and work its loop until I say stop:
 1. Call wait_for_change. If it returns {timeout: true}, call it again.
 2. Work in the change's projectRoot folder; its files are relative to it.
    For each change with startNewSession: true, open a new chat session there and
@@ -112,14 +112,14 @@ const LOOP_PROMPT = `Connect to the designlayer MCP server and work its loop unt
 /** The footer server/mcp.mjs `sessionPromptFor` puts under a brief, so a session can resolve it. */
 function resolveFooter(id) {
   return (
-    `\n\n---\nThis is DesignLayer change ${id}. When the work is done, call the ` +
-    `DesignLayer MCP tool resolve_change with id "${id}", resolution "applied" (or "rejected" with ` +
+    `\n\n---\nThis is Dezzi change ${id}. When the work is done, call the ` +
+    `Dezzi MCP tool resolve_change with id "${id}", resolution "applied" (or "rejected" with ` +
     "the reason), and a one- or two-sentence summary of what you did."
   )
 }
 
 /** The lead a panel's chat send puts above a brief (docs/agent-handoff.md "Where a send goes"). */
-const CHAT_LEAD = "Make these changes from DesignLayer:"
+const CHAT_LEAD = "Make these changes from Dezzi:"
 
 /** The bench's MCP server name; see "What it starts". */
 const MCP_NAME = "dl-bench"
@@ -141,7 +141,7 @@ function parseArgs(argv) {
     dNotes: 3,
     fastModel: "routed/gemini-4-hydrogen-fast/low",
     fastKinds: ["edit"],
-    benchRoot: path.join(os.homedir(), ".cache", "designlayer-bench"),
+    benchRoot: path.join(os.homedir(), ".cache", "dezzi-bench"),
     copies: null,
     plist: null,
     envAgents: ["cloudcode", "jetski"],
@@ -206,7 +206,7 @@ async function buildBriefs(notesFile, copyRoot) {
   return { spec, notes: built }
 }
 
-/** DesignLayer's brief builder in a JSDOM page, under the config it resolves for `copyRoot`. */
+/** Dezzi's brief builder in a JSDOM page, under the config it resolves for `copyRoot`. */
 async function loadBuilder(spec, copyRoot) {
   const { JSDOM } = await import("jsdom")
   const page = spec.page || "/"
@@ -234,10 +234,10 @@ async function loadBuilder(spec, copyRoot) {
     designSystem: config.designSystem.catalog,
     app: { url: appUrl, name: spec.appName || path.basename(args.project || copyRoot), givenName: null },
   }
-  window.__DESIGNLAYER_CONFIG__ = injected
-  globalThis.__DESIGNLAYER_CONFIG__ = injected
+  window.__DEZZI_CONFIG__ = injected
+  globalThis.__DEZZI_CONFIG__ = injected
   const components = new Map()
-  window.__DESIGNLAYER_BRIDGE__ = { elementInfo: (element) => components.get(element) ?? null }
+  window.__DEZZI_BRIDGE__ = { elementInfo: (element) => components.get(element) ?? null }
 
   const { build } = await import("esbuild")
   const bundled = await build({
@@ -341,13 +341,13 @@ function writeMcpEntry(copy, port) {
   const file = path.join(copy, "cloudcode.jsonc")
   const entry = `"mcp": { "${MCP_NAME}": { "type": "remote", "url": "http://127.0.0.1:${port}/mcp", "enabled": true } }`
   let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "{}\n"
-  text = text.replace(/,?\s*"mcp": \{ "(?:designlayer|dl-bench)": \{[^\n]*\} \}/, "")
+  text = text.replace(/,?\s*"mcp": \{ "(?:dezzi|dl-bench)": \{[^\n]*\} \}/, "")
   const end = text.lastIndexOf("}")
   const before = text.slice(0, end).trimEnd()
   const comma = /[{,]$/.test(before) ? "" : ","
   fs.writeFileSync(file, `${before}${comma}\n  ${entry}\n}\n`)
   git(copy, "add", "cloudcode.jsonc")
-  gitCommit(copy, "bench: designlayer MCP endpoint")
+  gitCommit(copy, "bench: dezzi MCP endpoint")
 }
 
 function freePort() {
@@ -411,7 +411,7 @@ function stopAll() {
 process.on("SIGINT", () => { stopAll(); process.exit(130) })
 process.on("exit", stopAll)
 
-// ── DesignLayer endpoint ───────────────────────────────────────────────────
+// ── Dezzi endpoint ───────────────────────────────────────────────────
 
 async function openQueue() {
   const { createHandoffQueue } = await import(pathToFileURL(path.join(PACKAGE, "server", "handoff.mjs")).href)
@@ -426,7 +426,7 @@ async function openQueue() {
 function pushChange(queue, copy, spec, brief, files = []) {
   return queue.push({
     origin: "prompts",
-    prompt: "1 note from DesignLayer",
+    prompt: "1 note from Dezzi",
     brief,
     url: new URL(spec.page || "/", spec.appUrl || "http://localhost:3000").href,
     framework: "react",
@@ -520,7 +520,7 @@ class AcpClient {
       if (kind === "agent_message_chunk") this.text += update.content?.text || ""
       // What the agent's own MCP calls returned, so a resolve that never reached
       // the queue can be told from one the agent never made.
-      if ((kind === "tool_call" || kind === "tool_call_update") && /designlayer|resolve_change|wait_for_change|get_change/i.test(JSON.stringify(update).slice(0, 4000))) {
+      if ((kind === "tool_call" || kind === "tool_call_update") && /dezzi|resolve_change|wait_for_change|get_change/i.test(JSON.stringify(update).slice(0, 4000))) {
         this.mcpCalls = this.mcpCalls || []
         this.mcpCalls.push({ note: this.note ?? null, kind, status: update.status ?? null, title: update.title ?? null, detail: JSON.stringify(update.rawOutput ?? update.content ?? update.rawInput ?? null).slice(0, 600) })
       }
@@ -770,7 +770,7 @@ async function runWaitRoute({ copy, notes, spec, out }) {
     const raw = fs.createWriteStream(path.join(out, `A-run-${restarts}.jsonl`))
     const child = track(spawn("cloudcode", [
       "run", "--dir", copy, "--format", "json", "--title", `roundtrip-bench A ${restarts}`, "--parent=",
-      "--dangerously-skip-permissions", `${SAFETY_LINE}\n\n${LOOP_PROMPT.replace("the designlayer MCP server", `the ${MCP_NAME} MCP server`)}`,
+      "--dangerously-skip-permissions", `${SAFETY_LINE}\n\n${LOOP_PROMPT.replace("the dezzi MCP server", `the ${MCP_NAME} MCP server`)}`,
     ], { cwd: copy, env: REAL_ENV, stdio: ["ignore", "pipe", "pipe"] }))
     const state = { child, sessionId: null, exited: false, startedAt: Date.now() }
     let buffer = ""
@@ -882,7 +882,7 @@ async function runSendRoute({ copy, notes, spec, out }) {
     log(`B: session ${sessionId} (create turn ${secs(createdAt)}s)`)
     // `--note` takes the same daemon route without starting a turn, so a daemon
     // that cannot deliver is found before a note is spent on it.
-    const probe = await runAsync("cloudcode", ["session", "send", sessionId, "-", "--note", "--from", "designlayer-bench"], { input: "roundtrip-bench: delivery check", timeoutMs: 30_000 })
+    const probe = await runAsync("cloudcode", ["session", "send", sessionId, "-", "--note", "--from", "dezzi-bench"], { input: "roundtrip-bench: delivery check", timeoutMs: 30_000 })
     if (probe.code !== 0) throw new Error(`cloudcode session send --note failed (exit ${probe.code}): ${`${probe.stdout}${probe.stderr}`.replace(/\x1b\[[0-9;]*m/g, "").trim().slice(0, 500)}`)
     for (const [index, note] of notes.entries()) {
       const turnRefusal = takeTurn(`B ${note.id}`)
@@ -892,7 +892,7 @@ async function runSendRoute({ copy, notes, spec, out }) {
       const text = `${SAFETY_LINE}\n\n${CHAT_LEAD}\n\n${note.brief}${resolveFooter(change.id)}`
       const watch = watchFirstChange(copy)
       const sentAt = Date.now()
-      const sent = await runAsync("cloudcode", ["session", "send", sessionId, "-", "--from", "designlayer-bench"], { input: text, timeoutMs: 60_000 })
+      const sent = await runAsync("cloudcode", ["session", "send", sessionId, "-", "--from", "dezzi-bench"], { input: text, timeoutMs: 60_000 })
       const sendOutput = `${sent.stdout}${sent.stderr}`
       if (sent.code !== 0) {
         watch.close()
@@ -1031,7 +1031,7 @@ async function main() {
   console.log(plan(built.notes))
   if (args.dryRun || args.buildOnly) return
 
-  // This process serves the endpoints; DesignLayer's own state goes to a temp HOME.
+  // This process serves the endpoints; Dezzi's own state goes to a temp HOME.
   process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "roundtrip-bench-home-"))
   REAL_ENV.HOME = REAL_HOME
 

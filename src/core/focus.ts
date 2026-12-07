@@ -40,11 +40,11 @@ interface ModalityFocusOptions extends FocusOptions {
  * shell tears down.
  */
 const MODALITY_ATTR = "data-de-modality"
-const MODALITY_STYLE_ID = "designlayer-focus-modality"
+const MODALITY_STYLE_ID = "dezzi-focus-modality"
 /**
  * On whichever piece of chrome holds focus, and nothing else. The rule keys on
  * it rather than on the chrome attribute every control carries: a rule whose
- * subject is `[data-designlayer]` under `:root[…]` made each flip of the
+ * subject is `[data-dezzi]` under `:root[…]` made each flip of the
  * modality restyle every control in the editor — about 1.5ms, landing on the
  * first key after a click, which is where Escape closing the board lives. Keyed
  * on an attribute one element carries, the flip restyles that one element.

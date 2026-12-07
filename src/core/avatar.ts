@@ -1,5 +1,5 @@
 /**
- * The avatar: DesignLayer's pointer, alive.
+ * The avatar: Dezzi's pointer, alive.
  *
  * One small furry creature in the accent color. It has two forms, one per job:
  * `point` (the pointer: it selects, and it is the logo) and `talk` (a speech

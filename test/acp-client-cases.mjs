@@ -35,7 +35,7 @@ async function check(name, fn) {
   }
 }
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-acp-client-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-acp-client-")))
 
 function alive(pid) {
   try {

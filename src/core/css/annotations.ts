@@ -474,7 +474,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
 /*
  * The avatar the note is spoken to (\`annotations/composer-avatar.ts\`): on the
  * card's corner, over it, and out of its way. \`pointer-events\` is restated
- * against \`html.designlayer-inspecting svg\` in \`css/base.ts\`, which arms
+ * against \`html.dezzi-inspecting svg\` in \`css/base.ts\`, which arms
  * every svg on the page; this one must never take a press. The script writes
  * the corner away from the target (\`left\` or \`right\`, \`top\` or \`bottom\`).
  * Under a save it moves to the overlay layer, which is fixed at the window's
@@ -542,7 +542,7 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * attribute in the selector outranks it (0,2,0) whatever order the sheets are
  * joined in, as \`.de-select-caret svg\` does in \`css/panels.ts\`.
  */
-[data-designlayer].de-ann-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+[data-dezzi].de-ann-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .de-ann-ink g { opacity: 0.55; }
 .de-ann-ink .de-ann-ink-live { opacity: 1; }
 .de-ann-ink path { fill: ${t.color.accentSurface}; stroke: ${t.color.focusHalo}; stroke-width: 2px; stroke-linejoin: round; paint-order: stroke fill; }
@@ -1051,7 +1051,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 }
 
 /*
- * THE RUN CARD (roadmap phase 2): the agent DesignLayer started, under the
+ * THE RUN CARD (roadmap phase 2): the agent Dezzi started, under the
  * list and above the action row. One card of the rows' own family — the
  * frame, the 12px text, a 24px head line — and nothing a chat would draw.
  *
@@ -1217,7 +1217,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /*
- * Proof DesignLayer read from the checkpoint, one row per changed line, all
+ * Proof Dezzi read from the checkpoint, one row per changed line, all
  * in the system mono: the place in the steps' muted ink, the values at full
  * ink, because they are what changed. "File.tsx:14" is what tells two rows
  * apart, so it never gives way. The old value and what it became are the
@@ -1247,7 +1247,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   padding-inline-start: 2ch;
 }
 .de-run-proof-at > :first-child { margin-inline-start: -2ch; }
-/* Every part names the mono itself: \`el()\` stamps \`data-designlayer\` on each
+/* Every part names the mono itself: \`el()\` stamps \`data-dezzi\` on each
    span, and the chrome's own font is declared there, which beats an
    inherited one, so the spans drew the UI face. */
 .de-run-proof-row,
@@ -1312,7 +1312,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-ann-empty-face .de-avatar { margin: -8px; }
 /* A hidden editor only slides the inspector away, so the face stays mounted:
    its blink stops there, as the launcher's breath does while it is parked. */
-html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
+html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
 
 /*
  * What you do with the WHOLE session, under everything it acts on.
@@ -1440,11 +1440,11 @@ html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none
  * one of them is visibly the smaller.
  */
 /*
- * The selector carries \`[data-designlayer]\` and \`[data-de-glyph]\` for one
+ * The selector carries \`[data-dezzi]\` and \`[data-de-glyph]\` for one
  * reason, and it is the reason this crossfade never ran.
  *
  * \`css/icons.ts\` declares \`transition: stroke-width\` on
- * \`[data-designlayer] svg[data-de-glyph]\`, which is (0,2,1) against the
+ * \`[data-dezzi] svg[data-de-glyph]\`, which is (0,2,1) against the
  * (0,1,1) this rule used to be — and \`transition\` is a shorthand, so that rule
  * did not add a property to this list, it replaced the list. Every glyph in
  * this box was transitioning \`stroke-width\` and nothing else, so the tick
@@ -1457,7 +1457,7 @@ html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none
  * what it was doing — a glyph inside this box still thickens when its control
  * turns on.
  */
-[data-designlayer] .de-swap > svg[data-de-glyph] {
+[data-dezzi] .de-swap > svg[data-de-glyph] {
   position: absolute; inset: 0;
   transform-origin: center;
   transition: opacity ${t.duration.reveal} ${t.easeReveal}, transform ${t.duration.reveal} ${t.easeReveal},
@@ -1834,7 +1834,7 @@ html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none
    * halves are stated, because \`transform: none\` alone would leave the outgoing
    * glyph mid-transition at whatever scale the blanket rule froze it at.
    */
-  [data-designlayer] .de-swap > svg[data-de-glyph] {
+  [data-dezzi] .de-swap > svg[data-de-glyph] {
     transition: opacity ${t.duration.hover} linear !important;
   }
   .de-swap > .de-swap-done,

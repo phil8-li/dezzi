@@ -25,7 +25,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-control-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-control-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
@@ -33,7 +33,7 @@ const { resolveConfig } = await import("../config.mjs")
 const { configureAgentControl, HUB_SILENT_START } = await import("../server/agent-control.mjs")
 const { configureMcpControl } = await import("../server/mcp-control.mjs")
 const { handoffQueue } = await import("../server/handoff.mjs")
-const { createDesignLayerRoutes } = await import("../server/routes.mjs")
+const { createDezziRoutes } = await import("../server/routes.mjs")
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))
 const WAIT_MS = 20_000
@@ -97,7 +97,7 @@ function alive(pid) {
 
 async function serve(root, mcpPort) {
   const config = resolveConfig({ projectRoot: root, ports: { mcp: mcpPort } }, { cwd: root })
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const listener = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()
@@ -132,7 +132,7 @@ function runControl(root, { mode = "", script = [], hubUrl = null, token = null 
   })
 }
 
-const SEND = { prompt: "1 edit from DesignLayer", brief: "### 1. Make the title say Bye", origin: "prompts", url: "/", app: "demo", files: ["page.tsx"], via: "run", agentId: "cloudcode", policy: "edits" }
+const SEND = { prompt: "1 edit from Dezzi", brief: "### 1. Make the title say Bye", origin: "prompts", url: "/", app: "demo", files: ["page.tsx"], via: "run", agentId: "cloudcode", policy: "edits" }
 const FINAL = ["done", "failed", "stopped", "needs-sign-in"]
 
 async function settled(app, changeId) {
@@ -156,7 +156,7 @@ await check("GET /agent/agents lists the installed agents as { id, name }", asyn
   assert.deepEqual(body, { agents: [{ id: "cloudcode", name: "CloudCode" }] })
 })
 
-await check("POST /agent via run writes the handoff file, starts the agent, and the agent resolves the change over designlayer-run", async () => {
+await check("POST /agent via run writes the handoff file, starts the agent, and the agent resolves the change over dezzi-run", async () => {
   runControl(root, { mode: "mcp-http", script: [{ write: "page.tsx", content: "<h1>Bye</h1>\n" }, { resolve: { resolution: "applied", summary: "The title says Bye." } }, { say: "Changed the title." }] })
   const { status, body } = await app.post("/agent", SEND)
   assert.equal(status, 200)

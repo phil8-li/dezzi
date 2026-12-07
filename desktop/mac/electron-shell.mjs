@@ -38,7 +38,7 @@ const APP_VERSION = (() => {
 const DARK_GROUND = "#1a1a1a"
 // The strip height the page falls back to (shell-page.mjs, --strip-h).
 const STRIP_HEIGHT = 38
-export const UA_TOKEN = "DesignLayerMac"
+export const UA_TOKEN = "DezziMac"
 export const ALLOWED_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write", "fullscreen", "pointerLock"])
 
 const defaultRun = (cmd, argv) =>
@@ -74,7 +74,7 @@ export function startShell(electron, options = {}) {
   const deskUrl = String(rawDeskUrl).replace(/\/+$/, "")
   const deskPort = new URL(deskUrl).port || "80"
 
-  app.setName("DesignLayer")
+  app.setName("Dezzi")
   const userData = electronProfileDir(home)
   app.setPath("userData", userData)
   if (!app.requestSingleInstanceLock()) {
@@ -264,7 +264,7 @@ export function startShell(electron, options = {}) {
   function menu() {
     const template = [
       {
-        label: "DesignLayer",
+        label: "Dezzi",
         submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }],
       },
       // As Chrome's File › New Window opens the app's start URL: the page
@@ -325,7 +325,7 @@ export function startShell(electron, options = {}) {
     const iconPath = bundledIcon && exists(bundledIcon) ? bundledIcon : exists(APP_ICON) ? APP_ICON : null
     if (iconPath) app.dock?.setIcon?.(iconPath)
     app.setAboutPanelOptions?.({
-      applicationName: "DesignLayer",
+      applicationName: "Dezzi",
       applicationVersion: APP_VERSION,
       version: process.versions?.electron ? `Electron ${process.versions.electron}` : "",
       ...(iconPath ? { iconPath } : {}),

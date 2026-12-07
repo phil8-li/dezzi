@@ -1,5 +1,5 @@
 /**
- * DesignLayer as an MCP App: the endpoint's half, and the panel document.
+ * Dezzi as an MCP App: the endpoint's half, and the panel document.
  *
  * The claim being pinned: an agent that shows MCP apps (SEP-1865) can open
  * the editor beside its chat, the designer's Send to agent lands in that chat,
@@ -21,7 +21,7 @@
  * The other half — the editor inside the frame — is `agent-host-cases.mjs`,
  * and both run together in a real browser in `tools/mcp-app-e2e.mjs`.
  *
- * Usage: node designlayer/test/mcp-app-cases.mjs
+ * Usage: node dezzi/test/mcp-app-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -303,14 +303,14 @@ await check("initialize declares resources, and tells each kind of agent what co
   const shows = await sessionWith(UI_CAPABILITIES)
   assert.ok(shows.result.capabilities.resources, "a host does not read a resource from a server that declares none")
   assert.ok(shows.result.capabilities.tools)
-  assert.match(shows.result.instructions.split(". ")[0], /design layer/i, "the first sentence does not say what this server is")
-  assert.match(shows.result.instructions, /open_design_layer/)
+  assert.match(shows.result.instructions.split(". ")[0], /dezzi/i, "the first sentence does not say what this server is")
+  assert.match(shows.result.instructions, /open_dezzi/)
   assert.match(shows.result.instructions, /nothing to wait for/, "an agent with the panel is told to park in a wait")
 
   const plain = await sessionWith({})
-  assert.match(plain.result.instructions.split(". ")[0], /design layer/i)
+  assert.match(plain.result.instructions.split(". ")[0], /dezzi/i)
   assert.match(plain.result.instructions, /keep calling it/, "an agent with no panel has to wait, or it hears nothing")
-  assert.match(plain.result.instructions, /open_design_layer/)
+  assert.match(plain.result.instructions, /open_dezzi/)
 })
 
 /*
@@ -325,7 +325,7 @@ await check("an agent with the panel is told to resolve the change id a send nam
   assert.match(shows.result.instructions, /designer sees each change's resolution and summary/)
   const before = reports
   reports = { 3458: { updatedAt: 900 } }
-  const opened = (await call("open_design_layer", {}, shows.sessionId)).content[0].text
+  const opened = (await call("open_dezzi", {}, shows.sessionId)).content[0].text
   reports = before
   assert.match(opened, /names its change id: call resolve_change with that id/)
 
@@ -336,8 +336,8 @@ await check("an agent with the panel is told to resolve the change id a send nam
   shared.markEndpointListening()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "de-chat-send-"))
   try {
-    const agent = createAgent({ projectRoot: root, stateDir: path.join(root, ".local", "designlayer") })
-    const sent = await agent.runAgent({ prompt: "1 note from DesignLayer", origin: "prompts", brief: "### 1. Heading\n**Feedback:** larger", via: "chat" })
+    const agent = createAgent({ projectRoot: root, stateDir: path.join(root, ".local", "dezzi") })
+    const sent = await agent.runAgent({ prompt: "1 note from Dezzi", origin: "prompts", brief: "### 1. Heading\n**Feedback:** larger", via: "chat" })
     assert.equal(sent.outcome, "recorded")
     assert.ok(sent.changeId)
     // What the page appends to the chat message carries the id and the tool.
@@ -372,14 +372,14 @@ await check("tools/list offers the panel to every client, with the metadata a ho
   const tools = (await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, sessionId)).body.result.tools
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_design_layer", "get_selection"]
+    ["wait_for_change", "list_changes", "get_change", "resolve_change", "update_change", "list_unsent", "select_element", "propose_options", "apps", "open_dezzi", "get_selection"]
   )
-  const open = tools.find((tool) => tool.name === "open_design_layer")
+  const open = tools.find((tool) => tool.name === "open_dezzi")
   assert.equal(open._meta.ui.resourceUri, APP_URI)
   assert.match(APP_URI, /^ui:\/\//, "a host drops UI metadata whose resource is not a ui:// URI")
   assert.deepEqual(open._meta.ui.visibility, ["model", "app"], "the panel calls this tool to ask what is running")
   assert.equal(open._meta["ui/resourceUri"], APP_URI, "the key from before the nested one")
-  assert.deepEqual(open._meta["com.google.antigravity/ui"].entrypoints, [{ type: "aux_pane", title: "DesignLayer" }])
+  assert.deepEqual(open._meta["com.google.antigravity/ui"].entrypoints, [{ type: "aux_pane", title: "Dezzi" }])
   assert.deepEqual(open.inputSchema.required, [], "a launch from a host's menu calls the tool with no arguments")
   const selection = tools.find((tool) => tool.name === "get_selection")
   assert.equal(selection._meta, undefined, "a tool with no UI must not point at one")
@@ -426,7 +426,7 @@ await check("every read mints its own ticket", async () => {
 })
 
 await check("a URI that is not the panel's is MCP's resource-not-found", async () => {
-  for (const uri of ["ui://designlayer/other.html", "file:///etc/passwd", undefined]) {
+  for (const uri of ["ui://dezzi/other.html", "file:///etc/passwd", undefined]) {
     const response = await rpc({ jsonrpc: "2.0", id: 8, method: "resources/read", params: { uri } })
     assert.equal(response.body.error.code, -32002, `${uri} was not refused as not found`)
   }
@@ -471,7 +471,7 @@ await check("resources/list names each open app's design-system file, and read r
   const files = listed.slice(1)
   assert.equal(files.length, DESIGN_REGISTRY.length, "one design-system file per open app")
   for (const file of files) {
-    assert.match(file.uri, /^designlayer:\/\/apps\/[^/]+\/design-system$/)
+    assert.match(file.uri, /^dezzi:\/\/apps\/[^/]+\/design-system$/)
     assert.equal(file.mimeType, "text/markdown")
   }
   const read = await designApp.read(designUri(withRules))
@@ -494,14 +494,14 @@ await check("the design-system file is keyed by the key the apps tool lists for 
   const { prototypeKey } = await import("../runtime/prototypes.mjs")
   const files = designApp.resources().slice(1)
   const keys = DESIGN_REGISTRY.map((entry) => prototypeKey(entry.projectRoot, entry.appPort))
-  assert.deepEqual(files.map((file) => file.uri), keys.map((key) => `designlayer://apps/${encodeURIComponent(key)}/design-system`), "keyed as apps (action list) keys the app")
+  assert.deepEqual(files.map((file) => file.uri), keys.map((key) => `dezzi://apps/${encodeURIComponent(key)}/design-system`), "keyed as apps (action list) keys the app")
   const listAppsKey = prototypeKey(withRules, DESIGN_REGISTRY[0].appPort)
-  for (const uri of [`designlayer://apps/${listAppsKey}/design-system`, `designlayer://apps/${encodeURIComponent(listAppsKey)}/design-system`]) {
+  for (const uri of [`dezzi://apps/${listAppsKey}/design-system`, `dezzi://apps/${encodeURIComponent(listAppsKey)}/design-system`]) {
     assert.match((await designApp.read(uri))?.contents[0].text ?? "", /Use 8px spacing/, `${uri} was not read`)
   }
-  // The editor's own key, as open_design_layer returns it, names the same file.
+  // The editor's own key, as open_dezzi returns it, names the same file.
   const editorKey = directoryOf({ editors: () => DESIGN_REGISTRY }).list()[0].key
-  assert.match((await designApp.read(`designlayer://apps/${editorKey}/design-system`)).contents[0].text, /Use 8px spacing/)
+  assert.match((await designApp.read(`dezzi://apps/${editorKey}/design-system`)).contents[0].text, /Use 8px spacing/)
 })
 
 await check("the design-system files come from the apps handed in, never from the editor registry", async () => {
@@ -515,7 +515,7 @@ await check("the design-system files come from the apps handed in, never from th
   })
   const handed = createMcpApp({ directory: registry, version: "test", openApps: () => directoryOf({ editors: () => [DESIGN_REGISTRY[0]] }).list() })
   const listed = handed.resources()
-  assert.deepEqual(listed.map((resource) => resource.title), ["DesignLayer", "with-rules design system"])
+  assert.deepEqual(listed.map((resource) => resource.title), ["Dezzi", "with-rules design system"])
   assert.match((await handed.read(listed[1].uri)).contents[0].text, /Use 8px spacing/)
   const none = createMcpApp({ directory: registry, version: "test", openApps: () => [] })
   assert.deepEqual(none.resources().map((resource) => resource.uri), [APP_URI])
@@ -536,7 +536,7 @@ await check("with no DESIGN.md, the read is a summary of the detected tokens, an
 await check("a summary never names a source that gave no token, and points a Tailwind v3 project at its config", async () => {
   const v3 = project("tw-v3", { "tailwind.config.ts": "export default { theme: { extend: { colors: { brand: '#f00' } } } }\n", "app/globals.css": "@tailwind base;\nbody { margin: 0 }\n" })
   const said = await designOf(v3).read()
-  assert.doesNotMatch(said, /These are the design tokens DesignLayer detected/, "a summary with no tokens claims some")
+  assert.doesNotMatch(said, /These are the design tokens Dezzi detected/, "a summary with no tokens claims some")
   assert.doesNotMatch(said, /Detected from/, "a file that gave no token is named as a source")
   assert.match(said, /scale is in `tailwind\.config\.ts`: read it/)
   // A stylesheet linked outside the project gives nothing, and is not named.
@@ -572,11 +572,11 @@ await check("a design-system file is read only inside its project, bounded, and 
   assert.ok(Buffer.byteLength(cut) < 260 * 1024, `a long DESIGN.md came back whole: ${Buffer.byteLength(cut)} bytes`)
   assert.match(cut, /longer than 256 KB/)
   for (const uri of [
-    "designlayer://apps/000000000000/design-system",
-    `designlayer://apps/${path.join(PROJECTS, "with-rules")}/design-system`,
-    `designlayer://apps/${encodeURIComponent(`${path.join(PROJECTS, "secret.md")}|4000`)}/design-system`,
-    "designlayer://apps/../../etc/passwd/design-system",
-    "designlayer://apps/%E0%A4%A/design-system",
+    "dezzi://apps/000000000000/design-system",
+    `dezzi://apps/${path.join(PROJECTS, "with-rules")}/design-system`,
+    `dezzi://apps/${encodeURIComponent(`${path.join(PROJECTS, "secret.md")}|4000`)}/design-system`,
+    "dezzi://apps/../../etc/passwd/design-system",
+    "dezzi://apps/%E0%A4%A/design-system",
     `${designUri(withRules)}/../../secret.md`,
     `file://${path.join(withRules, "DESIGN.md")}`,
   ]) {
@@ -694,10 +694,10 @@ await check("a project named in another case reads its own DESIGN.md, and design
   assert.match(said, /There is no DESIGN\.md/)
 })
 
-await check("open_design_layer says where the editor is, by what the agent can show", async () => {
+await check("open_dezzi says where the editor is, by what the agent can show", async () => {
   reports = { 3458: { updatedAt: 900 } }
   const shows = await sessionWith(UI_CAPABILITIES)
-  const inPanel = await call("open_design_layer", {}, shows.sessionId)
+  const inPanel = await call("open_dezzi", {}, shows.sessionId)
   assert.equal(inPanel.isError, undefined)
   const said = inPanel.content[0].text
   assert.match(said, /open on pricing: http:\/\/localhost:3000/, "the app is named by its own address")
@@ -708,19 +708,19 @@ await check("open_design_layer says where the editor is, by what the agent can s
   assert.match(said, /Also open: docs, ui/)
 
   const plain = await sessionWith({})
-  const elsewhere = (await call("open_design_layer", {}, plain.sessionId)).content[0].text
+  const elsewhere = (await call("open_dezzi", {}, plain.sessionId)).content[0].text
   assert.match(elsewhere, /does not show MCP apps, so open http:\/\/localhost:3458 in a browser/)
   assert.match(elsewhere, /through wait_for_change/)
 
   // No session id at all: a client that tracks none, or one adopted after a move.
-  const unknown = (await call("open_design_layer", {})).content[0].text
+  const unknown = (await call("open_dezzi", {})).content[0].text
   assert.match(unknown, /In an agent that shows MCP apps .* in any other, open http:\/\/localhost:3458/)
   reports = {}
 })
 
 await check("its structured half is what the panel reads: the target, the ask and what is running", async () => {
   reports = { 3460: { updatedAt: 900 } }
-  const result = await call("open_design_layer", { app: "/work/docs/src", page: "/guide?tab=2", select: "  .hero h1  " })
+  const result = await call("open_dezzi", { app: "/work/docs/src", page: "/guide?tab=2", select: "  .hero h1  " })
   const data = result.structuredContent
   assert.equal(data.target.app, "docs")
   assert.equal(data.target.url, "http://localhost:3460")
@@ -739,7 +739,7 @@ await check("its structured half is what the panel reads: the target, the ask an
 })
 
 await check("an app nobody is running, or a page that is not a path, is a failure the agent can act on", async () => {
-  const missing = await call("open_design_layer", { app: "storefront" })
+  const missing = await call("open_dezzi", { app: "storefront" })
   assert.equal(missing.isError, true)
   const payload = JSON.parse(missing.content[0].text)
   assert.equal(payload.code, "unknown_app")
@@ -747,7 +747,7 @@ await check("an app nobody is running, or a page that is not a path, is a failur
   assert.match(payload.next, /pricing/)
 
   for (const page of ["pricing", "//evil.example/x", "https://evil.example", 7]) {
-    const refused = await call("open_design_layer", { page })
+    const refused = await call("open_dezzi", { page })
     assert.equal(refused.isError, true, `${page} was taken as a page`)
     assert.equal(JSON.parse(refused.content[0].text).code, "invalid_argument")
   }
@@ -755,38 +755,38 @@ await check("an app nobody is running, or a page that is not a path, is a failur
 
 await check("with no editor running, the answer points at the start screen", async () => {
   const empty = createMcpApp({ directory: directoryOf({ editors: () => [] }), version: "test" })
-  const result = await empty.call("open_design_layer", {}, { showsApps: true })
+  const result = await empty.call("open_dezzi", {}, { showsApps: true })
   assert.equal(result.isError, undefined)
-  assert.match(result.content[0].text, /No app is open in DesignLayer yet/)
+  assert.match(result.content[0].text, /No app is open in Dezzi yet/)
   assert.match(result.content[0].text, /start screen \(http:\/\/localhost:3455\)/)
   assert.equal(result.structuredContent.target, null)
   assert.equal(result.structuredContent.directory.defaultKey, null)
 })
 
-await check("open_design_layer reports a launch status for each case: inline, host-required, unknown, no-app, failed", async () => {
+await check("open_dezzi reports a launch status for each case: inline, host-required, unknown, no-app, failed", async () => {
   assert.deepEqual([...LAUNCH_STATUSES], ["inline", "host-required", "unknown", "no-app", "failed"])
   reports = { 3458: { updatedAt: 900 } }
   const launchOf = (result) => result.structuredContent?.launch
-  assert.deepEqual(launchOf(await app.call("open_design_layer", {}, { showsApps: true })), { status: "inline", address: "http://localhost:3458" })
+  assert.deepEqual(launchOf(await app.call("open_dezzi", {}, { showsApps: true })), { status: "inline", address: "http://localhost:3458" })
   // Every status that names an editor names the page too: the address is the one to open.
   for (const showsApps of [true, false, null]) {
-    assert.equal(launchOf(await app.call("open_design_layer", { page: "/plans" }, { showsApps })).address, "http://localhost:3458/plans", `showsApps ${showsApps}`)
+    assert.equal(launchOf(await app.call("open_dezzi", { page: "/plans" }, { showsApps })).address, "http://localhost:3458/plans", `showsApps ${showsApps}`)
   }
-  assert.deepEqual(launchOf(await app.call("open_design_layer", { page: "/plans" }, { showsApps: false })), {
+  assert.deepEqual(launchOf(await app.call("open_dezzi", { page: "/plans" }, { showsApps: false })), {
     status: "host-required",
     address: "http://localhost:3458/plans",
   })
-  assert.deepEqual(launchOf(await app.call("open_design_layer", {}, { showsApps: null })), { status: "unknown", address: "http://localhost:3458" })
+  assert.deepEqual(launchOf(await app.call("open_dezzi", {}, { showsApps: null })), { status: "unknown", address: "http://localhost:3458" })
   // Over the wire too: a session with no initialize is a client nobody knows.
-  assert.equal(launchOf(await call("open_design_layer", {})).status, "unknown")
+  assert.equal(launchOf(await call("open_dezzi", {})).status, "unknown")
 
   const empty = createMcpApp({ directory: directoryOf({ editors: () => [] }), version: "test" })
-  assert.deepEqual(launchOf(await empty.call("open_design_layer", {}, { showsApps: true })), { status: "no-app", address: "http://localhost:3455" })
+  assert.deepEqual(launchOf(await empty.call("open_dezzi", {}, { showsApps: true })), { status: "no-app", address: "http://localhost:3455" })
   const nothing = createMcpApp({ directory: directoryOf({ editors: () => [], startScreenUrl: () => null }), version: "test" })
-  assert.deepEqual(launchOf(await nothing.call("open_design_layer", {}, { showsApps: false })), { status: "no-app", address: null })
+  assert.deepEqual(launchOf(await nothing.call("open_dezzi", {}, { showsApps: false })), { status: "no-app", address: null })
 
   for (const args of [{ app: "storefront" }, { page: "pricing" }]) {
-    const refused = await app.call("open_design_layer", args, { showsApps: true })
+    const refused = await app.call("open_dezzi", args, { showsApps: true })
     assert.equal(refused.isError, true)
     assert.deepEqual(launchOf(refused), { status: "failed", address: null }, `${JSON.stringify(args)} has no failed status`)
     assert.ok(JSON.parse(refused.content[0].text).code, "the failure's body is unchanged")
@@ -796,7 +796,7 @@ await check("open_design_layer reports a launch status for each case: inline, ho
 
 await check("get_selection returns the page's own words for what is selected", async () => {
   reports = {
-    3458: { updatedAt: 900, url: "http://localhost:3000/pricing", selected: 1, selection: "Selected in DesignLayer: button \"Start trial\"\n**Page:** /pricing\n\n### 1. button \"Start trial\"\n**Source:** src/Hero.tsx:42" },
+    3458: { updatedAt: 900, url: "http://localhost:3000/pricing", selected: 1, selection: "Selected in Dezzi: button \"Start trial\"\n**Page:** /pricing\n\n### 1. button \"Start trial\"\n**Source:** src/Hero.tsx:42" },
   }
   const result = await call("get_selection", {})
   assert.equal(result.isError, undefined)
@@ -815,7 +815,7 @@ await check("get_selection returns the page's own words for what is selected", a
 })
 
 await check("outside a panel, a selector is selected through the editor's own command route", async () => {
-  // open_design_layer's select needs the panel; select_element does not.
+  // open_dezzi's select needs the panel; select_element does not.
   reports = { 3458: { updatedAt: 900, url: "http://localhost:3000/pricing", path: "/pricing" } }
   const posted = []
   const outside = createMcpApp({
@@ -826,13 +826,13 @@ await check("outside a panel, a selector is selected through the editor's own co
       return { ok: true, status: 200, json: async () => ({ ok: true, id: "cmd-1", answered: true, result: { found: true, page: "/pricing" }, listening: true }) }
     },
   })
-  const opened = await outside.call("open_design_layer", { select: ".cta" }, { showsApps: false })
+  const opened = await outside.call("open_dezzi", { select: ".cta" }, { showsApps: false })
   assert.match(opened.content[0].text, /call select_element with it/)
   const result = await outside.call("select_element", { selector: ".cta" }, { showsApps: false })
   assert.equal(result.isError, undefined)
   assert.deepEqual(result.structuredContent, { ok: true, found: true, page: "/pricing" })
   assert.equal(posted.length, 1)
-  assert.equal(posted[0].url, "http://127.0.0.1:3458/__designlayer/host/commands", "the command went somewhere other than the chosen editor")
+  assert.equal(posted[0].url, "http://127.0.0.1:3458/__dezzi/host/commands", "the command went somewhere other than the chosen editor")
   assert.deepEqual(posted[0].body.command, { kind: "select", selector: ".cta" })
   reports = {}
 })
@@ -897,15 +897,15 @@ await check("the start screen's endpoint offers the panel, and points it at the 
   // "Stay on between apps": the screen hosts with no editor running.
   const stay = await fetch(new URL("api/mcp/stay", screen.url), {
     method: "POST",
-    headers: { "content-type": "application/json", "x-designlayer-token": screen.mcpToken },
+    headers: { "content-type": "application/json", "x-dezzi-token": screen.mcpToken },
     body: JSON.stringify({ on: true }),
   })
   assert.equal(stay.status, 200)
   const tools = (await hubRpc("tools/list")).tools.map((tool) => tool.name)
-  assert.ok(tools.includes("open_design_layer") && tools.includes("get_selection"), `the shared endpoint offers ${tools.join(", ")}`)
+  assert.ok(tools.includes("open_dezzi") && tools.includes("get_selection"), `the shared endpoint offers ${tools.join(", ")}`)
 
   // HOME is this suite's, so the registry it reads holds no editor.
-  const opened = await hubRpc("tools/call", { name: "open_design_layer", arguments: {} })
+  const opened = await hubRpc("tools/call", { name: "open_dezzi", arguments: {} })
   const ownUrl = `http://localhost:${new URL(screen.url).port}`
   assert.equal(opened.structuredContent.target, null)
   assert.equal(opened.structuredContent.directory.startScreen, ownUrl, "the panel is not told where the start screen is")
@@ -958,7 +958,7 @@ async function mount({
   answer = {},
   userActivation,
 } = {}) {
-  const html = await appViewDocument({ ticket, directory, version: "test", tool: "open_design_layer" })
+  const html = await appViewDocument({ ticket, directory, version: "test", tool: "open_dezzi" })
   const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://view.sandbox.example/" })
   const { window } = dom
   const toHost = []
@@ -1057,7 +1057,7 @@ await check("it starts with the handshake the spec asks for, and waits to be ans
   assert.equal(first.jsonrpc, "2.0")
   assert.equal(first.method, "ui/initialize")
   assert.equal(first.params.protocolVersion, "2026-01-26")
-  assert.deepEqual(first.params.appInfo, { name: "DesignLayer", version: "test" })
+  assert.deepEqual(first.params.appInfo, { name: "Dezzi", version: "test" })
   assert.deepEqual(first.params.appCapabilities.availableDisplayModes, ["inline", "fullscreen"])
   assert.equal(view.toHost[1].method, "ui/notifications/initialized", "a host sends nothing before this")
   assert.equal(view.toHost[1].id, undefined, "the initialized message is a notification")
@@ -1413,7 +1413,7 @@ await check("an app the host's policy will not frame is said plainly, with a way
   await tick(5)
   assert.deepEqual(view.block(), {
     title: "Reopen this panel to load pricing",
-    body: "It started after the panel opened. Close the panel, then open DesignLayer again.",
+    body: "It started after the panel opened. Close the panel, then open Dezzi again.",
     action: "Open in browser",
   })
   view.press()
@@ -1450,13 +1450,13 @@ await check("with no app open it shows the start screen, and with none to show i
   view.close()
 
   const card = await mount({ directory: empty, context: { containerDimensions: { maxHeight: 800 } } })
-  assert.deepEqual(card.block(), { title: "DesignLayer", body: "No app is open yet.", action: "Choose an app" })
+  assert.deepEqual(card.block(), { title: "Dezzi", body: "No app is open yet.", action: "Choose an app" })
   card.close()
 
   const nothing = await mount({ directory: { ...empty, startScreen: null } })
   assert.deepEqual(nothing.block(), {
-    title: "No app is open in DesignLayer",
-    body: "Start DesignLayer on an app, then open this panel again.",
+    title: "No app is open in Dezzi",
+    body: "Start Dezzi on an app, then open this panel again.",
     action: null,
   })
   nothing.close()
@@ -1485,7 +1485,7 @@ await check("a panel opened with no call asks the server what is running", async
   await tick(1650)
   const asks = view.sent("tools/call")
   assert.equal(asks.length, 1)
-  assert.deepEqual(asks[0].params, { name: "open_design_layer", arguments: {} })
+  assert.deepEqual(asks[0].params, { name: "open_dezzi", arguments: {} })
   view.close()
 })
 
@@ -1534,7 +1534,7 @@ await check("a host that refuses the handshake gets one clear block, and a way t
     answer: { "ui/initialize": () => (refuse ? { error: { code: -32600, message: "Unsupported protocol version" } } : HANDSHAKE) },
   })
   assert.deepEqual(view.block(), {
-    title: "DesignLayer couldn’t connect to this agent",
+    title: "Dezzi couldn’t connect to this agent",
     body: "The agent did not answer the panel.",
     action: "Try again",
   })
@@ -1556,7 +1556,7 @@ await check("a host that says nothing is given its time before the panel gives u
 })
 
 await check("opened outside any agent, it says what it is", async () => {
-  const html = await appViewDocument({ ticket: "t", directory: DIRECTORY, version: "test", tool: "open_design_layer" })
+  const html = await appViewDocument({ ticket: "t", directory: DIRECTORY, version: "test", tool: "open_dezzi" })
   const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true, url: "http://127.0.0.1:5747/" })
   await tick(20)
   const { document } = dom.window

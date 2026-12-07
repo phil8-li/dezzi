@@ -1,4 +1,4 @@
-# Contributing to DesignLayer
+# Contributing to Dezzi
 
 Thanks for being here. This is a visual editor for a running React or
 Angular dev server: it proxies your app, lets you select and edit an element,
@@ -14,8 +14,8 @@ By contributing you agree that your work is licensed under the
 
 - **Try it on your app** and file what broke. A real app we have not seen is
   the most useful test there is.
-- **Pick up a [`good first issue`](https://github.com/phil8-li/design-layer/labels/good%20first%20issue)**
-  or anything labeled [`help wanted`](https://github.com/phil8-li/design-layer/labels/help%20wanted).
+- **Pick up a [`good first issue`](https://github.com/phil8-li/dezzi/labels/good%20first%20issue)**
+  or anything labeled [`help wanted`](https://github.com/phil8-li/dezzi/labels/help%20wanted).
 - **Fix the docs.** If something in [docs/](docs/) took you a while to figure
   out, a clearer paragraph is a welcome PR.
 - **Propose a feature** in an issue before building something large, so we can
@@ -26,7 +26,7 @@ By contributing you agree that your work is licensed under the
 You need Node >= 20.19 and nothing else. There is no database, no service, and
 no account.
 
-That floor is the test harness's, not the tool's. DesignLayer itself
+That floor is the test harness's, not the tool's. Dezzi itself
 supports Node >= 20.9 and package.json says so; `jsdom`, which the suite runs
 the editor UI under, declares `^20.19.0 || ^22.13.0 || >=24.0.0` because it
 reaches a dependency that `require()`s an ES module. On Node 20.9 through
@@ -36,8 +36,8 @@ the suite runs on 20.19, 22 and 24, and a separate job builds and verifies the
 tool on 20.9.
 
 ```sh
-git clone https://github.com/phil8-li/design-layer.git
-cd design-layer
+git clone https://github.com/phil8-li/dezzi.git
+cd dezzi
 npm install
 ```
 
@@ -84,7 +84,7 @@ Two things follow from that:
 
 - **You are not expected to supply a host app.** If your change is green on a
   bare clone, it is green. CI runs exactly what you ran.
-- **Do not point `DESIGNLAYER_HOST` at some other app to "un-skip" them.**
+- **Do not point `DEZZI_HOST` at some other app to "un-skip" them.**
   The numbers those suites pin are one specific app's, so a different app fails
   them on asset counts rather than on any contract you broke. That is the
   known trade for having a real host in the net at all.
@@ -96,7 +96,7 @@ npm run test:standalone-next
 packs the package, installs it into a fresh config-free Next app, and checks
 the proxy and the vendor engine's write protocol in both the App and Pages
 Routers. It reads the Next and React versions from a host app, so it needs one
-(`DESIGNLAYER_HOST` or a sibling `host-app`). It is slower and it hits the
+(`DEZZI_HOST` or a sibling `host-app`). It is slower and it hits the
 network, so it is not part of `npm test`.
 
 ## Where things live
@@ -192,7 +192,7 @@ down fast.
 ## The landing page
 
 The marketing site lives in its own repository,
-[phil8-li/design-layer-landing-page](https://github.com/phil8-li/design-layer-landing-page).
+[phil8-li/dezzi-landing-page](https://github.com/phil8-li/dezzi-landing-page).
 It shares no code with the tool; open changes to it there.
 
 ## Security
@@ -203,6 +203,6 @@ access to your project by design — and how to report it privately.
 
 ## Questions
 
-Ask in [Discussions](https://github.com/phil8-li/design-layer/discussions), or
+Ask in [Discussions](https://github.com/phil8-li/dezzi/discussions), or
 open an issue. A question that took you an hour to answer is a documentation
 bug, and it is worth filing as one.

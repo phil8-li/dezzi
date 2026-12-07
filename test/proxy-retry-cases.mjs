@@ -8,7 +8,7 @@
  * gets its 502. The proxy here is wired the way the vendor wires its own
  * (`selfHandleResponse`, a 502 from the `error` event), over real sockets.
  *
- * Usage: node designlayer/test/proxy-retry-cases.mjs
+ * Usage: node dezzi/test/proxy-retry-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -149,13 +149,13 @@ await check("the launcher's patch reaches every proxy the vendor's http-proxy cr
   }
   patchProxyRetries(fake)
   const created = fake.createProxyServer({})
-  assert.equal(created.web.designlayerRetries, true)
-  assert.equal(fake.createServer({}).web.designlayerRetries, true)
+  assert.equal(created.web.dezziRetries, true)
+  assert.equal(fake.createServer({}).web.dezziRetries, true)
   const wrapped = fake.createProxyServer
   patchProxyRetries(fake)
   assert.equal(fake.createProxyServer, wrapped, "patched twice")
   assert.equal(withRetries(created), created)
-  assert.equal(created.web.designlayerRetries, true)
+  assert.equal(created.web.dezziRetries, true)
 })
 
 await check("a proxy built without an agent reuses upstream sockets; one with an agent keeps it", async () => {

@@ -1,5 +1,5 @@
 /**
- * Spacing-measurement cases for DesignLayer.
+ * Spacing-measurement cases for Dezzi.
  *
  * `canvas/measure` decides what Option/Alt-hover shows between the selection
  * and the hovered element. Its failures are all silent: a line drawn at the

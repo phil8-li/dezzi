@@ -70,10 +70,10 @@ const browser = await pw.chromium.launch()
 // Not realpath'd on purpose: on macOS the temp folder is reached through a
 // symlink (/var -> /private/var), which is how a terminal-started editor can
 // register a folder under another spelling than the start screen's key.
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-desk-shots-"))
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-desk-shots-"))
 process.env.HOME = HOME
 const PROJECTS = path.join(HOME, "Projects")
-const DESK_STATE = path.join(HOME, "Library", "Application Support", "DesignLayer")
+const DESK_STATE = path.join(HOME, "Library", "Application Support", "Dezzi")
 fs.mkdirSync(DESK_STATE, { recursive: true })
 
 function project(name) {

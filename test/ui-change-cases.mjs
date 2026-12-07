@@ -1,5 +1,5 @@
 /**
- * End-to-end UI-change cases for DesignLayer.
+ * End-to-end UI-change cases for Dezzi.
  *
  * Level 1 checks the CSS -> Tailwind translation in isolation. Levels 4 and 5
  * check a running editor's route guards and its engine socket's handshake
@@ -11,7 +11,7 @@
  * the vendor abandons 3456/3457 the moment either is busy, and a hardcoded port
  * turns every level below 1 into a silent skip.
  *
- * Usage: node designlayer/test/ui-change-cases.mjs [--offline] [--config <path>]
+ * Usage: node dezzi/test/ui-change-cases.mjs [--offline] [--config <path>]
  */
 
 import assert from "node:assert/strict"

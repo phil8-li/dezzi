@@ -5,13 +5,13 @@
  * Changes tab for the note the edit must become, and the host's source file to
  * prove the editor wrote nothing. The agent makes the change in code.
  *
- *   DESIGNLAYER_E2E_DEPS=/path/to/node_modules node tools/design-panel-e2e.mjs
+ *   DEZZI_E2E_DEPS=/path/to/node_modules node tools/design-panel-e2e.mjs
  *   ... --only radius     # one flow
  *   ... --headed          # watch it
  *   ... --keep            # leave the temp host app on disk
  *
  * Same harness shape as tools/board-e2e.mjs: a throwaway Vite + React host in
- * os.tmpdir() (node_modules borrowed by symlink from DESIGNLAYER_E2E_DEPS),
+ * os.tmpdir() (node_modules borrowed by symlink from DEZZI_E2E_DEPS),
  * Vite and `cli.mjs` on fresh free ports, so no running editor is touched. The
  * host ships a few hand-written utility rules so its starting classes lay out
  * the way Tailwind would.
@@ -31,13 +31,13 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".harness", "design-panel-e2e")
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
+const DEPS = process.env.DEZZI_E2E_DEPS
 
 const args = process.argv.slice(2)
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : null
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 const WAIT = 8000
 
 /* ---------- processes ---------- */
@@ -148,7 +148,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
   host: { tailwind: true },
 }
@@ -348,10 +348,10 @@ const FLOWS = [
 ]
 
 async function main() {
-  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DESIGNLAYER_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
+  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DEZZI_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
   fs.mkdirSync(SHOTS, { recursive: true })
   const ports = { app: await freePort(), proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-panel-e2e-"))
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-panel-e2e-"))
   writeHost(tmpDir, ports)
   const appFile = path.join(tmpDir, "src", "App.jsx")
   const original = fs.readFileSync(appFile, "utf8")
@@ -362,11 +362,11 @@ async function main() {
   await waitHttp(`http://127.0.0.1:${ports.app}/`, vite, "vite")
   const cli = run(process.execPath,
     [path.join(ROOT, "cli.mjs"), String(ports.app),
-      "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+      "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
       "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"],
     { cwd: tmpDir })
   const url = `http://127.0.0.1:${ports.proxy}/`
-  await waitHttp(url, cli, "designlayer proxy")
+  await waitHttp(url, cli, "dezzi proxy")
 
   browser = await chromium.launch({ headless: !headed })
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage()

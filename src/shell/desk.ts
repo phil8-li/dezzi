@@ -1,5 +1,5 @@
 /**
- * DesignLayer.app, from the chrome's side.
+ * Dezzi.app, from the chrome's side.
  *
  * The Mac app (desktop/mac) is one window of tabs, each an iframe of an editor
  * like this one, served by a "desk" on another loopback port. The same editor
@@ -25,7 +25,7 @@ import type { ThemeName } from "../core/tokens"
  * browser, always does); see `deskOrigin`. It is the fallback where that
  * property is missing.
  */
-export const DESK_FRAME_PREFIX = "designlayer-desk:"
+export const DESK_FRAME_PREFIX = "dezzi-desk:"
 
 /**
  * The `type` of the message the desk posts with a key typed on its tab strip.
@@ -35,7 +35,7 @@ export const DESK_FRAME_PREFIX = "designlayer-desk:"
  * itself, and `shell/way-back.ts` answers the editor's keys among them.
  * desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_KEY_MESSAGE = "designlayer-desk:key"
+export const DESK_KEY_MESSAGE = "dezzi-desk:key"
 
 /**
  * The `type` of the message the desk posts with this tab's name: the one the
@@ -44,7 +44,7 @@ export const DESK_KEY_MESSAGE = "designlayer-desk:key"
  * tab does (`followDeskName`). desktop/mac/shell-page.mjs spells the same
  * string.
  */
-export const DESK_NAME_MESSAGE = "designlayer-desk:name"
+export const DESK_NAME_MESSAGE = "dezzi-desk:name"
 
 /**
  * The `type` of the message the desk posts with its own scheme, "light" or
@@ -54,7 +54,7 @@ export const DESK_NAME_MESSAGE = "designlayer-desk:name"
  * toolbar follows it while the designer has not chosen a theme in a desk tab
  * (`deskTheme`). desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_THEME_MESSAGE = "designlayer-desk:theme"
+export const DESK_THEME_MESSAGE = "dezzi-desk:theme"
 
 /** The desk's scheme as it last said it; null outside the desk and before it speaks. */
 let deskScheme: ThemeName | null = null
@@ -81,7 +81,7 @@ export function resetDeskThemeForTest(): void {
  * `core/accent.ts` applies and stores it; the message can arrive before the
  * chrome is drawn. desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_ACCENT_MESSAGE = "designlayer-desk:accent"
+export const DESK_ACCENT_MESSAGE = "dezzi-desk:accent"
 
 let deskAccentValue: string | null = null
 const deskAccentListeners = new Set<() => void>()
@@ -111,7 +111,7 @@ export function resetDeskAccentForTest(): void {
  * reaches the page around it. desktop/mac/shell-page.mjs spells the same
  * string.
  */
-export const DESK_TAB_KEY_MESSAGE = "designlayer-desk:tab-key"
+export const DESK_TAB_KEY_MESSAGE = "dezzi-desk:tab-key"
 
 /**
  * Whether a press is one of the desk's tab keys. The shell matches the same
@@ -134,7 +134,7 @@ export function isDeskTabKey(event: KeyboardEvent): boolean {
  * frame knows what it shows; it says so on load and on every page change.
  * desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_SHOWING_MESSAGE = "designlayer-desk:showing"
+export const DESK_SHOWING_MESSAGE = "dezzi-desk:showing"
 
 /**
  * The `type` of the message this editor posts to ask the desk to show another
@@ -149,7 +149,7 @@ export const DESK_SHOWING_MESSAGE = "designlayer-desk:showing"
  * unsent edits it holds stay. desktop/mac/shell-page.mjs spells the same
  * string.
  */
-const DESK_GO_MESSAGE = "designlayer-desk:go"
+const DESK_GO_MESSAGE = "dezzi-desk:go"
 
 /**
  * The origins the desk can be on: the one the prelude names, and the same port
@@ -192,7 +192,7 @@ export function isDeskOrigin(origin: string): boolean {
  * this frame's parent is not the desk.
  *
  * The parent's origin decides, not the frame's name. Any page can frame an
- * editor and name the frame `designlayer-desk:x`, and a check on the name alone
+ * editor and name the frame `dezzi-desk:x`, and a check on the name alone
  * posted the app's name and the page path to whatever origin that page was on.
  * `ancestorOrigins` is set by the browser, so a page cannot forge it. Where it
  * is missing (not Chrome, which the app never is) the name is all there is, and

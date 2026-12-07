@@ -630,7 +630,7 @@ export function accentCss(): string {
       if (!earlier) seen.set(value, role)
     }
     return (
-      `:root${on} body > :not([data-designlayer]),\n:root${on},\n[data-designlayer]${on} {\n` +
+      `:root${on} body > :not([data-dezzi]),\n:root${on},\n[data-dezzi]${on} {\n` +
       `${Object.entries(roles).map(([role, value]) => `${customProperty("color", role)}:${value};`).join("")}\n}`
     )
   }

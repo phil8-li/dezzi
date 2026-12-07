@@ -56,7 +56,7 @@ const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.u
 const SHOTS = path.join(ROOT, ".harness", "clipboard-e2e")
 const SCENARIOS = ["tab", "desk", "desk-unfocused", "no-policy", "no-api"]
 const FRAMED = new Set(["desk", "desk-unfocused", "no-policy"])
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 const NOTE = "clipboard e2e note"
 const SENTINEL = "SENTINEL: nothing was copied"
 
@@ -133,8 +133,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 /** A private editor on free ports, so no editor already running is touched. */
 async function startEditor() {
   const ports = { proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-clipboard-e2e-"))
-  const config = path.join(tmpDir, "designlayer.config.mjs")
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-clipboard-e2e-"))
+  const config = path.join(tmpDir, "dezzi.config.mjs")
   fs.writeFileSync(config, `export default {
   projectRoot: ${JSON.stringify(path.resolve(projectRoot ?? "."))},
   app: { port: ${Number(appPort)}, open: false },
@@ -152,7 +152,7 @@ async function startEditor() {
   child.stderr.on("data", (chunk) => (child.log += chunk))
   children.push(child)
   const url = `http://127.0.0.1:${ports.proxy}/`
-  await waitHttp(url, child, "designlayer proxy")
+  await waitHttp(url, child, "dezzi proxy")
   return { url, mockWs: null }
 }
 
@@ -162,7 +162,7 @@ async function startParent() {
     const query = new URL(req.url, "http://parent").searchParams
     const src = query.get("src") ?? ""
     const policy = query.get("policy") === "none" ? "" : ' allow="clipboard-read; clipboard-write; fullscreen"'
-    const name = query.get("policy") === "none" ? "embedder" : "designlayer-desk:e2e"
+    const name = query.get("policy") === "none" ? "embedder" : "dezzi-desk:e2e"
     res.setHeader("content-type", "text/html; charset=utf-8")
     res.end(`<!doctype html><html><body style="margin:0;background:#1a1a1a">
 <div style="height:38px;display:flex;align-items:center;padding-left:8px">
@@ -232,7 +232,7 @@ const APP_POINTS = [[0.5, 0.5], [0.5, 0.3], [0.4, 0.6], [0.6, 0.4], [0.5, 0.15]]
  * label: an app's tabs are `[role=tab]` too, and a Material icon ligature such
  * as "code" makes a substring match land on the app instead.
  */
-const editorTab = (frame, label) => frame.locator("[data-designlayer] [role=tab]", { hasText: label }).first()
+const editorTab = (frame, label) => frame.locator("[data-dezzi] [role=tab]", { hasText: label }).first()
 
 async function clickApp(page, [fx, fy]) {
   const box = await page.locator(FRAMED_SCENARIO ? "#editor" : "body").boundingBox()
@@ -244,7 +244,7 @@ async function clickApp(page, [fx, fy]) {
 
 const toastsIn = (frame) =>
   frame.evaluate(() =>
-    [...(document.getElementById("designlayer-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map(
+    [...(document.getElementById("dezzi-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map(
       (toast) => toast.textContent.trim()
     )
   )
@@ -277,7 +277,7 @@ const SURFACES = {
     // The Classes section's path button, on the Design tab, for an element whose
     // source file resolved. Not every app resolves one at the probe points.
     await editorTab(frame, /^Design$/).click()
-    const button = frame.locator('[data-designlayer] button[title="Copy source path"]').first()
+    const button = frame.locator('[data-dezzi] button[title="Copy source path"]').first()
     for (const point of APP_POINTS) {
       await clickApp(page, point)
       if (await button.waitFor({ state: "attached", timeout: 2500 }).then(() => true, () => false)) break
@@ -303,7 +303,7 @@ const SURFACES = {
     return expected
   },
   async notes(frame, page) {
-    await frame.locator('[data-designlayer] button[aria-label="Notes"]').click()
+    await frame.locator('[data-dezzi] button[aria-label="Notes"]').click()
     const field = frame.locator('textarea[placeholder="What should change?"]')
     for (const point of APP_POINTS) {
       await clickApp(page, point)
@@ -355,7 +355,7 @@ async function appRendered(frame, timeout = 20000) {
     .waitForFunction(
       () =>
         [...document.body.querySelectorAll("*")].some((node) => {
-          if (node.closest("[data-designlayer]") || !node.textContent.trim()) return false
+          if (node.closest("[data-dezzi]") || !node.textContent.trim()) return false
           const box = node.getBoundingClientRect()
           return box.width > 40 && box.height > 12
         }),
@@ -388,14 +388,14 @@ async function runScenario(scenario, editor, parentUrl) {
     await page.goto(editor.url)
     frame = page.mainFrame()
   }
-  await frame.waitForSelector("[data-designlayer] button", { state: "attached", timeout: 60000 })
+  await frame.waitForSelector("[data-dezzi] button", { state: "attached", timeout: 60000 })
   await Promise.race([ready, sleep(8000)])
   if (!(await appRendered(frame))) {
     // A dev server under load can drop one module and leave the app blank.
     // That is the app's failure, not the clipboard's: reload once, then say so.
     await frame.evaluate(() => location.reload())
     await sleep(3000)
-    await frame.waitForSelector("[data-designlayer] button", { state: "attached", timeout: 60000 }).catch(() => {})
+    await frame.waitForSelector("[data-dezzi] button", { state: "attached", timeout: 60000 }).catch(() => {})
     if (!(await appRendered(frame))) {
       console.log(`  FAIL ${scenario.padEnd(15)} the app never rendered in this scenario, so no Copy could be tried`)
       await context.close()

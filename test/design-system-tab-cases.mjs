@@ -104,7 +104,7 @@
  * exercise the SHAPES the real ones have without being anybody's real design
  * system.
  *
- * Usage: node designlayer/test/design-system-tab-cases.mjs
+ * Usage: node dezzi/test/design-system-tab-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -130,9 +130,9 @@ async function check(name, fn) {
 
 // ── The world the bundle loads into ────────────────────────────────────────
 
-const API = "/__designlayer"
+const API = "/__dezzi"
 
-globalThis.__DESIGNLAYER_CONFIG__ = {
+globalThis.__DEZZI_CONFIG__ = {
   apiBase: API,
   designSystem: {
     name: "Host",
@@ -550,7 +550,7 @@ async function serve(input, init = {}) {
           ok: false,
           status: 404,
           json: async () => ({
-            message: "No designlayer route for POST /__designlayer/libraries/auth/signin",
+            message: "No dezzi route for POST /__dezzi/libraries/auth/signin",
           }),
         }
       }
@@ -730,7 +730,7 @@ async function settle(turns = 6) {
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -2158,16 +2158,16 @@ await check("a server too old to know the route says so where it can be read", a
   assert.ok(visible(said), "the route is missing and the dialog says nothing a designer can see")
   assert.match(
     said.textContent,
-    /Restart designlayer/,
+    /Restart dezzi/,
     `the stale-server sentence was lost on the way: ${said.textContent}`
   )
   assert.doesNotMatch(
     said.textContent,
-    /No designlayer route/,
+    /No dezzi route/,
     "the router's own words about its routing table reached a designer"
   )
   assert.ok(
-    toasts.some(([message]) => /Restart designlayer/.test(message)),
+    toasts.some(([message]) => /Restart dezzi/.test(message)),
     `news about the whole process died with the dialog: ${JSON.stringify(toasts)}`
   )
   assert.ok(visible(one("signin-open")), "the offer did not come back after an instant failure")

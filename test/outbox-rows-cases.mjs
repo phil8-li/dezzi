@@ -11,7 +11,7 @@
  * the bytes Copy writes are the brief for the rows on screen.
  * `annotation-cases.mjs` owns the stores and the brief underneath them.
  *
- * Usage: node designlayer/test/outbox-rows-cases.mjs
+ * Usage: node dezzi/test/outbox-rows-cases.mjs
  */
 import assert from "node:assert/strict"
 import { JSDOM } from "jsdom"
@@ -204,7 +204,7 @@ function begin() {
  */
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

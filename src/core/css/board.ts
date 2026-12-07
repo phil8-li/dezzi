@@ -277,7 +277,7 @@ export const boardCss = `
   background: ${t.color.bg};
   box-shadow: ${t.shadow.popover};
 }
-:root.designlayer-chrome-hidden .de-board-zoom { right: ${CLEAR_OF_LAUNCHER}px; }
+:root.dezzi-chrome-hidden .de-board-zoom { right: ${CLEAR_OF_LAUNCHER}px; }
 .de-board-zoom button {
   appearance: none;
   display: inline-flex;
@@ -326,8 +326,8 @@ html.de-vt::view-transition-group(dl-chrome) { animation: none; }
  * (\`core/top-layer.ts\`); the box itself takes no name, or the whole chrome
  * would travel as one picture.
  */
-html.de-vt body > [data-designlayer]:not(.de-root):not(.de-board):not(.de-top-layer),
-html.de-vt .de-top-layer > [data-designlayer]:not(.de-root):not(.de-board) {
+html.de-vt body > [data-dezzi]:not(.de-root):not(.de-board):not(.de-top-layer),
+html.de-vt .de-top-layer > [data-dezzi]:not(.de-root):not(.de-board) {
   view-transition-name: match-element;
   view-transition-class: dl-ui;
 }

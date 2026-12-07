@@ -91,7 +91,7 @@ const page = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DesignLayer icons — before and after</title>
+<title>Dezzi icons — before and after</title>
 <style>
   :root {
     color-scheme: dark;

@@ -88,7 +88,7 @@ jobs:
 
       - run: node desktop/mac/install.mjs --status
 
-      - run: DESIGNLAYER_VERIFY_SHOT=$RUNNER_TEMP/electron-window.png node desktop/mac/install.mjs --verify-window
+      - run: DEZZI_VERIFY_SHOT=$RUNNER_TEMP/electron-window.png node desktop/mac/install.mjs --verify-window
 
       # One more window, the way the desk opens it: a second run of the app's
       # binary hands --window=<url> to the one running.
@@ -115,7 +115,7 @@ jobs:
           path: |
             ${{ runner.temp }}/electron-window.png
             ${{ runner.temp }}/screen.png
-            ~/Library/Logs/DesignLayer/*.log
+            ~/Library/Logs/Dezzi/*.log
           if-no-files-found: ignore
 
       - run: node desktop/mac/install.mjs --uninstall --yes

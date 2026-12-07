@@ -1,5 +1,5 @@
 /**
- * The loopback guard every DesignLayer server applies: the editor's routes,
+ * The loopback guard every Dezzi server applies: the editor's routes,
  * the MCP endpoint, the start screen and the Mac app's desk.
  *
  * Three copies of it used to exist (here in `server/`, in

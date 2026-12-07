@@ -7,7 +7,7 @@
  * it always did. The avatar's tones go on `<html>` for every accent, the
  * default included, so an avatar drawn anywhere in the chrome has its colors.
  *
- * Stored machine-wide, not per app: `designlayer.appearance` is in the
+ * Stored machine-wide, not per app: `dezzi.appearance` is in the
  * machine copy (`SYNCED_PREFIXES` in `app-scope.ts`), so an editor on any
  * origin, and the start screen that writes it, agree after a boot. Two live
  * updates on top of that: the desk tells its frames when the choice changes
@@ -20,7 +20,7 @@ import { readStored, writeStored } from "./app-scope"
 import { deskAccent, onDeskAccentChange } from "../shell/desk"
 
 /** The stored value: `JSON.stringify({ accent })`. The start screen writes the same key. */
-export const APPEARANCE_KEY = "designlayer.appearance"
+export const APPEARANCE_KEY = "dezzi.appearance"
 
 let applied: AccentId | null = null
 const listeners = new Set<(accent: AccentId) => void>()

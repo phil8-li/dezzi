@@ -137,7 +137,7 @@ const editor = await import(
 )
 
 const { tokens } = editor
-const STORAGE_KEY = "designlayer:panel-widths"
+const STORAGE_KEY = "dezzi:panel-widths"
 
 let failures = 0
 async function check(name, run) {
@@ -589,7 +589,7 @@ await check("hiding the chrome takes the seams away with the panels", async () =
   // once, back only when the panel it resizes has landed.
   assert.match(
     editor.shellCss,
-    /html\.designlayer-chrome-hidden \.de-separator \{\s*visibility: hidden;\s*transition: none;\s*\}/,
+    /html\.dezzi-chrome-hidden \.de-separator \{\s*visibility: hidden;\s*transition: none;\s*\}/,
     "a seam must leave at once, not after the panel's slide"
   )
   assert.match(

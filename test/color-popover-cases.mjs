@@ -65,7 +65,7 @@ const DEMO = {
 
 /** One module instance per catalog: `core/config.ts` reads the config once at load. */
 async function load(fixture, designSystem) {
-  globalThis.__DESIGNLAYER_CONFIG__ = designSystem ? { apiBase: "/__designlayer", designSystem } : undefined
+  globalThis.__DEZZI_CONFIG__ = designSystem ? { apiBase: "/__dezzi", designSystem } : undefined
   const { build } = await import("esbuild")
   const bundled = await build({
     stdin: {
@@ -639,14 +639,14 @@ await check("Tab stays inside the popover", async () => {
 })
 
 await check("the grid is remembered", async () => {
-  window.localStorage.removeItem("designlayer:color-token-view")
+  window.localStorage.removeItem("dezzi:color-token-view")
   const view = mount(stocked, "fillSection", `<div style="background-color:#2f56c4"></div>`)
   click(well(view.node))
   const toggle = popover().querySelector('[aria-label="Show as grid"]')
   click(toggle)
   assert.equal(popover().querySelector(".de-token-list").getAttribute("data-de-view"), "grid")
   assert.equal(toggle.getAttribute("aria-pressed"), "true")
-  assert.equal(window.localStorage.getItem("designlayer:color-token-view"), "grid")
+  assert.equal(window.localStorage.getItem("dezzi:color-token-view"), "grid")
   await closeAll()
   const again = mount(stocked, "fillSection", `<div style="background-color:#2f56c4"></div>`)
   click(again.node.querySelector('[data-de-field="design-system.fill-color"]'))
@@ -657,11 +657,11 @@ await check("the grid is remembered", async () => {
   const at = rows.findIndex((row) => row.getAttribute("data-active") === "true")
   key(popover().querySelector(".de-token-search-input"), "ArrowRight")
   assert.equal(rows.findIndex((row) => row.getAttribute("data-active") === "true"), (at + 1) % rows.length)
-  window.localStorage.removeItem("designlayer:color-token-view")
+  window.localStorage.removeItem("dezzi:color-token-view")
 })
 
 await check("grid arrows go to the nearest swatch on the next row, and the swatch says its name", async () => {
-  window.localStorage.setItem("designlayer:color-token-view", "grid")
+  window.localStorage.setItem("dezzi:color-token-view", "grid")
   try {
     const view = mount(stocked, "fillSection", `<div style="background-color:#2f56c4"></div>`)
     click(view.node.querySelector('[data-de-field="design-system.fill-color"]'))
@@ -685,7 +685,7 @@ await check("grid arrows go to the nearest swatch on the next row, and the swatc
       "the swatch the arrows landed on did not say its name"
     )
   } finally {
-    window.localStorage.removeItem("designlayer:color-token-view")
+    window.localStorage.removeItem("dezzi:color-token-view")
   }
 })
 

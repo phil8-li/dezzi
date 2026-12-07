@@ -195,7 +195,7 @@ const primary = () => tab.node.querySelector(".de-ann-ctas .de-button--primary")
 async function send() {
   tab.update()
   await settle()
-  await ui.handOver({ apiBase: "/__designlayer", toast: (message, kind) => toasts.push([message, kind]) })
+  await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
   await settle()
 }
 
@@ -283,7 +283,7 @@ await check("unknown is terminal: the row keeps saying Sent, and its tooltip say
   assert.equal(asked.length, 1, "the page kept asking about an id the endpoint does not know")
   tab.update()
   assert.deepEqual(words(), ["Sent"])
-  assert.match(rows()[0].querySelector(".de-ann-item-line").title, /The result is not known because DesignLayer restarted\./)
+  assert.match(rows()[0].querySelector(".de-ann-item-line").title, /The result is not known because Dezzi restarted\./)
 })
 
 // Review finding M7: an away queue is not a forgotten id.
@@ -341,7 +341,7 @@ await check("an answer for an older request never overwrites a newer one", async
   const held = []
   changesRoute = (ids) => new Promise((resolve) => held.push({ ids, resolve }))
   ;["Raced", "Also raced"].forEach((comment) => pin(comment))
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   stored.forEach((note, index) => Object.assign(note, { sentAt: "2026-11-25T00:00:00Z", sentIn: `chg-${index + 1}`, sentAs: 1 }))
   window.localStorage.setItem(key, JSON.stringify(stored))
@@ -369,14 +369,14 @@ await check("each state reads as its word after the disc, and nothing for an uns
   reset()
   // Built directly: five notes, four of them stamped into a change each.
   ;["unsent", "sent", "working", "done", "rejected"].forEach((comment) => pin(comment))
-  const stored = JSON.parse(window.localStorage.getItem(Object.keys(window.localStorage).find((key) => key.startsWith("designlayer.annotations."))))
+  const stored = JSON.parse(window.localStorage.getItem(Object.keys(window.localStorage).find((key) => key.startsWith("dezzi.annotations."))))
   stored.forEach((note, index) => {
     if (!index) return
     note.sentAt = "2026-11-25T00:00:00Z"
     note.sentIn = `chg-${note.comment}`
     note.sentAs = 1
   })
-  window.localStorage.setItem(Object.keys(window.localStorage).find((key) => key.startsWith("designlayer.annotations.")), JSON.stringify(stored))
+  window.localStorage.setItem(Object.keys(window.localStorage).find((key) => key.startsWith("dezzi.annotations.")), JSON.stringify(stored))
   ui.resetAnnotationsForTest()
   for (const state of ["working", "done"]) ui.setChangeStateForTest({ id: `chg-${state}`, state, summary: state === "done" ? "Raised the card padding." : null })
   ui.setChangeStateForTest({ id: "chg-rejected", state: "rejected", summary: "No token matches 20px; left as is." })
@@ -396,7 +396,7 @@ await check("an item with its own result takes it; one without takes the change'
   reset()
   window.localStorage.clear()
   ;["four", "five"].forEach((comment) => pin(comment))
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   stored.forEach((note, index) => Object.assign(note, { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-mixed", sentAs: index + 4 }))
   window.localStorage.setItem(key, JSON.stringify(stored))
@@ -416,7 +416,7 @@ await check("an item with its own result takes it; one without takes the change'
 function sentPair(changeId) {
   window.localStorage.clear()
   ;["Tighter gap", "Bigger title"].forEach((comment) => pin(comment))
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   stored.forEach((note, index) => Object.assign(note, { sentAt: "2026-11-25T00:00:00Z", sentIn: changeId, sentAs: index + 1 }))
   window.localStorage.setItem(key, JSON.stringify(stored))
@@ -447,7 +447,7 @@ await check("a summary with no per-item note stays in the tooltip, even when thi
   reset()
   window.localStorage.clear()
   pin("Tighter gap")
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   // Item 3 of a send whose other items were on other pages.
   Object.assign(stored[0], { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-pages", sentAs: 3 })
@@ -465,7 +465,7 @@ await check("a Done row of a send that carried this item alone shows the summary
   reset()
   window.localStorage.clear()
   pin("Tighter gap")
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   Object.assign(stored[0], { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-alone", sentAs: 1 })
   window.localStorage.setItem(key, JSON.stringify(stored))
@@ -524,7 +524,7 @@ await check("rejected: the error kind; mixed: the counts in the rows' own words"
   reset()
   window.localStorage.clear()
   ;["a", "b", "c"].forEach((comment) => pin(comment))
-  const key = Object.keys(window.localStorage).find((name) => name.startsWith("designlayer.annotations."))
+  const key = Object.keys(window.localStorage).find((name) => name.startsWith("dezzi.annotations."))
   const stored = JSON.parse(window.localStorage.getItem(key))
   stored.forEach((note, index) => Object.assign(note, { sentAt: "2026-11-25T00:00:00Z", sentIn: "chg-x", sentAs: index + 1 }))
   window.localStorage.setItem(key, JSON.stringify(stored))

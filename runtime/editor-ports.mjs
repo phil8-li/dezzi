@@ -72,7 +72,7 @@ function readAll() {
  * Remembers `pair` for one app. The file is read again here rather than
  * reused from the start of `allocatePorts`: the port probes in between take
  * milliseconds, and a second supervisor (the desk's start screen beside a
- * terminal `designlayer`) writing in that time would otherwise lose its pair to
+ * terminal `dezzi`) writing in that time would otherwise lose its pair to
  * this write. Read, change one key, rename: the window is this function.
  */
 function remember(key, rawKey, pair) {

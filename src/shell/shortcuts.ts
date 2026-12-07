@@ -36,7 +36,7 @@
  *
  * ## Hold Space to use the app
  *
- * Figma's hand key, and DesignLayer's own pan key in canvas view. On the live
+ * Figma's hand key, and Dezzi's own pan key in canvas view. On the live
  * page in Inspect or Notes, a held Space lends the pointer to the app
  * (Interactive) and the release gives it back, so trying a menu or a hover
  * costs no H-then-V round trip, and V's reopening of the Design tab with it.
@@ -99,7 +99,7 @@ import type { EditorContext } from "../core/context"
 const restoreDisplay = new WeakMap<Element, string>()
 
 /** Another surface asking for a send (no detail): a toast's **Send**, a menu. */
-const SEND_REQUEST_EVENT = "designlayer:send-request"
+const SEND_REQUEST_EVENT = "dezzi:send-request"
 
 export function installShortcuts(context: EditorContext): void {
   const resolver = getResolver(context.bridge)
@@ -280,7 +280,7 @@ export function installShortcuts(context: EditorContext): void {
   /*
    * ⌘↵ does what Send to agent does, from anywhere a key reaches this
    * listener, through the same owner (`requestSend` in annotations/handover).
-   * Another surface asks for the same send with `designlayer:send-request` on
+   * Another surface asks for the same send with `dezzi:send-request` on
    * `window` (a toast's **Send**), so it carries the same refusals and words;
    * the event is dispatched inside that click, which keeps the clipboard's
    * activation for a send to the queue.

@@ -1,7 +1,7 @@
 /**
  * The ticket an agent's panel shows an editor before the editor talks to it.
  *
- * DesignLayer is an MCP App (`server/mcp-app.mjs`): a coding agent reads one
+ * Dezzi is an MCP App (`server/mcp-app.mjs`): a coding agent reads one
  * HTML document from the MCP endpoint and renders it beside its chat, and that
  * document frames a running editor. The editor then hands the frame around it
  * two things worth guarding — the designer's brief, on its way into the chat,
@@ -22,7 +22,7 @@
  * issued tickets would live in one of them and need a relay to the other on
  * every panel load, and it would be gone after a restart while a host that
  * cached the document still held a ticket from it. A signature over a secret
- * both can read needs neither: any DesignLayer process on this machine can
+ * both can read needs neither: any Dezzi process on this machine can
  * check any ticket, and one minted before a restart is still good.
  *
  * The secret is one small file in this machine's state folder, readable only
@@ -109,7 +109,7 @@ export function mintTicket({ now = Date.now(), ttlMs = TICKET_TTL_MS } = {}) {
   return `${body}.${sign(key, body)}`
 }
 
-/** Whether `ticket` is one this machine's DesignLayer minted and it has not expired. */
+/** Whether `ticket` is one this machine's Dezzi minted and it has not expired. */
 export function verifyTicket(ticket, { now = Date.now() } = {}) {
   if (typeof ticket !== "string" || ticket.length > 200) return false
   const parts = ticket.split(".")

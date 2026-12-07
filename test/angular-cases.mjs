@@ -9,7 +9,7 @@
  * that matches two elements. An ambiguous match locates nothing rather than
  * guessing, and that refusal is a case, not an omission.
  *
- * Usage: node designlayer/test/angular-cases.mjs
+ * Usage: node dezzi/test/angular-cases.mjs
  */
 
 import assert from "node:assert/strict"

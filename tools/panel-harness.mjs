@@ -176,7 +176,7 @@ async function bundleScene() {
     entryPoints: [path.join(ROOT, "tools", "panel-harness-scene.js")],
     bundle: true,
     format: "iife",
-    globalName: "DesignLayerHarness",
+    globalName: "DezziHarness",
     platform: "browser",
     target: ["chrome110"],
     tsconfig: path.join(ROOT, "tsconfig.json"),
@@ -196,7 +196,7 @@ function pageHtml(sceneCode) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>designlayer — inspector Design tab</title>
+<title>dezzi — inspector Design tab</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; }
   body { background: #f6f7f9; }
@@ -210,8 +210,8 @@ function pageHtml(sceneCode) {
   // the size of a library that carries a full default palette.
   var stock = new URLSearchParams(location.search).get("tokens");
   if (stock === "demo" || stock === "palette") {
-    window.__DESIGNLAYER_CONFIG__ = {
-      apiBase: "/__designlayer",
+    window.__DEZZI_CONFIG__ = {
+      apiBase: "/__dezzi",
       host: { framework: "react", tailwind: true },
       designSystem: {
         name: "Harness System",
@@ -243,7 +243,7 @@ function pageHtml(sceneCode) {
         [500, 0.62, 0.18], [600, 0.54, 0.17], [700, 0.46, 0.15], [800, 0.38, 0.12], [900, 0.3, 0.09]];
       families.forEach(function (family) {
         steps.forEach(function (step) {
-          window.__DESIGNLAYER_CONFIG__.designSystem.colors.push({
+          window.__DEZZI_CONFIG__.designSystem.colors.push({
             id: "color:" + family[0].toLowerCase() + "-" + step[0], name: family[0] + "/" + step[0], category: "color",
             values: { default: "oklch(" + step[1] + " " + Math.round(step[2] * family[2] * 1000) / 1000 + " " + family[1] + ")" },
           });
@@ -258,11 +258,11 @@ function pageHtml(sceneCode) {
   // own and not only under Playwright.
   var requested = new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark";
   var params = new URLSearchParams(location.search);
-  var harness = DesignLayerHarness.mount({ theme: requested, select: params.get("select") || undefined, scene: params.get("scene") || undefined });
+  var harness = DezziHarness.mount({ theme: requested, select: params.get("select") || undefined, scene: params.get("scene") || undefined });
   if (params.get("accent")) harness.applyAccent(params.get("accent"));
   window.__panelHarness = {
     handle: harness,
-    measure: function () { return DesignLayerHarness.measure(harness.panel); },
+    measure: function () { return DezziHarness.measure(harness.panel); },
   };
   // The inspector renders on a rAF after the selection lands, so the flag the
   // driver waits on is set a frame later — not when mount() returns.

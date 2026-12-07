@@ -306,7 +306,7 @@ const START_CASES = [
     title: "The editor died on the way up",
     apps: THREE_APPS,
     stopped:
-      "The editor for @acme/design-system-playground stopped with code 1. Its output is in the terminal running designlayer. Pick an app below to try again.",
+      "The editor for @acme/design-system-playground stopped with code 1. Its output is in the terminal running dezzi. Pick an app below to try again.",
   },
   {
     id: "state-waiting",
@@ -617,7 +617,7 @@ const CHOOSER_CASES = [
     note: "A 200 carrying an `error` string — the contract's way of saying “I cannot look right now”.",
     appName: "shop-web",
     appsError:
-      "The editor's app scanner could not run: lsof was refused by the operating system, so the project folder behind each running dev server could not be resolved. Run designlayer from the project folder instead.",
+      "The editor's app scanner could not run: lsof was refused by the operating system, so the project folder behind each running dev server could not be resolved. Run dezzi from the project folder instead.",
     open: true,
   },
   {
@@ -659,7 +659,7 @@ const CHOOSER_CASES = [
     chooserUrl: CHOOSER_URL,
     apps: [MENU_THREE[1]],
     switchFail:
-      "That app is already being edited by another designlayer on this machine. Close that editor first, or pick a different app.",
+      "That app is already being edited by another dezzi on this machine. Close that editor first, or pick a different app.",
     open: true,
     press: ".de-app-menu-row",
   },
@@ -701,14 +701,14 @@ const CHOOSER_CASES = [
  * `setContent` rather than from `evaluate`.
  *
  * `src/core/config.ts` calls `read()` at module scope, so
- * `window.__DESIGNLAYER_CONFIG__` has to exist before the bundle's first line
+ * `window.__DEZZI_CONFIG__` has to exist before the bundle's first line
  * runs — and the app NAME is the string the whole trigger axis varies. A
  * classic `<script>` in the head is ordered before `addScriptTag`, so this is
  * the same ordering trick the start screen's stub uses.
  */
 function chooserConfig(spec) {
   return JSON.stringify({
-    apiBase: "http://127.0.0.1:3456/__designlayer",
+    apiBase: "http://127.0.0.1:3456/__dezzi",
     chooserUrl: spec.chooserUrl ?? null,
     app: { url: "http://127.0.0.1:3000", name: spec.appName ?? null },
   })
@@ -863,7 +863,7 @@ async function shootChooser(browser, js, spec) {
   page.on("pageerror", (error) => problems.push(String(error).slice(0, 220)))
   await page.setContent(
     `<!doctype html><html><head><meta charset="utf-8">
-     <script>window.__DESIGNLAYER_CONFIG__ = ${chooserConfig(spec)}</script>
+     <script>window.__DEZZI_CONFIG__ = ${chooserConfig(spec)}</script>
      <style>html,body{margin:0;height:100%}
        body{display:flex;align-items:flex-start;background:#1b1b1b}</style>
      </head><body></body></html>`,
@@ -964,7 +964,7 @@ const NOTES = {
   "state-waiting-lost":
     "The failure replaces the tip in the same muted grey, under a heading that still reads “Starting your app…” with the dot still pulsing — two contradictory statements, and the quieter one is the true one.",
   "menu-zero":
-    "The backticks around `designlayer` are rendered as literal characters, and the start-screen address in the sentence is plain text rather than a link.",
+    "The backticks around `dezzi` are rendered as literal characters, and the start-screen address in the sentence is plain text rather than a link.",
   "menu-three":
     "The third row prints `http://127.0.0.1:5173` as its name and the same address again on the line below it. The trailing note renders its backticks literally too.",
   "menu-long":
@@ -1061,7 +1061,7 @@ const FINDINGS = [
   ],
   [
     "Chooser · three sentences containing backticks",
-    "The backticks around `designlayer` render as literal characters, and the start-screen address beside them is plain text rather than a link",
+    "The backticks around `dezzi` render as literal characters, and the start-screen address beside them is plain text rather than a link",
     "better-writing",
   ],
   [
@@ -1120,7 +1120,7 @@ function buildPage(groups, meta) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>designlayer — the start screen and the app chooser, under stress</title>
+<title>dezzi — the start screen and the app chooser, under stress</title>
 <style>
   :root { color-scheme: dark; --ink:#f2f2f2; --dim:rgba(255,255,255,0.62); --line:rgba(255,255,255,0.14); --warn:#ff8a65; }
   * { box-sizing: border-box; }

@@ -178,7 +178,7 @@ const settle = () => new Promise((resolve) => setTimeout(() => setTimeout(resolv
 const box = () => document.querySelector(".de-top-layer")
 const byId = (id) => document.getElementById(id)
 /** Chrome roots straight on `<body>`, in order. */
-const onBody = () => [...document.body.children].filter((node) => node.hasAttribute("data-designlayer"))
+const onBody = () => [...document.body.children].filter((node) => node.hasAttribute("data-dezzi"))
 
 let shell = editor.mountShell()
 // Two more roots mounted on <body> at install, as the board and the app

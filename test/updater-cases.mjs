@@ -1,5 +1,5 @@
 /**
- * The updater: how a copy of DesignLayer finds out it is behind main, and how
+ * The updater: how a copy of Dezzi finds out it is behind main, and how
  * it brings itself up to date without breaking the copy that runs.
  *
  * Every case runs offline. The git cases use a real git: a bare repo in a temp
@@ -43,7 +43,7 @@ async function check(name, fn) {
   }
 }
 
-const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "designlayer-updater-"))
+const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "dezzi-updater-"))
 const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", ...args], {
     cwd,
@@ -51,9 +51,9 @@ const git = (cwd, ...args) =>
     stdio: ["ignore", "pipe", "pipe"],
   }).trim()
 
-const MANIFEST = { name: "designlayer", version: "0.1.0", repository: { type: "git", url: "git+https://github.com/example/design-layer.git" } }
+const MANIFEST = { name: "dezzi", version: "0.1.0", repository: { type: "git", url: "git+https://github.com/example/dezzi.git" } }
 // Stands in for the real build: it writes the file the update checks for.
-const BUILD = `import fs from "node:fs"\nif (fs.existsSync("break-build")) process.exit(3)\nfs.mkdirSync("dist", { recursive: true })\nfs.writeFileSync("dist/designlayer.js", "built " + fs.readFileSync("VERSION", "utf8"))\n`
+const BUILD = `import fs from "node:fs"\nif (fs.existsSync("break-build")) process.exit(3)\nfs.mkdirSync("dist", { recursive: true })\nfs.writeFileSync("dist/dezzi.js", "built " + fs.readFileSync("VERSION", "utf8"))\n`
 
 let counter = 0
 /** A "GitHub" bare repo with one commit on main, and a clone of it: the install. */
@@ -86,9 +86,9 @@ function publish(upstream, version, subject) {
 await check("the repo comes from package.json, on main", () => {
   assert.deepEqual(repoOf(path.resolve(import.meta.dirname, "..")), {
     owner: "phil8-li",
-    name: "design-layer",
+    name: "dezzi",
     branch: "main",
-    web: "https://github.com/phil8-li/design-layer",
+    web: "https://github.com/phil8-li/dezzi",
   })
 })
 
@@ -121,7 +121,7 @@ await check("a clone behind main sees the new commits, then fast-forwards and bu
   assert.equal(done.state, "updated", done.error)
   assert.equal(done.updatedTo, tip.slice(0, 7))
   assert.equal(currentCommit(install), tip)
-  assert.equal(fs.readFileSync(path.join(install, "dist", "designlayer.js"), "utf8"), "built 3")
+  assert.equal(fs.readFileSync(path.join(install, "dist", "dezzi.js"), "utf8"), "built 3")
   assert.ok(seen.includes("Building the editor"), `progress was reported: ${seen.join(", ")}`)
   // A finished update holds until the restart: a later check cannot hide it.
   assert.equal((await updater.check()).state, "updated")
@@ -189,7 +189,7 @@ const NEW = "b".repeat(40)
 
 /** A source tree with every payload file, packed the way codeload packs one. */
 function archiveOf(version) {
-  const top = path.join(TMP, `archive-${++counter}`, `design-layer-${NEW}`)
+  const top = path.join(TMP, `archive-${++counter}`, `dezzi-${NEW}`)
   for (const file of PAYLOAD_FILES) {
     fs.mkdirSync(path.dirname(path.join(top, file)), { recursive: true })
     fs.writeFileSync(path.join(top, file), file === "package.json" ? JSON.stringify({ ...MANIFEST, version }) : version)
@@ -219,7 +219,7 @@ const github = (routes) => async (url) => {
   const body = routes[url]
   return body ? { ok: true, status: 200, json: async () => body } : { ok: false, status: 404, json: async () => ({}) }
 }
-const COMPARE = `https://api.github.com/repos/example/design-layer/compare/${OLD}...main`
+const COMPARE = `https://api.github.com/repos/example/dezzi/compare/${OLD}...main`
 const compareBody = {
   ahead_by: 2,
   commits: [
@@ -232,7 +232,7 @@ const fakeRun = (calls, { verify = 0 } = {}) => async (cmd, args, options) => {
   calls.push([path.basename(cmd), ...args].join(" "))
   if (path.basename(cmd) === "npm") {
     fs.mkdirSync(path.join(options.cwd, "dist"), { recursive: true })
-    fs.writeFileSync(path.join(options.cwd, "dist", "designlayer.js"), "built")
+    fs.writeFileSync(path.join(options.cwd, "dist", "dezzi.js"), "built")
     return { code: 0, stdout: "", stderr: "" }
   }
   if (args[0] === "cli.mjs") return { code: verify, stdout: "", stderr: verify ? "patch anchor missing" : "" }
@@ -254,7 +254,7 @@ await check("the download compares its stamp with main on GitHub", async () => {
 await check("a stamp GitHub does not know is compared with main's tip", async () => {
   const root = packageInstall()
   const tip = { sha: NEW, commit: { message: "Tip", committer: { date: "2026-03-01T00:00:00Z" } } }
-  const status = await createUpdater({ root, fetch: github({ "https://api.github.com/repos/example/design-layer/commits/main": tip }) }).check()
+  const status = await createUpdater({ root, fetch: github({ "https://api.github.com/repos/example/dezzi/commits/main": tip }) }).check()
   assert.equal(status.state, "available")
   assert.equal(status.behind, null)
 })
@@ -275,7 +275,7 @@ await check("the download is replaced by the new payload only after it installs 
   })
   const status = await updater.apply()
   assert.equal(status.state, "updated", status.error)
-  assert.equal(asked, `https://codeload.github.com/example/design-layer/tar.gz/${NEW}`)
+  assert.equal(asked, `https://codeload.github.com/example/dezzi/tar.gz/${NEW}`)
   assert.ok(calls.some((c) => c.startsWith("npm ci --omit=dev")), calls.join("\n"))
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, SOURCE_STAMP), "utf8")).commit, NEW)
   assert.equal(fs.readFileSync(path.join(root, "runtime", "file.mjs"), "utf8"), "2")
@@ -383,7 +383,7 @@ await check("apply with nothing new on main ends up to date, not updating", asyn
 })
 
 // U4 and R1: "updated" had no way out, so a restart that never came read
-// "Restarting DesignLayer" forever.
+// "Restarting Dezzi" forever.
 await check("a restart that fails leaves updated for a sentence, and the next press restarts again", async () => {
   const { root, run, calls } = fakeClone()
   const updater = createUpdater({ root, run })
@@ -394,7 +394,7 @@ await check("a restart that fails leaves updated for a sentence, and the next pr
   const failedRestart = updater.status()
   assert.equal(failedRestart.state, "error")
   assert.equal(failedRestart.failed, "update")
-  assert.match(failedRestart.error, /^DesignLayer updated, but could not restart\. EACCES/)
+  assert.match(failedRestart.error, /^Dezzi updated, but could not restart\. EACCES/)
   // The files on disk are new: a check cannot call this copy up to date.
   assert.equal((await updater.check()).state, "error")
   const merges = calls.filter((line) => line.startsWith("git merge")).length
@@ -434,10 +434,10 @@ await check("the desk counts as this copy only when its LaunchAgent runs from th
   fs.mkdirSync(here)
   const plist = (dir) => `<plist><dict><key>WorkingDirectory</key>\n  <string>${dir}</string></dict></plist>`
   assert.equal(deskRunsFrom(here, { platform: "darwin", home }), false, "no app installed")
-  fs.writeFileSync(path.join(agents, "dev.designlayer.desk.plist"), plist(here))
+  fs.writeFileSync(path.join(agents, "dev.dezzi.desk.plist"), plist(here))
   assert.equal(deskRunsFrom(here, { platform: "darwin", home }), true)
   assert.equal(deskRunsFrom(here, { platform: "linux", home }), false)
-  fs.writeFileSync(path.join(agents, "dev.designlayer.desk.plist"), plist(path.join(TMP, "elsewhere")))
+  fs.writeFileSync(path.join(agents, "dev.dezzi.desk.plist"), plist(path.join(TMP, "elsewhere")))
   assert.equal(deskRunsFrom(here, { platform: "darwin", home }), false)
 })
 
@@ -445,8 +445,8 @@ await check("the desk counts as this copy only when its LaunchAgent runs from th
 // fast-forwards that clone. git hands every filter=lfs path to git-lfs, and on a
 // Mac whose ~/.gitconfig requires LFS (GitHub Desktop and Sourcetree set that
 // up) but whose Terminal has no git-lfs, the clone stops at the first one and
-// leaves a design-layer folder with no package.json. The launch films live in
-// phil8-li/design-layer-landing-page for that reason.
+// leaves a dezzi folder with no package.json. The launch films live in
+// phil8-li/dezzi-landing-page for that reason.
 if (installKind(ROOT) === "git") {
   await check("main holds no Git LFS files, so cloning or updating it never needs git-lfs", () => {
     const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" })

@@ -1,7 +1,7 @@
 /**
  * A coding agent's panel, from the chrome's side.
  *
- * DesignLayer is an MCP App (`server/mcp-app.mjs`): an agent that shows them
+ * Dezzi is an MCP App (`server/mcp-app.mjs`): an agent that shows them
  * renders one document beside its chat, and that document frames this editor.
  * The document is the only thing that can speak to the agent, so it is the
  * editor's way into the chat. Through it Send to agent becomes a message in
@@ -13,7 +13,7 @@
  * Any page can frame an editor, and the panel's origin is one its host made up
  * that minute, so there is nothing to recognise it by. The first thing the
  * panel says therefore carries a ticket, and this module asks the editor's
- * own server whether DesignLayer issued it (`server/app-ticket.mjs`) before it
+ * own server whether Dezzi issued it (`server/app-ticket.mjs`) before it
  * answers. Until then the frame is told nothing and obeyed in nothing, which
  * is exactly how the editor behaves in a browser tab.
  *
@@ -37,7 +37,7 @@
  * `list_unsent`), refreshed as the Changes tab's list changes.
  *
  * And the agent's commands reach the page without a panel too. While an agent
- * is attached over MCP (or a run DesignLayer started is live), the page keeps
+ * is attached over MCP (or a run Dezzi started is live), the page keeps
  * one long poll open on its own server (`GET /host/commands`), runs what
  * arrives through the same `runCommand` a panel's message takes, and answers
  * each (`POST /host/commands/answer`), so the agent's tool learns what
@@ -71,15 +71,15 @@ import type { ThemeName } from "../core/tokens"
  * `server/mcp-app-view.mjs` spells the same strings (`HOST_MESSAGES`), and
  * `test/agent-host-cases.mjs` compares the two.
  */
-export const HOST_PROBE = "designlayer-host:probe"
-export const HOST_HELLO = "designlayer-host:hello"
-export const HOST_READY = "designlayer-host:ready"
-export const HOST_REFUSED = "designlayer-host:refused"
-export const HOST_UNSUPPORTED = "designlayer-host:unsupported"
-export const HOST_SEND = "designlayer-host:send"
-export const HOST_SEND_RESULT = "designlayer-host:send-result"
-export const HOST_CONTEXT = "designlayer-host:context"
-export const HOST_COMMAND = "designlayer-host:command"
+export const HOST_PROBE = "dezzi-host:probe"
+export const HOST_HELLO = "dezzi-host:hello"
+export const HOST_READY = "dezzi-host:ready"
+export const HOST_REFUSED = "dezzi-host:refused"
+export const HOST_UNSUPPORTED = "dezzi-host:unsupported"
+export const HOST_SEND = "dezzi-host:send"
+export const HOST_SEND_RESULT = "dezzi-host:send-result"
+export const HOST_CONTEXT = "dezzi-host:context"
+export const HOST_COMMAND = "dezzi-host:command"
 
 interface HostCan {
   /** The panel can put a message in the chat. */
@@ -177,7 +177,7 @@ function tellListeners(): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] host bridge listener failed", error)
+      console.warn("[dezzi] host bridge listener failed", error)
     }
   }
 }
@@ -215,7 +215,7 @@ function readCan(value: unknown): HostCan {
 }
 
 /**
- * Asks this editor's own server whether the ticket is one DesignLayer issued.
+ * Asks this editor's own server whether the ticket is one Dezzi issued.
  * True, false, or null when the server could not be asked at all: a refusal
  * is an answer, a dropped request is not.
  */
@@ -611,7 +611,7 @@ function unsentNow(): { count: number; brief: string } | null {
 /** Whether the server has the channel. An older one answers 404, once, and is left alone. */
 let channelAvailable = true
 
-/** Whether an agent may send commands now: one attached over MCP, or a run DesignLayer started. */
+/** Whether an agent may send commands now: one attached over MCP, or a run Dezzi started. */
 function agentPresent(status: { agents?: unknown } | null): boolean {
   if (status && typeof status.agents === "number" && status.agents > 0) return true
   return runLive(cardRun()?.run)

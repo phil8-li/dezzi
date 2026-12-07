@@ -21,7 +21,7 @@ try {
     await import("../dist/tokens.mjs"))
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
-  throw new Error("designlayer: the token bundle is missing — run `npm run build` in the package")
+  throw new Error("dezzi: the token bundle is missing — run `npm run build` in the package")
 }
 
 /*
@@ -33,7 +33,7 @@ try {
   avatar = await import("../dist/avatar.mjs")
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
-  throw new Error("designlayer: the avatar bundle is missing — run `npm run build` in the package")
+  throw new Error("dezzi: the avatar bundle is missing — run `npm run build` in the package")
 }
 
 // The page module builds its swatches and its avatars from these, so the
@@ -294,7 +294,7 @@ body {
  * THE h1 OF WHICHEVER FACE IS UP: "Choose an app to edit", or "Continue
  * editing <app>?" over an editor that is already running.
  *
- * It replaces a mono \`designlayer\` wordmark that named the product and asked
+ * It replaces a mono \`dezzi\` wordmark that named the product and asked
  * nothing. The lede rung at title weight, which is what the app's name wore
  * under that wordmark, and it stays the top step: \`.progress\`, the waiting
  * face's heading, shares the size and never outranks it. \`--size-url\` is the
@@ -1156,7 +1156,7 @@ a.primary { text-decoration: none; }
 @keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 
 /*
- * A NEWER DESIGNLAYER, last in the card under a rule: it belongs to the tool,
+ * A NEWER DEZZI, last in the card under a rule: it belongs to the tool,
  * not to the app being chosen, so it sits apart from the three groups above.
  * The heading is a step below the card's title, and the changes are the
  * commit subjects, which this repo writes as plain sentences for users.

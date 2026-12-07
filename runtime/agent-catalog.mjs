@@ -4,7 +4,7 @@
  *
  * The command always comes from this table. A caller names an agent by `id`;
  * no caller's string is ever run, so a request that reaches the hub cannot
- * choose what program DesignLayer starts. Detection resolves each command on
+ * choose what program Dezzi starts. Detection resolves each command on
  * the given `PATH` without running it: running `--version` on six binaries to
  * draw a picker would cost seconds and could print a sign-in prompt.
  *
@@ -39,7 +39,7 @@
  * An empty or relative `PATH` entry is skipped: it would resolve against the
  * hub's working directory, which is how a project could plant its own
  * `cloudcode` and have it run. So is an entry with a `node_modules` segment:
- * `npx designlayer` and `npm exec` put `<project>/node_modules/.bin` first on
+ * `npx dezzi` and `npm exec` put `<project>/node_modules/.bin` first on
  * `PATH` as an absolute path, and a package there named `cloudcode` or
  * `agent` (Cursor's command) would run as the agent. A global install's bin
  * folder (`/usr/local/bin`, `~/.volta/bin`) names no `node_modules`, even

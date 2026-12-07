@@ -1,5 +1,5 @@
 {
-  "name": "designlayer",
+  "name": "dezzi",
   "version": "0.1.0",
   "private": true,
   "description": "A Figma-like visual editor that attaches to your running React or Angular app and turns every edit into a note your coding agent makes in source.",
@@ -7,12 +7,12 @@
   "author": "Haoyang (Phil) Li",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/phil8-li/design-layer.git"
+    "url": "git+https://github.com/phil8-li/dezzi.git"
   },
   "bugs": {
-    "url": "https://github.com/phil8-li/design-layer/issues"
+    "url": "https://github.com/phil8-li/dezzi/issues"
   },
-  "homepage": "https://github.com/phil8-li/design-layer#readme",
+  "homepage": "https://github.com/phil8-li/dezzi#readme",
   "keywords": [
     "nextjs",
     "angular",
@@ -27,7 +27,7 @@
   ],
   "type": "module",
   "bin": {
-    "designlayer": "./cli.mjs"
+    "dezzi": "./cli.mjs"
   },
   "exports": {
     "./config": "./config.mjs"
@@ -39,7 +39,7 @@
     "build.mjs",
     "cli.mjs",
     "config.mjs",
-    "designlayer.config.example.mjs",
+    "dezzi.config.example.mjs",
     "dist/",
     "plugin/",
     "runtime/",

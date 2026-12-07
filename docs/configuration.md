@@ -4,8 +4,8 @@ Optional. With no config file the tool runs against generic defaults for a
 stock Next.js + Tailwind + shadcn/ui app. It does not look for Leva,
 Agentation, or any host dev panel unless the host opts in.
 
-Copy `designlayer.config.example.mjs` from this package to
-`designlayer.config.mjs` in your project root and delete everything you do
+Copy `dezzi.config.example.mjs` from this package to
+`dezzi.config.mjs` in your project root and delete everything you do
 not need. The file is discovered by walking up from the working directory, and
 all its paths resolve against the directory holding it.
 
@@ -27,7 +27,7 @@ The settings most likely to matter:
   inspector can offer the other drawings as variants.
 - **`passes`** — your team's own one-click requests, listed under
   **Ask agent** after the built-in ones. See [Passes](#passes).
-- **`source.roots`** — the directories DesignLayer may read and write for the
+- **`source.roots`** — the directories Dezzi may read and write for the
   browser (lint fixes, saved control defaults). Empty means the project root.
   It does not limit your coding agent.
 
@@ -270,7 +270,7 @@ reads it to make room.
 ```css
 /* only if you set chrome.dockedPanel */
 .my-dev-panel {
-  right: calc(var(--designlayer-docked-panel-offset, 0px) + 1rem);
+  right: calc(var(--dezzi-docked-panel-offset, 0px) + 1rem);
 }
 ```
 
@@ -289,7 +289,7 @@ Five passes are built in: **Polish**, **Tidy spacing**, **Use design tokens**,
 **Check accessibility** and **Improve copy**. `passes` adds yours after them:
 
 ```js
-// designlayer.config.mjs
+// dezzi.config.mjs
 export default {
   passes: [
     {
@@ -312,7 +312,7 @@ export default {
 - `passes: false` removes both **Ask agent** menus.
 
 An entry without a name or a prompt, a name over 40 characters, or a repeated
-name is skipped, and the editor prints one `[designlayer] ignored …` line at
+name is skipped, and the editor prints one `[dezzi] ignored …` line at
 start naming each one. The editor still starts.
 
 ## Companions
@@ -329,7 +329,7 @@ draw as the app, so without them a click on a companion's button selects the
 button instead of pressing it. The selectors join `chrome.trustedSelectors`.
 
 ```js
-// designlayer.config.mjs
+// dezzi.config.mjs
 companions: ["./tools/flag-switcher/companion.json"],
 ```
 
@@ -347,7 +347,7 @@ and its bundle travel together. A bare `.js` path is also accepted, for a
 companion with no chrome of its own to declare. A declared companion that is not
 there fails at startup rather than launching an editor silently missing it.
 
-`DESIGNLAYER_COMPANIONS` names the same manifests for the whole machine, in a
+`DEZZI_COMPANIONS` names the same manifests for the whole machine, in a
 list separated by `:` or `,`. That is the lane for tooling that belongs to the
 person rather than to the project — one annotation toolbar wired into every app
 they open, with nothing added to any of their repositories.
@@ -357,11 +357,11 @@ that throws on evaluation costs itself and nothing else.
 
 A companion whose gesture is clicking the app — an annotation toolbar is the
 obvious one — has to say so, because `inspecting` mode is exactly what swallows
-that click. `window.__DESIGNLAYER__.claimPointer(name)` holds the editor in
+that click. `window.__DEZZI__.claimPointer(name)` holds the editor in
 `interactive` for as long as the claim is held and returns the release:
 
 ```js
-const release = window.__DESIGNLAYER__?.claimPointer?.("flag-switcher")
+const release = window.__DEZZI__?.claimPointer?.("flag-switcher")
 // …later, when your tool disarms
 release?.()
 ```
@@ -376,7 +376,7 @@ a single click both selected a `<span>` into the inspector and opened an
 annotation box on it. `onModeChange` is how a companion finds out.
 
 ```js
-window.__DESIGNLAYER__?.onModeChange?.((mode) => {
+window.__DEZZI__?.onModeChange?.((mode) => {
   if (mode !== "interactive") disarmMyTool()
 })
 ```
@@ -396,15 +396,15 @@ depending on two things this repository owns: the `--de-*` custom properties
 that say where the panels are, and `.de-root`'s z-index, which anything drawing
 above the panels has to clear. Both are a real contract, and neither is
 enforceable from here — a companion built from its own source under
-`~/.local/share/designlayer/companions/` is invisible to any search of this
+`~/.local/share/dezzi/companions/` is invisible to any search of this
 repository. Renaming the `de-` prefix or restacking `.de-root` therefore means
 editing each companion's source and rebuilding it in the same change. Both
 values carry that warning at their definitions in `src/core/css/base.ts`.
 
 ## Contextual controls and source defaults
 
-Ask your agent: "add DesignLayer design options for this". It follows
-`plugin/skills/designlayer/design-options.md`. Or configure Leva as below.
+Ask your agent: "add Dezzi design options for this". It follows
+`plugin/skills/dezzi/design-options.md`. Or configure Leva as below.
 
 Leva integration is optional and explicit. Configure `controls.leva.storeGlobal`
 to inventory the live controls. A binding connects a path pattern to the DOM
@@ -436,6 +436,6 @@ Writes replace only the target literal; unrelated comments and formatting stay
 untouched.
 
 Activating “Show affected” dispatches
-`designlayer:highlight-elements` on `window`. The event detail is
+`dezzi:highlight-elements` on `window`. The event detail is
 `{ path, relationship, selectors, elements }`; a canvas integration may draw
 those elements without coupling the options inventory to canvas state.

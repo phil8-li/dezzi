@@ -31,7 +31,7 @@ import { realRoot } from "../runtime/state-dir.mjs"
 
 /** How long an editor gets to say what is selected. It is a read of memory. */
 const STATE_TIMEOUT_MS = 800
-const DEFAULT_API_PREFIX = "/__designlayer"
+const DEFAULT_API_PREFIX = "/__dezzi"
 /**
  * Ports an editor started later is likely to take: the allocator hands out
  * pairs from here upward (`runtime/editor-ports.mjs`). Named in the panel's

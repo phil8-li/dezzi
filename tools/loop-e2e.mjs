@@ -24,8 +24,8 @@
  * ## What it starts
  *
  *  - a small Vite + React app in a temp folder, its node_modules borrowed by
- *    symlink from DESIGNLAYER_E2E_DEPS (default `~/.cache/dl-e2e-deps/node_modules`);
- *  - a DesignLayer editor on free ports under a HOME of its own, serving MCP on
+ *    symlink from DEZZI_E2E_DEPS (default `~/.cache/dl-e2e-deps/node_modules`);
+ *  - a Dezzi editor on free ports under a HOME of its own, serving MCP on
  *    a free port, or with `--hub`, a start screen in this process serving MCP
  *    and the editor relaying to it;
  *  - a scripted agent: an MCP client in this process that calls
@@ -35,7 +35,7 @@
  * The app styles itself with a few Tailwind-like utility classes written out
  * by hand in `src/app.css`, and the editor runs with `host.tailwind`. So the
  * brief says "replace `rounded-xl` with `rounded-[20px]`", and the agent's
- * edit is what an agent does in most apps DesignLayer is used on: a class name
+ * edit is what an agent does in most apps Dezzi is used on: a class name
  * changed in the JSX, which Vite hot-updates without a reload. A plain CSS rule
  * rewrite would prove less, because React would not re-render the element.
  *
@@ -44,7 +44,7 @@
  * Any running editor, start screen or MCP endpoint (every port is a free one,
  * and every process gets the temp HOME, so no registry, ticket or state file
  * under the real one is read or written). `--agent cloudcode` gives the real
- * agent the endpoint under a server name of its own, not `designlayer`, so it
+ * agent the endpoint under a server name of its own, not `dezzi`, so it
  * cannot call an editor the user has configured, and it deletes the CloudCode
  * sessions it made in the temp folder afterwards.
  *
@@ -80,7 +80,7 @@
  *                      server that answers `away: true`, the row keeps its state and
  *                      the page keeps asking instead. Runs last.
  *
- * ## Runs: DesignLayer starts the agent (roadmap phase 2)
+ * ## Runs: Dezzi starts the agent (roadmap phase 2)
  *
  * The `run-*` scenarios set **Send to** to an installed agent and press Send,
  * so the editor's server starts the agent itself (PHASE2-SPEC 3.2). The agent
@@ -99,8 +99,8 @@
  *   run-real-titles    the fake agent replays CloudCode's own tool calls (the tool's name
  *                      as the title, then a bare path or ""): the card's second line reads
  *                      "Reading src/App.jsx", "Editing src/App.jsx", "Reporting the result
- *                      to DesignLayer", never a bare name; the log has no empty step.
- *   run-resolve        the agent calls resolve_change on designlayer-run with
+ *                      to Dezzi", never a bare name; the log has no empty step.
+ *   run-resolve        the agent calls resolve_change on dezzi-run with
  *                      per-item results: Done and Rejected rows.
  *   run-stop           Stop: "Stopping…", then Stopped on the card and the rows with
  *                      one press; the next brief carries them ("Sent before").
@@ -125,11 +125,11 @@
  *                      the agent is found in ~/.local/bin and the run lands.
  *
  * `--agent cloudcode` runs `run-landed` with the real CloudCode, started by the
- * editor in the temp project (DESIGNLAYER_AGENT_HOME is the real home, for its
+ * editor in the temp project (DEZZI_AGENT_HOME is the real home, for its
  * sign-in). The project gets a `cloudcode.jsonc` that turns off the MCP
  * servers a person's global config may point at a live editor
- * (`design-editor`, `designlayer`), so the only DesignLayer server the agent
- * sees is `designlayer-run` on this tool's own port. It prints a timeline.
+ * (`design-editor`, `dezzi`), so the only Dezzi server the agent
+ * sees is `dezzi-run` on this tool's own port. It prints a timeline.
  *
  * `panel-chat` (a send from an agent's panel) is not here: the stand-in host
  * lives inside tools/mcp-app-e2e.mjs, whose `send-current` scenario already
@@ -175,7 +175,7 @@ const shots = args.includes("--shots")
 const video = args.includes("--video")
 const awayShim = args.includes("--away-shim")
 // Read before HOME moves for the hub: the cache is under the real one.
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS || path.join(os.homedir(), ".cache", "dl-e2e-deps", "node_modules")
+const DEPS = process.env.DEZZI_E2E_DEPS || path.join(os.homedir(), ".cache", "dl-e2e-deps", "node_modules")
 
 if (only && !SCENARIOS.includes(only)) {
   console.error(`unknown scenario "${only}"; one of ${SCENARIOS.join(", ")}`)
@@ -381,7 +381,7 @@ async function startHub(home, { port = 0, mcpPort = null, agentEnv = null } = {}
   })
   const stay = await fetch(new URL("api/mcp/stay", startScreen.url), {
     method: "POST",
-    headers: { "content-type": "application/json", "x-designlayer-token": startScreen.mcpToken },
+    headers: { "content-type": "application/json", "x-dezzi-token": startScreen.mcpToken },
     body: JSON.stringify({ on: true }),
   })
   if (!stay.ok) throw new Error(`the start screen did not take the MCP endpoint (${stay.status})`)
@@ -391,7 +391,7 @@ async function startHub(home, { port = 0, mcpPort = null, agentEnv = null } = {}
 /** A private editor on free ports (or the ones given, for a restart), under the temp HOME. */
 async function startEditor(dir, app, home, hub, ports = null, agentEnv = null) {
   ports ??= { proxy: await freePort(), ws: await freePort(), mcp: hub ? hub.port : await freePort() }
-  const config = path.join(dir, "designlayer.config.mjs")
+  const config = path.join(dir, "dezzi.config.mjs")
   fs.writeFileSync(config, `export default {
   projectRoot: ${JSON.stringify(dir)},
   host: { tailwind: true },
@@ -404,14 +404,14 @@ async function startEditor(dir, app, home, hub, ports = null, agentEnv = null) {
     env: {
       ...process.env,
       HOME: home,
-      DESIGNLAYER_DESK_LABEL: "",
-      DESIGNLAYER_CHOOSER_URL: hub ? hub.url : "",
+      DEZZI_DESK_LABEL: "",
+      DEZZI_CHOOSER_URL: hub ? hub.url : "",
       // Its own token, bound to its folder, as an editor the screen starts gets.
-      DESIGNLAYER_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: dir }) : "",
+      DEZZI_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: dir }) : "",
       ...(agentEnv ?? {}),
     },
   })
-  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "designlayer proxy")
+  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "dezzi proxy")
   const start = Date.now()
   while (!/MCP http:\/\/127\.0\.0\.1:\d+\/mcp/.test(child.log)) {
     if (child.exitCode !== null || Date.now() - start > 20000) throw new Error(`the MCP endpoint did not start:\n${child.log.slice(-2000)}`)
@@ -480,8 +480,8 @@ async function until(read, test, label, timeout = 15000) {
 }
 
 async function booted(page, timeout = 60000) {
-  await page.waitForFunction(() => window.__designlayer?.boot === "attached", null, { timeout }).catch(async () => {
-    const phase = await page.evaluate(() => window.__designlayer?.boot ?? "no editor").catch(() => "unreachable")
+  await page.waitForFunction(() => window.__dezzi?.boot === "attached", null, { timeout }).catch(async () => {
+    const phase = await page.evaluate(() => window.__dezzi?.boot ?? "no editor").catch(() => "unreachable")
     throw new Fail(`the editor did not boot (${phase})`)
   })
 }
@@ -504,7 +504,7 @@ const words = (list) => list.map((row) => row.word ?? "(unsent)")
 /** The toasts on screen, with their kind. */
 const toasts = (page) =>
   page.evaluate(() =>
-    [...(document.getElementById("designlayer-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map((toast) => ({
+    [...(document.getElementById("dezzi-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map((toast) => ({
       type: toast.getAttribute("data-type"),
       text: toast.textContent.trim(),
     }))
@@ -559,7 +559,7 @@ async function editRadius(page, id = "box", value = 20) {
 
 async function pinNote(page, id, text, { enter = true } = {}) {
   // The Notes tool stays on after a note, and a second press turns it off.
-  if (enter) await page.locator('[data-designlayer] button[aria-label="Notes"]').click()
+  if (enter) await page.locator('[data-dezzi] button[aria-label="Notes"]').click()
   await page.locator(`#${id}`).click()
   const field = page.locator('textarea[placeholder="What should change?"]')
   await field.waitFor({ state: "visible", timeout: 5000 }).catch(() => { throw new Fail(`no note composer opened on #${id}`) })
@@ -655,8 +655,8 @@ async function run(name, body, { record = false } = {}) {
 }
 
 async function main() {
-  check(fs.existsSync(path.join(DEPS, "vite")), `no vite under ${DEPS}; set DESIGNLAYER_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom`)
-  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-loop-e2e-")))
+  check(fs.existsSync(path.join(DEPS, "vite")), `no vite under ${DEPS}; set DEZZI_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom`)
+  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-loop-e2e-")))
   const home = path.join(tmpDir, "home")
   const dir = path.join(tmpDir, "app")
   fs.mkdirSync(home, { recursive: true })
@@ -674,7 +674,7 @@ async function main() {
   const agent = mcpClient(editor.mcp)
   await agent.connect()
 
-  console.log(`\nDesignLayer loop  (MCP served by ${hub ? "a start screen" : "the editor"}; editor ${editor.url}; MCP ${editor.mcp}; app ${app.port})`)
+  console.log(`\nDezzi loop  (MCP served by ${hub ? "a start screen" : "the editor"}; editor ${editor.url}; MCP ${editor.mcp}; app ${app.port})`)
 
   /** A fresh page on the original source, with the agent's queue empty. */
   async function open(page) {
@@ -981,7 +981,7 @@ async function main() {
   await run("quiet", async (page) => {
     const asks = []
     page.on("request", (request) => {
-      if (/\/__designlayer\/changes\b/.test(request.url())) asks.push(Date.now())
+      if (/\/__dezzi\/changes\b/.test(request.url())) asks.push(Date.now())
     })
     await open(page)
     await sleep(10000)
@@ -1023,7 +1023,7 @@ async function main() {
 
   await run("old-server", async (page, { problems }) => {
     const asks = []
-    await page.route("**/__designlayer/changes*", (route) => {
+    await page.route("**/__dezzi/changes*", (route) => {
       asks.push(Date.now())
       return route.fulfill({ status: 404, contentType: "text/plain", body: "not found" })
     })
@@ -1097,7 +1097,7 @@ async function main() {
     check(change, "wait_for_change handed out nothing")
     const reported = await agent.call("update_change", { id: change.id, activity: "Editing App.jsx", files: ["src/App.jsx"] })
     check(!reported.isError, `update_change refused: ${reported.content[0].text}`)
-    const state = await (await fetch(new URL(`__designlayer/changes?ids=${change.id}`, editor.url))).json()
+    const state = await (await fetch(new URL(`__dezzi/changes?ids=${change.id}`, editor.url))).json()
     check(state.changes[0].outside?.activity === "Editing App.jsx", `the change does not carry the activity: ${JSON.stringify(state.changes[0])}`)
     await agent.resolve(change.id, "rejected", "loop-e2e: options checked")
     return `bar ${toBar} ms after the call; kept Roomy (padding 24px → 32px); list_unsent 1; outside activity on ${change.id}`
@@ -1121,18 +1121,18 @@ async function main() {
       if (frame === page.mainFrame()) loads += 1
     })
     page.on("request", (request) => {
-      if (/\/__designlayer\/changes\b/.test(request.url())) asks.push(Date.now())
+      if (/\/__dezzi\/changes\b/.test(request.url())) asks.push(Date.now())
     })
     // Whether the server marks an away queue (`away: true` beside "unknown").
     let sawAway = false
     page.on("response", async (response) => {
-      if (!/\/__designlayer\/changes\b/.test(response.url())) return
+      if (!/\/__dezzi\/changes\b/.test(response.url())) return
       const body = await response.json().catch(() => null)
       if (body?.changes?.some((entry) => entry?.away === true)) sawAway = true
     })
     if (awayShim) {
       // What a server with the marker answers once the queue is away.
-      await page.route("**/__designlayer/changes*", async (route) => {
+      await page.route("**/__dezzi/changes*", async (route) => {
         const response = await route.fetch()
         const body = await response.json()
         for (const entry of body.changes ?? []) if (entry.state === "unknown") entry.away = true
@@ -1212,7 +1212,7 @@ function reportAndExit() {
   return failed.length
 }
 
-/* ---------- runs: DesignLayer starts the agent ---------- */
+/* ---------- runs: Dezzi starts the agent ---------- */
 
 /**
  * What the run scenarios need on disk: a git history for the checkpoint, a
@@ -1223,14 +1223,14 @@ function prepareRuns(tmp, dir) {
   const git = (...argv) => spawnSync("git", ["-c", "user.name=loop-e2e", "-c", "user.email=loop-e2e@example.com", "-c", "commit.gpgsign=false", ...argv], { cwd: dir, stdio: "ignore" })
   // The checkpoint is a git tree: the project must be a repository, and what
   // the tool itself writes there must not count as the run's change.
-  fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules\n.vite-cache\n.designlayer\ndesignlayer.config.mjs\n")
+  fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules\n.vite-cache\n.dezzi\ndezzi.config.mjs\n")
   /*
    * A real agent loads its global settings too, and a person's may name an
    * MCP server that points at their live editor. This project's own settings
    * turn those off (and the browser servers, which only slow a turn down).
    */
   const off = { type: "remote", url: "http://127.0.0.1:9/mcp", enabled: false }
-  fs.writeFileSync(path.join(dir, "cloudcode.jsonc"), `${JSON.stringify({ mcp: { "design-editor": off, designlayer: off, playwright: off, agentation: off } }, null, 2)}\n`)
+  fs.writeFileSync(path.join(dir, "cloudcode.jsonc"), `${JSON.stringify({ mcp: { "design-editor": off, dezzi: off, playwright: off, agentation: off } }, null, 2)}\n`)
   git("init", "-q", "-b", "main")
   git("add", "-A")
   git("commit", "-q", "-m", "first")
@@ -1247,7 +1247,7 @@ function prepareRuns(tmp, dir) {
     bin,
     shim,
     fakeEnv: { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`, ...fake },
-    realEnv: { DESIGNLAYER_AGENT_HOME: REAL_HOME },
+    realEnv: { DEZZI_AGENT_HOME: REAL_HOME },
     fake,
     /** What the fake agent does in its next turn. */
     script(steps) {
@@ -1290,13 +1290,13 @@ const cardButton = (page, words) => page.locator(".de-run button:visible", { has
 
 /** The run's own change, read from this tool's editor (never a running one). */
 async function serverChange(editor, id) {
-  const response = await fetch(`${editor.url}__designlayer/changes?ids=${encodeURIComponent(id)}`)
+  const response = await fetch(`${editor.url}__dezzi/changes?ids=${encodeURIComponent(id)}`)
   const body = await response.json()
   return body.changes?.find((entry) => entry?.id === id) ?? null
 }
 
 async function runLog(editor, runId) {
-  const response = await fetch(`${editor.url}__designlayer/agent/run?id=${encodeURIComponent(runId)}`)
+  const response = await fetch(`${editor.url}__dezzi/agent/run?id=${encodeURIComponent(runId)}`)
   return response.ok ? (await response.json()).run : null
 }
 
@@ -1315,7 +1315,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
 
   /** Presses Send and returns the route's answer (changeId, runId, message). */
   async function sendRun(page) {
-    const answered = page.waitForResponse((response) => /\/__designlayer\/agent$/.test(response.url()) && response.request().method() === "POST", { timeout: 15000 })
+    const answered = page.waitForResponse((response) => /\/__dezzi\/agent$/.test(response.url()) && response.request().method() === "POST", { timeout: 15000 })
     const pressed = Date.now()
     await pressSend(page)
     const body = await (await answered).json()
@@ -1346,8 +1346,8 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       u("tool_call_update", "r1", "read", "read", "in_progress", { locations: [{ path: file }], rawInput: { filePath: file } }), wait,
       u("tool_call_update", "r1", "src/App.jsx", "read", "completed", { locations: null, rawInput: { filePath: file } }),
       u("tool_call", "t1", "tool_find", "other", "pending", { locations: [], rawInput: {} }),
-      u("tool_call_update", "t1", "tool_find", "other", "in_progress", { locations: [], rawInput: { group: "designlayer-run" } }), short,
-      u("tool_call_update", "t1", "Loaded 14 tools", "other", "completed", { locations: null, rawInput: { group: "designlayer-run" } }),
+      u("tool_call_update", "t1", "tool_find", "other", "in_progress", { locations: [], rawInput: { group: "dezzi-run" } }), short,
+      u("tool_call_update", "t1", "Loaded 14 tools", "other", "completed", { locations: null, rawInput: { group: "dezzi-run" } }),
       u("tool_call", "s1", "skill", "other", "pending", { locations: [], rawInput: {} }),
       u("tool_call_update", "s1", "skill", "other", "in_progress", { locations: [], rawInput: { name: "portable-content-design" } }), short,
       u("tool_call_update", "s1", "Loaded skill: portable-content-design", "other", "completed", { locations: null, rawInput: { name: "portable-content-design" } }),
@@ -1357,8 +1357,8 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }),
       u("tool_call_update", "b1", "bash", "execute", "in_progress", { locations: [], rawInput: bash }), short,
       u("tool_call_update", "b1", bash.description, "execute", "completed", { locations: null, rawInput: bash }),
-      u("tool_call", "m1", "designlayer-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
-      u("tool_call_update", "m1", "designlayer-run_resolve_change", "other", "in_progress", { locations: [], rawInput: { resolution: "applied", summary } }), wait,
+      u("tool_call", "m1", "dezzi-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
+      u("tool_call_update", "m1", "dezzi-run_resolve_change", "other", "in_progress", { locations: [], rawInput: { resolution: "applied", summary } }), wait,
       { resolve: { resolution: "applied", summary } },
       u("tool_call_update", "m1", "", "other", "completed", { locations: null, rawInput: { resolution: "applied", summary } }),
       { say: summary },
@@ -1415,7 +1415,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       }
       const bare = lines.filter((line) => !/\s/.test(line))
       check(bare.length === 0, `the card's second line showed a bare name: ${JSON.stringify(bare)} (all: ${JSON.stringify(lines)})`)
-      const wanted = ["Reading src/App.jsx", "Editing src/App.jsx", "Reporting the result to DesignLayer"]
+      const wanted = ["Reading src/App.jsx", "Editing src/App.jsx", "Reporting the result to Dezzi"]
       let at = -1
       for (const line of wanted) {
         const index = lines.indexOf(line, at + 1)
@@ -1433,7 +1433,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       check(empty.length === 0, `the log has ${empty.length} empty rows: ${JSON.stringify(steps)}`)
       const titles = steps.map((step) => step.title)
       check(titles.includes("Read src/App.jsx") && titles.includes("Edit src/App.jsx"), `the log does not tell the read from the edit: ${JSON.stringify(titles)}`)
-      check(titles.includes("Report the result to DesignLayer"), `the log does not name the MCP call: ${JSON.stringify(titles)}`)
+      check(titles.includes("Report the result to Dezzi"), `the log does not name the MCP call: ${JSON.stringify(titles)}`)
       await settled(sent.changeId)
       return `card: ${lines.join(" → ")}; log: ${titles.join(" | ")}`
     })
@@ -1453,7 +1453,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       const change = await settled(sent.changeId)
       check(change.run?.state === "done", `the run ended ${change.run?.state}`)
       const brief = runKit.prompts().at(-1) ?? ""
-      check(/designlayer-run/.test(brief), "the prompt does not name the designlayer-run server")
+      check(/dezzi-run/.test(brief), "the prompt does not name the dezzi-run server")
       const card = await runCard(page)
       return `rows ${words(list).join(", ")} (note: "${rejected.detail}"); card ${card?.word}: ${card?.line}`
     })
@@ -1497,7 +1497,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       await page.click("#de-tab-design")
       const asking = await until(() => toasts(page), (list) => list.some((toast) => / is asking/.test(toast.text)), "no toast said the agent is waiting while the Design tab was in front", 15000)
       const askToast = asking.find((toast) => / is asking/.test(toast.text)).text
-      await page.locator("#designlayer-toaster [data-sonner-toast] button", { hasText: "Show" }).first().click()
+      await page.locator("#dezzi-toaster [data-sonner-toast] button", { hasText: "Show" }).first().click()
       await until(() => page.evaluate(() => document.querySelector("#de-tab-annotations")?.getAttribute("aria-selected")), (value) => value === "true", "Show did not bring the Changes tab forward", 3000)
       const asks = await cardSays(page, "Asking", "the card did not say Asking")
       check(asks.line.includes(title), `the card's question says "${asks.line}"`)
@@ -1684,12 +1684,12 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
     await run("run-no-agent", async (page) => {
       // No shim, a LaunchAgent PATH, and no login shell to ask.
       await stack.restack({ PATH: SHORT_PATH, SHELL: "/usr/bin/false" })
-      const listed = await (await fetch(`${stack.editor.url}__designlayer/agent/agents`)).json()
+      const listed = await (await fetch(`${stack.editor.url}__dezzi/agent/agents`)).json()
       // An agent installed in a folder the service always searches (JetSki in
       // /usr/local/bin on this Mac) is found anyway; the page half is then
       // checked against an empty list, which is what a Mac with none answers.
       const stubbed = listed.agents.length > 0
-      if (stubbed) await page.route("**/__designlayer/agent/agents", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agents: [] }) }))
+      if (stubbed) await page.route("**/__dezzi/agent/agents", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agents: [] }) }))
       await openFresh(page)
       await pinNote(page, "title", "Make the heading bolder")
       await page.keyboard.press("Escape")
@@ -1702,7 +1702,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       check(hidden, "Send to agent shows with no agent installed and nothing attached")
       const options = await page.evaluate(() => [...document.querySelectorAll(".de-ann-send-to select option")].map((o) => o.value))
       // With an agent installed: the button shows and its tooltip names it.
-      await page.unroute("**/__designlayer/agent/agents")
+      await page.unroute("**/__dezzi/agent/agents")
       await stack.restack({ ...runKit.fakeEnv, SHELL: "/usr/bin/false" })
       await openFresh(page)
       await pinNote(page, "title", "Make the heading bolder")
@@ -1723,7 +1723,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       fs.writeFileSync(path.join(local, "cloudcode"), runKit.shim, { mode: 0o755 })
       await stack.restack({ ...runKit.fake, PATH: SHORT_PATH })
       try {
-        const listed = await (await fetch(`${stack.editor.url}__designlayer/agent/agents`)).json()
+        const listed = await (await fetch(`${stack.editor.url}__dezzi/agent/agents`)).json()
         check(listed.agents.some((a) => a.id === "cloudcode"), `on the short PATH the server lists ${JSON.stringify(listed.agents)}`)
         await openFresh(page)
         await editRadius(page)
@@ -1742,7 +1742,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
 
   /*
    * `run-landed` with the real agent, started by the editor. Its questions are
-   * answered from the card: a call on designlayer-run is allowed, anything
+   * answered from the card: a call on dezzi-run is allowed, anything
    * else denied, so a real turn cannot reach past the temp project.
    */
   async function real() {
@@ -1774,8 +1774,8 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
           if (!working && list[0]?.word === "Working") working = t()
           if (!rowDone && list[0]?.word === "Done") rowDone = t()
           if (card?.word === "Asking") {
-            // A call on designlayer-run, as a bare name or in the card's words.
-            const allow = /designlayer-run|resolve_change|get_change|update_change|the result to DesignLayer|the change$|^Report progress$/.test(card.line)
+            // A call on dezzi-run, as a bare name or in the card's words.
+            const allow = /dezzi-run|resolve_change|get_change|update_change|the result to Dezzi|the change$|^Report progress$/.test(card.line)
             answered.push(`${allow ? "allowed" : "denied"}: ${card.line}`)
             await cardButton(page, allow ? "Allow" : "Deny").click().catch(() => {})
             await sleep(800)
@@ -1791,7 +1791,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
         const shownToasts = (await toasts(page)).map((toast) => `${toast.type}: ${toast.text.slice(0, 160)}`)
         const change = await settled(sent.changeId, 30000)
         const log = await runLog(stack.editor, runId)
-        const resolvedItself = (log?.steps ?? []).some((step) => /resolve_change|Report the result to DesignLayer/.test(step.title))
+        const resolvedItself = (log?.steps ?? []).some((step) => /resolve_change|Report the result to Dezzi/.test(step.title))
         const style = await styleOf(page, "box", "border-radius")
         let undo = "not offered"
         const card = await runCard(page)

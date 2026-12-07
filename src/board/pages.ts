@@ -249,7 +249,7 @@ export function mergePages(options: {
 
 /* ── pages this tab has shown ─────────────────────────────────────────────── */
 
-const VISITED_KEY = "designlayer:board-visited"
+const VISITED_KEY = "dezzi:board-visited"
 
 type VisitStore = Pick<Storage, "getItem" | "setItem">
 
@@ -314,7 +314,7 @@ export function buildPages(options: PageSources & { routes: readonly RouteInfo[]
   try {
     links = collectLinkPaths(doc, location.origin)
   } catch (error) {
-    console.warn("[designlayer]", error)
+    console.warn("[dezzi]", error)
   }
   // In a hash-routed app the router's plain paths are pages only behind the
   // hash. The live URL says so; before the app has routed, its links can.

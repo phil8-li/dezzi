@@ -98,7 +98,7 @@ const editor = await import(`data:text/javascript;base64,${Buffer.from(bundled.o
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

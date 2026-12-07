@@ -252,7 +252,7 @@ export const toolbarCss = `/* ---------- toolbar ---------- */
     opacity ${DEPART} ${t.ease},
     visibility 0s;
 }
-html.designlayer-chrome-hidden .de-toolbar {
+html.dezzi-chrome-hidden .de-toolbar {
   visibility: hidden;
   opacity: 0;
   /*

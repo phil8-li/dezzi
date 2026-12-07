@@ -26,7 +26,7 @@
  * is read first, and the tab follows its app when the matcher is sure: its own
  * folder on one new port that is no other app of that folder (no tab holds it,
  * no record names it), or, when its folder was renamed, the only new app of
- * its package name in a folder DesignLayer has never seen, with no other stale
+ * its package name in a folder Dezzi has never seen, with no other stale
  * tab of that name. A package name alone never moves a tab, since copies of
  * one template share it. The list is read at most once per
  * `appsTtlMs` (it scans ports), so a window asking every 2 s costs one scan.
@@ -138,7 +138,7 @@ function packageNameOf(folder) {
 }
 
 /**
- * Every app DesignLayer has a record of, `{ folder, port, packageName }` each:
+ * Every app Dezzi has a record of, `{ folder, port, packageName }` each:
  * Home's remembered apps (runtime/prototypes.mjs), which keep the package name
  * after the folder is gone, and the ports editors were given
  * (runtime/editor-ports.mjs). Read from this machine's state, as the start

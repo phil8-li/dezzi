@@ -119,7 +119,7 @@ const overrides = `
  * host carries \`CHROME_ATTR\`, \`baseCss\` matches it in the outer document, and
  * inherited properties cross a shadow boundary — so \`font-variant-numeric\`,
  * \`text-wrap\` and the smoothing pair all reach in. What does not reach in is
- * the companion rule beside them, \`[data-designlayer] :where(input, …)\`,
+ * the companion rule beside them, \`[data-dezzi] :where(input, …)\`,
  * because a descendant combinator stops at the boundary. Sonner's action
  * button is inside it and carries the UA's \`font\` shorthand, which resets
  * \`font-variant\` — so \`Undo 12\` would be the one string on the card with

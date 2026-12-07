@@ -780,7 +780,7 @@ export function normalizedCssValue(property: DesignTokenProperty, raw: string): 
   if (cached !== undefined) return cached
   if (!probe) {
     probe = document.createElement("span")
-    probe.setAttribute("data-designlayer", "")
+    probe.setAttribute("data-dezzi", "")
     probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none"
   }
   if (!probe.isConnected) {
