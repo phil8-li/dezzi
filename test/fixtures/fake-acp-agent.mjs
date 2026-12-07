@@ -51,7 +51,7 @@
  *   FAKE_ACP_PATH_FILE  a file; the agent writes the PATH it was started with there
  *   FAKE_ACP_VERSION the version initialize reports (default 0.0.1)
  *   FAKE_ACP_SCRIPT  a `{ "steps": [...] }` run for a prompt that is not JSON itself
- *                    (a real DesignLayer prompt, in the run service suites and the smoke)
+ *                    (a real Dezzi prompt, in the run service suites and the smoke)
  *   FAKE_ACP_SCRIPT_FILE  the same, read from this file at every turn, ahead of
  *                    FAKE_ACP_SCRIPT: an agent process stays warm between runs, so a
  *                    browser e2e that changes the script per scenario writes the file
@@ -96,7 +96,7 @@
  *   { sleep: ms }                           waits that long (ends early on cancel)
  *   { pid: true }                           says "pid <its own pid>"
  *   { resolve: { resolution, summary, id?, items? } } calls resolve_change on the session's
- *                                           MCP server named "designlayer-run" (http), for
+ *                                           MCP server named "dezzi-run" (http), for
  *                                           `id` or the first chg-… id in the prompt,
  *                                           with per-item `items` when given, and says
  *                                           "resolved <id>" or "resolve failed"
@@ -259,7 +259,7 @@ async function replaceInFile(sessionId, session, { replace: relative, from = "",
 }
 
 async function resolveOverMcp(session, { resolution = "applied", summary = "Done.", id = null, items = null }) {
-  const server = (session.mcpServers ?? []).find((entry) => entry.name === "designlayer-run" && entry.type === "http")
+  const server = (session.mcpServers ?? []).find((entry) => entry.name === "dezzi-run" && entry.type === "http")
   const changeId = id ?? String(session.prompt ?? "").match(/chg-[a-z0-9-]+/)?.[0]
   if (!server || !changeId) return "resolve failed: no server or id"
   try {

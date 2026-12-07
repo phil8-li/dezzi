@@ -4,7 +4,7 @@
  * The brief is written in Agentation's `## Page Feedback` format, so a note
  * left with either tool reaches the agent in the same shape. That format leans
  * on short human descriptions — `button "Save"`, `paragraph: "…"`,
- * `.card > .card-title` — and this module is where DesignLayer produces them.
+ * `.card > .card-title` — and this module is where Dezzi produces them.
  *
  * It is written here rather than imported. Agentation is PolyForm Shield and
  * loads as a companion from outside this MIT repository; what is shared is the

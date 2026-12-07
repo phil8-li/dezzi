@@ -53,7 +53,7 @@ const EMOTIONS = {
   idle: { means: "Ready.", eyes: "Open. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it, a blink every 5.6s, the first one about 6.5s after the avatar appears.", time: "No end.", loop: "The blink only, and only with data-blink." },
   look: { means: "Attention.", eyes: "Open. The pupils turn toward a target: the pointer, a field or an element.", body: "At rest.", time: "The pupils move in 150ms on easeReveal.", loop: "No." },
   press: { means: "The person acts.", eyes: "Closed by the top lid in 110ms, with one flat ink stroke.", body: "Squash to 105% wide and 92% high in 80ms, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
-  think: { means: "DesignLayer works or waits.", eyes: "Open. The pupils look up and away, a little smaller, and circle there once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
+  think: { means: "Dezzi works or waits.", eyes: "Open. The pupils look up and away, a little smaller, and circle there once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
   happy: { means: "It worked.", eyes: "Closed, with one ink arc that curves up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
   oops: { means: "It failed, or a surprise.", eyes: "Wide: eye scale 1.13, pupil scale 0.6, top lid 0.16, and a worry tilt of −11 degrees.", body: "A puff to 106%, then a shake of 3% to each side, in 500ms.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
   sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with one ink arc that curves down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes. On the launcher it breathes two times, then it holds still." },
@@ -135,7 +135,7 @@ const fields = (list) => list.map(([label, text]) => (label ? `<span class="k">$
 
 function header(kind, title, lede, date) {
   return `<header>
-<p class="eyebrow">${esc(kind)} · DesignLayer · ${esc(date)}</p>
+<p class="eyebrow">${esc(kind)} · Dezzi · ${esc(date)}</p>
 <h1>${esc(title)}</h1>
 <p class="lede">${esc(lede)}</p>
 </header>`
@@ -261,7 +261,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "c-point", lab
 ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label: "The avatar, talk form", className: "follow" }).replace("<svg ", "<svg data-blink ")}</span>`, "talk")}
 </div>`
   const r1rows = [
-    { label: "What it is", text: "The avatar is DesignLayer's pointer as one small furry creature in the accent color. It looks at the thing that it points at." },
+    { label: "What it is", text: "The avatar is Dezzi's pointer as one small furry creature in the accent color. It looks at the thing that it points at." },
     { label: "point", text: "The point form selects and moves, and it is the logo. Its tip points up and to the left, and its hot spot is the tip." },
     { label: "talk", text: "The talk form takes a note. It is a speech bubble with a short tail down and to the left, and its hot spot is the end of the tail. Its eye line is level, because it faces you and listens." },
     { label: "Anatomy", text: "The avatar has a fur body, two eyes and fur lids. It has no mouth, no limbs, no brows and no text." },
@@ -437,11 +437,11 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
   ]
 
   const body = [
-    section(0, SYSTEM_SECTIONS[0], "The avatar is DesignLayer's pointer as a small furry creature, with one form for each job.", r1rows, s1),
+    section(0, SYSTEM_SECTIONS[0], "The avatar is Dezzi's pointer as a small furry creature, with one form for each job.", r1rows, s1),
     section(1, SYSTEM_SECTIONS[1], "One generator draws the same coat at every size, and the rendered size picks how dense it is.", r2rows, s2),
     section(2, SYSTEM_SECTIONS[2], "Every emotion sets the same seven eye values, and no emotion has its own artwork.", r3rows, s3),
     section(3, SYSTEM_SECTIONS[3], "The avatar has eight emotions, and each one has a still frame that reads without motion.", r4rows, s4),
-    section(4, SYSTEM_SECTIONS[4], "The avatar appears only where DesignLayer acts or waits for the person, at eleven moments.", r5rows, s5),
+    section(4, SYSTEM_SECTIONS[4], "The avatar appears only where Dezzi acts or waits for the person, at eleven moments.", r5rows, s5),
     section(5, SYSTEM_SECTIONS[5], "The avatar moves only for a cause that the person can name, and never delays an action.", r6rows),
     section(6, SYSTEM_SECTIONS[6], "The cursor and the glyph are fixed drawings of the avatar, and neither one has emotions.", r7rows, s7),
     section(7, SYSTEM_SECTIONS[7], "The avatar takes every color from the ramp of the current accent color, and no drawing holds a hue.", r8rows, s8),
@@ -528,7 +528,7 @@ document.addEventListener("gallery:accent",function(ev){var ramp=RAMPS[ev.detail
 `
   return page({
     title: "Avatar design system",
-    head: header("Design system", "The avatar is one pointer creature with two forms and eight emotions", "This page shows how DesignLayer draws, moves and colors the avatar. Every avatar on it is the live drawing from src/core/avatar.ts.", date),
+    head: header("Design system", "The avatar is one pointer creature with two forms and eight emotions", "This page shows how Dezzi draws, moves and colors the avatar. Every avatar on it is the live drawing from src/core/avatar.ts.", date),
     body,
     script,
     avatar: m,
@@ -602,7 +602,7 @@ ${[eyeL, eyeR].map((e) => `<ellipse cx="${r1(e.x)}" cy="${r1(e.y)}" rx="${r1(k.e
 </svg>`
 
   // 01 The mark
-  const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The DesignLayer app icon" }), 256), "App icon, 256px")}
+  const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The Dezzi app icon" }), 256), "App icon, 256px")}
 ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", label: "The avatar without the tile" })}</span>`, "The bare avatar, 160px")}`
   const r1rows = [
     { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. The face is on the middle of the tile. macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
@@ -611,7 +611,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
 
   // 02 Meaning
   const r2rows = [
-    { label: "What it stands for", text: "DesignLayer's pointer is alive. It looks at the thing that it points at. It helps and does not perform." },
+    { label: "What it stands for", text: "Dezzi's pointer is alive. It looks at the thing that it points at. It helps and does not perform." },
     { label: "Manner", text: "In the product the avatar is curious, attentive and quiet. It reacts to what the person does and stays out of the way of the work." },
   ]
 
@@ -664,15 +664,15 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   // 07 The two forms
   const s7 = `${figure(`<span class="av">${use("mark-bare", 160)}</span>`, "point: the brand")}${figure(`<span class="av">${live({ form: "talk", size: 160, label: "The talk form" })}</span>`, "talk: a state of the product")}`
   const r7rows = [
-    { label: "point", text: "The point form is the brand. Use it for the icon, the launch and every place that stands for DesignLayer." },
+    { label: "point", text: "The point form is the brand. Use it for the icon, the launch and every place that stands for Dezzi." },
     { label: "talk", text: "The talk form is a state of the product: the avatar takes a note. It never stands for the brand." },
   ]
 
   // 08 Name and words
   const lockSide = 64
-  const s8 = figure(`<span class="lockup" style="gap:${lockSide / 4}px">${tile(use("mark-tile", lockSide), lockSide)}<span class="wordmark" style="font-size:${lockSide / 2}px">DesignLayer</span></span>`, "Lockup: the gap is a quarter of the side of the icon")
+  const s8 = figure(`<span class="lockup" style="gap:${lockSide / 4}px">${tile(use("mark-tile", lockSide), lockSide)}<span class="wordmark" style="font-size:${lockSide / 2}px">Dezzi</span></span>`, "Lockup: the gap is a quarter of the side of the icon")
   const r8rows = [
-    { label: "Product name", text: "Write DesignLayer as one word, with a capital D and a capital L." },
+    { label: "Product name", text: "Write Dezzi as one word, with a capital D." },
     { label: "The creature", text: "The avatar has no name yet. Write \"the avatar\" in code, copy and documents." },
     { label: "Lockup", text: "When the name stands next to the icon, set it in the system UI font at weight 600. Put a gap of one quarter of the side of the icon between them." },
   ]
@@ -709,13 +709,13 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
 
   const body = [
     section(0, BRAND_SECTIONS[0], "The app icon is the point form of the avatar on a dark tile.", r1rows, s1),
-    section(1, BRAND_SECTIONS[1], "The mark says that DesignLayer's pointer is alive and helps the person.", r2rows),
+    section(1, BRAND_SECTIONS[1], "The mark says that Dezzi's pointer is alive and helps the person.", r2rows),
     section(2, BRAND_SECTIONS[2], `The mark is a pointer that leans ${Math.abs(k.angle)} degrees to the left, with an eye line that leans with it.`, r3rows, s3),
     section(3, BRAND_SECTIONS[3], "Keep one eye width of space around the icon, and do not show a form below its minimum size.", r4rows, s4),
     section(4, BRAND_SECTIONS[4], "The mark is always in the current accent color, and Indigo is the default.", r5rows, s5),
     section(5, BRAND_SECTIONS[5], "The avatar reads on dark, white, grey and its own accent color with no edge.", r6rows, s6),
     section(6, BRAND_SECTIONS[6], "The point form is the brand, and the talk form is only a state of the product.", r7rows, s7),
-    section(7, BRAND_SECTIONS[7], "Write the product name as DesignLayer, and call the creature the avatar.", r8rows, s8),
+    section(7, BRAND_SECTIONS[7], "Write the product name as Dezzi, and call the creature the avatar.", r8rows, s8),
     section(8, BRAND_SECTIONS[8], "Use the drawing as the module makes it, with no change of shape, color or angle.", r9rows, s9),
     section(9, BRAND_SECTIONS[9], "One module draws every asset of the mark, and one tool writes the icon files.", r10rows),
   ].join("\n")
@@ -741,8 +741,8 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
 .misuse figure{min-width:112px}
 `
   return page({
-    title: "DesignLayer brand guide",
-    head: header("Brand guide", "DesignLayer's mark is the pointer avatar, always in the accent color", "This guide shows how to use the mark: its construction, its space, its colors and the misuses to avoid. Every mark on it is the live drawing from src/core/avatar.ts.", date),
+    title: "Dezzi brand guide",
+    head: header("Brand guide", "Dezzi's mark is the pointer avatar, always in the accent color", "This guide shows how to use the mark: its construction, its space, its colors and the misuses to avoid. Every mark on it is the live drawing from src/core/avatar.ts.", date),
     body,
     script: "",
     avatar: m,

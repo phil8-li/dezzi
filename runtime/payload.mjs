@@ -1,5 +1,5 @@
 /**
- * The files an installed copy of DesignLayer runs from, when it is not a git
+ * The files an installed copy of Dezzi runs from, when it is not a git
  * clone: the Mac download (desktop/mac/package.mjs) copies them out of this
  * checkout, and the updater (runtime/updater.mjs) copies them out of a release
  * archive. One list, so an update never drops a file the download carried or
@@ -18,7 +18,7 @@ export const PAYLOAD_FILES = [
   "build.mjs",
   "cli.mjs",
   "config.mjs",
-  "designlayer.config.example.mjs",
+  "dezzi.config.example.mjs",
   "package.json",
   "package-lock.json",
   "tsconfig.json",
@@ -39,7 +39,7 @@ const PAYLOAD_EXCLUDE = new Set(["node_modules", "test", ".DS_Store", ".git", ".
  * a copy without .git carries this file at its root, written by whoever made
  * the copy: the package script, or the updater after it replaces the files.
  */
-export const SOURCE_STAMP = ".designlayer-source.json"
+export const SOURCE_STAMP = ".dezzi-source.json"
 
 /** Copies the payload from a source tree to `to`. Throws on a missing file. */
 export function copyPayload(from, to) {

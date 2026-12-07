@@ -35,17 +35,17 @@ function buildInteractionPatch(config) {
   const s = JSON.stringify
 
   return [
-    `var designLayerChromeSelector=${s(config.chrome.trustedSelector)};`,
+    `var dezziChromeSelector=${s(config.chrome.trustedSelector)};`,
     // `Element.closest("")` throws SyntaxError, so a host that declares no dev
     // chrome must short-circuit rather than call it.
-    'function designLayerElementIsTrustedChrome(e){return e instanceof Element&&(e.id==="react-rewrite-root"||!!designLayerChromeSelector&&!!e.closest(designLayerChromeSelector))}',
+    'function dezziElementIsTrustedChrome(e){return e instanceof Element&&(e.id==="react-rewrite-root"||!!dezziChromeSelector&&!!e.closest(dezziChromeSelector))}',
     // Only the members src/core/bridge.ts types and reads. The store is the
     // vendor's own namespace object: the editor mirrors its tool into it once.
-    'function designLayerInstallBridge(){if(window.__DESIGNLAYER_BRIDGE__)return;window.__DESIGNLAYER_BRIDGE__={version:1,send:Ae,subscribe:ie,discoverFile:at,elementInfo:function(e){try{return Yl(e)}catch{return null}},elementSourceAsync:function(e){return Promise.resolve().then(function(){return zu(e)}).catch(function(){return null})},refreshGeometry:ot,toast:V,store:jo}}',
-    'function designLayerEventIsInsideTrustedChrome(e){return e.composedPath().some(designLayerElementIsTrustedChrome)}',
-    'function designLayerBlockPointerAction(e){rt&&!Je()&&!designLayerEventIsInsideTrustedChrome(e)&&(e.stopPropagation(),e.stopImmediatePropagation())}',
-    'function designLayerBlockReleaseAction(e){rt&&!Je()&&!designLayerEventIsInsideTrustedChrome(e)&&(e.stopPropagation(),e.stopImmediatePropagation())}',
-    'function pr(e){rt&&!Je()&&!designLayerEventIsInsideTrustedChrome(e)&&(e.preventDefault(),e.stopPropagation(),e.stopImmediatePropagation())}',
+    'function dezziInstallBridge(){if(window.__DEZZI_BRIDGE__)return;window.__DEZZI_BRIDGE__={version:1,send:Ae,subscribe:ie,discoverFile:at,elementInfo:function(e){try{return Yl(e)}catch{return null}},elementSourceAsync:function(e){return Promise.resolve().then(function(){return zu(e)}).catch(function(){return null})},refreshGeometry:ot,toast:V,store:jo}}',
+    'function dezziEventIsInsideTrustedChrome(e){return e.composedPath().some(dezziElementIsTrustedChrome)}',
+    'function dezziBlockPointerAction(e){rt&&!Je()&&!dezziEventIsInsideTrustedChrome(e)&&(e.stopPropagation(),e.stopImmediatePropagation())}',
+    'function dezziBlockReleaseAction(e){rt&&!Je()&&!dezziEventIsInsideTrustedChrome(e)&&(e.stopPropagation(),e.stopImmediatePropagation())}',
+    'function pr(e){rt&&!Je()&&!dezziEventIsInsideTrustedChrome(e)&&(e.preventDefault(),e.stopPropagation(),e.stopImmediatePropagation())}',
   ].join("")
 }
 
@@ -150,13 +150,13 @@ export function patchOverlay(source, config) {
   source = replaceOnce(
     source,
     'rt=!0,document.addEventListener("mousedown",cr,!0),document.addEventListener("mousemove",dr,!0),document.addEventListener("mouseup",ur,!0)',
-    'rt=!0,document.addEventListener("pointerdown",designLayerBlockPointerAction,!0),document.addEventListener("pointerup",designLayerBlockReleaseAction,!0),document.addEventListener("mousedown",cr,!0),document.addEventListener("mousemove",dr,!0),document.addEventListener("mouseup",ur,!0),document.addEventListener("mouseup",designLayerBlockReleaseAction,!0)',
+    'rt=!0,document.addEventListener("pointerdown",dezziBlockPointerAction,!0),document.addEventListener("pointerup",dezziBlockReleaseAction,!0),document.addEventListener("mousedown",cr,!0),document.addEventListener("mousemove",dr,!0),document.addEventListener("mouseup",ur,!0),document.addEventListener("mouseup",dezziBlockReleaseAction,!0)',
     "pointer guard"
   )
   source = replaceOnce(
     source,
     'function Xl(){rt=!1,document.removeEventListener("mousedown",cr,!0)',
-    'function Xl(){rt=!1,document.removeEventListener("pointerdown",designLayerBlockPointerAction,!0),document.removeEventListener("pointerup",designLayerBlockReleaseAction,!0),document.removeEventListener("mouseup",designLayerBlockReleaseAction,!0),document.removeEventListener("mousedown",cr,!0)',
+    'function Xl(){rt=!1,document.removeEventListener("pointerdown",dezziBlockPointerAction,!0),document.removeEventListener("pointerup",dezziBlockReleaseAction,!0),document.removeEventListener("mouseup",dezziBlockReleaseAction,!0),document.removeEventListener("mousedown",cr,!0)',
     "pointer guard cleanup"
   )
   source = replaceOnce(
@@ -168,67 +168,67 @@ export function patchOverlay(source, config) {
   source = replaceOnce(
     source,
     'e.composedPath().some(r=>r instanceof HTMLElement&&r.id==="react-rewrite-root")',
-    "designLayerEventIsInsideTrustedChrome(e)",
+    "dezziEventIsInsideTrustedChrome(e)",
     "selection mousedown trusted chrome"
   )
   source = replaceOnce(
     source,
     "if(rt&&!Je()&&!Ko()){",
-    "if(rt&&!Je()&&!Ko()&&!designLayerEventIsInsideTrustedChrome(e)){",
+    "if(rt&&!Je()&&!Ko()&&!dezziEventIsInsideTrustedChrome(e)){",
     "selection mousemove trusted chrome"
   )
   source = replaceOnce(
     source,
     "function ur(e){if(!rt||Je()||Ko())return;",
-    "function ur(e){if(!rt||Je()||Ko()||designLayerEventIsInsideTrustedChrome(e))return;",
+    "function ur(e){if(!rt||Je()||Ko()||dezziEventIsInsideTrustedChrome(e))return;",
     "selection mouseup trusted chrome"
   )
   source = replaceOnce(
     source,
     'e.closest("#react-rewrite-root")||e instanceof HTMLElement&&e.hasAttribute("data-react-rewrite-interaction")',
-    'designLayerElementIsTrustedChrome(e)||e instanceof HTMLElement&&e.hasAttribute("data-react-rewrite-interaction")',
+    'dezziElementIsTrustedChrome(e)||e instanceof HTMLElement&&e.hasAttribute("data-react-rewrite-interaction")',
     "selection target trusted chrome"
   )
   source = replaceOnce(
     source,
     "function al(e){H&&Lt();",
-    'function al(e){if(designLayerEventIsInsideTrustedChrome(e))return;rt&&(e.preventDefault(),e.stopPropagation(),e.stopImmediatePropagation()),H&&Lt();',
+    'function al(e){if(dezziEventIsInsideTrustedChrome(e))return;rt&&(e.preventDefault(),e.stopPropagation(),e.stopImmediatePropagation()),H&&Lt();',
     "double-click guard"
   )
   source = replaceOnce(
     source,
     '!o.closest("#react-rewrite-root")?t=o:t=Pt(e.clientX,e.clientY)',
-    "!designLayerElementIsTrustedChrome(o)?t=o:t=Pt(e.clientX,e.clientY)",
+    "!dezziElementIsTrustedChrome(o)?t=o:t=Pt(e.clientX,e.clientY)",
     "text target trusted chrome"
   )
   source = replaceOnce(
     source,
     'if((t instanceof HTMLElement?t:null)?.closest("#react-rewrite-root")){Lt();return}',
-    "if(designLayerElementIsTrustedChrome(t)){Lt();return}",
+    "if(dezziElementIsTrustedChrome(t)){Lt();return}",
     "text mousedown trusted chrome"
   )
   source = replaceOnce(
     source,
     '!t.closest("#react-rewrite-root")?t:Pt(e.clientX,e.clientY)',
-    "!designLayerElementIsTrustedChrome(t)?t:Pt(e.clientX,e.clientY)",
+    "!dezziElementIsTrustedChrome(t)?t:Pt(e.clientX,e.clientY)",
     "text next target trusted chrome"
   )
   source = replaceOnce(
     source,
     'e.target?.closest?.("#react-rewrite-root")||Js(e)',
-    "designLayerElementIsTrustedChrome(e.target)||Js(e)",
+    "dezziElementIsTrustedChrome(e.target)||Js(e)",
     "zoom shortcut trusted chrome"
   )
   source = replaceOnce(
     source,
     '!i.closest("#react-rewrite-root")&&!i.hasAttribute("data-react-rewrite-interaction")',
-    '!designLayerElementIsTrustedChrome(i)&&!i.hasAttribute("data-react-rewrite-interaction")',
+    '!dezziElementIsTrustedChrome(i)&&!i.hasAttribute("data-react-rewrite-interaction")',
     "hit testing trusted chrome"
   )
   source = replaceOnce(
     source,
     'if(d.closest("#react-rewrite-root"))continue;',
-    "if(designLayerElementIsTrustedChrome(d))continue;",
+    "if(dezziElementIsTrustedChrome(d))continue;",
     "sibling scan trusted chrome"
   )
   /*
@@ -253,13 +253,13 @@ export function patchOverlay(source, config) {
   source = replaceOnce(
     source,
     'ni=!1,oi=(e,t)=>{if(!e||ni)return"";',
-    'ni=!1,oi=(()=>{let designLayerFrames=new WeakMap,designLayerFrame=(e,t)=>{if(!e||ni)return"";',
+    'ni=!1,oi=(()=>{let dezziFrames=new WeakMap,dezziFrame=(e,t)=>{if(!e||ni)return"";',
     "component frame cache (open)"
   )
   source = replaceOnce(
     source,
     'let a=e?ae(e):"";return a?Ue(a):""},od=(e,t)=>{',
-    'let a=e?ae(e):"";return a?Ue(a):""};return(e,t)=>{if(!e||ni)return designLayerFrame(e,t);let c=designLayerFrames.get(e);return c===void 0&&(c=designLayerFrame(e,t),designLayerFrames.set(e,c)),c}})(),od=(e,t)=>{',
+    'let a=e?ae(e):"";return a?Ue(a):""};return(e,t)=>{if(!e||ni)return dezziFrame(e,t);let c=dezziFrames.get(e);return c===void 0&&(c=dezziFrame(e,t),dezziFrames.set(e,c)),c}})(),od=(e,t)=>{',
     "component frame cache (close)"
   )
   // Install the bridge after the vendor overlay finishes booting, so every
@@ -267,7 +267,7 @@ export function patchOverlay(source, config) {
   source = replaceOnce(
     source,
     "function vc(){try{lp(),ap()}",
-    "function vc(){try{lp(),ap(),designLayerInstallBridge()}",
+    "function vc(){try{lp(),ap(),dezziInstallBridge()}",
     "bridge install"
   )
   /*
@@ -299,7 +299,7 @@ export function patchOverlay(source, config) {
   source = replaceOnce(
     source,
     'document.readyState==="loading"?document.addEventListener("DOMContentLoaded",vc):vc();',
-    "window.__DESIGNLAYER_VENDOR_BOOT__=function(){window.__DESIGNLAYER_VENDOR_BOOT__=void 0,vc()};",
+    "window.__DEZZI_VENDOR_BOOT__=function(){window.__DEZZI_VENDOR_BOOT__=void 0,vc()};",
     "deferred boot"
   )
   /*
@@ -320,12 +320,12 @@ export function patchOverlay(source, config) {
   )
 
   const requiredFragments = [
-    "designLayerElementIsTrustedChrome",
+    "dezziElementIsTrustedChrome",
     // The accessor name, not the selector text: the text is per-host.
-    "designLayerChromeSelector=",
-    "window.__DESIGNLAYER_BRIDGE__",
-    "designLayerInstallBridge()",
-    "window.__DESIGNLAYER_VENDOR_BOOT__=function(){",
+    "dezziChromeSelector=",
+    "window.__DEZZI_BRIDGE__",
+    "dezziInstallBridge()",
+    "window.__DEZZI_VENDOR_BOOT__=function(){",
     // Without this accessor every note loses its file on React 19, and the
     // failure is invisible: the preview still paints, the agent just gets no
     // source to edit. A vendor upgrade that renames the async resolver has to

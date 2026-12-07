@@ -25,14 +25,14 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-hub-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-hub-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
 const { resolveConfig } = await import("../config.mjs")
 const { configureAgentControl } = await import("../server/agent-control.mjs")
 const { configureMcpControl } = await import("../server/mcp-control.mjs")
-const { createDesignLayerRoutes } = await import("../server/routes.mjs")
+const { createDezziRoutes } = await import("../server/routes.mjs")
 const { createStartScreen } = await import("../runtime/start-screen.mjs")
 const { publishEditor } = await import("../runtime/editor-registry.mjs")
 
@@ -105,7 +105,7 @@ function alive(pid) {
 
 async function serve(root) {
   const config = resolveConfig({ projectRoot: root, ports: { mcp: null } }, { cwd: root })
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const listener = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()
@@ -163,7 +163,7 @@ const token = screen.mcpToken
 const hub = async (method, route, body) => {
   const response = await fetch(new URL(route, hubUrl), {
     method,
-    headers: { "content-type": "application/json", "x-designlayer-token": token },
+    headers: { "content-type": "application/json", "x-dezzi-token": token },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return { status: response.status, body: await response.json() }
@@ -171,7 +171,7 @@ const hub = async (method, route, body) => {
 
 const root = repo()
 const FINAL = ["done", "failed", "stopped", "needs-sign-in"]
-const SEND = { prompt: "1 edit from DesignLayer", brief: "### 1. Make the title say Bye", origin: "prompts", url: "/", app: "demo", via: "run", agentId: "cloudcode" }
+const SEND = { prompt: "1 edit from Dezzi", brief: "### 1. Make the title say Bye", origin: "prompts", url: "/", app: "demo", via: "run", agentId: "cloudcode" }
 
 async function settled(app, changeId) {
   return until(async () => {
@@ -185,7 +185,7 @@ await check("the hub's agent routes answer only an editor the screen started", a
     const response = await fetch(new URL(route, hubUrl))
     assert.equal(response.status, 403, route)
   }
-  const start = await fetch(new URL("api/agent/start", hubUrl), { method: "POST", headers: { "content-type": "application/json", "x-designlayer-token": "wrong" }, body: "{}" })
+  const start = await fetch(new URL("api/agent/start", hubUrl), { method: "POST", headers: { "content-type": "application/json", "x-dezzi-token": "wrong" }, body: "{}" })
   assert.equal(start.status, 403)
   assert.deepEqual((await hub("GET", "api/agent/agents")).body, { agents: [{ id: "cloudcode", name: "CloudCode" }] })
 })
@@ -194,7 +194,7 @@ await check("a token issued for project A cannot start a run in project B, read 
   const other = repo()
   const tokenA = screen.editorToken({ projectRoot: root })
   const asA = async (method, route, body) => {
-    const response = await fetch(new URL(route, hubUrl), { method, headers: { "content-type": "application/json", "x-designlayer-token": tokenA }, body: body === undefined ? undefined : JSON.stringify(body) })
+    const response = await fetch(new URL(route, hubUrl), { method, headers: { "content-type": "application/json", "x-dezzi-token": tokenA }, body: body === undefined ? undefined : JSON.stringify(body) })
     return { status: response.status, body: await response.json() }
   }
   const start = await asA("POST", "api/agent/start", { projectRoot: other, agentId: "cloudcode", change: SEND })
@@ -315,7 +315,7 @@ await check("a reply through the hub answers the agent's Question: with a follow
     const huge = await askApp.post("/agent/run/reply", { id: body.runId, text: "\u20AC".repeat(6_000) })
     assert.deepEqual([huge.status, huge.body.message], [400, "Keep the answer under 2000 characters."])
     const other = screen.editorToken({ projectRoot: root })
-    const foreign = await fetch(new URL("api/agent/reply", hubUrl), { method: "POST", headers: { "content-type": "application/json", "x-designlayer-token": other }, body: JSON.stringify({ id: body.runId, text: "Mine." }) })
+    const foreign = await fetch(new URL("api/agent/reply", hubUrl), { method: "POST", headers: { "content-type": "application/json", "x-dezzi-token": other }, body: JSON.stringify({ id: body.runId, text: "Mine." }) })
     assert.deepEqual(await foreign.json(), { ok: false, message: "That run is not known here." })
     fs.writeFileSync(QUESTION_SCRIPT, JSON.stringify({ steps: [{ say: "Used the brand blue." }] }))
     const replied = await askApp.post("/agent/run/reply", { id: body.runId, text: "The brand one." })
@@ -393,7 +393,7 @@ const ownB = repo()
 const tokenA = screen.editorToken({ projectRoot: ownA })
 const tokenB = screen.editorToken({ projectRoot: ownB })
 const as = (value) => async (method, route, body) => {
-  const response = await fetch(new URL(route, hubUrl), { method, headers: { "content-type": "application/json", "x-designlayer-token": value }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const response = await fetch(new URL(route, hubUrl), { method, headers: { "content-type": "application/json", "x-dezzi-token": value }, body: body === undefined ? undefined : JSON.stringify(body) })
   return { status: response.status, body: await response.json() }
 }
 const asA = as(tokenA)
@@ -522,7 +522,7 @@ import { createStartScreen } from ${JSON.stringify(new URL("../runtime/start-scr
 import { onExit } from ${JSON.stringify(new URL("../runtime/exit-hooks.mjs", import.meta.url).href)}
 const screen = await createStartScreen({ host: "127.0.0.1", port: 0, preferredPort: 0, log: () => {}, deskNames: () => ({}), mcp: { file: process.env.SETTING, port: Number(process.env.MCP_PORT), agents: [{ id: "cloudcode", name: "CloudCode", command: process.execPath, args: [process.env.FAKE] }] } })
 onExit(screen.close)
-const call = async (method, route, body) => (await fetch(new URL(route, screen.url + "/"), { method, headers: { "content-type": "application/json", "x-designlayer-token": screen.mcpToken }, body: body && JSON.stringify(body) })).json()
+const call = async (method, route, body) => (await fetch(new URL(route, screen.url + "/"), { method, headers: { "content-type": "application/json", "x-dezzi-token": screen.mcpToken }, body: body && JSON.stringify(body) })).json()
 const started = await call("POST", "api/agent/start", { projectRoot: process.env.ROOT, agentId: "cloudcode", change: { prompt: "p", brief: "b" } })
 const timer = setInterval(async () => {
   const log = await call("GET", "api/agent/run?id=" + started.runId + "&root=" + encodeURIComponent(process.env.ROOT))

@@ -103,7 +103,7 @@ await check("the table in tokens.ts is what tools/accent-sets.mjs derives", () =
 for (const id of ACCENT_COLORS.map(({ id }) => id)) {
   for (const theme of THEMES) {
     await check(`${id} in ${theme}: ring, text, fill, selected surfaces and tint clear their floors`, () => {
-      const block = themeBlock(shellCss, theme === "dark" ? ':root,\n[data-designlayer][data-de-theme="dark"]' : ':root[data-de-theme="light"]')
+      const block = themeBlock(shellCss, theme === "dark" ? ':root,\n[data-dezzi][data-de-theme="dark"]' : ':root[data-de-theme="light"]')
       const map = new Map(block)
       for (const [name, value] of declarations(accentDeclarations(id, theme))) map.set(name, value)
       const color = (name) => solid(`var(${name})`, map)
@@ -154,12 +154,12 @@ await check("accentCss declares each other accent once per theme and nothing for
 })
 
 await check("the editor stylesheet has the accent rules after both theme blocks, and the default blocks are unchanged", () => {
-  const dark = shellCss.indexOf('body > :not([data-designlayer]),\n:root,\n[data-designlayer][data-de-theme="dark"] {')
-  const light = shellCss.indexOf(':root[data-de-theme="light"] body > :not([data-designlayer]),')
+  const dark = shellCss.indexOf('body > :not([data-dezzi]),\n:root,\n[data-dezzi][data-de-theme="dark"] {')
+  const light = shellCss.indexOf(':root[data-de-theme="light"] body > :not([data-dezzi]),')
   const accent = shellCss.indexOf(accentCss())
   assert.ok(dark !== -1 && light > dark && accent > light, "the accent CSS is not after the theme blocks")
-  assert.ok(shellCss.includes(`[data-designlayer][data-de-theme="dark"] {\n${themeDeclarations("dark")}\n}`))
-  assert.ok(shellCss.includes(`[data-designlayer][data-de-theme="light"] {\n${themeDeclarations("light")}\n}`))
+  assert.ok(shellCss.includes(`[data-dezzi][data-de-theme="dark"] {\n${themeDeclarations("dark")}\n}`))
+  assert.ok(shellCss.includes(`[data-dezzi][data-de-theme="light"] {\n${themeDeclarations("light")}\n}`))
 })
 
 await check("the shared rules resolve to the same colors accentDeclarations writes, in both themes", () => {
@@ -213,7 +213,7 @@ await check("tokens re-exports the accent list for Node (dist/tokens.mjs is buil
 
 console.log("\nThe runtime")
 
-const dom = new JSDOM(`<!doctype html><html><body><div class="de-root" data-designlayer></div></body></html>`, {
+const dom = new JSDOM(`<!doctype html><html><body><div class="de-root" data-dezzi></div></body></html>`, {
   url: "http://localhost:3458/",
   pretendToBeVisual: true,
 })
@@ -222,8 +222,8 @@ for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLEl
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
 const DESK = "http://localhost:3454"
-window.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", app: { url: "http://127.0.0.1:3000", name: "x" }, deskUrl: DESK }
-globalThis.__DESIGNLAYER_CONFIG__ = window.__DESIGNLAYER_CONFIG__
+window.__DEZZI_CONFIG__ = { apiBase: "/__dezzi", app: { url: "http://127.0.0.1:3000", name: "x" }, deskUrl: DESK }
+globalThis.__DEZZI_CONFIG__ = window.__DEZZI_CONFIG__
 const posted = []
 globalThis.fetch = async (url, init = {}) => {
   posted.push({ url: String(url), body: init.body })
@@ -237,7 +237,7 @@ const R = await load(`
 `)
 const html = window.document.documentElement
 const root = window.document.querySelector(".de-root")
-const stored = () => window.localStorage.getItem("designlayer.appearance")
+const stored = () => window.localStorage.getItem("dezzi.appearance")
 const deskWindow = { postMessage() {} }
 const frameIn = (parent) => {
   window._parent = parent ?? window
@@ -249,8 +249,8 @@ const deliver = (data, { source = deskWindow, origin = DESK } = {}) => {
 }
 
 await check("the key is in the machine copy", () => {
-  assert.equal(R.APPEARANCE_KEY, "designlayer.appearance")
-  assert.ok(R.isSyncedKey("designlayer.appearance"))
+  assert.equal(R.APPEARANCE_KEY, "dezzi.appearance")
+  assert.ok(R.isSyncedKey("dezzi.appearance"))
 })
 
 await check("with nothing stored the chrome is indigo: no attribute, and the avatar's tones are on <html>", () => {
@@ -282,40 +282,40 @@ await check("setAccent applies to both roots, sets the tones and stores the JSON
 })
 
 await check("a stored choice is applied at boot, and a broken one falls back to indigo", () => {
-  window.localStorage.setItem("designlayer.appearance", JSON.stringify({ accent: "violet" }))
+  window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "violet" }))
   R.installAccent(window)
   assert.equal(html.getAttribute("data-de-accent"), "violet")
-  window.localStorage.setItem("designlayer.appearance", "{nope")
+  window.localStorage.setItem("dezzi.appearance", "{nope")
   R.installAccent(window)
   assert.equal(html.hasAttribute("data-de-accent"), false)
-  window.localStorage.setItem("designlayer.appearance", JSON.stringify({ accent: "plaid" }))
+  window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "plaid" }))
   R.installAccent(window)
   assert.equal(R.currentAccent(), "indigo")
 })
 
 await check("another tab's choice arrives as a storage event and is applied", () => {
-  window.localStorage.setItem("designlayer.appearance", JSON.stringify({ accent: "pink" }))
-  window.dispatchEvent(new window.StorageEvent("storage", { key: "designlayer.appearance" }))
+  window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "pink" }))
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "dezzi.appearance" }))
   assert.equal(html.getAttribute("data-de-accent"), "pink")
-  window.localStorage.setItem("designlayer.appearance", JSON.stringify({ accent: "green" }))
-  window.dispatchEvent(new window.StorageEvent("storage", { key: "designlayer.notes" }))
+  window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "green" }))
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "dezzi.notes" }))
   assert.equal(html.getAttribute("data-de-accent"), "pink", "an unrelated key changed the accent")
 })
 
 await check("the desk's accent is applied and stored, only from the desk window and origin", () => {
-  window.localStorage.setItem("designlayer.appearance", JSON.stringify({ accent: "indigo" }))
+  window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "indigo" }))
   R.installAccent(window)
-  window.name = "designlayer-desk:1"
+  window.name = "dezzi-desk:1"
   frameIn(deskWindow)
   R.desk.followDeskName(window)
-  deliver({ type: "designlayer-desk:accent", accent: "orange" }, { origin: "http://localhost:3999" })
+  deliver({ type: "dezzi-desk:accent", accent: "orange" }, { origin: "http://localhost:3999" })
   assert.equal(html.hasAttribute("data-de-accent"), false, "another origin set the accent")
-  deliver({ type: "designlayer-desk:accent", accent: "orange" }, { source: { postMessage() {} } })
+  deliver({ type: "dezzi-desk:accent", accent: "orange" }, { source: { postMessage() {} } })
   assert.equal(html.hasAttribute("data-de-accent"), false, "another window set the accent")
-  deliver({ type: "designlayer-desk:accent", accent: "orange" })
+  deliver({ type: "dezzi-desk:accent", accent: "orange" })
   assert.equal(html.getAttribute("data-de-accent"), "orange")
   assert.equal(stored(), JSON.stringify({ accent: "orange" }))
-  deliver({ type: "designlayer-desk:accent", accent: "mauve" })
+  deliver({ type: "dezzi-desk:accent", accent: "mauve" })
   assert.equal(html.hasAttribute("data-de-accent"), false, "an unknown id is not the default")
   frameIn(null)
 })
@@ -323,7 +323,7 @@ await check("the desk's accent is applied and stored, only from the desk window 
 await check("what the desk said before the boot is applied when the boot runs", async () => {
   R.desk.resetDeskAccentForTest()
   frameIn(deskWindow)
-  deliver({ type: "designlayer-desk:accent", accent: "yellow" })
+  deliver({ type: "dezzi-desk:accent", accent: "yellow" })
   frameIn(null)
   // installAccent already ran above; a fresh page would run it now.
   R.installAccent(window)
@@ -343,7 +343,7 @@ await check("blocked storage throws nowhere: the accent still applies for the se
     R.setAccent("red")
     assert.equal(html.getAttribute("data-de-accent"), "red")
     assert.equal(R.currentAccent(), "red")
-    window.dispatchEvent(new window.StorageEvent("storage", { key: "designlayer.appearance" }))
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "dezzi.appearance" }))
     assert.equal(R.currentAccent(), "red")
   } finally {
     Object.defineProperty(window, "localStorage", original ?? { configurable: true, value: undefined })

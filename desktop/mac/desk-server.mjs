@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 /**
- * The DesignLayer desk: a loopback HTTP server that the installed app window
+ * The Dezzi desk: a loopback HTTP server that the installed app window
  * loads (the Chrome app, or the Electron window: electron-app.mjs), and the supervisor that keeps the start screen alive for it.
  *
- * Run by the `dev.designlayer.desk` LaunchAgent (see install.mjs). It adds no
+ * Run by the `dev.dezzi.desk` LaunchAgent (see install.mjs). It adds no
  * editor logic of its own: the start screen (cli.mjs --start) still chooses
  * apps and spawns editors, and runtime/editor-registry.mjs still says which
  * editors are running. This process only puts them in one window, and passes
@@ -12,7 +12,7 @@
  * ("Open in Mac app": POST /api/open, delivered over GET /api/events).
  *
  * Env:
- *   DESIGNLAYER_DESK_PORT        port to bind (default 3454)
+ *   DEZZI_DESK_PORT        port to bind (default 3454)
  */
 
 import { spawn, execFile, execFileSync } from "node:child_process"
@@ -65,8 +65,8 @@ const ICONS = new Map([
 export function manifest() {
   return {
     id: "/",
-    name: "DesignLayer",
-    short_name: "DesignLayer",
+    name: "Dezzi",
+    short_name: "Dezzi",
     description: "Visual editing for the apps running on this Mac",
     start_url: "/",
     scope: "/",
@@ -82,8 +82,8 @@ export function manifest() {
   }
 }
 
-const SERVICE_WORKER = `// DesignLayer desk: network first; an offline page when the desk is not running.
-const CACHE = "designlayer-desk-v1"
+const SERVICE_WORKER = `// Dezzi desk: network first; an offline page when the desk is not running.
+const CACHE = "dezzi-desk-v1"
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.add("/offline.html")).then(() => self.skipWaiting()))
 })
@@ -133,7 +133,7 @@ function getJson(url, timeoutMs = 1500) {
 
 /**
  * Keeps one start screen answering. Reuses one that is already up (another
- * terminal's `npx designlayer`), and never kills what it did not start.
+ * terminal's `npx dezzi`), and never kills what it did not start.
  *
  * One phase, moved only by `transition`. `ready`, `owned`, `pid` and `url` in
  * /api/health are read off it, so they cannot disagree with `state`:
@@ -229,9 +229,9 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
     const proc = spawn(process.execPath, args, {
       cwd: os.homedir(),
       stdio: ["ignore", "pipe", out],
-      // DESIGNLAYER_DESK_CHILD: after an update, the desk's own restart
+      // DEZZI_DESK_CHILD: after an update, the desk's own restart
       // restarts this start screen, so it does not restart itself (cli.mjs).
-      env: { ...process.env, FORCE_COLOR: "0", DESIGNLAYER_DESK_CHILD: "1" },
+      env: { ...process.env, FORCE_COLOR: "0", DEZZI_DESK_CHILD: "1" },
     })
     fs.closeSync(out)
     const own = { proc, pid: proc.pid, url: null, startedAt: Date.now() }
@@ -703,7 +703,7 @@ export async function createDeskServer({
   repoRoot = REPO_ROOT,
   supervise = true,
   startScreenPort = PREFERRED_START_SCREEN_PORT,
-  logDir = path.join(os.homedir(), "Library", "Logs", "DesignLayer"),
+  logDir = path.join(os.homedir(), "Library", "Logs", "Dezzi"),
   // The app's folder, which also holds its Chrome profile (chrome-pipe.mjs).
   stateDir = path.dirname(chromeProfileDir()),
   log = (line) => console.log(`${new Date().toISOString()} ${line}`),
@@ -855,7 +855,7 @@ export async function createDeskServer({
       await supervisor.refresh()
       sendJson(res, 200, {
         ok: true,
-        name: "designlayer-desk",
+        name: "dezzi-desk",
         pid: process.pid,
         uptimeMs: Date.now() - startedAt,
         node: process.execPath,
@@ -1038,7 +1038,7 @@ export async function createDeskServer({
   }
 
   const server = http.createServer((req, res) => {
-    if (!isLocalRequest(req)) return sendJson(res, 403, { error: "The DesignLayer desk is loopback-only" })
+    if (!isLocalRequest(req)) return sendJson(res, 403, { error: "The Dezzi desk is loopback-only" })
     route(req, res).catch((error) => {
       if (res.headersSent) return res.end()
       sendJson(res, error?.status ?? 500, { error: error?.message ?? "desk route failed" }, corsHeaders(req))
@@ -1075,7 +1075,7 @@ function isDirectRun() {
 }
 
 if (isDirectRun()) {
-  const port = Number(process.env.DESIGNLAYER_DESK_PORT) || DEFAULT_DESK_PORT
+  const port = Number(process.env.DEZZI_DESK_PORT) || DEFAULT_DESK_PORT
   try {
     const desk = await createDeskServer({ port })
     console.log(`${new Date().toISOString()} [desk] serving ${desk.url} (node ${process.version}, pid ${process.pid})`)

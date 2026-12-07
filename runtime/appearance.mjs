@@ -1,7 +1,7 @@
 /**
  * The person's accent color, for the pages Node renders.
  *
- * The editor keeps the choice in the browser under `designlayer.appearance`
+ * The editor keeps the choice in the browser under `dezzi.appearance`
  * (`src/core/accent.ts`) and its scoped storage copies that key to the machine
  * store (`runtime/app-storage.mjs`), so every editor origin reads the same
  * value at boot. The start screen and the Mac desk have no storage of their
@@ -16,7 +16,7 @@
 
 import { mergeEntries, readEntries } from "./app-storage.mjs"
 
-export const APPEARANCE_KEY = "designlayer.appearance"
+export const APPEARANCE_KEY = "dezzi.appearance"
 
 const ID = /^[a-z]{1,24}$/
 

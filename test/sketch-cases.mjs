@@ -363,7 +363,7 @@ const slots = {
   right: doc.createElement("div"),
 }
 for (const slot of Object.values(slots)) {
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   doc.body.append(slot)
 }
 const context = editor.createContext(
@@ -741,7 +741,7 @@ await check("A11: Edit reopens a drawing with its words; the ink is at full stre
   const note = await saveDrawing("First words")
   const strokes = JSON.stringify(note.strokes)
   assert.equal(groups()[0].classList.contains("de-ann-ink-live"), false)
-  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-edit", { detail: { id: note.id } }))
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-edit", { detail: { id: note.id } }))
   await settle()
   assert.equal(field().value, "First words")
   assert.equal(groups()[0].classList.contains("de-ann-ink-live"), true, "the ink is quiet while its composer is open")
@@ -814,7 +814,7 @@ await check("E: a drawing is one note: kind drawing, union rect on the page, the
   // Fractions of the card's box: the loop's left edge is 0 of the card's 320px.
   const xs = note.strokes[0].map(([fx]) => fx)
   assert.ok(Math.min(...xs) >= -0.01 && Math.min(...xs) <= 0.05, `left fraction ${Math.min(...xs)}`)
-  const stored = JSON.parse(window.localStorage.getItem(Object.keys(window.localStorage).find((k) => k.startsWith("designlayer.annotations."))))
+  const stored = JSON.parse(window.localStorage.getItem(Object.keys(window.localStorage).find((k) => k.startsWith("dezzi.annotations."))))
   assert.equal(stored[0].strokes[0][0].length, 3, "a stored point holds more than [fx, fy, w]")
 })
 
@@ -830,12 +830,12 @@ await check("B16: the editor's own layer is never the anchor", async () => {
   press("Save note")
   const second = editor.annotations().at(-1)
   assert.equal(second.kind, "drawing")
-  assert.ok(!second.element.closest("[data-designlayer]"), "a drawing anchored to the editor's own layer")
+  assert.ok(!second.element.closest("[data-dezzi]"), "a drawing anchored to the editor's own layer")
 })
 
 await check("B15: stored strokes that are not [3 finite numbers] are dropped on load, and the paint never throws", async () => {
   reset()
-  const key = "designlayer.annotations.app:/"
+  const key = "dezzi.annotations.app:/"
   const base = { url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 40, y: 120, width: 100, height: 50 }, selectedText: null }
   window.localStorage.setItem(
     key,
@@ -858,7 +858,7 @@ await check("B15: stored strokes that are not [3 finite numbers] are dropped on 
 await check("B: a drawing anchored to the page itself finds <body> again after a reload", async () => {
   reset()
   window.localStorage.setItem(
-    "designlayer.annotations.app:/",
+    "dezzi.annotations.app:/",
     JSON.stringify([
       { id: "ann-page", kind: "drawing", comment: "everything", url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 0, y: 0, width: 1000, height: 1900 }, selectedText: null, target: { selector: "body", tagName: "body", text: "" }, strokes: [[[0.01, 0.01, 2], [0.9, 0.9, 2]]] },
     ])
@@ -1251,7 +1251,7 @@ await check("C18: ink is accentSurface with a 1px focusHalo edge outside it, 0.5
 /*
  * The cascade, worked out here, because jsdom's own does not weigh
  * specificity, and specificity is the whole question. While the editor owns
- * input the shell puts `designlayer-inspecting` on <html>, and `css/base.ts`
+ * input the shell puts `dezzi-inspecting` on <html>, and `css/base.ts`
  * then gives every <svg> `pointer-events: all` so the app's icons can be
  * selected. The ink is a window-sized <svg>: in the real editor, once a
  * drawing was saved, it took every press on the page (no second stroke, no
@@ -1329,7 +1329,7 @@ await check("C18: the ink takes no press, also while the editor owns input and b
   assert.ok(groups().length >= 2, "no saved drawing and no stroke in hand, so the case proves nothing")
   const html = doc.documentElement
   const icon = $("#app").appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "svg"))
-  html.classList.add("designlayer-inspecting")
+  html.classList.add("dezzi-inspecting")
   try {
     assert.equal(pointerEvents(icon, editor.shellCss).value, "all", "an app icon takes no press, so the case proves nothing")
     for (const node of [ink(), ...ink().querySelectorAll("g, path")]) {
@@ -1337,7 +1337,7 @@ await check("C18: the ink takes no press, also while the editor owns input and b
       assert.equal(value, "none", `the ink's <${node.tagName}> takes the press, from \`${from}\``)
     }
   } finally {
-    html.classList.remove("designlayer-inspecting")
+    html.classList.remove("dezzi-inspecting")
     icon.remove()
     key(window, { key: "Escape" })
     fire(hit(640, 120), "pointerup", 640, 120)
@@ -1448,7 +1448,7 @@ await check("C19: after a reload with its element gone, a drawing draws no ink a
   const parent = card.parentElement
   const next = card.nextSibling
   window.localStorage.setItem(
-    "designlayer.annotations.app:/",
+    "dezzi.annotations.app:/",
     JSON.stringify([
       { id: "ann-gone", kind: "drawing", comment: "gone", url: "http://localhost/", createdAt: new Date().toISOString(), rect: { x: 40, y: 215, width: 160, height: 90 }, selectedText: null, target: { selector: "#card", tagName: "div", text: "Start trial" }, strokes: [[[0.01, 0.5, 2], [0.5, 0.48, 3], [0.99, 0.5, 2]]] },
     ])

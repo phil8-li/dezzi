@@ -675,7 +675,7 @@ check("a press leaves the run warm, so the next control is instant", () => {
 console.log("\nReduced motion paints every step in place")
 
 check("the sheet clamps the card, which the blanket rule cannot reach", () => {
-  // `.de-tip` is parented to <body>, so `[data-designlayer] *` misses it.
+  // `.de-tip` is parented to <body>, so `[data-dezzi] *` misses it.
   assert.match(
     editor.tooltipCss,
     /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.de-tip \{ transition-duration: 0s/s

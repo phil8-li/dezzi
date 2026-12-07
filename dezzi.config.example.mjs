@@ -1,5 +1,5 @@
 /**
- * Copy to `designlayer.config.mjs` in your project root.
+ * Copy to `dezzi.config.mjs` in your project root.
  *
  * Every key is optional. The tool runs with no config file at all; a key is
  * worth setting only where your app differs from the defaults below, which
@@ -29,11 +29,11 @@ const config = {
 
   // Where the editor keeps saved option sets, agent handoffs, and the
   // endpoint file. Add it to .gitignore.
-  stateDir: ".local/designlayer",
+  stateDir: ".local/dezzi",
 
   // Route prefix for the editor's own endpoints, served on the proxy origin.
   // Change it only if it collides with one of your app's routes.
-  apiPrefix: "/__designlayer",
+  apiPrefix: "/__dezzi",
 
   // Optional canonical token manifest. Keep `manifest` null for a generic
   // install. CSS sources let the editor connect authored custom properties and
@@ -122,7 +122,7 @@ const config = {
     // variable; your stylesheet reads it to make room. Drop this block
     // entirely if you have no such panel.
     dockedPanel: {
-      offsetVar: "--designlayer-dev-panel-offset",
+      offsetVar: "--dezzi-dev-panel-offset",
     },
   },
 
@@ -135,7 +135,7 @@ const config = {
   //   { "name": "flags", "script": "./flags.js",
   //     "trustedSelectors": ["[data-flag-switcher]"] }
   //
-  // `DESIGNLAYER_COMPANIONS` declares the same thing for the whole machine, for
+  // `DEZZI_COMPANIONS` declares the same thing for the whole machine, for
   // tooling that belongs to the person rather than to this repository.
   //
   // Commented out rather than illustrated live, unlike every other key here: a
@@ -146,8 +146,8 @@ const config = {
   // Optional. The Design options tab lists options from three places, and only
   // the first needs this block:
   //   1. the Leva store named here;
-  //   2. stores the app publishes on window.__DESIGNLAYER_CONTROLS__: see
-  //      plugin/skills/designlayer/design-options.md;
+  //   2. stores the app publishes on window.__DEZZI_CONTROLS__: see
+  //      plugin/skills/dezzi/design-options.md;
   //   3. on/off items found in the running React tree with nothing published:
   //      { label, checked, onCheckedChange } objects handed to the app's menus.
   // The list follows the page you are on.
@@ -208,7 +208,7 @@ const config = {
   },
 
   source: {
-    // Directories DesignLayer may read and write for the browser (lint fixes,
+    // Directories Dezzi may read and write for the browser (lint fixes,
     // saved control defaults). An empty array means the whole project root, minus the extension allowlist and a denylist you cannot widen
     // (.env*, *.config.*, node_modules, .git). Narrow this if the tool is
     // pointed at a repo holding anything you would not paste into a prompt.

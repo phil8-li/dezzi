@@ -173,7 +173,7 @@ export async function ensureAppRunning({
   // already up is the whole point of this check.
   const running = await loopbackHostFor(port)
   if (running) {
-    log(`[designlayer] app already running on http://${urlHost(running)}:${port}`)
+    log(`[dezzi] app already running on http://${urlHost(running)}:${port}`)
     return { started: false, stop: () => {}, child: null, host: running, devServer: null }
   }
 
@@ -186,13 +186,13 @@ export async function ensureAppRunning({
   ]
   const forwarded = flags.length ? ["--", ...flags] : []
   const command = `npm run ${script}${forwarded.length ? ` ${forwarded.join(" ")}` : ""}`
-  log(`[designlayer] starting your app: ${command}`)
+  log(`[dezzi] starting your app: ${command}`)
   const child = spawn(npmCommand(), ["run", script, ...forwarded], {
     cwd: projectRoot,
     // Set for every host, flags or not. Create React App takes no flags and
     // reads exactly these two; for the others they are a harmless second way of
     // saying what the command line already says. The rest is this process's
-    // environment without DesignLayer's own tokens (the hub token and chooser
+    // environment without Dezzi's own tokens (the hub token and chooser
     // URL a start-screen editor carries) or the parent agent session's: every
     // plugin and dependency of the app reads it, and the app is not trusted
     // with them. The filter is the one agents get.
@@ -278,7 +278,7 @@ export async function ensureAppRunning({
     await delay(POLL_MS)
   }
 
-  log(`[designlayer] app ready on http://${urlHost(found)}:${port}`)
+  log(`[dezzi] app ready on http://${urlHost(found)}:${port}`)
   return { started: true, stop, child, host: found, devServer }
 }
 
@@ -333,7 +333,7 @@ export function stopOrphanDevServer(record, { inspect = groupLeader, kill = proc
   /*
    * The record is forgotten once this returns, so a group that ignores
    * SIGTERM (the wedge that left it orphaned) would hold its port with
-   * nothing left to prove DesignLayer started it. One SIGKILL after a grace,
+   * nothing left to prove Dezzi started it. One SIGKILL after a grace,
    * only if the same group still runs.
    */
   setTimeout(() => {

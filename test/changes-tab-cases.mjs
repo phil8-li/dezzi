@@ -386,7 +386,7 @@ await check("Send to agent posts every note and edit, and sends no commit to the
     primary().click()
     await settle()
     assert.equal(posted.length, 1, "nothing reached the agent route")
-    assert.match(posted[0].prompt, /^1 note and 1 edit from DesignLayer$/)
+    assert.match(posted[0].prompt, /^1 note and 1 edit from Dezzi$/)
     assert.match(posted[0].brief, /\*\*Change:\*\* (Change|Set) the opacity to 50%/)
     assert.match(posted[0].brief, /^- Set `opacity: 0\.5` on this element\./m)
     assert.match(posted[0].brief, /\*\*Feedback:\*\* Tighten this/)
@@ -533,7 +533,7 @@ await check("Clear on send removes only the items the brief carried", async () =
  */
 await check("a route change while a send is out still stamps and clears the page that was sent", async () => {
   const agent = fakeAgent(() => ({ ok: true, message: "Delivered to your agent — it was waiting.", outcome: "delivered", changeId: "chg-route" }))
-  const stored = (pathname) => JSON.parse(window.localStorage.getItem(`designlayer.annotations.app:${pathname}`) ?? "[]")
+  const stored = (pathname) => JSON.parse(window.localStorage.getItem(`dezzi.annotations.app:${pathname}`) ?? "[]")
   try {
     reset()
     window.history.pushState({}, "", "/pricing")
@@ -1117,7 +1117,7 @@ await check("the MCP address toast offers Copy prompt, which copies a connect-an
     await settle()
     assert.equal(
       written.at(-1),
-      `Connect to DesignLayer: add ${AGENT_ATTACHED.url} as a remote (HTTP) MCP server named designlayer, then call wait_for_change and work each change it returns until I say stop.`
+      `Connect to Dezzi: add ${AGENT_ATTACHED.url} as a remote (HTTP) MCP server named dezzi, then call wait_for_change and work each change it returns until I say stop.`
     )
     assert.deepEqual(toasts.at(-1)[0], { title: "Copied the prompt", description: "Paste it into your agent’s chat." })
     // The tool the sentence names is one the server lists.
@@ -1145,7 +1145,7 @@ await check("the empty tab shows a talk avatar that blinks, and drops it with th
   assert.equal(empty().firstElementChild.className, "de-ann-empty-face")
   // A hidden editor keeps the face mounted off screen; its blink stops there.
   assert.ok(
-    ui.annotationsCss.includes("html.designlayer-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }"),
+    ui.annotationsCss.includes("html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }"),
     "the blink runs on for a face nobody can see while the editor is hidden"
   )
   const kept = face()

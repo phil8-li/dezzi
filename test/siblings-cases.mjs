@@ -39,7 +39,7 @@ async function check(name, fn) {
 
 const WRITE_VERBS = ["reorder", "undo", "updateProperty", "updateProperties", "updateText", "commitBatch", "revertChanges"]
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-siblings-")))
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-siblings-")))
 const FIXTURE = `import { Card } from "./card"
 import * as UI from "./ui"
 

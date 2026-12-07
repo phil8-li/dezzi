@@ -1,9 +1,9 @@
 /**
  * An open app's design rules, as one MCP resource an agent reads before it
  * writes a value: the project's own `DESIGN.md` when it has one, and a short
- * list of the tokens DesignLayer detected when it does not.
+ * list of the tokens Dezzi detected when it does not.
  *
- * The resource is named by the app's key (`designlayer://apps/<key>/design-system`,
+ * The resource is named by the app's key (`dezzi://apps/<key>/design-system`,
  * with the key the `apps` tool lists, URL-encoded), never by a path to read. A
  * client cannot ask for a file: the key is only compared with the keys of the
  * running editors, the matching editor's registry entry names its project
@@ -68,7 +68,7 @@ const IMPORT_RULE = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s"';()]+)
 
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
 
-const PREFIX = "designlayer://apps/"
+const PREFIX = "dezzi://apps/"
 const SUFFIX = "/design-system"
 
 /** The key `apps` lists for a running app: its real folder and its port. */
@@ -298,14 +298,14 @@ function tokenSummary(app, root, designFile) {
       ? `The project's ${DESIGN_FILE} is not shown: it links outside the project, is not a plain file, or cannot be read.`
       : `There is no ${DESIGN_FILE} at the top of the project.`
   if (tokens.size === 0 && !tailwind) {
-    lines.push(`${opening} DesignLayer detected no design tokens. Use the values the project's own styles already use.`)
+    lines.push(`${opening} Dezzi detected no design tokens. Use the values the project's own styles already use.`)
     return lines.join("\n")
   }
   if (tokens.size === 0) {
-    lines.push(`${opening} DesignLayer found no CSS custom properties. The project's scale is in \`${clean(tailwind)}\`: read it before you write a color, size or spacing value.`)
+    lines.push(`${opening} Dezzi found no CSS custom properties. The project's scale is in \`${clean(tailwind)}\`: read it before you write a color, size or spacing value.`)
     return lines.join("\n")
   }
-  lines.push(`${opening} These are the design tokens DesignLayer detected. Use them in place of raw values.`)
+  lines.push(`${opening} These are the design tokens Dezzi detected. Use them in place of raw values.`)
   lines.push("", `Detected from: ${from.map((file) => `\`${clean(file)}\``).join(", ")}`)
   if (tailwind) lines.push("", `Tailwind's theme is in \`${clean(tailwind)}\`.`)
   lines.push("")
@@ -323,7 +323,7 @@ export function readDesignSystem({ app, projectRoot }) {
   try {
     root = fs.realpathSync.native(projectRoot)
   } catch {
-    return { text: `# Design system: ${clean(app)}\n\nDesignLayer cannot read the project folder, so it has no design rules to show.`, source: "tokens" }
+    return { text: `# Design system: ${clean(app)}\n\nDezzi cannot read the project folder, so it has no design rules to show.`, source: "tokens" }
   }
   // On a volume that ignores case, `design.md` would open as DESIGN.md: only
   // the exact name counts, as it would on Linux.

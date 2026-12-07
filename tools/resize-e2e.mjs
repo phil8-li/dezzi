@@ -4,7 +4,7 @@
  * canvas handles, the W and H fields, and the app resizing its own panels in
  * interactive mode, each read back from the element and from the panel.
  *
- *   DESIGNLAYER_E2E_DEPS=/path/to/node_modules node tools/resize-e2e.mjs
+ *   DEZZI_E2E_DEPS=/path/to/node_modules node tools/resize-e2e.mjs
  *   ... --only handle-grow   # one flow
  *   ... --headed             # watch it
  *   ... --keep               # leave the temp host app on disk
@@ -32,13 +32,13 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".harness", "resize-e2e")
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
+const DEPS = process.env.DEZZI_E2E_DEPS
 
 const args = process.argv.slice(2)
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : null
 const headed = args.includes("--headed")
 const keep = args.includes("--keep")
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 const WAIT = 8000
 
 /* ---------- processes ---------- */
@@ -184,7 +184,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
 }
 `)
@@ -300,7 +300,7 @@ async function dragHandle(page, handle, dx, dy = 0) {
 
 /** Drags the app's own edge with the editor handing clicks to the app. */
 async function dragAppEdge(page, id, dx) {
-  await page.evaluate(() => window.__DESIGNLAYER__.setMode("interactive"))
+  await page.evaluate(() => window.__DEZZI__.setMode("interactive"))
   await sleep(150)
   const from = await page.evaluate((target) => {
     const r = document.getElementById(target).getBoundingClientRect()
@@ -407,7 +407,7 @@ const FLOWS = [
       const after = await read(page, "rail")
       check(after.width < 300, `the app did not shrink its rail (${after.width})`)
       agrees(after, "after the app's own tween")
-      await page.evaluate(() => window.__DESIGNLAYER__.setMode("inspecting"))
+      await page.evaluate(() => window.__DEZZI__.setMode("inspecting"))
       await sleep(200)
       agrees(await read(page, "rail"), "back in inspect mode")
     },
@@ -626,10 +626,10 @@ const FLOWS = [
 ]
 
 async function main() {
-  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DESIGNLAYER_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
+  check(DEPS && fs.existsSync(path.join(DEPS, "vite")), "set DEZZI_E2E_DEPS to a node_modules with vite, @vitejs/plugin-react, react, react-dom")
   fs.mkdirSync(SHOTS, { recursive: true })
   const ports = { app: await freePort(), proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-resize-e2e-"))
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-resize-e2e-"))
   writeHost(tmpDir, ports)
 
   const vite = run(process.execPath,
@@ -638,11 +638,11 @@ async function main() {
   await waitHttp(`http://127.0.0.1:${ports.app}/`, vite, "vite")
   const cli = run(process.execPath,
     [path.join(ROOT, "cli.mjs"), String(ports.app),
-      "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+      "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
       "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"],
     { cwd: tmpDir })
   const url = `http://127.0.0.1:${ports.proxy}/`
-  await waitHttp(url, cli, "designlayer proxy")
+  await waitHttp(url, cli, "dezzi proxy")
 
   browser = await chromium.launch({ headless: !headed })
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage()

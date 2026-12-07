@@ -15,14 +15,14 @@
  *   strong  the tab's own folder answers on exactly one port other than the
  *           tab's that is not some other app of that folder. A folder can run
  *           a front end and a server, or Storybook, side by side, so a port of
- *           the folder that another tab holds, or that DesignLayer remembers
+ *           the folder that another tab holds, or that Dezzi remembers
  *           as an app of its own (`known`), is that other app and is left out.
  *           Two such ports left is no match: the tab cannot tell which.
  *   medium  the tab's folder is gone from disk (it was renamed or moved), and
  *           its package name, as remembered for the tab's app, names exactly
  *           one stale tab and exactly one new app: one on another port, in a
- *           folder that no tab holds and DesignLayer has never recorded. A
- *           folder DesignLayer already knows is another checkout, and while
+ *           folder that no tab holds and Dezzi has never recorded. A
+ *           folder Dezzi already knows is another checkout, and while
  *           the tab's folder is still on disk any other folder is one too.
  *   weak    a package name in common and nothing more. Never acted on: copies
  *           of one template share a package name, and following one would put
@@ -32,7 +32,7 @@
  * two candidates in one tier is `none` or `weak`, never a guess.
  *
  * The idea of a tiered matcher comes from Design Canvas's port rebinding; the
- * rules and the code here are DesignLayer's own.
+ * rules and the code here are Dezzi's own.
  */
 
 const validPort = (port) => Number.isInteger(port) && port > 0 && port < 65536
@@ -52,7 +52,7 @@ const keysOf = (list) =>
  * `tabs`: every app the desk's tabs hold, in every window, the stopped tab's
  * own included, `{ folder, port, packageName }` each, folders resolved.
  *
- * `known`: every app DesignLayer has a record of (Home's remembered apps, the
+ * `known`: every app Dezzi has a record of (Home's remembered apps, the
  * remembered editor ports), `{ folder, port }` each, folders resolved. The
  * tab's own app may be among them.
  *
@@ -68,7 +68,7 @@ export function matchMovedApp({ tab, candidates = [], tabs = [], known = [] } = 
   const recorded = keysOf(known)
   held.delete(own)
   recorded.delete(own)
-  // Another app's port: a tab holds it, or DesignLayer knows it as an app of its own.
+  // Another app's port: a tab holds it, or Dezzi knows it as an app of its own.
   const otherApp = (c) => Boolean(c.folder) && (held.has(keyOf(c.folder, c.port)) || recorded.has(keyOf(c.folder, c.port)))
 
   const sameFolder = live.filter((c) => c.folder === tab.folder && !otherApp(c))

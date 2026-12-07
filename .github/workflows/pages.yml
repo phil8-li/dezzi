@@ -1,6 +1,6 @@
 name: Pages
 
-# The landing page lives in phil8-li/design-layer-landing-page. This address
+# The landing page lives in phil8-li/dezzi-landing-page. This address
 # keeps the Mac download, built from main on every push, and sends every other
 # path to the new site.
 on:
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  SITE: https://phil8-li.github.io/design-layer-landing-page/
+  SITE: https://phil8-li.github.io/dezzi-landing-page/
 
 jobs:
   build:
@@ -37,10 +37,10 @@ jobs:
       - run: node desktop/mac/package.mjs --out _site/downloads
 
       # index.html and 404.html both forward, keeping the #fragment, so old
-      # links such as /design-layer/#start land on the same section.
+      # links such as /dezzi/#start land on the same section.
       - name: Redirect pages
         run: |
-          page="<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DesignLayer</title><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"$SITE\"><script>location.replace(\"$SITE\" + location.hash)</script><meta http-equiv=\"refresh\" content=\"0; url=$SITE\"><p>DesignLayer's page moved to <a href=\"$SITE\">$SITE</a>.</p></html>"
+          page="<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dezzi</title><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"$SITE\"><script>location.replace(\"$SITE\" + location.hash)</script><meta http-equiv=\"refresh\" content=\"0; url=$SITE\"><p>Dezzi's page moved to <a href=\"$SITE\">$SITE</a>.</p></html>"
           printf '%s\n' "$page" > _site/index.html
           printf '%s\n' "$page" > _site/404.html
 

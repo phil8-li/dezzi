@@ -276,7 +276,7 @@ const THEMES = {
  * it, and a designer who picked light and found dark again tomorrow would have
  * to re-pick it every single morning.
  */
-const THEME_KEY = "designlayer:theme"
+const THEME_KEY = "dezzi:theme"
 
 /**
  * Where the editor is showing: a browser tab, a tab of the Mac app's desk, or

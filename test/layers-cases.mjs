@@ -1,5 +1,5 @@
 /**
- * Layers-panel cases for DesignLayer.
+ * Layers-panel cases for Dezzi.
  *
  * The panel was reworked to read and behave like open-pencil's layer tree, and
  * three of those things are only testable through the real DOM: which modifier
@@ -11,7 +11,7 @@
  * question, and jsdom has no cascade. It is asserted against the stylesheet
  * text instead, which is where the two variants actually differ.
  *
- * Usage: node designlayer/test/layers-cases.mjs
+ * Usage: node dezzi/test/layers-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -177,7 +177,7 @@ const bridge = {
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

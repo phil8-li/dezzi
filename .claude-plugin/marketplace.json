@@ -1,14 +1,14 @@
 {
-  "name": "designlayer",
-  "description": "DesignLayer for Claude Code: the DesignLayer MCP server and the skill that teaches the agent its loop.",
+  "name": "dezzi",
+  "description": "Dezzi for Claude Code: the Dezzi MCP server and the skill that teaches the agent its loop.",
   "owner": {
     "name": "Haoyang (Phil) Li"
   },
   "plugins": [
     {
-      "name": "designlayer",
+      "name": "dezzi",
       "source": "./plugin",
-      "description": "Connects Claude Code to DesignLayer, the visual editor around your running app."
+      "description": "Connects Claude Code to Dezzi, the visual editor around your running app."
     }
   ]
 }

@@ -29,7 +29,7 @@ test/.icon-set-fixture/
 # sources — the ones worth keeping become tests or comments.
 .audit/
 
-# Which remote machine `launch/DesignLayer.command` opens the editor against.
+# Which remote machine `launch/Dezzi.command` opens the editor against.
 # One line naming somebody's dev box — theirs, not this repository's, and the
 # launcher refuses to run rather than falling back to a hostname baked in here.
 launch/.env

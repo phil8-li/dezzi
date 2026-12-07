@@ -258,10 +258,10 @@ await check("plain news does not come out as an error", () => {
 
 await check("a two-part message becomes a concise title over a body", () => {
   calls.length = 0
-  notify("Could not write the changes. Check the designlayer terminal, then try again", "error")
+  notify("Could not write the changes. Check the dezzi terminal, then try again", "error")
   const [card] = emitted()
   assert.equal(card.message, "Could not write the changes")
-  assert.equal(card.options.description, "Check the designlayer terminal, then try again.")
+  assert.equal(card.options.description, "Check the dezzi terminal, then try again.")
 })
 
 await check("an explicit title and body pass through untouched", () => {
@@ -646,7 +646,7 @@ const reset = async () => {
 }
 
 /*
- * The launcher's path, for real: `window.__DESIGNLAYER_TOASTER__` names a file
+ * The launcher's path, for real: `window.__DEZZI_TOASTER__` names a file
  * URL, the React half is bundled there with the same stubs, and Node's own
  * `import()` fails while the file is missing. So the cache-busting query is
  * exercised rather than assumed — the retry asks for `?v=1&retry=1`, a URL the
@@ -682,14 +682,14 @@ async function quietly(fn) {
 }
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const fallbackCards = () => {
-  const host = window.document.getElementById("designlayer-toaster")
+  const host = window.document.getElementById("dezzi-toaster")
   return [...(host?.shadowRoot?.querySelectorAll("[data-de-toast-card]") ?? [])]
 }
 
 await check("a failed import retries under a fresh URL, and the queue drains once it loads", async () => {
   await reset()
   rmSync(viewFile, { force: true })
-  window.__DESIGNLAYER_TOASTER__ = `${pathToFileURL(viewFile).href}?v=1`
+  window.__DEZZI_TOASTER__ = `${pathToFileURL(viewFile).href}?v=1`
   await quietly(async (warnings) => {
     notify("Could not attach to this page. Reload to try again.", "error")
     await wait(50)
@@ -705,13 +705,13 @@ await check("a failed import retries under a fresh URL, and the queue drains onc
     "the queued error never arrived after the React half loaded on retry"
   )
   assert.equal(toasterPhase(), "ready")
-  delete window.__DESIGNLAYER_TOASTER__
+  delete window.__DEZZI_TOASTER__
 })
 
 await check("when every import fails, an error still shows, as a plain card with no React", async () => {
   await reset()
   rmSync(viewFile, { force: true })
-  window.__DESIGNLAYER_TOASTER__ = `${pathToFileURL(viewFile).href}?v=2`
+  window.__DEZZI_TOASTER__ = `${pathToFileURL(viewFile).href}?v=2`
   let undone = 0
   await quietly(async (warnings) => {
     notify("Could not attach to this page. Reload to try again.", "error")
@@ -736,7 +736,7 @@ await check("when every import fails, an error still shows, as a plain card with
   assert.equal(fallbackCards().length, 1, "a card stayed up after its action ran")
   card.querySelector("[data-close-button]").click()
   assert.equal(fallbackCards().length, 0, "the close button did not remove the card")
-  delete window.__DESIGNLAYER_TOASTER__
+  delete window.__DEZZI_TOASTER__
 })
 
 await check("an error with an action stays until dismissed; news with one gets eight seconds", async () => {

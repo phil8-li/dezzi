@@ -351,7 +351,7 @@ const LENGTH_FUNCTIONS = new Set(["calc", "min", "max", "clamp", "var", "env", "
 function movable(value: string): boolean {
   const text = value.trim()
   if (!text || /^[a-z-]+$/i.test(text)) return false
-  if (/--de-|--designlayer-/i.test(text)) return false
+  if (/--de-|--dezzi-/i.test(text)) return false
   for (const [, name] of text.matchAll(/([\w-]+)\(/g)) {
     if (!LENGTH_FUNCTIONS.has(name.toLowerCase())) return false
   }
@@ -478,7 +478,7 @@ function isOurs(sheet: CSSStyleSheet): boolean {
 
 function isOurNode(node: Node | null): boolean {
   if (!(node instanceof Element)) return false
-  return node.hasAttribute("data-designlayer") || node.id.startsWith("designlayer")
+  return node.hasAttribute("data-dezzi") || node.id.startsWith("dezzi")
 }
 
 /** A sheet `document.styleSheets` no longer holds: removed, or replaced by a reparse. */
@@ -909,7 +909,7 @@ export function installAppViewport(): AppViewport {
       }
       const added = record.addedNodes
       if (!added.length) continue
-      if (record.target instanceof Element && record.target.closest("[data-designlayer]")) continue
+      if (record.target instanceof Element && record.target.closest("[data-dezzi]")) continue
       for (let index = 0; index < added.length; index += 1) {
         const node = added[index]
         if ((node instanceof HTMLStyleElement || node instanceof HTMLLinkElement) && !isOurNode(node)) {

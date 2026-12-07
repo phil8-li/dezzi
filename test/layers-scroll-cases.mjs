@@ -92,7 +92,7 @@ function elementInfo(element) {
 const bridge = { elementInfo, toast() {}, store: {} }
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

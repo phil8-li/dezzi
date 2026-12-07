@@ -274,7 +274,7 @@ function createStore(editor: EditorContext): OptionsStore {
 
   const failedWith = (error: unknown) => {
     const reason = error instanceof Error ? error.message : String(error)
-    console.warn("[designlayer] could not load saved styles", error)
+    console.warn("[dezzi] could not load saved styles", error)
     load = { kind: "failed", reason }
     // An edit is waiting on this load, so the reader believes it saved. Said
     // once per failure, in the words a failed PUT uses; the retry still runs.

@@ -43,7 +43,7 @@
  * way. Telling an Angular developer to open a React component names a file that
  * was never going to exist, and reads as a brief about a different application.
  *
- * Usage: node designlayer/test/annotation-cases.mjs
+ * Usage: node dezzi/test/annotation-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -162,7 +162,7 @@ const COMPONENTS = {
   BUTTON: { componentName: "SaveButton", stack: [{ componentName: "Toolbar" }] },
   P: { componentName: "Lede", stack: [{ componentName: "Panel" }] },
 }
-window.__DESIGNLAYER_BRIDGE__ = {
+window.__DEZZI_BRIDGE__ = {
   elementInfo: (element) => COMPONENTS[element?.tagName] ?? null,
 }
 
@@ -228,7 +228,7 @@ const bundled = await build({
  * One build, two files, one import each.
  *
  * The TEXT is identical — nothing host-specific is compiled in. What differs is
- * `src/core/config.ts`, which reads `__DESIGNLAYER_CONFIG__` at MODULE LOAD
+ * `src/core/config.ts`, which reads `__DEZZI_CONFIG__` at MODULE LOAD
  * and freezes the answer so two call sites can never disagree mid-session. Node
  * keys its module cache on the URL, so two loads of one URL would be one module
  * and the second host would silently run under the first host's frozen config —
@@ -242,11 +242,11 @@ const bundled = await build({
  * processes on the machine.
  */
 async function loadEditor(name, framework, app = { url: null, name: null }) {
-  const injected = { apiBase: "/__designlayer", app, host: { framework, tailwind: true } }
+  const injected = { apiBase: "/__dezzi", app, host: { framework, tailwind: true } }
   // On BOTH globals: the launcher writes it onto the page's `window`, and
   // `config.ts` reads `globalThis`, which under Node is a different object.
-  window.__DESIGNLAYER_CONFIG__ = injected
-  globalThis.__DESIGNLAYER_CONFIG__ = injected
+  window.__DEZZI_CONFIG__ = injected
+  globalThis.__DEZZI_CONFIG__ = injected
 
   const file = path.join(bundleDir, `${name}.mjs`)
   fs.writeFileSync(file, bundled.outputFiles[0].text)
@@ -293,8 +293,8 @@ const lede = $("#lede")
  * resolved — one shared bucket, which is the `--dev` case and the case every
  * lane here runs under except the two in "Switching apps" below.
  */
-const STORAGE_KEY = "designlayer.annotations.app:/"
-const SETTINGS_KEY = "designlayer.annotation-settings"
+const STORAGE_KEY = "dezzi.annotations.app:/"
+const SETTINGS_KEY = "dezzi.annotation-settings"
 
 /**
  * Both stores are module state and both outlive a case, so a case that did not
@@ -470,7 +470,7 @@ check("a client-side route change re-reads the notes for the new page, and files
     assert.deepEqual(editor.annotations().map((n) => n.comment), [], "page A's notes followed a pushState to /b")
     note(lede, "on page B")
     const stored = (key) => JSON.parse(window.localStorage.getItem(key) ?? "[]").map((n) => n.comment)
-    assert.deepEqual(stored("designlayer.annotations.app:/b"), ["on page B"], "page A's notes were filed under /b")
+    assert.deepEqual(stored("dezzi.annotations.app:/b"), ["on page B"], "page A's notes were filed under /b")
     assert.deepEqual(stored(STORAGE_KEY), ["on page A"], "page A lost its own notes")
     window.history.pushState({}, "", "/")
     assert.deepEqual(editor.annotations().map((n) => n.comment), ["on page A"], "coming back to / did not find its notes")
@@ -539,10 +539,10 @@ check("deleting a note is the only way off the list", () => {
 const shop = await loadEditor("app-shop", "react", { url: "http://127.0.0.1:3000", name: "shop-web" })
 const docs = await loadEditor("app-docs", "react", { url: "http://127.0.0.1:4200", name: "docs-site" })
 
-const SHOP_KEY = "designlayer.annotations.http-127-0-0-1-3000:/"
-const DOCS_KEY = "designlayer.annotations.http-127-0-0-1-4200:/"
+const SHOP_KEY = "dezzi.annotations.http-127-0-0-1-3000:/"
+const DOCS_KEY = "dezzi.annotations.http-127-0-0-1-4200:/"
 /** What every build before the app chooser wrote to: the path and nothing else. */
-const LEGACY_KEY = "designlayer.annotations./"
+const LEGACY_KEY = "dezzi.annotations./"
 
 /** The same note `note()` makes, on a lane of the case's choosing. */
 function noteOn(lane, element, comment) {
@@ -973,7 +973,7 @@ check("every edit in the brief is a request: no status line, one lead under the 
   // The editor writes nothing, so even an edit the old codemod "wrote" is
   // still owed to the agent.
   assert.ok(!/\*\*Status:\*\*/.test(brief), "an edit still carries a status line")
-  assert.ok(!/Already written|Queued in DesignLayer|do not apply/i.test(brief), "an edit told the agent to skip it")
+  assert.ok(!/Already written|Queued in Dezzi|do not apply/i.test(brief), "an edit told the agent to skip it")
   const header = brief.slice(0, brief.indexOf("### 1."))
   assert.match(header, /None of them is in the source yet\. Make each one in code, as its \*\*Instructions:\*\* say\./)
 })
@@ -1429,7 +1429,7 @@ const slots = {
   right: window.document.createElement("div"),
 }
 for (const slot of Object.values(slots)) {
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   window.document.body.append(slot)
 }
 /**
@@ -1817,7 +1817,7 @@ await checkAsync("re-attaching never binds a note to the editor's own chrome", a
   // A selector that now matches a panel rather than the page. A marker that
   // anchored itself to the editor would follow the panel around and annotate
   // the annotator.
-  note.target.selector = "[data-designlayer]"
+  note.target.selector = "[data-dezzi]"
   await settle()
   assert.equal(note.element, null, "the marker re-attached itself to the editor")
 })
@@ -2549,19 +2549,19 @@ check("the copy mark crossfades in a box the row never learns about", () => {
   assert.match(box[1], /width: 12px; height: 12px/)
   assert.match(
     editor.annotationsCss,
-    /\[data-designlayer\] \.de-swap > svg\[data-de-glyph\] \{[^}]*position: absolute/
+    /\[data-dezzi\] \.de-swap > svg\[data-de-glyph\] \{[^}]*position: absolute/
   )
   // Both properties transition, or the scale lands in one frame and the fade
   // it was supposed to ride arrives underneath it.
   assert.match(
     editor.annotationsCss,
-    /\[data-designlayer\] \.de-swap > svg\[data-de-glyph\] \{[^}]*transition: opacity [^;]*transform/
+    /\[data-dezzi\] \.de-swap > svg\[data-de-glyph\] \{[^}]*transition: opacity [^;]*transform/
   )
   /*
    * AND THE SELECTOR IS PART OF THE ASSERTION, not incidental to it.
    *
    * `css/icons.ts` declares `transition: stroke-width` on
-   * `[data-designlayer] svg[data-de-glyph]` — (0,2,1). While this rule was a
+   * `[data-dezzi] svg[data-de-glyph]` — (0,2,1). While this rule was a
    * plain `.de-swap > svg` at (0,1,1) it lost, and because `transition` is a
    * shorthand it did not lose one property, it lost the whole list: the
    * crossfade above was in the stylesheet and never once ran. Pinning the
@@ -2571,7 +2571,7 @@ check("the copy mark crossfades in a box the row never learns about", () => {
     !/(^|\n)\.de-swap > svg \{/.test(editor.annotationsCss),
     "the swap rule went back to a specificity the icon stroke rule beats"
   )
-  assert.match(editor.iconsCss, /\[data-designlayer\] svg\[data-de-glyph\] \{[^}]*stroke-width/)
+  assert.match(editor.iconsCss, /\[data-dezzi\] svg\[data-de-glyph\] \{[^}]*stroke-width/)
   // The tick is the only thing in this chrome that is green, and that is the
   // channel saying the press LANDED rather than merely registered.
   assert.match(
@@ -2591,7 +2591,7 @@ check("the copy mark crossfades in a box the row never learns about", () => {
   assert.ok(reduced, "the reduced-motion block is gone")
   assert.match(
     reduced[1],
-    /\[data-designlayer\] \.de-swap > svg\[data-de-glyph\] \{\s*transition: opacity [^}]*linear !important/
+    /\[data-dezzi\] \.de-swap > svg\[data-de-glyph\] \{\s*transition: opacity [^}]*linear !important/
   )
   assert.match(reduced[1], /\.de-swap--done > \.de-swap-rest \{ transform: none/)
 })
@@ -2849,7 +2849,7 @@ check("hovering a row names its note, and leaving it names nothing", () => {
   const row = noteRows()[0]
 
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () => hover(row, "mouseenter")),
+    heardOn("dezzi:annotation-hover", () => hover(row, "mouseenter")),
     [{ id: pinned.id }],
     "hovering a row told the canvas nothing, so the pin never lights"
   )
@@ -2858,7 +2858,7 @@ check("hovering a row names its note, and leaving it names nothing", () => {
   // `null` rather than silence. A canvas that only ever hears "now this one"
   // leaves the last pin lit long after the pointer has gone.
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () => hover(row, "mouseleave")),
+    heardOn("dezzi:annotation-hover", () => hover(row, "mouseleave")),
     [{ id: null }]
   )
   assert.ok(!row.classList.contains("de-ann-item--hover"))
@@ -2876,7 +2876,7 @@ check("an edit row names itself too, so the previous pin does not stay lit", () 
   })
 
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () => hover(editRows()[0], "mouseenter")),
+    heardOn("dezzi:annotation-hover", () => hover(editRows()[0], "mouseenter")),
     [{ id: made.id }],
     "moving from a note onto an edit left the note's pin lit"
   )
@@ -2901,7 +2901,7 @@ check("a keyboard user reaches the row actions, and lights the pin doing it", ()
   // The reveal is `:hover`/`:focus-within` in the stylesheet, so focus has to
   // light the row for the same reason the pointer does.
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () =>
+    heardOn("dezzi:annotation-hover", () =>
       actions[0].dispatchEvent(new window.FocusEvent("focusin", { bubbles: true }))
     ),
     [{ id: pinned.id }]
@@ -2911,7 +2911,7 @@ check("a keyboard user reaches the row actions, and lights the pin doing it", ()
   // Tabbing between this row's own buttons is not leaving the row. Reporting it
   // would blink the pin once per keypress.
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () =>
+    heardOn("dezzi:annotation-hover", () =>
       actions[0].dispatchEvent(
         new window.FocusEvent("focusout", { bubbles: true, relatedTarget: actions[1] })
       )
@@ -2921,7 +2921,7 @@ check("a keyboard user reaches the row actions, and lights the pin doing it", ()
   )
 
   assert.deepEqual(
-    heardOn("designlayer:annotation-hover", () =>
+    heardOn("dezzi:annotation-hover", () =>
       actions[actions.length - 1].dispatchEvent(
         new window.FocusEvent("focusout", { bubbles: true, relatedTarget: eyeButton() })
       )
@@ -2944,7 +2944,7 @@ check("edit asks the canvas to reopen the note, and only a note offers it", () =
   assert.equal(edit.getAttribute("data-de-tip"), edit.getAttribute("aria-label"))
   assert.equal(edit.getAttribute("title"), null, "the OS tooltip is back over the styled one")
   assert.deepEqual(
-    heardOn("designlayer:annotation-edit", () => press(edit)),
+    heardOn("dezzi:annotation-edit", () => press(edit)),
     [{ id: pinned.id }],
     "the edit button opened nothing"
   )
@@ -2974,7 +2974,7 @@ check("a pin hovered on the page lights its row, and no other", () => {
   const rows = noteRows()
 
   const mirror = (id) =>
-    window.dispatchEvent(new window.CustomEvent("designlayer:marker-hover", { detail: { id } }))
+    window.dispatchEvent(new window.CustomEvent("dezzi:marker-hover", { detail: { id } }))
 
   mirror(first.id)
   assert.deepEqual(
@@ -3423,7 +3423,7 @@ await checkAsync("a note names its owner at once, and its file and line when the
     assert.ok(!early.includes("**Source:**"), "a source was printed before anything answered")
     await answered()
     assert.equal(asked.length, 1, "the locator was not asked exactly once")
-    assert.equal(asked[0].url, "/__designlayer/source/locate")
+    assert.equal(asked[0].url, "/__dezzi/source/locate")
     assert.deepEqual(asked[0].body.owners, ["InvoiceCard", "App"])
     assert.equal(asked[0].body.file, "/src/cards/BillingCards.tsx", "React 19's served file did not reach the locator")
     assert.deepEqual(asked[0].body.classes, ["px-5", "pt-1", "pb-2"])

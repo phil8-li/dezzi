@@ -12,7 +12,7 @@
  * handles' inline cursors, the ruler guides), so the rule names the page as
  * "not inside a chrome root", the same roots `isChrome` reads. Text the editor is editing on the page shows the
  * text cursor. Interactive mode, a held Space, canvas view and a hidden editor
- * drop `designlayer-inspecting` (the shell's `syncMode`), so the page's own
+ * drop `dezzi-inspecting` (the shell's `syncMode`), so the page's own
  * cursors come back there with no rule of this module's involved.
  *
  * WHY A STYLE ELEMENT WITH LITERALS. The fallback for an engine without
@@ -42,10 +42,10 @@ import { EDITOR_ROOT_SELECTOR, isChrome } from "../core/dom"
 
 /** On `<html>` while a pointer is down on the page: the pressed frame. */
 export const POINTER_DOWN_ATTR = "data-de-pointer-down"
-/** On `<html>` in Notes mode while the editor owns input, beside `designlayer-inspecting`. */
-export const ANNOTATING_CLASS = "designlayer-annotating"
+/** On `<html>` in Notes mode while the editor owns input, beside `dezzi-inspecting`. */
+export const ANNOTATING_CLASS = "dezzi-annotating"
 
-const STYLE_ID = "designlayer-cursor"
+const STYLE_ID = "dezzi-cursor"
 /** The accent's own tone; the color lane writes it on `<html>`. Without it, the default accent. */
 const TONE = "--de-av-k400"
 const DEFAULT_HEX = "#4a5df9"
@@ -138,7 +138,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
    */
   const block = (form: AvatarForm): string => {
     const mode =
-      form === "talk" ? `html.designlayer-inspecting.${ANNOTATING_CLASS}` : `html.designlayer-inspecting:not(.${ANNOTATING_CLASS})`
+      form === "talk" ? `html.dezzi-inspecting.${ANNOTATING_CLASS}` : `html.dezzi-inspecting:not(.${ANNOTATING_CLASS})`
     const at = (prefix: string) => `${prefix}, ${prefix} ${page}`
     const open = frames.get(frameKey(form, false))
     const pressed = frames.get(frameKey(form, true))
@@ -161,13 +161,13 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
       [...drawn].map(block).join("") +
       // Later and as strong, so it wins over the block above for the one
       // element being typed into.
-      `html.designlayer-inspecting [contenteditable="true"]:focus, html.designlayer-inspecting [contenteditable="true"]:focus * { cursor: text !important; }\n` +
+      `html.dezzi-inspecting [contenteditable="true"]:focus, html.dezzi-inspecting [contenteditable="true"]:focus * { cursor: text !important; }\n` +
       // `cursor` is inherited: left out of the rule above, a chrome root still
       // took the avatar from <body>, and so did every panel surface that sets
       // no cursor of its own. The outermost chrome nodes take the plain cursor
       // back, with no weight and no `!important`, so a control's own cursor
       // (a button's pointer, a field's caret, a resize) still wins there.
-      `:where(html.designlayer-inspecting :is(${chrome}):not(:is(${chrome}) *)) { cursor: auto; }\n`
+      `:where(html.dezzi-inspecting :is(${chrome}):not(:is(${chrome}) *)) { cursor: auto; }\n`
     if (style.textContent !== text) style.textContent = text
   }
 
@@ -223,7 +223,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   watcher?.observe(html, { attributes: true, attributeFilter: ["data-de-accent", "style"] })
 
   const down = (event: PointerEvent): void => {
-    if (!html.classList.contains("designlayer-inspecting") || isChrome(event.target)) return
+    if (!html.classList.contains("dezzi-inspecting") || isChrome(event.target)) return
     if (!html.hasAttribute(POINTER_DOWN_ATTR)) html.setAttribute(POINTER_DOWN_ATTR, "")
   }
   const up = (): void => {

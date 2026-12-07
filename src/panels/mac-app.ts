@@ -1,7 +1,7 @@
 /**
  * "Open in Mac app": a banner across the foot of the left panel.
  *
- * DesignLayer.app (desktop/mac) is one window with every running editor as a
+ * Dezzi.app (desktop/mac) is one window with every running editor as a
  * tab. This offers the move from a browser tab into it, and it is drawn only
  * where that move exists: on a Mac with the app installed (`config.deskUrl`,
  * which the launcher reads from the app's LaunchAgent), and never inside the
@@ -73,7 +73,7 @@ export function macAppBanner(context: EditorContext): HTMLElement | null {
         // The page never learns where the checkout is (the prelude carries no
         // paths), so the command is written relative to it.
         context.toast(
-          "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the DesignLayer folder, then try again.",
+          "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the Dezzi folder, then try again.",
           "error"
         )
       }

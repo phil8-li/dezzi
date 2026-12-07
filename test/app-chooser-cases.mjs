@@ -69,7 +69,7 @@
  *
  * ## Why each prologue gets its own module graph
  *
- * `core/config.ts` reads `__DESIGNLAYER_CONFIG__` ONCE at module load — right
+ * `core/config.ts` reads `__DEZZI_CONFIG__` ONCE at module load — right
  * for a page whose prologue cannot change its mind mid-session, useless to a
  * suite that needs the control built both named and nameless. So each config is
  * its own bundle, keyed by a `marker` export so the two differ in TEXT: the
@@ -83,7 +83,7 @@
  * screen's answer, and a real start screen would only add a second thing that
  * can fail while proving nothing about the relay.
  *
- * Usage: node designlayer/test/app-chooser-cases.mjs
+ * Usage: node dezzi/test/app-chooser-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -109,7 +109,7 @@ async function check(name, fn) {
 
 // ── The world the bundle loads into ────────────────────────────────────────
 
-const API = "/__designlayer"
+const API = "/__dezzi"
 const CHOOSER = "http://127.0.0.1:3455/"
 /** The address the prelude knows the app by. The scanner spells it `[::1]`. */
 const CURRENT = "http://127.0.0.1:3000"
@@ -249,7 +249,7 @@ const APPS = [
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
 /** Where the menu banks the last answer, so it can open without waiting. */
-const RUNNING_APPS_CACHE = "designlayer.running-apps"
+const RUNNING_APPS_CACHE = "dezzi.running-apps"
 
 /*
  * Every `createAppSwitcher` below is handed `editors: () => []`.
@@ -366,7 +366,7 @@ const { build } = await import("esbuild")
  * through the real panel is the only version of it worth having.
  */
 async function laneFor(app, chooserUrl, marker, extra = {}) {
-  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: API, chooserUrl, app, ...extra }
+  globalThis.__DEZZI_CONFIG__ = { apiBase: API, chooserUrl, app, ...extra }
   const lane = await build({
     stdin: {
       contents: `
@@ -399,7 +399,7 @@ async function laneFor(app, chooserUrl, marker, extra = {}) {
   const module = await import(
     `data:text/javascript;base64,${Buffer.from(lane.outputFiles[0].text).toString("base64")}`
   )
-  globalThis.__DESIGNLAYER_CONFIG__ = undefined
+  globalThis.__DEZZI_CONFIG__ = undefined
   return module
 }
 
@@ -420,7 +420,7 @@ const renamed = await laneFor({ url: CURRENT, name: "shop-web", givenName: "Shop
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -917,7 +917,7 @@ for (const [name, arrange, expected] of [
   [
     "this is the only app running",
     () => (server.apps = { apps: [] }),
-    /Run designlayer in another project/,
+    /Run dezzi in another project/,
   ],
   [
     "the server could not reach the start screen",
@@ -971,7 +971,7 @@ await check("with only one app running it says how to get a second one listed", 
   assert.doesNotMatch(text, /nothing to switch between/, "the old claim came back")
   assert.doesNotMatch(text, /without the app chooser/, "the menu denied its own existence again")
   assert.match(text, /No other apps running\./)
-  assert.match(text, /designlayer in another project/)
+  assert.match(text, /dezzi in another project/)
   ui.destroy()
   server.reset()
 })
@@ -986,7 +986,7 @@ await check("a session with a start screen is offered that too, not instead", as
   server.apps = { apps: [] }
   const ui = await opened(mount(named))
   const text = ui.note().textContent
-  assert.match(text, /designlayer in another project/)
+  assert.match(text, /dezzi in another project/)
   assert.match(text, /http:\/\/127\.0\.0\.1:3455\//)
   ui.destroy()
   server.reset()
@@ -1353,8 +1353,8 @@ await check("closing the menu takes the armed row's second click away with it", 
  */
 await check("notes are filed per app, not dropped", () => {
   assert.notEqual(
-    named.appScopedKey("designlayer.annotations."),
-    ghost.appScopedKey("designlayer.annotations."),
+    named.appScopedKey("dezzi.annotations."),
+    ghost.appScopedKey("dezzi.annotations."),
     "two apps share one annotation bucket, so switching would overwrite notes"
   )
 })
@@ -1523,7 +1523,7 @@ await check("an editor files a page only for its own app", async () => {
   const fs = await import("node:fs")
   const os = await import("node:os")
   const path = await import("node:path")
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-pages-"))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-pages-"))
   const before = process.env.HOME
   process.env.HOME = home
   try {
@@ -2213,20 +2213,20 @@ await check("asking whether an editor started is refused with a reason when it c
  * a real session finds one, and nothing else in the suite exercises that seam.
  */
 await check("with no screen handed to it, it takes the one the launcher named", () => {
-  const before = process.env.DESIGNLAYER_CHOOSER_URL
+  const before = process.env.DEZZI_CHOOSER_URL
   try {
-    process.env.DESIGNLAYER_CHOOSER_URL = "http://127.0.0.1:3455"
+    process.env.DEZZI_CHOOSER_URL = "http://127.0.0.1:3455"
     assert.equal(createAppSwitcher().chooserUrl, CHOOSER)
     assert.equal(chooserUrlFromEnv(process.env), CHOOSER)
     // Off-machine, and there is now nothing to switch with — which is the same
     // answer as a session that was never started from a screen at all.
-    process.env.DESIGNLAYER_CHOOSER_URL = "https://example.com/"
+    process.env.DEZZI_CHOOSER_URL = "https://example.com/"
     assert.equal(createAppSwitcher().chooserUrl, null)
-    delete process.env.DESIGNLAYER_CHOOSER_URL
+    delete process.env.DEZZI_CHOOSER_URL
     assert.equal(createAppSwitcher().chooserUrl, null)
   } finally {
-    if (before === undefined) delete process.env.DESIGNLAYER_CHOOSER_URL
-    else process.env.DESIGNLAYER_CHOOSER_URL = before
+    if (before === undefined) delete process.env.DEZZI_CHOOSER_URL
+    else process.env.DEZZI_CHOOSER_URL = before
   }
 })
 
@@ -2526,7 +2526,7 @@ console.log("\nGoing from one of the Mac app's tabs")
  */
 async function inDeskFrame(fn) {
   const before = window.name
-  window.name = "designlayer-desk:1"
+  window.name = "dezzi-desk:1"
   try {
     await fn()
   } finally {
@@ -2544,8 +2544,8 @@ await check("in the Mac app an editor row asks the desk to show it, and does not
     await settle()
     assert.deepEqual(navigations, [], "the frame navigated itself inside the desk")
     assert.deepEqual(
-      deskPosts.filter((post) => post.message?.type === "designlayer-desk:go"),
-      [{ message: { type: "designlayer-desk:go", url: "http://localhost:3464/#/orders" }, origin: DESK }]
+      deskPosts.filter((post) => post.message?.type === "dezzi-desk:go"),
+      [{ message: { type: "dezzi-desk:go", url: "http://localhost:3464/#/orders" }, origin: DESK }]
     )
     // The frame stays, so the control is back at rest rather than dead.
     assert.equal(ui.menu.style.display, "none")
@@ -2566,7 +2566,7 @@ await check("in the Mac app a started editor is handed to the desk when ready", 
     await settle()
     assert.deepEqual(navigations, [])
     assert.deepEqual(
-      deskPosts.filter((post) => post.message?.type === "designlayer-desk:go").map((post) => post.message.url),
+      deskPosts.filter((post) => post.message?.type === "dezzi-desk:go").map((post) => post.message.url),
       ["http://localhost:3458/#/guide"]
     )
     ui.destroy()
@@ -2586,7 +2586,7 @@ await check("outside the Mac app the same session navigates and posts nothing", 
   press(ui.rows()[0])
   await settle()
   assert.deepEqual(navigations, ["http://localhost:3464/"])
-  assert.deepEqual(deskPosts.filter((post) => post.message?.type === "designlayer-desk:go"), [])
+  assert.deepEqual(deskPosts.filter((post) => post.message?.type === "dezzi-desk:go"), [])
   ui.destroy()
   server.reset()
 })
@@ -2598,7 +2598,7 @@ await check("outside the Mac app the same session navigates and posts nothing", 
  * nothing.
  */
 const deskGoes = () =>
-  deskPosts.filter((post) => post.message?.type === "designlayer-desk:go").map((post) => post.message.url)
+  deskPosts.filter((post) => post.message?.type === "dezzi-desk:go").map((post) => post.message.url)
 
 await check("in the Mac app no row arms, because this tab stays", () =>
   inDeskFrame(async () => {
@@ -2663,7 +2663,7 @@ async function framedBy(origin, name, fn) {
   }
 }
 
-const deskMessages = () => deskPosts.filter((post) => String(post.message?.type).startsWith("designlayer-desk:"))
+const deskMessages = () => deskPosts.filter((post) => String(post.message?.type).startsWith("dezzi-desk:"))
 
 /*
  * Any page can frame an editor and name the frame the way the desk does. A
@@ -2672,7 +2672,7 @@ const deskMessages = () => deskPosts.filter((post) => String(post.message?.type)
  * cannot forge, decides.
  */
 await check("a page that frames the editor and names the frame like the desk is told nothing", () =>
-  framedBy("https://example.com", "designlayer-desk:x", async () => {
+  framedBy("https://example.com", "dezzi-desk:x", async () => {
     server.reset()
     server.apps = { apps: [clone(EDITOR_ROW)] }
     const ui = await opened(mount(inDesk, { pending: true }))
@@ -2691,7 +2691,7 @@ await check("a page that frames the editor and names the frame like the desk is 
 )
 
 await check("another loopback port is not the desk either", () =>
-  framedBy("http://localhost:3999", "designlayer-desk:1", async () => {
+  framedBy("http://localhost:3999", "dezzi-desk:1", async () => {
     server.reset()
     const ui = mount(inDesk)
     assert.deepEqual(deskMessages(), [])
@@ -2707,18 +2707,18 @@ await check("another loopback port is not the desk either", () =>
  * on.
  */
 await check("the desk on either loopback spelling is the desk", async () => {
-  await framedBy(NEW_DESK, "designlayer-desk:1", async () => {
+  await framedBy(NEW_DESK, "dezzi-desk:1", async () => {
     server.reset()
     server.apps = { apps: [clone(EDITOR_ROW)] }
     const ui = await opened(mount(inDesk))
     assert.deepEqual(deskMessages()[0], {
-      message: { type: "designlayer-desk:showing", name: "shop-web", page: "/" },
+      message: { type: "dezzi-desk:showing", name: "shop-web", page: "/" },
       origin: NEW_DESK,
     })
     press(ui.rows()[0])
     await settle()
     assert.deepEqual(deskMessages().at(-1), {
-      message: { type: "designlayer-desk:go", url: "http://localhost:3464/" },
+      message: { type: "dezzi-desk:go", url: "http://localhost:3464/" },
       origin: NEW_DESK,
     })
     assert.deepEqual(navigations, [])
@@ -3028,7 +3028,7 @@ await (async () => {
     const bare = await opened(mount(ghost))
     const note = bare.note()
     assert.ok(note, "an unopenable row was left with no way out at all")
-    assert.match(note.textContent, /run designlayer in that folder/)
+    assert.match(note.textContent, /run dezzi in that folder/)
     assert.doesNotMatch(note.textContent, /enter its path at/, "it offered a screen this session has not got")
     bare.destroy()
   })

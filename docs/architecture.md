@@ -23,23 +23,23 @@
   a running instance without guessing. Best-effort: the start screen learns that
   an editor is up over IPC from the child that bound the ports, so a project
   folder that refuses the write still starts. Removed when the editor exits.
-- **`~/.local/state/designlayer/app-bridge.key`** — the secret that signs the
+- **`~/.local/state/dezzi/app-bridge.key`** — the secret that signs the
   ticket an agent's panel shows an editor (see
   [The agent's panel](#the-agents-panel)). One small file that only you can
   read, made the first time a panel is opened.
-- **`~/.local/state/designlayer/runs/<run>/`** — the checkpoint of an agent run
-  DesignLayer started: the pre-run bytes of each file the run changed, kept so
+- **`~/.local/state/dezzi/runs/<run>/`** — the checkpoint of an agent run
+  Dezzi started: the pre-run bytes of each file the run changed, kept so
   **Undo** can put them back. While a run is saved, git writes a scratch index
-  and objects under the system temp folder (`designlayer-checkpoint-*`,
-  `designlayer-snapshot-*`), removed when the run ends; Undo writes each file
+  and objects under the system temp folder (`dezzi-checkpoint-*`,
+  `dezzi-snapshot-*`), removed when the run ends; Undo writes each file
   back through a temporary file beside it.
-- **`~/.local/state/designlayer/hub-tokens.json`** — the start screen's token
+- **`~/.local/state/dezzi/hub-tokens.json`** — the start screen's token
   for each editor it started, bound to that editor's project folder, so an
   editor rejoins after the start screen restarts. Mode 0600; an entry goes when
   its editor does. The start screen's own token is never written.
-- **`~/.local/state/designlayer/orphan-dev-servers/`** — a record of each dev
-  server DesignLayer started whose editor ended without stopping it, so Stop or
-  Archive can stop that one, and never a server DesignLayer did not start.
+- **`~/.local/state/dezzi/orphan-dev-servers/`** — a record of each dev
+  server Dezzi started whose editor ended without stopping it, so Stop or
+  Archive can stop that one, and never a server Dezzi did not start.
 
 ## Security model
 
@@ -99,9 +99,9 @@ coding agent you are already running, over MCP on `127.0.0.1`, or posting the
 brief in that agent's chat when the editor is in its panel.
 
 With **Send to** set to an agent (CloudCode, JetSki, and the others in
-`runtime/agent-catalog.mjs`), DesignLayer starts that agent's own program in
+`runtime/agent-catalog.mjs`), Dezzi starts that agent's own program in
 the project folder, over the Agent Client Protocol on stdio. That program
-talks to its own service with its own sign-in. DesignLayer still holds no key
+talks to its own service with its own sign-in. Dezzi still holds no key
 and calls no model. It gives the agent the brief, and the loopback address of
 its own MCP endpoint when that endpoint is on.
 
@@ -146,7 +146,7 @@ A later phase moves the agent controls to an origin the app cannot script.
 
 The host application never imports this package. A normal development server
 and every production build therefore ship zero editor JavaScript; the editor
-bundle is injected only by the separate proxy started with `designlayer`.
+bundle is injected only by the separate proxy started with `dezzi`.
 
 While that proxy is active, selection geometry is tracked only while an element
 is selected, hovered, or highlighted. The shared animation-frame loop batches
@@ -186,9 +186,9 @@ with the files a maintainer most often needs.
 ```
 cli.mjs                     argv contract, entry point, and the app supervisor (one editor per app)
 config.mjs                  defaults, discovery, resolution, browser prelude, host detection
-build.mjs                   bundles src/ into dist/designlayer.js, dist/toaster.js, dist/tokens.mjs and dist/avatar.mjs
-designlayer.config.example.mjs  every config key, commented
-launch/DesignLayer.command  double-click launcher: the start screen of a remote dev box
+build.mjs                   bundles src/ into dist/dezzi.js, dist/toaster.js, dist/tokens.mjs and dist/avatar.mjs
+dezzi.config.example.mjs  every config key, commented
+launch/Dezzi.command  double-click launcher: the start screen of a remote dev box
 runtime/start-screen.mjs    the loopback server behind the no-arguments flow, and its editors by id
 runtime/start-screen-page.mjs   its document, and the script that drives it
 runtime/start-screen-style.mjs  its stylesheet, built from the editor's tokens
@@ -202,22 +202,22 @@ runtime/app-storage.mjs     notes and their settings, kept for every origin of a
 runtime/app-name.mjs        the name every surface shows for an app: its project folder
 runtime/prototypes.mjs      the start screen's list of apps: recent, archived and restored, one file under the state dir
 runtime/chooser-url.mjs     where the start screen is, for the launcher and server/apps.mjs
-runtime/mac-desk.mjs        where DesignLayer.app's desk is, when this Mac has one
+runtime/mac-desk.mjs        where Dezzi.app's desk is, when this Mac has one
 runtime/mcp-hub.mjs         the start screen's MCP endpoint, for "Stay on between apps", and the agent runs of its editors
 runtime/acp-client.mjs      an Agent Client Protocol (v1) client over stdio: starts an agent, prompts it, cancels, answers its permission requests
 runtime/agent-catalog.mjs   which agents this machine can start in ACP mode, and the exact command for each
-runtime/agent-connections.mjs   which agents the designer lets DesignLayer start (agents.json), and the start screen's Agents rows
+runtime/agent-connections.mjs   which agents the designer lets Dezzi start (agents.json), and the start screen's Agents rows
 runtime/agent-runs.mjs      the run registry: one live run per project, stop, policies, warm agents with a new session per run, undo
 runtime/run-checkpoint.mjs  what a run changed (a tree through a throwaway git index) and the way back
 runtime/agent-service.mjs   one object over the run registry and a change queue: starts a run for a send, settles its change, the run views
 runtime/updater.mjs         checks GitHub for a newer main, updates this copy, restarts it
 runtime/payload.mjs         the files a copy without .git runs from (the Mac download, an update)
-runtime/state-dir.mjs       ~/.local/state/designlayer, and the package's one temp-and-rename writer
+runtime/state-dir.mjs       ~/.local/state/dezzi, and the package's one temp-and-rename writer
 runtime/loopback.mjs        the loopback guard every route, the MCP endpoint, the start screen and the desk apply
 runtime/http-error.mjs      the one way a server or start-screen module refuses a request
 runtime/exit-hooks.mjs      one exit path for every process
 runtime/project-facts.mjs   manifest and framework file names
-runtime/config-file.mjs     where a host's designlayer.config.mjs is, without loading it
+runtime/config-file.mjs     where a host's dezzi.config.mjs is, without loading it
 runtime/source-guard.mjs    which files the server may read and write
 runtime/launcher.mjs        vendor resolution, monkey-patches, route mount, publication
 runtime/overlay-responder.mjs   the overlay script: built, cached, compressed, versioned
@@ -238,7 +238,7 @@ server/babel.mjs            the host-first @babel/parser loader and its one plug
 server/agent.mjs            the /agent route: writes the request file, queues the change for MCP, or starts an agent run
 server/handoff.mjs          the change queue between Send to agent and wait_for_change
 server/mcp.mjs              the MCP server: the queue's four tools and the app's two, over JSON-RPC
-server/mcp-app.mjs          the editor as an MCP App: open_design_layer, get_selection, the ui:// resource
+server/mcp-app.mjs          the editor as an MCP App: open_dezzi, get_selection, the ui:// resource
 server/mcp-app-view.mjs     the document an agent renders in its panel: frames an editor, relays to the chat
 server/app-ticket.mjs       the ticket a panel shows an editor before the editor talks to it
 server/editor-directory.mjs the editors on this machine, as the MCP endpoint names and reaches them
@@ -276,7 +276,7 @@ server/library-fetch.mjs    one URL fetch: redirects, sign-in walls, the helper 
 server/library-auth.mjs     credentials for design-system URLs behind a sign-in wall
 server/library-signin.mjs   signs in through the site's own page, in a browser window
 server/cdp-browser.mjs      a small driver for a Chromium browser over the DevTools protocol
-src/index.ts                entry point; publishes window.__designlayer.boot
+src/index.ts                entry point; publishes window.__dezzi.boot
 src/core/                   store, config, bridge, tokens, icons, history, the shared DOM helpers
 src/core/css/               the editor's stylesheets, one module per surface
 src/core/store.ts           editor state, and the EditorMode machine (one reader, one writer)
@@ -335,7 +335,7 @@ tools/build-notices.mjs     writes THIRD_PARTY_NOTICES.md
 tools/build-sonner-css.mjs  vendors Sonner's stylesheet into src/core/css/sonner-css.ts
 tools/sonner-plugin.mjs     esbuild plugin: Sonner, patched at bundle time
 tools/strip-css-comments.mjs esbuild plugin: CSS prose comments stripped at bundle time
-tools/strip-js-comments.mjs esbuild plugin: comments stripped from dist/designlayer.js (module markers and pure annotations kept), proved token-for-token
+tools/strip-js-comments.mjs esbuild plugin: comments stripped from dist/dezzi.js (module markers and pure annotations kept), proved token-for-token
 tools/motion-budget.mjs     the motion and editor-script gzip budget npm test runs (+ motion-budget.json)
 tools/budget.json           the recorded counts test/budget-cases.mjs holds the budget to
 tools/contrast.mjs          every ink-and-fill pair the chrome renders, measured (used by a suite)
@@ -370,7 +370,7 @@ desktop/mac/shell-page.mjs  the desk shell: tab strip and one iframe per tab
 desktop/mac/chrome-pipe.mjs the app's Chrome: where it is and how it is opened
 desktop/mac/electron-app.mjs   the Electron window (--electron): download, checksum, start check, the app bundle
 desktop/mac/electron-shell.mjs the Electron window's main process: windows on the desk page
-desktop/mac/package.mjs     builds Design-Layer-for-Mac.zip
+desktop/mac/package.mjs     builds Dezzi-for-Mac.zip
 desktop/mac/make-icons.mjs  renders the app icons from icons/app-icon.svg
 test/run.mjs                the runner npm test calls
 test/host.mjs               where this package is, and where a host app is
@@ -388,9 +388,9 @@ vendor touches those files as well.
 
 ### Open source it uses
 
-designlayer is built on other open source projects, and some of their code
+dezzi is built on other open source projects, and some of their code
 ships with it: Motion and motion-panels are compiled into
-`dist/designlayer.js` and React and Sonner into `dist/toaster.js`, Sonner's
+`dist/dezzi.js` and React and Sonner into `dist/toaster.js`, Sonner's
 stylesheet and Phosphor's icon paths are copied
 into `src/`, and the edit engine is
 [React Rewrite](https://github.com/donghaxkim/react-rewrite). All of them are

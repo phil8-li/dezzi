@@ -59,7 +59,7 @@
  *
  * The cost is one rule, at the bottom of this file. `css/base.ts` clamps the
  * chrome's durations under `prefers-reduced-motion` with a selector that reads
- * `[data-designlayer] *` — DESCENDANTS of a chrome element. The card carries
+ * `[data-dezzi] *` — DESCENDANTS of a chrome element. The card carries
  * the chrome attribute itself but its parent is `<body>`, so it is a chrome
  * ROOT and the blanket rule does not reach it. Its children DO match it, which
  * is why the restatement below only has to name `.de-tip`.
@@ -232,7 +232,7 @@ export const tooltipCss = `/* ---------- tooltip ---------- */
 @media (prefers-reduced-motion: reduce) {
   /*
    * The blanket backstop in \`css/base.ts\`, restated for a chrome root: the card
-   * is parented to \`<body>\`, so \`[data-designlayer] *\` does not reach it,
+   * is parented to \`<body>\`, so \`[data-dezzi] *\` does not reach it,
    * while its children are descendants and already covered. The runtime also
    * reads the query and never starts a travel or an exit fade.
    */

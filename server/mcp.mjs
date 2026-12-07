@@ -20,7 +20,7 @@
  * ## The other way in: the editor beside the chat
  *
  * A blocked tool is the only way to reach an agent from another window. An
- * agent that shows MCP apps needs none of it: `open_design_layer` puts the
+ * agent that shows MCP apps needs none of it: `open_dezzi` puts the
  * editor in the agent's own window, and a send from there is a message in the
  * chat. That half lives in `server/mcp-app.mjs`; this file serves its tools
  * and its one resource beside the four that work the queue.
@@ -138,7 +138,7 @@ const HANDS_STEPS =
  *
  * The first sentence carries the name and the purpose. Harnesses that defer
  * MCP tools show only that sentence beside the server, and an agent asked to
- * "connect to design layer" read an earlier one — "DesignLayer is open in a
+ * "connect to dezzi" read an earlier one — "Dezzi is open in a
  * browser." — and picked a different annotation server.
  *
  * What "connect" means differs. An agent with the editor in its own window
@@ -149,9 +149,9 @@ const HANDS_STEPS =
 function instructionsFor(showsApps) {
   if (showsApps === true) {
     return (
-      "DesignLayer (design layer) visual editor: open_design_layer shows it beside this chat, and the " +
+      "Dezzi visual editor: open_dezzi shows it beside this chat, and the " +
       "designer's Send to agent arrives here as a message with their notes and edits. When the user asks " +
-      "you to open, show or connect DesignLayer, call open_design_layer; call it again with app, page or " +
+      "you to open, show or connect Dezzi, call open_dezzi; call it again with app, page or " +
       "select to drive the open editor, and get_selection to read the element the designer has selected. " +
       "Do the work a send describes when it arrives: there is nothing to wait for. Each send names its " +
       "change id: when the work is done, call resolve_change with that id. " +
@@ -164,10 +164,10 @@ function instructionsFor(showsApps) {
     )
   }
   return (
-    "DesignLayer (design layer) visual editor: when the designer presses Send to agent, " +
+    "Dezzi visual editor: when the designer presses Send to agent, " +
     "wait_for_change returns their notes and edits. When the user asks you to connect, " +
     "call wait_for_change right away and keep calling it until they say stop. " +
-    "open_design_layer returns the editor's address for the app the designer is in, and " +
+    "open_dezzi returns the editor's address for the app the designer is in, and " +
     "get_selection returns the element they have selected. " +
     `${DESIGNER_SEES} ` +
     `${HANDS_STEPS} ` +
@@ -197,39 +197,39 @@ function sessionPromptFor(entry) {
  * here beside the tool it names.
  */
 export function resolveNoteFor(id, { server = null } = {}) {
-  // A run names the server it was given (`designlayer-run`): the agent may
-  // also have a global "designlayer" entry that points at another endpoint.
-  const tool = server ? `the tool resolve_change on the MCP server ${server}` : "the DesignLayer MCP tool resolve_change"
+  // A run names the server it was given (`dezzi-run`): the agent may
+  // also have a global "dezzi" entry that points at another endpoint.
+  const tool = server ? `the tool resolve_change on the MCP server ${server}` : "the Dezzi MCP tool resolve_change"
   return (
-    `This is DesignLayer change ${id}. When the work is done, call ${tool} ` +
+    `This is Dezzi change ${id}. When the work is done, call ${tool} ` +
     `with id "${id}", resolution "applied" (or "rejected" with the reason), and a one- or two-sentence ` +
     "summary of what you did, written for the designer, who sees it on their notes. If you did not do " +
     'every numbered item, also pass items, like [{"number": 2, "resolution": "rejected", "note": "why"}].'
   )
 }
 
-/** The rules every agent DesignLayer starts is given, after the brief. */
+/** The rules every agent Dezzi starts is given, after the brief. */
 const RUN_RULES = [
   "Work only in this project folder (your working directory).",
-  "Do not start, stop or restart the dev server; it is already running and DesignLayer shows the result.",
+  "Do not start, stop or restart the dev server; it is already running and Dezzi shows the result.",
   // The last four can destroy uncommitted work, which the designer's own
-  // saves and DesignLayer's Undo both rely on.
+  // saves and Dezzi's Undo both rely on.
   "Do not commit, push, force-push or open a pull request, do not create, switch or delete a branch, and do not run git stash, git reset, git checkout -- or git clean.",
   "The designer may save files while you work. Read a file again right before you edit it, and never revert a change you did not make.",
   "End with one or two plain sentences for a designer saying what changed.",
-  "Nobody reads your chat during this run. If you cannot finish without the designer's answer, stop: do not report the change as done, and make the last line of your last message one line that starts with \"Question:\" and holds your one question; the designer can answer it in DesignLayer. Otherwise, if an item is unclear, make the smallest change that fits its words, and say what you assumed in your closing sentences.",
+  "Nobody reads your chat during this run. If you cannot finish without the designer's answer, stop: do not report the change as done, and make the last line of your last message one line that starts with \"Question:\" and holds your one question; the designer can answer it in Dezzi. Otherwise, if an item is unclear, make the smallest change that fits its words, and say what you assumed in your closing sentences.",
 ]
 
 /**
  * The rule a run with its own MCP server adds: the agent's global config may
- * hold another DesignLayer entry (the chat's), and its wait_for_change would
+ * hold another Dezzi entry (the chat's), and its wait_for_change would
  * hold the turn open for notes that never come.
  */
 const runServerRule = (server) =>
-  `Use only the DesignLayer MCP server ${server}, and only its tool resolve_change. Do not call wait_for_change, and do not call any other DesignLayer server you may have configured.`
+  `Use only the Dezzi MCP server ${server}, and only its tool resolve_change. Do not call wait_for_change, and do not call any other Dezzi server you may have configured.`
 
 /**
- * What an agent DesignLayer starts itself is asked (server/agent.mjs, through
+ * What an agent Dezzi starts itself is asked (server/agent.mjs, through
  * runtime/agent-service.mjs): one line of ask, the brief as the page wrote it,
  * then the rules. With `mcpServer` (the run's endpoint was passed to the agent,
  * which said it speaks HTTP MCP) one more rule keeps it to that server, and it
@@ -238,7 +238,7 @@ const runServerRule = (server) =>
 export function runPromptFor({ request = "", brief = "", changeId, mcpServer = null } = {}) {
   const body = typeof brief === "string" && brief.trim() ? brief.trim() : String(request ?? "").trim()
   const lines = [
-    "Make the design changes in this DesignLayer brief, in the source of this project.",
+    "Make the design changes in this Dezzi brief, in the source of this project.",
     "",
     body,
     "",
@@ -399,12 +399,12 @@ function toolDefinitions() {
       name: "wait_for_change",
       title: "Wait for a design change",
       description:
-        "Block until the designer presses Send to agent in DesignLayer, then return the pending " +
+        "Block until the designer presses Send to agent in Dezzi, then return the pending " +
         "changes, each with its brief (the designer's notes and edits, as markdown), source files and " +
         "projectRoot. Returns at once if changes are already pending. When none arrives it returns " +
         "`{timeout: true}` with reason, waitedSeconds and message — not an error: reason \"timeout\" " +
         "means the designer has not clicked yet, and \"endpoint_closing\" means the MCP endpoint closed " +
-        "or is moving between DesignLayer processes. Call it again either way. " +
+        "or is moving between Dezzi processes. Call it again either way. " +
         "Use this in a loop for hands-free work: wait, apply the changes it returns, call " +
         "resolve_change for each one, then wait again. Keep waiting until the user tells you to stop. " +
         `${DESIGNER_SEES} ` +
@@ -541,7 +541,7 @@ function toolDefinitions() {
       name: "list_unsent",
       title: "List what the designer has not sent",
       description:
-        "Return the notes and edits the designer has on DesignLayer's Changes tab and has not sent yet, as the " +
+        "Return the notes and edits the designer has on Dezzi's Changes tab and has not sent yet, as the " +
         "brief the next Send to agent would carry, numbered the same way. Read it when the user says to look at " +
         "what they are working on, or before you change something they may be editing. It changes nothing: the " +
         "items stay unsent, and the designer still decides when to send them.",
@@ -561,7 +561,7 @@ function toolDefinitions() {
       name: "select_element",
       title: "Select an element in the editor",
       description:
-        "Select an element in DesignLayer and scroll it into view, so the designer sees what you mean. With page, " +
+        "Select an element in Dezzi and scroll it into view, so the designer sees what you mean. With page, " +
         "the editor opens that page first, unless the designer has unsent edits there (opening another page " +
         "would lose them). Works wherever the editor is open: a browser tab, the Mac app or an agent's panel. " +
         "Returns whether the element was found.",
@@ -590,7 +590,7 @@ function toolDefinitions() {
         `${MAX_WAIT_SECONDS} seconds per call; the bar stays up for ${PROPOSAL_SECONDS} seconds, so on a timeout call it again with ` +
         "the proposalId it returned to keep waiting. A kept option becomes an ordinary edit on the Changes tab, " +
         "and the result lists its property changes: put them in the source the way you would an edit from a " +
-        "send. Nothing is written to the project by DesignLayer.",
+        "send. Nothing is written to the project by Dezzi.",
       inputSchema: {
         type: "object",
         properties: {
@@ -629,19 +629,19 @@ function toolDefinitions() {
       // One tool for the start screen's chores (decision set D4): four tools
       // cost a host four entries in every tools/list for one row of work.
       name: "apps",
-      title: "DesignLayer's apps",
+      title: "Dezzi's apps",
       description:
-        "DesignLayer's apps, by action. list: running, recent and archived apps with key, name, port, " +
+        "Dezzi's apps, by action. list: running, recent and archived apps with key, name, port, " +
         "projectRoot, state. archive: put an app away as the start screen's Archive does; it stops the editor " +
         "the start screen runs for it (a terminal-started one runs on); restore brings it back. rename: set the " +
-        "name DesignLayer shows (kept by the Mac app, never in the project; empty = folder name); needs the Mac " +
+        "name Dezzi shows (kept by the Mac app, never in the project; empty = folder name); needs the Mac " +
         "app. list, archive and restore need the start screen to serve this endpoint. Keys come from list or " +
-        "open_design_layer.",
+        "open_dezzi.",
       inputSchema: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["list", "archive", "restore", "rename"], description: "list, archive, restore or rename; see the description." },
-          key: { type: "string", description: "The app's key from list or open_design_layer; for archive, restore and rename." },
+          key: { type: "string", description: "The app's key from list or open_dezzi; for archive, restore and rename." },
           name: { type: "string", description: "For rename: the new name (at most 80 characters); empty for the folder name." },
         },
         required: ["action"],
@@ -691,7 +691,7 @@ function unknownChange(queue, tool, id) {
   }
   if (cause === "moved") {
     return toolError({
-      error: `No change with id ${id} here: it moved with the MCP endpoint to another DesignLayer process, under the same id.`,
+      error: `No change with id ${id} here: it moved with the MCP endpoint to another Dezzi process, under the same id.`,
       code: "unknown_change",
       cause,
       next: "Call wait_for_change or list_changes again in a few seconds; the process that holds the port then answers for it.",
@@ -741,9 +741,9 @@ async function callTool(queue, name, args, signal, { runOwns = null } = {}) {
           waitedSeconds,
           timeoutSeconds: seconds,
           message:
-            "The MCP endpoint closed or is moving between DesignLayer processes (the editor and the " +
+            "The MCP endpoint closed or is moving between Dezzi processes (the editor and the " +
             "start screen), so this wait ended early. Call wait_for_change again; if that call cannot " +
-            "connect, wait 2 seconds and try again, or stop if the user closed DesignLayer.",
+            "connect, wait 2 seconds and try again, or stop if the user closed Dezzi.",
         })
       }
       return jsonText({
@@ -884,7 +884,7 @@ async function updateChange(queue, input, runOwns) {
     return jsonText({
       ok: false,
       state,
-      warning: "DesignLayer started an agent for this change, and that run reports its own activity, so this report was not recorded.",
+      warning: "Dezzi started an agent for this change, and that run reports its own activity, so this report was not recorded.",
     })
   }
   const warnings = []
@@ -933,7 +933,7 @@ async function handleMessage(message, { queue, app, serverInfo, signal, onSessio
 
   if (method === "initialize") {
     // Whether this client renders MCP apps, kept with its session: the answer
-    // to `open_design_layer` says where the editor is by it.
+    // to `open_dezzi` says where the editor is by it.
     const shows = clientShowsApps(params?.capabilities)
     onSession(shows)
     return {
@@ -1132,7 +1132,7 @@ export function createSessionRegistry({ maxSessions = MAX_SESSIONS, maxTerminate
  *   the editor as an MCP App (`server/mcp-app.mjs`); a suite passes one built
  *   over its own machine.
  * @param {(id: string) => Promise<boolean>|boolean} [options.runOwns]
- *   whether an agent run DesignLayer started owns a change; `update_change`
+ *   whether an agent run Dezzi started owns a change; `update_change`
  *   leaves those to the run, which reports itself.
  */
 export function createMcpEndpoint({
@@ -1143,7 +1143,7 @@ export function createMcpEndpoint({
   app = createMcpApp({ version }),
   runOwns = null,
 }) {
-  const serverInfo = { name: "designlayer", title: "DesignLayer", version }
+  const serverInfo = { name: "dezzi", title: "Dezzi", version }
   const sessions = createSessionRegistry()
 
   async function handle(req, res) {
@@ -1151,7 +1151,7 @@ export function createMcpEndpoint({
       sendJson(res, 403, {
         jsonrpc: "2.0",
         id: null,
-        error: { code: JSONRPC_INVALID_REQUEST, message: "DesignLayer MCP endpoint is loopback-only" },
+        error: { code: JSONRPC_INVALID_REQUEST, message: "Dezzi MCP endpoint is loopback-only" },
       })
       return true
     }
@@ -1350,7 +1350,7 @@ export function createMcpEndpoint({
     // share the page's origin on the proxy. A server built with it inherits
     // that wrapper, and this one would then serve the whole file-writing API on
     // a port the README publishes as a fixed number. Measured before the fix:
-    // `POST 127.0.0.1:5747/__designlayer/source/remove` answered 200.
+    // `POST 127.0.0.1:5747/__dezzi/source/remove` answered 200.
     //
     // The constructor is not patched, so this server serves exactly one path.
     const server = new http.Server((req, res) => {
@@ -1359,7 +1359,7 @@ export function createMcpEndpoint({
         return
       }
       res.writeHead(404, { "content-type": "application/json" })
-      res.end(JSON.stringify({ error: `No designlayer MCP route for ${req.method} ${req.url}` }))
+      res.end(JSON.stringify({ error: `No dezzi MCP route for ${req.method} ${req.url}` }))
     })
     return new Promise((resolve, reject) => {
       const onListenError = (error) => reject(error)

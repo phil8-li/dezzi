@@ -314,7 +314,7 @@ export const panelsCss = `/* ---------- panels ---------- */
     transform ${t.duration.resize} ${t.ease},
     visibility 0s;
 }
-html.designlayer-chrome-hidden .de-panel {
+html.dezzi-chrome-hidden .de-panel {
   visibility: hidden;
   /*
    * 60ms behind the toolbar on the way out, level with it on the way back —
@@ -327,8 +327,8 @@ html.designlayer-chrome-hidden .de-panel {
     transform ${t.duration.resize} ${t.ease} 60ms,
     visibility 0s linear ${60 + Number.parseFloat(t.duration.resize)}ms;
 }
-html.designlayer-chrome-hidden .de-panel--left { transform: translateX(-100%); }
-html.designlayer-chrome-hidden .de-panel--right { transform: translateX(100%); }
+html.dezzi-chrome-hidden .de-panel--left { transform: translateX(-100%); }
+html.dezzi-chrome-hidden .de-panel--right { transform: translateX(100%); }
 /*
  * The seams stand down with their panels, and have to be told to.
  *
@@ -348,7 +348,7 @@ html.designlayer-chrome-hidden .de-panel--right { transform: translateX(100%); }
  * there the panel is in place from the first frame of its crossfade.
  */
 .de-separator { transition: visibility 0s linear ${t.duration.resize}; }
-html.designlayer-chrome-hidden .de-separator {
+html.dezzi-chrome-hidden .de-separator {
   visibility: hidden;
   transition: none;
 }
@@ -1659,7 +1659,7 @@ html.designlayer-chrome-hidden .de-separator {
  * Both are \`scale\` and \`opacity\` only, on a 24px box that never reflows.
  */
 /*
- * The \`svg\` half needs \`[data-designlayer]\` and \`[data-de-glyph]\` on it, for
+ * The \`svg\` half needs \`[data-dezzi]\` and \`[data-de-glyph]\` on it, for
  * the reason \`css/annotations.ts\` spells out on \`.de-swap > svg\`: the
  * stroke-weight rule in \`css/icons.ts\` is (0,2,1) and \`transition\` is a
  * shorthand, so at (0,1,1) this list was being replaced rather than extended
@@ -1669,7 +1669,7 @@ html.designlayer-chrome-hidden .de-separator {
 .de-pad-cell::before {
   transition: opacity ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease};
 }
-[data-designlayer] .de-pad-cell > svg[data-de-glyph] {
+[data-dezzi] .de-pad-cell > svg[data-de-glyph] {
   transition: opacity ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease},
     stroke-width ${t.duration.hover} ${t.ease};
 }
@@ -1841,7 +1841,7 @@ html.designlayer-chrome-hidden .de-separator {
  * \`pointer-events: all\` onto every \`<svg>\` in the document — so a plain
  * \`pointer-events: none\` on the wrapper is not enough, the glyph itself becomes
  * the hit target and eats the click that would open the menu. The second rule
- * names \`.de-select-caret svg\` so it outranks \`html.designlayer-inspecting
+ * names \`.de-select-caret svg\` so it outranks \`html.dezzi-inspecting
  * svg\` on specificity (0,2,1 against 0,1,1) instead of relying on which
  * stylesheet happens to be concatenated last.
  */
@@ -1855,7 +1855,7 @@ html.designlayer-chrome-hidden .de-separator {
   color: ${t.color.textDim};
   pointer-events: none;
 }
-[data-designlayer] .de-select-caret svg { pointer-events: none; }
+[data-dezzi] .de-select-caret svg { pointer-events: none; }
 
 /*
  * \`.de-inspector-footer\` was here: a padded column at the foot of the Design

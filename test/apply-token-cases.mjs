@@ -100,7 +100,7 @@ const STOCKED = {
 
 /** One bundle per catalog: `config.ts` reads the global once at module load. */
 async function load(fixture, designSystem) {
-  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: "/__designlayer", designSystem, host: { framework: "react", tailwind: true } }
+  globalThis.__DEZZI_CONFIG__ = { apiBase: "/__dezzi", designSystem, host: { framework: "react", tailwind: true } }
   const { build } = await import("esbuild")
   const bundled = await build({
     stdin: {

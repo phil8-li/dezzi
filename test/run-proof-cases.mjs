@@ -1,6 +1,6 @@
 /**
  * The proof a run card shows for a done run (roadmap lev1 1.1, read by
- * DesignLayer from the checkpoint, never taken from the agent's word):
+ * Dezzi from the checkpoint, never taken from the agent's word):
  * `changedSpan` and `proofFromPatch` in runtime/run-checkpoint.mjs, and the
  * card's words for them in src/panels/inspector/run-card.ts.
  *
@@ -15,7 +15,7 @@ import os from "node:os"
 import path from "node:path"
 
 // The checkpoint module reads the state folder lazily; keep it off the real one.
-process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-run-proof-"))
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-run-proof-"))
 
 const { changedSpan, proofFromPatch, PROOF_LINES } = await import("../runtime/run-checkpoint.mjs")
 

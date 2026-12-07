@@ -22,9 +22,9 @@
  *
  * Declared two ways, for two different owners:
  *
- *   - `companions: [...]` in `designlayer.config.mjs`, when the companion
+ *   - `companions: [...]` in `dezzi.config.mjs`, when the companion
  *     belongs to the project and everyone editing it should get the same one.
- *   - `DESIGNLAYER_COMPANIONS`, a list of manifest paths, when the companion
+ *   - `DEZZI_COMPANIONS`, a list of manifest paths, when the companion
  *     belongs to the MACHINE — one annotation toolbar wired into every app this
  *     person opens, with nothing added to any of their repositories.
  *
@@ -38,7 +38,7 @@ import path from "node:path"
 import { isPlainObject } from "./library-common.mjs"
 
 /** Env var naming machine-wide companion manifests, separated by `:` or `,`. */
-export const COMPANIONS_ENV = "DESIGNLAYER_COMPANIONS"
+export const COMPANIONS_ENV = "DEZZI_COMPANIONS"
 
 const SCRIPT_EXTENSIONS = new Set([".js", ".mjs", ".cjs"])
 
@@ -180,7 +180,7 @@ export function companionSelectors(companions) {
 export function wrapCompanion(name, source) {
   return (
     `;(function(){try{\n${source}\n}catch(error){` +
-    `console.error(${JSON.stringify(`[designlayer] companion "${name}" failed to start`)},error)` +
+    `console.error(${JSON.stringify(`[dezzi] companion "${name}" failed to start`)},error)` +
     `}})();\n`
   )
 }

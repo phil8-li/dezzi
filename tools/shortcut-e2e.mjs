@@ -92,9 +92,9 @@ const SCENARIOS = [
   "desk-reload-button",
   "desk-tab-keys",
 ]
-const READY_LINE = "[designlayer] Figma-style overlay ready"
-const HIDDEN_CLASS = "designlayer-chrome-hidden"
-const DESK_KEY = "designlayer.desk.tabs.v1"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
+const HIDDEN_CLASS = "dezzi-chrome-hidden"
+const DESK_KEY = "dezzi.desk.tabs.v1"
 
 const args = process.argv.slice(2)
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
@@ -180,14 +180,14 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
  */
 async function startEditor(deskPort) {
   const ports = { proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-shortcut-e2e-"))
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-shortcut-e2e-"))
   const home = path.join(tmpDir, "home")
   fs.mkdirSync(path.join(home, "Library", "LaunchAgents"), { recursive: true })
   fs.writeFileSync(
-    path.join(home, "Library", "LaunchAgents", "dev.designlayer.desk.plist"),
-    `<plist><dict><key>EnvironmentVariables</key><dict><key>DESIGNLAYER_DESK_PORT</key><string>${deskPort}</string></dict></dict></plist>\n`
+    path.join(home, "Library", "LaunchAgents", "dev.dezzi.desk.plist"),
+    `<plist><dict><key>EnvironmentVariables</key><dict><key>DEZZI_DESK_PORT</key><string>${deskPort}</string></dict></dict></plist>\n`
   )
-  const config = path.join(tmpDir, "designlayer.config.mjs")
+  const config = path.join(tmpDir, "dezzi.config.mjs")
   fs.writeFileSync(config, `export default {
   projectRoot: ${JSON.stringify(path.resolve(projectRoot ?? "."))},
   app: { port: ${Number(appPort)}, open: false },
@@ -197,14 +197,14 @@ async function startEditor(deskPort) {
   const child = spawn(process.execPath, ["cli.mjs", "--config", config, "--no-start", "--no-open", String(appPort)], {
     cwd: ROOT,
     detached: true,
-    env: { ...process.env, HOME: home, DESIGNLAYER_DESK_LABEL: "" },
+    env: { ...process.env, HOME: home, DEZZI_DESK_LABEL: "" },
     stdio: ["ignore", "pipe", "pipe"],
   })
   child.log = ""
   child.stdout.on("data", (chunk) => (child.log += chunk))
   child.stderr.on("data", (chunk) => (child.log += chunk))
   children.push(child)
-  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "designlayer proxy")
+  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "dezzi proxy")
   return `http://${host}:${ports.proxy}`
 }
 
@@ -261,7 +261,7 @@ async function describeFocus(page, frame) {
       if (!node || node === document.body) return `${prefix}body`
       const name = node.tagName.toLowerCase()
       const editable = node.isContentEditable ? "[contenteditable]" : ""
-      const chrome = node.closest("[data-designlayer]") ? " (editor)" : " (app)"
+      const chrome = node.closest("[data-dezzi]") ? " (editor)" : " (app)"
       return `${prefix}${name}${editable}${chrome}`
     }
     const active = document.activeElement
@@ -284,7 +284,7 @@ async function focusAppField(frame) {
   const own = await frame.evaluate(() => {
     const fields = [...document.querySelectorAll('textarea, input, [contenteditable="true"], [contenteditable=""]')]
     const typeable = (node) => {
-      if (node.closest("[data-designlayer]") || node.disabled || node.readOnly) return false
+      if (node.closest("[data-dezzi]") || node.disabled || node.readOnly) return false
       if (node.tagName === "INPUT" && !/^(text|search|email|url|tel|password|number|)$/.test(node.type)) return false
       const box = node.getBoundingClientRect()
       return box.width > 20 && box.height > 10 && getComputedStyle(node).visibility !== "hidden"
@@ -307,7 +307,7 @@ async function focusAppField(frame) {
 }
 
 async function focusEditorField(frame) {
-  const filter = frame.locator("[data-designlayer] input.de-layer-filter")
+  const filter = frame.locator("[data-dezzi] input.de-layer-filter")
   if (!(await filter.count()) || !(await filter.first().isVisible())) throw new Skip("no layer filter on screen")
   await filter.first().focus()
   return "the layer filter"
@@ -371,7 +371,7 @@ async function settle(frame, want, timeout = 1500) {
 
 async function editorReady(frame, page) {
   const ready = page.waitForEvent("console", { predicate: (m) => m.text().includes(READY_LINE), timeout: 60000 }).catch(() => null)
-  await frame.waitForSelector("[data-designlayer] button", { state: "attached", timeout: 60000 })
+  await frame.waitForSelector("[data-dezzi] button", { state: "attached", timeout: 60000 })
   await Promise.race([ready, sleep(8000)])
   await sleep(1000)
 }
@@ -380,8 +380,8 @@ async function editorReady(frame, page) {
 const mode = (frame) =>
   frame.evaluate(() => {
     const pressed = (selector) => document.querySelector(selector)?.getAttribute("aria-pressed") === "true"
-    if (pressed('[data-designlayer] button[aria-label="Notes"]')) return "annotating"
-    return pressed("[data-designlayer] .de-button--mode") ? "inspecting" : "interactive"
+    if (pressed('[data-dezzi] button[aria-label="Notes"]')) return "annotating"
+    return pressed("[data-dezzi] .de-button--mode") ? "inspecting" : "interactive"
   })
 
 async function until(read, want, timeout = 1500) {
@@ -484,7 +484,7 @@ async function runScenario(scenario, editorUrl, deskUrl) {
       await frame.evaluate(() => ((window.__shortcutE2eBefore = true), location.reload())).catch(() => {})
       const back = await frame
         .waitForFunction(
-          () => !window.__shortcutE2eBefore && document.querySelector("[data-designlayer] button"),
+          () => !window.__shortcutE2eBefore && document.querySelector("[data-dezzi] button"),
           null,
           { timeout: 60000 }
         )

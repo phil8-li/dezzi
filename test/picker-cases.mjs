@@ -5,7 +5,7 @@
  * The catalog and the matching underneath live in token-cases.mjs. Everything
  * here is about what a designer sees and can do with a pointer or a keyboard.
  *
- * Usage: node designlayer/test/picker-cases.mjs
+ * Usage: node dezzi/test/picker-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -70,7 +70,7 @@ async function loadEditorHelpers() {
 const workspace = await loadConfig(requireHostConfig("picker-cases"))
 const browserSandbox = { window: {} }
 vm.runInNewContext(browserPrelude(workspace, { proxyPort: 4567 }), browserSandbox)
-globalThis.__DESIGNLAYER_CONFIG__ = browserSandbox.window.__DESIGNLAYER_CONFIG__
+globalThis.__DEZZI_CONFIG__ = browserSandbox.window.__DEZZI_CONFIG__
 const helpers = await loadEditorHelpers()
 
 /** Mounts the real inspector over a fixture, the way token-cases.mjs does. */
@@ -94,11 +94,11 @@ async function withInspector(markup, run) {
   }
 
   const right = window.document.createElement("aside")
-  right.setAttribute("data-designlayer", "")
+  right.setAttribute("data-dezzi", "")
   window.document.body.append(right)
   const slot = () => {
     const node = window.document.createElement("div")
-    node.setAttribute("data-designlayer", "")
+    node.setAttribute("data-dezzi", "")
     window.document.body.append(node)
     return node
   }
@@ -312,18 +312,18 @@ check("the selected row's ink is the accent's counterpart, never white", () => {
 
 // The other half of that fact: flipping a surface's ink is worth nothing if the
 // children cannot hear it. `el()` stamps CHROME_ATTR on every node it builds —
-// 1604 of them against 4 roots in a live session — so a bare `[data-designlayer]
+// 1604 of them against 4 roots in a live session — so a bare `[data-dezzi]
 // { color }` re-declares the shell's white on every descendant, and a matching
 // declaration beats an inherited value at any specificity. That is what drew a
 // white check mark on the dark-inked selected row, at 1.9:1.
 check("the shell declares ink at its roots, not on every node it stamps", () => {
-  const blanket = /\[data-designlayer\] \{([^}]*)\}/.exec(helpers.baseCss)
+  const blanket = /\[data-dezzi\] \{([^}]*)\}/.exec(helpers.baseCss)
   assert.ok(blanket, "the shell reset went missing")
   assert.ok(
     !/(^|[;\s])color:/.test(blanket[1]),
     "the reset declares color on every stamped element, which switches inheritance off for the whole chrome"
   )
-  const scoped = /\[data-designlayer\]:where\(:not\(\[data-designlayer\] \*\)\) \{([^}]*)\}/.exec(
+  const scoped = /\[data-dezzi\]:where\(:not\(\[data-dezzi\] \*\)\) \{([^}]*)\}/.exec(
     helpers.baseCss
   )
   assert.ok(scoped, "no root-scoped rule declares the shell's ink")

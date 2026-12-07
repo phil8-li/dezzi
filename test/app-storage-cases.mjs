@@ -27,12 +27,12 @@ import { JSDOM } from "jsdom"
 
 import { PACKAGE_DIR } from "./host.mjs"
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-storage-home-")))
+const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-storage-home-")))
 process.env.HOME = home
 
 const storage = await import("../runtime/app-storage.mjs")
 const { resolveConfig } = await import("../config.mjs")
-const { createDesignLayerRoutes } = await import("../server/routes.mjs")
+const { createDezziRoutes } = await import("../server/routes.mjs")
 
 let passed = 0
 let failed = 0
@@ -52,17 +52,17 @@ function clearStore() {
   fs.rmSync(storage.storageDir(), { recursive: true, force: true })
 }
 
-const NOTES = "designlayer.annotations.http-127-0-0-1-3000:/pricing"
+const NOTES = "dezzi.annotations.http-127-0-0-1-3000:/pricing"
 
 // ── The store on disk ──────────────────────────────────────────────────────
 
 console.log("\nThe machine store")
 
-await check("a merged entry is one file under ~/.local/state/designlayer/storage", () => {
+await check("a merged entry is one file under ~/.local/state/dezzi/storage", () => {
   clearStore()
   const result = storage.mergeEntries([{ key: NOTES, value: "[1]", updatedAt: 10 }])
   assert.deepEqual(result, { accepted: 1, rejected: 0 })
-  assert.equal(storage.storageDir(), path.join(home, ".local", "state", "designlayer", "storage"))
+  assert.equal(storage.storageDir(), path.join(home, ".local", "state", "dezzi", "storage"))
   const files = fs.readdirSync(storage.storageDir())
   assert.equal(files.length, 1)
   assert.ok(files[0].endsWith(".json"), `left a temporary file: ${files[0]}`)
@@ -88,11 +88,11 @@ await check("a removal is kept as a tombstone that beats an older copy", () => {
   assert.equal(storage.readEntries()[0].deleted, true)
 })
 
-await check("keys outside designlayer., oversized values and bad clocks are refused", () => {
+await check("keys outside dezzi., oversized values and bad clocks are refused", () => {
   clearStore()
   const result = storage.mergeEntries([
     { key: "other.notes", value: "x", updatedAt: 1 },
-    { key: `designlayer.${"k".repeat(storage.MAX_KEY_LENGTH)}`, value: "x", updatedAt: 1 },
+    { key: `dezzi.${"k".repeat(storage.MAX_KEY_LENGTH)}`, value: "x", updatedAt: 1 },
     { key: NOTES, value: "x".repeat(storage.MAX_VALUE_LENGTH + 1), updatedAt: 1 },
     { key: NOTES, value: "x", updatedAt: Number.NaN },
     { key: NOTES, value: "x", updatedAt: 0 },
@@ -108,7 +108,7 @@ await check("past the size bound the oldest entries are dropped first", () => {
   const big = "v".repeat(storage.MAX_VALUE_LENGTH - 1024)
   const count = Math.ceil(storage.MAX_TOTAL_BYTES / big.length) + 3
   for (let index = 0; index < count; index += 1) {
-    storage.mergeEntries([{ key: `designlayer.annotations.app:/p${index}`, value: big, updatedAt: 100 + index }])
+    storage.mergeEntries([{ key: `dezzi.annotations.app:/p${index}`, value: big, updatedAt: 100 + index }])
   }
   const kept = storage.readEntries().map((entry) => entry.updatedAt).sort((a, b) => a - b)
   assert.ok(kept.length < count, "nothing was dropped")
@@ -128,7 +128,7 @@ await check("past the size bound the oldest entries are dropped first", () => {
 await check("a merge under the caps reads only the entry it replaces", () => {
   clearStore()
   for (let index = 0; index < 50; index += 1) {
-    storage.mergeEntries([{ key: `designlayer.annotations.app:/q${index}`, value: "x", updatedAt: 100 + index }])
+    storage.mergeEntries([{ key: `dezzi.annotations.app:/q${index}`, value: "x", updatedAt: 100 + index }])
   }
   const read = []
   const realRead = fs.readFileSync
@@ -163,7 +163,7 @@ await check("an unwritable store answers empty and never throws", () => {
 console.log("\nThe storage route")
 
 const config = resolveConfig({ ports: { mcp: null } })
-const routes = createDesignLayerRoutes(config)
+const routes = createDezziRoutes(config)
 const listener = http.createServer((request, response) => {
   if (routes.handle(request, response)) return
   response.writeHead(404).end()
@@ -252,7 +252,7 @@ const scope = await import(
 )
 
 const serverValue = (key) => storage.readEntries().find((entry) => entry.key === key) ?? null
-const meta = (window) => JSON.parse(window.localStorage.getItem("designlayer.storage-meta") ?? "{}")
+const meta = (window) => JSON.parse(window.localStorage.getItem("dezzi.storage-meta") ?? "{}")
 
 await check("a write lands in localStorage at once and on the server after the debounce", async () => {
   clearStore()
@@ -268,11 +268,11 @@ await check("a write lands in localStorage at once and on the server after the d
 
 await check("the running-apps cache stays in the page", async () => {
   requests = []
-  scope.writeStored("designlayer.running-apps", "{}")
+  scope.writeStored("dezzi.running-apps", "{}")
   await scope.flushScoped()
   assert.equal(requests.length, 0)
-  assert.equal(scope.isSyncedKey("designlayer.running-apps"), false)
-  assert.equal(newOrigin.localStorage.getItem("designlayer.running-apps"), "{}")
+  assert.equal(scope.isSyncedKey("dezzi.running-apps"), false)
+  assert.equal(newOrigin.localStorage.getItem("dezzi.running-apps"), "{}")
 })
 
 await check("a removal goes to the server as a tombstone", async () => {
@@ -302,10 +302,10 @@ await check("another origin hydrates notes written elsewhere, and applies remova
 
 await check("a newer local copy goes up and a newer server copy comes down", async () => {
   clearStore()
-  const key = "designlayer.annotations.app:/a"
+  const key = "dezzi.annotations.app:/a"
   use(newOrigin)
   newOrigin.localStorage.setItem(key, "local")
-  newOrigin.localStorage.setItem("designlayer.storage-meta", JSON.stringify({ ...meta(newOrigin), [key]: 500 }))
+  newOrigin.localStorage.setItem("dezzi.storage-meta", JSON.stringify({ ...meta(newOrigin), [key]: 500 }))
   storage.mergeEntries([{ key, value: "server", updatedAt: 400 }])
   await scope.hydrateScoped()
   await scope.flushScoped()
@@ -318,7 +318,7 @@ await check("a newer local copy goes up and a newer server copy comes down", asy
 
 await check("notes saved on an old origin before this version reach the server and a new origin", async () => {
   clearStore()
-  const legacyKey = "designlayer.annotations.http-127-0-0-1-3000:/legacy"
+  const legacyKey = "dezzi.annotations.http-127-0-0-1-3000:/legacy"
   // Written by an older build: no tracking entry at all.
   oldOrigin.localStorage.setItem(legacyKey, JSON.stringify([{ id: "old-1" }]))
   use(oldOrigin)
@@ -339,7 +339,7 @@ await check("notes saved on an old origin before this version reach the server a
 
 await check("old-origin notes meeting newer notes for the same page keep both", async () => {
   clearStore()
-  const key = "designlayer.annotations.http-127-0-0-1-3000:/both"
+  const key = "dezzi.annotations.http-127-0-0-1-3000:/both"
   storage.mergeEntries([{ key, value: JSON.stringify([{ id: "new-1" }]), updatedAt: Date.now() }])
   const legacy = origin("http://127.0.0.1:3456/both")
   legacy.localStorage.setItem(key, JSON.stringify([{ id: "old-1" }, { id: "new-1" }]))
@@ -353,14 +353,14 @@ await check("old-origin notes meeting newer notes for the same page keep both", 
 
 await check("a stalled server is given up on after the wait, leaving local storage as it was", async () => {
   use(newOrigin)
-  newOrigin.localStorage.setItem("designlayer.annotations.app:/stall", "kept")
+  newOrigin.localStorage.setItem("dezzi.annotations.app:/stall", "kept")
   fetchMode = "stall"
   try {
     const started = Date.now()
     await scope.hydrateScoped(150)
     const took = Date.now() - started
     assert.ok(took >= 140 && took < 1000, `waited ${took} ms`)
-    assert.equal(newOrigin.localStorage.getItem("designlayer.annotations.app:/stall"), "kept")
+    assert.equal(newOrigin.localStorage.getItem("dezzi.annotations.app:/stall"), "kept")
   } finally {
     fetchMode = "server"
   }
@@ -370,9 +370,9 @@ await check("a server that is down costs nothing but the copy", async () => {
   fetchMode = "down"
   try {
     await scope.hydrateScoped()
-    scope.writeStored("designlayer.annotations.app:/down", "local")
+    scope.writeStored("dezzi.annotations.app:/down", "local")
     await scope.flushScoped()
-    assert.equal(newOrigin.localStorage.getItem("designlayer.annotations.app:/down"), "local")
+    assert.equal(newOrigin.localStorage.getItem("dezzi.annotations.app:/down"), "local")
   } finally {
     fetchMode = "server"
   }
@@ -410,7 +410,7 @@ fs.writeFileSync(portsFile(), JSON.stringify({ [`${folderA}|3000`]: { proxyPort:
 /** The page's config for `folder` with its app on `appPort`, as the server writes it into the prelude. */
 function preludeConfig(folder, appPort) {
   const prelude = browserPrelude(resolveConfig({ ports: { mcp: null } }, { cwd: folder }), { appPort, appName: path.basename(folder) })
-  const json = prelude.slice("window.__DESIGNLAYER_CONFIG__=".length, prelude.indexOf(";Object.defineProperty") > 0 ? prelude.indexOf(";Object.defineProperty") : prelude.indexOf(";try{"))
+  const json = prelude.slice("window.__DEZZI_CONFIG__=".length, prelude.indexOf(";Object.defineProperty") > 0 ? prelude.indexOf(";Object.defineProperty") : prelude.indexOf(";try{"))
   return JSON.parse(json)
 }
 
@@ -432,14 +432,14 @@ let editorCount = 0
 /** One editor page: its own origin, its own config, a fresh copy of the bundle (the config is read once at load). */
 async function editorPage(url, payload, window = origin(url)) {
   use(window)
-  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
+  globalThis.__DEZZI_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
   const text = `${storeBundle.outputFiles[0].text}\n// editor ${(editorCount += 1)}`
   const page = await import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
-  delete globalThis.__DESIGNLAYER_CONFIG__
+  delete globalThis.__DEZZI_CONFIG__
   return { window, page }
 }
 
-const OLD_KEY = "designlayer.annotations.http-127-0-0-1-3000:/pricing"
+const OLD_KEY = "dezzi.annotations.http-127-0-0-1-3000:/pricing"
 const oldNote = { id: "n-3000", comment: "Make the price bigger", createdAt: new Date().toISOString(), rect: { x: 10, y: 20, width: 100, height: 40 } }
 
 await check("the server names the project by a hash of its folder, never the path, and lists only that folder's old ports", () => {
@@ -463,7 +463,7 @@ await check("notes made with the app on 3000 show when the same folder serves on
   await page.hydrateScoped()
   assert.deepEqual(page.annotations().map((note) => note.id), ["n-3000"], "the notes stayed under the old port")
   await page.flushScoped()
-  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  const projectKey = `dezzi.annotations.${projectId(folderA)}:/pricing`
   assert.deepEqual(JSON.parse(serverValue(projectKey)?.value ?? "[]").map((note) => note.id), ["n-3000"], "the copy did not reach the machine store")
   assert.equal(serverValue(OLD_KEY)?.value, JSON.stringify([oldNote]), "the old copy on the server was changed")
   assert.equal(window.localStorage.getItem(OLD_KEY), JSON.stringify([oldNote]), "the old copy in this origin was removed")
@@ -498,7 +498,7 @@ await check("another folder on a port two folders are remembered on does not inh
 
 await check("on the shared default port 5173, the folder on it now still sees the old notes", async () => {
   clearStore()
-  const viteKey = "designlayer.annotations.http-127-0-0-1-5173:/pricing"
+  const viteKey = "dezzi.annotations.http-127-0-0-1-5173:/pricing"
   const viteNote = { ...oldNote, id: "n-5173" }
   storage.mergeEntries([{ key: viteKey, value: JSON.stringify([viteNote]), updatedAt: 10 }])
   fs.writeFileSync(portsFile(), JSON.stringify({
@@ -527,7 +527,7 @@ await check("a boot that could not read the machine copy copies nothing, and the
   } finally {
     fetchMode = "server"
   }
-  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  const projectKey = `dezzi.annotations.${projectId(folderA)}:/pricing`
   assert.equal(window.localStorage.getItem(projectKey), null)
   const { page } = await editorPage("http://localhost:3482/pricing", preludeConfig(folderA, 3001), window)
   await page.hydrateScoped()
@@ -538,16 +538,16 @@ await check("a bucket the person cleared stays cleared after its tombstone is pr
   clearStore()
   storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
   const window = origin("http://localhost:3484/pricing")
-  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  const projectKey = `dezzi.annotations.${projectId(folderA)}:/pricing`
   const first = await editorPage("http://localhost:3484/pricing", preludeConfig(folderA, 3001), window)
   await first.page.hydrateScoped()
   assert.deepEqual(first.page.annotations().map((note) => note.id), ["n-3000"])
   await first.page.flushScoped()
   // Cleared, and the tombstone later pruned: neither the key nor its stamp is left here or on the server.
   window.localStorage.removeItem(projectKey)
-  const meta = JSON.parse(window.localStorage.getItem("designlayer.storage-meta") ?? "{}")
+  const meta = JSON.parse(window.localStorage.getItem("dezzi.storage-meta") ?? "{}")
   delete meta[projectKey]
-  window.localStorage.setItem("designlayer.storage-meta", JSON.stringify(meta))
+  window.localStorage.setItem("dezzi.storage-meta", JSON.stringify(meta))
   clearStore()
   storage.mergeEntries([{ key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 }])
   const again = await editorPage("http://localhost:3484/pricing", preludeConfig(folderA, 3001), window)
@@ -557,7 +557,7 @@ await check("a bucket the person cleared stays cleared after its tombstone is pr
 
 await check("a project bucket already written is never filled from the old port again", async () => {
   clearStore()
-  const projectKey = `designlayer.annotations.${projectId(folderA)}:/pricing`
+  const projectKey = `dezzi.annotations.${projectId(folderA)}:/pricing`
   storage.mergeEntries([
     { key: OLD_KEY, value: JSON.stringify([oldNote]), updatedAt: 10 },
     { key: projectKey, value: "[]", updatedAt: 20 },
@@ -571,16 +571,16 @@ await check("a reload just after the switch still finds the journal's tab copy f
   clearStore()
   const payload = preludeConfig(folderA, 3001)
   const window = origin("http://localhost:3476/pricing")
-  const oldEdits = "designlayer.edits.http-127-0-0-1-3001:/pricing"
+  const oldEdits = "dezzi.edits.http-127-0-0-1-3001:/pricing"
   window.sessionStorage.setItem(oldEdits, "{\"v\":1,\"edits\":[]}")
-  window.sessionStorage.setItem("designlayer.edits.last", oldEdits)
+  window.sessionStorage.setItem("dezzi.edits.last", oldEdits)
   use(window)
-  globalThis.__DESIGNLAYER_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
+  globalThis.__DEZZI_CONFIG__ = { apiBase: config.apiPrefix, ...payload }
   const text = `${storeBundle.outputFiles[0].text}\n// editor ${(editorCount += 1)}`
   const page = await import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
-  delete globalThis.__DESIGNLAYER_CONFIG__
+  delete globalThis.__DEZZI_CONFIG__
   const key = page.editsSessionKey()
-  assert.equal(key, `designlayer.edits.${projectId(folderA)}:/pricing`)
+  assert.equal(key, `dezzi.edits.${projectId(folderA)}:/pricing`)
   assert.equal(page.readSession(key), "{\"v\":1,\"edits\":[]}")
   assert.equal(page.readSession(page.editsLastKey()), key, "the reload would read as a navigation")
   assert.equal(page.readSession(oldEdits), "{\"v\":1,\"edits\":[]}", "the old copy was removed")

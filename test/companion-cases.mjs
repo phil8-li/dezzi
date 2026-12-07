@@ -34,7 +34,7 @@
  * matching source text: the point is the behaviour, and a regex would pass on
  * a `try` that wrapped the wrong half.
  *
- * Usage: node designlayer/test/companion-cases.mjs
+ * Usage: node dezzi/test/companion-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -74,7 +74,7 @@ const made = []
 
 /** A throwaway project folder, cleared up however this process exits. */
 function workspace(label) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `designlayer-companion-${label}-`)))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `dezzi-companion-${label}-`)))
   made.push(dir)
   return dir
 }
@@ -429,7 +429,7 @@ function api(startingMode = "inspecting") {
     setMode: (mode) => editor.setMode(mode),
     subscribe: editor.subscribe,
   })
-  return dom.window.__DESIGNLAYER__
+  return dom.window.__DEZZI__
 }
 
 check("the API announces itself with a version a companion can check", () => {

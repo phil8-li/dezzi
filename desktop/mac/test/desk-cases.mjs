@@ -179,11 +179,11 @@ await check("health answers ok with the supervisor disabled", async () => {
   assert.equal(res.json.startScreen.state, "disabled")
 })
 
-await check("shell page is the DesignLayer window with a manifest link and WCO strip", async () => {
+await check("shell page is the Dezzi window with a manifest link and WCO strip", async () => {
   const res = await request(port)
   assert.equal(res.status, 200)
   const html = res.body.toString("utf8")
-  assert.match(html, /<title>DesignLayer<\/title>/)
+  assert.match(html, /<title>Dezzi<\/title>/)
   assert.match(html, /rel="manifest" href="\/manifest.webmanifest"/)
   assert.match(html, /titlebar-area-width/)
   assert.match(html, /clipboard-read; clipboard-write; fullscreen/)
@@ -243,7 +243,7 @@ await check("manifest meets Chrome installability", async () => {
   const m = res.json
   assert.deepEqual(m, manifest())
   assert.equal(m.id, "/")
-  assert.equal(m.name, "DesignLayer")
+  assert.equal(m.name, "Dezzi")
   assert.ok(m.short_name)
   assert.equal(m.start_url, "/")
   assert.equal(m.scope, "/")
@@ -316,7 +316,7 @@ await check("editors: empty registry is an empty list", async () => {
 })
 
 await check("editors: live entries are normalized, dead ones swept", async () => {
-  const dir = path.join(tempHome, ".local", "state", "designlayer", "editors")
+  const dir = path.join(tempHome, ".local", "state", "dezzi", "editors")
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(
     path.join(dir, "4100.json"),
@@ -938,7 +938,7 @@ await check("an app on the port from another folder is named, and its port is no
  */
 await check("a live editor on the port for another folder is never stopped by a tab asking for its own", async () => {
   const app = await appListening()
-  const registry = path.join(tempHome, ".local", "state", "designlayer", "editors")
+  const registry = path.join(tempHome, ".local", "state", "dezzi", "editors")
   fs.mkdirSync(registry, { recursive: true })
   const entry = path.join(registry, "4490.json")
   try {
@@ -1215,7 +1215,7 @@ const server = http.createServer((req, res) => {
   if (req.url === "/api/update") return res.end(JSON.stringify({ state: "off" }))
   res.end(JSON.stringify({ ready: false, url: null, editors: ${JSON.stringify(editors)} }))
 })
-server.listen(port, "127.0.0.1", () => console.log("[designlayer] open http://127.0.0.1:" + port + " to choose an app"))
+server.listen(port, "127.0.0.1", () => console.log("[dezzi] open http://127.0.0.1:" + port + " to choose an app"))
 setTimeout(() => process.exit(3), ${life})
 `
   )
@@ -1293,7 +1293,7 @@ await check("the installer saves the open editors before it stops or restarts th
       // launchctl is never run: each call is recorded with whether the editors were saved by then.
       const agent = deskAgent({
         domain: "gui/0",
-        label: "dev.designlayer.desk-cases",
+        label: "dev.dezzi.desk-cases",
         plistFile: path.join(tempHome, "no.plist"),
         deskApi: `http://127.0.0.1:${supervised.port}/`,
         resumeFile: resume,
@@ -1497,7 +1497,7 @@ await check("a handed-over page opens in a named frame, and the next one for tha
     // Framed on localhost, whichever spelling the page was handed with.
     const frame = [...doc.querySelectorAll("iframe")].find((f) => f.src === "http://localhost:4100/studio")
     assert.ok(frame, "no frame loaded the handed-over page")
-    assert.match(frame.name, /^designlayer-desk:/, "the editor inside cannot tell it is in the app")
+    assert.match(frame.name, /^dezzi-desk:/, "the editor inside cannot tell it is in the app")
     assert.equal(frame.hidden, false, "the new tab is not the one showing")
     assert.equal(doc.querySelector('.tab[aria-selected="true"] .label').textContent, "shop-web")
     const frames = doc.querySelectorAll("iframe").length
@@ -1505,7 +1505,7 @@ await check("a handed-over page opens in a named frame, and the next one for tha
     hand("http://127.0.0.1:4100/settings")
     assert.equal(doc.querySelectorAll("iframe").length, frames, "the same editor got a second tab")
     assert.equal(frame.src, "http://localhost:4100/settings")
-    const saved = JSON.parse(dom.window.localStorage.getItem("designlayer.desk.tabs.v1"))
+    const saved = JSON.parse(dom.window.localStorage.getItem("dezzi.desk.tabs.v1"))
     assert.equal(saved.tabs.find((t) => t.url === "http://localhost:4100").src, "http://localhost:4100/settings")
   } finally {
     dom.window.close()
@@ -1554,7 +1554,7 @@ await check("a background tab on a restarted editor loads the new app's page whe
     runScripts: "dangerously",
     beforeParse(window) {
       window.localStorage.setItem(
-        "designlayer.desk.tabs.v1",
+        "dezzi.desk.tabs.v1",
         JSON.stringify({
           tabs: [{ id: "h1", kind: "home" }, { id: "e1", kind: "editor", url: "http://127.0.0.1:4100", name: "old", key: "http://localhost:4100#6" }],
           active: "h1",
@@ -1597,7 +1597,7 @@ await check("a tab reopens on its app's last page, over the page saved with it",
     runScripts: "dangerously",
     beforeParse(window) {
       window.localStorage.setItem(
-        "designlayer.desk.tabs.v1",
+        "dezzi.desk.tabs.v1",
         JSON.stringify({
           // Saved on another app's page by a window that quit before its storage
           // caught up.
@@ -1621,7 +1621,7 @@ await check("a tab reopens on its app's last page, over the page saved with it",
     await sleep(30)
     assert.equal(dom.window.document.querySelector('iframe[data-id="e1"]').src, "http://localhost:4100/#/agents/a1")
     // The first list only: later lists leave a tab the person moved alone.
-    const saved = JSON.parse(dom.window.localStorage.getItem("designlayer.desk.tabs.v1"))
+    const saved = JSON.parse(dom.window.localStorage.getItem("dezzi.desk.tabs.v1"))
     assert.equal(saved.tabs[0].src, "http://localhost:4100/#/agents/a1")
   } finally {
     dom.window.close()
@@ -1641,7 +1641,7 @@ await check("a tab is named by the app its frame says it shows", async () => {
     runScripts: "dangerously",
     beforeParse(window) {
       window.localStorage.setItem(
-        "designlayer.desk.tabs.v1",
+        "dezzi.desk.tabs.v1",
         JSON.stringify({
           tabs: [
             { id: "h1", kind: "home" },
@@ -1668,7 +1668,7 @@ await check("a tab is named by the app its frame says it shows", async () => {
     const say = (id, data, origin = "http://localhost:4100") =>
       win.dispatchEvent(
         new win.MessageEvent("message", {
-          data: { type: "designlayer-desk:showing", ...data },
+          data: { type: "dezzi-desk:showing", ...data },
           origin,
           source: win.document.querySelector(`iframe[data-id="${id}"]`).contentWindow,
         })
@@ -1678,12 +1678,12 @@ await check("a tab is named by the app its frame says it shows", async () => {
     say("h1", { name: "pinned", page: "/#/agents/a1" })
     const labels = () => [...win.document.querySelectorAll(".tab .label")].map((node) => node.textContent)
     assert.deepEqual(labels(), ["pinned"])
-    const saved = JSON.parse(win.localStorage.getItem("designlayer.desk.tabs.v1"))
+    const saved = JSON.parse(win.localStorage.getItem("dezzi.desk.tabs.v1"))
     assert.deepEqual(
       saved.tabs.map(({ id, kind, url, src, name }) => ({ id, kind, url, src, name })),
       [{ id: "h1", kind: "editor", url: "http://localhost:4100", src: "http://localhost:4100/#/agents/a1", name: "pinned" }]
     )
-    assert.equal(win.document.title, "pinned — DesignLayer")
+    assert.equal(win.document.title, "pinned — Dezzi")
 
     // A switch made inside the frame renames the tab.
     say("h1", { name: "docs", page: "/guide" })
@@ -1692,7 +1692,7 @@ await check("a tab is named by the app its frame says it shows", async () => {
     // A message from anywhere but this machine, or from no tab's frame, is ignored.
     say("h1", { name: "evil", page: "/" }, "https://example.test")
     assert.deepEqual(labels(), ["docs"])
-    win.dispatchEvent(new win.MessageEvent("message", { data: { type: "designlayer-desk:showing", name: "stray", page: "/" }, origin: "http://localhost:4100" }))
+    win.dispatchEvent(new win.MessageEvent("message", { data: { type: "dezzi-desk:showing", name: "stray", page: "/" }, origin: "http://localhost:4100" }))
     assert.deepEqual(labels(), ["docs"])
   } finally {
     dom.window.close()
@@ -1738,7 +1738,7 @@ async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://1
     runScripts: "dangerously",
     virtualConsole,
     beforeParse(window) {
-      if (tabs) window.localStorage.setItem("designlayer.desk.tabs.v1", JSON.stringify({ tabs, active }))
+      if (tabs) window.localStorage.setItem("dezzi.desk.tabs.v1", JSON.stringify({ tabs, active }))
       setup?.(window)
       window.fetch = async (url, init) => {
         const routed = routes?.(String(url), init)
@@ -1792,7 +1792,7 @@ async function multiDesk({ tabs, active, lists, remote, url: pageUrl = "http://1
     srcs: () => Object.fromEntries([...doc.querySelectorAll("iframe")].map((f) => [f.dataset.id, f.src])),
     labels: () => [...doc.querySelectorAll(".tab[data-id] .label")].map((node) => node.textContent),
     selected: () => doc.querySelector('.tab[aria-selected="true"] .label').textContent,
-    saved: () => JSON.parse(win.localStorage.getItem("designlayer.desk.tabs.v1")),
+    saved: () => JSON.parse(win.localStorage.getItem("dezzi.desk.tabs.v1")),
     puts,
     gets,
     booting: () => !doc.getElementById("boot").hidden,
@@ -1833,13 +1833,13 @@ await check("go from a Home tab: an app with a tab is selected and the Home tab 
     // studio runs too, and gets no tab until it is asked for.
     assert.deepEqual(d.labels(), ["Home", "shop", "docs", "Home"])
     const before = d.srcs()
-    d.say("h1", { type: "designlayer-desk:go", url: "http://localhost:4102/guide" }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:go", url: "http://localhost:4102/guide" }, "http://localhost:3455")
     assert.equal(d.selected(), "docs")
     assert.deepEqual(d.labels(), ["shop", "docs", "Home"])
     assert.deepEqual(d.srcs(), { a: before.a, b: before.b, h2: before.h2 }, "a tab was reloaded")
 
     // The old spelling of the start screen is the same sender.
-    d.say("h2", { type: "designlayer-desk:go", url: "http://127.0.0.1:4103/#/canvas" }, "http://127.0.0.1:3455")
+    d.say("h2", { type: "dezzi-desk:go", url: "http://127.0.0.1:4103/#/canvas" }, "http://127.0.0.1:3455")
     assert.equal(d.selected(), "studio")
     assert.deepEqual(d.labels(), ["shop", "docs", "studio"])
     assert.deepEqual(d.srcs(), { a: before.a, b: before.b, h2: "http://localhost:4103/#/canvas" })
@@ -1864,7 +1864,7 @@ await check("go onto a stopped editor's tab loads the page it was sent, even bef
   })
   try {
     const before = d.srcs()
-    d.say("h1", { type: "designlayer-desk:go", url: "http://localhost:4102/#/guide" }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:go", url: "http://localhost:4102/#/guide" }, "http://localhost:3455")
     assert.equal(d.selected(), "docs")
     assert.equal(d.frame("b").src, "http://localhost:4102/#/guide", "the stopped tab kept its error page")
     assert.equal(d.frame("a").src, before.a, "a live tab was reloaded")
@@ -1879,7 +1879,7 @@ await check("go onto a stopped editor's tab loads the page it was sent, even bef
     })
     try {
       const was = live.srcs().b
-      live.say("h1", { type: "designlayer-desk:go", url: "http://localhost:4102/#/guide" }, "http://localhost:3455")
+      live.say("h1", { type: "dezzi-desk:go", url: "http://localhost:4102/#/guide" }, "http://localhost:3455")
       assert.equal(live.selected(), "docs")
       assert.equal(live.frame("b").src, was, "a live tab was reloaded")
     } finally {
@@ -1904,22 +1904,22 @@ await check("go back to a new tab whose frame already shows its editor selects i
     lists: [[SHOP]],
   })
   try {
-    d.say("a", { type: "designlayer-desk:go", url: "http://localhost:4104/" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:go", url: "http://localhost:4104/" }, "http://localhost:4101")
     const fresh = Object.entries(d.srcs()).find(([, src]) => src === "http://localhost:4104/")?.[0]
     assert.ok(fresh, "the go opened no tab")
-    d.say(fresh, { type: "designlayer-desk:showing", name: "kiosk", page: "/" }, "http://localhost:4104")
-    d.say(fresh, { type: "designlayer-desk:go", url: "http://localhost:4101/" }, "http://localhost:4104")
+    d.say(fresh, { type: "dezzi-desk:showing", name: "kiosk", page: "/" }, "http://localhost:4104")
+    d.say(fresh, { type: "dezzi-desk:go", url: "http://localhost:4101/" }, "http://localhost:4104")
     assert.equal(d.selected(), "shop")
-    d.say("a", { type: "designlayer-desk:go", url: "http://localhost:4104/#/elsewhere" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:go", url: "http://localhost:4104/#/elsewhere" }, "http://localhost:4101")
     assert.equal(d.selected(), "kiosk")
     assert.equal(d.frame(fresh).src, "http://localhost:4104/", "the new tab was reloaded, and its edits with it")
 
     // A new tab whose frame never said it shows the editor (a refused
     // connection) still loads the page it was sent.
-    d.say("a", { type: "designlayer-desk:go", url: "http://localhost:4105/" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:go", url: "http://localhost:4105/" }, "http://localhost:4101")
     const dead = Object.entries(d.srcs()).find(([, src]) => src === "http://localhost:4105/")?.[0]
-    d.say(dead, { type: "designlayer-desk:go", url: "http://localhost:4101/" }, "http://localhost:4105")
-    d.say("a", { type: "designlayer-desk:go", url: "http://localhost:4105/#/again" }, "http://localhost:4101")
+    d.say(dead, { type: "dezzi-desk:go", url: "http://localhost:4101/" }, "http://localhost:4105")
+    d.say("a", { type: "dezzi-desk:go", url: "http://localhost:4105/#/again" }, "http://localhost:4101")
     assert.equal(d.frame(dead).src, "http://localhost:4105/#/again", "a tab that never showed its editor kept its error page")
   } finally {
     d.close()
@@ -1936,12 +1936,12 @@ await check("go from an editor tab never replaces its editor: an app with a tab 
   })
   try {
     const before = d.srcs()
-    d.say("a", { type: "designlayer-desk:go", url: "http://localhost:4102/guide" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:go", url: "http://localhost:4102/guide" }, "http://localhost:4101")
     assert.equal(d.selected(), "docs")
     assert.deepEqual(d.srcs(), before, "a tab was reloaded")
 
     // One the list does not name yet: a new tab, drawn new rather than stopped.
-    d.say("a", { type: "designlayer-desk:go", url: "http://127.0.0.1:4104/" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:go", url: "http://127.0.0.1:4104/" }, "http://localhost:4101")
     assert.deepEqual(d.labels(), ["shop", "localhost:4104", "docs"])
     assert.equal(d.selected(), "localhost:4104")
     assert.equal(d.frame("a").src, before.a, "the asking editor was navigated away")
@@ -1951,15 +1951,15 @@ await check("go from an editor tab never replaces its editor: an app with a tab 
     assert.ok(d.labels().includes("shop"), "the asking editor lost its tab")
 
     const settled = JSON.stringify([d.srcs(), d.labels(), d.selected()])
-    d.say(null, { type: "designlayer-desk:go", url: "http://localhost:4101/" }, "http://localhost:4102")
-    d.say("b", { type: "designlayer-desk:go", url: "http://localhost:4101/" }, "https://example.test")
-    d.say("b", { type: "designlayer-desk:go", url: "https://example.test/" }, "http://localhost:4102")
-    d.say("b", { type: "designlayer-desk:go", url: "javascript:alert(1)" }, "http://localhost:4102")
-    d.say("b", { type: "designlayer-desk:go", url: "http://127.0.0.1:3454/" }, "http://localhost:4102")
-    d.say("b", { type: "designlayer-desk:go", url: "http://localhost:3454/" }, "http://localhost:4102")
-    d.say("b", { type: "designlayer-desk:go", url: "http://localhost:3455/" }, "http://localhost:4102")
+    d.say(null, { type: "dezzi-desk:go", url: "http://localhost:4101/" }, "http://localhost:4102")
+    d.say("b", { type: "dezzi-desk:go", url: "http://localhost:4101/" }, "https://example.test")
+    d.say("b", { type: "dezzi-desk:go", url: "https://example.test/" }, "http://localhost:4102")
+    d.say("b", { type: "dezzi-desk:go", url: "javascript:alert(1)" }, "http://localhost:4102")
+    d.say("b", { type: "dezzi-desk:go", url: "http://127.0.0.1:3454/" }, "http://localhost:4102")
+    d.say("b", { type: "dezzi-desk:go", url: "http://localhost:3454/" }, "http://localhost:4102")
+    d.say("b", { type: "dezzi-desk:go", url: "http://localhost:3455/" }, "http://localhost:4102")
     // The start screen speaks only from a Home tab.
-    d.say("b", { type: "designlayer-desk:go", url: "http://localhost:4101/" }, "http://localhost:3455")
+    d.say("b", { type: "dezzi-desk:go", url: "http://localhost:4101/" }, "http://localhost:3455")
     assert.equal(JSON.stringify([d.srcs(), d.labels(), d.selected()]), settled, "a refused go changed the tabs")
   } finally {
     d.close()
@@ -1974,7 +1974,7 @@ await check("a Home tab that pressed Start becomes that editor's tab, and tabs o
   })
   try {
     const before = d.srcs()
-    d.say("h1", { type: "designlayer-desk:showing", name: "studio", page: "/#/canvas" }, "http://localhost:4103")
+    d.say("h1", { type: "dezzi-desk:showing", name: "studio", page: "/#/canvas" }, "http://localhost:4103")
     // Only the older tab on the same editor merges away.
     assert.deepEqual(d.labels(), ["shop", "studio", "docs"])
     assert.deepEqual(d.srcs(), { a: before.a, h1: before.h1, b: before.b })
@@ -1993,7 +1993,7 @@ await check("a tab that moved to another editor is not emptied by the next list"
     lists: [[SHOP], [SHOP, DOCS]],
   })
   try {
-    d.say("a", { type: "designlayer-desk:showing", name: "docs", page: "/guide" }, "http://localhost:4102")
+    d.say("a", { type: "dezzi-desk:showing", name: "docs", page: "/guide" }, "http://localhost:4102")
     d.doc.querySelectorAll(".tab")[0].click()
     await d.poll()
     assert.notEqual(d.frame("a").src, "about:blank")
@@ -2122,7 +2122,7 @@ await check("a newer copy on the desk wins over older storage, and an older one 
     url: "http://localhost:3454/",
     lists: [[SHOP, DOCS]],
     remote: newer,
-    setup: (window) => window.localStorage.setItem("designlayer.desk.tabs.v1", JSON.stringify(older)),
+    setup: (window) => window.localStorage.setItem("dezzi.desk.tabs.v1", JSON.stringify(older)),
   })
   try {
     // Only the shop tab: docs has no tab any more.
@@ -2137,7 +2137,7 @@ await check("a newer copy on the desk wins over older storage, and an older one 
     url: "http://localhost:3454/",
     lists: [[SHOP, DOCS]],
     remote: older,
-    setup: (window) => window.localStorage.setItem("designlayer.desk.tabs.v1", JSON.stringify(newer)),
+    setup: (window) => window.localStorage.setItem("dezzi.desk.tabs.v1", JSON.stringify(newer)),
   })
   try {
     assert.deepEqual(kept.saved().tabs.map((t) => t.id), ["a"], "an older desk copy replaced newer storage")
@@ -2333,7 +2333,7 @@ await check("a rename the desk did not hear survives a reload and reaches the de
     await again.poll()
     assert.deepEqual(again.labels(), ["Storefront"], "the desk's older names replaced the rename")
     assert.deepEqual(deskNames, { [SHOP.url]: "Storefront" }, "the rename never reached the desk")
-    assert.equal(again.win.localStorage.getItem("designlayer.desk.tabs.v1.names.pending"), "{}", "the rename is still waiting after the desk took it")
+    assert.equal(again.win.localStorage.getItem("dezzi.desk.tabs.v1.names.pending"), "{}", "the rename is still waiting after the desk took it")
   } finally {
     again.close()
   }
@@ -2471,14 +2471,14 @@ await check("the reload button loads the active tab's page in a new frame and le
   try {
     const old = d.frame("a"), other = d.frame("b")
     // The editor reports a page change inside the app after the tab loaded.
-    d.say("a", { type: "designlayer-desk:showing", name: "shop", page: "/#/checkout" }, "http://localhost:4101")
+    d.say("a", { type: "dezzi-desk:showing", name: "shop", page: "/#/checkout" }, "http://localhost:4101")
     d.doc.getElementById("reload").click()
     const fresh = d.frame("a")
     assert.notEqual(fresh, old, "the frame was only given its src again, which a hash route ignores")
     assert.equal(old.isConnected, false)
     assert.equal(fresh.src, "http://localhost:4101/#/checkout", "the reload left the page the editor was on")
     assert.equal(fresh.hidden, false)
-    assert.equal(fresh.name, "designlayer-desk:a")
+    assert.equal(fresh.name, "dezzi-desk:a")
     assert.equal(d.frame("b"), other, "another tab was reloaded")
     assert.equal(d.doc.querySelectorAll('iframe[data-id="a"]').length, 1)
   } finally {
@@ -2927,7 +2927,7 @@ await check("a revival whose editor another window shows has that window show it
   const app = fakeApp({ lists: [[SHOP_MOVED]], routes: start.route })
   try {
     const other = await app.open({ tabs: { tabs: [{ id: "h2", kind: "home" }, tabOn("b", SHOP_MOVED, { app: SHOP_APP })], active: "h2" } })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wstop", JSON.stringify({ tabs: [tabOn("a", SHOP, { app: SHOP_APP }), { id: "h1", kind: "home" }], active: "h1", savedAt: 1 }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wstop", JSON.stringify({ tabs: [tabOn("a", SHOP, { app: SHOP_APP }), { id: "h1", kind: "home" }], active: "h1", savedAt: 1 }))
     const here = await app.open({ url: "http://localhost:3454/?window=wstop", focused: false })
     await sleep(1100)
     const shown = other.doc.querySelector('iframe[data-id="b"]')
@@ -3176,7 +3176,7 @@ async function keyDesk(tabs = [{ id: "h1", kind: "home" }, { id: "e1", kind: "ed
     url: "http://127.0.0.1:3454/",
     runScripts: "dangerously",
     beforeParse(window) {
-      window.localStorage.setItem("designlayer.desk.tabs.v1", JSON.stringify({ tabs, active: "e1" }))
+      window.localStorage.setItem("dezzi.desk.tabs.v1", JSON.stringify({ tabs, active: "e1" }))
       window.fetch = async (url) => ({
         json: async () =>
           String(url).includes("/api/editors")
@@ -3239,16 +3239,16 @@ await check("a key typed in the shell is handed to the editor in the active tab,
     d.press({ key: "a", code: "KeyA" }, d.tab("e1"))
     assert.deepEqual(posted, [
       [
-        { type: "designlayer-desk:key", key: ".", code: "Period", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
+        { type: "dezzi-desk:key", key: ".", code: "Period", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
         "http://localhost:4100",
       ],
       [
-        { type: "designlayer-desk:key", key: "a", code: "KeyA", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false },
+        { type: "dezzi-desk:key", key: "a", code: "KeyA", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false },
         "http://localhost:4100",
       ],
     ])
     const editorSide = fs.readFileSync(path.join(MAC, "..", "..", "src", "shell", "desk.ts"), "utf8")
-    assert.match(editorSide, /DESK_KEY_MESSAGE = "designlayer-desk:key"/, "the editor listens for another message type")
+    assert.match(editorSide, /DESK_KEY_MESSAGE = "dezzi-desk:key"/, "the editor listens for another message type")
 
     posted.length = 0
     d.press({ key: "Tab", code: "Tab" })
@@ -3285,9 +3285,9 @@ await check("the tab keys typed in the editor in front run in the shell, and com
     { id: "e2", kind: "editor", url: "http://127.0.0.1:4200", name: "docs" },
   ])
   try {
-    const key = (k, extra = {}) => ({ type: "designlayer-desk:tab-key", key: k, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, ...extra })
+    const key = (k, extra = {}) => ({ type: "dezzi-desk:tab-key", key: k, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, ...extra })
     const editorSide = fs.readFileSync(path.join(MAC, "..", "..", "src", "shell", "desk.ts"), "utf8")
-    assert.match(editorSide, /DESK_TAB_KEY_MESSAGE = "designlayer-desk:tab-key"/, "the editor posts another message type")
+    assert.match(editorSide, /DESK_TAB_KEY_MESSAGE = "dezzi-desk:tab-key"/, "the editor posts another message type")
 
     d.say("e2", key("1"))
     assert.equal(d.selected(), "e1", "a frame in the background selected a tab")
@@ -3374,9 +3374,9 @@ await check("a tab's name goes to its editor after a rename, when the frame load
   try {
     const posted = []
     d.frame("e1").contentWindow.postMessage = (message, origin) => posted.push([JSON.parse(JSON.stringify(message)), origin])
-    const told = () => posted.filter(([message]) => message.type === "designlayer-desk:name").map(([message, origin]) => [message.name, origin])
+    const told = () => posted.filter(([message]) => message.type === "dezzi-desk:name").map(([message, origin]) => [message.name, origin])
     const editorSide = fs.readFileSync(path.join(MAC, "..", "..", "src", "shell", "desk.ts"), "utf8")
-    assert.match(editorSide, /DESK_NAME_MESSAGE = "designlayer-desk:name"/, "the editor listens for another message type")
+    assert.match(editorSide, /DESK_NAME_MESSAGE = "dezzi-desk:name"/, "the editor listens for another message type")
 
     d.tab("e1").querySelector(".label").dispatchEvent(new d.win.MouseEvent("dblclick", { bubbles: true }))
     const field = d.doc.querySelector("input.rename")
@@ -3386,7 +3386,7 @@ await check("a tab's name goes to its editor after a rename, when the frame load
     d.win.dispatchEvent(new d.win.Event("resize"))
     assert.equal(told().length, 1, "an unchanged name was posted again on a redraw")
 
-    d.say("e1", { type: "designlayer-desk:showing", name: "shop-web", page: "/" })
+    d.say("e1", { type: "dezzi-desk:showing", name: "shop-web", page: "/" })
     assert.deepEqual(told().slice(1), [["Shop · main", "http://localhost:4100"]], "a frame that loaded again did not hear its name")
 
     d.tab("e1").dispatchEvent(new d.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
@@ -3409,11 +3409,11 @@ await check("the desk tells each editor tab its light or dark, when the frame lo
   try {
     const posted = []
     d.frame("e1").contentWindow.postMessage = (message, origin) => posted.push([JSON.parse(JSON.stringify(message)), origin])
-    const told = () => posted.filter(([message]) => message.type === "designlayer-desk:theme").map(([message, origin]) => [message.theme, origin])
+    const told = () => posted.filter(([message]) => message.type === "dezzi-desk:theme").map(([message, origin]) => [message.theme, origin])
     const editorSide = fs.readFileSync(path.join(MAC, "..", "..", "src", "shell", "desk.ts"), "utf8")
-    assert.match(editorSide, /DESK_THEME_MESSAGE = "designlayer-desk:theme"/, "the editor listens for another message type")
+    assert.match(editorSide, /DESK_THEME_MESSAGE = "dezzi-desk:theme"/, "the editor listens for another message type")
 
-    d.say("e1", { type: "designlayer-desk:showing", name: "shop-web", page: "/" })
+    d.say("e1", { type: "dezzi-desk:showing", name: "shop-web", page: "/" })
     // Aimed at the frame's own origin, like the name: never "*".
     assert.deepEqual(told(), [["light", "http://localhost:4100"]], "a frame that loaded on a light Mac did not hear light")
     d.win.dispatchEvent(new d.win.Event("resize"))
@@ -3423,7 +3423,7 @@ await check("the desk tells each editor tab its light or dark, when the frame lo
     for (const listener of scheme.listeners) listener()
     assert.deepEqual(told().slice(1), [["dark", "http://localhost:4100"]], "the Mac turning dark did not reach the editor")
 
-    d.say("e1", { type: "designlayer-desk:showing", name: "shop-web", page: "/other" })
+    d.say("e1", { type: "dezzi-desk:showing", name: "shop-web", page: "/other" })
     assert.deepEqual(told().slice(2), [["dark", "http://localhost:4100"]], "a frame that loaded again did not hear its scheme")
     // Home follows the Mac by itself (its own prefers-color-scheme).
     const home = d.frame("h1")
@@ -3657,7 +3657,7 @@ await check("a press, a key or a scroll ends the greeting at once, with no fade 
  */
 const editorFront = { tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "a", lists: [[SHOP]], url: FRESH, media: motion }
 const keyInit = { key: "a", code: "KeyA", bubbles: true, cancelable: true }
-const AS_KEY = { type: "designlayer-desk:key", key: "a", code: "KeyA", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
+const AS_KEY = { type: "dezzi-desk:key", key: "a", code: "KeyA", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
 /** Keeps what the page posts to the editor's frame, copied out of its realm. */
 const postsTo = (frame) => {
   const posted = []
@@ -3750,7 +3750,7 @@ await check("a tab key during the greeting shows its tab at once, typed in the d
   const held = heldClock()
   const e = await multiDesk({ ...editorFront, setup: held.setup })
   try {
-    e.say("a", { type: "designlayer-desk:tab-key", key: "t", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, SHOP.url)
+    e.say("a", { type: "dezzi-desk:tab-key", key: "t", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, SHOP.url)
     assert.equal(e.doc.querySelectorAll(".tab[data-id]").length, 3, "⌘T opened no Home tab")
     assert.ok(!["a", "h1"].includes(frontId(e)), "the new Home is not in front")
     assert.equal(e.booting(), false, "the new Home stayed under the greeting")
@@ -3970,7 +3970,7 @@ console.log("the accent color")
 const accentHeard = (frame) => {
   const heard = []
   frame.contentWindow.postMessage = (message, origin) => {
-    if (message.type === "designlayer-desk:accent") heard.push([message.accent, origin])
+    if (message.type === "dezzi-desk:accent") heard.push([message.accent, origin])
   }
   return heard
 }
@@ -3986,7 +3986,7 @@ await check("a color picked on Home re-colors the desk with no reload and reache
     assert.deepEqual(heard.h2, [["indigo", "http://localhost:3455"]])
     assert.deepEqual(heard.a, [["indigo", "http://localhost:4101"]])
     const root = d.doc.documentElement
-    const pick = (id, accent, origin) => d.say(id, { type: "designlayer-desk:accent", accent }, origin)
+    const pick = (id, accent, origin) => d.say(id, { type: "dezzi-desk:accent", accent }, origin)
     // Not from an editor's frame, another origin in a Home tab, or an id the list does not know.
     pick("a", "red", "http://localhost:4101")
     pick("h1", "red", "http://localhost:9999")
@@ -4062,7 +4062,7 @@ function fakeApp({ lists = [[SHOP, DOCS, STUDIO]], windows = {}, openOk = true, 
         runScripts: "dangerously",
         beforeParse(window) {
           const store = desk.storage
-          if (tabs) store.set("designlayer.desk.tabs.v1", JSON.stringify(tabs))
+          if (tabs) store.set("dezzi.desk.tabs.v1", JSON.stringify(tabs))
           Object.defineProperty(window, "localStorage", {
             value: {
               getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -4223,7 +4223,7 @@ await check("a dragged tab swaps with a neighbour once it covers half of it, doe
     a.drag("shop", [[130, 19], [140, 20], [190, 19]])
     assert.deepEqual(a.labels(), ["docs", "shop", "Home"], "docs did not step aside once shop covered half of it")
     assert.equal(a.selected(), "shop", "the dragged tab is the one showing")
-    assert.deepEqual(JSON.parse(app.desk.storage.get("designlayer.desk.tabs.v1")).tabs.map((t) => t.id), ["b", "a", "h1"])
+    assert.deepEqual(JSON.parse(app.desk.storage.get("dezzi.desk.tabs.v1")).tabs.map((t) => t.id), ["b", "a", "h1"])
     // Back over half of docs, then 4px the other way, inside the threshold:
     // the tab keeps its new slot.
     a.drag("shop", [[232, 19], [200, 19], [180, 19], [184, 19]])
@@ -4355,7 +4355,7 @@ await check("a tab that leaves the list mid-drag is not dropped back, and takes 
     const fire = (type, x) => el.dispatchEvent(new a.win.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: 19 }))
     fire("pointerdown", 130)
     fire("pointermove", 200)
-    new a.win.BroadcastChannel("designlayer-desk").postMessage({ t: "claimed", url: SHOP.url, from: "wother" })
+    new a.win.BroadcastChannel("dezzi-desk").postMessage({ t: "claimed", url: SHOP.url, from: "wother" })
     await sleep(20)
     fire("pointerup", 200)
     assert.deepEqual(a.labels(), ["docs", "Home"], "the drop brought the claimed tab back, or took another out")
@@ -4397,7 +4397,7 @@ await check("a tab pulled out of the strip opens in a new window where it is let
     assert.match(w, /^w[a-z0-9]+$/)
     // Under the pointer: the tab was held 50px into it, and it is the first tab at x 80.
     assert.match(features, /^popup,left=110,top=381,width=1024,height=768$/)
-    const handed = JSON.parse(app.desk.storage.get(`designlayer.desk.tabs.v1:${w}`))
+    const handed = JSON.parse(app.desk.storage.get(`dezzi.desk.tabs.v1:${w}`))
     assert.deepEqual(handed.tabs.map((t) => t.id), ["b"])
 
     const b = await app.open({ url: `http://localhost:3454${href}`, at: { x: 110, y: 381 } })
@@ -4418,7 +4418,7 @@ await check("a tab let go over another window's strip moves into it there, and a
   const app = fakeApp()
   try {
     const a = await app.open({ tabs: { tabs: [tabOn("a", SHOP), tabOn("b", DOCS)], active: "a" }, focused: true })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wright", JSON.stringify({ tabs: [{ id: "h9", kind: "home" }, tabOn("c", STUDIO)], active: "h9" }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wright", JSON.stringify({ tabs: [{ id: "h9", kind: "home" }, tabOn("c", STUDIO)], active: "h9" }))
     const b = await app.open({ url: "http://localhost:3454/?window=wright", at: { x: 1100, y: 0 }, focused: false })
     await sleep(1100)
     // Over the other window's strip at its x 150 (screen 1250): past its first tab's middle.
@@ -4448,7 +4448,7 @@ await check("a tab let go over another window's strip moves into it there, and a
     await until(() => a.closed()).catch(() => {})
     assert.equal(b.labels()[0], "shop")
     assert.ok(a.closed(), "the empty window stayed open")
-    assert.equal(app.desk.storage.get("designlayer.desk.tabs.v1"), undefined, "the closed window's tabs would come back")
+    assert.equal(app.desk.storage.get("dezzi.desk.tabs.v1"), undefined, "the closed window's tabs would come back")
     assert.ok(app.desk.puts.some((p) => p.window === "main" && p.gone))
   } finally {
     app.closeAll()
@@ -4459,7 +4459,7 @@ await check("a window's only tab drags the whole window, which hangs below anoth
   const app = fakeApp()
   try {
     const main = await app.open({ tabs: { tabs: [tabOn("a", SHOP), tabOn("b", DOCS)], active: "a" } })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wsolo", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c" }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wsolo", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c" }))
     const solo = await app.open({ url: "http://localhost:3454/?window=wsolo", at: { x: 300, y: 400 } })
     await sleep(1100)
     const el = solo.tab("studio")
@@ -4486,7 +4486,7 @@ await check("a window's only tab drags the whole window, which hangs below anoth
   const again = fakeApp()
   try {
     const main = await again.open({ tabs: { tabs: [tabOn("a", SHOP)], active: "a" } })
-    again.desk.storage.set("designlayer.desk.tabs.v1:wsolo", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c" }))
+    again.desk.storage.set("dezzi.desk.tabs.v1:wsolo", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c" }))
     const solo = await again.open({ url: "http://localhost:3454/?window=wsolo", at: { x: 300, y: 400 } })
     await sleep(1100)
     const el = solo.tab("studio")
@@ -4514,7 +4514,7 @@ await check("a window's only tab drags the whole window, which hangs below anoth
     // Found in the real app: the desk reopened a window exactly on top of the
     // main one, where it could not move, and its tab could not reach the
     // strip underneath. The strip under the pointer counts, below the window too.
-    again.desk.storage.set("designlayer.desk.tabs.v1:wover", JSON.stringify({ tabs: [tabOn("d", DOCS)], active: "d" }))
+    again.desk.storage.set("dezzi.desk.tabs.v1:wover", JSON.stringify({ tabs: [tabOn("d", DOCS)], active: "d" }))
     const over = await again.open({ url: "http://localhost:3454/?window=wover", movable: false })
     await sleep(1100)
     const top = over.tab("docs")
@@ -4632,7 +4632,7 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     key(field(), "Enter")
     assert.equal(field(), null)
     assert.deepEqual(a.labels(), ["Checkout", "docs", "shop", "Home"])
-    assert.equal(a.doc.title, "Checkout — DesignLayer")
+    assert.equal(a.doc.title, "Checkout — Dezzi")
     assert.deepEqual(app.desk.names, { "/p/shop|3041": "Checkout" }, "the name is the app's, kept by the desk")
     // The strip is rebuilt on every poll; a name being typed survives it.
     key(a.tab("docs"), "F2")
@@ -4666,7 +4666,7 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     field().value = "Cart"
     key(field(), "Enter")
     // Another window, with nothing of this origin's copy, takes the desk's names.
-    app.desk.storage.delete("designlayer.desk.tabs.v1.names")
+    app.desk.storage.delete("dezzi.desk.tabs.v1.names")
     const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
     await sleep(1100)
     menu("Cart").find((i) => i.textContent === "Move to window with Home").click()
@@ -4746,12 +4746,12 @@ await check("the app's first window reopens the windows that closed with it, and
   // page's storage when the app quit, and that copy brought it back.
   const stale = fakeApp({ windows: { main: windows.main, wmerged: { gone: true, savedAt: 60 } } })
   try {
-    stale.desk.storage.set("designlayer.desk.tabs.v1:wmerged", JSON.stringify({ tabs: [tabOn("b", DOCS)], active: "b", savedAt: 50 }))
+    stale.desk.storage.set("dezzi.desk.tabs.v1:wmerged", JSON.stringify({ tabs: [tabOn("b", DOCS)], active: "b", savedAt: 50 }))
     const main = await stale.open()
     await sleep(150)
     assert.deepEqual(stale.desk.opened, [], "a window that had closed was opened again")
     assert.deepEqual(main.labels(), ["shop"])
-    assert.equal(stale.desk.storage.has("designlayer.desk.tabs.v1:wmerged"), false)
+    assert.equal(stale.desk.storage.has("dezzi.desk.tabs.v1:wmerged"), false)
   } finally {
     stale.closeAll()
   }
@@ -4776,9 +4776,9 @@ await check("a window closed while another stays up is forgotten, and a window t
   const app = fakeApp()
   try {
     const main = await app.open({ tabs: { tabs: [tabOn("a", SHOP)], active: "a" } })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wshut", JSON.stringify({ tabs: [tabOn("b", DOCS)], active: "b", savedAt: 1 }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wshut", JSON.stringify({ tabs: [tabOn("b", DOCS)], active: "b", savedAt: 1 }))
     const shut = await app.open({ url: "http://localhost:3454/?window=wshut" })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wload", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c", savedAt: 1 }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wload", JSON.stringify({ tabs: [tabOn("c", STUDIO)], active: "c", savedAt: 1 }))
     const load = await app.open({ url: "http://localhost:3454/?window=wload" })
     await sleep(1100)
     for (const w of [shut, load]) {
@@ -4789,7 +4789,7 @@ await check("a window closed while another stays up is forgotten, and a window t
     const back = await app.open({ url: "http://localhost:3454/?window=wload" })
     await sleep(2300)
     assert.ok(app.desk.windows.wshut?.gone, "a window closed on its own stayed saved")
-    assert.equal(app.desk.storage.has("designlayer.desk.tabs.v1:wshut"), false)
+    assert.equal(app.desk.storage.has("dezzi.desk.tabs.v1:wshut"), false)
     assert.ok(!app.desk.windows.wload?.gone, "a window that reloaded was forgotten")
     assert.deepEqual(back.labels(), ["studio"])
     assert.deepEqual(main.labels(), ["shop"])
@@ -4819,12 +4819,12 @@ await check("a window asked for an editor another window shows leaves its tabs a
   const app = fakeApp()
   try {
     const a = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }], active: "h1" } })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wdocs", JSON.stringify({ tabs: [tabOn("h2", { name: "x", url: "http://localhost:4199", pid: 9 }), tabOn("b", DOCS)], active: "h2" }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wdocs", JSON.stringify({ tabs: [tabOn("h2", { name: "x", url: "http://localhost:4199", pid: 9 }), tabOn("b", DOCS)], active: "h2" }))
     const c = await app.open({ url: "http://localhost:3454/?window=wdocs", focused: false })
     await sleep(1100)
     a.win.dispatchEvent(
       new a.win.MessageEvent("message", {
-        data: { type: "designlayer-desk:go", url: "http://localhost:4102/guide" },
+        data: { type: "dezzi-desk:go", url: "http://localhost:4102/guide" },
         origin: "http://localhost:3455",
         source: a.doc.querySelector('iframe[data-id="h1"]').contentWindow,
       })
@@ -4841,7 +4841,7 @@ await check("an accent picked in one window reaches the other windows and their 
   const app = fakeApp({ lists: [[SHOP, DOCS]] })
   try {
     const a = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP)], active: "h1" } })
-    app.desk.storage.set("designlayer.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "h2", kind: "home" }, tabOn("b", DOCS)], active: "h2" }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "h2", kind: "home" }, tabOn("b", DOCS)], active: "h2" }))
     const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
     await sleep(300)
     const frameIn = (w, id) => w.doc.querySelector(`iframe[data-id="${id}"]`)
@@ -4854,7 +4854,7 @@ await check("an accent picked in one window reaches the other windows and their 
       if (data && data.t === "accent") echoed.push(data)
       return send.call(this, data)
     }
-    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "designlayer-desk:accent", accent: "teal" }, origin: "http://localhost:3455", source: frameIn(a, "h1").contentWindow }))
+    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:accent", accent: "teal" }, origin: "http://localhost:3455", source: frameIn(a, "h1").contentWindow }))
     assert.equal(a.doc.documentElement.getAttribute("data-de-accent"), "teal")
     await until(() => b.doc.documentElement.getAttribute("data-de-accent") === "teal")
     await sleep(50)
@@ -4877,7 +4877,7 @@ console.log("archiving an app")
  * archived app is never revived: its sheet offers Restore. Rename is in Home's
  * row menu too, and lands in the same store as a tab's rename.
  */
-const prototypesPath = () => path.join(tempHome, ".local", "state", "designlayer", "prototypes.json")
+const prototypesPath = () => path.join(tempHome, ".local", "state", "dezzi", "prototypes.json")
 function writePrototypes(records) {
   fs.mkdirSync(path.dirname(prototypesPath()), { recursive: true })
   fs.writeFileSync(prototypesPath(), JSON.stringify({ version: 1, prototypes: records }))
@@ -5033,7 +5033,7 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     app.desk.names[SHOP_APP] = "Checkout"
     const a = await app.open({ tabs: { tabs: [tabOn("a", SHOP, { app: SHOP_APP, src: "http://localhost:4101/#/cart" }), tabOn("b", DOCS), { id: "h1", kind: "home" }], active: "a" } })
     // Another window whose only tab is the same app, on an editor that stopped.
-    app.desk.storage.set("designlayer.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "s", kind: "editor", url: "http://localhost:4199", name: "shop", key: "http://localhost:4199#9", app: SHOP_APP }], active: "s" }))
+    app.desk.storage.set("dezzi.desk.tabs.v1:wother", JSON.stringify({ tabs: [{ id: "s", kind: "editor", url: "http://localhost:4199", name: "shop", key: "http://localhost:4199#9", app: SHOP_APP }], active: "s" }))
     const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
     await sleep(1100)
     const menu = (label) => {
@@ -5044,7 +5044,7 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     // archive: it hears each archive and Undo done here.
     const homeHeard = []
     a.doc.querySelector('iframe[data-id="h1"]').contentWindow.postMessage = (message, origin) => homeHeard.push([JSON.parse(JSON.stringify(message)), origin])
-    const appsTold = () => homeHeard.filter(([message]) => message.type === "designlayer-desk:apps")
+    const appsTold = () => homeHeard.filter(([message]) => message.type === "dezzi-desk:apps")
     const docs = menu("docs")
     assert.deepEqual(docs.slice(0, 3).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename app…", false], ["Archive app", true]], "an app the desk cannot name has nothing to archive")
     const items = menu("Checkout")
@@ -5114,7 +5114,7 @@ await check("archiving from a tab an app a terminal keeps up says Still running,
     assert.equal(d.doc.getElementById("toastAction").textContent, "Undo")
     // Only the Home tab in front hears of it (round 6 review S2): Home is
     // behind docs now, and a toast in a hidden frame is not in the window.
-    const told = () => heard.filter(([message]) => message.type === "designlayer-desk:toast")
+    const told = () => heard.filter(([message]) => message.type === "dezzi-desk:toast")
     assert.equal(told().length, 0, "a Home tab behind another tab was told of the desk's toast")
     // Home comes in front: it hears what the desk shows, and when it showed,
     // so it drops its own toast only for a newer one.
@@ -5124,7 +5124,7 @@ await check("archiving from a tab an app a terminal keeps up says Still running,
     assert.ok(Number.isFinite(shownAt), "the desk's message does not say when its toast showed")
     assert.equal(action, true, "Home was not told the desk's toast carries an Undo")
     assert.match(told()[0][1], /^http:\/\/(localhost|127\.0\.0\.1):\d+$/)
-    const homeSays = (data, id = "h1", origin = "http://localhost:3455") => d.say(id, { type: "designlayer-desk:toast", ...data }, origin)
+    const homeSays = (data, id = "h1", origin = "http://localhost:3455") => d.say(id, { type: "dezzi-desk:toast", ...data }, origin)
     // Another window's page, an editor's, or a Home tab behind another tab
     // cannot take the desk's toast away.
     homeSays({ shownAt: shownAt + 50, action: true }, "b")
@@ -5195,14 +5195,14 @@ await check("a toast with an Undo keeps its place over a newer toast with nothin
     // The Undo goes (Escape): the waiting toast shows, and Home hears "gone".
     d.doc.getElementById("toast").dispatchEvent(new d.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
     assert.match(text(), /^Could not archive docs\./, "the toast that waited never showed")
-    assert.ok(heard.some((message) => message.type === "designlayer-desk:toast" && message.gone === true), "Home was not told the Undo went")
+    assert.ok(heard.some((message) => message.type === "dezzi-desk:toast" && message.gone === true), "Home was not told the Undo went")
     // While Home shows an Undo, the desk's plain toast waits for Home's "gone".
     d.doc.getElementById("toast").dispatchEvent(new d.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
-    d.say("h1", { type: "designlayer-desk:toast", shownAt: Date.now(), action: true }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:toast", shownAt: Date.now(), action: true }, "http://localhost:3455")
     archiveTab("c")
     await sleep(60)
     assert.equal(d.doc.getElementById("toast").hidden, true, "the desk drew a toast over Home's Undo")
-    d.say("h1", { type: "designlayer-desk:toast", gone: true }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:toast", gone: true }, "http://localhost:3455")
     assert.equal(d.doc.getElementById("toast").hidden, false, "the desk's toast did not show when Home's Undo went")
   } finally {
     d.close()
@@ -5238,7 +5238,7 @@ await check("a hold for Home's Undo never outlives it: plain desk toasts show af
     const escape = () => toastEl.dispatchEvent(new d.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
     // 1. Home's Undo is up. The desk archives a background app from the
     // strip: its newer Undo takes the place, and Home's goes.
-    d.say("h1", { type: "designlayer-desk:toast", shownAt: Date.now() - 1000, action: true }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:toast", shownAt: Date.now() - 1000, action: true }, "http://localhost:3455")
     archiveTab("a")
     await until(() => calls === 1 && !toastEl.hidden)
     assert.equal(text(), "Archived shop.")
@@ -5258,9 +5258,9 @@ await check("a hold for Home's Undo never outlives it: plain desk toasts show af
     d.win.performance.now = () => 1
     archiveTab("c")
     await until(() => calls === 3 && !toastEl.hidden)
-    const stamp = heard.filter((m) => m.type === "designlayer-desk:toast" && m.action === true).at(-1).shownAt
+    const stamp = heard.filter((m) => m.type === "dezzi-desk:toast" && m.action === true).at(-1).shownAt
     assert.ok(Math.abs(stamp - Date.now()) < 5000, "the desk's stamp is not the wall clock")
-    d.say("h1", { type: "designlayer-desk:toast", shownAt: Date.now() - 500, action: true }, "http://localhost:3455")
+    d.say("h1", { type: "dezzi-desk:toast", shownAt: Date.now() - 500, action: true }, "http://localhost:3455")
     assert.equal(toastEl.hidden, false, "an older Home Undo dropped the desk's")
     escape()
     archiveTab("e")
@@ -5659,7 +5659,7 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
     },
   })
   try {
-    const rename = (body) => ({ type: "designlayer-desk:rename", ...body })
+    const rename = (body) => ({ type: "dezzi-desk:rename", ...body })
     const homeHeard = []
     d.frame("h1").contentWindow.postMessage = (message) => homeHeard.push(message.type)
     d.say("h1", rename({ app: SHOP_APP, name: "Checkout", folder: "shop" }), "http://localhost:3455")
@@ -5667,7 +5667,7 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
     await until(() => puts.length === 1)
     assert.deepEqual(puts, [{ app: SHOP_APP, name: "Checkout" }])
     // Home reads names from the server, so it is told once the desk has the name.
-    await until(() => homeHeard.includes("designlayer-desk:apps"))
+    await until(() => homeHeard.includes("dezzi-desk:apps"))
     // Not from an editor's frame, nor from another origin in the Home tab.
     d.say("a", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:4101")
     d.say("h1", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:9999")
@@ -5767,27 +5767,27 @@ console.log("launch agent plist")
 
 const plistInput = {
   nodePath: "/opt/homebrew/bin/node",
-  serverPath: "/Users/me/designlayer/desktop/mac/desk-server.mjs",
-  repoRoot: "/Users/me/designlayer",
+  serverPath: "/Users/me/dezzi/desktop/mac/desk-server.mjs",
+  repoRoot: "/Users/me/dezzi",
   env: { PATH: "/opt/homebrew/bin:/usr/bin:/bin", HOME: "/Users/me", LANG: "en_US.UTF-8" },
-  logFile: "/Users/me/Library/Logs/DesignLayer/desk.log",
+  logFile: "/Users/me/Library/Logs/Dezzi/desk.log",
 }
 
 await check("plist has the label, absolute program, env, logs and keep-alive policy", () => {
   const xml = buildPlist(plistInput)
-  assert.equal(LABEL, "dev.designlayer.desk")
-  assert.match(xml, /<key>Label<\/key>\s*<string>dev\.designlayer\.desk<\/string>/)
-  assert.match(xml, /<key>ProgramArguments<\/key>\s*<array>\s*<string>\/opt\/homebrew\/bin\/node<\/string>\s*<string>\/Users\/me\/designlayer\/desktop\/mac\/desk-server\.mjs<\/string>\s*<\/array>/)
-  assert.match(xml, /<key>WorkingDirectory<\/key>\s*<string>\/Users\/me\/designlayer<\/string>/)
+  assert.equal(LABEL, "dev.dezzi.desk")
+  assert.match(xml, /<key>Label<\/key>\s*<string>dev\.dezzi\.desk<\/string>/)
+  assert.match(xml, /<key>ProgramArguments<\/key>\s*<array>\s*<string>\/opt\/homebrew\/bin\/node<\/string>\s*<string>\/Users\/me\/dezzi\/desktop\/mac\/desk-server\.mjs<\/string>\s*<\/array>/)
+  assert.match(xml, /<key>WorkingDirectory<\/key>\s*<string>\/Users\/me\/dezzi<\/string>/)
   assert.match(xml, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/)
   assert.match(xml, /<key>HOME<\/key>\s*<string>\/Users\/me<\/string>/)
   assert.match(xml, /<key>LANG<\/key>/)
-  assert.match(xml, /<key>StandardOutPath<\/key>\s*<string>\/Users\/me\/Library\/Logs\/DesignLayer\/desk\.log<\/string>/)
+  assert.match(xml, /<key>StandardOutPath<\/key>\s*<string>\/Users\/me\/Library\/Logs\/Dezzi\/desk\.log<\/string>/)
   assert.match(xml, /<key>StandardErrorPath<\/key>/)
   assert.match(xml, /<key>RunAtLoad<\/key>\s*<true\/>/)
   assert.match(xml, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/)
   assert.match(xml, /<key>ProcessType<\/key>\s*<string>Interactive<\/string>/)
-  assert.match(xml, /dev\.designlayer\.desk/)
+  assert.match(xml, /dev\.dezzi\.desk/)
 })
 
 await check("plist escapes XML and passes plutil -lint", () => {
@@ -5812,7 +5812,7 @@ await check("install.mjs --dry-run prints the plan and writes nothing", () => {
     env: { ...process.env, HOME: dryHome },
   })
   assert.match(out, /\[1\/5\] Preflight/)
-  assert.match(out, /dev\.designlayer\.desk/)
+  assert.match(out, /dev\.dezzi\.desk/)
   assert.match(out, /PWA\.install/)
   // Installed from localhost, and the app installed from 127.0.0.1 removed, so one app remains.
   assert.ok(out.includes('PWA.install {manifestId: "http://localhost:3454/", installUrlOrBundleUrl: "http://localhost:3454/"}'), out)
@@ -5912,12 +5912,12 @@ await check("quitProfileChrome stops the process that owns this exact profile", 
   }
 })
 
-// The window retitles itself "<editor> — DesignLayer" when an editor tab is
+// The window retitles itself "<editor> — Dezzi" when an editor tab is
 // active, and the app reopens on its last tab, so --verify-window must accept both.
 await check("--verify-window recognizes the desk window on Home and on an editor tab", () => {
-  assert.equal(isDeskTitle("DesignLayer"), true)
-  assert.equal(isDeskTitle("storefront — DesignLayer"), true)
-  assert.equal(isDeskTitle("DesignLayer docs"), false)
+  assert.equal(isDeskTitle("Dezzi"), true)
+  assert.equal(isDeskTitle("storefront — Dezzi"), true)
+  assert.equal(isDeskTitle("Dezzi docs"), false)
   assert.equal(isDeskTitle("New Tab"), false)
 })
 
@@ -5925,7 +5925,7 @@ await check("--verify-window recognizes the desk window on Home and on an editor
 // Anyway in Privacy & Security, and managed Macs warn on `curl | bash`. The
 // landing page installs from a git clone, which has neither problem; its
 // commands are held by test/get-started-cases.mjs in
-// phil8-li/design-layer-landing-page. The zip is for people without git.
+// phil8-li/dezzi-landing-page. The zip is for people without git.
 await check("the Mac zip names Open Anyway, and sends no one to right-click or curl", () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
   const pkg = fs.readFileSync(path.join(repo, "desktop", "mac", "package.mjs"), "utf8")

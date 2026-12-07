@@ -6,7 +6,7 @@
  * a tree named `app/` or `pages/` under test/fixtures would itself look like a
  * Next project to any tool that walks this repo.
  *
- * Usage: node designlayer/test/pages-cases.mjs
+ * Usage: node dezzi/test/pages-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -21,7 +21,7 @@ const { createPageCatalog, MAX_ROUTES, MAX_WALKED_ENTRIES } = await import(
   path.join(PACKAGE_DIR, "server", "pages.mjs")
 )
 const { resolveConfig } = await import(path.join(PACKAGE_DIR, "config.mjs"))
-const { createDesignLayerRoutes } = await import(path.join(PACKAGE_DIR, "server", "routes.mjs"))
+const { createDezziRoutes } = await import(path.join(PACKAGE_DIR, "server", "routes.mjs"))
 
 let passed = 0
 let failed = 0
@@ -41,7 +41,7 @@ const TEMP_ROOTS = []
 
 /** A project tree from `{ "relative/path": "contents" }`. */
 function project(files) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-pages-"))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-pages-"))
   TEMP_ROOTS.push(root)
   for (const [relative, contents] of Object.entries(files)) {
     const full = path.join(root, relative)
@@ -249,7 +249,7 @@ await checkAsync("an empty project answers unknown with no routes", async () => 
 })
 
 await checkAsync("a missing project root degrades, never throws", async () => {
-  assert.deepEqual(await read(path.join(os.tmpdir(), "designlayer-pages-does-not-exist")), {
+  assert.deepEqual(await read(path.join(os.tmpdir(), "dezzi-pages-does-not-exist")), {
     framework: "unknown",
     routes: [],
     truncated: false,
@@ -347,7 +347,7 @@ console.log("\nPages route")
 
 await checkAsync("GET /pages serves the catalog over loopback and refuses a foreign Origin", async () => {
   const config = resolveConfig({ projectRoot: appRoot }, { cwd: appRoot })
-  const routes = createDesignLayerRoutes(config)
+  const routes = createDezziRoutes(config)
   const server = http.createServer((request, response) => {
     if (routes.handle(request, response)) return
     response.writeHead(404).end()

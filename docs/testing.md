@@ -8,7 +8,7 @@ node test/run.mjs --from toast-cases            # resume at that suite, keep the
 node test/run.mjs --list                        # print the plan, run nothing
 node test/run.mjs --jobs 4                      # run the parallel-safe suites 4 at a time
 node test/mcp-handoff-cases.mjs                 # one suite alone
-DESIGNLAYER_HOST=../host-app npm test           # plus the host-pinned suites
+DEZZI_HOST=../host-app npm test           # plus the host-pinned suites
 npm run test:standalone-next                    # needs a host
 ```
 
@@ -28,7 +28,7 @@ Most of the suite runs against this repository alone. Four suites —
 app's own catalog, breakpoints and icon set, deliberately: they are the net that
 catches a change to the tool silently changing what a real app sees. They find
 that app through `test/host.mjs`, which is the single owner of "where is the
-host": `DESIGNLAYER_HOST` if set, otherwise a `host-app` checkout beside
+host": `DEZZI_HOST` if set, otherwise a `host-app` checkout beside
 this one. With neither present they print a skip and exit 0, and the runner
 counts them as `skipped`, so a bare clone is green and a skip never reads as a
 pass.
@@ -74,20 +74,20 @@ makes a throwaway git project and starts an owner process with a temporary
 `HOME`. Use `--hub` for a start screen's hub, `--short-path` for the Mac app's
 short `PATH`, and `--ask` to make the agent ask before a shell command.
 
-`DESIGNLAYER_AGENT_HOME` is the seam for a tool that moves `HOME`. When it is
-set, the agent gets it as `HOME`, and DesignLayer looks for the agent's program
-under it. So DesignLayer's own state stays in the temporary folder, and a real
+`DEZZI_AGENT_HOME` is the seam for a tool that moves `HOME`. When it is
+set, the agent gets it as `HOME`, and Dezzi looks for the agent's program
+under it. So Dezzi's own state stays in the temporary folder, and a real
 agent still finds its sign-in. Set it to your real home, for example
-`DESIGNLAYER_AGENT_HOME=$HOME`, before the tool moves `HOME`.
+`DEZZI_AGENT_HOME=$HOME`, before the tool moves `HOME`.
 
 ## Real-browser tools
 
 `tools/board-e2e.mjs`, `design-panel-e2e.mjs`, `measure-e2e.mjs`,
 `resize-e2e.mjs` and `perf.mjs` stand up a throwaway Vite + React host. Set
-`DESIGNLAYER_E2E_DEPS` to a `node_modules` folder that has that toolchain; the
+`DEZZI_E2E_DEPS` to a `node_modules` folder that has that toolchain; the
 tools link it rather than install it. They are not part of `npm test`. To know
 when the editor is ready on a page, wait for
-`window.__designlayer.boot === "attached"` (or the `designlayer:boot` event).
+`window.__dezzi.boot === "attached"` (or the `dezzi:boot` event).
 
 `tools/mcp-app-e2e.mjs` checks the editor as an MCP App. It stands up a folder
 of plain HTML, an editor under a `HOME` of its own, and a stand-in agent host

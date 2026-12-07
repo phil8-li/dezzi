@@ -1,8 +1,8 @@
 # Angular hosts
 
 An Angular app is a first-class host. Nothing has to be configured — not the
-framework, not the dev script, not the port. `npx designlayer` and pick it off
-the start screen, or `designlayer --dev` from the project folder.
+framework, not the dev script, not the port. `npx dezzi` and pick it off
+the start screen, or `dezzi --dev` from the project folder.
 
 What the tool works out for itself, and where each answer comes from:
 
@@ -45,7 +45,7 @@ than guess between two candidates and send the agent to an element the user was
 not looking at.
 
 **Where an edit goes.** On Angular, as on React, a direct edit becomes a note in
-the Changes tab and DesignLayer writes nothing to the template. The brief tells
+the Changes tab and Dezzi writes nothing to the template. The brief tells
 the agent which component to edit and gives the exact CSS; on a project without
 Tailwind it says to write the change the way the project already styles the
 element, not as an inline style.

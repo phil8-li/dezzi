@@ -22,7 +22,7 @@
  * answers on `[::1]` and refuses `127.0.0.1`. A case that pins `--port` and
  * `--host` is pinning those measurements.
  *
- * Usage: node designlayer/test/zero-config-cases.mjs
+ * Usage: node dezzi/test/zero-config-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -34,6 +34,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { detectDevServer, resolveConfig, resolveDevPort, resolveDevScript } from "../config.mjs"
+import { findConfigFile } from "../runtime/config-file.mjs"
 import { createLibraryStore } from "../server/libraries.mjs"
 import { describeProject, projectRootForPort, scanLocalApps } from "../runtime/local-apps.mjs"
 import { ensureAppRunning, loopbackHostFor, urlHost } from "../runtime/dev-server.mjs"
@@ -772,7 +773,7 @@ console.log("\nThe start screen fills the folder in")
  *
  * The same promise as everything above it, applied to the one question the tool
  * exists to answer. A designer opening somebody else's prototype has no
- * `designlayer.config.mjs` and is not going to write one, so "declare where your
+ * `dezzi.config.mjs` and is not going to write one, so "declare where your
  * tokens are" is not a workaround — it is the Design tab having no token pickers
  * at all on a project whose entire palette is sitting in `app/globals.css`.
  *
@@ -1207,6 +1208,16 @@ console.log("\nDiscovery survives a project of a realistic size and shape")
     for (const noise of ["locales/en.json", "public/vendor/open-props.css", "test/fixtures/theme.css"]) {
       assert.equal(paths.includes(noise), false, `${noise} was offered as a design system`)
     }
+  })
+
+  check("findConfigFile prefers dezzi.config.mjs and still reads legacy designlayer.config.mjs", () => {
+    const legacy = project({ "designlayer.config.mjs": "export default {}\n" })
+    assert.equal(findConfigFile(legacy), path.join(legacy, "designlayer.config.mjs"))
+    const both = project({
+      "dezzi.config.mjs": "export default {}\n",
+      "designlayer.config.mjs": "export default {}\n",
+    })
+    assert.equal(findConfigFile(both), path.join(both, "dezzi.config.mjs"))
   })
 }
 

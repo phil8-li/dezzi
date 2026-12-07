@@ -12,7 +12,7 @@
  * Over real sockets with `http.get`, because `fetch` decodes transparently and
  * would hide the very bytes being measured.
  *
- * Usage: node designlayer/test/overlay-delivery-cases.mjs
+ * Usage: node dezzi/test/overlay-delivery-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -47,7 +47,7 @@ async function check(name, fn) {
   }
 }
 
-const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-overlay-")))
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-overlay-")))
 process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }))
 
 const script = path.join(dir, "toolbar", "toolbar.js")
@@ -92,7 +92,7 @@ const toasterUrl = () => {
 
 const expected = () =>
   guardBoardFrames(
-    `${browserPrelude(config, runtime)}\nwindow.__DESIGNLAYER_TOASTER__=${JSON.stringify(toasterUrl())};\n` +
+    `${browserPrelude(config, runtime)}\nwindow.__DEZZI_TOASTER__=${JSON.stringify(toasterUrl())};\n` +
       `${patchedOverlay}\n;\n${readChromeBundle()}\n;\n${readCompanionBundles(config)}`
   )
 

@@ -1,12 +1,12 @@
-# Design options for DesignLayer
+# Design options for Dezzi
 
 Use this when the user asks you to add design options or controls to a page.
-DesignLayer's **Design options** tab then lists them, and the designer changes
+Dezzi's **Design options** tab then lists them, and the designer changes
 them on the live page.
 
-The app never imports DesignLayer. Write one file in the app, for example
-`src/designlayer-options.ts`. It publishes a store on
-`window.__DESIGNLAYER_CONTROLS__` only in development, behind
+The app never imports Dezzi. Write one file in the app, for example
+`src/dezzi-options.ts`. It publishes a store on
+`window.__DEZZI_CONTROLS__` only in development, behind
 `import.meta.env.DEV` (Vite) or `process.env.NODE_ENV !== "production"`. In
 production nothing is published and every option keeps its default. To remove
 it, delete the file and the lines that read it.
@@ -16,13 +16,13 @@ it, delete the file and the lines that read it.
 - `getData()`: an object from path to input. A dot in the path makes a folder:
   `"Card glow.blur"` is `blur` in the folder `Card glow`.
 - `getVisiblePaths()`: the paths to list, in order.
-- `setValueAtPath(path, value, fromPanel)`: DesignLayer calls it when the
+- `setValueAtPath(path, value, fromPanel)`: Dezzi calls it when the
   designer changes a value. Save the value, then call every listener.
 - `useStore: { subscribe(listener) }` (optional): returns a function that
-  removes the listener. Without it, DesignLayer still reads again every second.
+  removes the listener. Without it, Dezzi still reads again every second.
 - `scope: "app"` (optional): options for every page. They list after the page's own.
 
-`window.__DESIGNLAYER_CONTROLS__` holds one store or an array of stores. When
+`window.__DEZZI_CONTROLS__` holds one store or an array of stores. When
 an array is there, add yours to it.
 
 ## An input
@@ -71,10 +71,10 @@ const store = {
 }
 
 if (import.meta.env.DEV) {
-  const win = window as { __DESIGNLAYER_CONTROLS__?: unknown }
-  const old = win.__DESIGNLAYER_CONTROLS__
+  const win = window as { __DEZZI_CONTROLS__?: unknown }
+  const old = win.__DEZZI_CONTROLS__
   const others = (Array.isArray(old) ? old : old ? [old] : []) as { id?: string }[]
-  win.__DESIGNLAYER_CONTROLS__ = [...others.filter((other) => other.id !== store.id), store]
+  win.__DEZZI_CONTROLS__ = [...others.filter((other) => other.id !== store.id), store]
 }
 
 export function useDesignOption<F extends keyof Defaults, K extends keyof Defaults[F]>(folder: F, key: K) {
@@ -83,7 +83,7 @@ export function useDesignOption<F extends keyof Defaults, K extends keyof Defaul
 }
 ```
 
-DesignLayer ignores `id`. It lets a hot reload replace the old store rather
+Dezzi ignores `id`. It lets a hot reload replace the old store rather
 than list it twice. In Next.js, put `"use client"` first and write
 `process.env.NODE_ENV !== "production" && typeof window !== "undefined"` in
 place of `import.meta.env.DEV`.

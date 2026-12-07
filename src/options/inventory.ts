@@ -3,7 +3,7 @@
  *
  * 1. A Leva store the host names under `controls.leva` in its config, with
  *    explicit path-pattern bindings.
- * 2. Stores the host publishes on `window.__DESIGNLAYER_CONTROLS__` — one, or a
+ * 2. Stores the host publishes on `window.__DEZZI_CONTROLS__` — one, or a
  *    list — with leva's four methods, no config and no Leva needed.
  * 3. Options DISCOVERED in the live React tree (`discover.ts`): the on/off
  *    descriptors an app hands to its own menus, found with nothing published.
@@ -114,10 +114,10 @@ type LevaInventory =
  * or an array of them (`getData`, `getVisiblePaths`, `setValueAtPath`, and
  * optionally `useStore.subscribe`). The Design options tab lists them all.
  */
-const DEFAULT_CONTROLS_GLOBAL = "__DESIGNLAYER_CONTROLS__"
+const DEFAULT_CONTROLS_GLOBAL = "__DEZZI_CONTROLS__"
 
 function levaConfig(): ClientLevaConfig | null {
-  const raw = (globalThis as { __DESIGNLAYER_CONFIG__?: unknown }).__DESIGNLAYER_CONFIG__
+  const raw = (globalThis as { __DEZZI_CONFIG__?: unknown }).__DEZZI_CONFIG__
   if (!raw || typeof raw !== "object") return null
   const controls = (raw as { controls?: unknown }).controls
   if (!controls || typeof controls !== "object") return null
@@ -456,7 +456,7 @@ function mergeSources(stores: readonly LevaStoreLike[]): Merged {
       }
     } catch (error) {
       failed += 1
-      console.warn("[designlayer] could not read the control store", error)
+      console.warn("[dezzi] could not read the control store", error)
     }
   }
   return { data, visible, owners: claimed, failed }
@@ -534,7 +534,7 @@ export function setControlValue(path: string, value: unknown): boolean {
     store.setValueAtPath(path, value, true)
     return true
   } catch (error) {
-    console.warn("[designlayer] the app rejected a value", path, error)
+    console.warn("[dezzi] the app rejected a value", path, error)
     return false
   }
 }
@@ -684,7 +684,7 @@ export function highlightControlTargets(control: LevaControl): ContextualControl
   const targets = targetsForControl(control)
   if (!targets) return null
   window.dispatchEvent(
-    new CustomEvent("designlayer:highlight-elements", {
+    new CustomEvent("dezzi:highlight-elements", {
       detail: targets,
     })
   )

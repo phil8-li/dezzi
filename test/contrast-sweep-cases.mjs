@@ -137,7 +137,7 @@ const IMPOSSIBLE = []
 const UNRESOLVABLE_CAP = 2
 
 const THEMES = [
-  ["dark", ':root,\n[data-designlayer][data-de-theme="dark"]'],
+  ["dark", ':root,\n[data-dezzi][data-de-theme="dark"]'],
   ["light", ':root[data-de-theme="light"]'],
 ]
 

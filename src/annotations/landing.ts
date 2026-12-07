@@ -29,7 +29,7 @@
  *   rejected                   --------------------------------------> nothing: the preview stays, the row says Rejected
  *   stopped, undone (a run)    --------------------------------------> no probe; the preview comes off once, so the page shows the code
  *
- * A run DesignLayer started can end the change itself (Stopped) or put its
+ * A run Dezzi started can end the change itself (Stopped) or put its
  * files back (Undone). Neither is the agent's answer about this edit, so
  * there is nothing to classify; but the preview must not keep claiming a
  * value the code does not give, so it is taken off once, with no landing

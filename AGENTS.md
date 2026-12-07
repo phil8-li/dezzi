@@ -3,13 +3,13 @@
 Instructions for AI coding agents working in this repository. Humans: see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-If you are an agent *using* DesignLayer to edit someone's app (not editing
-DesignLayer itself), read [docs/agent-handoff.md](docs/agent-handoff.md)
+If you are an agent *using* Dezzi to edit someone's app (not editing
+Dezzi itself), read [docs/agent-handoff.md](docs/agent-handoff.md)
 instead.
 
 Editor design rules (icons and keyboard included) live in `DESIGN.md`. Read it
 before any UI edit, and add new rules there. The landing page is its own
-repository, phil8-li/design-layer-landing-page.
+repository, phil8-li/dezzi-landing-page.
 
 ## What this is
 
@@ -17,7 +17,7 @@ A visual editor that proxies a running React or Angular dev server, injects an
 editor overlay, and turns each edit into a plain-language note. It serves MCP so
 a coding agent receives the notes and makes the changes in the host app's
 source. It is also an MCP App: an agent that shows MCP apps opens the editor in
-a panel beside its chat. DesignLayer itself writes only a lint fix, a saved
+a panel beside its chat. Dezzi itself writes only a lint fix, a saved
 control default, and the Undo of an agent run it started: on the person's
 click, Undo puts back the files changed during the run and deletes the files
 the run created, and it leaves alone a file changed after the run ended.
@@ -37,7 +37,7 @@ npx tsc --noEmit     # typecheck src/
 Run `npm run build && npm test` before saying a change works. Four suites
 (`token-cases`, `responsive-cases`, `picker-cases`, `icon-set-cases`) print
 `SKIPPED — no host app found` on a clean clone. That is expected; do not point
-`DESIGNLAYER_HOST` at another app to un-skip them. `library-signin-live-cases`
+`DEZZI_HOST` at another app to un-skip them. `library-signin-live-cases`
 opens a real Chrome window. More runner flags: [docs/testing.md](docs/testing.md).
 
 The Mac app is its own surface. Its window loads the desk page at
@@ -53,11 +53,11 @@ browser tab before you say it works.
 | --- | --- |
 | `cli.mjs` | argv contract, entry point, app supervisor |
 | `config.mjs` | config defaults, discovery, resolution, host detection |
-| `build.mjs` | bundles `src/` to `dist/designlayer.js`, `dist/toaster.js`, `dist/tokens.mjs` |
-| `designlayer.config.example.mjs` | every config key, commented |
+| `build.mjs` | bundles `src/` to `dist/dezzi.js`, `dist/toaster.js`, `dist/tokens.mjs` |
+| `dezzi.config.example.mjs` | every config key, commented |
 | `runtime/` | start screen, launcher, port scan, state dir, exit hooks, the patches against `react-rewrite-cli@0.1.1`, the agent runner (`acp-client`, `agent-runs`, `run-checkpoint`, `agent-catalog`, `agent-service`, `agent-connections`), the apps list (`prototypes.mjs`) |
 | `server/` | loopback HTTP routes (`routes.mjs`), MCP server (`mcp.mjs`, queue and change states in `handoff.mjs`), the MCP App (`mcp-app.mjs`, its panel document in `mcp-app-view.mjs`), the `/agent` handoff and the run routes (`agent-control.mjs`), library readers, source lookups for React (`source-locate.mjs`) and Angular |
-| `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `designlayer` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
+| `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `dezzi` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
 | `tools/` | generators (`build-icons`, `build-avatar`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
@@ -74,7 +74,7 @@ File list (`src/` by folder): [docs/architecture.md](docs/architecture.md#layout
 - **Never commit `dist/`**, `node_modules/`, or `.local/`.
 - **No Git LFS files.** People install by cloning `main`, and a clone that
   meets an LFS file stops short on a Mac whose Git LFS setup is incomplete.
-  Large media belongs in phil8-li/design-layer-landing-page;
+  Large media belongs in phil8-li/dezzi-landing-page;
   `test/updater-cases.mjs` fails on an LFS path.
 - **Generated files:** `src/core/icons.ts` (from `tools/build-icons.mjs`), the
   app and tab icons `desktop/mac/icons/app-icon.svg` and `runtime/favicon.svg`
@@ -113,11 +113,11 @@ something, or raise the record in the same change with the reason in its `why`
 4. No new MCP tool without merging one. The cap is 11 tools, today's count
    (raised from 6 to 8 on Nov 29 2026; the record says why).
 5. No new route path without a caller in the editor, the start screen, the
-   desk or DesignLayer's own MCP endpoint.
+   desk or Dezzi's own MCP endpoint.
 6. The editor script grows at most 4% gzip per phase.
 7. One writer of project source: the agent, plus the exceptions "What this is"
    names.
-8. DesignLayer writes no new file outside the state folder or the project's
+8. Dezzi writes no new file outside the state folder or the project's
    `stateDir`.
 9. A new state is one plain word in an existing row. No chip, badge or color
    role without a DESIGN.md rule (DESIGN.md, Send to agent).
@@ -140,7 +140,7 @@ One in, one out: a change that adds a module names what it removes.
 ## Running it against an app
 
 ```sh
-npx designlayer                 # start screen on :3455
+npx dezzi                 # start screen on :3455
 node cli.mjs --dev --open 3000  # from a host app folder, attach to port 3000
 ```
 

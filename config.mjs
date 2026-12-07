@@ -1,5 +1,5 @@
 /**
- * Host configuration for DesignLayer.
+ * Host configuration for Dezzi.
  *
  * One resolved object is the single source of truth for every value that used
  * to be a literal in three places at once: the chrome selectors (vendor patch
@@ -83,8 +83,8 @@ export const DEFAULT_CONFIG = {
   // file by hand, so it has to be the same number tomorrow. `null` turns it off.
   ports: { proxy: "auto", ws: "auto", mcp: 5747 },
   projectRoot: null,
-  stateDir: ".local/designlayer",
-  apiPrefix: "/__designlayer",
+  stateDir: ".local/dezzi",
+  apiPrefix: "/__dezzi",
   chrome: {
     // Elements the editor must never treat as canvas: its own shell, and the
     // host's dev GUI. An empty list is legal — `closest("")` throws, so the
@@ -93,7 +93,7 @@ export const DEFAULT_CONFIG = {
     // The CSS variable the shell writes its right-hand inset to, so a host's
     // own docked dev panel can move aside (src/shell/shell.ts).
     dockedPanel: {
-      offsetVar: "--designlayer-docked-panel-offset",
+      offsetVar: "--dezzi-docked-panel-offset",
     },
   },
   // Other people's dev-time browser tooling, loaded beside the editor rather
@@ -213,7 +213,7 @@ const PASS_NAME_MAX = 40
 export function resolveDockedPanel(value, merged, warn = (line) => console.warn(line)) {
   const ignored = isPlainObject(value) ? Object.keys(value).filter((key) => key !== "offsetVar") : []
   if (ignored.length) {
-    warn(`[designlayer] chrome.dockedPanel reads only offsetVar now; ignored ${ignored.join(", ")}`)
+    warn(`[dezzi] chrome.dockedPanel reads only offsetVar now; ignored ${ignored.join(", ")}`)
   }
   return Object.freeze({ offsetVar: merged.offsetVar })
 }
@@ -227,7 +227,7 @@ export function resolvePasses(value, warn = (line) => console.warn(line)) {
   if (value === false) return false
   if (value === undefined || value === null) return Object.freeze([])
   if (!Array.isArray(value)) {
-    warn("[designlayer] passes must be an array of { name, prompt } or false; ignored it")
+    warn("[dezzi] passes must be an array of { name, prompt } or false; ignored it")
     return Object.freeze([])
   }
   const kept = []
@@ -247,7 +247,7 @@ export function resolvePasses(value, warn = (line) => console.warn(line)) {
       kept.push(Object.freeze({ name, prompt }))
     }
   })
-  if (problems.length) warn(`[designlayer] ignored ${problems.length === 1 ? "a pass" : `${problems.length} passes`}: ${problems.join("; ")}`)
+  if (problems.length) warn(`[dezzi] ignored ${problems.length === 1 ? "a pass" : `${problems.length} passes`}: ${problems.join("; ")}`)
   return Object.freeze(kept)
 }
 
@@ -427,7 +427,7 @@ function hostSourceExtensions(extensions, framework, overridden) {
  * has.
  *
  * `"dev"` is the right default for Next and Vite and the wrong one for Angular,
- * whose `ng new` writes `start` and no `dev` at all — so `designlayer --dev`
+ * whose `ng new` writes `start` and no `dev` at all — so `dezzi --dev`
  * on a stock Angular project used to die on `Missing script: dev`, and the fix
  * was a flag the designer had to know to pass. Naming a script the project does
  * not have is not a default, it is a guess, and this is the one place that can
@@ -621,11 +621,11 @@ async function importConfigModule(found) {
   }
 }
 
-/** Loads `designlayer.config.mjs` if the host has one, else pure defaults. */
+/** Loads `dezzi.config.mjs` if the host has one, else pure defaults. */
 export async function loadConfig({ configPath, cwd = process.cwd(), overrides = {} } = {}) {
   const found = configPath ? path.resolve(cwd, configPath) : findConfigFile(cwd)
   if (found && !fs.existsSync(found)) {
-    throw new Error(`DesignLayer config not found: ${found}`)
+    throw new Error(`Dezzi config not found: ${found}`)
   }
 
   let raw = {}
@@ -727,7 +727,7 @@ export function browserPrelude(config, runtime = {}) {
     // prelude has never named a source path, and the chooser knowing which
     // folder it started is not a reason for the browser to.
     chooserUrl: typeof runtime.chooserUrl === "string" ? runtime.chooserUrl : null,
-    // DesignLayer.app's desk on this Mac (runtime/mac-desk.mjs), so a browser
+    // Dezzi.app's desk on this Mac (runtime/mac-desk.mjs), so a browser
     // tab can offer to move the editor into the app. Null wherever the app is
     // not installed, and the toolbar then draws no such control. Like the
     // chooser, an origin and nothing else.
@@ -769,7 +769,7 @@ export function browserPrelude(config, runtime = {}) {
   }
 
   return (
-    `window.__DESIGNLAYER_CONFIG__=${JSON.stringify(payload)};` +
+    `window.__DEZZI_CONFIG__=${JSON.stringify(payload)};` +
     `${wsPortPin(runtime.wsPort)}${onboardingDismissal()}`
   )
 }

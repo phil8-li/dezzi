@@ -44,19 +44,19 @@ console.log("\nThe built bundles")
 const built = spawnSync(process.execPath, [path.join(PACKAGE_DIR, "build.mjs")], { cwd: PACKAGE_DIR, encoding: "utf8" })
 assert.equal(built.status, 0, `node build.mjs failed:\n${built.stdout}${built.stderr}`)
 
-const editor = fs.readFileSync(path.join(PACKAGE_DIR, "dist", "designlayer.js"), "utf8")
-const editorComments = tokenize(editor, "script", "designlayer.js").comments.map(({ start, end }) => ({ start, end, text: editor.slice(start, end) }))
+const editor = fs.readFileSync(path.join(PACKAGE_DIR, "dist", "dezzi.js"), "utf8")
+const editorComments = tokenize(editor, "script", "dezzi.js").comments.map(({ start, end }) => ({ start, end, text: editor.slice(start, end) }))
 // What esbuild writes for a target before any strip, built in memory.
 const raw = async (target) => (await build({ ...target.options, outfile: target.outfile, write: false })).outputFiles[0].text
 const editorTarget = TARGETS.find((target) => target.strip)
 const unstripped = await raw(editorTarget)
 
-check("dist/designlayer.js keeps only esbuild's module markers and annotations", () => {
+check("dist/dezzi.js keeps only esbuild's module markers and annotations", () => {
   const other = editorComments.filter(({ text }) => !/^\/\/ (src|node_modules)\//.test(text) && !/^(\/\* [@#]__(PURE|NO_SIDE_EFFECTS)__ \*\/|\/\/ [@#]__(PURE|NO_SIDE_EFFECTS)__)$/.test(text))
   assert.deepEqual(other.map(({ text }) => text.slice(0, 60)), [])
 })
 
-check("dist/designlayer.js keeps every module marker and annotation esbuild wrote", () => {
+check("dist/dezzi.js keeps every module marker and annotation esbuild wrote", () => {
   for (const kind of ["// src/", "// node_modules/", "@__PURE__", "@__NO_SIDE_EFFECTS__"]) {
     const count = (text) => text.split(kind).length - 1
     assert.equal(count(editor), count(unstripped), kind)
@@ -65,23 +65,23 @@ check("dist/designlayer.js keeps every module marker and annotation esbuild wrot
   assert.ok(editorComments.some(({ text }) => text.includes("@__PURE__")), "no @__PURE__ annotation")
 })
 
-check("each module marker in dist/designlayer.js still starts its own line", () => {
+check("each module marker in dist/dezzi.js still starts its own line", () => {
   for (const { start, text } of editorComments.filter(({ text }) => text.startsWith("// src/") || text.startsWith("// node_modules/"))) {
     const lineStart = editor.lastIndexOf("\n", start - 1) + 1
     assert.match(editor.slice(lineStart, start), /^[ \t]*$/, text)
   }
 })
 
-check("dist/designlayer.js has no source map, source URL, license comment or hashbang", () => {
+check("dist/dezzi.js has no source map, source URL, license comment or hashbang", () => {
   assert.ok(!editor.startsWith("#!"), "a hashbang")
   for (const text of ["sourceMappingURL", "sourceURL", "@license", "/*!"]) assert.ok(!editor.includes(text), text)
 })
 
-check("stripping dist/designlayer.js again changes nothing", () => {
-  assert.equal(stripJsComments(editor, "script", "designlayer.js"), editor)
+check("stripping dist/dezzi.js again changes nothing", () => {
+  assert.equal(stripJsComments(editor, "script", "dezzi.js"), editor)
 })
 
-check("dist/designlayer.js still opens with its use strict directive", () => {
+check("dist/dezzi.js still opens with its use strict directive", () => {
   assert.ok(editor.startsWith('"use strict";\n(() => {\n'), JSON.stringify(editor.slice(0, 40)))
 })
 
@@ -97,7 +97,7 @@ function sameTree(a, b, at = "program") {
   for (const key of keys) sameTree(a[key], b[key], `${at}.${key}${a.type ? ` (${a.type})` : ""}`)
 }
 
-check("dist/designlayer.js parses to the same program as esbuild's output with its comments", () => {
+check("dist/dezzi.js parses to the same program as esbuild's output with its comments", () => {
   assert.notEqual(unstripped, editor, "the strip changed nothing, so this case proves nothing")
   sameTree(parse(unstripped, { sourceType: "script" }).program, parse(editor, { sourceType: "script" }).program)
 })

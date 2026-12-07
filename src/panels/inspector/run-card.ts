@@ -1,6 +1,6 @@
 /**
  * The run card: one small card in the Changes tab, under the list and above
- * the action row, for the agent DesignLayer started (roadmap phase 2, 5.3).
+ * the action row, for the agent Dezzi started (roadmap phase 2, 5.3).
  *
  * It shows the run `cardRun()` picks (a live one first, else the newest), and
  * nothing when there is none. It is a card of the panel's own family, in its
@@ -57,7 +57,7 @@
  * once a second while the run is live and once when it is over. Closed, it
  * asks nothing. Above the steps, from the run itself (no read): one dim line
  * for where the agent worked ("app · main · +12 −3", none outside git), and
- * for a done run up to five proof lines DesignLayer read from the checkpoint
+ * for a done run up to five proof lines Dezzi read from the checkpoint
  * ("src/App.jsx:14  p-4 → p-6"), then how many more.
  */
 
@@ -111,7 +111,7 @@ export function stopTitle(run: Pick<RunInfo, "agentName" | "undo" | "undoReason"
 const LOG_POLL_MS = 1000
 const TICK_MS = 1000
 /** The id of the one toast that says the agent is waiting on the person. */
-const ASK_TOAST = "designlayer-run-ask"
+const ASK_TOAST = "dezzi-run-ask"
 
 /**
  * The newest card's question watcher. One per editor (the inspector builds
@@ -155,7 +155,7 @@ function secondLine(run: RunInfo, lastActivity: string | null): { text: string; 
     case "done":
       return { text: run.files.length ? `Changed ${changedFiles(run.files)}` : "Changed no files", danger: false }
     case "stopped": {
-      // A stop DesignLayer made (silence, a mode switch, the time limit) says
+      // A stop Dezzi made (silence, a mode switch, the time limit) says
       // why; the person's own Stop needs no reason. The head beside it already
       // says Stopped, so the reason goes without its "Stopped:" lead, and the
       // tail is short enough to survive 260px: "Changed 2 files."

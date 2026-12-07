@@ -9,7 +9,7 @@
 import { config } from "./config"
 import { baseUtility } from "./tailwind"
 
-export const CHROME_ATTR = "data-designlayer"
+export const CHROME_ATTR = "data-dezzi"
 
 
 /**

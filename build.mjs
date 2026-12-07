@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Bundles the designlayer overlay, and the tokens the start screen needs.
+ * Bundles the dezzi overlay, and the tokens the start screen needs.
  *
  * The overlay output is concatenated onto the vendored React Rewrite bundle by
  * the package runtime, so it must be a self-contained IIFE with no imports and
@@ -86,7 +86,7 @@ const dropReactDceProbe = {
 const lazyToaster = {
   name: "lazy-toaster",
   setup(build) {
-    build.onResolve({ filter: /^\.\/toaster-view$/ }, () => ({ path: "/__designlayer/toaster.js", external: true }))
+    build.onResolve({ filter: /^\.\/toaster-view$/ }, () => ({ path: "/__dezzi/toaster.js", external: true }))
   },
 }
 
@@ -135,8 +135,8 @@ const shared = {
 
 export const TARGETS = [
   {
-    label: "designlayer bundle",
-    outfile: path.join(root, "dist", "designlayer.js"),
+    label: "dezzi bundle",
+    outfile: path.join(root, "dist", "dezzi.js"),
     // Only the script every proxied page loads loses its comments; the toaster
     // and the token module ship as esbuild writes them.
     strip: true,
@@ -263,7 +263,7 @@ if (isMain && watch) {
     const ctx = await context({ ...withStrip(target, true), outfile: target.outfile })
     await ctx.watch()
   }
-  console.log("Watching designlayer sources…")
+  console.log("Watching dezzi sources…")
 } else if (isMain) {
   await run()
 }

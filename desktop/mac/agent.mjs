@@ -7,7 +7,7 @@
  * started, run in the desk's process group (desk-server.mjs and cli.mjs spawn
  * them without `detached`), and launchd stops the whole group with the desk.
  * So before a restart or a stop the open editors are written to
- * `~/.local/state/designlayer/resume.json`, the file an update writes before
+ * `~/.local/state/dezzi/resume.json`, the file an update writes before
  * its own restart (runtime/updater.mjs `saveResume`). The next start screen
  * the desk starts reopens them on their remembered ports (cli.mjs,
  * `takeResume`), as long as it starts within five minutes. A start screen the

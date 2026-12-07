@@ -1,5 +1,5 @@
 /**
- * The document a coding agent renders beside its chat: DesignLayer as an MCP
+ * The document a coding agent renders beside its chat: Dezzi as an MCP
  * App view (SEP-1865, `text/html;profile=mcp-app`).
  *
  * It is a frame around a running editor and a courier between two parties
@@ -57,30 +57,30 @@ export const APP_PROTOCOL_VERSION = "2026-01-26"
  */
 export const HOST_MESSAGES = Object.freeze({
   /** editor → view: a document just loaded in the frame and can take a hello. */
-  probe: "designlayer-host:probe",
+  probe: "dezzi-host:probe",
   /** view → editor: who is around it, what the chat can do, and the ticket. */
-  hello: "designlayer-host:hello",
+  hello: "dezzi-host:hello",
   /** editor → view: the ticket checked out; the bridge is open. */
-  ready: "designlayer-host:ready",
+  ready: "dezzi-host:ready",
   /** editor → view: the ticket did not check out; the editor stays silent. */
-  refused: "designlayer-host:refused",
+  refused: "dezzi-host:refused",
   /** editor → view: this sandbox gives the editor no origin, so it cannot run. */
-  unsupported: "designlayer-host:unsupported",
+  unsupported: "dezzi-host:unsupported",
   /** editor → view: put this brief in the chat. */
-  send: "designlayer-host:send",
+  send: "dezzi-host:send",
   /** view → editor: what became of a send. */
-  sendResult: "designlayer-host:send-result",
+  sendResult: "dezzi-host:send-result",
   /** editor → view: what is selected now, for the model's context. */
-  context: "designlayer-host:context",
+  context: "dezzi-host:context",
   /** view → editor: something the agent asked for. */
-  command: "designlayer-host:command",
+  command: "dezzi-host:command",
 })
 
 /**
  * The whole client. Runs in the host's sandboxed frame; `boot` is the JSON the
  * server wrote beside it (see `appViewDocument`).
  */
-function designLayerView(boot) {
+function dezziView(boot) {
   "use strict"
 
   var M = boot.messages
@@ -310,7 +310,7 @@ function designLayerView(boot) {
     return editorWhere("key", key)
   }
 
-  /** The editor to show: the one the call named, else the one DesignLayer would pick. */
+  /** The editor to show: the one the call named, else the one Dezzi would pick. */
   function target() {
     if (state.intent.key) return editorFor(state.intent.key)
     return state.directory.defaultKey ? editorFor(state.directory.defaultKey) : null
@@ -323,7 +323,7 @@ function designLayerView(boot) {
     if (state.unsupported) {
       showBlock(
         "This agent can’t run the editor in a panel",
-        "Its sandbox blocks the editor’s connection to DesignLayer.",
+        "Its sandbox blocks the editor’s connection to Dezzi.",
         browserAction()
       )
       return
@@ -331,7 +331,7 @@ function designLayerView(boot) {
     if (state.blocked) {
       showBlock(
         "Reopen this panel to load " + (state.blocked.app || "that app"),
-        "It started after the panel opened. Close the panel, then open DesignLayer again.",
+        "It started after the panel opened. Close the panel, then open Dezzi again.",
         browserAction(state.blocked.url)
       )
       return
@@ -357,18 +357,18 @@ function designLayerView(boot) {
     if (!editor) {
       var start = state.directory.startScreen
       if (state.intent.key) {
-        showBlock("That app isn’t open in DesignLayer", "Open it in DesignLayer, then open this panel again.", start ? chooseAction(start) : null)
+        showBlock("That app isn’t open in Dezzi", "Open it in Dezzi, then open this panel again.", start ? chooseAction(start) : null)
       } else if (!start) {
-        showBlock("No app is open in DesignLayer", "Start DesignLayer on an app, then open this panel again.", null)
+        showBlock("No app is open in Dezzi", "Start Dezzi on an app, then open this panel again.", null)
       } else if (wantFrame) {
         openFrame(start, "start", null)
       } else {
-        showBlock("DesignLayer", "No app is open yet.", chooseAction(start))
+        showBlock("Dezzi", "No app is open yet.", chooseAction(start))
       }
       return
     }
     if (!wantFrame) {
-      showBlock(editor.app || "DesignLayer", addressOf(editor), { label: "Open editor", run: openHere })
+      showBlock(editor.app || "Dezzi", addressOf(editor), { label: "Open editor", run: openHere })
       return
     }
     openFrame(editor.url, "editor", editor)
@@ -750,8 +750,8 @@ function designLayerView(boot) {
     actionEl.hidden = true
     if (!host) {
       block.hidden = false
-      titleEl.textContent = "DesignLayer"
-      bodyEl.textContent = "This page is the DesignLayer panel. Open it from a coding agent that shows MCP apps."
+      titleEl.textContent = "Dezzi"
+      bodyEl.textContent = "This page is the Dezzi panel. Open it from a coding agent that shows MCP apps."
       return
     }
     block.hidden = true
@@ -766,7 +766,7 @@ function designLayerView(boot) {
       stop()
       frame.hidden = true
       block.hidden = false
-      titleEl.textContent = "DesignLayer couldn’t connect to this agent"
+      titleEl.textContent = "Dezzi couldn’t connect to this agent"
       bodyEl.textContent = "The agent did not answer the panel."
       bodyEl.hidden = false
       blockRun = connect
@@ -779,7 +779,7 @@ function designLayerView(boot) {
         "ui/initialize",
         {
           protocolVersion: boot.protocolVersion,
-          appInfo: { name: "DesignLayer", version: boot.version },
+          appInfo: { name: "Dezzi", version: boot.version },
           appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
         },
         HANDSHAKE_GIVE_UP_MS
@@ -852,7 +852,7 @@ async function chromeTokens() {
     ;({ tokens: tokensModule } = await import("../dist/tokens.mjs"))
   } catch (error) {
     if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
-    throw new Error("designlayer: the token bundle is missing — run `npm run build` in the package")
+    throw new Error("dezzi: the token bundle is missing — run `npm run build` in the package")
   }
   return tokensModule
 }
@@ -860,7 +860,7 @@ async function chromeTokens() {
 /**
  * The block's stylesheet. The host's own variables come first where the spec
  * names one, so the block sits in the agent's window without a seam; the
- * chrome's tokens are the fallback, and the action is always DesignLayer's.
+ * chrome's tokens are the fallback, and the action is always Dezzi's.
  */
 function viewStyle({ color, font, type, radius, cornerShape, ease, duration }) {
   return `
@@ -942,17 +942,17 @@ export async function appViewDocument({ ticket, directory, version, tool }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>DesignLayer</title>
+<title>Dezzi</title>
 <style>${style}</style>
 </head>
 <body>
-<iframe id="editor" title="DesignLayer editor" allow="clipboard-write; fullscreen" hidden></iframe>
+<iframe id="editor" title="Dezzi editor" allow="clipboard-write; fullscreen" hidden></iframe>
 <main id="block" hidden>
 <h1 id="block-title"></h1>
 <p id="block-body"></p>
 <button id="block-action" type="button" hidden></button>
 </main>
-<script>(${designLayerView.toString()})(${scriptJson(boot)})</script>
+<script>(${dezziView.toString()})(${scriptJson(boot)})</script>
 </body>
 </html>
 `
@@ -960,5 +960,5 @@ export async function appViewDocument({ ticket, directory, version, tool }) {
 
 /** The view's script source, for the suite that checks it cannot end its own element. */
 export function appViewScript() {
-  return designLayerView.toString()
+  return dezziView.toString()
 }

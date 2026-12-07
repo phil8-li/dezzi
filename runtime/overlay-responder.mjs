@@ -1,5 +1,5 @@
 /**
- * The overlay script every proxied page loads, served by DesignLayer rather
+ * The overlay script every proxied page loads, served by Dezzi rather
  * than by the vendor: the browser prelude, the patched vendor overlay, the
  * editor's chrome bundle and the configured companions, all inside
  * `guardBoardFrames`, with an ETag, compression and an immutable versioned URL.
@@ -27,7 +27,7 @@ import { guardBoardFrames } from "./board-frame.mjs"
 import { statSignature } from "./bundle-stamp.mjs"
 
 const CHROME_BUNDLE = fileURLToPath(
-  new URL("../dist/designlayer.js", import.meta.url)
+  new URL("../dist/dezzi.js", import.meta.url)
 )
 // The toaster's React half, built as a module of its own (see `build.mjs`).
 const TOASTER_BUNDLE = fileURLToPath(new URL("../dist/toaster.js", import.meta.url))
@@ -37,7 +37,7 @@ export function readChromeBundle() {
     return fs.readFileSync(CHROME_BUNDLE, "utf8")
   } catch {
     console.warn(
-      "[designlayer] chrome bundle missing — run `npm run build` in the package"
+      "[dezzi] chrome bundle missing — run `npm run build` in the package"
     )
     return ""
   }
@@ -65,7 +65,7 @@ export function readCompanionBundles(config) {
         return wrapCompanion(companion.name, fs.readFileSync(companion.script, "utf8"))
       } catch (error) {
         console.warn(
-          `[designlayer] companion "${companion.name}" could not be read (${error.message})`
+          `[dezzi] companion "${companion.name}" could not be read (${error.message})`
         )
         return ""
       }
@@ -74,7 +74,7 @@ export function readCompanionBundles(config) {
 }
 
 export const OVERLAY_PATH = "/__react-rewrite/overlay.js"
-export const TOASTER_PATH = "/__designlayer/toaster.js"
+export const TOASTER_PATH = "/__dezzi/toaster.js"
 
 const brotli = promisify(zlib.brotliCompress)
 const gzip = promisify(zlib.gzip)
@@ -121,7 +121,7 @@ function pickEncoding(header) {
  *
  * The toaster's React half is served the same way at `TOASTER_PATH`: its own
  * file, keyed by its stamp. The overlay names its versioned URL in
- * `window.__DESIGNLAYER_TOASTER__`, so the first toast of a session imports
+ * `window.__DEZZI_TOASTER__`, so the first toast of a session imports
  * exactly the build the page was served beside, and every later page takes it
  * from cache.
  *
@@ -179,7 +179,7 @@ export function createOverlayResponder({ config, runtime, patchedOverlay }) {
     const named =
       toasterStamp === "missing"
         ? ""
-        : `window.__DESIGNLAYER_TOASTER__=${JSON.stringify(`${TOASTER_PATH}?v=${versionOf(toasterStamp)}`)};\n`
+        : `window.__DEZZI_TOASTER__=${JSON.stringify(`${TOASTER_PATH}?v=${versionOf(toasterStamp)}`)};\n`
     cached = entryFor(
       key,
       guardBoardFrames(

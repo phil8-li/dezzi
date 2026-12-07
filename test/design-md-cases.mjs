@@ -3,7 +3,7 @@
  * hold every frontmatter value to its source: src/core/tokens.ts
  * (`themeDeclarations(theme)` for colors, `tokens` for type, radius and space).
  * The landing page's DESIGN.md is held to its stylesheet the same way in
- * phil8-li/design-layer-landing-page.
+ * phil8-li/dezzi-landing-page.
  *
  * The mapping table below is the contract, one row per frontmatter token.
  * A token with no row fails, a row whose source is gone fails, a row with no

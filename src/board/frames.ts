@@ -37,8 +37,8 @@ import type { PageEntry } from "./pages"
  * `BOARD_FRAME_ATTRIBUTE` in runtime/board-frame.mjs. Duplicated here because
  * the client bundle cannot import runtime modules; keep the two in step.
  */
-export const BOARD_FRAME_NAME_PREFIX = "designlayer-frame:"
-export const BOARD_FRAME_ATTRIBUTE = "data-designlayer-frame"
+export const BOARD_FRAME_NAME_PREFIX = "dezzi-frame:"
+export const BOARD_FRAME_ATTRIBUTE = "data-dezzi-frame"
 
 /**
  * Whether this window is one of the board's frames.
@@ -58,7 +58,7 @@ export function isBoardFrame(win: Window = window): boolean {
   }
 }
 
-const CLEAN_STYLE_ID = "designlayer-frame-clean"
+const CLEAN_STYLE_ID = "dezzi-frame-clean"
 
 /**
  * Takes everything the editor side draws out of a frame's document.
@@ -75,7 +75,7 @@ export function cleanFrameDocument(iframe: HTMLIFrameElement, extraSelector = ""
   try {
     const doc = iframe.contentDocument
     if (!doc || doc.getElementById(CLEAN_STYLE_ID)) return
-    const selectors = ["[data-designlayer]", ".de-root", "#react-rewrite-root", extraSelector.trim()]
+    const selectors = ["[data-dezzi]", ".de-root", "#react-rewrite-root", extraSelector.trim()]
       .filter(Boolean)
       .join(", ")
     const style = doc.createElement("style")
@@ -177,7 +177,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     try {
       options.onLoad?.(view)
     } catch (error) {
-      console.warn("[designlayer]", error)
+      console.warn("[dezzi]", error)
     }
     pump()
   }

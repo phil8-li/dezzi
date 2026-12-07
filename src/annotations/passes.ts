@@ -37,9 +37,9 @@ export interface Pass {
 }
 
 /** The window event the Changes tab answers with its normal send. */
-export const SEND_REQUEST_EVENT = "designlayer:send-request"
+export const SEND_REQUEST_EVENT = "dezzi:send-request"
 /** The window event the composer answers by opening on `detail.element`. */
-export const COMPOSE_EVENT = "designlayer:annotation-compose"
+export const COMPOSE_EVENT = "dezzi:annotation-compose"
 
 export const BUILT_IN_PASSES: readonly Pass[] = Object.freeze([
   {

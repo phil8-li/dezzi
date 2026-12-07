@@ -45,7 +45,7 @@ const { loadVariants, loadedVariants } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 )
 
-const API = "/__designlayer"
+const API = "/__dezzi"
 let requests = 0
 let answer = { ok: false, status: 500, json: async () => ({}) }
 globalThis.fetch = async () => {

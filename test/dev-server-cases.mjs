@@ -1,8 +1,8 @@
 /**
  * The host's dev script, started by runtime/dev-server.mjs, gets no
- * DesignLayer token and no parent agent session's secrets.
+ * Dezzi token and no parent agent session's secrets.
  *
- * A start-screen editor carries the hub token (`DESIGNLAYER_MCP_TOKEN`) and the
+ * A start-screen editor carries the hub token (`DEZZI_MCP_TOKEN`) and the
  * chooser URL in its environment; every plugin and dependency of the app the
  * dev script runs reads `process.env`, so a leaked token let an untrusted
  * prototype start an agent run anywhere (security review, finding 3).
@@ -44,16 +44,16 @@ function freePort() {
   })
 }
 
-await check("the dev script's environment has no DESIGNLAYER_*, CLAUDECODE or parent CloudCode session secrets (security F3)", async () => {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-dev-server-")))
+await check("the dev script's environment has no DEZZI_*, CLAUDECODE or parent CloudCode session secrets (security F3)", async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-dev-server-")))
   const out = path.join(tmp, "env.json")
   fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "fixture", private: true, scripts: { dev: "node dev.mjs" } }))
   // Writes what it sees and exits before listening: the launch then fails,
   // which is fine, because the file is the evidence.
   fs.writeFileSync(path.join(tmp, "dev.mjs"), `import fs from "node:fs"\nfs.writeFileSync(${JSON.stringify(out)}, JSON.stringify(Object.keys(process.env)))\n`)
   const planted = {
-    DESIGNLAYER_MCP_TOKEN: "test-token",
-    DESIGNLAYER_CHOOSER_URL: "http://127.0.0.1:1/",
+    DEZZI_MCP_TOKEN: "test-token",
+    DEZZI_CHOOSER_URL: "http://127.0.0.1:1/",
     CLAUDECODE: "1",
     CLOUDCODE_SERVER_PASSWORD: "secret",
     CLOUDCODE_SESSION: "ses_test",
@@ -64,7 +64,7 @@ await check("the dev script's environment has no DESIGNLAYER_*, CLAUDECODE or pa
     const port = await freePort()
     await assert.rejects(ensureAppRunning({ projectRoot: tmp, port, host: "127.0.0.1", script: "dev", timeoutMs: 20_000, maxWaitMs: 30_000, log: () => {} }), /before anything answered/)
     const keys = JSON.parse(fs.readFileSync(out, "utf8"))
-    assert.deepEqual(keys.filter((key) => key in planted), [], "no DesignLayer or parent-session key reaches the dev script")
+    assert.deepEqual(keys.filter((key) => key in planted), [], "no Dezzi or parent-session key reaches the dev script")
     assert.ok(keys.includes("DL_TEST_KEEP"), "the rest of the environment is kept")
     assert.ok(keys.includes("PORT") && keys.includes("HOST"))
   } finally {
@@ -78,7 +78,7 @@ await check("the dev script's environment has no DESIGNLAYER_*, CLAUDECODE or pa
 })
 
 await check("a dev server it starts is recorded as { pgid, script, startedAt }; one it attaches to records none (4.3)", async () => {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-dev-record-")))
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-dev-record-")))
   fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "fixture", private: true, scripts: { dev: "node dev.mjs" } }))
   fs.writeFileSync(path.join(tmp, "dev.mjs"), `import http from "node:http"\nhttp.createServer((q, r) => r.end("ok")).listen(Number(process.env.PORT), "127.0.0.1")\nconsole.log("listening")\n`)
   const port = await freePort()

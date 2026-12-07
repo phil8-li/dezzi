@@ -79,9 +79,9 @@ const STOCK_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 `
 const plistValue = (xml, key) => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(xml)?.[1]
 
-/** An app as this installer leaves it (rebranded plist) at home's ~/Applications/DesignLayer.app. */
+/** An app as this installer leaves it (rebranded plist) at home's ~/Applications/Dezzi.app. */
 function installedApp(home) {
-  const target = path.join(home, "Applications", "DesignLayer.app")
+  const target = path.join(home, "Applications", "Dezzi.app")
   fs.renameSync(fakeElectronApp(path.join(home, "Applications")), target)
   fs.writeFileSync(path.join(target, "Contents", "Info.plist"), app.rebrandPlist(STOCK_PLIST))
   return target
@@ -99,14 +99,14 @@ function fakeElectronApp(dir) {
 
 console.log("app bundle")
 
-await check("the plist is renamed DesignLayer, keeps its executable, and carries the Electron version", () => {
+await check("the plist is renamed Dezzi, keeps its executable, and carries the Electron version", () => {
   const out = app.rebrandPlist(STOCK_PLIST)
-  assert.equal(plistValue(out, "CFBundleName"), "DesignLayer")
-  assert.equal(plistValue(out, "CFBundleDisplayName"), "DesignLayer")
-  assert.equal(plistValue(out, "CFBundleIdentifier"), "dev.designlayer.app")
-  assert.equal(plistValue(out, "CFBundleIconFile"), "designlayer.icns")
+  assert.equal(plistValue(out, "CFBundleName"), "Dezzi")
+  assert.equal(plistValue(out, "CFBundleDisplayName"), "Dezzi")
+  assert.equal(plistValue(out, "CFBundleIdentifier"), "dev.dezzi.app")
+  assert.equal(plistValue(out, "CFBundleIconFile"), "dezzi.icns")
   assert.equal(plistValue(out, "CFBundleExecutable"), "Electron", "the binary's name changed")
-  assert.equal(plistValue(out, "DesignLayerElectron"), "35.7.5")
+  assert.equal(plistValue(out, "DezziElectron"), "35.7.5")
   assert.match(out, /<key>MallocNanoZone<\/key>/, "a nested dict was lost")
   assert.match(out, /<\/dict>\n<\/plist>\n$/, "the plist no longer ends as one")
   // A second pass changes nothing: the key is set, not added again.
@@ -116,7 +116,7 @@ await check("the plist is renamed DesignLayer, keeps its executable, and carries
 await check("the entry is a module package and a main.mjs of two static imports and one call", async () => {
   const shellPath = path.join(MAC, "electron-shell.mjs")
   const entry = app.entryFiles({ deskUrl: "http://localhost:3454" })
-  assert.deepEqual(JSON.parse(entry["package.json"]), { name: "designlayer", productName: "DesignLayer", main: "main.mjs", type: "module" })
+  assert.deepEqual(JSON.parse(entry["package.json"]), { name: "dezzi", productName: "Dezzi", main: "main.mjs", type: "module" })
   const url = pathToFileURL(shellPath).href
   assert.equal(
     entry["main.mjs"],
@@ -129,7 +129,7 @@ await check("the entry is a module package and a main.mjs of two static imports 
 
 await check("buildApp moves the checked app into ~/Applications, renames it, and writes the icon and the entry", async () => {
   const home = freshHome()
-  const staged = fakeElectronApp(path.join(home, "Library", "Application Support", "DesignLayer", "ElectronDownload"))
+  const staged = fakeElectronApp(path.join(home, "Library", "Application Support", "Dezzi", "ElectronDownload"))
   fs.writeFileSync(path.join(staged, "Contents", "Resources", "electron.icns"), "stock-electron")
   const old = new Date("1980-01-01T00:00:00Z")
   fs.utimesSync(staged, old, old)
@@ -140,11 +140,11 @@ await check("buildApp moves the checked app into ~/Applications, renames it, and
     deskUrl: "http://localhost:3454",
     icon: async (dir) => {
       icons.push(dir)
-      fs.writeFileSync(path.join(dir, "designlayer.icns"), "icns")
+      fs.writeFileSync(path.join(dir, "dezzi.icns"), "icns")
       return true
     },
   })
-  const bundle = path.join(home, "Applications", "DesignLayer.app")
+  const bundle = path.join(home, "Applications", "Dezzi.app")
   assert.equal(built.app, bundle)
   assert.equal(fs.existsSync(staged), false, "the staged app is still there")
   assert.equal(app.electronInstalled(home), true)
@@ -153,7 +153,7 @@ await check("buildApp moves the checked app into ~/Applications, renames it, and
   assert.equal(fs.readFileSync(path.join(bundle, "Contents", "Resources", "electron.icns"), "utf8"), "icns")
   assert.ok(fs.statSync(bundle).mtimeMs > Date.parse("2020-01-01T00:00:00Z"), "bundle kept stale 1980 mtime")
   const plist = fs.readFileSync(path.join(bundle, "Contents", "Info.plist"), "utf8")
-  assert.equal(plistValue(plist, "CFBundleName"), "DesignLayer")
+  assert.equal(plistValue(plist, "CFBundleName"), "Dezzi")
   assert.equal(app.installedElectronVersion(home), "35.7.5")
   assert.ok(fs.existsSync(path.join(bundle, "Contents", "Resources", "app", "main.mjs")))
   assert.ok(fs.existsSync(path.join(bundle, "Contents", "Resources", "app", "package.json")))
@@ -166,17 +166,17 @@ await check("preferredElectronApp picks a writable system Applications folder an
   const home = freshHome()
   const sysApps = path.join(home, "SysApplications")
   fs.mkdirSync(sysApps, { recursive: true })
-  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: sysApps } }), path.join(sysApps, "DesignLayer.app"))
-  assert.equal(app.electronApp(home, { env: { DESIGNLAYER_APPS_DIR: sysApps } }), path.join(sysApps, "DesignLayer.app"))
-  // Missing or empty DESIGNLAYER_APPS_DIR stays in ~/Applications.
-  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: "" } }), path.join(home, "Applications", "DesignLayer.app"))
-  assert.equal(app.preferredElectronApp(home, { env: { DESIGNLAYER_APPS_DIR: path.join(home, "Missing") } }), path.join(home, "Applications", "DesignLayer.app"))
+  assert.equal(app.preferredElectronApp(home, { env: { DEZZI_APPS_DIR: sysApps } }), path.join(sysApps, "Dezzi.app"))
+  assert.equal(app.electronApp(home, { env: { DEZZI_APPS_DIR: sysApps } }), path.join(sysApps, "Dezzi.app"))
+  // Missing or empty DEZZI_APPS_DIR stays in ~/Applications.
+  assert.equal(app.preferredElectronApp(home, { env: { DEZZI_APPS_DIR: "" } }), path.join(home, "Applications", "Dezzi.app"))
+  assert.equal(app.preferredElectronApp(home, { env: { DEZZI_APPS_DIR: path.join(home, "Missing") } }), path.join(home, "Applications", "Dezzi.app"))
 })
 
-await check("buildApp failing at the icon or the plist leaves nothing at ~/Applications/DesignLayer.app, and a re-run works", async () => {
+await check("buildApp failing at the icon or the plist leaves nothing at ~/Applications/Dezzi.app, and a re-run works", async () => {
   const home = freshHome()
-  const bundle = path.join(home, "Applications", "DesignLayer.app")
-  const stage = path.join(home, "Library", "Application Support", "DesignLayer", "ElectronDownload")
+  const bundle = path.join(home, "Applications", "Dezzi.app")
+  const stage = path.join(home, "Library", "Application Support", "Dezzi", "ElectronDownload")
   let staged = fakeElectronApp(stage)
   await assert.rejects(app.buildApp({ home, source: staged, deskUrl: "http://localhost:3454", icon: async () => { throw new Error("sips failed") } }), /sips failed/)
   assert.equal(fs.existsSync(bundle), false, "a failed icon left an app")
@@ -230,7 +230,7 @@ await check("electronPids finds the app's own binary only, and quitElectronApp s
     [
       `  101 ${bin}`,
       `  102 ${bin} --window=http://localhost:3454/`,
-      `  103 /Users/p/Applications/DesignLayer.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=gpu`,
+      `  103 /Users/p/Applications/Dezzi.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=gpu`,
       `  104 /Applications/Other.app/Contents/MacOS/Electron`,
       `  105 ${bin}2`,
     ].join("\n")
@@ -247,9 +247,9 @@ await check("electronPids finds the app's own binary only, and quitElectronApp s
   assert.deepEqual(none, [])
 })
 
-await check("an app at ~/Applications/DesignLayer.app that this installer did not make is never deleted or replaced", async () => {
+await check("an app at ~/Applications/Dezzi.app that this installer did not make is never deleted or replaced", async () => {
   const home = freshHome()
-  const theirs = path.join(home, "Applications", "DesignLayer.app")
+  const theirs = path.join(home, "Applications", "Dezzi.app")
   fs.mkdirSync(path.join(theirs, "Contents", "MacOS"), { recursive: true })
   fs.writeFileSync(path.join(theirs, "Contents", "Info.plist"), STOCK_PLIST)
   fs.writeFileSync(path.join(theirs, "Contents", "MacOS", "Electron"), "theirs")
@@ -277,7 +277,7 @@ await check("the icon is built with sips and iconutil from icons/icon-512.png on
   const at512 = sips.find(([, argv]) => argv.at(-1).endsWith("icon_512x512.png"))
   assert.deepEqual(at512[1].slice(0, 3), ["-z", "412", "412"])
   assert.deepEqual(calls.at(-1).slice(0, 1), ["/usr/bin/iconutil"])
-  assert.equal(calls.at(-1)[1].at(-1), path.join(dir, "designlayer.icns"))
+  assert.equal(calls.at(-1)[1].at(-1), path.join(dir, "dezzi.icns"))
   assert.equal(await app.buildIcon(dir, { run: async () => ({ code: 1 }) }), false)
 })
 
@@ -341,13 +341,13 @@ await check("the zip is checked before it is unzipped: wrong bytes refuse, right
   }
   const zips = { arm64: { name: "electron-test.zip", sha256: sha("something else") } }
   await assert.rejects(
-    app.fetchElectron({ home, arch: "arm64", env: { DESIGNLAYER_ELECTRON_ZIP: zip }, zips, run }),
+    app.fetchElectron({ home, arch: "arm64", env: { DEZZI_ELECTRON_ZIP: zip }, zips, run }),
     (error) => error.kind === "checksum" && error.message === "The Electron download does not match its checksum. Nothing was installed."
   )
   assert.deepEqual(unzips, [], "a zip that did not match was unzipped")
 
   const right = { arm64: { name: "electron-test.zip", sha256: sha("not electron") } }
-  const staged = await app.fetchElectron({ home, arch: "arm64", env: { DESIGNLAYER_ELECTRON_ZIP: zip }, zips: right, run })
+  const staged = await app.fetchElectron({ home, arch: "arm64", env: { DEZZI_ELECTRON_ZIP: zip }, zips: right, run })
   assert.equal(staged, path.join(app.electronStagingDir(home), "Electron.app"))
   assert.deepEqual(unzips[0][0], "/usr/bin/ditto")
   assert.deepEqual(unzips[0][1].slice(0, 2), ["-x", "-k"])
@@ -430,9 +430,9 @@ console.log("desk")
 
 await check("the desk opens the Electron app with open, and one more window with --window=<url>", async () => {
   const home = freshHome()
-  assert.deepEqual(app.electronActivateCommand(home), ["/usr/bin/open", [path.join(home, "Applications", "DesignLayer.app")]])
+  assert.deepEqual(app.electronActivateCommand(home), ["/usr/bin/open", [path.join(home, "Applications", "Dezzi.app")]])
   assert.deepEqual(app.electronWindowCommand("http://localhost:3454/?window=w1", home), [
-    path.join(home, "Applications", "DesignLayer.app", "Contents", "MacOS", "Electron"),
+    path.join(home, "Applications", "Dezzi.app", "Contents", "MacOS", "Electron"),
     ["--window=http://localhost:3454/?window=w1"],
   ])
 })
@@ -631,7 +631,7 @@ async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(),
 await check("userData is set before the lock, and no lock means quit and no window", async () => {
   const { fake, first, home } = await shellOn({ lock: false })
   const at = (name) => fake.log.findIndex((e) => e[0] === name)
-  assert.deepEqual(fake.log[at("setName")], ["setName", "DesignLayer"])
+  assert.deepEqual(fake.log[at("setName")], ["setName", "Dezzi"])
   assert.deepEqual(fake.log[at("setPath")], ["setPath", "userData", app.electronProfileDir(home)])
   assert.ok(at("setPath") < at("lock"), "the lock was taken before userData was set")
   assert.ok(at("quit") > at("lock"))
@@ -662,15 +662,15 @@ await check("startShell sets the Dock icon and About panel options, preferring t
   let about = null
   await shellOn({
     resourcesPath: "/App/Contents/Resources",
-    exists: (p) => String(p).endsWith("designlayer-icon.png") || String(p).endsWith("icon-512.png"),
+    exists: (p) => String(p).endsWith("dezzi-icon.png") || String(p).endsWith("icon-512.png"),
     onFake: (f) => {
       f.app.dock = { setIcon: (p) => dockIcons.push(p) }
       f.app.setAboutPanelOptions = (opts) => (about = opts)
     },
   })
   assert.equal(dockIcons.length, 1)
-  assert.equal(dockIcons[0], path.join("/App/Contents/Resources", "designlayer-icon.png"))
-  assert.equal(about.applicationName, "DesignLayer")
+  assert.equal(dockIcons[0], path.join("/App/Contents/Resources", "dezzi-icon.png"))
+  assert.equal(about.applicationName, "Dezzi")
   assert.match(about.applicationVersion, /^\d+\.\d+\.\d+/)
   assert.equal(about.iconPath, dockIcons[0])
 })
@@ -768,7 +768,7 @@ await check("a desk that is down at launch: the window shows at once, the desk i
     exists: (file) => file.endsWith(".plist"),
     onFake: (f) => (fakeRef = f),
   })
-  assert.deepEqual(runs, [["/bin/launchctl", ["kickstart", `gui/501/${process.env.DESIGNLAYER_DESK_LABEL || "dev.designlayer.desk"}`]]])
+  assert.deepEqual(runs, [["/bin/launchctl", ["kickstart", `gui/501/${process.env.DEZZI_DESK_LABEL || "dev.dezzi.desk"}`]]])
   assert.ok(shown.length > 1 && shown.every((n) => n === 1), `windows open while the desk was asked: ${shown.join(",")}`)
   assert.deepEqual(fake.loads(), [`${DESK}/`], "the window loaded something before the desk answered")
   // No LaunchAgent plist: nothing to kickstart.
@@ -972,8 +972,8 @@ console.log("installer")
 const installEnv = (home, extra = {}) => ({
   ...process.env,
   HOME: home,
-  DESIGNLAYER_DESK_LABEL: "dev.designlayer.electron-cases",
-  DESIGNLAYER_DESK_PORT: "39123",
+  DEZZI_DESK_LABEL: "dev.dezzi.electron-cases",
+  DEZZI_DESK_PORT: "39123",
   ...extra,
 })
 
@@ -988,9 +988,9 @@ await check("install.mjs --electron --dry-run prints the plan and changes nothin
     assert.ok(out.includes(zip.sha256), out)
   }
   assert.match(out, /santactl fileinfo/)
-  assert.match(out, /\[4\/7\] LaunchAgent dev\.designlayer\.electron-cases/)
+  assert.match(out, /\[4\/7\] LaunchAgent dev\.dezzi\.electron-cases/)
   assert.match(out, /\[6\/7\] Remove the Chrome app/)
-  assert.ok(out.includes(`/usr/bin/open "${path.join(home, "Applications", "DesignLayer.app")}"`), out)
+  assert.ok(out.includes(`/usr/bin/open "${path.join(home, "Applications", "Dezzi.app")}"`), out)
   assert.match(out, /Dry run: nothing was written/)
   assert.deepEqual(fs.readdirSync(home, { recursive: true }), [], "the dry run wrote something")
 })
@@ -1001,17 +1001,17 @@ await check("install.mjs --electron --dry-run targets a writable system Applicat
   fs.mkdirSync(sysApps, { recursive: true })
   const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron", "--dry-run"], {
     encoding: "utf8",
-    env: installEnv(home, { DESIGNLAYER_APPS_DIR: sysApps }),
+    env: installEnv(home, { DEZZI_APPS_DIR: sysApps }),
   })
-  assert.ok(out.includes(`[5/7] Build ${path.join(sysApps, "DesignLayer.app")}`), out)
-  assert.ok(out.includes(`/usr/bin/open "${path.join(sysApps, "DesignLayer.app")}"`), out)
+  assert.ok(out.includes(`[5/7] Build ${path.join(sysApps, "Dezzi.app")}`), out)
+  assert.ok(out.includes(`/usr/bin/open "${path.join(sysApps, "Dezzi.app")}"`), out)
 })
 
 await check("a zip that does not match its checksum refuses the install, exits 1, and leaves no file", () => {
   const home = freshHome()
   const zip = path.join(tempHome, `bad-${Date.now()}.zip`)
   fs.writeFileSync(zip, "not electron")
-  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DESIGNLAYER_ELECTRON_ZIP: zip }) })
+  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: zip }) })
   assert.equal(done.status, 1, done.stdout + done.stderr)
   assert.match(done.stdout, /The Electron download does not match its checksum\. Nothing was installed\./)
   assert.doesNotMatch(done.stdout, /LaunchAgent/, "it went on to the LaunchAgent")
@@ -1019,16 +1019,16 @@ await check("a zip that does not match its checksum refuses the install, exits 1
   assert.equal(fs.existsSync(app.electronStagingDir(home)), false)
 })
 
-await check("install.mjs --electron refuses in step 1 when another app is at ~/Applications/DesignLayer.app", () => {
+await check("install.mjs --electron refuses in step 1 when another app is at ~/Applications/Dezzi.app", () => {
   const home = freshHome()
-  const theirs = path.join(home, "Applications", "DesignLayer.app")
+  const theirs = path.join(home, "Applications", "Dezzi.app")
   fs.mkdirSync(path.join(theirs, "Contents"), { recursive: true })
   fs.writeFileSync(path.join(theirs, "Contents", "Info.plist"), STOCK_PLIST)
-  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DESIGNLAYER_ELECTRON_ZIP: path.join(home, "none.zip") }) })
+  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: path.join(home, "none.zip") }) })
   assert.equal(done.status, 1, done.stdout + done.stderr)
   assert.ok(done.stdout.includes(`${theirs} is there and this installer did not make it. Move it away, then run the installer again.`), done.stdout)
   assert.doesNotMatch(done.stdout, /\[2\/7\]/, "it went past step 1")
-  assert.deepEqual(files(home), ["Applications/DesignLayer.app/Contents/Info.plist"])
+  assert.deepEqual(files(home), ["Applications/Dezzi.app/Contents/Info.plist"])
   assert.equal(fs.readFileSync(path.join(theirs, "Contents", "Info.plist"), "utf8"), STOCK_PLIST)
 })
 
@@ -1056,7 +1056,7 @@ await check("install.mjs --status names the window that is installed", () => {
   const plain = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--status"], { encoding: "utf8", env: installEnv(home) })
   assert.match(plain, /App shim: not installed/)
   const bundle = fakeElectronApp(path.join(home, "Applications"))
-  const target = path.join(home, "Applications", "DesignLayer.app")
+  const target = path.join(home, "Applications", "Dezzi.app")
   fs.renameSync(bundle, target)
   fs.writeFileSync(path.join(target, "Contents", "Info.plist"), app.rebrandPlist(STOCK_PLIST))
   const before = files(home).sort()

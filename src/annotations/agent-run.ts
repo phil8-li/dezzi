@@ -1,5 +1,5 @@
 /**
- * The agent DesignLayer starts itself, as the page knows it (roadmap phase 2).
+ * The agent Dezzi starts itself, as the page knows it (roadmap phase 2).
  *
  * Today a send needs an agent the designer already runs. With **Send to** set
  * to an installed agent (CloudCode, JetSki), the editor's server starts that
@@ -60,7 +60,7 @@ function announce(): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] agent run listener failed", error)
+      console.warn("[dezzi] agent run listener failed", error)
     }
   }
 }

@@ -268,7 +268,7 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
       }
     }
   } catch (error) {
-    console.warn("[designlayer]", error)
+    console.warn("[dezzi]", error)
   }
   return out.filter((route) => !redirects.has(route.path))
 }

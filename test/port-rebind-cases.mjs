@@ -69,7 +69,7 @@ check("a stopped tab does not follow its folder's other app that another tab hol
   assert.deepEqual(match, { tier: "none", automatic: false })
 })
 
-check("a stopped tab does not follow its folder's other app that DesignLayer has a record of", () => {
+check("a stopped tab does not follow its folder's other app that Dezzi has a record of", () => {
   const storybook = { folder: "/p/shop", port: 6006, packageName: "shop" }
   const match = matchMovedApp({ tab: shop, candidates: [storybook], tabs: [shop], known: [{ folder: "/p/shop", port: 3000 }, { folder: "/p/shop", port: 6006 }] })
   assert.deepEqual(match, { tier: "none", automatic: false })
@@ -109,7 +109,7 @@ check("a tab whose folder was moved follows the one new app of its name to the n
   assert.deepEqual(match, { tier: "medium", automatic: true, folder: "/p/shop-renamed", port: 3006 })
 })
 
-check("a tab whose folder was removed never follows a checkout DesignLayer already knows", () => {
+check("a tab whose folder was removed never follows a checkout Dezzi already knows", () => {
   // A removed worktree beside a sibling worktree of the same package: the
   // sibling was opened before, so it is another checkout, not the renamed one.
   const moved = { ...shop, folderExists: false }

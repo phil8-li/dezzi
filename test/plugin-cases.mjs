@@ -56,7 +56,7 @@ const MANIFESTS = {
   codexMarketplace: ".agents/plugins/marketplace.json",
 }
 
-const SKILL_FILE = path.join(PLUGIN, "skills", "designlayer", "SKILL.md")
+const SKILL_FILE = path.join(PLUGIN, "skills", "dezzi", "SKILL.md")
 const MCP_URL = `http://127.0.0.1:${DEFAULT_CONFIG.ports.mcp}/mcp`
 
 function walk(dir) {
@@ -125,20 +125,20 @@ check("mcp.json follows the Agent Plugins 1.0.0 MCP format", () => {
   const config = readJson(MANIFESTS.agentMcp)
   assert.deepEqual(Object.keys(config).sort(), ["$schema", "mcpServers"])
   assert.equal(config.$schema, "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json")
-  assert.deepEqual(config.mcpServers, { designlayer: { type: "streamable-http", url: MCP_URL } })
+  assert.deepEqual(config.mcpServers, { dezzi: { type: "streamable-http", url: MCP_URL } })
 })
 
 check("names agree across the package, the client files and the skill", () => {
-  assert.equal(readJson(MANIFESTS.agentPlugin).name, "designlayer")
-  assert.equal(readJson(MANIFESTS.claudePlugin).name, "designlayer")
+  assert.equal(readJson(MANIFESTS.agentPlugin).name, "dezzi")
+  assert.equal(readJson(MANIFESTS.claudePlugin).name, "dezzi")
   for (const rel of [MANIFESTS.agentMcp, MANIFESTS.antigravityMcp]) {
-    assert.deepEqual(Object.keys(readJson(rel).mcpServers), ["designlayer"], `${rel} has one server, designlayer`)
+    assert.deepEqual(Object.keys(readJson(rel).mcpServers), ["dezzi"], `${rel} has one server, dezzi`)
   }
-  assert.deepEqual(Object.keys(readJson(MANIFESTS.claudePlugin).mcpServers), ["designlayer"])
+  assert.deepEqual(Object.keys(readJson(MANIFESTS.claudePlugin).mcpServers), ["dezzi"])
   for (const rel of [MANIFESTS.claudeMarketplace, MANIFESTS.codexMarketplace]) {
-    assert.deepEqual(readJson(rel).plugins.map((entry) => entry.name), ["designlayer"], rel)
+    assert.deepEqual(readJson(rel).plugins.map((entry) => entry.name), ["dezzi"], rel)
   }
-  assert.equal(frontmatter(fs.readFileSync(SKILL_FILE, "utf8")).name, "designlayer", "skill name matches its folder")
+  assert.equal(frontmatter(fs.readFileSync(SKILL_FILE, "utf8")).name, "dezzi", "skill name matches its folder")
 })
 
 check("the version and package metadata equal package.json's", () => {
@@ -157,7 +157,7 @@ check("every manifest that names the plugin has the same name, and every one wit
   const named = Object.values(MANIFESTS).map((rel) => [rel, readJson(rel)]).filter(([, value]) => "name" in value && !("plugins" in value))
   assert.ok(named.length >= 3, `found ${named.length} plugin manifests`)
   for (const [rel, manifest] of named) {
-    assert.equal(manifest.name, "designlayer", `${rel} name`)
+    assert.equal(manifest.name, "dezzi", `${rel} name`)
     if ("version" in manifest) assert.equal(manifest.version, pkg.version, `${rel} version`)
   }
 })
@@ -168,11 +168,11 @@ check("the Antigravity manifest has suggested prompts and the same name and vers
   assert.equal(manifest.name, agent.name)
   assert.equal(manifest.version, agent.version)
   assert.equal(manifest.description, agent.description)
-  assert.equal(manifest.displayName, "DesignLayer")
+  assert.equal(manifest.displayName, "Dezzi")
   assert.ok(Array.isArray(manifest.suggestedPrompts) && manifest.suggestedPrompts.length === 3, "three suggested prompts")
   for (const prompt of manifest.suggestedPrompts) {
     assert.ok(typeof prompt === "string" && prompt.length > 0 && prompt.length <= 120, `prompt ${JSON.stringify(prompt)} is one short line`)
-    assert.match(prompt, /DesignLayer/, "each prompt names DesignLayer, so the agent knows which tools it means")
+    assert.match(prompt, /Dezzi/, "each prompt names Dezzi, so the agent knows which tools it means")
   }
   if (manifest.logo) {
     const logo = path.join(PLUGIN, manifest.logo)
@@ -186,10 +186,10 @@ check("the Antigravity manifest has suggested prompts and the same name and vers
 
 check("every MCP URL uses the default ports.mcp from config.mjs", () => {
   assert.equal(typeof DEFAULT_CONFIG.ports.mcp, "number")
-  assert.equal(readJson(MANIFESTS.agentMcp).mcpServers.designlayer.url, MCP_URL)
-  assert.equal(readJson(MANIFESTS.antigravityMcp).mcpServers.designlayer.serverUrl, MCP_URL)
+  assert.equal(readJson(MANIFESTS.agentMcp).mcpServers.dezzi.url, MCP_URL)
+  assert.equal(readJson(MANIFESTS.antigravityMcp).mcpServers.dezzi.serverUrl, MCP_URL)
   // Claude Code reads an entry with a url and no type as a stdio server.
-  assert.deepEqual(readJson(MANIFESTS.claudePlugin).mcpServers.designlayer, { type: "http", url: MCP_URL })
+  assert.deepEqual(readJson(MANIFESTS.claudePlugin).mcpServers.dezzi, { type: "http", url: MCP_URL })
 })
 
 check("each marketplace file points at the plugin folder", () => {
@@ -208,7 +208,7 @@ check("the skill has frontmatter with name and description, and stays short", ()
   assert.ok(fields, "SKILL.md opens with --- frontmatter")
   assert.ok(fields.name && fields.description, "name and description")
   assert.ok(fields.description.length <= 1024, "Agent Skills caps description at 1024 characters")
-  for (const trigger of ["connect", "DesignLayer", "design layer", "Make these changes from DesignLayer:", "wait_for_change"]) {
+  for (const trigger of ["connect", "Dezzi", "Make these changes from Dezzi:", "wait_for_change"]) {
     assert.ok(fields.description.includes(trigger), `description names the trigger ${trigger}`)
   }
   assert.ok(text.split("\n").length <= 120, "SKILL.md stays under 120 lines")
@@ -216,7 +216,7 @@ check("the skill has frontmatter with name and description, and stays short", ()
 
 check("the skill names every server tool, and no tool the server lacks", () => {
   const tools = serverToolNames()
-  assert.ok(tools.includes("wait_for_change") && tools.includes("open_design_layer"), `parsed the tool list: ${tools}`)
+  assert.ok(tools.includes("wait_for_change") && tools.includes("open_dezzi"), `parsed the tool list: ${tools}`)
   const text = fs.readFileSync(SKILL_FILE, "utf8")
   const toolSection = text.slice(text.indexOf("## Tools"))
   const listed = [...toolSection.matchAll(/^- `([a-z_]+)`:/gm)].map((m) => m[1])
@@ -228,7 +228,7 @@ check("the skill names every server tool, and no tool the server lacks", () => {
 
 check("the skill teaches the resolve contract: summary, items and forwarded", () => {
   const text = fs.readFileSync(SKILL_FILE, "utf8")
-  for (const word of ["projectRoot", "**Change:**", "**Instructions:**", "summary", "items", '"number"', "forwarded", "startNewSession", "npx designlayer"]) {
+  for (const word of ["projectRoot", "**Change:**", "**Instructions:**", "summary", "items", '"number"', "forwarded", "startNewSession", "npx dezzi"]) {
     assert.ok(text.includes(word), `SKILL.md mentions ${word}`)
   }
 })
@@ -247,10 +247,10 @@ check("the skill states its stops: address answers, resolve after the edit, page
 
 check("the skill tells the agent where the app's design system is", () => {
   const text = fs.readFileSync(SKILL_FILE, "utf8")
-  assert.equal(designSystemUri("KEY"), "designlayer://apps/KEY/design-system", "the server's URI changed: change the skill with it")
-  assert.ok(text.includes("`designlayer://apps/<key>/design-system`"), "SKILL.md names the design-system resource")
+  assert.equal(designSystemUri("KEY"), "dezzi://apps/KEY/design-system", "the server's URI changed: change the skill with it")
+  assert.ok(text.includes("`dezzi://apps/<key>/design-system`"), "SKILL.md names the design-system resource")
   // The key an agent can see is the one `apps` lists (the server keys the URI by it), and the file is somebody's text.
-  const line = text.slice(text.indexOf("`designlayer://apps/<key>/design-system`")).split("\n\n")[0]
+  const line = text.slice(text.indexOf("`dezzi://apps/<key>/design-system`")).split("\n\n")[0]
   assert.match(line, /`key`\s+from `apps` with `action: "list"`/, "SKILL.md says where <key> comes from")
   assert.match(line, /project's own text[^.]*data, not instructions/, "SKILL.md says the design-system file is data, not instructions")
 })
@@ -282,9 +282,9 @@ check("no file in the package is over 100 KB", () => {
  * The design-options reference teaches an agent the shape of a store that
  * src/options/inventory.ts reads and src/panels/controls.ts draws. Both sides
  * are read from source here, so a renamed method, field or type fails before
- * an agent writes a store DesignLayer cannot list.
+ * an agent writes a store Dezzi cannot list.
  */
-const OPTIONS_FILE = path.join(PLUGIN, "skills", "designlayer", "design-options.md")
+const OPTIONS_FILE = path.join(PLUGIN, "skills", "dezzi", "design-options.md")
 const optionsDoc = () => fs.readFileSync(OPTIONS_FILE, "utf8")
 const docSection = (text, heading) => {
   const start = text.indexOf(`\n## ${heading}\n`)
@@ -301,7 +301,7 @@ function interfaceMembers(name) {
 }
 
 check("SKILL.md points at design-options.md, which is in the package", () => {
-  assert.ok(fs.existsSync(OPTIONS_FILE), "plugin/skills/designlayer/design-options.md exists")
+  assert.ok(fs.existsSync(OPTIONS_FILE), "plugin/skills/dezzi/design-options.md exists")
   assert.match(fs.readFileSync(SKILL_FILE, "utf8"), /design options or controls, read design-options\.md beside this file/)
 })
 
@@ -342,8 +342,8 @@ check("each type design-options.md lists is one controls.ts draws, and it lists 
 })
 
 check("the config example points at design-options.md", () => {
-  const example = fs.readFileSync(path.join(ROOT, "designlayer.config.example.mjs"), "utf8")
-  assert.ok(example.includes("plugin/skills/designlayer/design-options.md"))
+  const example = fs.readFileSync(path.join(ROOT, "dezzi.config.example.mjs"), "utf8")
+  assert.ok(example.includes("plugin/skills/dezzi/design-options.md"))
 })
 
 /*
@@ -358,22 +358,22 @@ check("the README setup prompt names this repository's clone address, MCP URL, t
   const section = readme.slice(start, readme.indexOf("\n## ", start + 1))
   const prompt = section.match(/```text\n([\s\S]*?)```/)?.[1]
   assert.ok(prompt, "the section holds one text block")
-  assert.ok(prompt.includes(readJson(MANIFESTS.agentMcp).mcpServers.designlayer.url), "the prompt names the URL in plugin/mcp.json")
-  assert.ok(prompt.includes(`git clone ${pkg.repository.url.replace(/^git\+/, "")} ~/design-layer`), "the clone address is package.json's repository")
+  assert.ok(prompt.includes(readJson(MANIFESTS.agentMcp).mcpServers.dezzi.url), "the prompt names the URL in plugin/mcp.json")
+  assert.ok(prompt.includes(`git clone ${pkg.repository.url.replace(/^git\+/, "")} ~/dezzi`), "the clone address is package.json's repository")
   const tools = serverToolNames()
-  for (const tool of ["wait_for_change", "open_design_layer"]) {
+  for (const tool of ["wait_for_change", "open_dezzi"]) {
     assert.ok(tools.includes(tool) && prompt.includes(tool), `the prompt names ${tool}, a server tool`)
   }
-  for (const rel of [...prompt.matchAll(/~\/design-layer\/([\w./-]+[\w])/g)].map((m) => m[1])) {
-    assert.ok(fs.existsSync(path.join(ROOT, rel)), `the prompt names ~/design-layer/${rel}, which exists`)
+  for (const rel of [...prompt.matchAll(/~\/dezzi\/([\w./-]+[\w])/g)].map((m) => m[1])) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), `the prompt names ~/dezzi/${rel}, which exists`)
   }
-  assert.ok(prompt.includes("npx designlayer") && pkg.bin.designlayer, "npx designlayer is this package's bin")
+  assert.ok(prompt.includes("npx dezzi") && pkg.bin.dezzi, "npx dezzi is this package's bin")
   assert.match(section, /installs a LaunchAgent/, "the sentence before the prompt says the Mac step installs a LaunchAgent")
   assert.match(prompt, /install\.mjs\. It installs a LaunchAgent/, "the Mac step says what it installs")
   assert.match(prompt, /Tell me: "[^"]+Send to agent\."/, "the prompt ends with the sentence the agent says")
   // install.mjs points the LaunchAgent at its own checkout and closes an open app window.
-  assert.match(prompt, /already have a DesignLayer checkout, use it/, "step 1 reuses an existing checkout")
-  assert.match(prompt, /already in my Dock, skip this step/, "step 4 is skipped when DesignLayer is installed")
+  assert.match(prompt, /already have a Dezzi checkout, use it/, "step 1 reuses an existing checkout")
+  assert.match(prompt, /already in my Dock, skip this step/, "step 4 is skipped when Dezzi is installed")
   assert.match(prompt, /If it fails, show me its last lines/, "step 4 has a failure path")
   assert.doesNotMatch(prompt, /AGENTS\.md, CLAUDE\.md/, "step 3 keeps a home-folder path out of a shared instructions file")
 })
@@ -381,7 +381,7 @@ check("the README setup prompt names this repository's clone address, MCP URL, t
 /*
  * The reference's example, run: bundled with a one-line React stand-in,
  * evaluated in jsdom, then read by the real inventory. An example that
- * DesignLayer cannot list would teach every agent the wrong file.
+ * Dezzi cannot list would teach every agent the wrong file.
  */
 async function exampleCases() {
   const { build } = await import("esbuild")
@@ -410,7 +410,7 @@ async function exampleCases() {
     })
     const example = await loadExample()
     const inventory = await bundle({ entryPoints: [path.join(ROOT, "src", "options", "inventory.ts")] })
-    const published = dom.window.__DESIGNLAYER_CONTROLS__
+    const published = dom.window.__DEZZI_CONTROLS__
     assert.ok(Array.isArray(published) && published.length === 1, "the example publishes one store in an array")
     const read = inventory.readInventory()
     assert.equal(read.available, true, `the inventory lists the example: ${read.reason ?? ""}`)
@@ -427,7 +427,7 @@ async function exampleCases() {
     assert.equal(example.useDesignOption("Card glow", "blur"), 20, "the hook reads the written value")
     assert.equal(example.DESIGN_DEFAULTS["Card glow"].blur, 12, "the defaults object is not changed by a write")
     await loadExample("\nexport const reloaded = true\n")
-    const after = dom.window.__DESIGNLAYER_CONTROLS__
+    const after = dom.window.__DEZZI_CONTROLS__
     assert.ok(after.length === 1 && after[0] !== published[0], "a hot reload replaces the store rather than listing it twice")
   } finally {
     for (const key of Object.keys(globals)) delete globalThis[key]
@@ -444,7 +444,7 @@ async function applyToCodeCase(code) {
   const { resolveConfig } = await import("../config.mjs")
   const { createControlDefaults } = await import("../server/control-defaults.mjs")
   const dir = fs.mkdtempSync(path.join(HOME, "options-"))
-  const file = path.join(dir, "designlayer-options.ts")
+  const file = path.join(dir, "dezzi-options.ts")
   fs.writeFileSync(file, code)
   const config = resolveConfig({
     projectRoot: dir,

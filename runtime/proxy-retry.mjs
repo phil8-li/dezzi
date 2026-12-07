@@ -30,7 +30,7 @@ const DELAY_MS = 100
 
 /** Wraps one `http-proxy` server's `web` so a failed connection is tried again. */
 export function withRetries(proxy, { retries = PROXY_RETRIES, delayMs = DELAY_MS } = {}) {
-  if (!proxy || typeof proxy.web !== "function" || proxy.web.designlayerRetries) return proxy
+  if (!proxy || typeof proxy.web !== "function" || proxy.web.dezziRetries) return proxy
   const web = proxy.web
   const retrying = function webWithRetries(req, res, ...rest) {
     // `web(req, res, [options], [callback])`: a callback takes the error from
@@ -59,7 +59,7 @@ export function withRetries(proxy, { retries = PROXY_RETRIES, delayMs = DELAY_MS
       })
     once()
   }
-  retrying.designlayerRetries = true
+  retrying.dezziRetries = true
   proxy.web = retrying
   return proxy
 }
@@ -103,7 +103,7 @@ function withKeepAlive(options) {
  * host with a 421.
  */
 export function patchProxyRetries(httpProxy, { changeOrigin = false, ...options } = {}) {
-  if (!httpProxy || httpProxy.designlayerRetries) return
+  if (!httpProxy || httpProxy.dezziRetries) return
   for (const name of ["createProxyServer", "createServer", "createProxy"]) {
     const create = httpProxy[name]
     if (typeof create !== "function") continue
@@ -112,5 +112,5 @@ export function patchProxyRetries(httpProxy, { changeOrigin = false, ...options 
       return withRetries(create.call(this, withKeepAlive(upstream), ...rest), options)
     }
   }
-  httpProxy.designlayerRetries = true
+  httpProxy.dezziRetries = true
 }

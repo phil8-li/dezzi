@@ -119,7 +119,7 @@ function announce(): void {
       listener()
     } catch (error) {
       // One panel failing to repaint must not stop the next one repainting.
-      console.warn("[designlayer] edit journal listener failed", error)
+      console.warn("[dezzi] edit journal listener failed", error)
     }
   }
 }
@@ -137,7 +137,7 @@ function announce(): void {
 function componentNameOf(element: Element): string | null {
   if (isAngularHost()) return owningComponentName(element)?.replace(/^_+/, "") ?? null
   try {
-    return window.__DESIGNLAYER_BRIDGE__?.elementInfo(element)?.componentName || null
+    return window.__DEZZI_BRIDGE__?.elementInfo(element)?.componentName || null
   } catch {
     // The vendor's fiber walk throws on a node React never mounted.
     return null
@@ -470,7 +470,7 @@ function sameElement(found: Element, edit: EditRecord): boolean {
  * after a reload.
  */
 export function findEditElement(edit: EditRecord): Element | null {
-  return uniqueMatch(edit.target?.selector, (node) => !node.closest("[data-designlayer]") && sameElement(node, edit))
+  return uniqueMatch(edit.target?.selector, (node) => !node.closest("[data-dezzi]") && sameElement(node, edit))
 }
 
 /** How often a restored row may look for its element again. */

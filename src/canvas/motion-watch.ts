@@ -85,7 +85,7 @@ const cannotMove = (record: MutationRecord): boolean =>
 
 const ours = (node: Node | null): boolean => {
   const element = node && (node.nodeType === 1 ? (node as Element) : node.parentElement)
-  return Boolean(element?.closest("[data-designlayer]"))
+  return Boolean(element?.closest("[data-dezzi]"))
 }
 
 /**
@@ -131,7 +131,7 @@ let onAnimate: ((element: Element) => void) | null = null
 function wrapAnimate(): void {
   const proto = Element.prototype as Element & { animate?: Element["animate"] }
   const animate = proto.animate
-  if (!animate || (animate as { designlayer?: true }).designlayer) return
+  if (!animate || (animate as { dezzi?: true }).dezzi) return
   const wrapped = function (this: Element, ...args: Parameters<Element["animate"]>): Animation {
     const animation = animate.apply(this, args)
     try {
@@ -141,7 +141,7 @@ function wrapAnimate(): void {
     }
     return animation
   }
-  Object.defineProperty(wrapped, "designlayer", { value: true })
+  Object.defineProperty(wrapped, "dezzi", { value: true })
   proto.animate = wrapped
 }
 

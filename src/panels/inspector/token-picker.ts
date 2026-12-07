@@ -324,7 +324,7 @@ export interface PickerHandle {
 }
 
 /** List or grid, remembered for the colour popover's tokens. */
-const VIEW_PREF = "designlayer:color-token-view"
+const VIEW_PREF = "dezzi:color-token-view"
 
 /**
  * Opens the list from a control that is not a `tokenField`: the "Apply token"

@@ -217,11 +217,11 @@ onMarkerLayerChange(notify)
  * note row are different objects and one shared event would light a note pin
  * from a finding's id.
  *
- *   `designlayer:lint-hover`         panel -> canvas  `{ id: string | null }`
+ *   `dezzi:lint-hover`         panel -> canvas  `{ id: string | null }`
  *     The pointer is on that finding's row, or has left every row. The badge
  *     carrying that finding takes its active look (`MARKER_ACTIVE` in ./markers).
  *
- *   `designlayer:lint-marker-hover`  canvas -> panel  `{ id, ids }`
+ *   `dezzi:lint-marker-hover`  canvas -> panel  `{ id, ids }`
  *     The mirror. `id` is the finding the badge speaks for — the worst one on
  *     that element — and `ids` is every finding it covers, because one badge
  *     can stand for several rows and a panel that lit only one of them would be
@@ -232,8 +232,8 @@ onMarkerLayerChange(notify)
  * annotation seam gives: a listener that only ever hears "now this one" is how
  * a highlight gets stuck on a row nobody is on.
  */
-export const LINT_HOVER_EVENT = "designlayer:lint-hover"
-export const LINT_MARKER_HOVER_EVENT = "designlayer:lint-marker-hover"
+export const LINT_HOVER_EVENT = "dezzi:lint-hover"
+export const LINT_MARKER_HOVER_EVENT = "dezzi:lint-marker-hover"
 
 /** The element a row or a badge may select on the canvas, or `null` for one that is listed only. */
 export function selectableElement(element: Element): LayerElement | null {
@@ -274,9 +274,9 @@ async function failure(response: Response): Promise<Error> {
     // A body that is not JSON has nothing in it a person can act on.
   }
   if (stated) return new Error(stated)
-  console.warn("[designlayer] the lint route answered", response.status, response.url)
+  console.warn("[dezzi] the lint route answered", response.status, response.url)
   return new Error(
-    "The DesignLayer server did not respond. Check its terminal, then try again."
+    "The Dezzi server did not respond. Check its terminal, then try again."
   )
 }
 
@@ -320,7 +320,7 @@ function buildResolution(): void {
     } catch (error: unknown) {
       // A resolver that throws is a bug in one selector, not a reason to lose
       // every other finding's marker.
-      console.warn("[designlayer] could not resolve a finding to an element", error)
+      console.warn("[dezzi] could not resolve a finding to an element", error)
     }
     const placement = { finding, elements }
     resolved.push(placement)
@@ -511,7 +511,7 @@ export function loadLintTools(apiBase: string): Promise<LintTool[]> {
       return tools
     })
     .catch((error: unknown) => {
-      console.warn("[designlayer] could not load the design-system checkers", error)
+      console.warn("[dezzi] could not load the design-system checkers", error)
       // Not cached, and `toolsLoaded` is left alone: the next surface to ask
       // gets a real request rather than the empty list this one settled for.
       toolsInFlight = null

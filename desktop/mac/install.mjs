@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Installs DesignLayer as a Mac app without compiling or signing anything.
+ * Installs Dezzi as a Mac app without compiling or signing anything.
  *
  *   node desktop/mac/install.mjs                 install (LaunchAgent + Chrome app) and open it;
  *                                                keeps the Electron window when that is installed
@@ -73,7 +73,7 @@ import { TABS_KEY, isDeskTitle } from "./shell-page.mjs"
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
 const SERVER = path.join(HERE, "desk-server.mjs")
-const PORT = Number(process.env.DESIGNLAYER_DESK_PORT) || DEFAULT_DESK_PORT
+const PORT = Number(process.env.DEZZI_DESK_PORT) || DEFAULT_DESK_PORT
 // The app is installed from localhost, the site of the editors it frames
 // (runtime/mac-desk.mjs). Its manifest id is this URL, so an app installed
 // from 127.0.0.1 is another app to Chrome, and is removed on install.
@@ -91,7 +91,7 @@ const DOMAIN = `gui/${UID}`
 const SHIM = appShim(HOME)
 const SHIM_LOADER = path.join(SHIM, "Contents", "MacOS", "app_mode_loader")
 const PROFILE = chromeProfileDir(HOME)
-const MARKER = path.join(path.dirname(PROFILE), ".installed-by-designlayer")
+const MARKER = path.join(path.dirname(PROFILE), ".installed-by-dezzi")
 const LOG_FILE = path.join(logDir(HOME), "desk.log")
 const agent = deskAgent({ domain: DOMAIN, label: LABEL, plistFile: plistPath(HOME), deskApi: DESK_API, log: (line) => say(line) })
 
@@ -204,16 +204,16 @@ async function writeAgent({ plist }) {
 
 async function installPwa() {
   if (profileInUse(PROFILE)) {
-    say("  the DesignLayer app is open: quitting it to update the install")
+    say("  the Dezzi app is open: quitting it to update the install")
     if (!(await quitProfileChrome(PROFILE))) {
-      throw new Error(`A Chrome instance is using ${PROFILE}. Quit the DesignLayer app (⌘Q) and run the installer again.`)
+      throw new Error(`A Chrome instance is using ${PROFILE}. Quit the Dezzi app (⌘Q) and run the installer again.`)
     }
   }
   fs.mkdirSync(path.dirname(PROFILE), { recursive: true })
   if (!fs.existsSync(MARKER)) fs.writeFileSync(MARKER, `${new Date().toISOString()}\n`)
   const chrome = await openChrome({ userDataDir: PROFILE, args: ["--no-startup-window"] })
   try {
-    // The app on 127.0.0.1 goes first, so one DesignLayer app remains. It
+    // The app on 127.0.0.1 goes first, so one Dezzi app remains. It
     // writes the same shim, so the new one is written only once the old one is
     // gone. Its window's tabs go to the desk first.
     if (!(await chrome.send("PWA.getOsAppState", { manifestId: OLD_DESK_URL })).error) {
@@ -326,7 +326,7 @@ async function installChrome() {
     say(`  ${SHIM_LOADER}`)
   }
 
-  step(5, total, "Open DesignLayer")
+  step(5, total, "Open Dezzi")
   if (DRY) {
     say(`  (dry run) would run: open "${SHIM}" --args ${APP_FEATURES}`)
     say("\nDry run: nothing was written, loaded or launched.")
@@ -334,7 +334,7 @@ async function installChrome() {
   }
   openShim()
   say(`  opened ${SHIM}`)
-  say(`\nInstalled. DesignLayer is in ~/Applications/Chrome Apps and can be kept in the Dock.`)
+  say(`\nInstalled. Dezzi is in ~/Applications/Chrome Apps and can be kept in the Dock.`)
   say(`Uninstall: node ${path.join(HERE, "install.mjs")} --uninstall --yes`)
 }
 
@@ -380,7 +380,7 @@ async function installElectron() {
   if (kept) {
     say(`  already installed in ${targetApp}: kept`)
   } else if (DRY) {
-    const from = process.env.DESIGNLAYER_ELECTRON_ZIP || electronDownloadUrl(zip.name)
+    const from = process.env.DEZZI_ELECTRON_ZIP || electronDownloadUrl(zip.name)
     say(`  (dry run) would download ${from}`)
     say(`  into ${staging}, check SHA-256 ${zip.sha256}, and unzip it with /usr/bin/ditto -x -k`)
   } else {
@@ -417,10 +417,10 @@ async function installElectron() {
 
   step(5, total, `Build ${targetApp}`)
   if (DRY) {
-    say(`  (dry run) would move Electron.app to ${targetApp}, name it DesignLayer in its Info.plist,`)
+    say(`  (dry run) would move Electron.app to ${targetApp}, name it Dezzi in its Info.plist,`)
     say(`  build its icon with sips and iconutil, and write Contents/Resources/app (main.mjs loads ${DESK_URL})`)
   } else {
-    if (!(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
+    if (!(await quitElectronApp(HOME))) throw new Error("The Dezzi app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
     const built = await buildApp({ home: HOME, target: targetApp, source: staged, deskUrl: DESK_ORIGIN })
     const oldUserApp = userElectronApp(HOME)
     if (oldUserApp !== targetApp && electronInstalled(HOME, { app: oldUserApp })) {
@@ -435,8 +435,8 @@ async function installElectron() {
     say(`  ${built.app}${built.iconWritten ? "" : " (icon not built: it keeps Electron's)"}`)
   }
 
-  // One DesignLayer app in the Dock. The window's tabs come back from the
-  // desk's copy, which stays in the DesignLayer folder.
+  // One Dezzi app in the Dock. The window's tabs come back from the
+  // desk's copy, which stays in the Dezzi folder.
   step(6, total, "Remove the Chrome app")
   if (DRY) {
     say(`  (dry run) would quit it and remove ${SHIM}, its registration and the profile ${PROFILE}, if they are there`)
@@ -446,7 +446,7 @@ async function installElectron() {
     say("  none installed")
   }
 
-  step(7, total, "Open DesignLayer")
+  step(7, total, "Open Dezzi")
   const [openCmd, openArgs] = electronActivateCommand(HOME, { app: targetApp })
   if (DRY) {
     say(`  (dry run) would run: ${openCmd} "${openArgs[0]}"`)
@@ -455,7 +455,7 @@ async function installElectron() {
   }
   run(openCmd, openArgs)
   say(`  opened ${targetApp}`)
-  say(`\nInstalled. DesignLayer is in ${path.dirname(targetApp)} and can be kept in the Dock.`)
+  say(`\nInstalled. Dezzi is in ${path.dirname(targetApp)} and can be kept in the Dock.`)
   say(`Back to the Chrome window: node ${path.join(HERE, "install.mjs")} --chrome`)
 }
 
@@ -464,7 +464,7 @@ async function removeElectronApp() {
   const installed = electronApp(HOME)
   if (DRY) return say(`  (dry run) would quit and remove ${installed} and ${electronProfileDir(HOME)}`)
   // Only an app this installer made is signalled, as only that one is deleted.
-  if (electronInstalled(HOME) && !(await quitElectronApp(HOME))) throw new Error("The DesignLayer app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
+  if (electronInstalled(HOME) && !(await quitElectronApp(HOME))) throw new Error("The Dezzi app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
   sayRemoved(removeElectronFiles(HOME))
 }
 
@@ -522,7 +522,7 @@ async function verifyWindow() {
   // for the check and opened again after it.
   const wasOpen = profileInUse(PROFILE)
   if (wasOpen) {
-    say("The DesignLayer app is open: quitting it for the check, it reopens afterwards.")
+    say("The Dezzi app is open: quitting it for the check, it reopens afterwards.")
     if (!(await quitProfileChrome(PROFILE))) {
       say(`A Chrome instance still owns ${PROFILE}. Quit the app (⌘Q) and run --verify-window again.`)
       process.exitCode = 1
@@ -555,7 +555,7 @@ async function verifyWindowOverCdp() {
     }, 20000)
     const all = (await chrome.send("Target.getTargets")).result?.targetInfos ?? []
     for (const t of all) say(`  target ${t.type} ${t.url} "${t.title}"`)
-    say(page ? `Verified: app window shows ${page.url} titled "${page.title}".` : "NOT verified: no DesignLayer page target.")
+    say(page ? `Verified: app window shows ${page.url} titled "${page.title}".` : "NOT verified: no Dezzi page target.")
     if (page) {
       const attached = await chrome.send("Target.attachToTarget", { targetId: page.targetId, flatten: true })
       const sessionId = attached.result?.sessionId
@@ -658,7 +658,7 @@ async function pageSocket(url) {
  */
 async function verifyElectronWindow() {
   if (!(await quitElectronApp(HOME))) {
-    say("The DesignLayer app did not quit. Quit it (⌘Q) and run --verify-window again.")
+    say("The Dezzi app did not quit. Quit it (⌘Q) and run --verify-window again.")
     process.exitCode = 1
     return
   }
@@ -671,7 +671,7 @@ async function verifyElectronWindow() {
       return targets.find((t) => t.type === "page" && t.url.startsWith(DESK_URL) && isDeskTitle(t.title))
     }, 30000)
     for (const t of (await getJson(`http://127.0.0.1:${port}/json/list`)) ?? []) say(`  target ${t.type} ${t.url} "${t.title}"`)
-    say(page ? `Verified: Electron window shows ${page.url} titled "${page.title}".` : "NOT verified: no DesignLayer page target.")
+    say(page ? `Verified: Electron window shows ${page.url} titled "${page.title}".` : "NOT verified: no Dezzi page target.")
     if (!page) {
       process.exitCode = 1
       return
@@ -685,7 +685,7 @@ async function verifyElectronWindow() {
     stripLeft: getComputedStyle(document.querySelector(".strip")).left,`
       const probe = await socket.send("Runtime.evaluate", { expression: probeExpression(extra), returnByValue: true })
       say(`  in-window: ${probe.result?.result?.value ?? JSON.stringify(probe.error)}`)
-      const shot = process.env.DESIGNLAYER_VERIFY_SHOT
+      const shot = process.env.DEZZI_VERIFY_SHOT
       if (shot) {
         const picture = await socket.send("Page.captureScreenshot", { format: "png" })
         if (picture.result?.data) {
@@ -755,7 +755,7 @@ async function uninstall() {
   say("  LaunchAgent removed")
 
   if (electronInstalled(HOME)) {
-    if (!(await quitElectronApp(HOME))) warn("The DesignLayer app did not quit; deleting it anyway.")
+    if (!(await quitElectronApp(HOME))) warn("The Dezzi app did not quit; deleting it anyway.")
   }
   sayRemoved(removeElectronFiles(HOME))
   await removeChromeApp({ wholeFolder: true })
@@ -764,7 +764,7 @@ async function uninstall() {
 
 /**
  * Removes the Chrome app this installer installed: its PWA registration, its
- * shim and its profile. `wholeFolder` (uninstall) deletes the DesignLayer
+ * shim and its profile. `wholeFolder` (uninstall) deletes the Dezzi
  * folder the installer created, the desk's tabs and names with it; switching
  * to the Electron window deletes only the Chrome profile, so the window's
  * tabs come back from the desk's copy.
@@ -773,9 +773,9 @@ async function removeChromeApp({ wholeFolder }) {
   if (fs.existsSync(SHIM) || fs.existsSync(PROFILE)) {
     // The app's Chrome has to be gone before its profile is: deleting the
     // directory under a running instance leaves an orphan with nothing on disk.
-    if (profileInUse(PROFILE) && (await quitProfileChrome(PROFILE))) say("  quit the open DesignLayer app")
+    if (profileInUse(PROFILE) && (await quitProfileChrome(PROFILE))) say("  quit the open Dezzi app")
     if (profileInUse(PROFILE)) {
-      warn("The DesignLayer app is open; quit it (⌘Q) so Chrome can unregister it. Deleting files anyway.")
+      warn("The Dezzi app is open; quit it (⌘Q) so Chrome can unregister it. Deleting files anyway.")
     } else if (fs.existsSync(PROFILE)) {
       try {
         const chrome = await openChrome({ userDataDir: PROFILE, args: ["--no-startup-window"] })
@@ -821,6 +821,6 @@ try {
     }
   } else await install()
 } catch (error) {
-  console.error(`\n  designlayer desk: ${error.message}\n`)
+  console.error(`\n  dezzi desk: ${error.message}\n`)
   process.exit(1)
 }

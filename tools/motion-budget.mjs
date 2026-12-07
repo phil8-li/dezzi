@@ -13,7 +13,7 @@
  * time this file was written plus a little headroom. The point is not to hit a
  * target; it is that adding motion without noticing is impossible.
  *
- * It also holds the editor script to its bundle budget: `dist/designlayer.js`
+ * It also holds the editor script to its bundle budget: `dist/dezzi.js`
  * may grow at most 4% gzip over the recorded `bundleGzipBytes` (limit 6 in
  * AGENTS.md). Gzip, not raw bytes, because gzip is what crosses the wire and
  * minified code compresses unevenly; 4% is one phase's worth of growth, so a
@@ -157,7 +157,7 @@ const unknown = [...props].filter(
  */
 const customProperties = [...props].filter(([name]) => isCustom(name)).length
 
-const BUNDLE_PATH = path.join(ROOT, "dist/designlayer.js")
+const BUNDLE_PATH = path.join(ROOT, "dist/dezzi.js")
 const bundle = fs.existsSync(BUNDLE_PATH) ? fs.readFileSync(BUNDLE_PATH) : null
 /** Gzip may grow this much over the record before the check fails. */
 const BUNDLE_GZIP_SLACK = 0.04
@@ -255,7 +255,7 @@ if (budget) {
     check(
       "editor script gzip",
       report.bundleGzipBytes <= ceiling,
-      `dist/designlayer.js is ${report.bundleGzipBytes} bytes gzip vs budget ${budget.bundleGzipBytes} (+4% allowed, ${ceiling}). ` +
+      `dist/dezzi.js is ${report.bundleGzipBytes} bytes gzip vs budget ${budget.bundleGzipBytes} (+4% allowed, ${ceiling}). ` +
         "Remove code to pay for it, or record the new size in tools/motion-budget.json with the reason in bundleWhy"
     )
   }

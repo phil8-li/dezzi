@@ -91,7 +91,7 @@ export const vendorChromeCss = `${VENDOR_CHROME.join(",\n")} { display: none !im
 /*
  * Where the palette is DECLARED, and why it is not on the editor root alone.
  *
- * The obvious selector is `[data-designlayer]`, and it is wrong twice over.
+ * The obvious selector is `[data-dezzi]`, and it is wrong twice over.
  *
  * ONE: `el()` stamps that attribute on everything it builds — 1604 elements in
  * a live session — so declaring the palette on the bare attribute re-declares
@@ -156,7 +156,7 @@ ${themeRegistrations()}
  * Reduced motion clamps it to nothing — someone who asked for less motion gets
  * the old instant repaint, and a repaint is not motion. That takes naming
  * \`:root\` in the blanket below, which it originally did not: this selector is
- * \`<html>\`, and \`<html>\` is not \`[data-designlayer]\`.
+ * \`<html>\`, and \`<html>\` is not \`[data-dezzi]\`.
  */
 :root {
   transition: ${themeProperties()
@@ -185,14 +185,14 @@ ${themeRegistrations()}
  * selectors the suites find each block by (\`token-cases\`, \`tools/contrast\`)
  * still read exactly as they did.
  */
-body > :not([data-designlayer]),
+body > :not([data-dezzi]),
 :root,
-[data-designlayer][data-de-theme="dark"] {
+[data-dezzi][data-de-theme="dark"] {
 ${themeDeclarations("dark")}
 }
-:root[data-de-theme="light"] body > :not([data-designlayer]),
+:root[data-de-theme="light"] body > :not([data-dezzi]),
 :root[data-de-theme="light"],
-[data-designlayer][data-de-theme="light"] {
+[data-dezzi][data-de-theme="light"] {
 ${themeDeclarations("light")}
 }
 ${accentCss()}`
@@ -217,7 +217,7 @@ export const baseCss = `${paletteCss}
  * and \`token-cases.mjs\` correctly reads any extra property in those blocks as a
  * role that got renamed in one place only.
  *
- * SCOPED TO \`[data-designlayer]\`, NEVER \`:root\`. \`:root\` here is the product's
+ * SCOPED TO \`[data-dezzi]\`, NEVER \`:root\`. \`:root\` here is the product's
  * own \`<html>\`: a scheme declared there would re-tint the app being edited,
  * which is the one document this editor must leave exactly as its author wrote
  * it. \`el()\` stamps the attribute on every node the chrome builds, so the
@@ -232,9 +232,9 @@ export const baseCss = `${paletteCss}
  * Dark is the unconditional base for the reason every other default in this
  * file is dark: it is what the editor is when nothing has said otherwise.
  */
-[data-designlayer] { color-scheme: dark; }
-:root[data-de-theme="light"] [data-designlayer],
-[data-designlayer][data-de-theme="light"] { color-scheme: light; }
+[data-dezzi] { color-scheme: dark; }
+:root[data-de-theme="light"] [data-dezzi],
+[data-dezzi][data-de-theme="light"] { color-scheme: light; }
 
 :root {
   --de-left: 0px;
@@ -285,7 +285,7 @@ export const baseCss = `${paletteCss}
  * not reach the app's own \`position: fixed\` layers, which are laid out against
  * the window; \`shell/app-viewport.ts\` moves those by rewriting their offsets.
  */
-html.designlayer-active {
+html.dezzi-active {
   box-sizing: border-box;
   padding: var(--de-top) var(--de-right) 0 var(--de-left);
 }
@@ -295,8 +295,8 @@ html.designlayer-active {
  * as well: an app's \`body { overflow-x: hidden }\` is the window's overflow,
  * not a box's, and must not zero it there.
  */
-html.designlayer-active,
-html.designlayer-active > body {
+html.dezzi-active,
+html.dezzi-active > body {
   --de-sticky-top: var(--de-top) !important;
 }
 /*
@@ -304,9 +304,9 @@ html.designlayer-active > body {
  * canvas, for every box inside the root. The root sets none and falls back to
  * \`1vh\`, the window, because its padding already holds the ruler's room.
  */
-html.designlayer-active > *,
-html.designlayer-active::before,
-html.designlayer-active::after {
+html.dezzi-active > *,
+html.dezzi-active::before,
+html.dezzi-active::after {
   --de-vh-box: var(--de-vh);
 }
 
@@ -330,21 +330,21 @@ html.designlayer-active::after {
  * are placed in window coordinates, and moving the container moved every menu
  * by the panel's width.
  */
-html.designlayer-active :where(dialog:modal:not([data-designlayer]), :popover-open:not([data-designlayer])) {
+html.dezzi-active :where(dialog:modal:not([data-dezzi]), :popover-open:not([data-dezzi])) {
   --de-fixed-left: var(--de-left) !important;
   --de-fixed-right: var(--de-right) !important;
   --de-fixed-held: calc((var(--de-left) + var(--de-right)) / 100) !important;
   --de-fixed-top: var(--de-top) !important;
   --de-fixed-held-y: calc(var(--de-top) / 100) !important;
 }
-:where(html.designlayer-active dialog:modal:not([data-designlayer])) {
+:where(html.dezzi-active dialog:modal:not([data-dezzi])) {
   inset-inline-start: var(--de-left);
   inset-inline-end: var(--de-right);
   max-width: calc(100% - var(--de-left) - var(--de-right) - 6px - 2em);
   inset-block-start: var(--de-top);
 }
-html.designlayer-active,
-html.designlayer-active :is(.cdk-overlay-container, .cdk-overlay-popover) {
+html.dezzi-active,
+html.dezzi-active :is(.cdk-overlay-container, .cdk-overlay-popover) {
   --de-fixed-left: 0px !important;
   --de-fixed-right: 0px !important;
   --de-fixed-held: 0px !important;
@@ -371,7 +371,7 @@ html.designlayer-active :is(.cdk-overlay-container, .cdk-overlay-popover) {
  * its own hit behaviour unchanged. The chrome's own glyphs are swept up too and
  * do not care: a click on one still bubbles to the button that owns it.
  */
-html.designlayer-inspecting svg {
+html.dezzi-inspecting svg {
   pointer-events: all;
 }
 
@@ -379,7 +379,7 @@ html.designlayer-inspecting svg {
   /*
    * The ROOTS are in this list, and they were the hole in it.
    *
-   * \`el()\` stamps the attribute on every node it builds, so \`[data-designlayer] *\`
+   * \`el()\` stamps the attribute on every node it builds, so \`[data-dezzi] *\`
    * reaches everything the chrome contains — but not the handful of elements
    * that are themselves a root. Four surfaces are mounted straight onto
    * \`<body>\`, and one of them is the token popover, which is also the surface
@@ -390,7 +390,7 @@ html.designlayer-inspecting svg {
    * \`:root\` IS IN THIS LIST, AND LEAVING IT OUT WAS A REAL HOLE.
    *
    * The palette's crossfade above is declared on \`:root\` — that is \`<html>\`,
-   * which carries \`data-de-theme\` but NOT \`data-designlayer\`, so neither
+   * which carries \`data-de-theme\` but NOT \`data-dezzi\`, so neither
    * selector below reached it. Custom properties inherit, so the whole chrome
    * dissolved over 250ms for a reader who had asked for none: every
    * descendant's own transition was dutifully clamped while the VALUES they
@@ -409,8 +409,8 @@ html.designlayer-inspecting svg {
    * that never fires the event costs nothing.
    */
   :root,
-  [data-designlayer],
-  [data-designlayer] *, [data-designlayer] *::before, [data-designlayer] *::after {
+  [data-dezzi],
+  [data-dezzi] *, [data-dezzi] *::before, [data-dezzi] *::after {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
     animation-duration: 0.01ms !important;
@@ -443,12 +443,12 @@ html.designlayer-inspecting svg {
   .de-panel, .de-launcher { transform: none !important; }
   .de-toolbar { transform: translateX(-50%) !important; }
   .de-launcher { opacity: 0; }
-  html.designlayer-chrome-hidden .de-panel,
-  html.designlayer-chrome-hidden .de-toolbar {
+  html.dezzi-chrome-hidden .de-panel,
+  html.dezzi-chrome-hidden .de-toolbar {
     opacity: 0;
     transition: opacity ${t.duration.hover} linear, visibility 0s linear ${t.duration.hover} !important;
   }
-  html.designlayer-chrome-hidden .de-launcher { opacity: 1; }
+  html.dezzi-chrome-hidden .de-launcher { opacity: 1; }
 }
 
 /*
@@ -515,7 +515,7 @@ html.designlayer-inspecting svg {
  * Headings that want \`balance\` instead say so locally — \`.de-empty\` below is
  * the one place in the chrome that does.
  */
-[data-designlayer] {
+[data-dezzi] {
   box-sizing: border-box;
   font-family: ${t.font.ui};
   font-size: ${t.type.body};
@@ -545,7 +545,7 @@ html.designlayer-inspecting svg {
  * \`:where()\` so it is beaten by anything, and the four elements by name rather
  * than \`*\`, because only these carry the UA's shorthand.
  */
-[data-designlayer] :where(input, textarea, select, button) {
+[data-dezzi] :where(input, textarea, select, button) {
   font-variant-numeric: inherit;
 }
 /*
@@ -563,10 +563,10 @@ html.designlayer-inspecting svg {
  * on the surface, and the bug was that no child could hear it. \`:where()\` keeps
  * the specificity at (0,1,0), unchanged from the rule this splits.
  */
-[data-designlayer]:where(:not([data-designlayer] *)) {
+[data-dezzi]:where(:not([data-dezzi] *)) {
   color: ${t.color.text};
 }
-[data-designlayer] *, [data-designlayer] *::before, [data-designlayer] *::after {
+[data-dezzi] *, [data-dezzi] *::before, [data-dezzi] *::after {
   box-sizing: border-box;
 }
 /*
@@ -588,8 +588,8 @@ html.designlayer-inspecting svg {
  * in the chrome must be the thing everything else beats, or opting one control
  * out becomes an \`!important\`.
  */
-:where([data-designlayer], [data-designlayer] *),
-:where([data-designlayer] *::before, [data-designlayer] *::after) {
+:where([data-dezzi], [data-dezzi] *),
+:where([data-dezzi] *::before, [data-dezzi] *::after) {
   corner-shape: ${t.cornerShape};
 }
 /*
@@ -689,13 +689,13 @@ html.designlayer-inspecting svg {
  * a control that genuinely wants padding says so — which every text button in
  * the chrome already does, because the UA's 6px was never enough for one.
  *
- * Wrapped in \`:where()\` so it weighs nothing. \`[data-designlayer] button\` is
+ * Wrapped in \`:where()\` so it weighs nothing. \`[data-dezzi] button\` is
  * (0,1,1) — heavier than the (0,1,0) of every \`.de-\` class in this stylesheet
  * — so as a plain selector this would not remove the UA's padding, it would
  * overrule the deliberate padding on every text button in the chrome. A reset
  * has to be the thing everything else beats.
  */
-:where([data-designlayer] button) { padding: 0; }
+:where([data-dezzi] button) { padding: 0; }
 /* Glyphs are decorative and live inside buttons. Leaving them hit-testable
    makes \`event.target\` an <svg> on half the clicks in the chrome, and every
    handler that reads a dataset off the target then reads undefined. */
@@ -713,7 +713,7 @@ html.designlayer-inspecting svg {
  * button is seen by the first person who looks at the screen; an icon quietly
  * rendered at a quarter width is not, because it still looks like an icon.
  */
-[data-designlayer] svg { pointer-events: none; display: block; flex: none; }
+[data-dezzi] svg { pointer-events: none; display: block; flex: none; }
 
 /*
  * POINTER FOCUS PAINTS NOTHING (MICRO-INTERACTIONS § 3).
@@ -724,7 +724,7 @@ html.designlayer-inspecting svg {
  * that never declared a ring, which a click would otherwise leave drawn beside
  * that control's hover and selected paint. Keyboard focus is untouched.
  */
-:where([data-designlayer]):focus:not(:focus-visible) { outline: none; }
+:where([data-dezzi]):focus:not(:focus-visible) { outline: none; }
 
 /*
  * AUTO-HIDING SCROLLBARS (MICRO-INTERACTIONS § 13), as the chrome-wide default.
@@ -744,10 +744,10 @@ html.designlayer-inspecting svg {
  * at zero specificity would silently erase every per-surface scrollbar in the
  * chrome. Firefox keeps its native overlay bar, which already auto-hides.
  */
-:where([data-designlayer], [data-designlayer] *)::-webkit-scrollbar { width: 12px; height: 12px; }
-:where([data-designlayer], [data-designlayer] *)::-webkit-scrollbar-track,
-:where([data-designlayer], [data-designlayer] *)::-webkit-scrollbar-corner { background: transparent; }
-:where([data-designlayer], [data-designlayer] *)::-webkit-scrollbar-thumb {
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar { width: 12px; height: 12px; }
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-track,
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-corner { background: transparent; }
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-thumb {
   background-color: transparent;
   border: 3px solid transparent;
   background-clip: padding-box;
@@ -756,10 +756,10 @@ html.designlayer-inspecting svg {
   border-radius: ${t.radius.sm};
   corner-shape: round;
 }
-:where([data-designlayer][data-scrolling], [data-designlayer] [data-scrolling])::-webkit-scrollbar-thumb {
+:where([data-dezzi][data-scrolling], [data-dezzi] [data-scrolling])::-webkit-scrollbar-thumb {
   background-color: ${t.color.scrollbarThumb};
 }
-:where([data-designlayer], [data-designlayer] *)::-webkit-scrollbar-thumb:hover {
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-thumb:hover {
   background-color: ${t.color.scrollbarThumbHover};
 }
 
@@ -876,8 +876,8 @@ html.designlayer-inspecting svg {
  * COMPANION CONTRACT — two values here are depended on from outside this
  * repository, where no repo-wide sweep will ever find them.
  *
- * A companion bundle under \`~/.local/share/designlayer/companions/<name>/\` is
- * concatenated after \`dist/designlayer.js\` (see readCompanionBundles in
+ * A companion bundle under \`~/.local/share/dezzi/companions/<name>/\` is
+ * concatenated after \`dist/dezzi.js\` (see readCompanionBundles in
  * runtime/launcher.mjs) and is built from its own source. The Agentation
  * companion's \`src/entry.jsx\` hardcodes 2147483050 — one above the z-index
  * below — to lift its pins over the panels, and reads \`--de-bar-right\` to dock
@@ -989,7 +989,7 @@ html.designlayer-inspecting svg {
  * back, and becomes the first stop instead. \`test/hidden-chrome-cases.mjs\`
  * holds every part of the chrome to the same rule.
  */
-html.designlayer-chrome-hidden .de-escape { visibility: hidden; }
+html.dezzi-chrome-hidden .de-escape { visibility: hidden; }
 
 /*
  * Inside .de-root's stacking context, canvas chrome sits below the panels.

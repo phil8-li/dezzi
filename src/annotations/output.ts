@@ -140,7 +140,7 @@ const NO_OP_STYLES = new Set([
  * ever asked the React question.
  */
 function reactInfo(element: Element): RewriteElementInfo | null {
-  const bridge = window.__DESIGNLAYER_BRIDGE__
+  const bridge = window.__DEZZI_BRIDGE__
   if (!bridge) return null
   try {
     return bridge.elementInfo(element)
@@ -890,7 +890,7 @@ interface BriefItem {
  * sentence under the header says it once for all of them.
  */
 const EDITS_LEAD =
-  "Items with a **Change:** line are edits the designer made in the browser with DesignLayer. None of them is in the source yet. Make each one in code, as its **Instructions:** say."
+  "Items with a **Change:** line are edits the designer made in the browser with Dezzi. None of them is in the source yet. Make each one in code, as its **Instructions:** say."
 
 /*
  * An item an earlier send carried is marked, because a send after the first
@@ -899,7 +899,7 @@ const EDITS_LEAD =
  * sibling. These lines appear only when such an item is in the brief.
  */
 const EDITS_LEAD_AFTER_SEND =
-  "Items with a **Change:** line are edits the designer made in the browser with DesignLayer. Unless an item is marked **Sent before:**, it is not in the source yet. Make each one in code, as its **Instructions:** say."
+  "Items with a **Change:** line are edits the designer made in the browser with Dezzi. Unless an item is marked **Sent before:**, it is not in the source yet. Make each one in code, as its **Instructions:** say."
 const SENT_LEAD =
   "Items marked **Sent before:** went to an agent in an earlier change and may already be in the source. Check the code first, and do not make a move or a delete again if it is already done."
 
@@ -1146,7 +1146,7 @@ export function buildSelectionBrief(elements: Element[]): string {
   const targets = elements.slice(0, MAX_DESCRIBED_SELECTION).map((element) => selectionTarget(element))
   const what = elements.length === 1 ? targetName(targets[0]) : plural(elements.length, "element")
   const lines: string[] = [
-    `Selected in DesignLayer: ${what}`,
+    `Selected in Dezzi: ${what}`,
     `**Page:** ${pageLabel()}`,
     `**App:** ${appLabel()}`,
     `**URL:** ${pageUrl()}`,

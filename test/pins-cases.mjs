@@ -9,7 +9,7 @@
  * tooltip and name add the row's state sentence. A click and the hover link
  * between pin and row do what they always did.
  *
- * `designlayer:annotation-compose` with `{ element }` opens the composer on
+ * `dezzi:annotation-compose` with `{ element }` opens the composer on
  * that element exactly as a click in Notes mode would, with no mode change.
  *
  * Usage: node test/pins-cases.mjs
@@ -158,7 +158,7 @@ const slots = {
   right: window.document.createElement("div"),
 }
 for (const slot of Object.values(slots)) {
-  slot.setAttribute("data-designlayer", "")
+  slot.setAttribute("data-dezzi", "")
   window.document.body.append(slot)
 }
 const context = editor.createContext(bridge, slots)
@@ -344,10 +344,10 @@ await check("a finished note pin still reopens its composer, and still lights it
   const pin = pinFor(note.id)
   const heard = []
   const listen = (event) => heard.push(event.detail.id)
-  window.addEventListener("designlayer:marker-hover", listen)
+  window.addEventListener("dezzi:marker-hover", listen)
   pin.dispatchEvent(new window.PointerEvent("pointerenter"))
   pin.dispatchEvent(new window.PointerEvent("pointerleave"))
-  window.removeEventListener("designlayer:marker-hover", listen)
+  window.removeEventListener("dezzi:marker-hover", listen)
   assert.deepEqual(heard, [note.id, null])
   pin.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
   const box = window.document.querySelector(".de-ann-composer")
@@ -381,12 +381,12 @@ await check("working is one turning arc on the pin, which reduced motion stops b
   assert.match(finished[1], /background:/)
 })
 
-console.log("\nA note from another surface (designlayer:annotation-compose)")
+console.log("\nA note from another surface (dezzi:annotation-compose)")
 
 await check("the event opens the composer on the element, with no mode change, and saves a note on it", async () => {
   reset()
   assert.equal(editor.getState().annotating, false)
-  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: { element: lede } }))
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-compose", { detail: { element: lede } }))
   const box = window.document.querySelector(".de-ann-composer")
   assert.ok(box, "no composer opened")
   assert.equal(editor.getState().annotating, false, "the event turned Notes mode on")
@@ -405,8 +405,8 @@ await check("the event opens the composer on the element, with no mode change, a
 
 await check("an event without a live element opens nothing", async () => {
   reset()
-  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: {} }))
-  window.dispatchEvent(new window.CustomEvent("designlayer:annotation-compose", { detail: { element: window.document.createElement("div") } }))
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-compose", { detail: {} }))
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-compose", { detail: { element: window.document.createElement("div") } }))
   assert.equal(window.document.querySelector(".de-ann-composer"), null)
 })
 

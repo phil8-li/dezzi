@@ -14,7 +14,7 @@
  * jsdom performs no layout, so the canvas is declared: the window is 1200x800
  * and the panels hold 240px and 260px, which leaves a 700x800 canvas rect.
  *
- * Usage: node designlayer/test/board-cases.mjs
+ * Usage: node dezzi/test/board-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -56,7 +56,7 @@ const dom = new JSDOM(
       <a href="/new-tab" target="_blank">New tab</a>
       <a href="/export" download>Export</a>
     </main>
-    <div data-designlayer><a href="/chrome-only">Chrome</a></div>
+    <div data-dezzi><a href="/chrome-only">Chrome</a></div>
   </body></html>`,
   { pretendToBeVisual: true, url: "http://localhost/", virtualConsole }
 )
@@ -296,7 +296,7 @@ await check("links: same-origin pages only, chrome and files and new tabs skippe
 
 await check("merge: current first, API routes, then links; dynamic only through a concrete link", async () => {
   const list = await pages.loadPages({
-    apiBase: "/__designlayer",
+    apiBase: "/__dezzi",
     doc: window.document,
     location: { origin: "http://localhost", pathname: "/pricing/" },
     fetch: apiResponse([
@@ -306,7 +306,7 @@ await check("merge: current first, API routes, then links; dynamic only through 
       { path: "/users/:id", file: "src/users.tsx" },
     ]),
   })
-  assert.equal(apiResponse.last, "/__designlayer/pages")
+  assert.equal(apiResponse.last, "/__dezzi/pages")
   assert.deepEqual(
     list.map((page) => page.path),
     ["/pricing", "/", "/settings", "/about", "/blog", "/posts/42"]
@@ -385,7 +385,7 @@ await check("a hash-routed app: current route, routes behind the hash, hash link
     "/desktop",
   ])
   const list = await pages.loadPages({
-    apiBase: "/__designlayer",
+    apiBase: "/__dezzi",
     doc: hashDoc,
     location: { origin: "http://localhost", pathname: "/", hash: "#/home" },
     fetch: apiResponse([
@@ -433,7 +433,7 @@ await check("visits: most recent first, no repeats, capped at the board's size, 
   for (let i = 0; i < 30; i += 1) pages.rememberVisit(`/p${i}`, store)
   assert.equal(pages.readVisited(store).length, pages.MAX_PAGES)
   assert.equal(pages.readVisited(store)[0], "/p29")
-  data.set("designlayer:board-visited", "{not json")
+  data.set("dezzi:board-visited", "{not json")
   assert.deepEqual(pages.readVisited(store), [])
   assert.deepEqual(pages.readVisited(null), [])
   pages.rememberVisit("/x", { getItem: () => null, setItem: () => { throw new Error("quota") } })
@@ -602,7 +602,7 @@ await check("no React, the editor's own roots, and junk all read as no routes", 
   const plain = new JSDOM(`<!doctype html><body><div id="root"></div></body>`, { virtualConsole }).window.document
   assert.deepEqual(appRoutes.readAppRoutes(plain), [])
   const chrome = reactDoc(fiber(Routes, { children: appTable() }))
-  chrome.getElementById("root").setAttribute("data-designlayer", "")
+  chrome.getElementById("root").setAttribute("data-dezzi", "")
   assert.deepEqual(appRoutes.readAppRoutes(chrome), [])
   const junk = reactDoc(fiber(Routes, { children: [null, false, "text", h(Route, { path: 7 })] }))
   assert.deepEqual(appRoutes.readAppRoutes(junk), [])
@@ -641,7 +641,7 @@ console.log("navigate")
  */
 function navWindow({ router, routerNavigates = true, hearsPopstate = true, history = true } = {}) {
   const nav = new JSDOM(
-    `<!doctype html><body><main id="app">Home page</main><div data-designlayer>Editor chrome text</div></body>`,
+    `<!doctype html><body><main id="app">Home page</main><div data-dezzi>Editor chrome text</div></body>`,
     { url: "http://localhost/", virtualConsole }
   )
   const log = []
@@ -968,14 +968,14 @@ await check("a loaded frame hides the editor, vendor, companion and dev chrome i
   const iframe = window.document.createElement("iframe")
   Object.defineProperty(iframe, "contentDocument", { value: frameDoc, configurable: true })
   frames.cleanFrameDocument(iframe, "[data-agentation-root], .leva-panel")
-  const style = frameDoc.getElementById("designlayer-frame-clean")
+  const style = frameDoc.getElementById("dezzi-frame-clean")
   assert.ok(style, "no clean-up style in the frame")
-  for (const selector of ["[data-designlayer]", ".de-root", "#react-rewrite-root", "[data-agentation-root]", ".leva-panel"]) {
+  for (const selector of ["[data-dezzi]", ".de-root", "#react-rewrite-root", "[data-agentation-root]", ".leva-panel"]) {
     assert.ok(style.textContent.includes(selector), `${selector} is not hidden`)
   }
   assert.match(style.textContent, /display: none !important/)
   frames.cleanFrameDocument(iframe, "")
-  assert.equal(frameDoc.querySelectorAll("#designlayer-frame-clean").length, 1, "added twice")
+  assert.equal(frameDoc.querySelectorAll("#dezzi-frame-clean").length, 1, "added twice")
   // A cross-origin frame throws on contentDocument; that is not an error here.
   const foreign = window.document.createElement("iframe")
   Object.defineProperty(foreign, "contentDocument", { get() { throw new Error("cross-origin") } })
@@ -983,8 +983,8 @@ await check("a loaded frame hides the editor, vendor, companion and dev chrome i
 })
 
 await check("isBoardFrame knows a frame by its name or its attribute", () => {
-  assert.equal(frames.isBoardFrame({ name: "designlayer-frame:/pricing", frameElement: null }), true)
-  assert.equal(frames.isBoardFrame({ name: "", frameElement: { hasAttribute: (name) => name === "data-designlayer-frame" } }), true)
+  assert.equal(frames.isBoardFrame({ name: "dezzi-frame:/pricing", frameElement: null }), true)
+  assert.equal(frames.isBoardFrame({ name: "", frameElement: { hasAttribute: (name) => name === "data-dezzi-frame" } }), true)
   assert.equal(frames.isBoardFrame({ name: "checkout", frameElement: null }), false)
   assert.equal(
     frames.isBoardFrame({ name: "", get frameElement() { throw new Error("cross-origin") } }),
@@ -1020,12 +1020,12 @@ const bridge = {
 }
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   return node
 }
 const chromeRoot = window.document.createElement("div")
 chromeRoot.className = "de-root"
-chromeRoot.setAttribute("data-designlayer", "")
+chromeRoot.setAttribute("data-dezzi", "")
 window.document.body.append(chromeRoot)
 const context = editor.createContext(bridge, { overlay: slot(), toolbar: slot(), left: slot(), right: slot() })
 
@@ -1054,11 +1054,11 @@ await check("mounts as a body sibling of .de-root, hidden, below the chrome", ()
   assert.equal(root.parentElement, window.document.body)
   assert.equal(chromeRoot.parentElement, root.parentElement, "siblings, not nested")
   assert.ok(!chromeRoot.contains(root))
-  assert.ok(root.hasAttribute("data-designlayer"))
+  assert.ok(root.hasAttribute("data-dezzi"))
   assert.equal(root.dataset.state, "closed")
   assert.equal(root.style.getPropertyValue("--de-board-left"), "240px")
   assert.equal(root.style.getPropertyValue("--de-board-right"), "260px")
-  const css = $("#designlayer-board-style").textContent
+  const css = $("#dezzi-board-style").textContent
   assert.match(css, /\.de-board\[data-state="closed"\] \{ display: none; \}/)
   assert.match(css, /z-index: 2147482990/)
   assert.match(css, /html\.de-vt \.de-root \{ view-transition-name: dl-chrome; \}/)
@@ -1079,7 +1079,7 @@ await check("the three commands are registered", () => {
  * inline style it did not write, an inline !important included.
  */
 await check("the board's box is pinned, and a foreign transform or offset is taken back out", async () => {
-  const css = $("#designlayer-board-style").textContent
+  const css = $("#dezzi-board-style").textContent
   const start = css.indexOf(".de-board {")
   const rule = css.slice(start, css.indexOf("}", start))
   for (const pinned of [
@@ -1126,8 +1126,8 @@ await check("open (fallback path): canvas view on, frames, live buttons, zoom co
   assert.deepEqual(paths.sort(), ["/", "/about", "/blog", "/posts/42", "/pricing", "/settings"])
   for (const frame of $$(".de-board-frame")) {
     const iframe = frame.querySelector("iframe")
-    assert.equal(iframe.getAttribute("name"), `designlayer-frame:${frame.dataset.path}`)
-    assert.ok(iframe.hasAttribute("data-designlayer-frame"))
+    assert.equal(iframe.getAttribute("name"), `dezzi-frame:${frame.dataset.path}`)
+    assert.ok(iframe.hasAttribute("data-dezzi-frame"))
     assert.equal(iframe.getAttribute("loading"), "eager")
     assert.equal(iframe.getAttribute("tabindex"), "-1")
     assert.equal(iframe.getAttribute("aria-hidden"), "true")
@@ -1286,7 +1286,7 @@ await check("Escape closes to the current page", async () => {
  */
 await check("opening takes focus from the toolbar button, and closing hands it back", async () => {
   const opener = window.document.createElement("button")
-  opener.setAttribute("data-designlayer", "")
+  opener.setAttribute("data-dezzi", "")
   chromeRoot.append(opener)
   opener.focus()
   await board.open()
@@ -1369,7 +1369,7 @@ await check("collapsing the editor keeps canvas view and re-lays the frames at f
 await check("Escape closes from a focused chrome button, but not from a menu", async () => {
   await board.open()
   const button = window.document.createElement("button")
-  button.setAttribute("data-designlayer", "")
+  button.setAttribute("data-dezzi", "")
   chromeRoot.append(button)
   const menu = window.document.createElement("div")
   menu.setAttribute("role", "menu")
@@ -1437,7 +1437,7 @@ await check("no editor surface travels with the page in the view transition", ()
   const css = editor.boardCss
   assert.match(
     css,
-    /html\.de-vt body > \[data-designlayer\]:not\(\.de-root\):not\(\.de-board\):not\(\.de-top-layer\),\s*html\.de-vt \.de-top-layer > \[data-designlayer\]:not\(\.de-root\):not\(\.de-board\) \{\s*view-transition-name: match-element;\s*view-transition-class: dl-ui;/
+    /html\.de-vt body > \[data-dezzi\]:not\(\.de-root\):not\(\.de-board\):not\(\.de-top-layer\),\s*html\.de-vt \.de-top-layer > \[data-dezzi\]:not\(\.de-root\):not\(\.de-board\) \{\s*view-transition-name: match-element;\s*view-transition-class: dl-ui;/
   )
   assert.match(css, /::view-transition-old\(\*\.dl-ui\) \{ display: none; \}/)
   assert.match(css, /::view-transition-group\(\*\.dl-ui\) \{ animation: none; \}/)
@@ -1455,7 +1455,7 @@ await check("view transition open: chrome captured apart, old root flies into th
     calls += 1
     seen = {
       classes: html.className,
-      css: window.document.getElementById("designlayer-board-vt-style")?.textContent ?? "",
+      css: window.document.getElementById("dezzi-board-vt-style")?.textContent ?? "",
       stateBefore: root.dataset.state,
     }
     const done = Promise.resolve().then(update)
@@ -1480,16 +1480,16 @@ await check("view transition open: chrome captured apart, old root flies into th
   assert.equal(root.dataset.state, "open")
   assert.equal(editor.getState().canvasView, true)
   assert.ok(!/\bde-vt-enter\b/.test(html.className), "the entrance's class removed after finished")
-  assert.equal(window.document.getElementById("designlayer-board-vt-style"), null)
+  assert.equal(window.document.getElementById("dezzi-board-vt-style"), null)
   // The exit's names wait in place while the board is open (`armExitNames`).
   assert.match(html.className, /\bde-vt\b/)
-  assert.ok(window.document.getElementById("designlayer-board-vt-names"))
+  assert.ok(window.document.getElementById("dezzi-board-vt-names"))
 })
 
 await check("view transition close: board grows into the page, live underneath", async () => {
   let seen = null
   window.document.startViewTransition = (update) => {
-    seen = { css: window.document.getElementById("designlayer-board-vt-style")?.textContent ?? "", classes: html.className }
+    seen = { css: window.document.getElementById("dezzi-board-vt-style")?.textContent ?? "", classes: html.className }
     const done = Promise.resolve().then(update)
     return { updateCallbackDone: done, ready: done, finished: done.then(() => undefined), skipTransition() {} }
   }
@@ -1597,7 +1597,7 @@ await check("12 routes through the board: never more than 8 frames alive", async
   assert.match(waiting.textContent, /Zoom in to load/, "a frame past the budget claims to be loading")
   // Rows this far out are closer together on screen than a two-line label is tall.
   assert.ok(root.hasAttribute("data-compact-labels"), "labels keep their second line over the row above")
-  assert.match($("#designlayer-board-style").textContent, /\.de-board\[data-compact-labels\] \.de-board-label-meta \{ display: none; \}/)
+  assert.match($("#dezzi-board-style").textContent, /\.de-board\[data-compact-labels\] \.de-board-label-meta \{ display: none; \}/)
   window.document.body.dispatchEvent(
     new window.KeyboardEvent("keydown", { key: ")", code: "Digit0", shiftKey: true, bubbles: true, cancelable: true })
   )
@@ -1683,7 +1683,7 @@ await check("the board covers the rulers' strip and keeps its padding box at the
 await check("destroy removes the board, its styles and its commands", () => {
   board.destroy()
   assert.equal($(".de-board"), null)
-  assert.equal($("#designlayer-board-style"), null)
+  assert.equal($("#dezzi-board-style"), null)
   assert.equal(editor.hasCommand("view.canvas"), false)
 })
 

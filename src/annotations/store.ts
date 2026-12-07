@@ -38,7 +38,7 @@ import {
  * come back to find one list holding both. The app half arrived later with the
  * chooser, and `core/app-scope.ts` is where that argument is written down.
  */
-const STORAGE_PREFIX = "designlayer.annotations."
+const STORAGE_PREFIX = "dezzi.annotations."
 
 /**
  * Deliberately NOT app-scoped, unlike the notes.
@@ -54,7 +54,7 @@ const STORAGE_PREFIX = "designlayer.annotations."
  * all, and it already does not — `load()` refuses it on read, whichever key it
  * arrived under.
  */
-const SETTINGS_KEY = "designlayer.annotation-settings"
+const SETTINGS_KEY = "dezzi.annotation-settings"
 
 /**
  * Notes older than this are dropped on read.
@@ -97,7 +97,7 @@ function announce(): void {
       listener()
     } catch (error) {
       // One panel failing to repaint must not stop the canvas repainting.
-      console.warn("[designlayer] annotation listener failed", error)
+      console.warn("[dezzi] annotation listener failed", error)
     }
   }
 }
@@ -107,7 +107,7 @@ function announceSettings(): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] annotation settings listener failed", error)
+      console.warn("[dezzi] annotation settings listener failed", error)
     }
   }
 }
@@ -138,8 +138,8 @@ function storageKey(): string {
  * two pages never mix. `EDITS_LAST_KEY` names the page that unloaded last,
  * which is what tells a reload (the same page again) from a navigation.
  */
-const EDITS_SESSION_PREFIX = "designlayer.edits."
-const EDITS_LAST_KEY = "designlayer.edits.last"
+const EDITS_SESSION_PREFIX = "dezzi.edits."
+const EDITS_LAST_KEY = "dezzi.edits.last"
 
 export function editsSessionKey(): string {
   const key = appScopedKey(EDITS_SESSION_PREFIX)
@@ -712,7 +712,7 @@ export function setMarkerLayer(next: MarkerLayer): void {
     try {
       listener()
     } catch (error) {
-      console.warn("[designlayer] marker layer listener failed", error)
+      console.warn("[dezzi] marker layer listener failed", error)
     }
   }
   // The note pins listen on the settings channel and know nothing about this

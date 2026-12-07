@@ -1,13 +1,13 @@
 /**
  * Where a project's own design system is, when nobody has said.
  *
- * The host catalog used to be entirely declarative: no `designlayer.config.mjs`
+ * The host catalog used to be entirely declarative: no `dezzi.config.mjs`
  * naming a manifest, an adapter or a `cssSources` entry meant no tokens at all,
  * and every token picker in the inspector suppressed itself. That is the wrong
  * answer for the commonest project this tool is ever pointed at — a stock
  * Next + Tailwind + shadcn app whose entire palette is twenty-two custom
  * properties in `app/globals.css`, sitting in a file the editor could read the
- * whole time and was never told to look at. A designer running `npx designlayer`
+ * whole time and was never told to look at. A designer running `npx dezzi`
  * against somebody else's prototype has no config file and is not going to write
  * one, so "declare it" is not a workaround, it is the feature not existing.
  *

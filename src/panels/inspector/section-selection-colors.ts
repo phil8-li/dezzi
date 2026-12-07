@@ -123,7 +123,7 @@ function paintsOf(element: LayerElement): Array<[string, string]> {
 
 /** A chrome ROOT (the attribute itself), unlike `core/dom.ts`'s `isChrome`, which asks about ancestors too. */
 function isChromeRoot(element: Element): boolean {
-  return element.hasAttribute("data-designlayer")
+  return element.hasAttribute("data-dezzi")
 }
 
 /**

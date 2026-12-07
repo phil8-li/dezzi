@@ -180,10 +180,10 @@ export function dropScoped(key: string): void {
  * is rewritten on every menu open; copying it would be traffic with no reader.
  */
 const SYNCED_PREFIXES = [
-  "designlayer.annotations.",
-  "designlayer.annotation-settings",
+  "dezzi.annotations.",
+  "dezzi.annotation-settings",
   // The accent color (`core/accent.ts`): chosen once on the start screen, worn by every editor.
-  "designlayer.appearance",
+  "dezzi.appearance",
 ]
 
 /**
@@ -192,7 +192,7 @@ const SYNCED_PREFIXES = [
  * was removed, and goes up as a tombstone. Not itself copied: it describes this
  * origin's copy and nothing else.
  */
-const META_KEY = "designlayer.storage-meta"
+const META_KEY = "dezzi.storage-meta"
 // Removals are remembered so they can win a merge, and dropped oldest first
 // past this many, after which a stale copy elsewhere could bring one back.
 const MAX_TOMBSTONES = 500
@@ -548,7 +548,7 @@ export function adoptFormerScopes(formerKeys: string[], key: string): void {
  * written (`adoptFormerScopes`). Not a synced key: it describes this origin's
  * localStorage, and another origin learns the same from the machine copy.
  */
-const ADOPTED_KEY = "designlayer.adopted"
+const ADOPTED_KEY = "dezzi.adopted"
 
 function readAdopted(): Record<string, number> {
   try {

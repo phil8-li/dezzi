@@ -244,7 +244,7 @@ const STATES = [
       "without naming anything to do about it.",
     apps: [],
     stopped:
-      "The editor for host-app stopped with code 1. Its output is in the terminal running designlayer. Pick an app below to try again.",
+      "The editor for host-app stopped with code 1. Its output is in the terminal running dezzi. Pick an app below to try again.",
     drive: "",
   },
 ]
@@ -493,7 +493,7 @@ function buildPage(panels, meta) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>designlayer — the start screen, before and after</title>
+<title>dezzi — the start screen, before and after</title>
 <style>
   :root { color-scheme: dark; --ink: #f2f2f2; --dim: rgba(255,255,255,0.62); --line: rgba(255,255,255,0.14); }
   * { box-sizing: border-box; }

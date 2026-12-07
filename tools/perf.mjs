@@ -13,7 +13,7 @@
  *
  * What it stands up, all torn down on exit (the board-e2e pattern):
  *   1. a throwaway Vite + React + Tailwind v4 host in os.tmpdir(), node_modules
- *      borrowed by symlink from DESIGNLAYER_E2E_DEPS — four routes, and a home page of
+ *      borrowed by symlink from DEZZI_E2E_DEPS — four routes, and a home page of
  *      `--cards` cards (default 300, ~3000 host nodes) so per-node costs show;
  *   2. Vite on a free port;
  *   3. `cli.mjs` on free proxy / ws / MCP / start-screen ports, so no running
@@ -37,9 +37,9 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const OUT_DIR = path.join(ROOT, ".harness", "perf")
-// A Vite + React node_modules to borrow, named by DESIGNLAYER_E2E_DEPS.
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+// A Vite + React node_modules to borrow, named by DEZZI_E2E_DEPS.
+const DEPS = process.env.DEZZI_E2E_DEPS
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 
 const args = process.argv.slice(2)
 const flag = (name) => args.includes(name)
@@ -218,7 +218,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
 }
 `)
@@ -413,7 +413,7 @@ function pageProbe(readyLine) {
           if (strip(r.oldValue) === strip(now)) continue
         } else if (r.oldValue === now) continue
       }
-      if (target?.closest?.("[data-designlayer]")) {
+      if (target?.closest?.("[data-dezzi]")) {
         window.__perf.mutations.push(now)
         window.__perf.causes.push(window.__perf.inputs.length - 1)
         if (window.__perf.timeline) {
@@ -505,7 +505,7 @@ async function main() {
     app: await freePort(), proxy: await freePort(), ws: await freePort(),
     mcp: await freePort(), screen: await freePort(),
   }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-perf-"))
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-perf-"))
   tmpDirs.push(tmpDir)
   writeHost(tmpDir, ports)
   console.log(`host ${tmpDir}\nports ${JSON.stringify(ports)}`)
@@ -523,7 +523,7 @@ async function main() {
   }
 
   const cliArgs = [path.join(ROOT, "cli.mjs"), String(ports.app),
-    "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+    "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
     "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"]
   const proxyUrl = `http://127.0.0.1:${ports.proxy}/`
 
@@ -533,14 +533,14 @@ async function main() {
     // Ready is the proxy answering a route of its own — the editor's startup,
     // and nothing of the host's. The first page through it adds the host's
     // own response, and is recorded beside it.
-    const ownRoute = new URL("/__designlayer/mcp/status", proxyUrl).href
+    const ownRoute = new URL("/__dezzi/mcp/status", proxyUrl).href
     const launches = []
     const firstPages = []
     for (let i = 0; i < Math.max(RUNS, 3); i++) {
       cli = run(process.execPath, cliArgs, { cwd: tmpDir })
       const t = performance.now()
-      launches.push(await waitHttp(ownRoute, cli, "designlayer proxy", 60000, 2))
-      await waitHttp(proxyUrl, cli, "designlayer proxy", 60000, 2)
+      launches.push(await waitHttp(ownRoute, cli, "dezzi proxy", 60000, 2))
+      await waitHttp(proxyUrl, cli, "dezzi proxy", 60000, 2)
       firstPages.push(performance.now() - t)
       if (i < Math.max(RUNS, 3) - 1) { await stop(cli); children.splice(children.indexOf(cli), 1) }
     }
@@ -550,7 +550,7 @@ async function main() {
     record("launch.overNode", launches.map((v) => v - floor))
   } else {
     cli = run(process.execPath, cliArgs, { cwd: tmpDir })
-    await waitHttp(proxyUrl, cli, "designlayer proxy")
+    await waitHttp(proxyUrl, cli, "dezzi proxy")
   }
 
   if (explore) return exploreChrome(proxyUrl, ports)
@@ -617,7 +617,7 @@ async function measureOverlay(proxyUrl) {
 async function measureApi(tmpDir, ports) {
   console.log("\napi routes")
   const base = `http://127.0.0.1:${ports.proxy}`
-  const endpoint = JSON.parse(fs.readFileSync(path.join(tmpDir, ".local", "designlayer", "endpoint.json"), "utf8"))
+  const endpoint = JSON.parse(fs.readFileSync(path.join(tmpDir, ".local", "dezzi", "endpoint.json"), "utf8"))
   const prefix = endpoint.apiPrefix
   const routes = [
     ["api.libraries", `${prefix}/libraries`],
@@ -1229,7 +1229,7 @@ async function interactionFlows(page, cdp) {
        * that file is the editor's whole handoff path (Changes tab, POST
        * /agent, brief, file), and the toast that follows is timed by `toast`.
        */
-      const requests = path.join(HOST_DIR, ".local", "designlayer", "requests")
+      const requests = path.join(HOST_DIR, ".local", "dezzi", "requests")
       const count = () => (fs.existsSync(requests) ? fs.readdirSync(requests).length : 0)
       const written = []
       const settled = []
@@ -1495,7 +1495,7 @@ async function closeBoard(page, phase = 0) {
  * was here" per page load, and every page this run opens has to see one.
  */
 async function attachAgent(proxyUrl) {
-  const statusUrl = new URL("/__designlayer/mcp/status", proxyUrl).href
+  const statusUrl = new URL("/__dezzi/mcp/status", proxyUrl).href
   const until = performance.now() + 15000
   while (performance.now() < until) {
     const status = await fetch(statusUrl).then((r) => r.json()).catch(() => null)
@@ -1535,7 +1535,7 @@ async function toastAfterSend(page, size) {
   await sleep(300)
   await page.evaluate(() => {
     window.__perf.toast = null
-    const host = () => document.getElementById("designlayer-toaster")?.shadowRoot ?? null
+    const host = () => document.getElementById("dezzi-toaster")?.shadowRoot ?? null
     const seen = new Set(host()?.querySelectorAll("[data-sonner-toast]") ?? [])
     const look = () => {
       const root = host()
@@ -1647,7 +1647,7 @@ async function exploreChrome(proxyUrl) {
     const walk = (node, depth) => {
       if (depth > 14) return
       for (const child of node.children) {
-        if (!child.closest("[data-designlayer]") && !child.querySelector?.("[data-designlayer]")) continue
+        if (!child.closest("[data-dezzi]") && !child.querySelector?.("[data-dezzi]")) continue
         if (child.tagName === "svg") continue
         const attrs = [...child.attributes]
           .filter((a) => /^(class|aria-label|data-de-[a-z-]+|role|data-state|title)$/.test(a.name))

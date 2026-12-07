@@ -16,7 +16,7 @@
  * So this suite does not name those two. It boots the chrome the way
  * `src/index.ts` does — shell, bar and both panels, in the shell's own slots —
  * hides it, and sweeps every node the editor built (`el()` stamps
- * `data-designlayer` on all of them). A part added later outside its surface
+ * `data-dezzi` on all of them). A part added later outside its surface
  * fails here without anyone having to know it exists.
  *
  * jsdom lays nothing out, so "takes the pointer" is read the way the browser
@@ -108,8 +108,8 @@ window.fetch = serve
  * hangs off `document.body` like the colour popover and has to go with the
  * editor too. `config.ts` reads this once, at module load.
  */
-globalThis.__DESIGNLAYER_CONFIG__ = {
-  apiBase: "/__designlayer",
+globalThis.__DEZZI_CONFIG__ = {
+  apiBase: "/__dezzi",
   host: { framework: "react", tailwind: false },
   designSystem: {
     name: "Fixture System", trackingUnit: "em", colors: [], radii: [], textStyles: [], uiTextStyles: [],
@@ -171,7 +171,7 @@ editor.installToolbar(context)
 editor.installLeftPanel(context)
 editor.installInspector(context)
 // One guide on the page, so the rulers' corner is a Tab stop to sweep.
-window.localStorage.setItem("designlayer:guides:/", '[{"axis":"y","at":100}]')
+window.localStorage.setItem("dezzi:guides:/", '[{"axis":"y","at":100}]')
 editor.installRulers(context)
 editor.installShortcuts(context)
 
@@ -205,7 +205,7 @@ const inherited = (node, property, initial) => {
   return initial
 }
 
-const ours = (node) => node.closest("[data-designlayer]") !== null && !node.closest(LAUNCHER)
+const ours = (node) => node.closest("[data-dezzi]") !== null && !node.closest(LAUNCHER)
 
 const FOCUSABLE =
   'a[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable=""], [contenteditable="true"]'

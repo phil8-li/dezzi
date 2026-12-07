@@ -60,7 +60,7 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
     try {
       response = await fetch(new URL(pathname, hubUrl), {
         method,
-        headers: { "content-type": "application/json", "x-designlayer-token": token },
+        headers: { "content-type": "application/json", "x-dezzi-token": token },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       })

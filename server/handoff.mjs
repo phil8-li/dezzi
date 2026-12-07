@@ -143,7 +143,7 @@ export const MAX_ACTIVITY = 120
 export const MAX_ACTIVITY_FILES = 50
 
 /*
- * What an agent DesignLayer did not start says it is doing (`update_change`):
+ * What an agent Dezzi did not start says it is doing (`update_change`):
  * the same two facts a run reports (`activity`, `files`), so the page reads
  * one vocabulary whoever does the work. Null until the agent has said
  * anything. A run's own change carries `run` instead, and the page prefers it.

@@ -8,8 +8,8 @@ import net from "node:net"
 import { spawn, spawnSync } from "node:child_process"
 
 import { PACKAGE_DIR } from "./host.mjs"
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-cli-"))
-const installedBin = path.join(fixture, "designlayer")
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-cli-"))
+const installedBin = path.join(fixture, "dezzi")
 
 try {
   fs.symlinkSync(path.join(PACKAGE_DIR, "cli.mjs"), installedBin)
@@ -19,7 +19,7 @@ try {
     encoding: "utf8",
   })
   assert.equal(help.status, 0, help.stderr)
-  assert.match(help.stdout, /^Usage: designlayer/m)
+  assert.match(help.stdout, /^Usage: dezzi/m)
 
   const printed = spawnSync(installedBin, ["--print-config"], {
     cwd: fixture,
@@ -32,7 +32,7 @@ try {
   assert.deepEqual(config.chrome.trustedSelectors, [])
 
   /*
-   * A bare `designlayer` with no config anywhere above it serves the chooser
+   * A bare `dezzi` with no config anywhere above it serves the chooser
    * without loading one, and one with a config still reads it first: a config
    * that names the app's port skips the chooser, and one that is broken stops
    * the command, exactly as before the start screen stopped loading defaults.
@@ -59,7 +59,7 @@ try {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
     }
-    assert.match(page ?? "", /<title>Open an app · designlayer<\/title>/)
+    assert.match(page ?? "", /<title>Open an app · dezzi<\/title>/)
   } finally {
     screen.kill()
   }
@@ -67,7 +67,7 @@ try {
   const configured = path.join(fixture, "configured")
   fs.mkdirSync(configured)
   const appPort = await freePort()
-  fs.writeFileSync(path.join(configured, "designlayer.config.mjs"), `export default { app: { port: ${appPort} } }\n`)
+  fs.writeFileSync(path.join(configured, "dezzi.config.mjs"), `export default { app: { port: ${appPort} } }\n`)
   const skipped = spawnSync(process.execPath, [path.join(PACKAGE_DIR, "cli.mjs"), "--no-open"], {
     cwd: configured,
     encoding: "utf8",
@@ -78,7 +78,7 @@ try {
 
   const broken = path.join(fixture, "broken")
   fs.mkdirSync(broken)
-  fs.writeFileSync(path.join(broken, "designlayer.config.mjs"), "export default { designSystem: 1 }\n")
+  fs.writeFileSync(path.join(broken, "dezzi.config.mjs"), "export default { designSystem: 1 }\n")
   const refused = spawnSync(process.execPath, [path.join(PACKAGE_DIR, "cli.mjs"), "--no-open"], {
     cwd: broken,
     encoding: "utf8",
@@ -93,13 +93,13 @@ try {
    * is stopped, so no tool reading either is sent to a port nothing serves.
    * Stopped by SIGTERM, it exits 143, which the supervisor reads as "stopped".
    */
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-cli-home-"))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-cli-home-"))
   const project = path.join(fixture, "editor")
   fs.mkdirSync(project)
   fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "editor-fixture", private: true, dependencies: { react: "19.0.0" } }))
   fs.writeFileSync(path.join(project, "vite.config.js"), "export default {}\n")
   // No MCP endpoint: its default port belongs to the person running the suite.
-  fs.writeFileSync(path.join(project, "designlayer.config.mjs"), "export default { ports: { mcp: null } }\n")
+  fs.writeFileSync(path.join(project, "dezzi.config.mjs"), "export default { ports: { mcp: null } }\n")
   // Probes connect and hang up at once, so a reset is routine here.
   const app = net.createServer((socket) => {
     socket.on("error", () => {})
@@ -114,12 +114,12 @@ try {
     })
     if (second) break
   }
-  const endpointFile = path.join(project, ".local", "designlayer", "endpoint.json")
-  const registryEntry = path.join(home, ".local", "state", "designlayer", "editors", `${proxyPort}.json`)
+  const endpointFile = path.join(project, ".local", "dezzi", "endpoint.json")
+  const registryEntry = path.join(home, ".local", "state", "dezzi", "editors", `${proxyPort}.json`)
   const editor = spawn(
     process.execPath,
     [path.join(PACKAGE_DIR, "cli.mjs"), String(appPortForEditor), "--no-open", "--proxy-port", String(proxyPort), "--ws-port", String(proxyPort + 1)],
-    { cwd: project, env: { ...process.env, HOME: home, DESIGNLAYER_NO_UPDATE_CHECK: "1" }, stdio: ["ignore", "pipe", "pipe"] }
+    { cwd: project, env: { ...process.env, HOME: home, DEZZI_NO_UPDATE_CHECK: "1" }, stdio: ["ignore", "pipe", "pipe"] }
   )
   let output = ""
   editor.stdout.on("data", (chunk) => (output += chunk))
@@ -157,10 +157,10 @@ try {
    * socket cut. SIGTERM could not do this (the vendor's handler exits
    * synchronously), so the editor that leaves on the ask gets no signal.
    */
-  const stopHome = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-cli-stop-home-"))
+  const stopHome = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-cli-stop-home-"))
   // The supervisor's screen and its child read state under HOME; never the real one.
   process.env.HOME = stopHome
-  process.env.DESIGNLAYER_NO_UPDATE_CHECK = "1"
+  process.env.DEZZI_NO_UPDATE_CHECK = "1"
   const { runEditors } = await import(new URL("../cli.mjs", import.meta.url).href)
   const { createStartScreen } = await import(new URL("../runtime/start-screen.mjs", import.meta.url).href)
   const stopProject = path.join(fixture, "stopped")
@@ -170,7 +170,7 @@ try {
   // Bound before the ports below are chosen, so it cannot take one of them.
   const stopScreen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {} })
   const mcpPort = await freePort()
-  fs.writeFileSync(path.join(stopProject, "designlayer.config.mjs"), `export default { ports: { mcp: ${mcpPort} } }\n`)
+  fs.writeFileSync(path.join(stopProject, "dezzi.config.mjs"), `export default { ports: { mcp: ${mcpPort} } }\n`)
   const stopApp = net.createServer((socket) => {
     socket.on("error", () => {})
     socket.end("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
@@ -230,8 +230,8 @@ try {
       listening = await mcp({ jsonrpc: "2.0", id: 1, method: "ping" }).then(() => true, () => false)
     }
     assert.ok(listening, `the editor never served MCP on ${mcpPort}:\n${stopOutput}`)
-    const editorFile = path.join(stopProject, ".local", "designlayer", "endpoint.json")
-    const editorEntry = path.join(stopHome, ".local", "state", "designlayer", "editors", `${stopProxy}.json`)
+    const editorFile = path.join(stopProject, ".local", "dezzi", "endpoint.json")
+    const editorEntry = path.join(stopHome, ".local", "state", "dezzi", "editors", `${stopProxy}.json`)
     assert.ok(fs.existsSync(editorEntry), "the editor is not on the registry")
 
     const parked = mcp({

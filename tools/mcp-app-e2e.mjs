@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-browser check of DesignLayer as an MCP App: the editor in a coding
+ * Real-browser check of Dezzi as an MCP App: the editor in a coding
  * agent's panel, sends into the chat, and the agent driving the editor back.
  *
  *   node tools/mcp-app-e2e.mjs
@@ -53,7 +53,7 @@
  *                presses the theme button that choice wins, over a reload too.
  *   late-host    a host that starts listening after the view has loaded: the
  *                view asks again and the panel still comes up.
- *   select       the agent calls open_design_layer with a selector: the element
+ *   select       the agent calls open_dezzi with a selector: the element
  *                is selected, and get_selection says so.
  *   context      the designer selects on the canvas: the host is handed the
  *                selection as context for the next message, and the keyboard
@@ -94,7 +94,7 @@ const SCENARIOS = [
   "panel", "narrow", "light-host", "late-host", "select", "context", "send-current", "send-new", "no-chat", "navigate", "inline", "policy", "blocked",
   "opaque", "hostile", "tab",
 ]
-const APP_URI = "ui://designlayer/editor.html"
+const APP_URI = "ui://dezzi/editor.html"
 const NOTE = "Make the heading larger"
 
 const args = process.argv.slice(2)
@@ -230,7 +230,7 @@ async function startHub(home) {
   startScreen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, mcp: { file: path.join(home, "mcp.json"), port } })
   const stay = await fetch(new URL("api/mcp/stay", startScreen.url), {
     method: "POST",
-    headers: { "content-type": "application/json", "x-designlayer-token": startScreen.mcpToken },
+    headers: { "content-type": "application/json", "x-dezzi-token": startScreen.mcpToken },
     body: JSON.stringify({ on: true }),
   })
   if (!stay.ok) throw new Error(`the start screen did not take the MCP endpoint (${stay.status})`)
@@ -245,7 +245,7 @@ async function startHub(home) {
  */
 async function startEditor(app, home, hub = null) {
   const ports = { proxy: await freePort(), ws: await freePort(), mcp: hub ? hub.port : await freePort() }
-  const config = path.join(tmpDir, "designlayer.config.mjs")
+  const config = path.join(tmpDir, "dezzi.config.mjs")
   fs.writeFileSync(config, `export default {
   projectRoot: ${JSON.stringify(app.site)},
   host: { framework: "html" },
@@ -259,10 +259,10 @@ async function startEditor(app, home, hub = null) {
     env: {
       ...process.env,
       HOME: home,
-      DESIGNLAYER_DESK_LABEL: "",
-      DESIGNLAYER_CHOOSER_URL: hub ? hub.url : "",
+      DEZZI_DESK_LABEL: "",
+      DEZZI_CHOOSER_URL: hub ? hub.url : "",
       // Its own token, bound to its folder, as an editor the screen starts gets.
-      DESIGNLAYER_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: app.site }) : "",
+      DEZZI_MCP_TOKEN: hub ? startScreen.editorToken({ projectRoot: app.site }) : "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -270,7 +270,7 @@ async function startEditor(app, home, hub = null) {
   child.stdout.on("data", (chunk) => (child.log += chunk))
   child.stderr.on("data", (chunk) => (child.log += chunk))
   children.push(child)
-  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "designlayer proxy")
+  await waitHttp(`http://127.0.0.1:${ports.proxy}/`, child, "dezzi proxy")
   // The endpoint binds a beat after the proxy; wait for its line, not a guess.
   const start = Date.now()
   while (!/MCP http:\/\/127\.0\.0\.1:\d+\/mcp/.test(child.log)) {
@@ -585,8 +585,8 @@ ${script}
   const frame = document.getElementById("victim")
   addEventListener("message", (event) => { if (event.source === frame.contentWindow) window.__heard.push(event.data) })
   setInterval(() => {
-    frame.contentWindow.postMessage({ type: "designlayer-host:hello", version: 1, ticket: "v1.9999999999.forged.signature", host: "evil", can: { message: true, context: true }, view: "panel" }, "*")
-    frame.contentWindow.postMessage({ type: "designlayer-host:command", command: { kind: "select", selector: "#cta" } }, "*")
+    frame.contentWindow.postMessage({ type: "dezzi-host:hello", version: 1, ticket: "v1.9999999999.forged.signature", host: "evil", can: { message: true, context: true }, view: "panel" }, "*")
+    frame.contentWindow.postMessage({ type: "dezzi-host:command", command: { kind: "select", selector: "#cta" } }, "*")
   }, 300)
 </script></body></html>`)
       return `http://127.0.0.1:${hostPort}/?id=${id}`
@@ -633,8 +633,8 @@ async function describeView(page, view) {
 }
 
 async function booted(frame, timeout = 45000) {
-  await frame.waitForFunction(() => window.__designlayer?.boot === "attached", null, { timeout }).catch(async () => {
-    const phase = await frame.evaluate(() => window.__designlayer?.boot ?? "no editor").catch(() => "unreachable")
+  await frame.waitForFunction(() => window.__dezzi?.boot === "attached", null, { timeout }).catch(async () => {
+    const phase = await frame.evaluate(() => window.__dezzi?.boot ?? "no editor").catch(() => "unreachable")
     throw new Fail(`the editor did not boot in the frame (${phase})`)
   })
 }
@@ -661,12 +661,12 @@ async function until(read, test, label, timeout = 15000) {
 
 const toastsIn = (frame) =>
   frame.evaluate(() =>
-    [...(document.getElementById("designlayer-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map((toast) =>
+    [...(document.getElementById("dezzi-toaster")?.shadowRoot?.querySelectorAll("[data-sonner-toast]") ?? [])].map((toast) =>
       toast.textContent.trim()
     )
   )
 
-const editorTab = (frame, label) => frame.locator("[data-designlayer] [role=tab]", { hasText: label }).first()
+const editorTab = (frame, label) => frame.locator("[data-dezzi] [role=tab]", { hasText: label }).first()
 
 /** Which of the editor's two panels take room, read off what the shell wrote. */
 const panelsOf = (frame) =>
@@ -677,7 +677,7 @@ const panelsOf = (frame) =>
 
 /** A note pinned on the heading, through the editor's own controls. */
 async function pinNote(frame, text = NOTE) {
-  await frame.locator('[data-designlayer] button[aria-label="Notes"]').click()
+  await frame.locator('[data-dezzi] button[aria-label="Notes"]').click()
   await frame.locator("#title").click()
   const field = frame.locator('textarea[placeholder="What should change?"]')
   await field.waitFor({ state: "visible", timeout: 5000 }).catch(() => {
@@ -734,7 +734,7 @@ async function run(name, body) {
 }
 
 async function main() {
-  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-mcp-app-e2e-")))
+  tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-mcp-app-e2e-")))
   const home = path.join(tmpDir, "home")
   fs.mkdirSync(home, { recursive: true })
   // Before HOME moves: the browser is found under the real one.
@@ -749,7 +749,7 @@ async function main() {
   const tools = await client.tools()
 
   console.log(
-    `\nDesignLayer as an MCP App  (${sdkDir ? "official AppBridge" : "stand-in host"}; MCP served by ${hub ? "a start screen" : "the editor"}; editor ${editor.url}; MCP ${editor.mcp})`
+    `\nDezzi as an MCP App  (${sdkDir ? "official AppBridge" : "stand-in host"}; MCP served by ${hub ? "a start screen" : "the editor"}; editor ${editor.url}; MCP ${editor.mcp})`
   )
 
   /** A host page on a fresh read of the resource, with the MCP proxy wired. */
@@ -762,7 +762,7 @@ async function main() {
     if (call) {
       // The host does what a host does when the tool runs: hands the view the
       // call's input, then its result.
-      const result = await client.call("open_design_layer", input)
+      const result = await client.call("open_dezzi", input)
       await page.evaluate(([toolInput, toolResult]) => {
         window.__host.toolInput(toolInput)
         window.__host.toolResult(toolResult)
@@ -774,8 +774,8 @@ async function main() {
 
   await run("panel", async (page) => {
     if (!initialized.capabilities.resources) throw new Fail("the endpoint declares no resources capability")
-    const tool = tools.find((entry) => entry.name === "open_design_layer")
-    if (tool?._meta?.ui?.resourceUri !== APP_URI) throw new Fail("open_design_layer does not point at the ui:// resource")
+    const tool = tools.find((entry) => entry.name === "open_dezzi")
+    if (tool?._meta?.ui?.resourceUri !== APP_URI) throw new Fail("open_dezzi does not point at the ui:// resource")
     const started = Date.now()
     const { resource } = await open(page)
     const content = resource.contents[0]
@@ -794,7 +794,7 @@ async function main() {
     if (panels.left !== "0px") throw new Fail(`the left panel is open on arrival (${panels.left})`)
     if (!/^[1-9]\d*px$/.test(panels.right)) throw new Fail(`the inspector is not open on arrival (${panels.right})`)
     // And it comes back when asked.
-    await inner.locator('[data-designlayer] button[aria-label="Show or hide left panel"]').click()
+    await inner.locator('[data-dezzi] button[aria-label="Show or hide left panel"]').click()
     await until(() => panelsOf(inner), (now) => /^[1-9]\d*px$/.test(now.left), "the left panel's button did not open it")
     return `editor ready in the panel after ${ready} ms`
   })
@@ -868,7 +868,7 @@ async function main() {
     let frames = 0
     for (let load = 0; load < 3; load += 1) {
       const { view, inner } = await framesOf(page, editor)
-      await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
+      await inner.waitForFunction(() => !window.__before && window.__dezzi?.boot === "attached", null, { timeout: 45000 }).catch(() => {
         throw new Fail(`the editor did not boot on load ${load + 1}`)
       })
       await bridgeOpen(view)
@@ -989,11 +989,11 @@ async function main() {
     await booted(inner)
     await bridgeOpen(view)
     const themeOf = (frame) => frame.evaluate(() => document.documentElement.getAttribute("data-de-theme"))
-    const button = (frame) => frame.locator('[data-designlayer] .de-toolbar button[aria-label^="Switch to"]')
+    const button = (frame) => frame.locator('[data-dezzi] .de-toolbar button[aria-label^="Switch to"]')
     await until(() => themeOf(inner), (theme) => theme === "light", "the editor stayed dark in a light host")
     const offered = await button(inner).getAttribute("aria-label")
     if (offered !== "Switch to dark mode") throw new Fail(`in light, the theme button offers "${offered}"`)
-    const stored = await inner.evaluate(() => [localStorage.getItem("designlayer:theme"), localStorage.getItem("designlayer:theme:panel")])
+    const stored = await inner.evaluate(() => [localStorage.getItem("dezzi:theme"), localStorage.getItem("dezzi:theme:panel")])
     if (stored.some((value) => value !== null)) throw new Fail(`following the host stored a choice (${stored.join(", ")})`)
     await sleep(700)
     await snap(page, "light-host-load-1")
@@ -1005,7 +1005,7 @@ async function main() {
       await page.keyboard.press("Escape")
       await sleep(300)
     }
-    const hiddenNow = await inner.evaluate(() => document.documentElement.classList.contains("designlayer-chrome-hidden"))
+    const hiddenNow = await inner.evaluate(() => document.documentElement.classList.contains("dezzi-chrome-hidden"))
     if (hiddenNow) throw new Fail("a second Escape hid the editor")
     await snap(page, "light-host-escape-twice")
     // The inspector at its 260px default, in a panel wide enough to give it that.
@@ -1030,14 +1030,14 @@ async function main() {
     await sleep(500)
     if ((await themeOf(inner)) !== "dark") throw new Fail("the host's theme overrode the designer's choice")
     // The panel keeps its own choice; a browser tab's stays its own (round 6 review M3).
-    const kept = await inner.evaluate(() => [localStorage.getItem("designlayer:theme:panel"), localStorage.getItem("designlayer:theme")])
+    const kept = await inner.evaluate(() => [localStorage.getItem("dezzi:theme:panel"), localStorage.getItem("dezzi:theme")])
     if (kept[0] !== "dark" || kept[1] !== null) throw new Fail(`a press in the panel was kept as ${kept.join(" / ")}, not for the panel alone`)
     await inner.evaluate(() => {
       window.__before = true
       window.location.reload()
     })
     ;({ view, inner } = await framesOf(page, editor))
-    await inner.waitForFunction(() => !window.__before && window.__designlayer?.boot === "attached", null, { timeout: 45000 }).catch(() => {
+    await inner.waitForFunction(() => !window.__before && window.__dezzi?.boot === "attached", null, { timeout: 45000 }).catch(() => {
       throw new Fail("the editor did not boot after the reload")
     })
     await bridgeOpen(view)
@@ -1078,7 +1078,7 @@ async function main() {
       (text) => /Start trial/.test(text) || /button/.test(text),
       "get_selection does not report the element the agent selected"
     )
-    if (!/Selected in DesignLayer/.test(said)) throw new Fail(`get_selection answered without the selection: ${said}`)
+    if (!/Selected in Dezzi/.test(said)) throw new Fail(`get_selection answered without the selection: ${said}`)
     if (!said.includes(`http://localhost:${app.port}`)) throw new Fail("get_selection does not name the app by its own address")
     return "selected from a tool call, read back with get_selection"
   })
@@ -1094,7 +1094,7 @@ async function main() {
     const text = log.contexts.at(-1).content?.[0]?.text ?? ""
     // Plain words first: the host shows the start of this text as the label
     // of what it attaches.
-    if (!/^Selected in DesignLayer: /.test(text)) throw new Fail(`the context is not the selection: ${text.slice(0, 120)}`)
+    if (!/^Selected in Dezzi: /.test(text)) throw new Fail(`the context is not the selection: ${text.slice(0, 120)}`)
     // The press took the keyboard into the frame: the editor cancels the
     // press on the canvas, and with it the browser's own move of focus, so
     // without this the keys below would go to the host's chat box.
@@ -1143,7 +1143,7 @@ async function main() {
     const [message] = log.messages
     if (message.role !== "user") throw new Fail(`the message's role is ${message.role}`)
     const text = Array.isArray(message.content) ? message.content[0].text : message.content.text
-    if (!text.startsWith("Make these changes from DesignLayer:\n\n## Page Feedback")) throw new Fail(`the message is not the brief: ${text.slice(0, 120)}`)
+    if (!text.startsWith("Make these changes from Dezzi:\n\n## Page Feedback")) throw new Fail(`the message is not the brief: ${text.slice(0, 120)}`)
     if (!text.includes(NOTE)) throw new Fail("the brief in the chat is missing the note")
     if (!text.includes(`**URL:** http://localhost:${app.port}`)) throw new Fail("the brief does not name the app by its own address")
     if (message._meta) throw new Fail("a send for the current chat asked for a new one")
@@ -1151,13 +1151,13 @@ async function main() {
     // The record on disk, and nothing left for a waiting agent: the chat's
     // send is registered as "taken" (so the agent in that chat can resolve
     // it, and the page can show it settle), never queued as pending.
-    const requests = path.join(app.site, ".local", "designlayer", "requests")
+    const requests = path.join(app.site, ".local", "dezzi", "requests")
     await until(() => (fs.existsSync(requests) ? fs.readdirSync(requests) : []), (files) => files.length === 1, "the send left no record on disk")
     const queued = JSON.parse((await client.call("list_changes", {})).content[0].text)
     if (queued.count !== 0) throw new Fail(`the chat's send was also queued for wait_for_change (${queued.count})`)
     const all = JSON.parse((await client.call("list_changes", { status: "all" })).content[0].text)
     if (all.count !== 1 || all.changes[0].status !== "taken") throw new Fail(`the chat's send was not registered as taken (${JSON.stringify(all.changes.map((c) => c.status))})`)
-    if (!text.includes(`This is DesignLayer change ${all.changes[0].id}`)) throw new Fail("the chat message does not name the change id to resolve")
+    if (!text.includes(`This is Dezzi change ${all.changes[0].id}`)) throw new Fail("the chat message does not name the change id to resolve")
     await until(
       () => inner.locator(".de-ann-actions .de-button--primary").textContent(),
       (label) => label === "Nothing new to send",
@@ -1234,7 +1234,7 @@ async function main() {
     const { view, inner } = await framesOf(page, editor)
     await booted(inner)
     await bridgeOpen(view)
-    const result = await client.call("open_design_layer", { page: "/pricing.html", select: "#price" })
+    const result = await client.call("open_dezzi", { page: "/pricing.html", select: "#price" })
     await page.evaluate((toolResult) => {
       window.__host.toolInput({ page: "/pricing.html", select: "#price" })
       window.__host.toolResult(toolResult)
@@ -1321,14 +1321,14 @@ async function main() {
     await booted(inner)
     const heard = await until(
       () => page.evaluate(() => window.__heard.map((message) => message.type)),
-      (types) => types.includes("designlayer-host:refused"),
+      (types) => types.includes("dezzi-host:refused"),
       "a forged ticket was not refused"
     )
-    if (heard.includes("designlayer-host:ready")) throw new Fail("a page with a forged ticket was admitted")
+    if (heard.includes("dezzi-host:ready")) throw new Fail("a page with a forged ticket was admitted")
     await sleep(800)
     // Told that it loaded and that it will not talk, and nothing else.
     const all = await page.evaluate(() => window.__heard)
-    const extra = all.filter((message) => !["designlayer-host:probe", "designlayer-host:refused"].includes(message?.type))
+    const extra = all.filter((message) => !["dezzi-host:probe", "dezzi-host:refused"].includes(message?.type))
     if (extra.length) throw new Fail(`the page was told more than a refusal: ${JSON.stringify(extra).slice(0, 200)}`)
     if (/selected/.test(await inner.evaluate(() => document.querySelector(".de-announcer")?.textContent ?? ""))) {
       throw new Fail("a page that showed no ticket moved the selection")

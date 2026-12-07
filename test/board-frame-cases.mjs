@@ -6,7 +6,7 @@
  * it must preserve — the vendor's top-level `var ReactRewrite=` still landing
  * on the global object — only exists in script (not module or function) scope.
  *
- * Usage: node designlayer/test/board-frame-cases.mjs
+ * Usage: node dezzi/test/board-frame-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -54,12 +54,12 @@ function run(window) {
 console.log("\nFrame guard")
 
 check("the constants are the ones the board client sets", () => {
-  assert.equal(BOARD_FRAME_NAME_PREFIX, "designlayer-frame:")
-  assert.equal(BOARD_FRAME_ATTRIBUTE, "data-designlayer-frame")
+  assert.equal(BOARD_FRAME_NAME_PREFIX, "dezzi-frame:")
+  assert.equal(BOARD_FRAME_ATTRIBUTE, "data-dezzi-frame")
 })
 
 check("a frame named with the prefix runs nothing and does not throw", () => {
-  const context = run({ name: "designlayer-frame:/x", frameElement: null })
+  const context = run({ name: "dezzi-frame:/x", frameElement: null })
   assert.equal(context.ran, undefined)
   // `var` hoists out of the skipped block, so the name may exist; it is never
   // assigned, which is what keeps the vendor from booting.
@@ -77,11 +77,11 @@ check("a plain window runs the source and its top-level var becomes a global", (
 })
 
 check("a name that merely contains the prefix is not a board frame", () => {
-  assert.equal(run({ name: "x designlayer-frame:/x", frameElement: null }).ran, true)
+  assert.equal(run({ name: "x dezzi-frame:/x", frameElement: null }).ran, true)
 })
 
 check("a frame element carrying the attribute runs nothing", () => {
-  const frameElement = { hasAttribute: (name) => name === "data-designlayer-frame" }
+  const frameElement = { hasAttribute: (name) => name === "data-dezzi-frame" }
   const context = run({ name: "renamed-by-the-app", frameElement })
   assert.equal(context.ran, undefined)
 })
@@ -120,7 +120,7 @@ check("a frame whose top is on another origin — the Mac app's shell — still 
 
 check("the editor's page in the Mac app runs: its parent and its top are the shell", () => {
   const shell = crossOrigin()
-  assert.equal(run({ name: "designlayer-desk:t1", frameElement: null, parent: shell, top: shell }).ran, true)
+  assert.equal(run({ name: "dezzi-desk:t1", frameElement: null, parent: shell, top: shell }).ran, true)
 })
 
 // In the Mac app the top is the shell for every frame inside the editor too, so
@@ -148,14 +148,14 @@ check("a source ending in a line comment still closes the block", () => {
 
 check("the real vendor overlay and chrome bundle still parse once guarded", () => {
   const overlay = path.join(PACKAGE_DIR, "node_modules", "react-rewrite-cli", "dist", "overlay.js")
-  const chrome = path.join(PACKAGE_DIR, "dist", "designlayer.js")
+  const chrome = path.join(PACKAGE_DIR, "dist", "dezzi.js")
   const pieces = [overlay, chrome].filter((file) => fs.existsSync(file)).map((file) => fs.readFileSync(file, "utf8"))
   assert.ok(pieces.length > 0, "neither served bundle exists to parse")
-  const source = guardBoardFrames(`window.__DESIGNLAYER_CONFIG__={};\n${pieces.join("\n;\n")}`)
+  const source = guardBoardFrames(`window.__DEZZI_CONFIG__={};\n${pieces.join("\n;\n")}`)
   // Compiling is the whole check: a block wrapper that broke the bundle's
   // syntax would fail here, and running it needs a browser.
   new vm.Script(source)
-  const context = vm.createContext({ window: { name: "designlayer-frame:/", frameElement: null } })
+  const context = vm.createContext({ window: { name: "dezzi-frame:/", frameElement: null } })
   vm.runInContext(source, context)
   assert.equal(context.ReactRewrite, undefined)
 })
@@ -301,7 +301,7 @@ check("the loader writes nothing in a board frame or a frame the host made", () 
   response.writeHead(200, { "content-type": "text/html", "content-length": String(body.length) })
   response.end(body)
   const out = sent[1][1]
-  assert.equal(loaderWrites(out, { name: "designlayer-frame:/x", frameElement: null }), "")
+  assert.equal(loaderWrites(out, { name: "dezzi-frame:/x", frameElement: null }), "")
   const app = { location: { href: "http://127.0.0.1:3456/" } }
   assert.equal(loaderWrites(out, { name: "", frameElement: null, parent: app, top: app }), "")
   assert.equal(
@@ -321,7 +321,7 @@ check("the editor's page reloading inside the Mac app gets its tags back, versio
   response.end(body)
   const shell = crossOrigin()
   assert.equal(
-    loaderWrites(sent[1][1], { name: "designlayer-desk:t1", frameElement: null, parent: shell, top: shell }),
+    loaderWrites(sent[1][1], { name: "dezzi-desk:t1", frameElement: null, parent: shell, top: shell }),
     '<script src="/__react-rewrite/overlay.js?v=abc123"></script>\n<script>window.__REACT_REWRITE_WS_PORT__ = 4567;</script>'
   )
 })

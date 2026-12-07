@@ -50,7 +50,7 @@ import type { LayerElement } from "../core/types"
 /** How long the options wait for a pick before they withdraw themselves. */
 export const PROPOSAL_MS = 120_000
 /** Fired on `window` when a bar shows or closes: `detail` is `{ changeId, count }`. */
-export const OPTIONS_EVENT = "designlayer:agent-options"
+export const OPTIONS_EVENT = "dezzi:agent-options"
 const MAX_OPTIONS = 3
 const MAX_NAME = 24
 const MAX_PROPS = 8

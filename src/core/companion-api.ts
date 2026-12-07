@@ -68,7 +68,7 @@ interface CompanionApi {
 
 declare global {
   interface Window {
-    __DESIGNLAYER__?: CompanionApi
+    __DEZZI__?: CompanionApi
   }
 }
 
@@ -91,7 +91,7 @@ export function installCompanionApi(context: EditorContext): void {
     }
   }
 
-  window.__DESIGNLAYER__ = {
+  window.__DEZZI__ = {
     version: 1,
     mode: () => editorMode(),
     setMode,

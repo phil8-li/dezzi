@@ -178,7 +178,7 @@ editor.setState({ layersOpen: false, inspectorOpen: false, chromeHidden: false, 
  * rulers would make the room a frame or more late, and the page would jump.
  */
 const boot = { before: editor.getState().rulers }
-window.localStorage.setItem("designlayer:rulers", "on")
+window.localStorage.setItem("dezzi:rulers", "on")
 const shell = editor.mountShell()
 boot.after = editor.getState().rulers
 boot.top = window.document.documentElement.style.getPropertyValue("--de-top")
@@ -216,7 +216,7 @@ await check("the stored choice is back on the next load, before the host hydrate
 await check("⇧R's command switches them and keeps the choice; on they take 20px from the top and the left", async () => {
   editor.runCommand("view.rulers")
   assert.equal(editor.getState().rulers, false)
-  assert.equal(window.localStorage.getItem("designlayer:rulers"), "off")
+  assert.equal(window.localStorage.getItem("dezzi:rulers"), "off")
   await frames()
   assert.equal(rulers().hidden, true, "the rulers show while off")
   assert.equal(html().getPropertyValue("--de-top"), "0px")
@@ -224,7 +224,7 @@ await check("⇧R's command switches them and keeps the choice; on they take 20p
   const panel = Number.parseFloat(html().getPropertyValue("--de-left"))
   assert.ok(panel > 0, "the left panel holds no room, so the case proves nothing about adding to it")
   editor.runCommand("view.rulers")
-  assert.equal(window.localStorage.getItem("designlayer:rulers"), "on")
+  assert.equal(window.localStorage.getItem("dezzi:rulers"), "on")
   assert.equal(html().getPropertyValue("--de-top"), "20px")
   assert.equal(html().getPropertyValue("--de-left"), `${panel + 20}px`)
   assert.equal(rulers().hidden, false)
@@ -322,7 +322,7 @@ await check("the selection is a band on both rulers, its numbers outside it", as
 
 console.log("\nGuides")
 
-const KEY = "designlayer:guides:/"
+const KEY = "dezzi:guides:/"
 const card = window.document.getElementById("card")
 /** Select the card at page (120, 340), `height` tall, inside insets of 20 on the left and the top. */
 const selectCard = async (height = 80) => {
@@ -517,7 +517,7 @@ await check("a guide scrolled out of the canvas is hidden, and the badge stays i
 
 await check("a hash route keeps its own guides, switched by hashchange alone", async () => {
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
-  window.localStorage.setItem("designlayer:guides:/#/a", '[{"axis":"y","at":50},{"axis":"x","at":60}]')
+  window.localStorage.setItem("dezzi:guides:/#/a", '[{"axis":"y","at":50},{"axis":"x","at":60}]')
   await reread()
   assert.equal(guideLines().length, 1)
   window.location.hash = "#/a"
@@ -527,7 +527,7 @@ await check("a hash route keeps its own guides, switched by hashchange alone", a
   window.history.pushState({}, "", "/")
   scrollTo(0, 0)
   await frames()
-  window.localStorage.removeItem("designlayer:guides:/#/a")
+  window.localStorage.removeItem("dezzi:guides:/#/a")
 })
 
 await check("a guide dropped on another guide's line takes its place, so one removal clears the line", async () => {
@@ -721,8 +721,8 @@ await check("the corner clears on a double-click or a keyboard press, and not on
 await check("guides are kept per page", async () => {
   window.localStorage.removeItem(KEY)
   window.history.pushState({}, "", "/a")
-  window.localStorage.setItem("designlayer:guides:/a", '[{"axis":"y","at":50}]')
-  window.localStorage.setItem("designlayer:guides:/b", "[]")
+  window.localStorage.setItem("dezzi:guides:/a", '[{"axis":"y","at":50}]')
+  window.localStorage.setItem("dezzi:guides:/b", "[]")
   scrollTo(0, 0)
   await frames()
   assert.equal(guideLines().length, 1, "the page's own guides did not load")
@@ -747,8 +747,8 @@ await check("guides are kept per page", async () => {
  */
 await check("after a router's pushState the guides are the new page's: at the next read, and drawn at the notes' page poll", async () => {
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100}]')
-  window.localStorage.setItem("designlayer:guides:/second", '[{"axis":"x","at":60},{"axis":"y","at":300}]')
-  window.localStorage.setItem("designlayer:guides:/third", '[{"axis":"y","at":50}]')
+  window.localStorage.setItem("dezzi:guides:/second", '[{"axis":"x","at":60},{"axis":"y","at":300}]')
+  window.localStorage.setItem("dezzi:guides:/third", '[{"axis":"y","at":50}]')
   await reread()
   // The notes' store has read this page, as it has once the pins painted.
   editor.annotations()
@@ -766,7 +766,7 @@ await check("after a router's pushState the guides are the new page's: at the ne
   window.history.pushState({}, "", "/")
   scrollTo(0, 0)
   await frames()
-  for (const route of ["/second", "/third"]) window.localStorage.removeItem(`designlayer:guides:${route}`)
+  for (const route of ["/second", "/third"]) window.localStorage.removeItem(`dezzi:guides:${route}`)
 })
 
 /*
@@ -774,7 +774,7 @@ await check("after a router's pushState the guides are the new page's: at the ne
  * as "[]" once emptied, every page that ever had a guide kept its key there.
  */
 await check("a page whose last guide goes keeps no key in the app's storage, and one that still has guides keeps its list", async () => {
-  const keys = () => Object.keys(window.localStorage).filter((name) => name.startsWith("designlayer:guides:"))
+  const keys = () => Object.keys(window.localStorage).filter((name) => name.startsWith("dezzi:guides:"))
   for (const name of keys()) window.localStorage.removeItem(name)
   window.localStorage.setItem(KEY, '[{"axis":"y","at":100},{"axis":"y","at":200}]')
   await reread()
@@ -894,7 +894,7 @@ await check("a theme switch repaints the rulers through the palette's fade, then
 await check("the rulers' ink is readable on their ground in both themes", async () => {
   const { parseColor, ratio, over, themeBlock } = await import("../tools/contrast.mjs")
   for (const [name, selector] of [
-    ["dark", ':root,\n[data-designlayer][data-de-theme="dark"]'],
+    ["dark", ':root,\n[data-dezzi][data-de-theme="dark"]'],
     ["light", ':root[data-de-theme="light"]'],
   ]) {
     const palette = themeBlock(editor.shellCss, selector)

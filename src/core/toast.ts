@@ -116,7 +116,7 @@ export interface ToastAction {
   onClick(): void
 }
 
-const HOST_ID = "designlayer-toaster"
+const HOST_ID = "dezzi-toaster"
 
 /**
  * How long a card stays, by what it is.
@@ -297,7 +297,7 @@ function retryUrl(url: string, attempt: number): string {
 declare global {
   interface Window {
     /** Where the launcher serves the React half; set by the overlay script. */
-    __DESIGNLAYER_TOASTER__?: string
+    __DEZZI_TOASTER__?: string
   }
 }
 
@@ -311,7 +311,7 @@ declare global {
  * through the plain `import()`, where a retry simply calls it again.
  */
 function startImport(generation: number, attempt: number): void {
-  const url = window.__DESIGNLAYER_TOASTER__
+  const url = window.__DEZZI_TOASTER__
   const loading: Promise<View> = url ? import(retryUrl(url, attempt)) : import("./toaster-view")
   loading.then(
     (view) => transition({ type: "imported", generation, view }),
@@ -384,7 +384,7 @@ function transition(event: ToasterEvent): void {
     }
     case "importFailed": {
       const attempts = current.attempts + 1
-      console.warn(`[designlayer] toaster failed to load (attempt ${attempts})`, event.error)
+      console.warn(`[dezzi] toaster failed to load (attempt ${attempts})`, event.error)
       const delay = RETRY_DELAY_MS[attempts - 1]
       if (delay !== undefined) {
         toaster = { ...current, attempts }

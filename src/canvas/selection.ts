@@ -679,13 +679,13 @@ export function installSelectionFrame(context: EditorContext): void {
       : []
     wake()
   }
-  window.addEventListener("designlayer:highlight-elements", onHighlight)
+  window.addEventListener("dezzi:highlight-elements", onHighlight)
   schedule()
   window.addEventListener("beforeunload", () => {
     destroyed = true
     unsubscribe()
     watch.disarm()
-    window.removeEventListener("designlayer:highlight-elements", onHighlight)
+    window.removeEventListener("dezzi:highlight-elements", onHighlight)
     if (frame) cancelAnimationFrame(frame)
     if (restTimer) clearTimeout(restTimer)
   })

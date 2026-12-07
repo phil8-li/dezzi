@@ -1,7 +1,7 @@
 /**
  * The start screen's HTTP server, and the handoff back to cli.mjs.
  *
- * Until now the only way in was `designlayer --dev 3000`, so the port, the
+ * Until now the only way in was `dezzi --dev 3000`, so the port, the
  * project root and the dev script all had to be known before anything was on
  * screen. This server is the other order: bind on loopback first, let the page
  * ask what is running and what is on disk, and hand each validated choice to
@@ -88,7 +88,7 @@ const LOOPBACK = "127.0.0.1"
  * to switch apps, so it has to be one they can guess: 3455 sits directly under
  * the proxy's 3456 and the edit socket's 3457.
  *
- * Preferred, not required. Something else on 3455 — a second designlayer, or
+ * Preferred, not required. Something else on 3455 — a second dezzi, or
  * an unrelated server — is no reason to refuse to start, so the OS picks
  * instead and the banner says where it landed.
  */
@@ -96,7 +96,7 @@ export const PREFERRED_START_SCREEN_PORT = 3455
 // The only body this server accepts is three short strings.
 const MAX_BODY_BYTES = 16 * 1024
 /*
- * A brief carried to the hub (a queued send, or a run DesignLayer starts) is
+ * A brief carried to the hub (a queued send, or a run Dezzi starts) is
  * the whole Changes tab in markdown, and a forensic one runs past 16 KB. The
  * editor's own route takes 1 MB; the hub takes the same for the routes an
  * editor relays a brief through (`/api/mcp/push`, `/api/agent/start`), and
@@ -315,7 +315,7 @@ export async function createStartScreen({
    * editor's token acts on, null for the screen's own.
    */
   function hubFor(req) {
-    const scope = mcpHub?.resolveToken(req.headers["x-designlayer-token"]) ?? null
+    const scope = mcpHub?.resolveToken(req.headers["x-dezzi-token"]) ?? null
     if (!scope) throw badRequest("Only an editor this start screen started can use its MCP endpoint.", 403)
     return { hub: mcpHub, scope }
   }
@@ -413,7 +413,7 @@ export async function createStartScreen({
   }
 
   /*
-   * The dev servers DesignLayer started for this app whose editor is dead
+   * The dev servers Dezzi started for this app whose editor is dead
    * (runtime/editor-registry.mjs keeps their records), stopped on Stop and
    * Archive. Only a recorded group, and only while the record still matches
    * it (`stopOrphanDevServer`): a dev server the designer started has no
@@ -429,12 +429,12 @@ export async function createStartScreen({
         if (orphan.appPort !== appPort || realFolder(orphan.projectRoot) !== root) continue
         if (stopOrphanDevServer(orphan)) {
           stopped = true
-          log(`[designlayer] stopped the dev server DesignLayer started for ${appName({ projectRoot })} (its editor had died)`)
+          log(`[dezzi] stopped the dev server Dezzi started for ${appName({ projectRoot })} (its editor had died)`)
         }
         forgetOrphanDevServer(orphan.pgid)
       }
     } catch (error) {
-      log(`[designlayer] could not check for a dev server left running (${error.message})`)
+      log(`[dezzi] could not check for a dev server left running (${error.message})`)
     }
     return stopped
   }
@@ -784,7 +784,7 @@ export async function createStartScreen({
     })
     latest = id
     liveCountChanged()
-    log(`[designlayer] editing ${appUrl}${appPath} from ${projectRoot}`)
+    log(`[dezzi] editing ${appUrl}${appPath} from ${projectRoot}`)
     choices.push(choice)
     return { ok: true, id, existing: false, replaced: choice.replaces, url: null }
   }
@@ -800,7 +800,7 @@ export async function createStartScreen({
     const entered = status.state === "updated" && updaterWas !== "updated"
     updaterWas = status.state
     if (!entered || !onRestart) return
-    log("[designlayer] restarting to run the update")
+    log("[dezzi] restarting to run the update")
     clearTimeout(restartTimer)
     restartTimer = setTimeout(() => {
       Promise.resolve()
@@ -962,7 +962,7 @@ export async function createStartScreen({
       const record = records.get(id)
       if (!record || !isLive(record)) throw badRequest("No editor with that id is running.", 404)
       transition(id, "stop", { reason: `The editor for ${appName(record)} was stopped. Choose an app to start again.` })
-      log(`[designlayer] stopping the editor for ${appName(record)}`)
+      log(`[dezzi] stopping the editor for ${appName(record)}`)
       stops.push({ id })
       sendJson(res, 200, { ok: true })
     },
@@ -991,10 +991,10 @@ export async function createStartScreen({
       if (live) {
         editor = { url: live.appUrl + (live.path ?? ""), projectRoot: live.projectRoot }
         transition(live.id, "stop", { reason: `The editor for ${appName(live)} was stopped because the app was archived.` })
-        log(`[designlayer] archived ${name} and stopped its editor`)
+        log(`[dezzi] archived ${name} and stopped its editor`)
         stops.push({ id: live.id })
       } else {
-        log(`[designlayer] archived ${name}`)
+        log(`[dezzi] archived ${name}`)
         stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort)
         // A scan from before the stop would still list the server just stopped.
         if (stoppedOrphan) lastScan = null
@@ -1036,7 +1036,7 @@ export async function createStartScreen({
       const record = restorePrototype(key)
       if (!record) throw unknownKey()
       const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
-      log(`[designlayer] restored ${name}`)
+      log(`[dezzi] restored ${name}`)
       const reopen = body.reopen && typeof body.reopen === "object" ? body.reopen : null
       let started = null
       if (reopen && typeof reopen.url === "string" && typeof reopen.projectRoot === "string") {
@@ -1052,7 +1052,7 @@ export async function createStartScreen({
       sendJson(res, 200, { ok: true, key, name, started })
     },
     /*
-     * The page's Agents section: which local agents DesignLayer may start,
+     * The page's Agents section: which local agents Dezzi may start,
      * and Connect (a check that starts the agent, waits for its answer and
      * stops it) or Disconnect. The page's own, so no token: loopback and a
      * JSON body guard it like Start and Stop, and the body names a catalog
@@ -1091,7 +1091,7 @@ export async function createStartScreen({
       const body = (await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}
       sendJson(res, 200, await hub.stay(body.on === true, Array.isArray(body.pending) ? body.pending : [], scope))
     },
-    // Agent runs DesignLayer starts itself, held here for every editor this
+    // Agent runs Dezzi starts itself, held here for every editor this
     // screen started (runtime/agent-service.mjs through runtime/mcp-hub.mjs).
     // Each names the editor's project root; ids are in the query or the body.
     "GET /api/agent/agents": async (req, res, url) => sendJson(res, ...(await agentRoute(req, "agents", () => Object.fromEntries(url.searchParams)))),
@@ -1209,7 +1209,7 @@ export async function createStartScreen({
       try {
         return mcpHub.mintEditorToken(choice.projectRoot, { editor: choice.id ?? null })
       } catch (error) {
-        log(`[designlayer] no MCP token for ${choice.projectRoot} (${error.message})`)
+        log(`[dezzi] no MCP token for ${choice.projectRoot} (${error.message})`)
         return null
       }
     },
@@ -1252,7 +1252,7 @@ export async function createStartScreen({
         try {
           startChoice(entry)
         } catch (error) {
-          log(`[designlayer] could not reopen ${entry.url} after the restart: ${error.message}`)
+          log(`[dezzi] could not reopen ${entry.url} after the restart: ${error.message}`)
         }
       }
     },

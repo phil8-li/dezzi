@@ -2,7 +2,7 @@
  * "What the agent sees" in docs/agent-handoff.md, held to the code.
  *
  * The section lists every field a change carries and every label a brief
- * uses, so someone wiring an agent to DesignLayer can read one list instead
+ * uses, so someone wiring an agent to Dezzi can read one list instead
  * of the server. A list like that is right the day it is written and wrong
  * the day a field is added, unless something compares it. This suite reads
  * the fields from a real `wait_for_change` answer (not from source text) and
@@ -149,7 +149,7 @@ await check("a label only get_selection's brief writes is documented as get_sele
   }
 })
 
-await check("the documented launch statuses equal what open_design_layer reports", () => {
+await check("the documented launch statuses equal what open_dezzi reports", () => {
   const start = DOC.indexOf("Its `launch` is")
   assert.ok(start >= 0, "docs/agent-handoff.md does not describe launch")
   const table = DOC.slice(start).split("\n\n")[1] ?? ""

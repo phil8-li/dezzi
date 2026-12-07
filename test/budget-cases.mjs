@@ -217,8 +217,8 @@ await check("the real bundle record exists", () => {
 })
 
 await check("the bundle check fails when the editor script is 4% over its record", () => {
-  if (!fs.existsSync(path.join(ROOT, "dist/designlayer.js"))) {
-    console.log("       skipped: dist/designlayer.js is not built")
+  if (!fs.existsSync(path.join(ROOT, "dist/dezzi.js"))) {
+    console.log("       skipped: dist/dezzi.js is not built")
     return
   }
   const motion = JSON.parse(read("tools/motion-budget.json"))

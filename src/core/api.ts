@@ -1,5 +1,5 @@
 /**
- * One JSON request to a designlayer route, and what a refusal becomes.
+ * One JSON request to a dezzi route, and what a refusal becomes.
  *
  * The lint board and the library store each kept this transport word for word:
  * `accept: application/json` always, `content-type` only when there is a body,

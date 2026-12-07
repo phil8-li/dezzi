@@ -56,7 +56,7 @@ globalThis.fetch = async () => ({ ok: true, json: async () => ({}) })
 
 /** A fresh bundle, so `config` is read from the prelude set just before it. */
 async function load(contents, prelude) {
-  globalThis.__DESIGNLAYER_CONFIG__ = prelude
+  globalThis.__DEZZI_CONFIG__ = prelude
   const { build } = await import("esbuild")
   const bundled = await build({
     stdin: { contents, resolveDir: PACKAGE_DIR, loader: "ts" },
@@ -68,7 +68,7 @@ async function load(contents, prelude) {
   const lib = await import(
     `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#${Math.random()}`
   )
-  delete globalThis.__DESIGNLAYER_CONFIG__
+  delete globalThis.__DEZZI_CONFIG__
   return lib
 }
 
@@ -165,7 +165,7 @@ await check("the server keeps good entries and names each bad one in one line", 
   )
   assert.deepEqual(kept, [{ name: "Match our card pattern", prompt: "Use our Card." }])
   assert.equal(lines.length, 1, "one startup message, however many entries are bad")
-  assert.match(lines[0], /^\[designlayer\] ignored 5 passes: /)
+  assert.match(lines[0], /^\[dezzi\] ignored 5 passes: /)
   for (const fragment of ["passes[1] has no name", 'passes[2] ("No prompt") has no prompt', "passes[3] is not an object", "over 40 characters", "repeats an earlier name"]) {
     assert.ok(lines[0].includes(fragment), `missing "${fragment}" in ${lines[0]}`)
   }
@@ -186,17 +186,17 @@ await check("resolveConfig carries passes, and the prelude hands them to the pag
   const resolved = resolveConfig({ passes: [{ name: "Match our card pattern", prompt }] }, { cwd: PACKAGE_DIR })
   assert.deepEqual(resolved.passes, [{ name: "Match our card pattern", prompt }])
   const prelude = browserPrelude(resolved, { appName: "fixture" })
-  const payload = JSON.parse(prelude.match(/^window\.__DESIGNLAYER_CONFIG__=(.*?});/)[1])
+  const payload = JSON.parse(prelude.match(/^window\.__DEZZI_CONFIG__=(.*?});/)[1])
   assert.deepEqual(payload.passes, [{ name: "Match our card pattern", prompt }])
 
   const off = browserPrelude(resolveConfig({ passes: false }, { cwd: PACKAGE_DIR }), { appName: "fixture" })
-  assert.equal(JSON.parse(off.match(/^window\.__DESIGNLAYER_CONFIG__=(.*?});/)[1]).passes, false)
+  assert.equal(JSON.parse(off.match(/^window\.__DEZZI_CONFIG__=(.*?});/)[1]).passes, false)
   const plain = browserPrelude(resolveConfig({}, { cwd: PACKAGE_DIR }), { appName: "fixture" })
-  assert.deepEqual(JSON.parse(plain.match(/^window\.__DESIGNLAYER_CONFIG__=(.*?});/)[1]).passes, [])
+  assert.deepEqual(JSON.parse(plain.match(/^window\.__DEZZI_CONFIG__=(.*?});/)[1]).passes, [])
 })
 
 await check("the example config's pass resolves with no warning", async () => {
-  const example = await import(pathToFileURL(path.join(PACKAGE_DIR, "designlayer.config.example.mjs")).href)
+  const example = await import(pathToFileURL(path.join(PACKAGE_DIR, "dezzi.config.example.mjs")).href)
   const lines = []
   const kept = resolvePasses(example.default.passes, (line) => lines.push(line))
   assert.deepEqual(lines, [])
@@ -228,8 +228,8 @@ await check("runPass files one note per connected layer and toasts once, with Se
   toasts[0].action.onClick()
   window.removeEventListener(lib.SEND_REQUEST_EVENT, listen)
   assert.equal(asked, 1)
-  assert.equal(lib.SEND_REQUEST_EVENT, "designlayer:send-request")
-  assert.equal(lib.COMPOSE_EVENT, "designlayer:annotation-compose")
+  assert.equal(lib.SEND_REQUEST_EVENT, "dezzi:send-request")
+  assert.equal(lib.COMPOSE_EVENT, "dezzi:annotation-compose")
   lib.clearAnnotations()
 })
 

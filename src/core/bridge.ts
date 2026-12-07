@@ -74,9 +74,9 @@ export interface RewriteBridge {
 
 declare global {
   interface Window {
-    __DESIGNLAYER_BRIDGE__?: RewriteBridge
+    __DEZZI_BRIDGE__?: RewriteBridge
     /** The patched vendor's deferred boot; see `whenBridgeReady`. */
-    __DESIGNLAYER_VENDOR_BOOT__?: () => void
+    __DEZZI_VENDOR_BOOT__?: () => void
   }
 }
 
@@ -159,21 +159,21 @@ function withEditorToast(bridge: RewriteBridge): RewriteBridge {
  * fails to: it keeps the bounded wait and the error the boot reports.
  */
 export function whenBridgeReady(): Promise<RewriteBridge> {
-  window.__DESIGNLAYER_VENDOR_BOOT__?.()
-  if (window.__DESIGNLAYER_BRIDGE__) {
-    return Promise.resolve(withEditorToast(withAngularElementInfo(window.__DESIGNLAYER_BRIDGE__)))
+  window.__DEZZI_VENDOR_BOOT__?.()
+  if (window.__DEZZI_BRIDGE__) {
+    return Promise.resolve(withEditorToast(withAngularElementInfo(window.__DEZZI_BRIDGE__)))
   }
 
   return new Promise((resolve, reject) => {
     const started = Date.now()
     const poll = () => {
-      const bridge = window.__DESIGNLAYER_BRIDGE__
+      const bridge = window.__DEZZI_BRIDGE__
       if (bridge) {
         resolve(withEditorToast(withAngularElementInfo(bridge)))
         return
       }
       if (Date.now() - started > BRIDGE_TIMEOUT_MS) {
-        reject(new Error("DesignLayer bridge never installed"))
+        reject(new Error("Dezzi bridge never installed"))
         return
       }
       requestAnimationFrame(poll)

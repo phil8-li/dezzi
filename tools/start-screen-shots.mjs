@@ -64,7 +64,7 @@ if (!pw) {
 // Chromium is found under the real HOME, so it is launched before HOME moves.
 const browser = await pw.chromium.launch()
 
-const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-shots-home-")))
+const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-shots-home-")))
 process.env.HOME = HOME
 const PROJECTS = path.join(HOME, "Projects")
 

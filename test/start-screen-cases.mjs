@@ -21,7 +21,7 @@
  *    way to design a second app was to kill the process. A second choice being
  *    accepted is the point of the supervisor, so it is pinned here.
  *
- * Usage: node designlayer/test/start-screen-cases.mjs
+ * Usage: node dezzi/test/start-screen-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -53,7 +53,7 @@ import { PREFERRED_START_SCREEN_PORT, createStartScreen } from "../runtime/start
  * written there too, so none of it lands in the real state folder.
  */
 const REAL_HOME = process.env.HOME
-const SUITE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-start-home-")))
+const SUITE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-start-home-")))
 process.env.HOME = SUITE_HOME
 
 let passed = 0
@@ -72,7 +72,7 @@ async function check(name, fn) {
 
 const temporary = []
 function fixture(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `designlayer-${prefix}-`)))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `dezzi-${prefix}-`)))
   temporary.push(dir)
   return dir
 }
@@ -288,7 +288,7 @@ await check("a project describes itself completely", () => {
 })
 
 await check("a directory that is not there still answers every field", () => {
-  const project = describeProject(path.join(os.tmpdir(), "designlayer-does-not-exist"))
+  const project = describeProject(path.join(os.tmpdir(), "dezzi-does-not-exist"))
   for (const key of [
     "path",
     "name",
@@ -862,7 +862,7 @@ await check("the card names the app being edited by its folder, and the pick is 
 await check("a rename on Home repaints the 'Picked … for you.' line with the new name", async () => {
   const dom = new JSDOM(startScreenPage(), { runScripts: "outside-only", url: "http://localhost:3455/" })
   // Inside the Mac app's Home tab, where Rename app… is offered.
-  dom.window.name = "designlayer-desk:home"
+  dom.window.name = "dezzi-desk:home"
   Object.defineProperty(dom.window.location, "ancestorOrigins", { value: ["http://localhost:3454"] })
   dom.window.fetch = async (target) => {
     const url = new URL(target, "http://localhost:3455")
@@ -1566,7 +1566,7 @@ await check("the card is navigable by heading, and says which face is up", async
     const document = dom.window.document
     const headings = [...document.querySelectorAll("h1, h2")].map((node) => node.textContent.trim())
     // One title on screen, and it is the face's question rather than the
-    // product's name — the h1 was a `designlayer` wordmark over every face.
+    // product's name — the h1 was a `dezzi` wordmark over every face.
     const titles = [...document.querySelectorAll("h1")].filter((node) => !node.closest("[hidden]"))
     assert.deepEqual(
       titles.map((node) => node.textContent.trim()),
@@ -1832,7 +1832,7 @@ await check("the wait says what it is doing, and never Switching", async () => {
  */
 const DESK = "http://127.0.0.1:3454"
 const deskFrame = (sent, origin = DESK) => (window) => {
-  window.name = "designlayer-desk:home-1"
+  window.name = "dezzi-desk:home-1"
   Object.defineProperty(window.location, "ancestorOrigins", { value: [origin], configurable: true })
   Object.defineProperty(window, "parent", {
     // Cloned, as a real postMessage would, out of the page's realm.
@@ -1861,7 +1861,7 @@ await check("inside the desk, a ready editor is asked of the desk, not loaded in
   try {
     const $ = (id) => dom.window.document.getElementById(id)
     await pressStart(dom)
-    assert.deepEqual(sent, [{ message: { type: "designlayer-desk:go", url: READY_E9.url }, target: DESK }])
+    assert.deepEqual(sent, [{ message: { type: "dezzi-desk:go", url: READY_E9.url }, target: DESK }])
     assert.deepEqual(dom.navigations, [], "the Home tab loaded the editor itself")
     // In case the desk keeps this tab, it shows the chooser, not the card.
     assert.equal($("current").hidden, true)
@@ -1930,7 +1930,7 @@ await check("an editor started elsewhere is opened at once, not waited on", asyn
   const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, routes, deskFrame(sent))
   try {
     await pressStart(dom)
-    assert.deepEqual(sent, [{ message: { type: "designlayer-desk:go", url: elsewhere }, target: DESK }])
+    assert.deepEqual(sent, [{ message: { type: "dezzi-desk:go", url: elsewhere }, target: DESK }])
     assert.deepEqual(dom.navigations, [])
   } finally {
     dom.window.close()
@@ -2523,7 +2523,7 @@ await check("losing contact stops the screen promising progress", async () => {
   }
 })
 
-await check("the tab shows DesignLayer's icon, inline like the style", async () => {
+await check("the tab shows Dezzi's icon, inline like the style", async () => {
   // The page fetches nothing but its own JSON routes, so the icon rides in the head.
   const link = /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)">/.exec(startScreenPage())
   assert.ok(link, "no inline SVG icon in the head")
@@ -2545,7 +2545,7 @@ const { createUpdater } = await import("../runtime/updater.mjs")
 function realUpdater({ delay = 20 } = {}) {
   const root = fixture("install")
   fs.mkdirSync(path.join(root, ".git"))
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "designlayer", version: "1.0.0", repository: "https://github.com/o/n.git" }))
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "dezzi", version: "1.0.0", repository: "https://github.com/o/n.git" }))
   const tip = "b".repeat(40)
   const run = async (_cmd, args) => {
     await new Promise((resolve) => setTimeout(resolve, delay))
@@ -2663,7 +2663,7 @@ await check("a restart that throws is a sentence on the page, not a crash", asyn
       await until(() => updater.status().state === "error", "the failed restart")
       const status = await fetch(`${screen.url}/api/update`).then((r) => r.json())
       assert.equal(status.failed, "update")
-      assert.equal(status.error, "DesignLayer updated, but could not restart. EACCES: permission denied, mkdir '/Users/me/.local/state'")
+      assert.equal(status.error, "Dezzi updated, but could not restart. EACCES: permission denied, mkdir '/Users/me/.local/state'")
       await new Promise((resolve) => setTimeout(resolve, 20))
       assert.deepEqual(unhandled, [])
     } finally {
@@ -2724,7 +2724,7 @@ await check("an available update lists what changed and what the restart touches
       shown: true,
       title: "Update available",
       changes: ["Tokens show their source", "Layers scroll sideways", "Notes keep their order", "and 2 more changes"],
-      note: "Restarts DesignLayer and 2 open editors. Send their changes first.",
+      note: "Restarts Dezzi and 2 open editors. Send their changes first.",
       error: "",
       button: "Update and restart",
     })
@@ -2773,12 +2773,12 @@ await check("pressing Update follows the update through the restart, then reload
     "/api/update/apply": () => (phase = { ...AVAILABLE, state: "updating", step: "Starting the update", openEditors: 0 }),
   })
   try {
-    assert.match(updateText(dom).note, /^Restarts DesignLayer\. It takes about a minute\.$/)
+    assert.match(updateText(dom).note, /^Restarts Dezzi\. It takes about a minute\.$/)
     dom.window.document.getElementById("update-apply").click()
     await new Promise((resolve) => setTimeout(resolve, 50))
     assert.deepEqual(dom.requests.filter((r) => r.path === "/api/update/apply").map((r) => r.method), ["POST"])
     let shown = updateText(dom)
-    assert.equal(shown.title, "Updating DesignLayer")
+    assert.equal(shown.title, "Updating Dezzi")
     assert.equal(shown.note, "Starting the update…")
     assert.equal(shown.button, null)
 
@@ -2791,8 +2791,8 @@ await check("pressing Update follows the update through the restart, then reload
     down = true
     await new Promise((resolve) => setTimeout(resolve, 1100))
     shown = updateText(dom)
-    assert.equal(shown.title, "Restarting DesignLayer")
-    assert.equal(shown.note, "This page reloads when DesignLayer is back.")
+    assert.equal(shown.title, "Restarting Dezzi")
+    assert.equal(shown.note, "This page reloads when Dezzi is back.")
     assert.equal(dom.navigations.length, 0, "no reload while the server is down")
 
     down = false
@@ -2824,7 +2824,7 @@ await check("from the press on, a check still answering reads as updating, and t
     await new Promise((resolve) => setTimeout(resolve, 50))
     let shown = updateText(dom)
     assert.equal(shown.shown, true, "the banner went away")
-    assert.equal(shown.title, "Updating DesignLayer")
+    assert.equal(shown.title, "Updating Dezzi")
     assert.equal(shown.note, "Updating…")
     const before = polls()
     await new Promise((resolve) => setTimeout(resolve, 1100))
@@ -3218,7 +3218,7 @@ await check("an editor started in a terminal is remembered; archived, it runs on
       fs.mkdirSync(registryDir(), { recursive: true })
       fs.writeFileSync(
         path.join(registryDir(), "3480.json"),
-        JSON.stringify({ proxyPort: 3480, wsPort: 3481, appPort: 3107, appUrl: "http://127.0.0.1:3107", projectRoot: dir, packageName: "fixture-app", url: "http://127.0.0.1:3480", apiPrefix: "/__designlayer", pid: process.pid, startedAt })
+        JSON.stringify({ proxyPort: 3480, wsPort: 3481, appPort: 3107, appUrl: "http://127.0.0.1:3107", projectRoot: dir, packageName: "fixture-app", url: "http://127.0.0.1:3480", apiPrefix: "/__dezzi", pid: process.pid, startedAt })
       )
     }
     entry(Date.now() - 10_000)
@@ -3242,11 +3242,11 @@ await check("an editor started in a terminal is remembered; archived, it runs on
   })
 })
 
-await check("archiving an app whose editor was killed outright stops the dev server DesignLayer started, and leaves one the designer started (4.3)", async () => {
+await check("archiving an app whose editor was killed outright stops the dev server Dezzi started, and leaves one the designer started (4.3)", async () => {
   const { spawn } = await import("node:child_process")
   const dir = reactProject()
   const idle = (label) => spawn(process.execPath, ["-e", `setInterval(() => {}, 1000) // ${label}`], { detached: true, stdio: "ignore" })
-  const ours = idle("designlayer-started")
+  const ours = idle("dezzi-started")
   const theirs = idle("designer-started")
   const startedAt = Date.now()
   const gone = (pid) => {
@@ -3277,7 +3277,7 @@ await check("archiving an app whose editor was killed outright stops the dev ser
       assert.equal(archived.status, 200)
       const deadline = Date.now() + 5000
       while (!gone(ours.pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
-      assert.equal(gone(ours.pid), true, "the dev server DesignLayer started is still running")
+      assert.equal(gone(ours.pid), true, "the dev server Dezzi started is still running")
       assert.equal(gone(theirs.pid), false, "a process whose start does not match the record was signalled")
     })
   } finally {
@@ -3327,7 +3327,7 @@ await check("an editor stopped while fifty others end still drops its token when
       screen.reportStopped("crashed", (await screen.nextChoice()).id)
     }
     screen.reportStopped("stopped", slow.id)
-    const status = await fetch(`${screen.url}/api/mcp`, { headers: { "x-designlayer-token": token } })
+    const status = await fetch(`${screen.url}/api/mcp`, { headers: { "x-dezzi-token": token } })
     assert.equal(status.status, 403, "the slow editor's token outlived it")
   } finally {
     screen.close()
@@ -3414,7 +3414,7 @@ await check("Archived arrives closed with its count, opens for the session, and 
     $("archived-toggle").click()
     assert.equal($("archived").hidden, false)
     assert.equal($("archived-toggle").getAttribute("aria-expanded"), "true")
-    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.archived-open"), "1")
+    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.archived-open"), "1")
     const item = $("archived").children[0]
     assert.equal(item.querySelector(".app-name").textContent, "Old · main")
     assert.equal(item.querySelector(".app-idle").textContent, "Folder missing")
@@ -3429,7 +3429,7 @@ await check("Archived arrives closed with its count, opens for the session, and 
   // Opened before in this session: it opens again.
   const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
     "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
-  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
   try {
     assert.equal(again.window.document.getElementById("archived").hidden, false)
   } finally {
@@ -3441,7 +3441,7 @@ await check("an archived app still running in a terminal says so in the row's st
   const running = { ...recentRow(7), key: "/p/live|3302", projectRoot: "/p/live", port: 3302, name: "live", archivedAt: 6, running: true }
   const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
     "/api/apps": () => ({ apps: keyed, recent: [], archived: [running, { ...recentRow(8), key: "/p/idle|3303", archivedAt: 4 }] }),
-  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
   try {
     const [live, idle] = [...dom.window.document.getElementById("archived").children]
     assert.equal(live.querySelector(".app-idle").textContent, "Still running")
@@ -3558,7 +3558,7 @@ await check("an app archived while something else keeps it up says Still running
       archivedNow = true
       return { ok: true, key: body.key, name: "host app", stopped: false, editor: null }
     },
-  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
   try {
     const { document } = dom.window
     const $ = (id) => document.getElementById(id)
@@ -3611,7 +3611,7 @@ await check("Restore in Archived puts the app back and says so", async () => {
       restored = true
       return { ok: true, key: body.key, name: "Old · main", started: null }
     },
-  }, (window) => window.sessionStorage.setItem("designlayer.start.archived-open", "1"))
+  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
   try {
     const $ = (id) => dom.window.document.getElementById(id)
     const before = dom.requests.filter((request) => request.path === "/api/apps").length
@@ -3652,7 +3652,7 @@ await check("Home's lists follow an archive done in the desk, and a Home tab com
     assert.deepEqual(ports(), ["3000", "3001"])
     archivedNow = true
     // From anywhere but the desk, nothing is asked.
-    const said = (origin) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:apps" }, origin }))
+    const said = (origin) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "dezzi-desk:apps" }, origin }))
     const first = asked()
     said("http://localhost:9999")
     await settle()
@@ -3718,14 +3718,14 @@ await check("in the Mac app, Home and the desk show one toast between them: the 
     ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
     await new Promise((resolve) => setTimeout(resolve, 40))
     assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
-    const told = sent.filter((entry) => entry.message.type === "designlayer-desk:toast")
+    const told = sent.filter((entry) => entry.message.type === "dezzi-desk:toast")
     assert.equal(told.length, 1, "the desk was not told Home shows a toast")
     assert.equal(told[0].target, DESK)
     // When it showed, so the desk can tell which of two is newer (round 6 review S2).
     const { shownAt } = told[0].message
     assert.ok(Number.isFinite(shownAt), "Home's message does not say when its toast showed")
     assert.equal(told[0].message.action, true, "Home did not say its toast carries an Undo")
-    const said = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin }))
+    const said = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "dezzi-desk:toast", ...data }, origin }))
     said({ shownAt: shownAt + 50 }, "http://localhost:9999")
     assert.ok($("toast").firstChild, "a message from another origin dropped Home's toast")
     // The desk's toast showed before Home's, and its message crossed Home's:
@@ -3733,7 +3733,7 @@ await check("in the Mac app, Home and the desk show one toast between them: the 
     // drops its own (review S2: crossing messages dropped both).
     said({ shownAt: shownAt - 50, action: true })
     assert.ok($("toast").firstChild, "an older desk toast dropped Home's newer one")
-    const replies = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.reply === true)
+    const replies = sent.filter((entry) => entry.message.type === "dezzi-desk:toast" && entry.message.reply === true)
     assert.equal(replies.length, 1, "Home did not answer for the toast it kept")
     assert.equal(replies[0].message.shownAt, shownAt)
     // An answer is never answered: no loop.
@@ -3765,7 +3765,7 @@ await check("in the Mac app, a hold for the desk's Undo never outlives it: Resto
   try {
     const { window } = dom
     const $ = (id) => window.document.getElementById(id)
-    const said = (data) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "designlayer-desk:toast", ...data }, origin: DESK }))
+    const said = (data) => window.dispatchEvent(new window.MessageEvent("message", { data: { type: "dezzi-desk:toast", ...data }, origin: DESK }))
     const text = () => $("toast").querySelector(".toast-text")?.textContent
     const archiveFirst = async () => {
       $("apps").children[0].querySelector(".app-more").click()
@@ -3788,7 +3788,7 @@ await check("in the Mac app, a hold for the desk's Undo never outlives it: Resto
     Object.defineProperty(window.performance, "timeOrigin", { value: 1, configurable: true })
     window.performance.now = () => 1
     await archiveFirst()
-    const mine = sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.action === true).at(-1).message.shownAt
+    const mine = sent.filter((entry) => entry.message.type === "dezzi-desk:toast" && entry.message.action === true).at(-1).message.shownAt
     // Stamped with the wall clock every frame shares (re-review N7).
     assert.ok(Math.abs(mine - Date.now()) < 5000, "Home's stamp is not the wall clock")
     said({ shownAt: mine - 30, action: true })
@@ -3799,7 +3799,7 @@ await check("in the Mac app, a hold for the desk's Undo never outlives it: Resto
     // 3. An Undo that loses quietly to the desk's newer one still says "gone".
     window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     await archiveFirst()
-    const gone = () => sent.filter((entry) => entry.message.type === "designlayer-desk:toast" && entry.message.gone === true).length
+    const gone = () => sent.filter((entry) => entry.message.type === "dezzi-desk:toast" && entry.message.gone === true).length
     const before = gone()
     said({ shownAt: Date.now() + 1000, action: true })
     assert.equal($("toast").children.length, 0)
@@ -3911,7 +3911,7 @@ function agentRoutes(rows = AGENT_ROWS, answer = null) {
 }
 const mountAgents = (server, before = () => {}) =>
   mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/agents": server ? server.route : () => null }, before)
-const openAgents = (window) => window.sessionStorage.setItem("designlayer.start.agents-open", "1")
+const openAgents = (window) => window.sessionStorage.setItem("dezzi.start.agents-open", "1")
 const agentParts = (dom) => {
   const $ = (id) => dom.window.document.getElementById(id)
   const row = (id) => $("agents").querySelector(`[data-id="${id}"]`)
@@ -3962,12 +3962,12 @@ await check("Agents arrives closed after the form, its count the connected agent
     $("agents-toggle").click()
     assert.equal($("agents-body").hidden, false)
     assert.equal($("agents-toggle").getAttribute("aria-expanded"), "true")
-    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "1")
+    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.agents-open"), "1")
     await settle()
     assert.equal(dom.requests.filter((request) => request.path === "/api/agents").length, asked + 1, "opening did not read the list again")
     $("agents-toggle").click()
     assert.equal($("agents-body").hidden, true)
-    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.agents-open"), "0")
+    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.agents-open"), "0")
   } finally {
     dom.window.close()
   }
@@ -4132,7 +4132,7 @@ await check("under the list: the adapter's command, then one line for every agen
     assert.ok(notes.every((note) => note.classList.contains("note")))
     // Order in the body: list, error line, notes, help.
     assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes", "agents-help"])
-    assert.equal($("agents-help").textContent, "DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.")
+    assert.equal($("agents-help").textContent, "Dezzi starts a connected agent when you press Send to agent. Each send opens a new chat session.")
   } finally {
     dom.window.close()
   }
@@ -4706,7 +4706,7 @@ await check("Appearance is a disclosure after Agents with the color's name, reme
     toggle.click()
     assert.equal(toggle.getAttribute("aria-expanded"), "true")
     assert.equal($("appearance-body").hidden, false)
-    assert.equal(dom.window.sessionStorage.getItem("designlayer.start.appearance-open"), "1")
+    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.appearance-open"), "1")
     await pressStart(dom, 100)
     assert.equal(section.hidden, true, "Appearance stayed up over the wait")
     $("waiting-back").click()
@@ -4715,7 +4715,7 @@ await check("Appearance is a disclosure after Agents with the color's name, reme
   } finally {
     dom.window.close()
   }
-  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {}, (window) => window.sessionStorage.setItem("designlayer.start.appearance-open", "1"))
+  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {}, (window) => window.sessionStorage.setItem("dezzi.start.appearance-open", "1"))
   try {
     assert.equal(again.window.document.getElementById("appearance-body").hidden, false, "the open state was not remembered")
   } finally {
@@ -4806,20 +4806,20 @@ await check("in the Mac app a pick tells the desk once stored, and the desk's ac
     const { swatches, checked } = swatchParts(dom)
     swatches()[2].click()
     await settle()
-    const told = () => sent.filter((entry) => entry.message.type === "designlayer-desk:accent")
-    assert.deepEqual(told(), [{ message: { type: "designlayer-desk:accent", accent: "orange" }, target: DESK }])
+    const told = () => sent.filter((entry) => entry.message.type === "dezzi-desk:accent")
+    assert.deepEqual(told(), [{ message: { type: "dezzi-desk:accent", accent: "orange" }, target: DESK }])
 
     const say = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data, origin }))
     const posts = () => dom.requests.filter((request) => request.path === "/api/appearance").length
-    say({ type: "designlayer-desk:accent", accent: "violet" })
+    say({ type: "dezzi-desk:accent", accent: "violet" })
     assert.deepEqual(checked(), ["violet"])
     assert.equal(window.document.documentElement.getAttribute("data-de-accent"), "violet")
     assert.equal(window.document.getElementById("appearance-name").textContent, "Violet")
     assert.equal(posts(), 1, "the desk's accent was stored again")
     assert.equal(told().length, 1, "the desk's accent was echoed back")
     // Another origin, or an id it does not know, changes nothing.
-    say({ type: "designlayer-desk:accent", accent: "red" }, "http://localhost:9999")
-    say({ type: "designlayer-desk:accent", accent: "plaid" })
+    say({ type: "dezzi-desk:accent", accent: "red" }, "http://localhost:9999")
+    say({ type: "dezzi-desk:accent", accent: "plaid" })
     assert.deepEqual(checked(), ["violet"])
   } finally {
     dom.window.close()
@@ -4830,7 +4830,7 @@ await check("in the Mac app a pick tells the desk once stored, and the desk's ac
     const { swatches, checked } = swatchParts(tab)
     swatches()[5].click()
     await settle()
-    tab.window.dispatchEvent(new tab.window.MessageEvent("message", { data: { type: "designlayer-desk:accent", accent: "red" }, origin: DESK }))
+    tab.window.dispatchEvent(new tab.window.MessageEvent("message", { data: { type: "dezzi-desk:accent", accent: "red" }, origin: DESK }))
     assert.deepEqual(checked(), ["teal"])
   } finally {
     tab.window.close()

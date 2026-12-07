@@ -2,7 +2,7 @@
  * The browser half of the host contract.
  *
  * `config.mjs` resolves one object on the server and injects it ahead of this
- * bundle as `window.__DESIGNLAYER_CONFIG__`. Everything host-specific — which
+ * bundle as `window.__DEZZI_CONFIG__`. Everything host-specific — which
  * elements are dev chrome, which CSS custom properties a docked panel reads,
  * which colour words and spacing steps the host's Tailwind build actually
  * ships — arrives through here, so porting the editor to another Next app is a
@@ -11,7 +11,7 @@
  * The defaults below are not a second source of truth: they are what this file
  * falls back to when the bundle is loaded without its prologue (a unit test, or
  * a stale `dist/` served directly). They mirror the generic server defaults;
- * host integrations belong in designlayer.config.mjs.
+ * host integrations belong in dezzi.config.mjs.
  */
 
 /*
@@ -130,7 +130,7 @@ export interface DesignSystemCatalog {
   }
 }
 
-export interface DesignLayerConfig {
+export interface DezziConfig {
   apiBase: string
   /**
    * The chooser screen this editor was started from, or null when it was not
@@ -158,7 +158,7 @@ export interface DesignLayerConfig {
    */
   boardFrames: boolean
   /**
-   * DesignLayer.app's desk on this Mac, as an origin, or null where the app is
+   * Dezzi.app's desk on this Mac, as an origin, or null where the app is
    * not installed — every machine that is not a Mac with it, and every page
    * with no prelude. The launcher decides (runtime/mac-desk.mjs); the chrome
    * never probes for it, because a probe that fails prints into the console of
@@ -166,7 +166,7 @@ export interface DesignLayerConfig {
    */
   deskUrl: string | null
   /**
-   * The project's own passes (`passes` in designlayer.config.mjs), added after
+   * The project's own passes (`passes` in dezzi.config.mjs), added after
    * the built-in ones in `annotations/passes.ts`, or false when the project
    * turned the feature off. The built-in list is not carried: it is the
    * bundle's, so a stale prelude cannot hold an old copy of it.
@@ -289,14 +289,14 @@ function emptyDesignSystem(
   }
 }
 
-const FALLBACK: DesignLayerConfig = {
-  apiBase: "/__designlayer",
+const FALLBACK: DezziConfig = {
+  apiBase: "/__dezzi",
   chooserUrl: null,
   app: { url: null, name: null, givenName: null, project: null, formerUrls: [] },
   chrome: {
     trustedSelector: "",
     dockedPanel: {
-      offsetVar: "--designlayer-docked-panel-offset",
+      offsetVar: "--dezzi-docked-panel-offset",
     },
   },
   tailwind: {
@@ -481,9 +481,9 @@ export function readPasses(value: unknown): PassConfig[] | false {
   )
 }
 
-function read(): DesignLayerConfig {
-  const raw: unknown = (globalThis as { __DESIGNLAYER_CONFIG__?: unknown })
-    .__DESIGNLAYER_CONFIG__
+function read(): DezziConfig {
+  const raw: unknown = (globalThis as { __DEZZI_CONFIG__?: unknown })
+    .__DEZZI_CONFIG__
   if (!isRecord(raw)) return FALLBACK
 
   const chrome = isRecord(raw.chrome) ? raw.chrome : {}
@@ -543,4 +543,4 @@ function read(): DesignLayerConfig {
  * cannot change its mind mid-session, so re-reading would only add a chance of
  * two call sites disagreeing.
  */
-export const config: DesignLayerConfig = read()
+export const config: DezziConfig = read()

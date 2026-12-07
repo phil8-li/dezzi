@@ -1,5 +1,5 @@
 /**
- * The agent DesignLayer starts itself, as the page shows it (roadmap phase 2,
+ * The agent Dezzi starts itself, as the page shows it (roadmap phase 2,
  * section 5): the agent in Send to, the send, the rows' Stopped and Undone, the
  * run card, and the brief.
  *
@@ -205,7 +205,7 @@ async function sendNow() {
   tab.update()
 }
 
-/** A run DesignLayer started, already in place: rows sent in `chg-run`, and its answer. */
+/** A run Dezzi started, already in place: rows sent in `chg-run`, and its answer. */
 async function withRun(state, extra = {}, changeState = "working", changeExtra = {}) {
   pin("Tighter gap above the button")
   await sendNow()
@@ -253,7 +253,7 @@ await check("unpicked with no agent installed, or an older server's 404: New cha
   await reset({ agents: [] })
   assert.equal(ui.sendTarget(), "new")
   agentsRoute = () => ({ status: 404, body: { error: "Not found" } })
-  await ui.refreshAgents("/__designlayer")
+  await ui.refreshAgents("/__dezzi")
   assert.equal(ui.sendTarget(), "new")
   assert.deepEqual(Array.from(menu().options).map((option) => option.value), ["current", "new"])
 })
@@ -263,7 +263,7 @@ await check("a picked agent that is no longer installed falls back to the unpick
   ui.updateSettings({ sendTarget: "agent:jetski" })
   assert.equal(ui.sendTarget(), "agent:jetski")
   agentsRoute = () => ({ status: 200, body: { agents: [CLOUDCODE] } })
-  await ui.refreshAgents("/__designlayer")
+  await ui.refreshAgents("/__dezzi")
   assert.equal(ui.sendTarget(), "agent:cloudcode")
 })
 
@@ -294,8 +294,8 @@ await check("Agent may shows only while Send to names an agent; Edit files is th
   assert.match(select.options[0].title, /The agent’s own settings win: a step they already allow never asks here\./)
   assert.doesNotMatch(select.getAttribute("aria-description"), /come first/)
   // Ask each time cannot promise every step either: one the agent's own
-  // settings allow never reaches DesignLayer.
-  assert.equal(select.options[1].title, "Asks before every step that reaches DesignLayer, edits included.")
+  // settings allow never reaches Dezzi.
+  assert.equal(select.options[1].title, "Asks before every step that reaches Dezzi, edits included.")
   ui.updateSettings({ sendTarget: "new" })
   tab.update()
   assert.equal(row.hidden, true, "a chat target has no agent policy")
@@ -520,7 +520,7 @@ await check("a question: Allow and Deny post the agent's own options; a toast re
   await withRun("permission", { permissions: [request] })
   assert.match(card().querySelector(".de-run-toggle").textContent, /CloudCode·Asking/)
   assert.equal(card().querySelector(".de-run-line").textContent, "Run npm run lint")
-  const ask = toasts.find(([body]) => typeof body === "object" && body.id === "designlayer-run-ask")
+  const ask = toasts.find(([body]) => typeof body === "object" && body.id === "dezzi-run-ask")
   assert.ok(ask, "no toast while the Changes tab was out of view")
   assert.equal(ask[0].title, "CloudCode is asking")
   assert.equal(ask[2].label, "Show")
@@ -537,7 +537,7 @@ await check("a question: Allow and Deny post the agent's own options; a toast re
   const before = toasts.length
   changes["chg-run"] = change("chg-run", "working", { run: run("permission", { permissions: [{ ...request, requestId: "perm_2" }] }) })
   await wait(40)
-  assert.equal(toasts.slice(before).filter(([body]) => typeof body === "object" && body.id === "designlayer-run-ask").length, 0)
+  assert.equal(toasts.slice(before).filter(([body]) => typeof body === "object" && body.id === "dezzi-run-ask").length, 0)
 })
 
 // The review found the card's question changed in silence while the tab was
@@ -818,7 +818,7 @@ await check("outside git nothing promises an Undo: Stop's title and the stop's t
   assert.equal(undo.textContent, "Undo")
 })
 
-await check("a stop DesignLayer made says why on the card, with what it changed", async () => {
+await check("a stop Dezzi made says why on the card, with what it changed", async () => {
   await reset()
   await withRun("stopped", { message: "Stopped: CloudCode said nothing for 5 minutes.", files: ["src/a.tsx", "src/b.tsx"] }, "rejected", { summary: "Stopped: CloudCode said nothing for 5 minutes." })
   const line = card().querySelector(".de-run-line")
@@ -836,7 +836,7 @@ await check("a stop DesignLayer made says why on the card, with what it changed"
   assert.equal(card().querySelector(".de-run-line").textContent, "CloudCode switched to a mode that makes changes without asking. Changed no files.")
 })
 
-await check("the open log shows where the agent worked and, when done, DesignLayer's own proof lines", async () => {
+await check("the open log shows where the agent worked and, when done, Dezzi's own proof lines", async () => {
   await reset()
   logReply = { status: 200, body: { run: { id: "run_1", state: "done", text: "Raised the padding.", steps: [] } } }
   const proof = {
@@ -1113,7 +1113,7 @@ const key = (name) => replyInput().dispatchEvent(new window.KeyboardEvent("keydo
 const QUESTION = "Should the subtitle change too?"
 /** A run that ended on a question: the server keeps its change working. */
 const asking = (extra = {}) => withRun("done", { files: ["src/a.tsx"], question: QUESTION, ...extra }, "working")
-const askToasts = () => toasts.filter(([body]) => typeof body === "object" && body.id === "designlayer-run-ask")
+const askToasts = () => toasts.filter(([body]) => typeof body === "object" && body.id === "dezzi-run-ask")
 
 await check("the field shows after a question and sends: the card and the rows say Asking, Enter posts the answer, the card follows the new run", async () => {
   await reset()

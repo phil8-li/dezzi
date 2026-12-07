@@ -1,15 +1,15 @@
 /**
- * Finds out whether this copy of DesignLayer is behind the repo's main branch,
+ * Finds out whether this copy of Dezzi is behind the repo's main branch,
  * and brings it up to date.
  *
- * There are two ways DesignLayer gets onto a machine, and each updates its own
+ * There are two ways Dezzi gets onto a machine, and each updates its own
  * way:
  *
  * - A git clone (the README, the landing page, `node desktop/mac/install.mjs`
  *   from a checkout). The clone is the install, so updating is a fast-forward
  *   of its main branch, then the same `npm ci` or build that `npm install` ran.
  *   A clone with local work in it, on another branch, or with commits main does
- *   not have, is someone developing DesignLayer: it is never touched, and the
+ *   not have, is someone developing Dezzi: it is never touched, and the
  *   status says why.
  * - A copy without .git (the Mac download, desktop/mac/package.mjs). It carries
  *   the commit it was made from (SOURCE_STAMP). Updating downloads that
@@ -19,7 +19,7 @@
  *
  * THE UPDATER'S STATE (`createUpdater`). One value, moved only by `set()`;
  * `status().state` is its name on the wire, which the page, the desk's title
- * bar and `designlayer --update` all read:
+ * bar and `dezzi --update` all read:
  *
  *   idle --start(), 3 s later--> checking
  *   idle|current|available|blocked|unsupported|error --check()--> checking
@@ -253,7 +253,7 @@ async function gitApply({ root, repo, run, progress }) {
 /* -------------------------------------------------------------- package -- */
 
 async function getJson(fetchImpl, url) {
-  const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "designlayer-updater" } })
+  const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dezzi-updater" } })
   if (!response.ok) {
     const error = new Error(`GitHub answered ${response.status} for ${url}`)
     error.status = response.status
@@ -302,14 +302,14 @@ async function packageCheck({ root, repo, fetchImpl }) {
 
 /** The production `download`: a URL to a file, streamed. */
 async function downloadFile(url, file, fetchImpl = fetch) {
-  const response = await fetchImpl(url, { headers: { "user-agent": "designlayer-updater" } })
+  const response = await fetchImpl(url, { headers: { "user-agent": "dezzi-updater" } })
   if (!response.ok || !response.body) throw new Error(`Download failed: ${response.status} for ${url}`)
   await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(file))
 }
 
 async function packageApply({ root, repo, run, download, commit, date, progress }) {
   // Beside the install, so the final swap is two renames on one volume.
-  const work = fs.mkdtempSync(path.join(path.dirname(root), ".designlayer-update-"))
+  const work = fs.mkdtempSync(path.join(path.dirname(root), ".dezzi-update-"))
   const staged = `${root}.updating`
   const previous = `${root}.previous`
   try {
@@ -337,7 +337,7 @@ async function packageApply({ root, repo, run, download, commit, date, progress 
     const ci = await run(npmPath(), ["ci", "--omit=dev", "--no-audit", "--no-fund"], { cwd: staged, timeoutMs: 10 * 60_000 })
     if (ci.code !== 0) throw fail("npm ci failed", ci.stderr || ci.stdout)
     progress("Building the editor")
-    if (!fs.existsSync(path.join(staged, "dist", "designlayer.js"))) {
+    if (!fs.existsSync(path.join(staged, "dist", "dezzi.js"))) {
       const built = await run(process.execPath, ["build.mjs"], { cwd: staged, timeoutMs: 5 * 60_000 })
       if (built.code !== 0) throw fail("The build failed", built.stderr || built.stdout)
     }
@@ -364,7 +364,7 @@ async function packageApply({ root, repo, run, download, commit, date, progress 
 
 /**
  * One owner for this copy's update state. The start screen serves it, the
- * desk relays it, and `designlayer --update` drives it from a terminal. The
+ * desk relays it, and `dezzi --update` drives it from a terminal. The
  * machine is in the header of this file.
  *
  * `status()` is always safe to call and never touches the network. Its
@@ -457,7 +457,7 @@ export function createUpdater({
         if (token !== generation) return status()
         checkedAt = new Date(now()).toISOString()
         set({ kind: check.state, check })
-        if (check.state === "available") log(`[designlayer] an update is available: ${check.behind ?? "new"} change${check.behind === 1 ? "" : "s"} on ${repo.branch}`)
+        if (check.state === "available") log(`[dezzi] an update is available: ${check.behind ?? "new"} change${check.behind === 1 ? "" : "s"} on ${repo.branch}`)
       } catch (failure) {
         if (token === generation) set({ kind: "error", check: state.check, during: "check", error: `Could not check for updates. ${failure.message}` })
       } finally {
@@ -478,7 +478,7 @@ export function createUpdater({
     }
     ++generation
     set({ kind: "updating", check: state.check, step: "Starting the update" })
-    log("[designlayer] update: starting the update…")
+    log("[dezzi] update: starting the update…")
     applying = (async () => {
       try {
         // Let a check in flight finish first: two fetches into one clone race
@@ -493,7 +493,7 @@ export function createUpdater({
         if (check.state !== "available") throw new Error(check.reason ?? "No update is available.")
         const progress = (step) => {
           set({ kind: "updating", check, step })
-          log(`[designlayer] update: ${step.toLowerCase()}…`)
+          log(`[dezzi] update: ${step.toLowerCase()}…`)
         }
         const to =
           kind === "git"
@@ -501,11 +501,11 @@ export function createUpdater({
             : await packageApply({ root, repo, run, download, commit: check.latest.commit, date: check.latest.date, progress })
         installed = to
         set({ kind: "updated", check, to })
-        log(`[designlayer] updated to ${shortCommit(to)}; restart to run it`)
+        log(`[dezzi] updated to ${shortCommit(to)}; restart to run it`)
       } catch (failure) {
         const error = `The update did not finish. ${failure.message}`
         set({ kind: "error", check: state.check, during: "update", error })
-        log(`[designlayer] ${error}`)
+        log(`[dezzi] ${error}`)
       } finally {
         applying = null
       }
@@ -525,9 +525,9 @@ export function createUpdater({
      */
     restartFailed(reason) {
       if (state.kind !== "updated") return
-      const error = `DesignLayer updated, but could not restart. ${reason}`
+      const error = `Dezzi updated, but could not restart. ${reason}`
       set({ kind: "error", check: state.check, during: "update", error })
-      log(`[designlayer] ${error}`)
+      log(`[dezzi] ${error}`)
     },
     /** Called with the status on every transition. Returns the unsubscribe. */
     onChange(listener) {
@@ -583,7 +583,7 @@ export function restartDesk({ spawnImpl = spawn } = {}) {
 
 /** Where the editors to bring back are written; the Mac installer saves there too (desktop/mac/agent.mjs). */
 export function resumeFile(home = os.homedir()) {
-  return path.join(home, ".local", "state", "designlayer", "resume.json")
+  return path.join(home, ".local", "state", "dezzi", "resume.json")
 }
 
 /** The editors to start again once the restart is up: `[{ url, projectRoot, devScript }]`. */

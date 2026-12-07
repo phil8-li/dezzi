@@ -16,10 +16,10 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 // Playwright from this checkout, or from the cached node_modules the e2e
-// tools use (DESIGNLAYER_E2E_DEPS), or from a Homebrew-global @playwright/mcp.
+// tools use (DEZZI_E2E_DEPS), or from a Homebrew-global @playwright/mcp.
 const PLAYWRIGHT_FROM = [
   "playwright",
-  process.env.DESIGNLAYER_E2E_DEPS && path.join(process.env.DESIGNLAYER_E2E_DEPS, "playwright", "index.mjs"),
+  process.env.DEZZI_E2E_DEPS && path.join(process.env.DEZZI_E2E_DEPS, "playwright", "index.mjs"),
   "/opt/homebrew/lib/node_modules/@playwright/mcp/node_modules/playwright/index.mjs",
 ].filter(Boolean)
 async function loadPlaywright() {

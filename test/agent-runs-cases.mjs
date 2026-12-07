@@ -21,7 +21,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-agent-runs-")))
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-runs-")))
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
@@ -58,7 +58,7 @@ function repo() {
 
 const steps = (...list) => JSON.stringify({ steps: list })
 const logLines = (file) => fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-const SERVER = { type: "http", name: "designlayer-run", url: "http://127.0.0.1:9/mcp", headers: [] }
+const SERVER = { type: "http", name: "dezzi-run", url: "http://127.0.0.1:9/mcp", headers: [] }
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8")
 
 function alive(pid) {
@@ -482,7 +482,7 @@ await check("an agent binary found inside the project folder is not started (sec
   try {
     const view = await settled(runs, runs.start({ projectRoot: root, agentId: "cloudcode", prompt: "hi" }))
     assert.equal(view.state, "failed")
-    assert.equal(view.message, "CloudCode was found inside this project folder, not where it is installed, so DesignLayer did not start it.")
+    assert.equal(view.message, "CloudCode was found inside this project folder, not where it is installed, so Dezzi did not start it.")
     assert.equal(fs.existsSync(sentinel), false, "the project's binary ran")
   } finally {
     await runs.close()
@@ -549,7 +549,7 @@ await check("close() stops every run and leaves no agent process (by pid)", asyn
   assert.equal(runs.get(a).state, "stopped")
   assert.equal(runs.get(b).state, "stopped")
   assert.equal(runs.get(queued).state, "stopped")
-  assert.equal(runs.get(a).message, "Stopped because DesignLayer is closing.")
+  assert.equal(runs.get(a).message, "Stopped because Dezzi is closing.")
   assert.throws(() => runs.start({ projectRoot: rootA, agentId: "fake", prompt: "x" }), /closed/)
 })
 
@@ -752,7 +752,7 @@ await check("policy edits asks before it edits config, package, lock, agent and 
   const plain = fs.mkdtempSync(path.join(tmp, "nogit-"))
   fs.writeFileSync(path.join(plain, "index.html"), "<h1>Hi</h1>\n")
   try {
-    const files = ["vite.config.ts", "next.config.mjs", "web/postcss.config.js", "designlayer.config.mjs", "tool.config", "package.json", "apps/site/package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".npmrc", ".gitattributes", ".gitmodules", ".husky/pre-commit", ".claude/settings.json", ".cursor/mcp.json", ".gemini/settings.json", ".vscode/tasks.json", ".github/workflows/ci.yml", "cloudcode.json", "cloudcode.jsonc", ".mcp.json", ".eslintrc.cjs", "node_modules/react/index.js", "src/.hidden/x.tsx"]
+    const files = ["vite.config.ts", "next.config.mjs", "web/postcss.config.js", "dezzi.config.mjs", "tool.config", "package.json", "apps/site/package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".npmrc", ".gitattributes", ".gitmodules", ".husky/pre-commit", ".claude/settings.json", ".cursor/mcp.json", ".gemini/settings.json", ".vscode/tasks.json", ".github/workflows/ci.yml", "cloudcode.json", "cloudcode.jsonc", ".mcp.json", ".eslintrc.cjs", "node_modules/react/index.js", "src/.hidden/x.tsx"]
     const asked = {}
     for (const file of files) asked[file] = await waitsForPerson(runs, root, [{ askThenWrite: file, content: "x\n" }], file)
     const deleted = await waitsForPerson(runs, root, [{ ask: { kind: "delete", path: path.join(root, "package.json") } }], "delete package.json")
@@ -853,7 +853,7 @@ await check("an agent that names accept-edits again when it is given a mode that
   try {
     const view = await settled(runs, runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ askThenWrite: outside, content: "x" }) }))
     assert.equal(view.state, "failed")
-    assert.equal(view.message, "Fake Agent did not stay in a mode that asks before it makes changes, so DesignLayer did not start the run.")
+    assert.equal(view.message, "Fake Agent did not stay in a mode that asks before it makes changes, so Dezzi did not start the run.")
     assert.equal(view.detail, "After session/set_mode it named mode accept-edits")
     const setModes = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)
     assert.deepEqual(setModes, ["default", "default"])
@@ -981,28 +981,28 @@ await check("mcpServers: only loopback http/sse, copied, never in the view (B4, 
       ["nope"],
     ]
     for (const servers of bad) assert.throws(() => runs.start({ projectRoot: root, agentId: "fake", prompt: "x", mcpServers: servers }), /mcpServers/, JSON.stringify(servers))
-    const servers = [{ type: "http", name: "designlayer", url: "http://127.0.0.1:5747/mcp", headers: [{ name: "Authorization", value: "Bearer t" }] }]
+    const servers = [{ type: "http", name: "dezzi", url: "http://127.0.0.1:5747/mcp", headers: [{ name: "Authorization", value: "Bearer t" }] }]
     const id = runs.start({ projectRoot: root, agentId: "fake", prompt: "x", mcpServers: servers })
     servers[0].url = "http://evil.example/"
     servers[0].headers[0].value = "changed"
     const view = await settled(runs, id)
     assert.equal("mcpServers" in view, false)
     const sent = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((m) => m.method === "session/new").params.mcpServers
-    assert.deepEqual(sent, [{ type: "http", name: "designlayer", url: "http://127.0.0.1:5747/mcp", headers: [{ name: "Authorization", value: "Bearer t" }] }])
+    assert.deepEqual(sent, [{ type: "http", name: "dezzi", url: "http://127.0.0.1:5747/mcp", headers: [{ name: "Authorization", value: "Bearer t" }] }])
   } finally {
     await runs.close()
   }
 })
 
-await check("the agent's environment has no GIT_*, DesignLayer token or parent-session secrets (M7)", async () => {
+await check("the agent's environment has no GIT_*, Dezzi token or parent-session secrets (M7)", async () => {
   const runs = createAgentRuns({
     agents: [{ id: "fake", name: "Fake Agent", command: process.execPath, args: [FAKE] }],
-    env: { ...process.env, GIT_DIR: "/elsewhere/.git", GIT_INDEX_FILE: "/tmp/i", DESIGNLAYER_MCP_TOKEN: "secret", CLAUDECODE: "1", CLOUDCODE_SERVER_PASSWORD: "pw", CLOUDCODE_SESSION: "ses_x", CLOUDCODE_DISABLE_X: "kept" },
+    env: { ...process.env, GIT_DIR: "/elsewhere/.git", GIT_INDEX_FILE: "/tmp/i", DEZZI_MCP_TOKEN: "secret", CLAUDECODE: "1", CLOUDCODE_SERVER_PASSWORD: "pw", CLOUDCODE_SESSION: "ses_x", CLOUDCODE_DISABLE_X: "kept" },
   })
   try {
-    const names = ["GIT_DIR", "GIT_INDEX_FILE", "DESIGNLAYER_MCP_TOKEN", "CLAUDECODE", "CLOUDCODE_SERVER_PASSWORD", "CLOUDCODE_SESSION", "CLOUDCODE_DISABLE_X"]
+    const names = ["GIT_DIR", "GIT_INDEX_FILE", "DEZZI_MCP_TOKEN", "CLAUDECODE", "CLOUDCODE_SERVER_PASSWORD", "CLOUDCODE_SESSION", "CLOUDCODE_DISABLE_X"]
     const view = await settled(runs, runs.start({ projectRoot: repo(), agentId: "fake", prompt: steps({ env: names }) }))
-    assert.deepEqual(JSON.parse(view.text), { GIT_DIR: null, GIT_INDEX_FILE: null, DESIGNLAYER_MCP_TOKEN: null, CLAUDECODE: null, CLOUDCODE_SERVER_PASSWORD: null, CLOUDCODE_SESSION: null, CLOUDCODE_DISABLE_X: "kept" })
+    assert.deepEqual(JSON.parse(view.text), { GIT_DIR: null, GIT_INDEX_FILE: null, DEZZI_MCP_TOKEN: null, CLAUDECODE: null, CLOUDCODE_SERVER_PASSWORD: null, CLOUDCODE_SESSION: null, CLOUDCODE_DISABLE_X: "kept" })
   } finally {
     await runs.close()
   }
@@ -1217,7 +1217,7 @@ await check("an http MCP server reaches only an agent that advertises mcpCapabil
 await check("an empty title does not erase a known one, and a call keeps its command (CloudCode's MCP and bash calls)", async () => {
   const runs = registry()
   const root = repo()
-  const tool = "designlayer-run_resolve_change"
+  const tool = "dezzi-run_resolve_change"
   try {
     const id = runs.start({ projectRoot: root, agentId: "fake", prompt: steps(
       { update: { sessionUpdate: "tool_call", toolCallId: "m1", title: tool, kind: "other", status: "pending", locations: [], rawInput: {} } },
@@ -1567,7 +1567,7 @@ const probeTmp = path.join(tmp, "probe-tmp")
 fs.mkdirSync(probeTmp)
 const previousTmpdir = process.env.TMPDIR
 process.env.TMPDIR = probeTmp
-const checkFolders = () => fs.readdirSync(probeTmp).filter((name) => name.startsWith("designlayer-check-"))
+const checkFolders = () => fs.readdirSync(probeTmp).filter((name) => name.startsWith("dezzi-check-"))
 const methodsIn = (file) => (fs.existsSync(file) ? logLines(file).map((entry) => entry.method).filter(Boolean) : [])
 
 function cwdOf(pid) {
@@ -1640,7 +1640,7 @@ await check("probe: an agent that quits at once, and one that speaks another pro
     assert.equal(quits.reason, "exited")
     assert.match(quits.message, /^Quitter quit before it could start\. Run .+ in a terminal to see why\.$/)
     const v2 = await runs.probe("v2")
-    assert.deepEqual({ ok: v2.ok, reason: v2.reason, message: v2.message }, { ok: false, reason: "protocol", message: "Newer speaks a different version of the agent protocol than DesignLayer." })
+    assert.deepEqual({ ok: v2.ok, reason: v2.reason, message: v2.message }, { ok: false, reason: "protocol", message: "Newer speaks a different version of the agent protocol than Dezzi." })
     assert.deepEqual(checkFolders(), [])
     assert.deepEqual(runs.pids(), [])
   } finally {

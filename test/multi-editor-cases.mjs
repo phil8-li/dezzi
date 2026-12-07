@@ -23,7 +23,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-multi-home-")))
+const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-multi-home-")))
 process.env.HOME = home
 
 const { childArgv, runEditors } = await import("../cli.mjs")
@@ -50,7 +50,7 @@ async function check(name, fn) {
 
 const temporary = [home]
 function fixture(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `designlayer-${prefix}-`)))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `dezzi-${prefix}-`)))
   temporary.push(dir)
   return dir
 }
@@ -174,8 +174,8 @@ await check("each editor the supervisor spawns gets its own token, bound to its 
   const screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, mcp: { file: path.join(fixture("tokens"), "mcp.json"), port: 1 } })
   const envs = []
   const children = []
-  const inherited = process.env.DESIGNLAYER_MCP_TOKEN
-  process.env.DESIGNLAYER_MCP_TOKEN = "from-the-supervisor's-own-parent"
+  const inherited = process.env.DEZZI_MCP_TOKEN
+  process.env.DEZZI_MCP_TOKEN = "from-the-supervisor's-own-parent"
   const supervisor = runEditors(screen, {
     options: {},
     allocatePorts: async ({ taken }) => ({ proxyPort: taken.includes(3456) ? 3458 : 3456, wsPort: taken.includes(3456) ? 3459 : 3457 }),
@@ -191,11 +191,11 @@ await check("each editor the supervisor spawns gets its own token, bound to its 
     await post(`${screen.url}/api/start`, { url: "http://127.0.0.1:4111", projectRoot: shop, devScript: null })
     await post(`${screen.url}/api/start`, { url: "http://127.0.0.1:4112", projectRoot: docs, devScript: null })
     await until(() => envs.length === 2, "two children")
-    const [first, second] = envs.map((env) => env.DESIGNLAYER_MCP_TOKEN)
+    const [first, second] = envs.map((env) => env.DEZZI_MCP_TOKEN)
     assert.match(first, /^[0-9a-f]{48}$/)
     assert.notEqual(first, second)
     assert.ok(![first, second].includes(screen.mcpToken), "a child got the screen's own token")
-    const ask = (token, root) => fetch(new URL(`api/mcp/changes?ids=chg-1&root=${encodeURIComponent(root)}`, screen.url), { headers: { "x-designlayer-token": token } })
+    const ask = (token, root) => fetch(new URL(`api/mcp/changes?ids=chg-1&root=${encodeURIComponent(root)}`, screen.url), { headers: { "x-dezzi-token": token } })
     assert.equal((await ask(first, shop)).status, 403, "no editor for shop is in the registry yet, so its own folder is refused as unknown")
     assert.equal((await ask(first, docs)).status, 403)
     // With both folders live, each token still reaches only its own.
@@ -205,8 +205,8 @@ await check("each editor the supervisor spawns gets its own token, bound to its 
     assert.equal((await ask(first, docs)).status, 403, "shop's token read docs' changes")
     assert.equal((await ask(second, docs)).status, 200)
   } finally {
-    if (inherited === undefined) delete process.env.DESIGNLAYER_MCP_TOKEN
-    else process.env.DESIGNLAYER_MCP_TOKEN = inherited
+    if (inherited === undefined) delete process.env.DEZZI_MCP_TOKEN
+    else process.env.DEZZI_MCP_TOKEN = inherited
     supervisor.killAll()
     screen.close()
     await supervisor.done
@@ -1366,13 +1366,13 @@ await check("an editor's hub token is out of process.env before the project's ow
   const seen = path.join(project, "seen.json")
   // The config is the project's code, run inside the editor process.
   fs.writeFileSync(
-    path.join(project, "designlayer.config.mjs"),
-    `import fs from "node:fs"\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ token: process.env.DESIGNLAYER_MCP_TOKEN ?? null }))\nexport default {}\n`
+    path.join(project, "dezzi.config.mjs"),
+    `import fs from "node:fs"\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ token: process.env.DEZZI_MCP_TOKEN ?? null }))\nexport default {}\n`
   )
   const cli = new URL("../cli.mjs", import.meta.url).pathname
   const code = await new Promise((resolve) => {
     const child = spawn(process.execPath, [cli, "--print-config", "--project-root", project], {
-      env: { ...process.env, HOME: home, DESIGNLAYER_MCP_TOKEN: "f".repeat(48) },
+      env: { ...process.env, HOME: home, DEZZI_MCP_TOKEN: "f".repeat(48) },
       stdio: ["ignore", "ignore", "pipe"],
     })
     child.on("exit", resolve)

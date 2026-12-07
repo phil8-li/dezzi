@@ -17,7 +17,7 @@
  *    listeners to pin both halves: a broken app is attachable, a dead port is
  *    still dead.
  *
- * Usage: node designlayer/test/dev-flow-cases.mjs
+ * Usage: node dezzi/test/dev-flow-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -94,7 +94,7 @@ await check("--dev-script implies --dev", () => {
   })
 })
 
-await check("--update and --check-update are DesignLayer's own, and need no app", () => {
+await check("--update and --check-update are Dezzi's own, and need no app", () => {
   assert.equal(parseArgs(["--update"]).update, true)
   assert.equal(parseArgs(["--check-update"]).checkUpdate, true)
 })
@@ -152,13 +152,13 @@ await check("every flag the parser takes is in the usage text", () => {
 /*
  * docs/using.md quotes the usage text, and the two drifted: the docs lost
  * `--check-update`, `--update` and `--verbose`. Once the docs block is the
- * `--help` output (it starts "Usage: designlayer"), it has to stay exactly that.
+ * `--help` output (it starts "Usage: dezzi"), it has to stay exactly that.
  * Until then the case says it is waiting rather than failing a lane that does
  * not own docs/.
  */
 await check("the usage in docs/using.md is the --help text", () => {
   const docs = fs.readFileSync(new URL("../docs/using.md", import.meta.url), "utf8")
-  const block = docs.match(/```\n((?:Usage: )?designlayer \[appPort\] \[options\]\n[\s\S]*?)```/)
+  const block = docs.match(/```\n((?:Usage: )?dezzi \[appPort\] \[options\]\n[\s\S]*?)```/)
   assert.ok(block, "docs/using.md has no usage block")
   if (!block[1].startsWith("Usage: ")) {
     console.log("       pending: docs/using.md still has the old usage block")
@@ -177,7 +177,7 @@ await check("attaches to a port that already answers, and starts nothing", async
       host: "127.0.0.1",
       port,
       // Would fail loudly if it were ever run, which is the point.
-      script: "designlayer-should-not-run-this",
+      script: "dezzi-should-not-run-this",
       log: quiet,
     })
     assert.equal(app.started, false)
@@ -199,7 +199,7 @@ await check("probePort says no when the port is free", async () => {
 console.log("\nStarting")
 
 await check("a dev script that exits is reported as such, not as a timeout", async () => {
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-dev-"))
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-dev-"))
   fs.writeFileSync(
     path.join(fixture, "package.json"),
     JSON.stringify({ name: "fixture", private: true, scripts: { dev: "exit 7" } })
@@ -235,7 +235,7 @@ await check("a dev server that comes up on ::1 is found, and reported there", as
   if (!v6) return // No IPv6 loopback on this machine: nothing to pin.
   const { server, port } = await listen()
   await new Promise((resolve) => server.close(resolve))
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-dev-"))
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-dev-"))
   const serverScript =
     `require("net").createServer((s)=>s.end()).listen(${port},"::1",()=>console.log("up"))`
   fs.writeFileSync(path.join(fixture, "server.js"), serverScript)
@@ -270,7 +270,7 @@ await check("a dev server that comes up on ::1 is found, and reported there", as
  */
 for (const signal of ["SIGTERM", "SIGINT"]) {
   await check(`${signal} during the first compile stops the dev server too`, async () => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-dev-"))
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-dev-"))
     const pidFile = path.join(fixture, "server.pid")
     // Never binds and never prints: a first compile that has not finished.
     fs.writeFileSync(

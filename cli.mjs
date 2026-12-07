@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * `designlayer [appPort] [options]` — the flags are in `USAGE` below, which is
+ * `dezzi [appPort] [options]` — the flags are in `USAGE` below, which is
  * also what `--help` prints and what docs/using.md quotes.
  *
  * Every flag is consumed here. The vendored CLI parses `process.argv` at module
@@ -38,18 +38,18 @@ import { realRoot } from "./runtime/state-dir.mjs"
 process.env.UV_THREADPOOL_SIZE ??= "16"
 
 // config.mjs, the dev-server helpers and the browser opener are loaded where
-// they are used rather than here. A bare `designlayer` is the start screen, and
+// they are used rather than here. A bare `dezzi` is the start screen, and
 // the start screen answers its first page in the time Node takes to bind a
 // port plus a few milliseconds — config.mjs alone was more than that.
 
-export const USAGE = `Usage: designlayer [appPort] [options]
+export const USAGE = `Usage: dezzi [appPort] [options]
 
   (no arguments)          Open the start screen: pick a running app and its folder
   appPort                 Dev server port (default: config app.port, else framework detection)
   --start / --no-start    Force or skip the start screen (default: when no port is known)
   --dev                   Start the app's dev server too, and attach when it is up
   --dev-script <name>     npm script --dev runs (default: config app.devScript, "dev")
-  --config <path>         Config file (default: nearest designlayer.config.mjs above cwd)
+  --config <path>         Config file (default: nearest dezzi.config.mjs above cwd)
   --project-root <path>   Project the config loads against (default: the current folder)
   --start-screen-port <n> Port for the start screen (default: 3455, else any free port)
   --proxy-port <n>        Port for the editing proxy the browser loads
@@ -58,8 +58,8 @@ export const USAGE = `Usage: designlayer [appPort] [options]
   --open / --no-open      Open the editing URL on start (default: no; the start screen opens)
   --verbose               Pass the vendored CLI's verbose logging through
   --verify                Check the vendor patch still applies, then exit
-  --check-update          Say whether a newer DesignLayer is on GitHub, then exit
-  --update                Update this copy of DesignLayer to the latest, then exit
+  --check-update          Say whether a newer Dezzi is on GitHub, then exit
+  --update                Update this copy of Dezzi to the latest, then exit
   --print-config          Print the resolved config as JSON, then exit
   --help
 `
@@ -174,14 +174,14 @@ function wantsStartScreen(options, config) {
 /*
  * The hub token a start screen hands its editor, taken out of the environment
  * before anything else runs. `loadConfig` imports the project's own
- * `designlayer.config.mjs` and Tailwind config into this process, and the lint
+ * `dezzi.config.mjs` and Tailwind config into this process, and the lint
  * and library children inherit `process.env`: left there, the token would be
  * readable by project code, which could then act on the hub as this editor.
  * From here it travels only as an argument to `launch`.
  */
 function takeHubToken() {
-  const value = process.env.DESIGNLAYER_MCP_TOKEN || null
-  delete process.env.DESIGNLAYER_MCP_TOKEN
+  const value = process.env.DEZZI_MCP_TOKEN || null
+  delete process.env.DEZZI_MCP_TOKEN
   return value
 }
 
@@ -245,7 +245,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.verify) {
     // Loaded here and at the launch below, not up top: importing the launcher
     // is a third of this file's startup, and the start screen — the process a
-    // bare `designlayer` runs — never launches an editor itself.
+    // bare `dezzi` runs — never launches an editor itself.
     const [{ readOverlaySource, resolveVendor }, { patchOverlay }] = await Promise.all([
       import("./runtime/launcher.mjs"),
       import("./runtime/vendor-patch.mjs"),
@@ -258,7 +258,7 @@ export async function main(argv = process.argv.slice(2)) {
     const overlay = resolveVendor(config).overlay
     const inProject = overlay.startsWith(`${config.projectRoot}${path.sep}`)
     console.log(`Checked: ${inProject ? path.relative(config.projectRoot, overlay) : overlay}`)
-    console.log(`Config: ${config.configPath ?? "defaults (no designlayer.config.mjs found)"}`)
+    console.log(`Config: ${config.configPath ?? "defaults (no dezzi.config.mjs found)"}`)
     console.log(`Patched bundle: ${source.length} -> ${patched.length} bytes`)
     return
   }
@@ -349,7 +349,7 @@ export async function main(argv = process.argv.slice(2)) {
       // and proxying nothing, and a silent correction is impossible to debug
       // when some later thing goes wrong for an unrelated reason.
       console.log(
-        `[designlayer] your app is on http://${urlHost(found)}:${appPort} — attaching there`
+        `[dezzi] your app is on http://${urlHost(found)}:${appPort} — attaching there`
       )
     }
     appHost = found
@@ -400,8 +400,8 @@ async function supervise(options) {
     import("./runtime/updater.mjs"),
   ])
   // The supervisor is the one process that lives as long as the session, so
-  // it owns the update check. DESIGNLAYER_NO_UPDATE_CHECK=1 turns it off.
-  const updater = process.env.DESIGNLAYER_NO_UPDATE_CHECK === "1" ? null : updates.createUpdater({ log: console.log })
+  // it owns the update check. DEZZI_NO_UPDATE_CHECK=1 turns it off.
+  const updater = process.env.DEZZI_NO_UPDATE_CHECK === "1" ? null : updates.createUpdater({ log: console.log })
   let editors = null
   // `mcp: {}` lets this screen serve MCP between apps when the designer turns
   // that on. It is the only screen that outlives its editors.
@@ -419,7 +419,7 @@ async function supervise(options) {
   // own, so nothing takes them down on the way out unless this line does.
   onExit(editors.killAll)
 
-  console.log(`[designlayer] open ${screen.url} to choose an app`)
+  console.log(`[dezzi] open ${screen.url} to choose an app`)
   // The editors the restart that started this process stopped, back on the
   // ports they had (runtime/editor-ports.mjs remembers each app's pair).
   screen.resume(updates.takeResume())
@@ -446,7 +446,7 @@ async function restartAfterUpdate({ screen, editors, resume, updates }) {
   updates.saveResume(resume)
   const desk = updates.deskRunsFrom()
   if (desk) updates.restartDesk()
-  if (desk && process.env.DESIGNLAYER_DESK_CHILD === "1") return
+  if (desk && process.env.DEZZI_DESK_CHILD === "1") return
   screen.close()
   await editors?.stopAll()
   const argv = process.argv.slice(2).filter((arg) => arg !== "--open" && arg !== "--no-open")
@@ -455,12 +455,12 @@ async function restartAfterUpdate({ screen, editors, resume, updates }) {
   child.once("exit", (code, signal) => process.exit(signal ? 1 : (code ?? 0)))
 }
 
-/** `designlayer --check-update` and `designlayer --update`, for a terminal. */
+/** `dezzi --check-update` and `dezzi --update`, for a terminal. */
 async function updateFromTerminal(options) {
   const updates = await import("./runtime/updater.mjs")
   const updater = updates.createUpdater({ log: options.update ? console.log : () => {} })
   const status = await updater.check()
-  const say = (line) => console.log(`[designlayer] ${line}`)
+  const say = (line) => console.log(`[dezzi] ${line}`)
   if (status.state === "current") return say(`up to date (${status.current?.short ?? status.version})`)
   if (status.state !== "available") {
     process.exitCode = 1
@@ -468,7 +468,7 @@ async function updateFromTerminal(options) {
   }
   say(`${status.behind ?? "new"} change${status.behind === 1 ? "" : "s"} on main since ${status.current?.short ?? "this copy"}:`)
   for (const change of status.changes) console.log(`  ${change.commit}  ${change.subject}`)
-  if (!options.update) return say("run `npx designlayer --update` to update")
+  if (!options.update) return say("run `npx dezzi --update` to update")
   const done = await updater.apply()
   if (done.state !== "updated") {
     process.exitCode = 1
@@ -478,7 +478,7 @@ async function updateFromTerminal(options) {
     updates.restartDesk()
     say(`updated to ${done.updatedTo}; the Mac app restarted with it`)
   } else {
-    say(`updated to ${done.updatedTo}; restart designlayer to use it`)
+    say(`updated to ${done.updatedTo}; restart dezzi to use it`)
   }
 }
 
@@ -661,7 +661,7 @@ export function runEditors(
       // with it. The chooser is still up, so it is where the explanation goes
       // and where the next attempt starts.
       screen.reportStopped(reason, choice.id)
-      if (!asked) log(`[designlayer] ${reason}`)
+      if (!asked) log(`[dezzi] ${reason}`)
     })
   }
 
@@ -781,7 +781,7 @@ function farewell(choice, code, exitSignal) {
   if (code === 0) return `The editor for ${name} closed. Choose an app to start again.`
   return (
     `The editor for ${name} stopped with code ${code}. Its output is in the terminal ` +
-    "running designlayer. Pick an app below to try again."
+    "running dezzi. Pick an app below to try again."
   )
 }
 
@@ -807,11 +807,11 @@ function startEditor(options, choice, screen, { ports, spawnEditor = spawnChild,
   // Its own token, bound to its folder, never the screen's: a token read out
   // of one editor's environment must not reach another project.
   const token = screen.editorToken?.(choice) ?? null
-  const { DESIGNLAYER_MCP_TOKEN: _inherited, ...env } = process.env
+  const { DEZZI_MCP_TOKEN: _inherited, ...env } = process.env
   const child = spawnEditor(childArgv(options, choice, ports), {
     ...env,
-    DESIGNLAYER_CHOOSER_URL: screen.url,
-    ...(token ? { DESIGNLAYER_MCP_TOKEN: token } : {}),
+    DEZZI_CHOOSER_URL: screen.url,
+    ...(token ? { DEZZI_MCP_TOKEN: token } : {}),
   })
 
   child.on("message", (message) => {
@@ -826,7 +826,7 @@ function startEditor(options, choice, screen, { ports, spawnEditor = spawnChild,
       },
       choice.id
     )
-    log(`[designlayer] editing ${appName(choice)} at ${message.url} — ${screen.url} to open another app`)
+    log(`[dezzi] editing ${appName(choice)} at ${message.url} — ${screen.url} to open another app`)
   })
 
   const exited = new Promise((resolve) => {
@@ -863,7 +863,7 @@ if (isDirectRun()) {
   try {
     await main()
   } catch (error) {
-    console.error(`\n  designlayer: ${error.message}\n`)
+    console.error(`\n  dezzi: ${error.message}\n`)
     process.exit(1)
   }
 }

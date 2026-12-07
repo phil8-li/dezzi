@@ -2,7 +2,7 @@
  * The prototypes this machine has edited: one record per app, kept after its
  * dev server stops, so a list can show it again and a person can put it away.
  *
- * Every other list in DesignLayer is rebuilt from what answers right now (a
+ * Every other list in Dezzi is rebuilt from what answers right now (a
  * port scan, the pid-swept editor registry), so a prototype whose dev server
  * was not running could not be opened without a terminal, and an old
  * exploration could not be put away: it showed in every list for as long as
@@ -12,7 +12,7 @@
  * A prototype is a project folder and an app port, keyed `<real folder>|<port>`,
  * the spelling `runtime/editor-ports.mjs` keys its port pairs with. Per
  * prototype: `projectRoot` (the real folder), `appPort`, `appUrl`,
- * `packageName`, `devScript` (the script DesignLayer last started it with, when
+ * `packageName`, `devScript` (the script Dezzi last started it with, when
  * it started one), `firstSeenAt`, `lastUsedAt`, and `archivedAt` (a time, or
  * null). Archiving keeps everything; it only takes the prototype out of the
  * lists, and using it again (a start from any surface) restores it.
@@ -22,7 +22,7 @@
  * prototypes, and a broken one is copied aside before it is replaced.
  *
  * TWO WRITERS. Usually one process writes, but the desk's start screen and a
- * terminal `designlayer` can both be up. A read-modify-write that loses the
+ * terminal `dezzi` can both be up. A read-modify-write that loses the
  * other process's write is fine when what it loses is freshness (a
  * `lastUsedAt`), and never fine when it loses an archive or a restore, which
  * the person did on purpose. So every write holds a lock file beside the

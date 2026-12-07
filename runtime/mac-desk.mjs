@@ -1,5 +1,5 @@
 /**
- * Where DesignLayer.app's desk is, when this Mac has one.
+ * Where Dezzi.app's desk is, when this Mac has one.
  *
  * The Mac app (desktop/mac) is a Chrome-installed window served by a loopback
  * "desk" server that a LaunchAgent keeps running. The chrome in a browser tab
@@ -22,9 +22,9 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-// DESIGNLAYER_DESK_LABEL runs a second desk beside the installed one, under a
+// DEZZI_DESK_LABEL runs a second desk beside the installed one, under a
 // LaunchAgent of its own, so a test can restart it without touching the app.
-export const DESK_LABEL = process.env.DESIGNLAYER_DESK_LABEL || "dev.designlayer.desk"
+export const DESK_LABEL = process.env.DEZZI_DESK_LABEL || "dev.dezzi.desk"
 export const DEFAULT_DESK_PORT = 3454
 
 /*
@@ -34,7 +34,7 @@ export const DEFAULT_DESK_PORT = 3454
  * an app the way its tabs do (DESIGN.md, "Tab names").
  */
 export function deskNamesPath(home = os.homedir()) {
-  return path.join(home, "Library", "Application Support", "DesignLayer", "desk-names.json")
+  return path.join(home, "Library", "Application Support", "Dezzi", "desk-names.json")
 }
 
 /** The desk's tab names, `{ "projectRoot|port": name }`; {} when there is no file or it does not parse. */
@@ -56,7 +56,7 @@ export function deskPlistPath(home = os.homedir()) {
  * when this machine has no Mac app installed (the plist is written by the
  * installer and removed by the uninstaller, so its presence is the answer):
  *
- * - `port`: `DESIGNLAYER_DESK_PORT`, set on the LaunchAgent, which is the
+ * - `port`: `DEZZI_DESK_PORT`, set on the LaunchAgent, which is the
  *   process that binds it. The installer writes the key only when the port is
  *   not the default (desktop/mac/launch-agent.mjs `buildPlist`), so a plist
  *   without it means `DEFAULT_DESK_PORT`.
@@ -75,7 +75,7 @@ export function readDeskPlist({ platform = process.platform, home = os.homedir()
     return null
   }
   const string = (key) => new RegExp(`<key>${key}</key>\\s*<string>([^<]+)</string>`).exec(plist)?.[1] ?? null
-  const port = Number(string("DESIGNLAYER_DESK_PORT"))
+  const port = Number(string("DEZZI_DESK_PORT"))
   const dir = string("WorkingDirectory")
   return {
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_DESK_PORT,

@@ -36,7 +36,7 @@ globalThis.fetch = async () => {
  * Spacing tokens for the Adapted-names-its-token cases: one alone at 24px, two
  * at 32px. Width (every other case here) is no token axis, so they see none.
  */
-globalThis.__DESIGNLAYER_CONFIG__ = {
+globalThis.__DEZZI_CONFIG__ = {
   designSystem: {
     spacing: [
       { id: "space:6", name: "spacing/6", category: "spacing", values: { default: 24 }, cssVar: "--spacing-6" },

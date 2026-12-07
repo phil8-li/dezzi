@@ -87,7 +87,7 @@ window.HTMLElement.prototype.focus = function record(options) {
 
 const chromeButton = () => {
   const node = window.document.createElement("button")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -128,7 +128,7 @@ await check("a click-time focus asks for no ring", () => {
 await check("text fields keep their focus border on pointer clicks", () => {
   point()
   const field = window.document.createElement("textarea")
-  field.setAttribute("data-designlayer", "")
+  field.setAttribute("data-dezzi", "")
   window.document.body.append(field)
   focusControl(field, { preventScroll: true })
   assert.equal(lastFocusOptions.focusVisible, undefined, "a pointer click suppressed :focus-visible on a textarea")
@@ -165,7 +165,7 @@ await check("nothing to focus is not an error", () => {
 })
 
 await check("the live rule covers the control that was already focused", () => {
-  const style = window.document.getElementById("designlayer-focus-modality")
+  const style = window.document.getElementById("dezzi-focus-modality")
   assert.notEqual(style, null, "the modality stylesheet never went in")
   // Keyed on the attribute AND on a mark only focused chrome carries: an
   // `!important` outline reset that reached the app under edit would erase ITS
@@ -220,7 +220,7 @@ await check("an arrow on the alignment pad focuses the next cell with the ring",
 await check("standing the editor down takes both halves with it", () => {
   release()
   assert.equal(modality(), null, "the modality attribute outlived the editor")
-  assert.equal(window.document.getElementById("designlayer-focus-modality"), null)
+  assert.equal(window.document.getElementById("dezzi-focus-modality"), null)
   press("Tab")
   assert.equal(modality(), null, "a torn-down editor is still listening for keys")
 })

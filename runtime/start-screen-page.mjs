@@ -1,7 +1,7 @@
 /**
  * The start screen document: the product's front door.
  *
- * Until now the only way in was `designlayer --dev 3000` — you had to know
+ * Until now the only way in was `dezzi --dev 3000` — you had to know
  * the port, the project root and the flag before anything appeared. This page
  * is the replacement, and it is served by the start-screen server before the
  * editing proxy exists, so it has to be one self-contained document: inline
@@ -176,7 +176,7 @@ function setFace(next) {
  * go rather than going itself. Only a loopback parent is told: the message
  * names a local editor, and no other origin has a use for it.
  */
-const DESK_FRAME_PREFIX = "designlayer-desk:"
+const DESK_FRAME_PREFIX = "dezzi-desk:"
 
 function deskOrigin() {
   if (!window.name.startsWith(DESK_FRAME_PREFIX)) return null
@@ -205,7 +205,7 @@ const IN_DESK = deskOrigin() !== null
 function handToDesk(url) {
   const target = deskOrigin()
   if (!target) return false
-  window.parent.postMessage({ type: "designlayer-desk:go", url }, target)
+  window.parent.postMessage({ type: "dezzi-desk:go", url }, target)
   return true
 }
 
@@ -493,7 +493,7 @@ function render() {
  * is theirs or ours.
  *
  * The replacements name the process they can actually see (the terminal running
- * designlayer), and the one action that resolves each case. The status code
+ * dezzi), and the one action that resolves each case. The status code
  * stays, in parentheses, because the person who hits a 500 on a developer tool
  * is often the person who can read the stack trace it came from — but it is no
  * longer the whole message.
@@ -579,7 +579,7 @@ function setLists(nextRecent, nextArchived) {
   el.form.classList.toggle("has-apps", apps.length > 0 || recent.length > 0)
 }
 
-const ARCHIVED_OPEN = "designlayer.start.archived-open"
+const ARCHIVED_OPEN = "dezzi.start.archived-open"
 function archivedOpen() {
   try {
     return sessionStorage.getItem(ARCHIVED_OPEN) === "1"
@@ -612,7 +612,7 @@ el.recentAll.addEventListener("click", () => {
 })
 
 /*
- * AGENTS: the local CLI agents DesignLayer may start for Send to agent
+ * AGENTS: the local CLI agents Dezzi may start for Send to agent
  * (runtime/agent-catalog.mjs), from GET /api/agents. A disclosure built as
  * Archived apps is: closed on arrival, open or closed for the session, its
  * count the connected agents so a closed section still says something. It is
@@ -638,7 +638,7 @@ el.recentAll.addEventListener("click", () => {
  */
 const AGENT_WORDS = { connected: "Connected", off: "Not connected" }
 const AGENT_ACTIONS = { connected: "Disconnect", off: "Connect" }
-const AGENTS_OPEN = "designlayer.start.agents-open"
+const AGENTS_OPEN = "dezzi.start.agents-open"
 // Every agent the server listed, in its order; written by setAgents and by a press's answer.
 let agents = []
 // Has GET /api/agents ever answered with a list: until then a failure hides the section.
@@ -1108,7 +1108,7 @@ function archivedRow(app) {
    * One quiet word before the port, where the row says what is true of it
    * now. No line under the name: list rows carry none. Still running: the
    * archive could not stop an editor or dev server something else keeps up
-   * (a terminal, a task, another DesignLayer); the port beside it says where,
+   * (a terminal, a task, another Dezzi); the port beside it says where,
    * so the word names no cause it cannot know.
    */
   const state = app.missing ? "Folder missing" : app.running ? "Still running" : null
@@ -1200,7 +1200,7 @@ async function archiveApp(app) {
  * RENAME, in the Mac app: the row's name turns into a field in place, as a
  * tab's name does. Enter or a click elsewhere saves, Escape lets it go, and
  * an empty name, or the folder's own, gives the row its folder name back. The
- * desk keeps the name, as it keeps a tab's (designlayer-desk:rename), so the
+ * desk keeps the name, as it keeps a tab's (dezzi-desk:rename), so the
  * tab strip, the editor and the brief follow; this row shows it at once. The
  * field lies over the name rather than in it: the row is a button, and a
  * field inside a button takes neither clicks nor spaces as a field should.
@@ -1243,7 +1243,7 @@ function renameApp(app) {
         // Under the row's own folder spelling, the one this screen reads names
         // back with (givenAppName) and the editor registry gives its tab; the
         // key is the real folder, which differs for a folder reached by a symlink.
-        window.parent.postMessage({ type: "designlayer-desk:rename", app: app.projectRoot + "|" + app.port, name: given || "", folder }, target)
+        window.parent.postMessage({ type: "dezzi-desk:rename", app: app.projectRoot + "|" + app.port, name: given || "", folder }, target)
         name.textContent = appName(app)
         name.title = appName(app)
         row.item.querySelector(".app-more").setAttribute("aria-label", "More actions for " + appName(app))
@@ -1330,7 +1330,7 @@ async function refreshLists(busy = () => false) {
  * The lists follow what was done elsewhere. An archive, an Undo, a restore or
  * a rename from a tab's menu happens in the desk, not here, and this screen
  * kept listing the app under Running apps until it acted itself. The desk
- * says so (designlayer-desk:apps); a window or tab coming back says nothing,
+ * says so (dezzi-desk:apps); a window or tab coming back says nothing,
  * so focus and visibility ask too, at most once in REFRESH_GAP_MS. No poll:
  * the screen asks only when something may have changed. A refresh gives way
  * while the person is in a row's menu or renaming one, also when that began
@@ -1352,11 +1352,11 @@ async function refreshSoon(force) {
 }
 window.addEventListener("message", (event) => {
   const data = event.data
-  if (!data || (data.type !== "designlayer-desk:apps" && data.type !== "designlayer-desk:toast")) return
+  if (!data || (data.type !== "dezzi-desk:apps" && data.type !== "dezzi-desk:toast")) return
   if (!IN_DESK || event.origin !== deskOrigin()) return
   // The desk showed a toast of its own, or answers for the one it shows: one
   // of the two stays (deskToast).
-  if (data.type === "designlayer-desk:toast") deskToast(data)
+  if (data.type === "dezzi-desk:toast") deskToast(data)
   else refreshSoon(true)
 })
 
@@ -1372,13 +1372,13 @@ window.addEventListener("message", (event) => {
  * A pick shows at once and is stored by POST /api/appearance. When the store
  * refuses, the page goes back to the stored color and the toast says why, as
  * a refused archive does. Inside the Mac app the desk is told after the store
- * took it (designlayer-desk:accent), and it re-colors itself and every other
+ * took it (dezzi-desk:accent), and it re-colors itself and every other
  * frame; when another window changed it, the desk tells this page the same
  * way, and the page applies it without storing or telling anyone.
  */
 const ACCENTS = ${JSON.stringify(ACCENTS)}
 const DEFAULT_ACCENT = ${JSON.stringify(DEFAULT_ACCENT)}
-const APPEARANCE_OPEN = "designlayer.start.appearance-open"
+const APPEARANCE_OPEN = "dezzi.start.appearance-open"
 const accentOf = (id) => ACCENTS.find((entry) => entry.id === id)
 // What the store holds, as far as this page knows; a refused pick returns here.
 let storedAccent = accentOf(document.documentElement.dataset.deAccent) ? document.documentElement.dataset.deAccent : DEFAULT_ACCENT
@@ -1432,7 +1432,7 @@ async function pickAccent(id, { cheer = true } = {}) {
   // also when the desk spoke for another window while the answer was out.
   applyAccent(storedAccent)
   const desk = deskOrigin()
-  if (desk) window.parent.postMessage({ type: "designlayer-desk:accent", accent: storedAccent }, desk)
+  if (desk) window.parent.postMessage({ type: "dezzi-desk:accent", accent: storedAccent }, desk)
 }
 
 el.swatches.addEventListener("click", (event) => {
@@ -1476,7 +1476,7 @@ applyAccent(storedAccent)
 
 window.addEventListener("message", (event) => {
   const data = event.data
-  if (!data || data.type !== "designlayer-desk:accent") return
+  if (!data || data.type !== "dezzi-desk:accent") return
   if (!IN_DESK || event.origin !== deskOrigin() || !accentOf(data.accent)) return
   storedAccent = data.accent
   applyAccent(data.accent)
@@ -1525,7 +1525,7 @@ const clock = () => Date.now()
 
 function tellDeskToast(fact) {
   const desk = deskOrigin()
-  if (desk) window.parent.postMessage({ type: "designlayer-desk:toast", ...fact }, desk)
+  if (desk) window.parent.postMessage({ type: "dezzi-desk:toast", ...fact }, desk)
 }
 
 function deskToast(data) {
@@ -1740,7 +1740,7 @@ async function chooseApp(app) {
     // Another row, a typed folder, or a typed address took over meanwhile.
     if (token !== lookup) return false
     if (data && adoptProject(token, data.project) && app.devScript && data.project.devScripts.includes(app.devScript)) {
-      // Started again the way DesignLayer last started it.
+      // Started again the way Dezzi last started it.
       devScript = app.devScript
       el.script.value = devScript
     }
@@ -2461,8 +2461,8 @@ function showUpdate(banner, status) {
   show(update.error, banner === "failed" ? status.error : "")
   update.changes.replaceChildren()
   if (working) {
-    update.title.textContent = banner === "updating" ? "Updating DesignLayer" : "Restarting DesignLayer"
-    show(update.note, banner === "updating" ? ((status && status.step) || "Updating") + "…" : "This page reloads when DesignLayer is back.")
+    update.title.textContent = banner === "updating" ? "Updating Dezzi" : "Restarting Dezzi"
+    show(update.note, banner === "updating" ? ((status && status.step) || "Updating") + "…" : "This page reloads when Dezzi is back.")
     return
   }
   update.title.textContent = "Update available"
@@ -2486,8 +2486,8 @@ function showUpdate(banner, status) {
     state === "blocked"
       ? status.reason
       : open
-        ? "Restarts DesignLayer and " + plural(open, "open editor", "open editors") + ". Send their changes first."
-        : "Restarts DesignLayer. It takes about a minute."
+        ? "Restarts Dezzi and " + plural(open, "open editor", "open editors") + ". Send their changes first."
+        : "Restarts Dezzi. It takes about a minute."
   )
 }
 
@@ -2563,7 +2563,7 @@ export function startScreenPage({ accent } = {}) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Open an app · designlayer</title>
+<title>Open an app · dezzi</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <style>${startScreenStyle()}</style>
 </head>
@@ -2572,7 +2572,7 @@ export function startScreenPage({ accent } = {}) {
   <!--
     EACH FACE LEADS WITH ITS OWN QUESTION, NOT WITH THE PRODUCT'S NAME.
 
-    This was a \`designlayer\` wordmark over every face. It told a reader which
+    This was a \`dezzi\` wordmark over every face. It told a reader which
     tool they had opened, which they already knew, and nothing about what to do
     next. The chooser's title is here; an editor that is already up has
     \`#current-name\`, and the wait has \`#progress\`. Only one face is up at a
@@ -2708,7 +2708,7 @@ export function startScreenPage({ accent } = {}) {
   </form>
 
   <!--
-    The local CLI agents DesignLayer may start for Send to agent; see
+    The local CLI agents Dezzi may start for Send to agent; see
     \`refreshAgents\`. Not an app, so outside the form's lists, and closed on
     arrival as Archived apps is. Hidden until the server answers with agents.
   -->
@@ -2721,7 +2721,7 @@ export function startScreenPage({ accent } = {}) {
       <ul class="agents" id="agents" aria-label="Agents"></ul>
       <p class="error" id="agents-error" role="alert" hidden></p>
       <div class="agents-notes" id="agents-notes" hidden></div>
-      <p class="note" id="agents-help">DesignLayer starts a connected agent when you press Send to agent. Each send opens a new chat session.</p>
+      <p class="note" id="agents-help">Dezzi starts a connected agent when you press Send to agent. Each send opens a new chat session.</p>
     </div>
   </div>
 
@@ -2775,7 +2775,7 @@ export function startScreenPage({ accent } = {}) {
   </div>
 
   <!--
-    A newer DesignLayer on GitHub (runtime/updater.mjs). Last in the card and
+    A newer Dezzi on GitHub (runtime/updater.mjs). Last in the card and
     under a rule: it is never the task this screen is for, and it stays put
     across every face so it cannot be missed either. Hidden while there is
     nothing to say, which includes a check that failed: being offline is not

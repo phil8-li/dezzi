@@ -63,12 +63,12 @@ export const APP_FEATURES =
   "--enable-features=DesktopPWAsWindowControlsOverlayWithNoToggle,DesktopPWAsElidedExtensionsMenu"
 
 export function chromeProfileDir(home = os.homedir()) {
-  return path.join(home, "Library", "Application Support", "DesignLayer", "Chrome")
+  return path.join(home, "Library", "Application Support", "Dezzi", "Chrome")
 }
 
 /** The app shim Chrome writes when it installs the desk as a web app: the Dock app. */
 export function appShim(home = os.homedir()) {
-  return path.join(home, "Applications", "Chrome Apps.localized", "DesignLayer.app")
+  return path.join(home, "Applications", "Chrome Apps.localized", "Dezzi.app")
 }
 
 export function shimInstalled(home = os.homedir()) {

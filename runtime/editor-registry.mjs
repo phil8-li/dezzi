@@ -20,7 +20,7 @@
  *
  * Every editor already writes an endpoint file naming its pid, its proxy port
  * and the project it was pointed at. The problem is only that it writes it
- * INSIDE that project (`<project>/.local/designlayer/endpoint.json`), so an
+ * INSIDE that project (`<project>/.local/dezzi/endpoint.json`), so an
  * editor can read its own and nobody else's.
  *
  * Scanning ports instead was the obvious alternative and it is wrong here.
@@ -61,7 +61,7 @@ export function registryDir() {
  * skips its exit hooks), one file per process group. Kept apart from the
  * editors: the sweep below removes a dead editor's entry, and the next editor
  * on the same proxy port writes over it, and either would lose the only note
- * that the group holding the app's port is DesignLayer's to stop.
+ * that the group holding the app's port is Dezzi's to stop.
  */
 export function orphanDir() {
   return path.join(stateRoot(), "orphan-dev-servers")

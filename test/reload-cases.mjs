@@ -185,7 +185,7 @@ await check("the poller picks the restored row up: a run still working says Work
     run: { id: "run_r2", agentId: "cloudcode", agentName: "CloudCode", state: "working", message: null, activity: "Editing src/App.tsx", startedAt: 1, endedAt: null, permissions: [], files: [], undo: "none", undoReason: null },
   })
   const { page } = await secondPage()
-  page.startChangeStates({ apiBase: "/__designlayer", toast: () => {} })
+  page.startChangeStates({ apiBase: "/__dezzi", toast: () => {} })
   await settle(50)
   const item = page.outboxItems().find((entry) => entry.type === "edit")
   assert.equal(page.rowView(item).word, "Working")
@@ -366,9 +366,9 @@ await check("two apps never mix: the copy is filed per app and page", async () =
   await firstPage(async (page, writer) => {
     writer.applyStyles(selection(page, $("#lede")), [{ property: "opacity", value: "0.5" }], "Opacity")
   })
-  const keys = Object.keys(window.sessionStorage).filter((key) => key.startsWith("designlayer.edits.") && !key.endsWith(".last"))
+  const keys = Object.keys(window.sessionStorage).filter((key) => key.startsWith("dezzi.edits.") && !key.endsWith(".last"))
   assert.equal(keys.length, 1)
-  assert.match(keys[0], /^designlayer\.edits\..+:\/pricing$/)
+  assert.match(keys[0], /^dezzi\.edits\..+:\/pricing$/)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

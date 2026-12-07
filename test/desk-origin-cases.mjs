@@ -57,7 +57,7 @@ const source = Buffer.from(bundled.outputFiles[0].text).toString("base64")
 
 /** A fresh copy of the editor's modules, read under the prelude `config`. */
 async function editorWith(config) {
-  globalThis.__DESIGNLAYER_CONFIG__ = config
+  globalThis.__DEZZI_CONFIG__ = config
   return import(`data:text/javascript;base64,${source}#${encodeURIComponent(JSON.stringify(config))}`)
 }
 

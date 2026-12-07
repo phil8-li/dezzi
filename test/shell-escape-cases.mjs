@@ -57,7 +57,7 @@ for (const key of [
 ]) {
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
-globalThis.__DESIGNLAYER_CONFIG__ = {}
+globalThis.__DEZZI_CONFIG__ = {}
 
 const { build } = await import("esbuild")
 const bundled = await build({
@@ -96,7 +96,7 @@ const bridge = {
 }
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }

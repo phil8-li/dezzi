@@ -111,7 +111,7 @@ const editorModule = await import(
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -451,7 +451,7 @@ await check("a disabled control disables every input it draws", () => {
 await check("the chrome mounts no options surface over the app to swallow keys", () => {
   assert.equal(window.document.querySelector(".de-opt-window"), null)
   assert.equal(window.document.querySelector(".de-options-root"), null)
-  assert.equal(window.document.querySelector('[data-designlayer] [role="dialog"]'), null)
+  assert.equal(window.document.querySelector('[data-dezzi] [role="dialog"]'), null)
 })
 
 /*
@@ -480,7 +480,7 @@ await check("interactive mode hands the gesture to the app, and only then", () =
   window.document.addEventListener(
     "pointerdown",
     (event) => {
-      if (event.target instanceof window.Element && event.target.closest("[data-designlayer]")) return
+      if (event.target instanceof window.Element && event.target.closest("[data-dezzi]")) return
       event.stopPropagation()
     },
     true
@@ -609,12 +609,12 @@ await check("the inspecting class comes back after Interactive, canvas view, the
   try {
     editorModule.setMode("interactive")
     editorModule.setState({ canvasView: true })
-    assert.equal(html.classList.contains("designlayer-inspecting"), false)
+    assert.equal(html.classList.contains("dezzi-inspecting"), false)
     editorModule.setMode("inspecting")
     assert.equal(editorModule.getState().canvasView, false, "the board did not close on the mode change")
     assert.equal(editorModule.editorOwnsInput(), true)
     assert.equal(
-      html.classList.contains("designlayer-inspecting"),
+      html.classList.contains("dezzi-inspecting"),
       true,
       "inspecting the live page with the gate class missing: app icons are unselectable"
     )
@@ -711,7 +711,7 @@ await check("the escape stop hides the editor through the one writer, hover and 
  */
 await check("a companion's claim and release never open or retab the inspector", () => {
   editorModule.installCompanionApi(context)
-  const surface = window.__DESIGNLAYER__
+  const surface = window.__DEZZI__
   editorModule.setMode("inspecting")
   editorModule.setState({ inspectorOpen: false, inspectorTab: "system" })
   const release = surface.claimPointer("probe")
@@ -727,7 +727,7 @@ await check("a companion's claim and release never open or retab the inspector",
 })
 
 await check("a companion that re-arms under a name it holds takes the pointer back", () => {
-  const surface = window.__DESIGNLAYER__
+  const surface = window.__DEZZI__
   editorModule.setMode("inspecting")
   const release = surface.claimPointer("probe")
   editorModule.setMode("inspecting") // the person presses Inspect
@@ -830,20 +830,20 @@ await check("the toggle's pressed state and the panel never disagree", () => {
  * it — and the live proof is the CFT pass over a real icon.
  */
 await check("inspecting mode makes the app's unclickable glyphs hit-testable", () => {
-  const rule = editorModule.shellCss.match(/html\.designlayer-inspecting svg \{[^}]*\}/)
+  const rule = editorModule.shellCss.match(/html\.dezzi-inspecting svg \{[^}]*\}/)
   assert.notEqual(rule, null, "no rule re-arms `<svg>` hit-testing while inspecting")
   assert.match(rule[0], /pointer-events:\s*all/)
 
   editorModule.setState({ interactive: false })
-  assert.equal(document.documentElement.classList.contains("designlayer-inspecting"), true)
+  assert.equal(document.documentElement.classList.contains("dezzi-inspecting"), true)
   editorModule.setState({ interactive: true })
   assert.equal(
-    document.documentElement.classList.contains("designlayer-inspecting"),
+    document.documentElement.classList.contains("dezzi-inspecting"),
     false,
     "interactive mode did not hand the app back its own hit behaviour"
   )
   editorModule.setState({ interactive: false })
-  assert.equal(document.documentElement.classList.contains("designlayer-inspecting"), true)
+  assert.equal(document.documentElement.classList.contains("dezzi-inspecting"), true)
 })
 
 await check("no control anywhere in the shell draws the hand tool", () => {
@@ -868,7 +868,7 @@ await check("hiding the editor drops the app's inset without closing the panels"
   const openInset = html.style.getPropertyValue("--de-left")
 
   editorModule.setState({ chromeHidden: true })
-  assert.equal(html.classList.contains("designlayer-chrome-hidden"), true)
+  assert.equal(html.classList.contains("dezzi-chrome-hidden"), true)
   assert.equal(html.style.getPropertyValue("--de-left"), "0px")
   assert.equal(html.style.getPropertyValue("--de-right"), "0px")
   // Not closed — parked. The panel a designer had open is the panel they get
@@ -877,7 +877,7 @@ await check("hiding the editor drops the app's inset without closing the panels"
   assert.equal(panel("right").hidden, false, "hiding the chrome closed the inspector")
 
   editorModule.setState({ chromeHidden: false })
-  assert.equal(html.classList.contains("designlayer-chrome-hidden"), false)
+  assert.equal(html.classList.contains("dezzi-chrome-hidden"), false)
   assert.equal(html.style.getPropertyValue("--de-left"), openInset)
 })
 
@@ -888,7 +888,7 @@ await check("hidden chrome hands the pointer back, exactly as interactive mode d
   editorModule.setState({ chromeHidden: true })
   assert.equal(editorModule.editorOwnsInput(), false, "a hidden editor is still eating clicks")
   assert.equal(
-    window.document.documentElement.classList.contains("designlayer-inspecting"),
+    window.document.documentElement.classList.contains("dezzi-inspecting"),
     false
   )
 
@@ -939,7 +939,7 @@ await check("the launcher wears the avatar asleep and wakes on hover and focus; 
   editorModule.setState({ interactive: false })
 
   const disc = launcher()
-  assert.equal(disc.getAttribute("aria-label"), "Show DesignLayer", "the disc lost its name")
+  assert.equal(disc.getAttribute("aria-label"), "Show Dezzi", "the disc lost its name")
   const avatar = disc.querySelector("svg.de-avatar")
   assert.ok(avatar, "the disc does not wear the avatar")
   assert.equal(disc.querySelector("svg[data-de-glyph]"), null, "the disc still draws a glyph")
@@ -972,10 +972,10 @@ await check("the launcher wears the avatar asleep and wakes on hover and focus; 
   // The stylesheet the avatar needs ships with the chrome, and its loop stops
   // while the disc is parked out of sight.
   assert.match(editorModule.shellCss, /\.de-avatar\[data-emotion="sleep"\] \.de-av-body\{animation:de-av-breathe/)
-  assert.match(editorModule.shellCss, /html:not\(\.designlayer-chrome-hidden\) \.de-launcher \.de-av-body \{ animation: none; \}/)
+  assert.match(editorModule.shellCss, /html:not\(\.dezzi-chrome-hidden\) \.de-launcher \.de-av-body \{ animation: none; \}/)
   // On screen it breathes twice as it falls asleep and then holds still: a
   // hidden editor is no wait, and an endless breath redrew the page every frame.
-  assert.match(editorModule.shellCss, /html\.designlayer-chrome-hidden \.de-launcher \.de-av-body \{ animation-iteration-count: 2; \}/)
+  assert.match(editorModule.shellCss, /html\.dezzi-chrome-hidden \.de-launcher \.de-av-body \{ animation-iteration-count: 2; \}/)
 })
 
 await check("the bar's hide control and the launcher are the two halves of one switch", () => {
@@ -1155,7 +1155,7 @@ await check("a drag moves the launcher, remembers where, and is not a click", as
   assert.equal(fab.style.top, "200px")
   assert.equal(fab.style.right, "auto", "the corner anchor is still in force")
   assert.equal(
-    window.localStorage.getItem("designlayer:launcher-position"),
+    window.localStorage.getItem("dezzi:launcher-position"),
     JSON.stringify({ x: 160, y: 200 })
   )
 
@@ -1342,7 +1342,7 @@ await check("a click on the disc goes press to sleep with no idle between; a dra
  */
 await check("standing down animates the chrome's own box — never the app's layout", () => {
   const css = editorModule.shellCss
-  const rules = css.match(/html\.designlayer-chrome-hidden[^{]*\{[^}]*\}/g) ?? []
+  const rules = css.match(/html\.dezzi-chrome-hidden[^{]*\{[^}]*\}/g) ?? []
   assert.ok(rules.length >= 4, `only ${rules.length} rules drive the hidden state`)
   /** The properties the page is laid out by. Transitioned by nothing, ever. */
   const appLayout = /transition:[^;]*\b(padding|margin|inset|left|top|right|bottom)\b/
@@ -1356,11 +1356,11 @@ await check("standing down animates the chrome's own box — never the app's lay
     )
     assert.doesNotMatch(rule, ownBox, `a hidden-state rule animates its own box:\n${rule}`)
   }
-  assert.match(css, /html\.designlayer-chrome-hidden \.de-panel--left \{[^}]*translateX/)
-  assert.match(css, /html\.designlayer-chrome-hidden \.de-panel--right \{[^}]*translateX/)
+  assert.match(css, /html\.dezzi-chrome-hidden \.de-panel--left \{[^}]*translateX/)
+  assert.match(css, /html\.dezzi-chrome-hidden \.de-panel--right \{[^}]*translateX/)
   // The parked panel has to be inert, not merely off-screen: a fixed element at
   // -100% is still tabbable, and Tab would walk into a panel nobody can see.
-  assert.match(css, /html\.designlayer-chrome-hidden \.de-panel \{[^}]*visibility: hidden/)
+  assert.match(css, /html\.dezzi-chrome-hidden \.de-panel \{[^}]*visibility: hidden/)
 })
 
 /*
@@ -1410,7 +1410,7 @@ await check("standing down animates the chrome's own box — never the app's lay
  * still held to is the one thing the third failure mode turns on.
  *
  * Both rules are matched at the START of a line, and that is not cosmetics.
- * `html.designlayer-chrome-hidden .de-toolbar {` also occurs indented inside
+ * `html.dezzi-chrome-hidden .de-toolbar {` also occurs indented inside
  * the reduced-motion block in `css/base.ts`, and an unanchored match found that
  * one instead — a two-declaration fade that satisfies every ban below while
  * saying nothing about the rule that actually hides the bar. The base rule was
@@ -1420,7 +1420,7 @@ await check("standing down animates the chrome's own box — never the app's lay
  */
 await check("the bar fades where it stands — never to an edge, never on transform", () => {
   const css = editorModule.shellCss
-  const hidden = css.match(/\nhtml\.designlayer-chrome-hidden \.de-toolbar \{[^}]*\}/)?.[0] ?? ""
+  const hidden = css.match(/\nhtml\.dezzi-chrome-hidden \.de-toolbar \{[^}]*\}/)?.[0] ?? ""
   assert.ok(hidden, "no rule hides the toolbar at all")
   assert.match(hidden, /opacity: 0/, "the bar never hands its pixels over")
   // The fade is a transition, not a disappearance. Without this the bans below
@@ -1828,28 +1828,28 @@ function fakeCanvas() {
     },
   }
 }
-const cursorSheet = () => window.document.getElementById("designlayer-cursor")
-await check("Notes mode puts designlayer-annotating on <html> beside designlayer-inspecting", () => {
+const cursorSheet = () => window.document.getElementById("dezzi-cursor")
+await check("Notes mode puts dezzi-annotating on <html> beside dezzi-inspecting", () => {
   const html = window.document.documentElement
   try {
     editorModule.setState({ chromeHidden: false, canvasView: false })
     editorModule.setMode("inspecting")
-    assert.equal(html.classList.contains("designlayer-inspecting"), true)
-    assert.equal(html.classList.contains("designlayer-annotating"), false, "Inspect carries the Notes class")
+    assert.equal(html.classList.contains("dezzi-inspecting"), true)
+    assert.equal(html.classList.contains("dezzi-annotating"), false, "Inspect carries the Notes class")
     editorModule.setMode("annotating")
-    assert.equal(html.classList.contains("designlayer-inspecting"), true)
-    assert.equal(html.classList.contains("designlayer-annotating"), true, "Notes mode has no class of its own")
+    assert.equal(html.classList.contains("dezzi-inspecting"), true)
+    assert.equal(html.classList.contains("dezzi-annotating"), true, "Notes mode has no class of its own")
     editorModule.setState({ chromeHidden: true })
-    assert.equal(html.classList.contains("designlayer-annotating"), false, "a hidden editor kept the Notes class")
-    assert.equal(html.classList.contains("designlayer-inspecting"), false)
+    assert.equal(html.classList.contains("dezzi-annotating"), false, "a hidden editor kept the Notes class")
+    assert.equal(html.classList.contains("dezzi-inspecting"), false)
     editorModule.setState({ chromeHidden: false })
-    assert.equal(html.classList.contains("designlayer-annotating"), true)
+    assert.equal(html.classList.contains("dezzi-annotating"), true)
     editorModule.setState({ canvasView: true })
-    assert.equal(html.classList.contains("designlayer-annotating"), false, "canvas view kept the Notes class")
+    assert.equal(html.classList.contains("dezzi-annotating"), false, "canvas view kept the Notes class")
     editorModule.setState({ canvasView: false })
     editorModule.setMode("interactive")
-    assert.equal(html.classList.contains("designlayer-annotating"), false, "interactive mode kept the Notes class")
-    assert.equal(html.classList.contains("designlayer-inspecting"), false)
+    assert.equal(html.classList.contains("dezzi-annotating"), false, "interactive mode kept the Notes class")
+    assert.equal(html.classList.contains("dezzi-inspecting"), false)
   } finally {
     editorModule.setState({ chromeHidden: false, canvasView: false })
     editorModule.setMode("inspecting")
@@ -1921,8 +1921,8 @@ await check("the cursor sheet draws the avatar on page elements only, as PNG, wi
     assert.deepEqual(canvas.calls.map((call) => call.px).sort(), [32, 32, 64, 64])
     assert.ok(canvas.calls.every((call) => call.image.startsWith("data:image/svg+xml,")), "the canvas was not handed the avatar's drawing")
     await canvas.finish()
-    const point = "html.designlayer-inspecting:not(.designlayer-annotating)"
-    const talk = "html.designlayer-inspecting.designlayer-annotating"
+    const point = "html.dezzi-inspecting:not(.dezzi-annotating)"
+    const talk = "html.dezzi-inspecting.dezzi-annotating"
     assert.ok(cursorSheet().textContent.includes(`${point}, ${point} :where(`), "no rule for Inspect")
     assert.ok(!cursorSheet().textContent.includes(talk), "the talk form was drawn before Notes mode needed it")
 
@@ -1944,14 +1944,14 @@ await check("the cursor sheet draws the avatar on page elements only, as PNG, wi
     assert.equal(rules.length, 4, "four frames: point, point pressed, talk, talk pressed")
     for (const rule of rules) {
       assert.match(rule, /\{ cursor: url\("data:image\/png;base64,32px-\d+"\) \d+ \d+, default !important; cursor: image-set\(url\("data:image\/png;base64,32px-\d+"\) 1x, url\("data:image\/png;base64,64px-\d+"\) 2x\) \d+ \d+, default !important; \}/)
-      assert.ok(rule.includes(":where(:not(:is([data-designlayer], #react-rewrite-root)"), "the rule does not leave the chrome out")
+      assert.ok(rule.includes(":where(:not(:is([data-dezzi], #react-rewrite-root)"), "the rule does not leave the chrome out")
     }
     assert.match(text, /\[contenteditable="true"\]:focus \* \{ cursor: text !important; \}/, "text being edited lost its caret")
     // `cursor` is inherited: the chrome's outermost nodes take the plain cursor
     // back, weightless and not important, or the panels wear the avatar from
     // <body> (avatar audit, moments 7 and 8). Chromium measures the result.
     assert.ok(
-      text.includes(":where(html.designlayer-inspecting :is([data-designlayer], #react-rewrite-root):not(:is([data-designlayer], #react-rewrite-root) *)) { cursor: auto; }"),
+      text.includes(":where(html.dezzi-inspecting :is([data-dezzi], #react-rewrite-root):not(:is([data-dezzi], #react-rewrite-root) *)) { cursor: auto; }"),
       "the chrome roots do not take the plain cursor back"
     )
   } finally {
@@ -2007,7 +2007,7 @@ await check("tearing the shell down takes the cursor sheet, the class and the li
   editorModule.setMode("annotating")
   shell.destroy()
   assert.equal(cursorSheet(), null)
-  assert.equal(html.classList.contains("designlayer-annotating"), false)
+  assert.equal(html.classList.contains("dezzi-annotating"), false)
   assert.equal(html.hasAttribute("data-de-pointer-down"), false)
 })
 

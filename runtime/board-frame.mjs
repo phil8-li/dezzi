@@ -13,8 +13,8 @@
  * `window.name`. The client lane in src/board/ sets both, from these constants.
  */
 
-export const BOARD_FRAME_NAME_PREFIX = "designlayer-frame:"
-export const BOARD_FRAME_ATTRIBUTE = "data-designlayer-frame"
+export const BOARD_FRAME_NAME_PREFIX = "dezzi-frame:"
+export const BOARD_FRAME_ATTRIBUTE = "data-dezzi-frame"
 
 // `frameElement` is null in a top-level window and throws in some embedders; a
 // throw is read as "not a board frame" so the editor still boots where it would

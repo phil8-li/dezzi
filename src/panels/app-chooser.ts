@@ -1290,7 +1290,7 @@ export function installAppChooser(
     fail(
       config.chooserUrl
         ? `${label} did not start. Try again, or start it from ${config.chooserUrl}.`
-        : `${label} did not start. Run designlayer in its folder instead.`
+        : `${label} did not start. Run dezzi in its folder instead.`
     )
   }
 
@@ -1340,7 +1340,7 @@ export function installAppChooser(
       return
     }
     if (!payload) {
-      showNote("Could not reach the DesignLayer server. Reload to try again.")
+      showNote("Could not reach the Dezzi server. Reload to try again.")
       return
     }
     if (typeof payload.error === "string" && payload.error.length > 0) {
@@ -1368,8 +1368,8 @@ export function installAppChooser(
     if (apps.length === 0) {
       showNote(
         config.chooserUrl
-          ? `No other apps running. Run designlayer in another project, or open ${config.chooserUrl}.`
-          : "No other apps running. Run designlayer in another project to add one."
+          ? `No other apps running. Run dezzi in another project, or open ${config.chooserUrl}.`
+          : "No other apps running. Run dezzi in another project to add one."
       )
       return
     }
@@ -1400,7 +1400,7 @@ export function installAppChooser(
         note(
           config.chooserUrl
             ? `To open an app with no project folder, enter its path at ${config.chooserUrl}.`
-            : "To open an app with no project folder, run designlayer in that folder."
+            : "To open an app with no project folder, run dezzi in that folder."
         )
       )
     }
@@ -1483,7 +1483,7 @@ export function installAppChooser(
         ])
 
   /** Machine state, not app state: what is running is the same question whichever app is open. */
-  const CACHE_KEY = "designlayer.running-apps"
+  const CACHE_KEY = "dezzi.running-apps"
 
   const readCache = (): AppsResponse | null => {
     const raw = readStored(CACHE_KEY)

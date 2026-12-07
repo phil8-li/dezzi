@@ -11,7 +11,7 @@
  * The prefix is the same value the browser reads as `apiBase` from the injected
  * config, so the two halves of the contract cannot drift apart.
  *
- * Every dependency a route needs is built once in `createDesignLayerRoutes`
+ * Every dependency a route needs is built once in `createDezziRoutes`
  * and handed to `route` as one `deps` object; a new one is a new key there.
  */
 
@@ -296,7 +296,7 @@ function libraryRoutes({ libraries, auth, signin }, rest, req, res, url) {
     }
   }
 
-  throw badRequest(`No designlayer route for ${req.method} ${url.pathname}`, 404)
+  throw badRequest(`No dezzi route for ${req.method} ${url.pathname}`, 404)
 }
 
 /**
@@ -347,7 +347,7 @@ function lintRoutes({ lint }, rest, req, res, url) {
     }
   }
 
-  throw badRequest(`No designlayer route for ${req.method} ${url.pathname}`, 404)
+  throw badRequest(`No dezzi route for ${req.method} ${url.pathname}`, 404)
 }
 
 function controlTarget(searchParams) {
@@ -389,7 +389,7 @@ function angularRoutes({ angular, framework }, rest, req, res, url) {
     return sendJson(res, 200, { source: angular.resolve(componentName, descriptor) })
   }
 
-  throw badRequest(`No designlayer route for ${req.method} ${url.pathname}`, 404)
+  throw badRequest(`No dezzi route for ${req.method} ${url.pathname}`, 404)
 }
 
 const RUN_ID = /^run_[a-z0-9]{1,20}_[a-f0-9]{1,20}$/
@@ -402,7 +402,7 @@ function runIdOf(value) {
 }
 
 /**
- * The runs DesignLayer starts itself (contract 3.1, 3.4 to 3.7), answered by
+ * The runs Dezzi starts itself (contract 3.1, 3.4 to 3.7), answered by
  * whichever process holds this editor's runs (`agentControl()`). Each acts
  * only on runs of this editor's project folder. Returns null when no route
  * matched.
@@ -692,13 +692,13 @@ async function route(deps, req, res, url) {
    * own, and the page inside then hands that frame the designer's brief and
    * what they have selected. Any page on the web can frame an editor too, so
    * the page asks here first: the frame shows a ticket, and only one this
-   * machine's DesignLayer minted opens the bridge (server/app-ticket.mjs).
+   * machine's Dezzi minted opens the bridge (server/app-ticket.mjs).
    * The page never judges the ticket itself; it cannot hold the secret.
    */
   if (rest === "/host/attach" && req.method === "POST") {
     const body = (await readJsonBody(req)) ?? {}
     if (!verifyTicket(body.ticket)) {
-      throw badRequest("That panel’s ticket is not one this DesignLayer issued.", 403)
+      throw badRequest("That panel’s ticket is not one this Dezzi issued.", 403)
     }
     sendJson(res, 200, { ok: true })
     return
@@ -750,7 +750,7 @@ async function route(deps, req, res, url) {
     return
   }
 
-  throw badRequest(`No designlayer route for ${req.method} ${pathname}`, 404)
+  throw badRequest(`No dezzi route for ${req.method} ${pathname}`, 404)
 }
 
 /**
@@ -767,7 +767,7 @@ function controlDefaultsFor(config) {
     return createControlDefaults(config)
   } catch (error) {
     const reason = `Source-backed control defaults are off: ${error?.message ?? "the configured file could not be used"}`
-    console.warn(`[designlayer] ${reason}`)
+    console.warn(`[dezzi] ${reason}`)
     return refusingControlDefaults(reason, Number(error?.statusCode) || 500)
   }
 }
@@ -777,7 +777,7 @@ function controlDefaultsFor(config) {
  * `overrides` replaces a dependency for a suite (today only `signin`, whose
  * real one opens a browser).
  */
-export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}) {
+export function createDezziRoutes(config = resolveConfig(), overrides = {}) {
   const prefix = config.apiPrefix
   const store = createOptionsStore({ stateDir: config.stateDir })
   const defaults = controlDefaultsFor(config)
@@ -854,7 +854,7 @@ export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}
       if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return false
 
       if (!isLocalRequest(req)) {
-        sendJson(res, 403, { ok: false, message: "DesignLayer routes are loopback-only" })
+        sendJson(res, 403, { ok: false, message: "Dezzi routes are loopback-only" })
         return true
       }
 
@@ -872,7 +872,7 @@ export function createDesignLayerRoutes(config = resolveConfig(), overrides = {}
         }
         sendJson(res, Number(error?.statusCode) || 500, {
           ok: false,
-          message: error?.message ?? "DesignLayer route failed",
+          message: error?.message ?? "Dezzi route failed",
           // A refused add carries the sign-in challenge that would unblock it:
           // which wall, which origin, and the audience an identity token needs.
           // Dropping it here would leave the panel with a sentence and no way

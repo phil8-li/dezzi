@@ -39,7 +39,7 @@ export function installPageReporter(context: EditorContext): PageReporter {
   let used = false
   const onUse = (event: Event): void => {
     const target = event.target instanceof Element ? event.target : null
-    if (target?.closest("[data-designlayer], [class^='de-'], [class*=' de-']")) return
+    if (target?.closest("[data-dezzi], [class^='de-'], [class*=' de-']")) return
     used = true
   }
   let reported = ""

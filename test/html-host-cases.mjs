@@ -13,7 +13,7 @@
  * folder they serve, as `python -m http.server` is. The editor runs with a
  * temporary HOME and no MCP endpoint.
  *
- * Usage: node designlayer/test/html-host-cases.mjs
+ * Usage: node dezzi/test/html-host-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -436,7 +436,7 @@ await check("the editor proxies a strict static server and serves its page with 
   const proxyPort = await freePort()
   const wsPort = await freePort()
   fs.writeFileSync(
-    path.join(appRoot, "designlayer.config.mjs"),
+    path.join(appRoot, "dezzi.config.mjs"),
     `export default { ports: { proxy: ${proxyPort}, ws: ${wsPort}, mcp: null } }\n`
   )
   const editorHome = project({})
@@ -452,7 +452,7 @@ await check("the editor proxies a strict static server and serves its page with 
     const ready = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 30000)
       const look = () => {
-        if (/\[designlayer\] proxy http:\/\/\S+:\d+/.test(output)) {
+        if (/\[dezzi\] proxy http:\/\/\S+:\d+/.test(output)) {
           clearTimeout(timer)
           resolve(true)
         }

@@ -1,6 +1,6 @@
 /**
  * "Open in Mac app": the banner at the foot of the left panel, and the request
- * it sends to DesignLayer.app's desk.
+ * it sends to Dezzi.app's desk.
  *
  * The cases are chosen for the failures that stay quiet:
  *
@@ -142,7 +142,7 @@ globalThis.fetch = async (input, init = {}) => {
 const { build } = await import("esbuild")
 
 async function laneFor(prelude, marker) {
-  globalThis.__DESIGNLAYER_CONFIG__ = prelude
+  globalThis.__DEZZI_CONFIG__ = prelude
   const lane = await build({
     stdin: {
       contents: `
@@ -164,7 +164,7 @@ async function laneFor(prelude, marker) {
   const module = await import(
     `data:text/javascript;base64,${Buffer.from(lane.outputFiles[0].text).toString("base64")}`
   )
-  globalThis.__DESIGNLAYER_CONFIG__ = undefined
+  globalThis.__DEZZI_CONFIG__ = undefined
   return module
 }
 
@@ -179,7 +179,7 @@ const spelled = await laneFor({ deskUrl: "http://127.0.0.1:3454/" }, "desk-spell
 
 const slot = () => {
   const node = window.document.createElement("div")
-  node.setAttribute("data-designlayer", "")
+  node.setAttribute("data-dezzi", "")
   window.document.body.append(node)
   return node
 }
@@ -413,7 +413,7 @@ await check("the prelude carries the desk through, and null when there is none",
   const payload = (runtime) => {
     const sandbox = { window: {} }
     vm.runInNewContext(browserPrelude(host, runtime), sandbox)
-    return sandbox.window.__DESIGNLAYER_CONFIG__
+    return sandbox.window.__DEZZI_CONFIG__
   }
   assert.equal(payload({ proxyPort: 4567 }).deskUrl, null)
   assert.equal(payload({ proxyPort: 4567, deskUrl: DESK }).deskUrl, DESK)

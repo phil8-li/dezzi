@@ -210,7 +210,7 @@ function foldTransition(): typeof FOLD | { duration: 0 } {
  * through the same guard (`core/prefs.ts`): this read runs during boot, and
  * blocked storage throws rather than answering null.
  */
-const STORAGE_KEY = "designlayer:panel-widths"
+const STORAGE_KEY = "dezzi:panel-widths"
 
 type Widths = Partial<Record<PanelSide, number>>
 

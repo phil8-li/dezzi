@@ -173,8 +173,8 @@ const EDIT_NOTE = "Edit on page"
  * ever hears "now this one" is how a highlight gets stuck on a row the pointer
  * left minutes ago.
  */
-const HOVER_EVENT = "designlayer:annotation-hover"
-const EDIT_EVENT = "designlayer:annotation-edit"
+const HOVER_EVENT = "dezzi:annotation-hover"
+const EDIT_EVENT = "dezzi:annotation-edit"
 
 /**
  * The mirror, coming back the other way: the pointer is on a PIN.
@@ -183,7 +183,7 @@ const EDIT_EVENT = "designlayer:annotation-edit"
  * leaning on CSS `:hover`. A pin hovered on the page has to light its row in a
  * panel the pointer is nowhere near, and no selector can express that.
  */
-const MARKER_HOVER_EVENT = "designlayer:marker-hover"
+const MARKER_HOVER_EVENT = "dezzi:marker-hover"
 
 /** The row carries its record's id so the mirror can find it without a map. */
 const ITEM_ID = "data-item"
@@ -633,12 +633,12 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   })
   const policyControl = policySelect.querySelector("select") as HTMLSelectElement
   const POLICY_HINTS: Record<AgentPolicy, string> = {
-    // Option B of roadmap O11: DesignLayer answers only the asks that reach it,
+    // Option B of roadmap O11: Dezzi answers only the asks that reach it,
     // so a step the agent's own settings already allow is never asked.
     edits: "Reads and edits source files in this project without asking. Asks before it runs a command or edits a config, package or dot file. The agent’s own settings win: a step they already allow never asks here.",
-    // Only the steps that reach DesignLayer: one the agent's own settings
+    // Only the steps that reach Dezzi: one the agent's own settings
     // allow is never asked, so "every step" alone promised more than it does.
-    ask: "Asks before every step that reaches DesignLayer, edits included.",
+    ask: "Asks before every step that reaches Dezzi, edits included.",
     all: "Edits files and runs commands without asking.",
   }
   for (const [index, policy] of AGENT_POLICIES.entries()) {
@@ -944,7 +944,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * the click's activation.
    */
   function copyMcpPrompt(url: string): void {
-    const prompt = `Connect to DesignLayer: add ${url} as a remote (HTTP) MCP server named designlayer, then call wait_for_change and work each change it returns until I say stop.`
+    const prompt = `Connect to Dezzi: add ${url} as a remote (HTTP) MCP server named dezzi, then call wait_for_change and work each change it returns until I say stop.`
     void copyText(prompt).then((copied) =>
       copied
         ? editor.toast({ title: "Copied the prompt", description: "Paste it into your agent’s chat." })
@@ -1135,7 +1135,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       if (request !== mcpRequest) return
       // A dead route reads the same as a refusal, the bargain `ai/transport.ts`
       // makes too: say nothing confident rather than invent a state.
-      paintMcp({ kind: "off", reason: "Could not reach the DesignLayer server." })
+      paintMcp({ kind: "off", reason: "Could not reach the Dezzi server." })
     }
   }
 
@@ -1292,7 +1292,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   const settingsSection = section("Settings", settings)
 
   /*
-   * THE RUN CARD, for the agent DesignLayer started: under the list, above
+   * THE RUN CARD, for the agent Dezzi started: under the list, above
    * the action row (`run-card.ts`). It stays when the list empties (Clear on
    * copy or send), because then it is the only place the run is told.
    */

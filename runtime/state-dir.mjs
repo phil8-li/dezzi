@@ -1,11 +1,11 @@
 /**
- * Where this machine's DesignLayer state lives, and the one way a file there is
+ * Where this machine's Dezzi state lives, and the one way a file there is
  * written.
  *
  * Five stores share the folder: the editor registry (`editors/`), the port pair
  * each app was given (`ports.json`), the page each app was last on (`pages/`),
  * the editor's cross-origin storage (`storage/`) and the agents the designer
- * lets DesignLayer start (`agents.json`, runtime/agent-connections.mjs). Each
+ * lets Dezzi start (`agents.json`, runtime/agent-connections.mjs). Each
  * of the first four used to derive the folder from the registry's path and to
  * carry its own copy of the temp-and-rename write, with two different rules
  * for the temp name. One root and one writer keep the five agreeing about
@@ -26,13 +26,13 @@ import os from "node:os"
 import path from "node:path"
 
 /**
- * `~/.local/state/designlayer`: one folder for the whole machine, outside any
+ * `~/.local/state/dezzi`: one folder for the whole machine, outside any
  * project, so every editor sees every other editor's state whichever project
  * it was started in. Resolved per call, because tests point `HOME` at a temp
  * folder after this module has loaded.
  */
 export function stateRoot() {
-  return path.join(os.homedir(), ".local", "state", "designlayer")
+  return path.join(os.homedir(), ".local", "state", "dezzi")
 }
 
 /*

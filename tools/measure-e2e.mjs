@@ -3,7 +3,7 @@
  * Real-browser end-to-end check of the Alt/Option spacing readout.
  *
  *   node tools/measure-e2e.mjs              # build the bundle, then run headless
- *   node tools/measure-e2e.mjs --no-build   # reuse dist/designlayer.js as it is
+ *   node tools/measure-e2e.mjs --no-build   # reuse dist/dezzi.js as it is
  *   node tools/measure-e2e.mjs --headed     # watch it
  *   node tools/measure-e2e.mjs --keep       # leave the temp host app on disk
  *
@@ -15,7 +15,7 @@
  * numbers on screen match the page, and that letting go clears them.
  *
  * Harness copied from tools/board-e2e.mjs: a throwaway Vite + React host in
- * os.tmpdir() (node_modules borrowed by symlink from DESIGNLAYER_E2E_DEPS), Vite and
+ * os.tmpdir() (node_modules borrowed by symlink from DEZZI_E2E_DEPS), Vite and
  * `cli.mjs` on fresh free ports, so no running editor's single-client socket
  * is touched. The fixture is one container with three absolutely placed boxes
  * of known geometry (CSS px, inside a 600×400 border-box container):
@@ -38,8 +38,8 @@ import { chromium } from "/opt/homebrew/lib/node_modules/@playwright/mcp/node_mo
 
 const ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)))
 const SHOTS = path.join(ROOT, ".demos", "measure")
-// A Vite + React node_modules to borrow, named by DESIGNLAYER_E2E_DEPS.
-const DEPS = process.env.DESIGNLAYER_E2E_DEPS
+// A Vite + React node_modules to borrow, named by DEZZI_E2E_DEPS.
+const DEPS = process.env.DEZZI_E2E_DEPS
 
 const args = process.argv.slice(2)
 const headed = args.includes("--headed")
@@ -53,7 +53,7 @@ const BOOT_TIMEOUT = 60000
 // allow-discrete, so a badge that was just hidden still computes as shown
 // until then.
 const SETTLE = Number(process.env.MEASURE_SETTLE ?? 250)
-const READY_LINE = "[designlayer] Figma-style overlay ready"
+const READY_LINE = "[dezzi] Figma-style overlay ready"
 
 const BOX = {
   container: { width: 600, height: 400 },
@@ -147,7 +147,7 @@ export default {
   server: { host: "127.0.0.1" },
 }
 `)
-  write("designlayer.config.mjs", `export default {
+  write("dezzi.config.mjs", `export default {
   ports: { proxy: ${ports.proxy}, ws: ${ports.ws}, mcp: ${ports.mcp} },
 }
 `)
@@ -342,12 +342,12 @@ async function main() {
   if (!noBuild) {
     const built = spawnSync(process.execPath, [path.join(ROOT, "build.mjs")], { cwd: ROOT, encoding: "utf8" })
     if (built.status !== 0) throw new Error(`node build.mjs failed:\n${built.stdout}${built.stderr}`)
-    console.log("built dist/designlayer.js")
+    console.log("built dist/dezzi.js")
   }
 
   const ports = { app: await freePort(), proxy: await freePort(), ws: await freePort(), mcp: await freePort() }
   console.log(`ports: app ${ports.app}, proxy ${ports.proxy}, ws ${ports.ws}, mcp ${ports.mcp}`)
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "designlayer-measure-e2e-"))
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-measure-e2e-"))
   tmpDirs.push(tmpDir)
   writeHost(tmpDir, ports)
 
@@ -357,11 +357,11 @@ async function main() {
   await waitHttp(`http://127.0.0.1:${ports.app}/`, vite, "vite")
   const cli = run(process.execPath,
     [path.join(ROOT, "cli.mjs"), String(ports.app),
-      "--project-root", tmpDir, "--config", path.join(tmpDir, "designlayer.config.mjs"),
+      "--project-root", tmpDir, "--config", path.join(tmpDir, "dezzi.config.mjs"),
       "--proxy-port", String(ports.proxy), "--ws-port", String(ports.ws), "--no-open", "--no-start"],
     { cwd: tmpDir })
   const url = `http://127.0.0.1:${ports.proxy}/`
-  await waitHttp(url, cli, "designlayer proxy")
+  await waitHttp(url, cli, "dezzi proxy")
 
   browser = await chromium.launch({ headless: !headed })
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
