@@ -369,7 +369,7 @@ await check("SW-12 emptying the outbox lands on the empty state, not on nothing"
   // over two blank bodies — and no tally is left anywhere to announce a zero.
   assert.deepEqual(
     Array.from(tab.node.querySelectorAll(".de-section-title")).map((node) => node.textContent.trim()),
-    ["MCP", "Settings"]
+    ["Agent", "Settings", "Appearance"]
   )
   assert.equal(tab.node.querySelector(".de-ann-count"), null, "the tally came back")
   /*
@@ -387,7 +387,8 @@ await check("SW-12 emptying the outbox lands on the empty state, not on nothing"
    * sweep for the word would find that one and report the outbox's as present.
    */
   assert.equal(tab.node.querySelector(".de-ann-ctas"), null, "the handover row survived")
-  assert.equal(button("Send to agent"), null, "an empty outbox can still be sent")
+  assert.equal(button("Start new chat"), null, "an empty outbox can still be sent")
+  assert.equal(button("Send to chat"), null, "an empty outbox can still be sent")
 })
 
 await check("SW-13 no row carries an absolute path, in its text or in its title", () => {

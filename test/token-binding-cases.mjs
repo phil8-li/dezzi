@@ -620,7 +620,7 @@ await checkAsync("the TAB keeps the name, which is the thing that did not move",
   // the libraries-and-audit tab, which was never part of this refactor.
   await withPanel(helpers, `<div id="target"></div>`, ({ right, design }) => {
     const tabs = [...right.querySelectorAll(".de-tab")].map((node) => node.textContent)
-    assert.deepEqual(tabs, ["Design", "Changes", "Design system"])
+    assert.deepEqual(tabs, ["Design", "Actions", "Design system"])
     assert.equal(sectionTitlesIn(design).includes("Design system"), false)
   })
 })

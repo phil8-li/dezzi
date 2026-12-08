@@ -146,20 +146,21 @@ the app you are editing.
 
 The start screen remembers every app you have edited. Under **Running apps**,
 **Recent** lists the ones that are not running now, newest first. Choose one and
-press **Start editing**: Dezzi starts its dev server with the script it
-used last time. To put an app away, hover its row (or Tab to it), open **More**
-(⋯) and choose **Archive app**. The app leaves every list: the start screen, the
-editor's app menu and the agent panel. Its notes, ports, last page and name
-stay. If Dezzi started the app's editor, the editor stops. Press **Undo**
-in the toast to bring it back and start it again. Later, open **Archived apps**
-at the end of the list and press **Restore**. When you open an archived app any
-other way (the address form, or a terminal start), it comes out of the archive
-by itself.
+press **Start editing** — or open **More** (⋯) and choose **Start server** — to
+start its dev server using its saved command, detected dev script, or connected
+local AI harness. To rename or put an app away, open **More** (⋯) for **Rename
+app**, **Archive branch**, or **Harness commands…**. When a local AI harness is
+connected (or an archive command is saved), **Archive branch** confirms before
+archiving the git branch and hiding the app in Dezzi; when disconnected, it
+hides the app in Dezzi immediately with **Undo** in the toast. Later, open
+**Archived apps** at the end of the list and press **Restore**. When you open an
+archived app any other way (the address form, or a terminal start), it comes out
+of the archive by itself.
 
-In the Mac app the same chores are in the tab: right-click a tab for **Rename
-app…** or **Archive app** (Undo in the toast puts the tab back), and Home's row
-menu has **Rename app…**, which renames the tab, the editor's header and the brief
-at once.
+In the Mac app, the start-screen tab is labeled **New**. Right-click an app tab
+for **Rename app…** or **Archive app** (Undo in the toast puts the tab back),
+and the **New** tab's row menu offers **Rename app**, which updates the tab, the
+editor's header and the brief at once.
 
 ### Plain HTML pages
 
@@ -180,19 +181,22 @@ The editor works as it does on any host. The Code tab shows HTML, and each note
 names the `class` attribute. No component names are known, because no framework
 renders the page.
 
-### Accent color
+### Appearance (accent color and cursor)
 
-Dezzi's color is a setting. On the start screen, open **Appearance** and
+Dezzi's accent color and cursor style are settings in the **Appearance** footer
+section of the **Actions** tab (collapsed by default). Expand **Appearance** and
 pick a swatch in the **Accent color** row: Indigo (the default), Red, Orange,
 Yellow, Green, Teal, Violet or Pink. The choice is kept on this machine, and
 every editor, the start screen and the Mac app follow it at once: selection,
 focus rings, the active tool, and the avatar.
 
-The avatar is Dezzi's mascot, a small furry pointer with two eyes. In
-Inspect mode the pointer over your page is the avatar; in Notes mode it turns
-into a speech bubble, because a click there takes a note. It also shows up
-where Dezzi works or waits for you, such as the launch, the waiting
-screen and the hidden editor's button.
+The avatar is Dezzi's mascot, a small furry pointer with two eyes. While
+**Avatar cursor** is on (the default), the toolbar's Inspect icon wears the
+avatar, the pointer over your page is the avatar in Inspect mode, and it turns
+into a speech bubble in Notes mode. Turn **Avatar cursor** off to use the
+original standard cursor arrow in the toolbar and the browser's own cursors over
+the page. The avatar also shows up where Dezzi works or waits for you, such as
+the launch, the waiting screen and the hidden editor's button.
 
 ## Getting the editor out of the way
 

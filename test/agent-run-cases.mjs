@@ -45,6 +45,7 @@ const settle = () => wait(8)
 const CLOUDCODE = { id: "cloudcode", name: "CloudCode" }
 const JETSKI = { id: "jetski", name: "JetSki" }
 let agentsRoute = () => ({ status: 200, body: { agents: [CLOUDCODE, JETSKI] } })
+let connectRoute = (_body) => ({ status: 200, body: { ok: true, agent: { id: "jetski", name: "JetSki", state: "connected", version: null, needs: null } } })
 let mcpStatus = { url: "http://127.0.0.1:5747/mcp", listening: true, agents: 0, waiting: 0 }
 /** What `/changes` answers, by id; missing ids are unknown. */
 let changes = {}
@@ -62,8 +63,8 @@ globalThis.fetch = async (input, init = {}) => {
   calls.push({ url, body })
   const reply = (status, payload) => ({ ok: status >= 200 && status < 300, status, json: async () => payload })
   if (url.endsWith("/mcp/status")) return reply(200, mcpStatus)
-  if (url.endsWith("/agent/agents")) {
-    const answer = agentsRoute()
+  if (url.endsWith("/agent/agents") || url.includes("/agent/agents?")) {
+    const answer = init.method === "POST" ? connectRoute(body) : agentsRoute(url)
     return reply(answer.status, answer.body)
   }
   if (url.includes("/changes?ids=")) {
@@ -90,7 +91,7 @@ const bundled = await build({
       export { annotationsCss } from "./src/core/css/annotations"
       export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, outboxItems } from "./src/annotations/output"
-      export { briefItems, handOver, hasUnsent, resetSendForTest, sendTarget } from "./src/annotations/handover"
+      export { briefItems, handOver, hasUnsent, resetSendForTest, sendMode, sendReachable, sendTarget } from "./src/annotations/handover"
       export { edits, recordEdit, resetJournalForTest, editElement } from "./src/annotations/journal"
       export { resetComponentUsageForTest } from "./src/core/component-usage"
       export { elementKey } from "./src/core/store"
@@ -145,7 +146,7 @@ function run(state, extra = {}) {
 let bridge
 let context
 let tab
-async function reset({ agents = [CLOUDCODE, JETSKI] } = {}) {
+async function reset({ agents = [CLOUDCODE, JETSKI], projects = {}, options = undefined } = {}) {
   ui.resetChangeStatesForTest()
   ui.resetLandingForTest()
   ui.resetJournalForTest()
@@ -158,7 +159,7 @@ async function reset({ agents = [CLOUDCODE, JETSKI] } = {}) {
   calls.length = 0
   clipboard.length = 0
   changes = {}
-  agentsRoute = () => ({ status: 200, body: { agents } })
+  agentsRoute = () => ({ status: 200, body: { agents, projects, ...(options !== undefined ? { options } : {}) } })
   mcpStatus = { url: "http://127.0.0.1:5747/mcp", listening: true, agents: 0, waiting: 0 }
   agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-run", runId: "run_1", outcome: "started" }
   stopReply = { ok: true }
@@ -194,6 +195,8 @@ const press = (node, detail = 1) => node.dispatchEvent(new window.MouseEvent("cl
 const primary = () => tab.node.querySelector(".de-ann-ctas .de-button--primary")
 const card = () => tab.node.querySelector(".de-run")
 const menu = () => tab.node.querySelector(".de-ann-send-to select")
+const modeMenu = () => tab.node.querySelector(".de-ann-send-mode select")
+const statusMark = () => tab.node.querySelector(".de-section-header .de-mcp-state")
 const posted = (suffix) => calls.filter((call) => call.url.endsWith(suffix))
 
 /** Send the list through the tab's own button, and let the reply land. */
@@ -227,35 +230,51 @@ async function check(name, fn) {
   }
 }
 
-console.log("\nSend to: the installed agents, then the chats")
+console.log("\nConnect to + Each send: local harness agents first, then MCP, with unified status")
 
-await check("the menu lists the installed agents first, by name, then Current chat and New chat", async () => {
+await check("Connect to lists installed local agents first, then MCP, inside the unified Agent section", async () => {
   await reset()
   const options = Array.from(menu().options).map((option) => [option.value, option.textContent])
   assert.deepEqual(options, [
     ["agent:cloudcode", "CloudCode"],
     ["agent:jetski", "JetSki"],
-    ["current", "Current chat"],
+    ["mcp", "MCP"],
+  ])
+  assert.equal(tab.node.querySelectorAll(".de-mcp .de-ann-send-to").length, 1, "Connect to is not in the unified Agent section")
+  assert.equal(tab.node.querySelectorAll(".de-mcp .de-ann-send-mode").length, 1, "Each send is not in the unified Agent section")
+  assert.deepEqual(Array.from(modeMenu().options).map((option) => [option.value, option.textContent]), [
+    ["current", "Same chat"],
     ["new", "New chat"],
   ])
-  assert.equal(tab.node.querySelectorAll(".de-ann-settings .de-ann-send-to").length, 1, "Send to is not one setting row")
+  // Connected local agent -> header status mark is green ("on") even with 0 MCP clients, and MCP details stay hidden.
+  assert.equal(statusMark().dataset.deState, "on")
+  assert.equal(statusMark().title, "Connected to CloudCode.")
+  assert.equal(tab.node.querySelector(".de-mcp-details").hidden, true)
 })
 
-await check("unpicked: the first installed agent in a tab with nothing attached; New chat once an agent attached over MCP", async () => {
+await check("unpicked: the first connected local agent comes first; picking MCP reveals MCP details and reflects MCP status", async () => {
   await reset()
   assert.equal(ui.sendTarget(), "agent:cloudcode")
   assert.equal(menu().value, "agent:cloudcode")
+  assert.equal(ui.sendMode(), "new")
+  // An MCP client attaching does not hijack an already-connected local agent.
   ui.noteMcpAgent()
-  assert.equal(ui.sendTarget(), "new", "an agent attached over MCP is today's rule, and it comes first")
+  assert.equal(ui.sendTarget(), "agent:cloudcode")
+  // Switching Connect to → MCP reveals the address and uses MCP status.
+  ui.updateSettings({ sendTarget: "mcp" })
+  tab.update()
+  assert.equal(tab.node.querySelector(".de-mcp-details").hidden, false)
+  assert.equal(statusMark().dataset.deState, "idle")
 })
 
-await check("unpicked with no agent installed, or an older server's 404: New chat, and the menu offers no agents", async () => {
+await check("unpicked with no agent installed, or an older server's 404: MCP, and the menu offers only MCP", async () => {
   await reset({ agents: [] })
-  assert.equal(ui.sendTarget(), "new")
+  assert.equal(ui.sendTarget(), "mcp")
+  assert.equal(tab.node.querySelector(".de-mcp-details").hidden, false)
   agentsRoute = () => ({ status: 404, body: { error: "Not found" } })
   await ui.refreshAgents("/__dezzi")
-  assert.equal(ui.sendTarget(), "new")
-  assert.deepEqual(Array.from(menu().options).map((option) => option.value), ["current", "new"])
+  assert.equal(ui.sendTarget(), "mcp")
+  assert.deepEqual(Array.from(menu().options).map((option) => option.value), ["mcp"])
 })
 
 await check("a picked agent that is no longer installed falls back to the unpicked rule", async () => {
@@ -267,17 +286,66 @@ await check("a picked agent that is no longer installed falls back to the unpick
   assert.equal(ui.sendTarget(), "agent:cloudcode")
 })
 
+await check("a disconnected local agent stays selectable with an inline Connect button that probes and connects it", async () => {
+  await reset()
+  agentsRoute = () => ({
+    status: 200,
+    body: {
+      agents: [CLOUDCODE],
+      connections: [
+        { id: "cloudcode", name: "CloudCode", state: "connected", version: null, needs: null },
+        { id: "jetski", name: "JetSki", state: "off", version: null, needs: null },
+      ],
+    },
+  })
+  await ui.refreshAgents("/__dezzi")
+  tab.update()
+  assert.deepEqual(Array.from(menu().options).map((option) => [option.value, option.textContent]), [
+    ["agent:cloudcode", "CloudCode"],
+    ["agent:jetski", "JetSki (off)"],
+    ["mcp", "MCP"],
+  ])
+  ui.updateSettings({ sendTarget: "agent:jetski" })
+  pin("Check alignment")
+  tab.update()
+  assert.equal(ui.sendReachable(), false)
+  assert.equal(statusMark().dataset.deState, "idle")
+  assert.match(statusMark().title, /JetSki is not connected/)
+  assert.equal(primary().hidden, true)
+  const connectRow = tab.node.querySelector(".de-agent-connect")
+  assert.equal(connectRow.hidden, false)
+  press(connectRow.querySelector("button"))
+  await settle()
+  tab.update()
+  assert.equal(ui.sendReachable(), true)
+  assert.equal(statusMark().dataset.deState, "on")
+  assert.equal(statusMark().title, "Connected to JetSki.")
+  assert.equal(connectRow.hidden, true)
+  assert.equal(primary().hidden, false)
+})
+
+await check("legacy stored sendTarget 'new' or 'current' migrates into sendMode without losing the local agent", async () => {
+  await reset()
+  window.localStorage.setItem("dezzi.annotation-settings", JSON.stringify({ sendTarget: "current", outputDetail: "compact" }))
+  ui.resetAnnotationsForTest()
+  assert.equal(ui.annotationSettings().sendMode, "current")
+  assert.equal(ui.annotationSettings().sendTarget, null)
+  assert.equal(ui.sendTarget(), "agent:cloudcode")
+  assert.equal(ui.sendMode(), "current")
+  assert.equal(ui.sendReachable(), true)
+})
+
 await check("the agent list is read again when the window gets focus", async () => {
   await reset({ agents: [] })
-  assert.equal(menu().options.length, 2)
+  assert.equal(menu().options.length, 1)
   agentsRoute = () => ({ status: 200, body: { agents: [JETSKI] } })
   window.dispatchEvent(new window.Event("focus"))
   await settle()
   tab.update()
-  assert.deepEqual(Array.from(menu().options).map((option) => option.textContent), ["JetSki", "Current chat", "New chat"])
+  assert.deepEqual(Array.from(menu().options).map((option) => option.textContent), ["JetSki", "MCP"])
 })
 
-await check("Agent may shows only while Send to names an agent; Edit files is the default, and its hint says what it means", async () => {
+await check("Agent may shows only while Connect to names a local agent; Edit files is the default, and its hint says what it means", async () => {
   await reset()
   const row = tab.node.querySelector(".de-ann-policy")
   assert.equal(row.hidden, false, "the agent is the target, and the policy row is missing")
@@ -287,47 +355,47 @@ await check("Agent may shows only while Send to names an agent; Edit files is th
   ])
   assert.equal(select.value, "edits")
   assert.match(select.getAttribute("aria-description"), /reads and edits source files in this project without asking\. (It )?[Aa]sks before it runs a command or edits a config, package or dot file/)
-  // Roadmap O11, option B: the agent's own settings win, and the hint says so,
-  // on the row and on the Edit files option.
-  // "Come first" read as order or as priority (wave 4 UI review, minor 9).
   assert.match(select.getAttribute("aria-description"), /The agent’s own settings win: a step they already allow never asks here\./)
   assert.match(select.options[0].title, /The agent’s own settings win: a step they already allow never asks here\./)
   assert.doesNotMatch(select.getAttribute("aria-description"), /come first/)
-  // Ask each time cannot promise every step either: one the agent's own
-  // settings allow never reaches Dezzi.
   assert.equal(select.options[1].title, "Asks before every step that reaches Dezzi, edits included.")
-  ui.updateSettings({ sendTarget: "new" })
+  ui.updateSettings({ sendTarget: "mcp" })
   tab.update()
-  assert.equal(row.hidden, true, "a chat target has no agent policy")
+  assert.equal(row.hidden, true, "MCP has no agent policy")
 })
 
 console.log("\nThe send")
 
-await check("in a browser tab with CloudCode installed and nothing attached, Send to agent is there and names its target", async () => {
+await check("in a browser tab with CloudCode connected and nothing on MCP, the CTA reflects Each send and names its target", async () => {
   await reset()
   pin("Tighter gap")
   tab.update()
   assert.equal(primary().hidden, false)
-  assert.equal(primary().textContent, "Send to agent", "the label changed")
-  assert.equal(primary().title, "Send every note and edit to CloudCode, 1 to send (Ctrl+Enter)", "the tooltip names the target, the chord that sends from anywhere and the count")
+  assert.equal(primary().textContent, "Start new chat")
+  assert.equal(primary().title, "Send every note and edit to CloudCode in a new chat, 1 to send (Ctrl+Enter)")
+  ui.updateSettings({ sendMode: "current" })
+  tab.update()
+  assert.equal(primary().textContent, "Send to chat")
+  assert.equal(primary().title, "Send every note and edit to CloudCode in the same chat, 1 to send (Ctrl+Enter)")
 })
 
-await check("with no agent installed and nothing attached, Send to agent stays away (today's rule)", async () => {
+await check("with no agent installed and nothing attached, Send stays away", async () => {
   await reset({ agents: [] })
   pin("Tighter gap")
   tab.update()
   assert.equal(primary().hidden, true)
 })
 
-await check("a send to an agent posts via run with the agent and policy, copies nothing, toasts the server and stamps the change", async () => {
+await check("a send to an agent posts via run with the agent, policy and session mode, copies nothing, toasts the server and stamps the change", async () => {
   await reset()
-  ui.updateSettings({ agentPolicy: "ask" })
+  ui.updateSettings({ agentPolicy: "ask", sendMode: "current" })
   pin("Tighter gap")
   await sendNow()
   const [request] = posted("/agent")
   assert.equal(request.body.via, "run")
   assert.equal(request.body.agentId, "cloudcode")
   assert.equal(request.body.policy, "ask")
+  assert.equal(request.body.session, "current")
   assert.ok(request.body.brief.includes("Tighter gap"))
   assert.deepEqual(clipboard, [], "a started agent needs nothing on the clipboard")
   assert.deepEqual(toasts.map(([message]) => message), ["Sent to CloudCode."])
@@ -376,7 +444,7 @@ await check("a failure is Stopped with the run's sentence, a toast says it as an
   assert.equal(settleToast[1], "error")
   assert.equal(ui.briefItems().length, 1, "a stopped row is not settled")
   assert.ok(ui.hasUnsent(), "a stopped row is work for the next send")
-  assert.equal(primary().textContent, "Send to agent")
+  assert.equal(primary().textContent, "Start new chat")
   assert.match(ui.buildAnnotationBrief(ui.briefItems()), /\*\*Sent before:\*\* in change chg-run/)
 })
 
@@ -1322,6 +1390,275 @@ await check("Undo of a run that asked: Undone, the question goes, and the change
   tab.update()
   assert.deepEqual(toasts.slice(before), [], "the settle after Undo raised a second toast")
   assert.deepEqual(words(), ["Undone"])
+})
+
+console.log("\nChat session link and harness project picker")
+
+await check("the run card shows an Open chat link whenever sessionUrl is safe, and hides it for null or unsafe URLs", async () => {
+  await reset()
+  await withRun("working", { activity: "Searching the project", sessionUrl: null })
+  const row = () => card().querySelector(".de-run-session")
+  const link = () => card().querySelector(".de-run-session-link")
+  assert.equal(row().hidden, true, "hidden when sessionUrl is null")
+
+  changes["chg-run"] = change("chg-run", "working", {
+    run: run("working", { activity: "Searching the project", sessionUrl: "http://localhost:4096/L3JlcG8/session/ses_1" }),
+  })
+  await wait(40)
+  tab.update()
+  assert.equal(row().hidden, false)
+  assert.equal(link().getAttribute("href"), "http://localhost:4096/L3JlcG8/session/ses_1")
+  assert.equal(link().getAttribute("target"), "_blank")
+  assert.equal(link().getAttribute("rel"), "noopener noreferrer")
+  assert.equal(link().getAttribute("aria-label"), "Open chat in CloudCode")
+  assert.match(link().textContent, /Open chat/)
+
+  // Link stays visible when the run finishes or asks a question.
+  changes["chg-run"] = change("chg-run", "done", {
+    run: run("done", { files: ["src/a.tsx"], sessionUrl: "codex://threads/thr_1", agentId: "codex", agentName: "Codex" }),
+  })
+  await wait(40)
+  tab.update()
+  assert.equal(row().hidden, false)
+  assert.equal(link().getAttribute("href"), "codex://threads/thr_1")
+  assert.equal(link().getAttribute("aria-label"), "Open chat in Codex")
+
+  // Unsafe URLs are stripped by cleanRun and hide the link.
+  for (const unsafe of ["javascript:alert(1)", "file:///etc/passwd", "http://evil.example.com/s/1"]) {
+    await reset()
+    await withRun("working", { sessionUrl: unsafe })
+    assert.equal(row().hidden, true, `unsafe url ${unsafe} should be hidden`)
+  }
+})
+
+await check("the Project picker shows only when a local harness has multiple projects, persists per app+agent, and sends the chosen project", async () => {
+  const projectRow = () => tab.node.querySelector(".de-ann-project")
+  const projectMenu = () => tab.node.querySelector(".de-ann-project select")
+  const targetMenu = () => menu()
+
+  // Single project -> hidden.
+  await reset({
+    agents: [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude Code" }],
+    projects: {
+      codex: [{ id: "current", name: "app", detail: "Current app", isDefault: true }],
+    },
+  })
+  assert.equal(projectRow().hidden, true, "one project hides the picker")
+
+  // Multiple projects -> shown, disambiguates duplicate names, persists per agent, sends project id.
+  await reset({
+    agents: [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude Code" }],
+    projects: {
+      codex: [
+        { id: "current", name: "app", detail: "Current app", isDefault: true },
+        { id: "proj_aaaaaaaaaaaa", name: "Design Workspace", detail: "Repository root", isDefault: false },
+        { id: "proj_bbbbbbbbbbbb", name: "app", detail: "other-repo", isDefault: false },
+      ],
+      claude: [
+        { id: "current", name: "app", detail: "Current app", isDefault: true },
+        { id: "proj_cccccccccccc", name: "Claude Proj", detail: null, isDefault: false },
+      ],
+    },
+  })
+  assert.equal(projectRow().hidden, false)
+  const labels = [...projectMenu().options].map((option) => option.textContent)
+  assert.deepEqual(labels, ["app (Current app)", "Design Workspace", "app (other-repo)"])
+  assert.equal(projectMenu().value, "current")
+
+  // Pick a project for Codex and send -> body.project carries the opaque id.
+  projectMenu().value = "proj_aaaaaaaaaaaa"
+  projectMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  pin("Tighter spacing")
+  agentReply = { ok: true, message: "Sent to Codex.", changeId: "chg-proj", runId: "run_p1", outcome: "started" }
+  await sendNow()
+  assert.equal(posted("/agent").at(-1).body.project, "proj_aaaaaaaaaaaa")
+
+  // Switch to Claude -> shows Claude's projects, defaulting to current (Codex pick stays separate).
+  targetMenu().value = "agent:claude"
+  targetMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(projectRow().hidden, false)
+  assert.equal(projectMenu().value, "current")
+  assert.deepEqual([...projectMenu().options].map((option) => option.textContent), ["app", "Claude Proj"])
+
+  // Switch to MCP -> Project row hides.
+  targetMenu().value = "mcp"
+  targetMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(projectRow().hidden, true)
+
+  // Switch back to Codex -> restores the stored Codex project choice.
+  targetMenu().value = "agent:codex"
+  targetMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(projectRow().hidden, false)
+  assert.equal(projectMenu().value, "proj_aaaaaaaaaaaa")
+})
+
+await check("harness settings render Model, dynamic per-model Effort, and extra select/boolean options and send them in agentConfig", async () => {
+  const optionsBox = () => tab.node.querySelector(".de-ann-harness-options")
+  const optionRow = (id) => tab.node.querySelector(`.de-ann-harness-option[data-de-option="${id}"]`)
+  const optionSelect = (id) => optionRow(id)?.querySelector("select")
+  const optionSwitch = (id) => optionRow(id)?.querySelector('[role="switch"]')
+
+  await reset({
+    agents: [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude Code" }],
+    options: {
+      codex: [
+        {
+          id: "model",
+          name: "Model",
+          description: "Choose a model.",
+          category: "model",
+          type: "select",
+          currentValue: "p/alpha",
+          options: [
+            { value: "p/alpha", name: "Alpha" },
+            { value: "p/beta", name: "Beta" },
+          ],
+        },
+        {
+          id: "__variant",
+          name: "Effort",
+          description: "How much reasoning effort the model spends.",
+          category: "thought_level",
+          type: "select",
+          currentValue: "",
+          options: [],
+          variantsByModel: {
+            "p/alpha": [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        },
+        {
+          id: "mode",
+          name: "Session Mode",
+          description: null,
+          category: "mode",
+          type: "select",
+          currentValue: "build",
+          options: [
+            { value: "build", name: "Build" },
+            { value: "plan", name: "Plan" },
+          ],
+        },
+        {
+          id: "web_search",
+          name: "Web search",
+          description: "Allow searching the web.",
+          category: null,
+          type: "boolean",
+          currentValue: false,
+        },
+      ],
+    },
+  })
+
+  assert.equal(optionsBox().hidden, false)
+  assert.equal(optionSelect("model").value, "p/alpha")
+  assert.equal(optionRow("__variant").hidden, false, "Alpha has effort variants")
+  assert.deepEqual([...optionSelect("__variant").options].map((o) => [o.value, o.textContent]), [
+    ["", "Default"],
+    ["low", "Low"],
+    ["high", "High"],
+  ])
+
+  // Choose High effort, Plan mode, and toggle Web search on -> sent in agentConfig.
+  optionSelect("__variant").value = "high"
+  optionSelect("__variant").dispatchEvent(new window.Event("change", { bubbles: true }))
+  optionSelect("mode").value = "plan"
+  optionSelect("mode").dispatchEvent(new window.Event("change", { bubbles: true }))
+  press(optionSwitch("web_search"))
+  tab.update()
+  assert.equal(optionSwitch("web_search").getAttribute("aria-checked"), "true")
+
+  pin("Make the card tighter")
+  agentReply = { ok: true, message: "Sent to Codex.", changeId: "chg-cfg", runId: "run_c1", outcome: "started" }
+  await sendNow()
+  assert.deepEqual(posted("/agent").at(-1).body.agentConfig, {
+    __variant: "high",
+    mode: "plan",
+    web_search: true,
+  })
+
+  // Switch model to Beta (which has no variants) -> Effort row hides and Model keeps focus/node identity.
+  const modelEl = optionSelect("model")
+  modelEl.value = "p/beta"
+  modelEl.dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(optionSelect("model"), modelEl, "changing Model does not rebuild its select element")
+  assert.equal(optionRow("__variant").hidden, true, "Effort hides when the chosen model has no variants")
+
+  // Switch target to MCP -> harness options hide.
+  menu().value = "mcp"
+  menu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(optionsBox().hidden, true)
+})
+
+await check("a stored sendTarget whose agent is missing in connections falls back to the first connected agent", async () => {
+  await reset({ agents: [{ id: "codex", name: "Codex" }] })
+  ui.updateSettings({ sendTarget: "agent:cloudcode" })
+  agentsRoute = () => ({
+    status: 200,
+    body: {
+      agents: [{ id: "codex", name: "Codex" }],
+      connections: [
+        { id: "cloudcode", name: "CloudCode", state: "missing", version: null, needs: null },
+        { id: "codex", name: "Codex", state: "connected", version: "1.0.0", needs: null },
+      ],
+      projects: {},
+      options: {},
+    },
+  })
+  await ui.refreshAgents("/__dezzi")
+  tab.update()
+  assert.equal(ui.sendTarget(), "agent:codex")
+  assert.equal(menu().value, "agent:codex")
+})
+
+await check("on-demand ?options= probe merges both newly discovered harness options and updated projects", async () => {
+  await reset({
+    agents: [{ id: "codex", name: "Codex" }],
+    projects: { codex: [{ id: "current", name: "ui", detail: "Current app", isDefault: true }] },
+    options: {},
+  })
+  // First read had only 1 project and no options; mount triggered ?options=codex.
+  agentsRoute = (url) => {
+    if (url.includes("?options=codex")) {
+      return {
+        status: 200,
+        body: {
+          agents: [{ id: "codex", name: "Codex" }],
+          projects: {
+            codex: [
+              { id: "proj_aaaaaaaaaaaa", name: "Command Center", detail: null, isDefault: true },
+              { id: "current", name: "ui", detail: "Current app", isDefault: false },
+            ],
+          },
+          options: {
+            codex: [
+              { id: "model", name: "Model", description: null, category: "model", type: "select", currentValue: "m/1", options: [{ value: "m/1", name: "M1" }, { value: "m/2", name: "M2" }] },
+            ],
+          },
+        },
+      }
+    }
+    return { status: 200, body: { agents: [{ id: "codex", name: "Codex" }], projects: {}, options: {} } }
+  }
+  ui.resetAgentRunForTest()
+  await ui.refreshAgents("/__dezzi")
+  tab.update()
+  await settle()
+  tab.update()
+  const projectRow = tab.node.querySelector(".de-ann-project")
+  const projectSelect = tab.node.querySelector(".de-ann-project select")
+  assert.equal(projectRow.hidden, false, "projects returned by ?options= probe reveal the Project picker")
+  assert.equal(projectSelect.value, "proj_aaaaaaaaaaaa", "enclosing sidebar default is selected")
+  assert.equal(tab.node.querySelector('.de-ann-harness-option[data-de-option="model"] select')?.value, "m/1")
 })
 
 ui.resetChangeStatesForTest()

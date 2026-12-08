@@ -27,7 +27,8 @@
  * key and it returns on whatever still holds focus.
  */
 
-import { CHROME_ATTR } from "./dom"
+import { CHROME_ATTR, EDITOR_ROOT_SELECTOR, isChrome } from "./dom"
+import { editorOwnsInput, getState } from "./store"
 
 /** `lib.dom` has no `focusVisible` yet; the engines that matter do. */
 interface ModalityFocusOptions extends FocusOptions {
@@ -52,8 +53,43 @@ const MODALITY_STYLE_ID = "dezzi-focus-modality"
 const FOCUS_ATTR = "data-de-focus"
 
 let keyboard = false
-let modalityActive = false
 let shieldInstalled = false
+let dezziListenerDepth = 0
+let selectionBlocksPage: () => boolean = () => false
+let notesBlocksPage: () => boolean = () => false
+
+const SHIELDED_POINTER_EVENTS = new Set([
+  "pointerdown",
+  "pointerup",
+  "pointercancel",
+  "mousedown",
+  "mouseup",
+  "click",
+  "dblclick",
+  "auxclick",
+  "contextmenu",
+  "touchstart",
+  "touchend",
+  "touchcancel",
+])
+
+const SHIELDED_FOCUS_EVENTS = new Set(["focusin", "focusout", "focus", "blur"])
+const SHIELDED_KEY_EVENTS = new Set(["keydown", "keyup", "keypress"])
+const SHIELDED_TOGGLE_EVENTS = new Set(["beforetoggle", "toggle"])
+
+const SHIELDED_EVENTS = new Set([
+  ...SHIELDED_POINTER_EVENTS,
+  ...SHIELDED_FOCUS_EVENTS,
+  ...SHIELDED_KEY_EVENTS,
+  ...SHIELDED_TOGGLE_EVENTS,
+])
+
+const BUBBLE_STOP_EVENTS = [
+  ...SHIELDED_POINTER_EVENTS,
+  ...SHIELDED_KEY_EVENTS,
+  "focusin",
+  "focusout",
+]
 
 const NON_TEXT_INPUTS = new Set([
   "button",
@@ -78,10 +114,188 @@ function isTextField(node: EventTarget | null): boolean {
   return false
 }
 
-function isProtectedChromeFocus(node: EventTarget | null): node is HTMLElement {
-  if (!(node instanceof HTMLElement)) return false
-  if (node.closest(`[${CHROME_ATTR}]`) === null) return false
-  return node.closest(".de-ann-composer") !== null || isTextField(node) || node.tagName === "SELECT"
+/** True when `node` sits inside Dezzi's own chrome or the vendor root, crossing shadow roots. */
+function isDezziNode(node: EventTarget | null): boolean {
+  let cur: Node | null = node instanceof Node ? node : null
+  while (cur) {
+    if (cur instanceof Element) {
+      if (cur.closest(EDITOR_ROOT_SELECTOR) !== null) return true
+      const root = cur.getRootNode()
+      cur = typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot ? root.host : null
+      continue
+    }
+    if (typeof ShadowRoot !== "undefined" && cur instanceof ShadowRoot) {
+      cur = cur.host
+      continue
+    }
+    cur = cur.parentElement
+  }
+  return false
+}
+
+function isDezziTarget(event: Event): boolean {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : []
+  if (path.length > 0) {
+    for (const node of path) {
+      if (node instanceof Element && (node.hasAttribute(CHROME_ATTR) || node.id === "react-rewrite-root")) {
+        return true
+      }
+    }
+    return false
+  }
+  return isDezziNode(event.target)
+}
+
+function originElement(event: Event): Element | null {
+  const origin = (typeof event.composedPath === "function" ? event.composedPath()[0] : null) ?? event.target
+  if (origin instanceof Element) return origin
+  return origin instanceof Node ? origin.parentElement : null
+}
+
+function editorBlocksCanvas(event: Event): boolean {
+  if (!editorOwnsInput()) return false
+  const blocked = getState().annotating ? notesBlocksPage() : selectionBlocksPage()
+  if (!blocked) return false
+  // Host-configured dev GUIs (`trustedSelector`, e.g. Leva) stay interactive.
+  if (isChrome(originElement(event))) return false
+  return true
+}
+
+function matchesPopoverOpen(node: Element): boolean {
+  try {
+    return node.matches(":popover-open")
+  } catch {
+    return false
+  }
+}
+
+function isAutoPopover(node: EventTarget | null): node is HTMLElement {
+  if (!(node instanceof HTMLElement) || isDezziNode(node)) return false
+  const value = node.getAttribute("popover")
+  return value === "" || value === "auto"
+}
+
+const dismissedPopovers = new Set<HTMLElement>()
+const suppressedToggleTargets = new WeakSet<EventTarget>()
+let shieldedPress = false
+let shieldResetTimer: ReturnType<typeof setTimeout> | null = null
+let restoringPopover = false
+
+/** True while a native `popover="auto"` light-dismissed during a shielded press awaits restore. */
+export function isHoldingPopover(node: Element): boolean {
+  return dismissedPopovers.has(node as HTMLElement)
+}
+
+function isSuppressedPopoverToggle(event: Event): boolean {
+  if (restoringPopover) return true
+  if (
+    shieldedPress &&
+    event.type === "beforetoggle" &&
+    (event as Event & { newState?: string }).newState === "closed" &&
+    isAutoPopover(event.target)
+  ) {
+    return true
+  }
+  return event.target !== null && suppressedToggleTargets.has(event.target)
+}
+
+/**
+ * Whether host-app listeners should skip `event`.
+ *
+ * Dezzi lives in the same document as the app under edit, so a click on our
+ * toolbar or panels — or a click on the page while Inspect or Notes owns input
+ * — otherwise travels through the app's `window` and `document` capture/bubble
+ * listeners (outside-press, focus-outside, Escape) and dismisses transient UI
+ * such as context menus, dropdowns, popovers and modals before the designer can
+ * comment on or adjust them.
+ */
+function shouldHideFromHost(event: Event): boolean {
+  const { type } = event
+  if (SHIELDED_POINTER_EVENTS.has(type)) {
+    return isDezziTarget(event) || editorBlocksCanvas(event)
+  }
+  if (type === "focusin" || type === "focus") {
+    return isDezziTarget(event)
+  }
+  if (type === "focusout" || type === "blur") {
+    if (isDezziTarget(event)) return true
+    return isDezziNode((event as FocusEvent).relatedTarget)
+  }
+  if (SHIELDED_KEY_EVENTS.has(type)) {
+    return isDezziTarget(event)
+  }
+  if (SHIELDED_TOGGLE_EVENTS.has(type)) {
+    return isSuppressedPopoverToggle(event)
+  }
+  return false
+}
+
+/**
+ * Lets the selection and annotation lanes declare whether they currently
+ * intercept canvas pointer events, without pulling either lane into `core/`
+ * and without blocking page clicks for a lane that is not mounted.
+ */
+export function setSelectionCanvasBlockGate(gate: () => boolean): void {
+  selectionBlocksPage = gate
+}
+
+export function setNotesCanvasBlockGate(gate: () => boolean): void {
+  notesBlocksPage = gate
+}
+
+/**
+ * Runs `fn` with any `addEventListener` calls on shared targets (`window`,
+ * `document`) marked as Dezzi's own, so the host event shield never skips them.
+ */
+export function withDezziListeners<T>(fn: () => T): T {
+  dezziListenerDepth += 1
+  try {
+    return fn()
+  } finally {
+    dezziListenerDepth -= 1
+  }
+}
+
+const shieldedRoots = new WeakSet<Element>()
+
+/**
+ * Stops pointer, key and focus events from bubbling past a chrome root into
+ * `<body>`, `<dialog>`, `#root`, `document` or `window` (covering bubble
+ * listeners and inline `on*` handlers attached before the shield booted).
+ */
+export function shieldChromeRoot(root: Node): void {
+  if (!(root instanceof Element) || shieldedRoots.has(root)) return
+  shieldedRoots.add(root)
+  const stopBubble = (event: Event): void => {
+    Event.prototype.stopPropagation.call(event)
+  }
+  withDezziListeners(() => {
+    for (const type of BUBBLE_STOP_EVENTS) root.addEventListener(type, stopBubble)
+  })
+}
+
+function eventTargetProto(): EventTarget | null {
+  for (let proto = Object.getPrototypeOf(window); proto; proto = Object.getPrototypeOf(proto)) {
+    if (Object.prototype.hasOwnProperty.call(proto, "addEventListener")) return proto as EventTarget
+  }
+  return null
+}
+
+function listenerCapture(options?: boolean | AddEventListenerOptions): boolean {
+  return typeof options === "boolean" ? options : Boolean(options?.capture)
+}
+
+function listenerKey(type: string, options?: boolean | AddEventListenerOptions): string {
+  return `${listenerCapture(options) ? "1" : "0"}:${type}`
+}
+
+function invokeListener(
+  listener: EventListenerOrEventListenerObject,
+  context: EventTarget,
+  event: Event
+): void {
+  if (typeof listener === "function") listener.call(context, event)
+  else listener.handleEvent(event)
 }
 
 /** True when the last thing the user did was a key, not a pointer. Exported for test/focus-modality-cases.mjs. */
@@ -90,40 +304,197 @@ export function usingKeyboard(): boolean {
 }
 
 /**
- * Keeps an app's modal focus trap or popup focus-outside handler from stealing
- * focus out of the note composer or the chrome's text fields.
+ * Isolates Dezzi chrome gestures and intercepted canvas gestures from the host
+ * app's event listeners so transient UI (menus, dropdowns, popovers, modals)
+ * stays open when clicking Dezzi controls or selecting/annotating it.
  *
- * Modals in React and Angular apps listen on `document` or `window` in capture
- * phase for `focusin` and pull focus back inside the modal whenever it lands
- * outside; popovers listen for `focusin`/`focusout` to close and return focus
- * to their trigger. Installed at module scope in `src/index.ts`, this runs
- * ahead of both the app's `window` listeners and every `document` listener,
- * while leaving chrome-to-chrome `focusout` untouched so the editor's own
- * listeners still run.
+ * Installed at module scope in `src/index.ts`, ahead of the app's modules:
+ *  1. Wraps `EventTarget.prototype.addEventListener` / `removeEventListener`
+ *     for non-Dezzi listeners on shielded pointer, focus, key and popover-toggle
+ *     events, preserving `{ once: true }`, `{ signal }`, `EventListenerObject`
+ *     and native deduplication without stripping `isTrusted` or pointer capture
+ *     from Dezzi's own controls.
+ *  2. Stops host-to-chrome `focusout` and `blur` on `window` capture before
+ *     `document`, `#root` (React `onBlur`) and the blurred element see them,
+ *     while letting `window`-capture listeners such as `canvas/text-edit.ts`
+ *     still finish an active inline text session.
+ *  3. Restores native HTML `popover="auto"` elements light-dismissed by a
+ *     shielded pointer press.
  */
 export function installChromeFocusShield(): void {
   if (shieldInstalled) return
   shieldInstalled = true
 
-  const onFocusIn = (event: FocusEvent): void => {
-    const target = event.composedPath?.()[0] ?? event.target
-    if (!isProtectedChromeFocus(target)) return
-    if (modalityActive && target.hasAttribute(CHROME_ATTR)) target.setAttribute(FOCUS_ATTR, "")
-    Event.prototype.stopImmediatePropagation.call(event)
+  const proto = eventTargetProto()
+  if (proto) {
+    const nativeAdd = proto.addEventListener
+    const nativeRemove = proto.removeEventListener
+    type ByListener = WeakMap<EventListenerOrEventListenerObject, EventListener>
+    const wrappedMap = new WeakMap<EventTarget, Map<string, ByListener>>()
+
+    const getBucket = (target: EventTarget, key: string, create: boolean): ByListener | undefined => {
+      let byKey = wrappedMap.get(target)
+      if (!byKey) {
+        if (!create) return undefined
+        byKey = new Map()
+        wrappedMap.set(target, byKey)
+      }
+      let byFn = byKey.get(key)
+      if (!byFn && create) {
+        byFn = new WeakMap()
+        byKey.set(key, byFn)
+      }
+      return byFn
+    }
+
+    proto.addEventListener = function addEventListener(
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions
+    ): void {
+      if (
+        !listener ||
+        dezziListenerDepth > 0 ||
+        !SHIELDED_EVENTS.has(type) ||
+        (this !== window && !(this instanceof Node)) ||
+        isDezziNode(this) ||
+        (typeof options === "object" && options?.signal?.aborted)
+      ) {
+        return nativeAdd.call(this, type, listener, options)
+      }
+
+      const key = listenerKey(type, options)
+      const byFn = getBucket(this, key, true)!
+      if (byFn.has(listener)) return
+
+      const once = typeof options === "object" && Boolean(options?.once)
+      const capture = listenerCapture(options)
+      const wrapped: EventListener = function (this: EventTarget, event: Event): void {
+        if (!isDezziNode(this) && shouldHideFromHost(event)) return
+        if (once) {
+          if (byFn.get(listener) === wrapped) byFn.delete(listener)
+          nativeRemove.call(this, type, wrapped, capture)
+        }
+        invokeListener(listener, this, event)
+      }
+
+      byFn.set(listener, wrapped)
+      const signal = typeof options === "object" ? options?.signal : undefined
+      if (signal) {
+        nativeAdd.call(
+          signal,
+          "abort",
+          () => {
+            if (byFn.get(listener) === wrapped) byFn.delete(listener)
+          },
+          { once: true }
+        )
+      }
+      const nativeOptions = once ? { ...(options as AddEventListenerOptions), once: false } : options
+      nativeAdd.call(this, type, wrapped, nativeOptions)
+    }
+
+    proto.removeEventListener = function removeEventListener(
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions
+    ): void {
+      if (listener && SHIELDED_EVENTS.has(type)) {
+        const byFn = getBucket(this, listenerKey(type, options), false)
+        const wrapped = byFn?.get(listener)
+        if (wrapped) {
+          byFn!.delete(listener)
+          nativeRemove.call(this, type, wrapped, options)
+          return
+        }
+      }
+      nativeRemove.call(this, type, listener, options)
+    }
   }
 
-  const onFocusOut = (event: FocusEvent): void => {
-    const leaving = event.composedPath?.()[0] ?? event.target
-    if (leaving instanceof Element && leaving.closest(`[${CHROME_ATTR}]`) !== null) return
-    if (!isProtectedChromeFocus(event.relatedTarget)) return
-    // Stop before `document` and app containers (which dismiss popovers on
-    // focus-outside), while letting `window` capture listeners such as
-    // `canvas/text-edit.ts` still close an active inline text session.
+  const restoreDismissedPopovers = (): void => {
+    if (dismissedPopovers.size === 0) return
+    const toRestore = [...dismissedPopovers]
+    dismissedPopovers.clear()
+    restoringPopover = true
+    try {
+      for (const pop of toRestore) {
+        if (pop.isConnected && !matchesPopoverOpen(pop) && typeof pop.showPopover === "function") {
+          pop.showPopover()
+        }
+      }
+    } catch {
+      // A popover whose host removed or invalidated it is left alone.
+    } finally {
+      restoringPopover = false
+    }
+    setTimeout(() => {
+      for (const pop of toRestore) suppressedToggleTargets.delete(pop)
+    }, 0)
+  }
+
+  const onFocusLeave = (event: FocusEvent): void => {
+    if (isDezziTarget(event)) return
+    if (!isDezziNode(event.relatedTarget)) return
+    // Stop before `document`, React roots and the blurred element (which
+    // dismiss popovers on blur/focusout), while letting `window`-capture
+    // listeners such as `canvas/text-edit.ts` close an inline text session.
     Event.prototype.stopPropagation.call(event)
   }
 
-  window.addEventListener("focusin", onFocusIn, true)
-  window.addEventListener("focusout", onFocusOut, true)
+  const onShieldPointerDown = (event: Event): void => {
+    if (shieldResetTimer !== null) {
+      clearTimeout(shieldResetTimer)
+      shieldResetTimer = null
+    }
+    if (!shouldHideFromHost(event)) {
+      shieldedPress = false
+      dismissedPopovers.clear()
+      return
+    }
+    shieldedPress = true
+    dismissedPopovers.clear()
+  }
+
+  const onShieldBeforeToggle = (event: Event): void => {
+    if (!shieldedPress || (event as Event & { newState?: string }).newState !== "closed") return
+    if (!isAutoPopover(event.target)) return
+    dismissedPopovers.add(event.target)
+    suppressedToggleTargets.add(event.target)
+  }
+
+  const onShieldPointerUp = (): void => {
+    if (!shieldedPress) return
+    if (shieldResetTimer !== null) clearTimeout(shieldResetTimer)
+    // Restore after `mouseup`/`click` finish in this release task so
+    // `top-layer.ts` does not reparent `.de-root` mid-click.
+    shieldResetTimer = setTimeout(() => {
+      shieldResetTimer = null
+      restoreDismissedPopovers()
+      shieldedPress = false
+    }, 0)
+    ;(shieldResetTimer as unknown as { unref?: () => void }).unref?.()
+  }
+
+  const onShieldPointerCancel = (): void => {
+    if (shieldResetTimer !== null) {
+      clearTimeout(shieldResetTimer)
+      shieldResetTimer = null
+    }
+    restoreDismissedPopovers()
+    shieldedPress = false
+  }
+
+  withDezziListeners(() => {
+    window.addEventListener("focusout", onFocusLeave, true)
+    window.addEventListener("blur", onFocusLeave, true)
+    window.addEventListener("pointerdown", onShieldPointerDown, true)
+    window.addEventListener("pointerup", onShieldPointerUp, true)
+    window.addEventListener("pointercancel", onShieldPointerCancel, true)
+    document.addEventListener("beforetoggle", onShieldBeforeToggle, true)
+  })
 }
 
 /**
@@ -221,20 +592,20 @@ export function installFocusModality(): () => void {
     if (event.target instanceof Element) event.target.removeAttribute(FOCUS_ATTR)
   }
 
-  window.addEventListener("keydown", onKey, true)
-  window.addEventListener("pointerdown", onPointer, true)
-  document.addEventListener("focusin", onFocusIn, true)
-  document.addEventListener("focusout", onFocusOut, true)
+  withDezziListeners(() => {
+    window.addEventListener("keydown", onKey, true)
+    window.addEventListener("pointerdown", onPointer, true)
+    document.addEventListener("focusin", onFocusIn, true)
+    document.addEventListener("focusout", onFocusOut, true)
+  })
   mark(document.activeElement)
 
   // Pointer first: nobody has touched anything yet, and a ring on whatever the
   // editor focuses at boot is the exact thing this module exists to prevent.
-  modalityActive = true
   document.documentElement.setAttribute(MODALITY_ATTR, "pointer")
   installModalityRule()
 
   return () => {
-    modalityActive = false
     window.removeEventListener("keydown", onKey, true)
     window.removeEventListener("pointerdown", onPointer, true)
     document.removeEventListener("focusin", onFocusIn, true)

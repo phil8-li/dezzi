@@ -44,12 +44,56 @@ export interface AgentEntry {
   name: string
 }
 
+export type AgentConnectionState = "connected" | "off" | "adapter" | "missing"
+
+export interface AgentConnectionEntry {
+  id: string
+  name: string
+  state: AgentConnectionState
+  version?: string | null
+  needs?: { cli: string; package: string } | null
+}
+
+/** One workspace/project folder a local harness offers for new sessions (opaque id, no raw path). */
+export interface AgentProjectEntry {
+  id: string
+  name: string
+  detail: string | null
+  isDefault: boolean
+}
+
+export interface AgentConfigChoice {
+  value: string
+  name: string
+  description?: string | null
+  group?: string | null
+}
+
+/** One ACP session config option advertised by a local harness (model, effort, mode, etc.). */
+export interface AgentConfigOption {
+  id: string
+  name: string
+  description: string | null
+  category: string | null
+  type: "select" | "boolean"
+  currentValue: string | boolean
+  options?: AgentConfigChoice[]
+  variantsByModel?: Record<string, AgentConfigChoice[]>
+}
+
 /** How long a read may take: a loopback route, and the hub bounds its own. */
-const READ_TIMEOUT_MS = 3000
+const READ_TIMEOUT_MS = 4500
 /** How long an action may take before the card stops saying it is busy. */
 const ACT_TIMEOUT_MS = 8000
+/** Connect probes the agent binary (up to 15 s), so the request waits past that. */
+const CONNECT_TIMEOUT_MS = 20_000
 
 let agents: AgentEntry[] = []
+let connections: AgentConnectionEntry[] = []
+let projectsByAgent: Record<string, AgentProjectEntry[]> = {}
+let optionsByAgent: Record<string, AgentConfigOption[]> = {}
+let serverSupportsOptions = false
+const optionsProbed = new Set<string>()
 let agentsKnown = false
 let agentsAsked = 0
 let mcpSeen = false
@@ -76,9 +120,31 @@ export function onAgentRunChange(listener: () => void): () => void {
 
 /* ---------- which agents are installed ---------- */
 
-/** The installed agents, in the catalog's order. Empty until the first answer. */
+/** The installed, connected local agents, in the catalog's order. Empty until the first answer. */
 export function installedAgents(): readonly AgentEntry[] {
   return agents
+}
+
+/** Every installed local agent (connected or disconnected), in catalog order. */
+export function availableAgents(): readonly AgentConnectionEntry[] {
+  return connections.filter((entry) => entry.state === "connected" || entry.state === "off")
+}
+
+/** Full catalog connection rows, when the server reported them. */
+export function agentConnections(): readonly AgentConnectionEntry[] {
+  return connections
+}
+
+/** One local agent's connection row, or null when unknown. */
+export function agentConnection(id: string): AgentConnectionEntry | null {
+  return connections.find((entry) => entry.id === id) ?? null
+}
+
+/** Whether local agent `id` is installed and connected. */
+export function agentConnected(id: string): boolean {
+  const row = agentConnection(id)
+  if (row) return row.state === "connected"
+  return agents.some((agent) => agent.id === id)
 }
 
 /** Has the server answered the agents question at least once on this page? */
@@ -87,7 +153,17 @@ export function agentsListed(): boolean {
 }
 
 export function agentName(id: string): string | null {
-  return agents.find((agent) => agent.id === id)?.name ?? null
+  return connections.find((entry) => entry.id === id)?.name ?? agents.find((agent) => agent.id === id)?.name ?? null
+}
+
+/** Workspace/project choices discovered for local agent `id`. */
+export function agentProjects(id: string): readonly AgentProjectEntry[] {
+  return projectsByAgent[id] ?? []
+}
+
+/** ACP session settings (model, effort, mode, etc.) advertised by local agent `id`. */
+export function agentOptions(id: string): readonly AgentConfigOption[] {
+  return optionsByAgent[id] ?? []
 }
 
 async function readJson(url: string, init: RequestInit = {}, ms = READ_TIMEOUT_MS): Promise<{ status: number; body: unknown } | null> {
@@ -104,28 +180,231 @@ async function readJson(url: string, init: RequestInit = {}, ms = READ_TIMEOUT_M
   }
 }
 
+function parseConnection(entry: unknown): AgentConnectionEntry | null {
+  const one = entry as Record<string, unknown> | null
+  if (!one || typeof one.id !== "string" || !one.id || typeof one.name !== "string" || !one.name) return null
+  const state = one.state
+  if (state !== "connected" && state !== "off" && state !== "adapter" && state !== "missing") return null
+  const needsRaw = one.needs as Record<string, unknown> | null
+  const needs =
+    needsRaw && typeof needsRaw.cli === "string" && typeof needsRaw.package === "string"
+      ? { cli: needsRaw.cli, package: needsRaw.package }
+      : null
+  return {
+    id: one.id,
+    name: one.name,
+    state,
+    version: typeof one.version === "string" ? one.version : null,
+    needs,
+  }
+}
+
+function parseProject(entry: unknown): AgentProjectEntry | null {
+  const one = entry as Record<string, unknown> | null
+  if (!one || typeof one.id !== "string" || !one.id || typeof one.name !== "string" || !one.name) return null
+  return {
+    id: one.id,
+    name: one.name.slice(0, 80),
+    detail: typeof one.detail === "string" && one.detail.trim() ? one.detail.trim().slice(0, 80) : null,
+    isDefault: one.isDefault === true,
+  }
+}
+
+function parseProjectsMap(raw: unknown): Record<string, AgentProjectEntry[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const out: Record<string, AgentProjectEntry[]> = {}
+  for (const [agentId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!agentId || !Array.isArray(value)) continue
+    const list = value.flatMap((entry) => {
+      const parsed = parseProject(entry)
+      return parsed ? [parsed] : []
+    })
+    if (list.length) out[agentId] = list
+  }
+  return out
+}
+
+function parseConfigChoice(entry: unknown): AgentConfigChoice | null {
+  const one = entry as Record<string, unknown> | null
+  if (!one || typeof one.value !== "string" || !one.value || typeof one.name !== "string" || !one.name) return null
+  return {
+    value: one.value.slice(0, 200),
+    name: one.name.slice(0, 120),
+    description: typeof one.description === "string" && one.description.trim() ? one.description.trim().slice(0, 240) : null,
+    group: typeof one.group === "string" && one.group.trim() ? one.group.trim().slice(0, 80) : null,
+  }
+}
+
+function parseConfigOption(entry: unknown): AgentConfigOption | null {
+  const one = entry as Record<string, unknown> | null
+  if (!one || typeof one.id !== "string" || !one.id || typeof one.name !== "string" || !one.name) return null
+  const description = typeof one.description === "string" && one.description.trim() ? one.description.trim().slice(0, 240) : null
+  const category = typeof one.category === "string" && one.category.trim() ? one.category.trim().slice(0, 40) : null
+  if (one.type === "boolean") {
+    return {
+      id: one.id.slice(0, 80),
+      name: one.name.slice(0, 80),
+      description,
+      category,
+      type: "boolean",
+      currentValue: one.currentValue === true,
+    }
+  }
+  const options = Array.isArray(one.options)
+    ? one.options.flatMap((choice) => {
+        const parsed = parseConfigChoice(choice)
+        return parsed ? [parsed] : []
+      })
+    : []
+  let variantsByModel: Record<string, AgentConfigChoice[]> | undefined
+  if (one.variantsByModel && typeof one.variantsByModel === "object" && !Array.isArray(one.variantsByModel)) {
+    const map: Record<string, AgentConfigChoice[]> = {}
+    for (const [modelId, list] of Object.entries(one.variantsByModel as Record<string, unknown>)) {
+      if (!modelId || !Array.isArray(list)) continue
+      const choices = list.flatMap((choice) => {
+        const parsed = parseConfigChoice(choice)
+        return parsed ? [parsed] : []
+      })
+      if (choices.length) map[modelId] = choices
+    }
+    if (Object.keys(map).length) variantsByModel = map
+  }
+  if (!options.length && !variantsByModel) return null
+  return {
+    id: one.id.slice(0, 80),
+    name: one.name.slice(0, 80),
+    description,
+    category,
+    type: "select",
+    currentValue: typeof one.currentValue === "string" ? one.currentValue.slice(0, 200) : options[0]?.value ?? "",
+    options,
+    ...(variantsByModel ? { variantsByModel } : {}),
+  }
+}
+
+function parseOptionsMap(raw: unknown): Record<string, AgentConfigOption[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const out: Record<string, AgentConfigOption[]> = {}
+  for (const [agentId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!agentId || !Array.isArray(value)) continue
+    const list = value.flatMap((entry) => {
+      const parsed = parseConfigOption(entry)
+      return parsed ? [parsed] : []
+    })
+    if (list.length) out[agentId] = list
+  }
+  return out
+}
+
 /**
- * Asks which agents are installed. An older server (404), a dead route and a
- * hub that does not answer all read as "none": the page then offers none.
+ * Asks which agents are installed and connected. An older server (404), a dead
+ * route and a hub that does not answer all read as "none": the page then offers
+ * none. Servers that return only `agents` (no `connections`) map every listed
+ * agent as connected.
  */
 export async function refreshAgents(apiBase: string): Promise<readonly AgentEntry[]> {
   agentsAsked += 1
   const mine = agentsAsked
   const answer = await readJson(`${apiBase}/agent/agents`)
   if (mine !== agentsAsked) return agents
-  const list = (answer?.body as { agents?: unknown } | null)?.agents
-  const next = Array.isArray(list)
+  const body = answer?.body as { agents?: unknown; connections?: unknown; projects?: unknown; options?: unknown } | null
+  const list = body?.agents
+  const nextAgents = Array.isArray(list)
     ? list.flatMap((entry): AgentEntry[] => {
         const one = entry as Record<string, unknown> | null
         if (!one || typeof one.id !== "string" || !one.id || typeof one.name !== "string" || !one.name) return []
         return [{ id: one.id, name: one.name }]
       })
     : []
-  const changed = !agentsKnown || JSON.stringify(next) !== JSON.stringify(agents)
-  agents = next
+  const rawConnections = body?.connections
+  const nextConnections: AgentConnectionEntry[] = Array.isArray(rawConnections)
+    ? rawConnections.flatMap((entry) => {
+        const parsed = parseConnection(entry)
+        return parsed ? [parsed] : []
+      })
+    : nextAgents.map((agent) => ({ id: agent.id, name: agent.name, state: "connected", version: null, needs: null }))
+  const nextProjects = parseProjectsMap(body?.projects)
+  const hasOptionsKey = Boolean(body && typeof body.options === "object" && body.options !== null && !Array.isArray(body.options))
+  if (hasOptionsKey) serverSupportsOptions = true
+  const parsedOptions = parseOptionsMap(body?.options)
+  // Keep any already-probed options if a fast read came back without them.
+  const nextOptions = hasOptionsKey ? { ...optionsByAgent, ...parsedOptions } : optionsByAgent
+  const changed =
+    !agentsKnown ||
+    JSON.stringify(nextAgents) !== JSON.stringify(agents) ||
+    JSON.stringify(nextConnections) !== JSON.stringify(connections) ||
+    JSON.stringify(nextProjects) !== JSON.stringify(projectsByAgent) ||
+    JSON.stringify(nextOptions) !== JSON.stringify(optionsByAgent)
+  agents = nextAgents
+  connections = nextConnections
+  projectsByAgent = nextProjects
+  optionsByAgent = nextOptions
   agentsKnown = true
   if (changed) announce()
   return agents
+}
+
+/**
+ * Triggers a one-time on-demand ACP options discovery for connected local agent `id`
+ * when the server supports options and none are cached yet.
+ */
+export async function loadAgentOptions(apiBase: string, id: string): Promise<readonly AgentConfigOption[]> {
+  if (!id || !serverSupportsOptions || optionsByAgent[id]?.length || optionsProbed.has(id) || !agentConnected(id)) {
+    return optionsByAgent[id] ?? []
+  }
+  optionsProbed.add(id)
+  const answer = await readJson(`${apiBase}/agent/agents?options=${encodeURIComponent(id)}`, {}, CONNECT_TIMEOUT_MS)
+  const body = answer?.body as { options?: unknown; projects?: unknown } | null
+  const parsed = parseOptionsMap(body?.options)
+  const parsedProjects = parseProjectsMap(body?.projects)
+  const nextOptions = Object.keys(parsed).length > 0 ? { ...optionsByAgent, ...parsed } : optionsByAgent
+  const nextProjects = Object.keys(parsedProjects).length > 0 ? { ...projectsByAgent, ...parsedProjects } : projectsByAgent
+  if (
+    JSON.stringify(nextOptions) !== JSON.stringify(optionsByAgent) ||
+    JSON.stringify(nextProjects) !== JSON.stringify(projectsByAgent)
+  ) {
+    optionsByAgent = nextOptions
+    projectsByAgent = nextProjects
+    announce()
+  }
+  return optionsByAgent[id] ?? []
+}
+
+export type ConnectResult =
+  | { ok: true; agent: AgentConnectionEntry }
+  | { ok: false; message: string; agent?: AgentConnectionEntry }
+
+/**
+ * Connects (probing the CLI first) or disconnects a local harness agent from
+ * the editor panel, patching the in-memory list from the server's answer.
+ */
+export async function setAgentConnected(apiBase: string, id: string, connected: boolean): Promise<ConnectResult> {
+  const answer = await readJson(
+    `${apiBase}/agent/agents`,
+    { method: "POST", body: JSON.stringify({ id, connected }) },
+    connected ? CONNECT_TIMEOUT_MS : ACT_TIMEOUT_MS
+  )
+  const body = (answer?.body ?? null) as Record<string, unknown> | null
+  const row = parseConnection(body?.agent)
+  if (row) {
+    const exists = connections.some((entry) => entry.id === row.id)
+    connections = exists ? connections.map((entry) => (entry.id === row.id ? row : entry)) : [...connections, row]
+    agents = connections.filter((entry) => entry.state === "connected").map((entry) => ({ id: entry.id, name: entry.name }))
+    agentsKnown = true
+    announce()
+  }
+  if (answer && answer.status === 200 && body?.ok === true && row) {
+    return { ok: true, agent: row }
+  }
+  const message =
+    typeof body?.error === "string" && body.error.trim()
+      ? body.error.trim()
+      : typeof body?.message === "string" && body.message.trim()
+        ? body.message.trim()
+        : connected
+          ? "Could not connect that agent."
+          : "Could not disconnect that agent."
+  return row ? { ok: false, message, agent: row } : { ok: false, message }
 }
 
 /* ---------- an agent attached over MCP ---------- */
@@ -315,6 +594,11 @@ export async function readRunLog(apiBase: string, runId: string): Promise<RunLog
 
 export function resetAgentRunForTest(): void {
   agents = []
+  connections = []
+  projectsByAgent = {}
+  optionsByAgent = {}
+  serverSupportsOptions = false
+  optionsProbed.clear()
   agentsKnown = false
   agentsAsked = 0
   mcpSeen = false

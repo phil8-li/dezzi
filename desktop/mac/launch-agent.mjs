@@ -9,7 +9,7 @@
 import os from "node:os"
 import path from "node:path"
 
-import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
+import { DESK_LABEL, deskPlistPath, ensureSystemPath } from "../../runtime/mac-desk.mjs"
 
 // Defined beside the launcher's check for this plist, which ships in the
 // package when this directory does not (runtime/mac-desk.mjs).
@@ -55,7 +55,7 @@ export function buildPlist({ nodePath, serverPath, repoRoot, env, logFile, port 
     if (typeof value !== "string" || !path.isAbsolute(value)) throw new Error(`${name} must be an absolute path`)
   }
   const environment = {
-    PATH: env?.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+    PATH: ensureSystemPath(env?.PATH, { platform: "darwin" }),
     HOME: env?.HOME,
     LANG: env?.LANG ?? "en_US.UTF-8",
     ...(port ? { DEZZI_DESK_PORT: String(port) } : {}),

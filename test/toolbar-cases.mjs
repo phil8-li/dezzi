@@ -96,6 +96,7 @@ const bundled = await build({
       export { installDrag, DRAG_SLACK } from "./src/shell/drag"
       export { icon } from "./src/core/icons"
       export { avatarGlyph } from "./src/core/avatar"
+      export { avatarCursorEnabled, setAvatarCursor } from "./src/core/accent"
       export { tokens } from "./src/core/tokens"
       // Copy is a chord rather than a square now, so the only way to ask
       // whether the bar still offers it is to ask the registry the key reads.
@@ -3284,6 +3285,42 @@ await withWaapi(async ({ calls, setReduced }) => {
       await wait(10)
     }
     context.setMode("inspecting")
+  })
+
+  await moves("toggling Avatar cursor off switches Inspect to the standard cursor glyph and its original click-rays hover story", async () => {
+    const inspect = byLabel("Inspect")
+    try {
+      assert.equal(editor.avatarCursorEnabled(), true)
+      assert.equal(shownGlyph(inspect).getAttribute("data-de-glyph"), "Cursor")
+
+      editor.setAvatarCursor(false)
+      for (const [mode, weight] of [["inspecting", "filled"], ["interactive", "outline"]]) {
+        context.setMode(mode)
+        const svg = shownGlyph(inspect)
+        assert.equal(svg.getAttribute("data-de-glyph"), "CursorStandard", `standard cursor did not render in ${weight}`)
+        const before = calls.length
+        hover(inspect, "pointerenter")
+        await wait(70)
+        const started = calls.slice(before)
+        assert.ok(started.length >= 4, `standard cursor (${weight}) should animate nose click + 3 rays`)
+        assert.equal(svg.querySelectorAll("[data-de-fx]").length, 3, "standard cursor should hold 3 click rays while hovered")
+        // Finishing arrival keeps the rays held while hovered.
+        for (const anim of started) anim.finish()
+        await wait(15)
+        assert.equal(svg.querySelectorAll("[data-de-fx]").length, 3, "standard cursor rays vanished while hovered")
+        hover(inspect, "pointerleave")
+        await wait(15)
+        assert.equal(svg.querySelectorAll("[data-de-fx]").length, 0, "standard cursor left hover rays behind")
+      }
+
+      // Turning it back on restores the avatar glyph immediately.
+      editor.setAvatarCursor(true)
+      context.setMode("inspecting")
+      assert.equal(shownGlyph(inspect).getAttribute("data-de-glyph"), "Cursor")
+    } finally {
+      editor.setAvatarCursor(true)
+      context.setMode("inspecting")
+    }
   })
 })
 

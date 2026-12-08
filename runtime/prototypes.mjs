@@ -72,6 +72,24 @@ export function prototypeKey(projectRoot, appPort) {
 
 const finite = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null)
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null)
+const MAX_COMMAND_CHARS = 500
+export const COMMAND_KEYS = Object.freeze(["startServer", "archiveBranch", "renameApp"])
+
+export function normalizeCommands(raw) {
+  const out = { startServer: null, archiveBranch: null, renameApp: null }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out
+  for (const field of COMMAND_KEYS) {
+    if (typeof raw[field] !== "string") continue
+    const trimmed = raw[field].replace(/\0/g, "").trim().slice(0, MAX_COMMAND_CHARS)
+    out[field] = trimmed || null
+  }
+  return out
+}
+
+function hasAnyCommand(commands) {
+  return COMMAND_KEYS.some((field) => Boolean(commands?.[field]))
+}
+
 function originOf(url) {
   try {
     return new URL(url).origin
@@ -93,6 +111,7 @@ function normalize(key, raw) {
     appUrl: text(raw.appUrl) ?? `http://127.0.0.1:${appPort}`,
     packageName: text(raw.packageName),
     devScript: text(raw.devScript),
+    commands: normalizeCommands(raw.commands),
     firstSeenAt: finite(raw.firstSeenAt) ?? lastUsedAt,
     lastUsedAt,
     archivedAt: finite(raw.archivedAt),
@@ -127,8 +146,9 @@ function readAll() {
 function serialize(records) {
   const prototypes = {}
   for (const record of records.values()) {
-    const { key, ...rest } = record
-    prototypes[key] = rest
+    const { key, commands, ...rest } = record
+    const cleanCommands = normalizeCommands(commands)
+    prototypes[key] = hasAnyCommand(cleanCommands) ? { ...rest, commands: cleanCommands } : rest
   }
   return `${JSON.stringify({ version: 1, prototypes }, null, 2)}\n`
 }
@@ -269,6 +289,7 @@ export function rememberPrototype({
           appUrl: `http://127.0.0.1:${appPort}`,
           packageName: null,
           devScript: null,
+          commands: normalizeCommands(null),
           firstSeenAt: usedAt,
           lastUsedAt: usedAt,
           archivedAt: null,
@@ -302,6 +323,7 @@ export function archivePrototype(key, known = null, { at = Date.now() } = {}) {
         appUrl: originOf(known.appUrl) ?? `http://127.0.0.1:${known.appPort}`,
         packageName: text(known.packageName),
         devScript: null,
+        commands: normalizeCommands(null),
         firstSeenAt: at,
         lastUsedAt: at,
         archivedAt: null,
@@ -311,6 +333,47 @@ export function archivePrototype(key, known = null, { at = Date.now() } = {}) {
     const archived = { ...record, archivedAt: record.archivedAt ?? at }
     records.set(key, archived)
     return archived
+  }, { must: true })
+}
+
+/**
+ * Updates per-prototype harness commands (`startServer`, `archiveBranch`,
+ * `renameApp`). Only fields present in `patch` are replaced; passing `""` or
+ * `null` clears that command. Returns the updated record, or null for an
+ * unknown key.
+ */
+export function setPrototypeCommands(key, patch, known = null, { at = Date.now() } = {}) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null
+  return update((records) => {
+    let record = records.get(key)
+    if (!record && known && text(known.projectRoot) && validPort(known.appPort)) {
+      if (prototypeKey(known.projectRoot, known.appPort) !== key) return null
+      record = {
+        key,
+        projectRoot: realRoot(known.projectRoot),
+        appPort: known.appPort,
+        appUrl: originOf(known.appUrl) ?? `http://127.0.0.1:${known.appPort}`,
+        packageName: text(known.packageName),
+        devScript: null,
+        commands: normalizeCommands(null),
+        firstSeenAt: at,
+        lastUsedAt: at,
+        archivedAt: null,
+      }
+    }
+    if (!record) return null
+    const merged = { ...normalizeCommands(record.commands) }
+    for (const field of COMMAND_KEYS) {
+      if (!Object.hasOwn(patch, field)) continue
+      if (patch[field] === null || patch[field] === "") merged[field] = null
+      else if (typeof patch[field] === "string") {
+        const clean = patch[field].replace(/\0/g, "").trim().slice(0, MAX_COMMAND_CHARS)
+        merged[field] = clean || null
+      }
+    }
+    const updated = { ...record, commands: merged }
+    records.set(key, updated)
+    return updated
   }, { must: true })
 }
 

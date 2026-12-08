@@ -34,7 +34,7 @@ import { holdScroll } from "../../core/scroll"
 import { leaveRow } from "../../core/leave"
 import { swapMark } from "../../core/swap-mark"
 import { icon, type IconName } from "../../core/icons"
-import { TIP_ATTR, TIP_WRAP_ATTR } from "../../core/tooltip"
+import { TIP_ATTR, TIP_WRAP_ATTR, tipAttrs } from "../../core/tooltip"
 import {
   annotationSettings,
   markersVisible,
@@ -43,32 +43,50 @@ import {
   updateSettings,
 } from "../../annotations/store"
 import { onEditsChange, removeEdit } from "../../annotations/journal"
-import { NOT_FOUND_SENTENCE, NOT_FOUND_WORDS, noteMissing, notFoundReason, onChangeStates, rowFinished, rowView, startChangeStates } from "../../annotations/change-state"
+import { NOT_FOUND_SENTENCE, NOT_FOUND_WORDS, noteMissing, notFoundReason, onChangeStates, rowFinished, rowView, runLive, startChangeStates } from "../../annotations/change-state"
 import { startLanding } from "../../annotations/landing"
 import { OPTIONS_EVENT } from "../../annotations/options"
 import { clearNotesStep, deleteNote, undoNoteStep } from "../../annotations/actions"
 import {
+  agentOptionValue,
   agentPolicy,
+  agentProject,
+  agentProjectKey,
   canSend,
   copyHandover,
   hasUnsent,
+  optionChoicesFor,
   unsentCount,
   needsAgent,
   onSendChange,
+  sendActionLabel,
+  sendMode,
   sendNow,
   sendReachable,
   sendState,
   sendTarget,
+  sendTooltip,
   targetAgent,
   targetName,
 } from "../../annotations/handover"
+import { withDezziListeners } from "../../core/focus"
 import { shortcutText } from "../../core/keymap"
 import {
-  installedAgents,
+  agentConnected,
+  agentConnection,
+  agentOptions,
+  agentProjects,
+  agentsListed,
+  availableAgents,
+  cardRun,
+  loadAgentOptions,
   mcpAgentSeen,
   noteMcpAgent,
   onAgentRunChange,
   refreshAgents,
+  setAgentConnected,
+  type AgentConfigChoice,
+  type AgentConfigOption,
 } from "../../annotations/agent-run"
 import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { onComponentUsageChange, sharedComponentPlaces, sharedComponentWarning } from "../../core/component-usage"
@@ -79,22 +97,32 @@ import { marksLine } from "../../annotations/sketch"
 import {
   AGENT_POLICIES,
   OUTPUT_DETAILS,
-  SEND_TARGETS,
+  SEND_MODES,
   type AgentPolicy,
   type AnnotationRecord,
   type AnnotationTarget,
   type EditRecord,
   type OutboxItem,
   type OutputDetail,
+  type SendMode,
   type SendTarget,
 } from "../../annotations/types"
 import type { EditorContext } from "../../core/context"
-import { onHostBridgeChange } from "../../shell/agent-host"
+import { hostName, inAgentPanel, onHostBridgeChange } from "../../shell/agent-host"
 import { createArm } from "../arm"
 import { section, selectField } from "./field"
 import { runCard } from "./run-card"
 import type { InspectorTab } from "./index"
 import { tokens } from "../../core/tokens"
+import { ACCENT_COLORS, accentHex, avatarToneDeclarations } from "../../core/accent-colors"
+import {
+  avatarCursorEnabled,
+  currentAccent,
+  onAccentChange,
+  onAvatarCursorChange,
+  setAccent,
+  setAvatarCursor,
+} from "../../core/accent"
 import { mountAvatar, type AvatarHandle } from "../../core/avatar"
 import { plural } from "../../core/format"
 
@@ -376,8 +404,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * "Sending…".
      */
     const count = sending ? 0 : unsentCount()
-    const said = count > 0 ? `, ${count} to send` : ""
-    const tip = `Send every note and edit to ${targetName()}${said}${chord ? ` (${chord})` : ""}`
+    const target = sendTarget()
+    const mode = sendMode(target)
+    const tip = sendTooltip(count, chord, target, mode)
     primaryButton.title = tip
     if (count > 0) primaryButton.setAttribute("aria-description", tip)
     else primaryButton.removeAttribute("aria-description")
@@ -395,8 +424,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     }
     // Every item already went out: a second press would hand the agent the
     // same work as if it were new. The disabled button says so; a new note or
-    // a changed row brings "Send to agent" back.
-    setPrimaryLabel(sending ? "Sending…" : needsAgent() && !hasUnsent() ? "Nothing new to send" : "Send to agent")
+    // a changed row brings the active Send label back.
+    setPrimaryLabel(sending ? "Sending…" : needsAgent() && !hasUnsent() ? "Nothing new to send" : sendActionLabel(mode))
   }
 
   /**
@@ -582,41 +611,113 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   const formatControl = formatSelect.querySelector("select") as HTMLSelectElement
 
   /*
-   * WHERE A SEND GOES, as the same kind of row: the chat the agent is in, or a
-   * new one it starts for the send.
+   * STEP 1: WHICH AGENT CONNECTION HANDLES SENDS.
    *
-   * A setting and not a second button. The row of actions under the list is
-   * already four controls on 244px, and the answer is one a designer gives
-   * once per way of working, not once per send. The menu shows the target in
-   * force, which is the designer's pick when they have made one and otherwise
-   * follows where the editor is (`sendTarget` in `annotations/handover.ts`).
+   * Local harness agents installed on this Mac come first (so they work with
+   * zero MCP copy-paste), then external MCP for any other agent. When framed
+   * inside an agent's MCP App panel, that host's chat leads the list.
    */
   const targetSelect = selectField({
     id: "annotations.send-target",
-    label: "Send to",
+    label: "Connect to",
     value: sendTarget(),
-    options: SEND_TARGETS.map((target) => ({ value: target.id, label: target.label })),
-    onCommit: (value: string) => updateSettings({ sendTarget: value as SendTarget }),
+    options: [{ value: "mcp", label: "MCP" }],
+    onCommit: (value: string) => {
+      updateSettings({ sendTarget: value as SendTarget })
+      if (value === "mcp") {
+        mcpCheckedAt = 0
+        refreshMcpSoon()
+      }
+    },
   })
   const targetControl = targetSelect.querySelector("select") as HTMLSelectElement
 
-  /*
-   * The installed agents lead the same menu: one setting row, never a second
-   * send button. Their names come from the server (`GET /agent/agents`) and
-   * can change while the tab is open (an agent installed in another window),
-   * so the options are rebuilt when the list does, not when the tab renders.
-   * A rule (`<hr>`) parts the agents from the two chats where the platform
-   * draws one.
-   */
   let targetsDrawn = ""
   function paintTargets(): void {
-    const agents = installedAgents()
-    const key = agents.map((agent) => `${agent.id}=${agent.name}`).join("|")
+    const panel = inAgentPanel()
+    const host = hostName()
+    const local = availableAgents()
+    const key = [
+      panel ? `panel=${host ?? ""}` : "",
+      ...local.map((agent) => `${agent.id}=${agent.name}=${agent.state}`),
+    ].join("|")
     if (key === targetsDrawn) return
     targetsDrawn = key
-    const chats = SEND_TARGETS.map((target) => el("option", { value: target.id }, [target.label]))
-    const named = agents.map((agent) => el("option", { value: `agent:${agent.id}` }, [agent.name]))
-    targetControl.replaceChildren(...named, ...(named.length ? [el("hr", {})] : []), ...chats)
+    const options: HTMLElement[] = []
+    if (panel) {
+      options.push(el("option", { value: "panel" }, [host ? `${host} chat` : "This chat"]))
+    }
+    for (const agent of local) {
+      const label = agent.state === "off" ? `${agent.name} (off)` : agent.name
+      options.push(el("option", { value: `agent:${agent.id}` }, [label]))
+    }
+    if (options.length) options.push(el("hr", {}))
+    options.push(el("option", { value: "mcp", title: "Connect an external agent using the MCP address." }, ["MCP"]))
+    targetControl.replaceChildren(...options)
+  }
+
+  /*
+   * WHICH PROJECT / WORKSPACE THE LOCAL HARNESS OPENS THE SESSION IN.
+   *
+   * Shown only while Connect to names a local agent and more than one project
+   * folder is discovered for this editor and harness. Stored per app and agent.
+   */
+  const projectSelect = selectField({
+    id: "annotations.agent-project",
+    label: "Project",
+    value: "current",
+    options: [{ value: "current", label: "Current app" }],
+    onCommit: (value: string) => {
+      const agentId = targetAgent(sendTarget())
+      if (!agentId) return
+      const current = annotationSettings().agentProjects
+      updateSettings({ agentProjects: { ...current, [agentProjectKey(agentId)]: value } })
+    },
+  })
+  const projectControl = projectSelect.querySelector("select") as HTMLSelectElement
+
+  let projectsDrawn = ""
+  function paintProjects(agentId: string | null): void {
+    const list = agentId ? agentProjects(agentId) : []
+    const key = list.map((item) => `${item.id}=${item.name}=${item.detail ?? ""}`).join("|")
+    if (key === projectsDrawn) return
+    projectsDrawn = key
+    if (!list.length) {
+      projectControl.replaceChildren(el("option", { value: "current" }, ["Current app"]))
+      return
+    }
+    const nameCounts = new Map<string, number>()
+    for (const item of list) {
+      const lower = item.name.toLowerCase()
+      nameCounts.set(lower, (nameCounts.get(lower) ?? 0) + 1)
+    }
+    projectControl.replaceChildren(
+      ...list.map((item) => {
+        const duplicate = (nameCounts.get(item.name.toLowerCase()) ?? 0) > 1
+        const label = duplicate && item.detail ? `${item.name} (${item.detail})` : item.name
+        const tip = item.detail ? `${item.name} — ${item.detail}` : item.name
+        return el("option", { value: item.id, title: tip }, [label])
+      })
+    )
+  }
+
+  /*
+   * STEP 2: HOW EACH SEND INITIATES (Same chat vs New chat).
+   *
+   * Separate from which agent is connected, so switching between Same chat and
+   * New chat never disconnects a local harness agent and works across local
+   * agents, host panels, and external MCP alike.
+   */
+  const modeSelect = selectField({
+    id: "annotations.send-mode",
+    label: "Each send",
+    value: sendMode(),
+    options: SEND_MODES.map((mode) => ({ value: mode.id, label: mode.label })),
+    onCommit: (value: string) => updateSettings({ sendMode: value as SendMode }),
+  })
+  const modeControl = modeSelect.querySelector("select") as HTMLSelectElement
+  for (const [index, mode] of SEND_MODES.entries()) {
+    modeControl.options[index]?.setAttribute("title", mode.hint)
   }
 
   /*
@@ -785,16 +886,181 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      the setting, and is also the menu's description for a screen reader. */
   const BRIEF_DETAIL_HINT = "How much the brief tells your agent about each note and edit."
   formatControl.setAttribute("aria-description", BRIEF_DETAIL_HINT)
-  // What the two words on the menu cannot say: who starts the new chat, and
-  // what happens with an agent that has no way to.
-  const SEND_TO_HINT =
-    "An agent’s name starts that agent in this project for each send. A new chat needs an agent that can start one."
+  const SEND_TO_HINT = "Choose a local agent Dezzi starts for you, or MCP for an external agent."
   targetControl.setAttribute("aria-description", SEND_TO_HINT)
+  const PROJECT_HINT = "Choose which project folder your local agent opens the chat session in."
+  projectControl.setAttribute("aria-description", PROJECT_HINT)
+  const projectRow = el("div", { class: "de-ann-setting de-ann-project" }, [hintedLabel("Project", PROJECT_HINT), projectSelect])
+  projectRow.hidden = true
+
+  /*
+   * HARNESS SETTINGS (Model, Effort, and every other ACP configOption).
+   *
+   * Built per mounted option id so changing Model patches Effort's choices in
+   * place without replacing Model or moving keyboard focus off it.
+   */
+  const harnessOptionsBox = el("div", { class: "de-ann-harness-options", hidden: true })
+  type MountedHarnessOption =
+    | { type: "select"; option: AgentConfigOption; row: HTMLElement; select: HTMLSelectElement; choicesKey: string }
+    | { type: "boolean"; option: AgentConfigOption; row: HTMLElement; toggle: HTMLButtonElement }
+  let harnessOptionsAgent: string | null = null
+  let harnessOptionsSignature = ""
+  const mountedHarnessOptions = new Map<string, MountedHarnessOption>()
+
+  function saveAgentConfigValue(agentId: string, configId: string, value: string | boolean): void {
+    const all = annotationSettings().agentConfig
+    const nextForAgent = { ...(all[agentId] ?? {}), [configId]: value }
+    updateSettings({ agentConfig: { ...all, [agentId]: nextForAgent } })
+  }
+
+  function populateHarnessSelect(select: HTMLSelectElement, option: AgentConfigOption, choices: readonly AgentConfigChoice[]): void {
+    const items: AgentConfigChoice[] = option.variantsByModel ? [{ value: "", name: "Default" }, ...choices] : [...choices]
+    const hasGroups = items.some((item) => Boolean(item.group))
+    if (!hasGroups) {
+      select.replaceChildren(
+        ...items.map((item) =>
+          el("option", { value: item.value, title: item.description ? `${item.name} — ${item.description}` : item.name }, [item.name])
+        )
+      )
+      return
+    }
+    const groups = new Map<string, HTMLElement[]>()
+    const ungrouped: HTMLElement[] = []
+    for (const item of items) {
+      const node = el("option", { value: item.value, title: item.description ? `${item.name} — ${item.description}` : item.name }, [item.name])
+      if (item.group) {
+        const list = groups.get(item.group) ?? []
+        list.push(node)
+        groups.set(item.group, list)
+      } else {
+        ungrouped.push(node)
+      }
+    }
+    const children: HTMLElement[] = [...ungrouped]
+    for (const [label, list] of groups) {
+      children.push(el("optgroup", { label }, list))
+    }
+    select.replaceChildren(...children)
+  }
+
+  function syncHarnessOptions(agentId: string | null): void {
+    const list = agentId ? agentOptions(agentId) : []
+    const signature = agentId ? `${agentId}:${list.map((opt) => `${opt.id}:${opt.type}:${opt.name}`).join("|")}` : ""
+    if (signature !== harnessOptionsSignature || agentId !== harnessOptionsAgent) {
+      harnessOptionsSignature = signature
+      harnessOptionsAgent = agentId
+      mountedHarnessOptions.clear()
+      if (!agentId || !list.length) {
+        harnessOptionsBox.replaceChildren()
+        harnessOptionsBox.hidden = true
+        return
+      }
+      const rows: HTMLElement[] = []
+      for (const opt of list) {
+        const hint = opt.description || `${opt.name} setting from your local agent.`
+        if (opt.type === "boolean") {
+          const built = switchRow(opt.name, hint, (value) => saveAgentConfigValue(agentId, opt.id, value))
+          built.row.classList.add("de-ann-harness-option")
+          built.row.dataset.deOption = opt.id
+          mountedHarnessOptions.set(opt.id, { type: "boolean", option: opt, row: built.row, toggle: built.toggle })
+          rows.push(built.row)
+          continue
+        }
+        const field = selectField({
+          id: `annotations.agent-option.${opt.id}`,
+          label: opt.name,
+          value: "",
+          options: [{ value: "", label: "Default" }],
+          onCommit: (value: string) => saveAgentConfigValue(agentId, opt.id, value),
+        })
+        const select = field.querySelector("select") as HTMLSelectElement
+        select.setAttribute("aria-description", hint)
+        const row = el("div", { class: "de-ann-setting de-ann-harness-option", "data-de-option": opt.id }, [hintedLabel(opt.name, hint), field])
+        mountedHarnessOptions.set(opt.id, { type: "select", option: opt, row, select, choicesKey: "" })
+        rows.push(row)
+      }
+      harnessOptionsBox.replaceChildren(...rows)
+    }
+
+    if (!agentId || !list.length) {
+      harnessOptionsBox.hidden = true
+      return
+    }
+    let anyVisible = false
+    for (const opt of list) {
+      const mounted = mountedHarnessOptions.get(opt.id)
+      if (!mounted) continue
+      mounted.option = opt
+      if (mounted.type === "boolean") {
+        const value = agentOptionValue(agentId, opt) === true
+        mounted.toggle.setAttribute("aria-checked", String(value))
+        mounted.row.hidden = false
+        anyVisible = true
+        continue
+      }
+      const choices = optionChoicesFor(agentId, opt)
+      const hidden = opt.variantsByModel ? choices.length === 0 : choices.length < 2
+      mounted.row.hidden = hidden
+      if (hidden) continue
+      anyVisible = true
+      const choicesKey = choices.map((c) => `${c.value}=${c.name}=${c.group ?? ""}`).join("|")
+      if (mounted.choicesKey !== choicesKey) {
+        mounted.choicesKey = choicesKey
+        populateHarnessSelect(mounted.select, opt, choices)
+      }
+      const effective = String(agentOptionValue(agentId, opt))
+      if (mounted.select.value !== effective) mounted.select.value = effective
+    }
+    harnessOptionsBox.hidden = !anyVisible
+  }
+
+  const SEND_MODE_HINT = "Whether each send continues the same conversation or starts a new chat."
+  modeControl.setAttribute("aria-description", SEND_MODE_HINT)
   // The default's meaning, which the two words on the menu cannot say.
   const POLICY_HINT = "Edit files: the agent reads and edits source files in this project without asking. It asks before it runs a command or edits a config, package or dot file. The agent’s own settings win: a step they already allow never asks here."
   policyControl.setAttribute("aria-description", POLICY_HINT)
   const policyRow = el("div", { class: "de-ann-setting de-ann-policy" }, [hintedLabel("Agent may", POLICY_HINT), policySelect])
   policyRow.hidden = true
+
+  /*
+   * Inline Connect row for a selected local agent whose saved state is `off`.
+   * Keeps setup in this same section rather than sending the designer back to
+   * the start screen.
+   */
+  let connectingAgentId: string | null = null
+  const connectStatus = el("span", { class: "de-ann-setting-label" }, [
+    el("span", { class: "de-ann-setting-name" }, ["Not connected"]),
+  ])
+  const connectStatusName = connectStatus.querySelector(".de-ann-setting-name") as HTMLElement
+  const connectButton = el(
+    "button",
+    {
+      class: "de-button",
+      type: "button",
+      onclick: () => {
+        const agentId = targetAgent(sendTarget())
+        if (!agentId || connectingAgentId) return
+        void connectSelectedAgent(agentId)
+      },
+    },
+    ["Connect"]
+  )
+  const connectRow = el("div", { class: "de-ann-setting de-agent-connect" }, [connectStatus, connectButton])
+  connectRow.hidden = true
+
+  async function connectSelectedAgent(agentId: string): Promise<void> {
+    connectingAgentId = agentId
+    syncSettings()
+    const result = await setAgentConnected(editor.apiBase, agentId, true)
+    connectingAgentId = null
+    if (result.ok) {
+      editor.toast(`Connected to ${result.agent.name}.`)
+    } else {
+      editor.toast(result.message, "error")
+    }
+    paintPrimary()
+    syncSettings()
+  }
   const hideMarkers = switchControl("Show pins", (value) =>
     updateSettings({ hideUntilRestart: !value })
   )
@@ -820,6 +1086,105 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     "Turn off to use the app, for example to open a menu you want to note.",
     (value) => updateSettings({ blockPageInteractions: value })
   )
+
+  /*
+   * APPEARANCE: accent color and avatar cursor, as a collapsible footer section
+   * (collapsed by default) on the Actions tab. Stored machine-wide under
+   * `dezzi.appearance` (`core/accent.ts`) and synced live across browser tabs
+   * and the Mac app's desk, Home tab and windows.
+   */
+  const ACCENT_HINT = "Color for buttons, highlights, and the Dezzi avatar across every app."
+  const AVATAR_CURSOR_HINT = "Use the Dezzi avatar for the toolbar cursor and page pointer. Turn off for the standard cursor."
+
+  const accentFaceHost = el("span", { class: "de-ann-accent-face", "aria-hidden": "true" })
+  const accentFace = mountAvatar(accentFaceHost, { form: "point", size: 20, emotion: "idle" })
+  const swatchButtons = ACCENT_COLORS.map((accent) =>
+    el(
+      "button",
+      {
+        class: "de-ann-swatch",
+        type: "button",
+        role: "radio",
+        "data-accent": accent.id,
+        ...tipAttrs(accent.name),
+        "aria-checked": "false",
+        tabindex: "-1",
+      },
+      [el("span", { class: "de-ann-swatch-dot", style: `background:${accent.hex}`, "aria-hidden": "true" })]
+    )
+  )
+  const swatchGroup = el(
+    "div",
+    {
+      class: "de-ann-swatches",
+      role: "radiogroup",
+      "aria-label": "Accent color",
+      "aria-description": ACCENT_HINT,
+    },
+    swatchButtons
+  )
+
+  function previewAccent(id: string | null): void {
+    if (!id) {
+      accentFaceHost.removeAttribute("style")
+      return
+    }
+    for (const declaration of avatarToneDeclarations(accentHex(id)).split(";")) {
+      const at = declaration.indexOf(":")
+      if (at > 0) accentFaceHost.style.setProperty(declaration.slice(0, at), declaration.slice(at + 1))
+    }
+  }
+
+  function pickAccent(id: string | undefined, cheer: boolean): void {
+    if (!id || id === currentAccent()) return
+    previewAccent(null)
+    setAccent(id)
+    // A pointer pick cheers once; keyboard arrows re-color without moving the avatar.
+    if (cheer) accentFace.play("happy")
+  }
+
+  swatchGroup.addEventListener("pointerover", (event) => {
+    if ((event as PointerEvent).pointerType === "touch") return
+    const swatch = (event.target as Element | null)?.closest<HTMLButtonElement>(".de-ann-swatch")
+    previewAccent(swatch?.dataset.accent ?? null)
+  })
+  swatchGroup.addEventListener("pointerleave", () => previewAccent(null))
+  swatchGroup.addEventListener("click", (event) => {
+    const swatch = (event.target as Element | null)?.closest<HTMLButtonElement>(".de-ann-swatch")
+    if (swatch) pickAccent(swatch.dataset.accent, true)
+  })
+  swatchGroup.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+    if (!step) return
+    event.preventDefault()
+    const current = (event.target as Element | null)?.closest<HTMLButtonElement>(".de-ann-swatch")
+    const from = current ? swatchButtons.indexOf(current) : 0
+    const next = swatchButtons[(from + step + swatchButtons.length) % swatchButtons.length]
+    next.focus()
+    pickAccent(next.dataset.accent, false)
+  })
+
+  const accentRow = el("div", { class: "de-ann-setting de-ann-setting--stack de-ann-accent" }, [
+    el("div", { class: "de-ann-setting-head" }, [
+      hintedLabel("Accent color", ACCENT_HINT),
+      accentFaceHost,
+    ]),
+    swatchGroup,
+  ])
+
+  const avatarCursorRow = switchRow("Avatar cursor", AVATAR_CURSOR_HINT, (value) => setAvatarCursor(value))
+  avatarCursorRow.row.classList.add("de-ann-cursor")
+
+  function paintAppearance(): void {
+    const accent = currentAccent()
+    for (const button of swatchButtons) {
+      const chosen = button.dataset.accent === accent
+      button.setAttribute("aria-checked", String(chosen))
+      button.tabIndex = chosen ? 0 : -1
+    }
+    avatarCursorRow.toggle.setAttribute("aria-checked", String(avatarCursorEnabled()))
+  }
+  paintAppearance()
   /*
    * "Annotate the editor itself" STOOD HERE, and the switch is gone.
    *
@@ -870,42 +1235,66 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     class: "de-mcp-state",
     role: "img",
     "data-de-state": "checking",
-    "aria-label": "MCP: checking",
+    "aria-label": "Agent: checking",
     title: "Checking…",
   })
 
-  /**
-   * What the MCP section says, as one value; `paintMcp` is its one painter and
-   * `mcpViewOf` turns a `/mcp/status` answer into it.
-   *
-   *   checking --status: port down----------------> off{reason}
-   *   checking --status: up, no agent-------------> idle
-   *   checking --status: up, agent parked---------> on{working: false}
-   *   checking --status: up, agent mid-turn-------> on{working: true}
-   *   any      --route unreachable----------------> off{reason}
-   *   any      --a later answer for any of these--> the same table
-   *
-   * An answer for an older request is dropped (`mcpRequest`), so two refreshes
-   * that cross never paint the older status last.
-   */
   type McpView =
     | { kind: "checking" }
     | { kind: "off"; reason: string }
     | { kind: "idle" }
     | { kind: "on"; working: boolean }
 
+  let lastMcpView: McpView = { kind: "checking" }
+
   function paintMcp(view: McpView): void {
-    const [state, sentence] =
-      view.kind === "checking"
-        ? ["checking", "checking"]
-        : view.kind === "off"
-          ? ["off", view.reason]
-          : view.kind === "idle"
-            ? ["idle", "No agent connected. Paste this address into your agent."]
-            : ["on", view.working ? "Connected. Your agent is working." : "Connected. Waiting for changes."]
+    lastMcpView = view
+    paintConnectionStatus()
+  }
+
+  /**
+   * ONE unified connection indicator for the Agent section header, matching
+   * `sendReachable()` so the section header, the Send button and the composer
+   * never disagree about whether an agent is connected.
+   */
+  function paintConnectionStatus(): void {
+    const target = sendTarget()
+    const agentId = targetAgent(target)
+    let state: "checking" | "off" | "idle" | "on"
+    let sentence: string
+    if (agentId) {
+      if (!agentsListed()) {
+        state = "checking"
+        sentence = "checking"
+      } else if (agentConnected(agentId)) {
+        const name = targetName(target)
+        const active = cardRun()
+        const working = Boolean(active && active.run.agentId === agentId && runLive(active.run))
+        state = "on"
+        sentence = working ? `Connected to ${name}. Working.` : `Connected to ${name}.`
+      } else {
+        const name = agentConnection(agentId)?.name ?? targetName(target)
+        state = "idle"
+        sentence = `${name} is not connected. Press Connect to use it.`
+      }
+    } else if (target === "panel") {
+      const host = hostName()
+      state = "on"
+      sentence = host ? `Connected to ${host}.` : "Connected to your agent’s chat."
+    } else {
+      const view = lastMcpView
+      ;[state, sentence] =
+        view.kind === "checking"
+          ? ["checking", "checking"]
+          : view.kind === "off"
+            ? ["off", view.reason]
+            : view.kind === "idle"
+              ? ["idle", "No agent connected. Paste this address into your agent."]
+              : ["on", view.working ? "Connected via MCP. Your agent is working." : "Connected via MCP. Waiting for changes."]
+    }
     mcpState.dataset.deState = state
-    mcpState.setAttribute("aria-label", `MCP: ${sentence}`)
-    mcpState.title = view.kind === "checking" ? "Checking…" : sentence
+    mcpState.setAttribute("aria-label", `Agent: ${sentence}`)
+    mcpState.title = state === "checking" ? "Checking…" : sentence
   }
 
   /*
@@ -1140,48 +1529,32 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   }
 
   /*
-   * MCP IS ITS OWN SECTION, above Settings.
-   *
-   * It is an address and a status, not a setting anybody sets, so it no longer
-   * sits in the Settings fold as a stacked row. "MCP", not "Your coding agent":
-   * a designer told "your coding agent" is not working restarts their agent,
-   * when what is actually down is this editor's MCP server.
+   * AGENT IS ONE COHERENT SECTION, above Settings: Step 1 connects to a local
+   * harness agent (or MCP for an external agent), Step 2 sets how each send
+   * initiates (Same chat or New chat), and Agent may governs local runs.
    */
-  const mcpBody = el("div", { class: "de-mcp" }, [
+  const mcpDetails = el("div", { class: "de-mcp-details" }, [
     // A field-and-action pair: Copy sits beside the address at its height, and
     // wraps under it only when the panel cannot fit the whole address.
     el("div", { class: "de-mcp-row" }, [mcpAddress, mcpCopy]),
     stay.row,
   ])
+  const mcpBody = el("div", { class: "de-mcp" }, [
+    el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Connect to", SEND_TO_HINT), targetSelect]),
+    connectRow,
+    projectRow,
+    harnessOptionsBox,
+    mcpDetails,
+    el("div", { class: "de-ann-setting de-ann-send-mode" }, [hintedLabel("Each send", SEND_MODE_HINT), modeSelect]),
+    policyRow,
+  ])
 
   settingsBody.append(
-    /*
-     * ONE group, everything a designer sets.
-     *
-     * There were three: Show markers on its own, Marker colour on its own, and
-     * the three checkboxes under a rule. The rules between them were drawing a
-     * distinction the controls used to make — switch versus checkbox, right
-     * edge versus left — and the controls stopped making it. Four rows that
-     * look the same and behave the same, separated by two hairlines, would be
-     * the block claiming three kinds of setting and showing one.
-     *
-     * Brief detail leads the group. It sat above the list for a while, on the
-     * argument that it should be near the thing it governs, but it is set once
-     * per project and was costing the list a line and a caption on every visit.
-     * Settings that used to live here and are gone, for the record:
-     * the component-stack switch was deleted outright — the editor detects
-     * React or Angular itself and reads the stack either way, so the row only
-     * ever offered a worse brief. Marker colour went because the shipped blue
-     * is legible everywhere the pin lands and nobody came to this fold to
-     * change it; see the note at the top of this file.
-     */
     el("div", { class: "de-ann-setting-group" }, [
       el("div", { class: "de-ann-setting de-ann-detail" }, [
         hintedLabel("Brief detail", BRIEF_DETAIL_HINT),
         formatSelect,
       ]),
-      el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Send to", SEND_TO_HINT), targetSelect]),
-      policyRow,
       sendOnSave.row,
       el("div", { class: "de-ann-setting" }, [
         // Stated forward to match the switch. The hint carries the half the
@@ -1195,6 +1568,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   )
 
   const settings = el("div", { class: "de-ann-settings" }, [settingsBody])
+  const appearanceBody = el("div", { class: "de-ann-appearance" }, [
+    el("div", { class: "de-ann-setting-group" }, [accentRow, avatarCursorRow.row]),
+  ])
 
   function syncSettings(): void {
     const current = annotationSettings()
@@ -1222,6 +1598,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     clearOnCopy.toggle.setAttribute("aria-checked", String(current.clearOnCopy))
     blockInteractions.toggle.setAttribute("aria-checked", String(current.blockPageInteractions))
     sendOnSave.toggle.setAttribute("aria-checked", String(current.sendOnSave))
+    paintAppearance()
 
     /*
      * The chosen level, painted onto the menu rather than across four segments.
@@ -1237,13 +1614,38 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       ? current.outputDetail
       : OUTPUT_DETAILS[0].id
     if (formatControl.value !== level) formatControl.value = level
-    // The target in force, not the stored pick: unpicked, it follows the panel.
+    // The target and send mode in force, not the raw stored picks.
     paintTargets()
     const target = sendTarget()
     if (targetControl.value !== target) targetControl.value = target
-    policyRow.hidden = !targetAgent(target)
+    const mode = sendMode(target)
+    if (modeControl.value !== mode) modeControl.value = mode
+    const agentId = targetAgent(target)
+    const needsConnect = Boolean(agentId && agentsListed() && !agentConnected(agentId))
+    connectRow.hidden = !needsConnect
+    if (needsConnect) {
+      const checking = connectingAgentId === agentId
+      connectStatusName.textContent = checking ? "Checking…" : "Not connected"
+      connectButton.textContent = "Connect"
+      if (checking) connectButton.setAttribute("aria-disabled", "true")
+      else connectButton.removeAttribute("aria-disabled")
+    }
+    mcpDetails.hidden = target !== "mcp"
+    const projects = agentId ? agentProjects(agentId) : []
+    paintProjects(agentId)
+    projectRow.hidden = !agentId || projects.length <= 1
+    if (!projectRow.hidden && agentId) {
+      const picked = agentProject(agentId) ?? "current"
+      if (projectControl.value !== picked) projectControl.value = picked
+    }
+    if (agentId && agentsListed() && agentConnected(agentId) && agentOptions(agentId).length === 0) {
+      void loadAgentOptions(editor.apiBase, agentId)
+    }
+    syncHarnessOptions(agentId)
+    policyRow.hidden = !agentId
     const policy = agentPolicy()
     if (policyControl.value !== policy) policyControl.value = policy
+    paintConnectionStatus()
   }
 
   /* ---------- the section ---------- */
@@ -1279,17 +1681,25 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   const empty = emptyState()
 
   /*
-   * MCP and Settings are the two blocks ALWAYS in the column; MCP comes first,
-   * so it anchors everything inserted above it.
+   * Agent and Settings are the two blocks ALWAYS in the column; Agent comes
+   * first, so it anchors everything inserted above it.
    */
   const mcpSection = section(
-    "MCP",
+    "Agent",
     mcpBody,
     mcpState,
     false,
-    "Paste into your agent’s MCP settings. It stays the same across restarts."
+    "Connect a local harness agent or an external agent over MCP."
   )
   const settingsSection = section("Settings", settings)
+  const appearanceSection = section(
+    "Appearance",
+    appearanceBody,
+    undefined,
+    true,
+    "Customize accent color and cursor style.",
+    "actions.appearance"
+  )
 
   /*
    * THE RUN CARD, for the agent Dezzi started: under the list, above
@@ -1316,6 +1726,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     ctas,
     mcpSection,
     settingsSection,
+    appearanceSection,
   ])
 
   /**
@@ -1794,6 +2205,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   onAnnotationsChange(repaint)
   onEditsChange(repaint)
   onSettingsChange(repaint)
+  onAccentChange(paintAppearance)
+  onAvatarCursorChange(paintAppearance)
   // What became of each send: the poller asks only while a send is in flight,
   // and the landing probe only while a sent edit is unsettled. Both are idle
   // otherwise, for the reason the MCP poll below gives.
@@ -1804,7 +2217,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   // agent installed in another window shows up in Send to on return.
   onAgentRunChange(repaint)
   void refreshAgents(editor.apiBase)
-  window.addEventListener("focus", () => void refreshAgents(editor.apiBase))
+  withDezziListeners(() => {
+    window.addEventListener("focus", () => void refreshAgents(editor.apiBase))
+  })
   startChangeStates({ apiBase: editor.apiBase, toast: (message, kind) => editor.toast(message, kind) })
   startLanding()
   // A usage answer arriving is the only thing that can add a warning line to a

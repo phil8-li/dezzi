@@ -852,6 +852,24 @@ await check("apps lists, archives and restores with the start screen's own opera
     assert.equal(after.body.result.structuredContent.apps.find((app) => app.key === record.key).state, "archived", "the archive did not reach the start screen's list")
     const restored = await rpc(chorePort, { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "apps", arguments: { action: "restore", key: record.key } } })
     assert.equal(restored.body.result.structuredContent.ok, true)
+    const setCmd = await rpc(chorePort, {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "apps", arguments: { action: "commands", key: record.key, commands: { startServer: "pnpm dev --port 3991", archiveBranch: "git worktree remove ." } } },
+    })
+    assert.equal(setCmd.body.result.isError, undefined, setCmd.body.result.content[0].text)
+    assert.deepEqual(setCmd.body.result.structuredContent.commands, {
+      startServer: "pnpm dev --port 3991",
+      archiveBranch: "git worktree remove .",
+      renameApp: null,
+    })
+    const withCmds = await rpc(chorePort, { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "apps", arguments: { action: "list" } } })
+    assert.deepEqual(withCmds.body.result.structuredContent.apps.find((app) => app.key === record.key).commands, {
+      startServer: "pnpm dev --port 3991",
+      archiveBranch: "git worktree remove .",
+      renameApp: null,
+    })
     const unknown = await tool(chorePort, null, "apps", { action: "archive", key: "/nowhere|1" })
     assert.equal(unknown.code, "unknown_app")
     assert.match(unknown.error, /not on the list any more/)

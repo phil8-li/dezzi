@@ -1280,12 +1280,17 @@ export function section(
    * set as the fold button's `aria-description` for keyboard and screen-reader
    * users, since the tooltip card is `aria-hidden`.
    */
-  hint?: string
+  hint?: string,
+  /**
+   * Optional explicit fold-memory key, when two tabs hold sections with the
+   * same title (e.g. Design's Appearance vs Actions' Appearance footer).
+   */
+  key?: string
 ): HTMLElement {
   // A default, not a choice: it is not stored, so a section whose default
   // changes with its content (Selection colors folds above four colours)
   // follows it until the user presses the header, and their choice wins after.
-  const id = foldId(title)
+  const id = key ?? foldId(title)
   const folded = (): boolean => sectionFolds.get(id) ?? collapsedByDefault
   const collapsed = folded()
   const wrapped = el("div", { class: "de-section-body" }, [body])

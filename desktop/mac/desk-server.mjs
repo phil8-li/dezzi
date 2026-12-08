@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url"
 
 import { readAccent } from "../../runtime/appearance.mjs"
 import { listEditors } from "../../runtime/editor-registry.mjs"
-import { DEFAULT_DESK_PORT } from "../../runtime/mac-desk.mjs"
+import { DEFAULT_DESK_PORT, ensureSystemPath } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
 import { appName } from "../../runtime/app-name.mjs"
 import { lastPage } from "../../runtime/last-pages.mjs"
@@ -231,7 +231,8 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
       stdio: ["ignore", "pipe", out],
       // DEZZI_DESK_CHILD: after an update, the desk's own restart
       // restarts this start screen, so it does not restart itself (cli.mjs).
-      env: { ...process.env, FORCE_COLOR: "0", DEZZI_DESK_CHILD: "1" },
+      // PATH keeps standard system dirs even when launchd loaded an older plist.
+      env: { ...process.env, PATH: ensureSystemPath(process.env.PATH), FORCE_COLOR: "0", DEZZI_DESK_CHILD: "1" },
     })
     fs.closeSync(out)
     const own = { proc, pid: proc.pid, url: null, startedAt: Date.now() }
@@ -820,10 +821,10 @@ export async function createDeskServer({
     // the tab must not say it failed. `unknown` asks the tab to say so and
     // leave the answer to Home's list. A refused or broken connection never
     // reached Home, so it falls through to "not answering yet" (re-review N5).
-    if (answer?.timedOut) return sendJson(res, 504, { error: "Home did not answer in time.", unknown: true })
-    if (!answer || answer.status >= 500 || !answer.body) return sendJson(res, 503, { error: "Home is not answering yet. Try again in a moment." })
+    if (answer?.timedOut) return sendJson(res, 504, { error: "The start screen did not answer in time.", unknown: true })
+    if (!answer || answer.status >= 500 || !answer.body) return sendJson(res, 503, { error: "The start screen is not answering yet. Try again in a moment." })
     // The start screen's sentence asks its own page to reload, which a tab's menu has no use for.
-    if (answer.status === 404) return sendJson(res, 404, { error: "Home has no record of this app." })
+    if (answer.status === 404) return sendJson(res, 404, { error: "The start screen has no record of this app." })
     const apps = [app.key, ...[...savedTabApps()].filter((other) => other !== app.key && appKey(other).key === app.key)]
     log(`[desk] ${action} ${app.key}: ${answer.status}`)
     sendJson(res, answer.status, { ...answer.body, apps })
@@ -1075,6 +1076,7 @@ function isDirectRun() {
 }
 
 if (isDirectRun()) {
+  process.env.PATH = ensureSystemPath(process.env.PATH)
   const port = Number(process.env.DEZZI_DESK_PORT) || DEFAULT_DESK_PORT
   try {
     const desk = await createDeskServer({ port })

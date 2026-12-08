@@ -175,7 +175,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { createAcpClient } from "./acp-client.mjs"
+import { createAcpClient, safeSessionUrl } from "./acp-client.mjs"
 import { detectAgents, findAgent, isSearchableDir } from "./agent-catalog.mjs"
 import { writeFileAtomic } from "./state-dir.mjs"
 import { checkpointDir, discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, safeProjectPath, takeSnapshot, undoRun } from "./run-checkpoint.mjs"
@@ -183,6 +183,7 @@ import { checkpointDir, discardSnapshot, finishCheckpoint, ignoredPaths, isGitSe
 export const RUN_STATES = Object.freeze(["queued", "starting", "working", "permission", "done", "failed", "stopped", "needs-sign-in"])
 export const FINAL_STATES = Object.freeze(["done", "failed", "stopped", "needs-sign-in"])
 export const PERMISSION_POLICIES = Object.freeze(["ask", "edits", "all"])
+export const SESSION_MODES = Object.freeze(["new", "current"])
 
 /** What `edits` may answer yes to. `move` is not here: its destination is not always a location. */
 const AUTO_KINDS = new Set(["read", "search", "edit", "delete"])
@@ -525,6 +526,40 @@ function allowOption(options) {
 }
 
 const isAutoMode = (mode) => AUTO_MODE.test(mode.id) || AUTO_MODE.test(mode.name ?? "")
+const MAX_CONFIG_ENTRIES = 20
+
+/** Validates a map of ACP session config overrides (`{ [configId]: string | boolean }`). */
+export function cleanConfigMap(raw, { strict = false } = {}) {
+  if (raw === undefined || raw === null) return {}
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    if (strict) throw new TypeError("start: configOptions must be an object")
+    return {}
+  }
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof key !== "string" || !key || key.length > 80) {
+      if (strict) throw new TypeError("start: configOptions keys must be non-empty strings")
+      continue
+    }
+    if (typeof value === "boolean") {
+      out[key] = value
+    } else if (typeof value === "string" && value.length <= 200) {
+      out[key] = value
+    } else if (strict) {
+      throw new TypeError(`start: configOptions.${key} must be a string or boolean`)
+    }
+    if (Object.keys(out).length >= MAX_CONFIG_ENTRIES) break
+  }
+  return out
+}
+
+function stripModelVariant(value, options) {
+  if (typeof value !== "string" || !value || !Array.isArray(options)) return value
+  const slash = value.lastIndexOf("/")
+  if (slash <= 0) return value
+  const base = value.slice(0, slash)
+  return options.some((opt) => opt.value === base) ? base : value
+}
 
 function trimDiff(diff) {
   return { path: diff.path, oldText: cut(diff.oldText, DIFF_TEXT_LIMIT), newText: cut(diff.newText, DIFF_TEXT_LIMIT) }
@@ -542,7 +577,7 @@ export function createAgentRuns({
   env = process.env,
   extraDirs = [],
   maxConcurrent = 3,
-  idleMs = 5 * 60_000,
+  idleMs = 15 * 60_000,
   maxDurationMs = 15 * 60_000,
   silenceMs = 5 * 60_000,
   stopGraceMs = 5_000,
@@ -557,6 +592,8 @@ export function createAgentRuns({
   maxQueued = 20,
   maxWarm = 3,
   probeTimeoutMs = 15_000,
+  resolveSessionUrl = null,
+  onConfigOptions = null,
 } = {}) {
   const runs = new Map()
   const inner = new Map()
@@ -644,7 +681,8 @@ export function createAgentRuns({
       for (const p of named.length > 0 ? named : call.rawPaths ?? []) if (typeof p === "string" && p) shown.add(p)
     }
     for (const p of shown) {
-      const relative = path.isAbsolute(p) ? path.relative(run.projectRoot, p) : p
+      const base = run.checkpointRoot ?? run.projectRoot
+      const relative = path.isAbsolute(p) ? path.relative(base, p) : p
       if (!seen.has(relative)) seen.set(relative, { path: relative.split(path.sep).join("/") })
     }
     return [...seen.values()]
@@ -802,6 +840,23 @@ export function createAgentRuns({
           return
         }
         break
+      case "session-info":
+        if (event.sessionUrl && !run.sessionUrl) {
+          entry.sessionUrl = event.sessionUrl
+          run.sessionUrl = event.sessionUrl
+          break
+        }
+        return
+      case "config-options":
+        if (Array.isArray(event.configOptions) && event.configOptions.length > 0) {
+          entry.configOptions = event.configOptions
+          try {
+            onConfigOptions?.(run.agentId, event.configOptions)
+          } catch {
+            /* cache update failure must not affect the run */
+          }
+        }
+        return
       default:
         return
     }
@@ -822,18 +877,30 @@ export function createAgentRuns({
     const paths = new Set([...pathsOf(asked), ...(known ? pathsOf(known) : [])])
     if (paths.size === 0) return null
     const writes = kind === "edit" || kind === "delete"
-    const real = []
+    const roots = [...new Set([run.projectRoot, run.workspaceRoot])].sort((a, b) => b.length - a.length)
+    const byRoot = new Map()
     for (const p of paths) {
-      const resolved = resolveInside(run.projectRoot, agentPath(run.projectRoot, p))
-      if (!resolved || ENV_FILE.test(path.basename(resolved)) || ENV_FILE.test(path.basename(p))) return null
-      if (writes && isProtectedEdit(run.projectRoot, resolved)) return null
-      real.push(resolved)
+      const candidate = agentPath(run.workspaceRoot, p)
+      let matched = null
+      for (const root of roots) {
+        const resolved = resolveInside(root, candidate)
+        if (resolved) {
+          matched = { root, resolved }
+          break
+        }
+      }
+      if (!matched || ENV_FILE.test(path.basename(matched.resolved)) || ENV_FILE.test(path.basename(p))) return null
+      if (writes && isProtectedEdit(matched.root, matched.resolved)) return null
+      if (!byRoot.has(matched.root)) byRoot.set(matched.root, [])
+      byRoot.get(matched.root).push(matched.resolved)
     }
-    const ignored = await ignoredPaths(run.projectRoot, real)
-    if (!ignored.ok || ignored.ignored.length > 0) return null
-    // A folder with no git repository has no checkpoint to undo from and no
-    // ignore list to consult, so a write there waits for the person.
-    if (writes && ignored.git !== true) return null
+    for (const [root, real] of byRoot) {
+      const ignored = await ignoredPaths(root, real)
+      if (!ignored.ok || ignored.ignored.length > 0) return null
+      // A folder with no git repository has no checkpoint to undo from and no
+      // ignore list to consult, so a write there waits for the person.
+      if (writes && ignored.git !== true) return null
+    }
     return allowOption(request.options)
   }
 
@@ -940,19 +1007,19 @@ export function createAgentRuns({
   }
 
   async function ensureSession(run, agent, state) {
-    const key = warmKey(run.projectRoot, agent.id)
+    const key = warmKey(run.workspaceRoot, agent.id)
     let entry = warm.get(key)
     if (entry && !entry.client.alive) {
       await endEntry(entry)
       entry = null
     }
     if (!entry) {
-      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, opening: null, mcpKey: null, policy: null, modes: null, currentModeId: null, modeSaid: null, idleTimer: null }
+      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, sessionUrl: null, configOptions: [], opening: null, mcpKey: null, policy: null, modes: null, currentModeId: null, modeSaid: null, idleTimer: null }
       const holder = entry
       entry.client = createAcpClient({
         command: agent.path,
         args: agent.args,
-        cwd: run.projectRoot,
+        cwd: run.workspaceRoot,
         env: agentEnv(env),
         timeouts: clientTimeouts,
         graceMs: killGraceMs,
@@ -987,10 +1054,13 @@ export function createAgentRuns({
     const mcpKey = JSON.stringify(mcpServers)
     // A reply goes on only in the session that asked, and only if no other
     // turn came between: that session holds the brief and nothing newer.
-    // Every other run gets a new session (see Rules).
+    // A send with `continueSession` goes on in the warm session when one is
+    // open with the same MCP servers and policy; every other run opens a new
+    // session.
     const resumable = Boolean(state.resume && entry.sessionId === state.resume.sessionId && entry.lastRunId === state.resume.runId)
+    const continuing = Boolean(!state.resume && state.continueSession && entry.sessionId)
     let opened = false
-    if (!resumable || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
+    if ((!resumable && !continuing) || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
       opened = true
       // Until the answer names the new session, the entry names the last
       // run's. Its late words are not this run's, and the new session's first
@@ -999,7 +1069,7 @@ export function createAgentRuns({
       let session
       let held
       try {
-        session = await entry.client.newSession({ cwd: run.projectRoot, mcpServers })
+        session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers })
       } finally {
         // Also on a throw: an entry left "opening" would hold every update from then on.
         held = entry.opening
@@ -1009,9 +1079,19 @@ export function createAgentRuns({
         // The last run's session is not this run's: its late words must not
         // reach this run while execute ends the entry.
         entry.sessionId = null
+        entry.sessionUrl = null
         return session
       }
       entry.sessionId = session.sessionId
+      entry.sessionUrl = session.sessionUrl ?? null
+      entry.configOptions = Array.isArray(session.configOptions) ? session.configOptions : []
+      if (entry.configOptions.length > 0) {
+        try {
+          onConfigOptions?.(run.agentId, entry.configOptions)
+        } catch {
+          /* ignore cache callback errors */
+        }
+      }
       entry.mcpKey = mcpKey
       entry.policy = run.policy
       entry.modes = session.modes
@@ -1034,9 +1114,102 @@ export function createAgentRuns({
     if (resumable && !opened) {
       state.prompt = state.resume.prompt
       run.resumed = true
+    } else if (continuing && !opened) {
+      run.resumed = true
     }
     run.sessionId = entry.sessionId
+    run.sessionUrl = entry.sessionUrl ?? null
+    if (!run.sessionUrl && typeof resolveSessionUrl === "function" && run.sessionId) {
+      const sid = run.sessionId
+      const sessionCwd = run.workspaceRoot
+      const agentPid = entry.client.pid
+      state.sessionUrlPromise = Promise.resolve()
+        .then(() => resolveSessionUrl({ agentId: run.agentId, sessionId: sid, cwd: sessionCwd, agentPid }))
+        .then((url) => {
+          const safe = safeSessionUrl(url, { allowCustomSchemes: true })
+          if (!safe) return
+          if (entry.sessionId === sid && !entry.sessionUrl) entry.sessionUrl = safe
+          if (run.sessionId === sid && !run.sessionUrl) {
+            run.sessionUrl = safe
+            emit(run)
+          }
+        })
+        .catch(() => {})
+    }
     return { ok: true, entry }
+  }
+
+  /**
+   * Applies user-selected ACP session config options (model, effort, mode, and
+   * any other harness-advertised options) before `applyPolicyMode` runs.
+   * Model + synthetic `__variant` go first so an agent that updates its
+   * remaining `configOptions` per model (e.g. thought_level) sees them in order.
+   */
+  async function applyConfigOptions(run, entry, state) {
+    const requested = state.configOptions
+    if (!requested || Object.keys(requested).length === 0 || !entry.configOptions?.length) return { ok: true }
+    const updateCache = (next) => {
+      if (!Array.isArray(next) || next.length === 0) return
+      entry.configOptions = next
+      try {
+        onConfigOptions?.(run.agentId, next)
+      } catch {
+        /* ignore */
+      }
+    }
+    const modelOpt = entry.configOptions.find((opt) => opt.category === "model" || opt.id === "model")
+    if (modelOpt && (modelOpt.id in requested || "__variant" in requested)) {
+      const pickedModel = typeof requested[modelOpt.id] === "string" && requested[modelOpt.id] ? requested[modelOpt.id] : stripModelVariant(modelOpt.currentValue, modelOpt.options)
+      const pickedVariant = typeof requested.__variant === "string" ? requested.__variant : ""
+      let desired = pickedModel
+      if (pickedVariant && modelOpt.options?.some((choice) => choice.value === `${pickedModel}/${pickedVariant}`)) {
+        desired = `${pickedModel}/${pickedVariant}`
+      }
+      if (desired && desired !== modelOpt.currentValue && modelOpt.options?.some((choice) => choice.value === desired)) {
+        let answer
+        if (modelOpt.legacyModel) {
+          answer = await entry.client.setModel(entry.sessionId, desired)
+        } else {
+          answer = await entry.client.setConfigOption(entry.sessionId, modelOpt.id, desired)
+          if (!answer.ok && answer.reason === "rpc-error" && answer.code === -32601) {
+            answer = await entry.client.setModel(entry.sessionId, desired)
+          }
+        }
+        if (state.abort || !entry.client.alive) return answer
+        if (answer.ok) {
+          if (answer.configOptions?.length) updateCache(answer.configOptions)
+          else modelOpt.currentValue = desired
+        }
+      }
+    }
+    for (const [configId, value] of Object.entries(requested)) {
+      if (configId === "__variant" || configId === modelOpt?.id) continue
+      const opt = entry.configOptions.find((candidate) => candidate.id === configId)
+      if (!opt) continue
+      const isMode = opt.category === "mode" || opt.id === "mode"
+      if (opt.type === "boolean") {
+        if (typeof value !== "boolean" || opt.currentValue === value) continue
+      } else {
+        if (typeof value !== "string" || opt.currentValue === value) continue
+        const choice = opt.options?.find((candidate) => candidate.value === value)
+        if (!choice) continue
+        if (isMode && run.policy !== "all" && isAutoMode({ id: choice.value, name: choice.name })) continue
+      }
+      let answer = await entry.client.setConfigOption(entry.sessionId, opt.id, value, { type: opt.type })
+      if (!answer.ok && isMode && answer.reason === "rpc-error" && answer.code === -32601 && typeof value === "string") {
+        answer = await entry.client.setMode(entry.sessionId, value)
+      }
+      if (state.abort || !entry.client.alive) return answer
+      if (answer.ok) {
+        if (answer.configOptions?.length) updateCache(answer.configOptions)
+        else opt.currentValue = value
+        if (isMode && typeof value === "string") {
+          entry.currentModeId = value
+          run.mode = value
+        }
+      }
+    }
+    return { ok: true }
   }
 
   /*
@@ -1097,6 +1270,10 @@ export function createAgentRuns({
     }
   }
 
+  function lockRoots(run) {
+    return run.workspaceRoot && run.workspaceRoot !== run.projectRoot ? [run.projectRoot, run.workspaceRoot] : [run.projectRoot]
+  }
+
   function finalize(run, state, fields) {
     const internal = inner.get(run.id)
     clearTimeout(internal.maxTimer)
@@ -1108,7 +1285,7 @@ export function createAgentRuns({
     // for in the same tick as "done" is not refused as busy.
     if (internal.active) {
       internal.active = false
-      activeRoots.delete(run.projectRoot)
+      for (const locked of lockRoots(run)) activeRoots.delete(locked)
       queueMicrotask(pump)
     }
     setState(run, state, { ...fields, endedAt: Date.now(), stopping: false, permissions: [] })
@@ -1125,18 +1302,32 @@ export function createAgentRuns({
       finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
-    // A binary inside the project is the project's, not the person's install:
-    // a repo could ship its own `cloudcode` on a PATH entry that reaches it.
+    // A binary inside the project or chosen workspace is the repo's, not the person's install.
     // A fixed table (`agents`, tests) names its own commands and is trusted.
-    if (!agents && isInsideFolder(run.projectRoot, agent.path)) {
+    if (!agents && (isInsideFolder(run.projectRoot, agent.path) || isInsideFolder(run.workspaceRoot, agent.path))) {
       finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so Dezzi did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
 
-    const [before, session, repo] = await Promise.all([
-      takeSnapshot(run.projectRoot, { timeoutMs: snapshotTimeoutMs }),
+    let checkpointRoot = run.projectRoot
+    let repo
+    if (run.workspaceRoot !== run.projectRoot) {
+      const [workspaceRepo, projectRepo] = await Promise.all([repoOf(run.workspaceRoot), repoOf(run.projectRoot)])
+      if (workspaceRepo && (isInsideFolder(run.workspaceRoot, run.projectRoot) || !projectRepo)) {
+        checkpointRoot = run.workspaceRoot
+        repo = workspaceRepo
+      } else {
+        checkpointRoot = run.projectRoot
+        repo = projectRepo
+      }
+    } else {
+      repo = await repoOf(run.projectRoot)
+    }
+    run.checkpointRoot = checkpointRoot
+
+    const [before, session] = await Promise.all([
+      takeSnapshot(checkpointRoot, { timeoutMs: snapshotTimeoutMs }),
       ensureSession(run, agent, state),
-      repoOf(run.projectRoot),
     ])
     run.repo = repo
     run.checkpoint = before.available ? { status: "pending", reason: null, files: null } : { status: "unavailable", reason: before.reason, files: null }
@@ -1160,6 +1351,14 @@ export function createAgentRuns({
     }
 
     const entry = session.entry
+    const configured = await applyConfigOptions(run, entry, state)
+    if (state.abort || !configured.ok) {
+      discardSnapshot(before)
+      await endEntry(entry)
+      if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: sentenceFor(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      return
+    }
     const mode = await applyPolicyMode(run, entry, agent)
     if (state.abort || !mode.ok) {
       discardSnapshot(before)
@@ -1231,7 +1430,7 @@ export function createAgentRuns({
       } else {
         fields.checkpoint = { status: "unavailable", reason: saved.reason, files: null }
       }
-      for (const prunedId of pruneCheckpoints(run.projectRoot, { keep: keepCheckpoints })) {
+      for (const prunedId of pruneCheckpoints(checkpointRoot, { keep: keepCheckpoints })) {
         const old = runs.get(prunedId)
         if (!old || old === run || old.checkpoint.status !== "ready") continue
         old.checkpoint = { ...old.checkpoint, status: "unavailable", reason: `Only the newest ${keepCheckpoints} runs in a project can be undone.` }
@@ -1239,9 +1438,24 @@ export function createAgentRuns({
       }
     } else discardSnapshot(before)
 
-    // A failed turn may have left the agent's session unusable (it answered an
-    // error for it); the next run on this process opens a new one.
-    if (!turn.ok) entry.sessionId = null
+    // Give an in-flight session URL lookup a brief moment to settle on a fast turn.
+    if (state.sessionUrlPromise && !run.sessionUrl) {
+      let urlTimer
+      await Promise.race([
+        state.sessionUrlPromise,
+        new Promise((resolve) => {
+          urlTimer = setTimeout(resolve, 500)
+          urlTimer.unref?.()
+        }),
+      ]).finally(() => clearTimeout(urlTimer))
+    }
+
+    // A failed or cancelled turn may have left the agent's session unusable;
+    // the next run on this process opens a new one.
+    if (!turn.ok || turn.stopReason === "cancelled") {
+      entry.sessionId = null
+      entry.sessionUrl = null
+    }
     if (entry.client.alive && !closed) {
       entry.runId = null
       entry.lastRunId = run.id
@@ -1299,7 +1513,7 @@ export function createAgentRuns({
     }
   }
 
-  async function runProbe(agentId, timeoutMs) {
+  async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null } = {}) {
     const agent = agentRow(agentId)
     if (!agent) return { ok: false, reason: "unknown", message: "Dezzi does not know that agent." }
     if (!agent.installed) return { ok: false, reason: "missing-binary", message: sentenceFor({ reason: "missing-binary" }, agent, "check") }
@@ -1317,13 +1531,23 @@ export function createAgentRuns({
         args: agent.args,
         cwd: record.dir,
         env: agentEnv(env),
-        timeouts: { ...clientTimeouts, initialize: timeoutMs },
+        timeouts: { ...clientTimeouts, initialize: timeoutMs, sessionNew: timeoutMs },
         graceMs: killGraceMs,
         onExit: () => holder.client?.close(),
       })
       const init = await record.client.start()
       if (!init.ok) return { ok: false, reason: init.reason, message: sentenceFor(init, agent, "check", { timeoutMs }) }
-      return { ok: true, agentInfo: init.agentInfo ?? null }
+      if (!withOptions) return { ok: true, agentInfo: init.agentInfo ?? null }
+      const session = await record.client.newSession({ cwd: record.dir, mcpServers: [] })
+      if (typeof onProbed === "function" && record.client.pid) {
+        try {
+          await onProbed({ agentId, pid: record.client.pid })
+        } catch {
+          /* best-effort discovery must not fail the probe */
+        }
+      }
+      if (!session.ok) return { ok: true, agentInfo: init.agentInfo ?? null, configOptions: [] }
+      return { ok: true, agentInfo: init.agentInfo ?? null, configOptions: session.configOptions ?? [] }
     } finally {
       if (record) await endProbe(record)
       giveProbeSlot()
@@ -1333,14 +1557,15 @@ export function createAgentRuns({
   function pump() {
     if (closed) return
     for (let index = 0; index < queue.length; ) {
-      if (activeRoots.size >= maxConcurrent) return
+      if (executions.size >= maxConcurrent) return
       const run = queue[index]
-      if (activeRoots.has(run.projectRoot) || undoingRoots.has(run.projectRoot)) {
+      const roots = lockRoots(run)
+      if (roots.some((locked) => activeRoots.has(locked) || undoingRoots.has(locked))) {
         index += 1
         continue
       }
       queue.splice(index, 1)
-      activeRoots.add(run.projectRoot)
+      for (const locked of roots) activeRoots.add(locked)
       inner.get(run.id).active = true
       const execution = execute(run)
         .catch((error) => {
@@ -1350,7 +1575,7 @@ export function createAgentRuns({
           const internal = inner.get(run.id)
           if (internal?.active) {
             internal.active = false
-            activeRoots.delete(run.projectRoot)
+            for (const locked of roots) activeRoots.delete(locked)
           }
           executions.delete(execution)
           pump()
@@ -1398,17 +1623,22 @@ export function createAgentRuns({
   }
 
   return {
-    start({ projectRoot, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null } = {}) {
+    start({ projectRoot, workspaceRoot = null, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null, continueSession = false, configOptions = null } = {}) {
       if (closed) throw new Error("The run registry is closed.")
       if (typeof projectRoot !== "string" || !projectRoot) throw new TypeError("start: projectRoot is required")
       const root = nativeRoot(projectRoot)
       if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new TypeError(`start: ${projectRoot} is not a folder`)
+      const workspace = workspaceRoot ? nativeRoot(workspaceRoot) : root
+      if (workspace !== root && (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory())) {
+        throw new TypeError(`start: ${workspaceRoot} is not a folder`)
+      }
       if (typeof prompt !== "string" || !prompt.trim()) throw new TypeError("start: prompt is required")
       if (mcpPrompt !== null && (typeof mcpPrompt !== "string" || !mcpPrompt.trim())) throw new TypeError("start: mcpPrompt must be a non-empty string")
       if (!PERMISSION_POLICIES.includes(permission)) throw new TypeError(`start: permission must be one of ${PERMISSION_POLICIES.join(", ")}`)
       if (resume !== null && [resume?.sessionId, resume?.runId, resume?.prompt].some((value) => typeof value !== "string" || !value.trim())) {
         throw new TypeError("start: resume must be { sessionId, runId, prompt } strings")
       }
+      const cleanedConfig = cleanConfigMap(configOptions, { strict: true })
       const servers = checkMcpServers(mcpServers)
       const known = agents ? agents.some((agent) => agent.id === agentId) : detectAgents({ env, extraDirs }).some((agent) => agent.id === agentId)
       if (!known) throw new TypeError(`start: unknown agent ${agentId}`)
@@ -1416,16 +1646,18 @@ export function createAgentRuns({
       // starts, and each run on a root waits up to maxDurationMs for the one
       // before it, so the line is bounded rather than left to grow.
       if (queue.filter((waiting) => waiting.projectRoot === root).length >= maxQueuedPerRoot) {
-        throw queueFull(`${maxQueuedPerRoot} changes are already waiting for an agent in this project`, "Wait for one to finish, or stop one in the Changes tab, then send again.")
+        throw queueFull(`${maxQueuedPerRoot} changes are already waiting for an agent in this project`, "Wait for one to finish, or stop one in the Actions tab, then send again.")
       }
       if (queue.length >= maxQueued) {
-        throw queueFull(`${maxQueued} changes are already waiting for agents`, "Wait for one to finish, or stop one in the Changes tab, then send again.")
+        throw queueFull(`${maxQueued} changes are already waiting for agents`, "Wait for one to finish, or stop one in the Actions tab, then send again.")
       }
       const id = `run_${Date.now().toString(36)}_${crypto.randomBytes(5).toString("hex")}`
       const row = agentRow(agentId)
       const run = {
         id,
         projectRoot: root,
+        workspaceRoot: workspace,
+        checkpointRoot: root,
         agentId,
         agentName: row?.name ?? agentId,
         changeId,
@@ -1452,6 +1684,8 @@ export function createAgentRuns({
         filesSource: null,
         checkpoint: { status: "pending", reason: null, files: null },
         sessionId: null,
+        sessionUrl: null,
+        configOptions: cleanedConfig,
         resumed: false,
         agentPid: null,
         stopping: false,
@@ -1466,8 +1700,11 @@ export function createAgentRuns({
         mcpPrompt,
         mcpServers: servers,
         resume: resume ? { sessionId: resume.sessionId, runId: resume.runId, prompt: resume.prompt } : null,
+        continueSession: continueSession === true,
+        configOptions: cleanedConfig,
         abort: null,
         entry: null,
+        sessionUrlPromise: null,
         maxTimer: null,
         killTimer: null,
         forceTimer: null,
@@ -1504,15 +1741,16 @@ export function createAgentRuns({
       if (run && !isFinal(run.state)) return { ok: false, reason: "running", message: "This run is still going; stop it first.", restored: [] }
       const named = typeof projectRoot === "string" && projectRoot ? nativeRoot(projectRoot) : null
       if (run && named && named !== run.projectRoot) return { ok: false, reason: "project-missing", message: "This run belongs to another project folder.", restored: [] }
-      const root = run?.projectRoot ?? named
+      const root = run?.checkpointRoot ?? run?.projectRoot ?? named
       if (!root) return { ok: false, reason: "no-checkpoint", message: "This run is not known here; name its project folder to undo it.", restored: [] }
       const record = readCheckpoint(runId)
       if (!record) return { ok: false, reason: "no-checkpoint", message: run?.checkpoint.reason ?? "There is nothing saved for this run.", restored: [] }
       if (record.projectRoot !== root) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
-      if (activeRoots.has(root) || undoingRoots.has(root)) {
+      const locked = [...new Set([run?.projectRoot, run?.workspaceRoot, root].filter(Boolean))]
+      if (locked.some((entry) => activeRoots.has(entry) || undoingRoots.has(entry))) {
         return { ok: false, reason: "busy", message: "An agent is working in this project; undo when it finishes.", restored: [] }
       }
-      undoingRoots.add(root)
+      for (const entry of locked) undoingRoots.add(entry)
       try {
         const result = await undoRun(runId, { partial, projectRoot: root })
         if (run && result.ok) {
@@ -1521,7 +1759,7 @@ export function createAgentRuns({
         }
         return result
       } finally {
-        undoingRoots.delete(root)
+        for (const entry of locked) undoingRoots.delete(entry)
         pump()
       }
     },
@@ -1544,15 +1782,17 @@ export function createAgentRuns({
         if (run && !isFinal(run.state)) return { ok: false, reason: "running", message: "This run is still going; stop it first.", restored: [] }
         if (run && named && named !== run.projectRoot) return { ok: false, reason: "project-missing", message: "This run belongs to another project folder.", restored: [] }
       }
-      const root = runs.get(ids.at(-1))?.projectRoot ?? named
+      const newest = runs.get(ids.at(-1))
+      const root = newest?.checkpointRoot ?? newest?.projectRoot ?? named
       if (!root) return { ok: false, reason: "no-checkpoint", message: "This run is not known here; name its project folder to undo it.", restored: [] }
       const records = ids.map((id) => ({ id, record: readCheckpoint(id) }))
       if (records.some(({ record }) => !record)) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is gone, so nothing was undone.", restored: [] }
       if (records.some(({ record }) => record.projectRoot !== root)) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
-      if (activeRoots.has(root) || undoingRoots.has(root)) {
+      const locked = [...new Set([newest?.projectRoot, newest?.workspaceRoot, root].filter(Boolean))]
+      if (locked.some((entry) => activeRoots.has(entry) || undoingRoots.has(entry))) {
         return { ok: false, reason: "busy", message: "An agent is working in this project; undo when it finishes.", restored: [] }
       }
-      undoingRoots.add(root)
+      for (const entry of locked) undoingRoots.add(entry)
       const open = records.filter(({ record }) => !record.undoneAt)
       const settle = (id, restored) => {
         const run = runs.get(id)
@@ -1587,7 +1827,7 @@ export function createAgentRuns({
       } catch (error) {
         return { ok: false, reason: "failed", message: `The undo stopped: ${error?.message ?? error}`, restored: [] }
       } finally {
-        undoingRoots.delete(root)
+        for (const entry of locked) undoingRoots.delete(entry)
         pump()
       }
     },
@@ -1623,6 +1863,23 @@ export function createAgentRuns({
       let running = probes.get(key)
       if (!running) {
         running = runProbe(agentId, ms)
+          .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
+          .finally(() => {
+            if (probes.get(key) === running) probes.delete(key)
+          })
+        probes.set(key, running)
+      }
+      return running
+    },
+
+    /** One-shot probe that opens a session in a temp dir to discover the harness's ACP configOptions, then closes. */
+    probeOptions(agentId, { timeoutMs = probeTimeoutMs, onProbed = null } = {}) {
+      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
+      const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
+      const key = `opts:${agentId}`
+      let running = probes.get(key)
+      if (!running) {
+        running = runProbe(agentId, ms, { withOptions: true, onProbed })
           .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
           .finally(() => {
             if (probes.get(key) === running) probes.delete(key)

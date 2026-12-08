@@ -21,7 +21,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { LOOPBACK_ADDRESSES, urlHost } from "./dev-server.mjs"
-import { DEV_SCRIPT_PREFERENCE, NEXT_CONFIG_FILES, VITE_CONFIG_FILES, hasHtmlPage } from "./project-facts.mjs"
+import { DEV_SCRIPT_PREFERENCE, NEXT_CONFIG_FILES, VITE_CONFIG_FILES, hasHtmlPage, hasNestedHtmlPage } from "./project-facts.mjs"
 
 /**
  * Where a local web app is actually likely to be, kept short so a full scan
@@ -62,8 +62,8 @@ const buildDirSeen = (text) => /[/\\](?:\.next|\.nuxt|\.svelte-kit)[/\\]/.test(t
 // Titles carry entities, and the picker prints what it is given.
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" }
 
-/** `lsof` is fast, but a hung one must not hold the start screen open. */
-const LSOF_TIMEOUT_MS = 1500
+/** `lsof` is fast on an idle Mac, but a loaded machine can push it past 1.5s. */
+const LSOF_TIMEOUT_MS = 3000
 
 // The `dev` and `start` families, best first. The exact names come first in
 // this order; anything else in the family (`dev:https`, `start-local`) keeps
@@ -156,10 +156,12 @@ function nearestProjectRoot(start) {
  * manifest above it, unless that manifest is a React or Angular app whose dev
  * server was started from a subfolder.
  */
-function projectRootOfCwd(cwd) {
+function projectRootOfCwd(cwd, { allowNestedHtml = false } = {}) {
   const dir = isDirectory(cwd) ? cwd : path.dirname(cwd)
   const root = nearestProjectRoot(dir)
-  if (root === dir || !hasHtmlPage(dir)) return root
+  if (root === dir) return root
+  const html = hasHtmlPage(dir) || (allowNestedHtml && root === null && hasNestedHtmlPage(dir))
+  if (!html) return root
   const framework = root === null ? null : describeProject(root).hostFramework
   return framework === "react" || framework === "angular" ? root : dir
 }
@@ -179,11 +181,36 @@ function projectRootOfCwd(cwd) {
  * per call, which `lsof` does so that a hung network mount cannot block it:
  * ~40% of each lookup, measured, and the timeout below already bounds a hang.
  */
+const SYSTEM_BIN_DIRS = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"]
+
+/**
+ * Finds a system binary (`lsof`, `netstat`) on `PATH` first, then in the
+ * standard Unix system directories. LaunchAgents, Electron apps and stripped
+ * shells frequently omit `/usr/sbin` from `PATH`, where bare `execFile("lsof")`
+ * fails with `ENOENT` and silently drops every unlisted port and folder lookup.
+ */
+function resolveSystemCommand(name) {
+  const dirs = [
+    ...(process.env.PATH ? process.env.PATH.split(path.delimiter).filter(Boolean) : []),
+    ...SYSTEM_BIN_DIRS,
+  ]
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name)
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK)
+      return candidate
+    } catch {
+      // keep looking
+    }
+  }
+  return name
+}
+
 function lsof(args) {
   return new Promise((resolve) => {
     // stderr is discarded: a denied lookup is an expected answer here, not
     // something the user should see printed under the start screen banner.
-    const child = execFile("lsof", ["-O", ...args], { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) =>
+    const child = execFile(resolveSystemCommand("lsof"), ["-O", ...args], { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) =>
       resolve(!error || (error.code === 1 && !error.killed) ? stdout : null)
     )
     child.stdin?.end()
@@ -232,7 +259,7 @@ function runNetstat() {
   return new Promise((resolve) => {
     // The buffer is for the busiest machines: one line per socket, listening or not.
     const options = { timeout: LSOF_TIMEOUT_MS, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
-    const child = execFile("netstat", ["-anv", "-p", "tcp"], options, (error, stdout) =>
+    const child = execFile(resolveSystemCommand("netstat"), ["-anv", "-p", "tcp"], options, (error, stdout) =>
       resolve(error ? null : stdout)
     )
     child.stdin?.end()
@@ -324,6 +351,183 @@ async function cwdsOf(pids) {
   return new Map(pids.map((pid) => [pid, cwdFromProc(pid)]))
 }
 
+const STATIC_SERVER_TOKEN = /(?:^|[\s/])(http-server|live-server|miniserve|browser-sync|sirv|serve|httpd)(?:\/[^\s]+|\.[a-z]+)?(?=\s|$)/
+const NON_DIR_VALUE_FLAGS = new Set(["-p", "-l", "-a", "-b", "-c", "-o", "--port", "--listen", "--host", "--bind", "--config"])
+
+/** Resolves the longest existing directory prefix of `tail`, handling unquoted spaces from `ps`. */
+function resolveDirectoryPrefix(tail, cwd = null) {
+  if (typeof tail !== "string") return null
+  const trimmed = tail.trimStart()
+  if (!trimmed) return null
+  const candidates = []
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const close = trimmed.indexOf(trimmed[0], 1)
+    if (close > 1) candidates.push(trimmed.slice(1, close))
+  }
+  const flagAt = trimmed.search(/\s+-/)
+  if (flagAt > 0) candidates.push(trimmed.slice(0, flagAt))
+  candidates.push(trimmed)
+  let pos = flagAt > 0 ? flagAt : trimmed.length
+  while (candidates.length < 24 && (pos = trimmed.lastIndexOf(" ", pos - 1)) > 0) {
+    candidates.push(trimmed.slice(0, pos))
+  }
+  const seen = new Set()
+  for (const piece of candidates) {
+    const raw = piece.trim()
+    if (!raw || raw.startsWith("-") || seen.has(raw)) continue
+    seen.add(raw)
+    const expanded = raw === "~" || raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(1)) : raw
+    const resolved = path.isAbsolute(expanded)
+      ? path.resolve(expanded)
+      : cwd && path.isAbsolute(cwd)
+        ? path.resolve(cwd, expanded)
+        : null
+    if (!resolved || path.dirname(resolved) === resolved || withinNodeModules(resolved) || resolved === OWN_ROOT) continue
+    if (isDirectory(resolved)) return resolved
+  }
+  return null
+}
+
+function flagDirectory(args, pattern, cwd) {
+  for (const match of args.matchAll(pattern)) {
+    const resolved = resolveDirectoryPrefix(args.slice(match.index + match[0].length), cwd)
+    if (resolved) return resolved
+  }
+  return null
+}
+
+/**
+ * The folder a static server was explicitly told to serve on its command line
+ * (`python3 -m http.server 4321 --directory /path`, `-d`, `caddy --root`,
+ * `php -S … -t`, `serve /path`, `http-server /path`), or null.
+ *
+ * Static servers are often started from a parent folder or `$HOME` with
+ * `--directory`, where `lsof -d cwd` reports the parent rather than the site
+ * being served. Checking disk existence handles spaces that `ps` leaves unquoted.
+ */
+export function servedDirFromCommand(args, cwd = null) {
+  if (typeof args !== "string" || args.trim() === "") return null
+  if (/\b(?:http\.server|SimpleHTTPServer)\b/.test(args)) {
+    return flagDirectory(args, /(?:^|\s)(?:--directory|-d)(?:=|\s+)/g, cwd)
+  }
+  if (/\bcaddy\b/.test(args)) {
+    return flagDirectory(args, /(?:^|\s)--root(?:=|\s+)/g, cwd)
+  }
+  if (/\bphp\b/.test(args) && /(?:^|\s)-S(?:\s|$)/.test(args)) {
+    return flagDirectory(args, /(?:^|\s)-t(?:=|\s+)/g, cwd)
+  }
+  const token = STATIC_SERVER_TOKEN.exec(args)
+  if (!token) return null
+  const after = args.slice(token.index + token[0].length)
+  if (!after.trim()) return null
+  const fromFlag = flagDirectory(after, /(?:^|\s)(?:--directory|--root|--dir|-d)(?:=|\s+)/g, cwd)
+  if (fromFlag) return fromFlag
+  let skipNext = false
+  for (const match of after.matchAll(/(?:^|\s+)(\S+)/g)) {
+    const word = match[1]
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (word.startsWith("-")) {
+      if (!word.includes("=") && NON_DIR_VALUE_FLAGS.has(word)) skipNext = true
+      continue
+    }
+    const start = match.index + match[0].length - word.length
+    const resolved = resolveDirectoryPrefix(after.slice(start), cwd)
+    if (resolved && (hasHtmlPage(resolved) || hasNestedHtmlPage(resolved) || nearestProjectRoot(resolved))) return resolved
+  }
+  return null
+}
+
+/**
+ * The project root named in a process's command line (e.g.
+ * `node /path/to/app/node_modules/.bin/vite --port 3056` or
+ * `python3 -m http.server 4321 --directory /path/to/site`), or null.
+ *
+ * Fallback for when `lsof -d cwd` is denied on a managed Mac or when a dev or
+ * static server was started from a parent or monorepo root (`npm --prefix`,
+ * `--directory`, or a script pointing into a workspace's `node_modules`).
+ */
+export function projectRootFromCommand(args, cwd = null) {
+  if (typeof args !== "string") return null
+  const served = servedDirFromCommand(args, cwd)
+  if (served) return projectRootOfCwd(served, { allowNestedHtml: true }) ?? served
+  if (!args.includes("/node_modules/")) return null
+  let offset = 0
+  while ((offset = args.indexOf("/node_modules/", offset)) !== -1) {
+    for (let i = 0; i < offset; i += 1) {
+      if (args[i] !== "/") continue
+      if (i > 0 && !/[\s="']/.test(args[i - 1])) continue
+      const candidate = args.slice(i, offset)
+      if (!candidate || withinNodeModules(candidate) || !isDirectory(candidate)) continue
+      const root = nearestProjectRoot(candidate)
+      if (root && path.resolve(root) !== OWN_ROOT) return root
+    }
+    offset += "/node_modules/".length
+  }
+  return null
+}
+
+/** Full command lines for `pids`, pid -> args, via one `ps` fork. */
+function commandsOf(pids) {
+  if (pids.length === 0 || (process.platform !== "darwin" && process.platform !== "linux")) {
+    return Promise.resolve(new Map())
+  }
+  return new Promise((resolve) => {
+    const child = execFile(
+      resolveSystemCommand("ps"),
+      ["-ww", "-o", "pid=,args=", "-p", pids.join(",")],
+      { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" },
+      (error, stdout) => {
+        const commands = new Map()
+        if (!error || (error.code === 1 && !error.killed)) {
+          for (const line of String(stdout ?? "").split("\n")) {
+            const match = /^\s*(\d+)\s+([\s\S]+)$/.exec(line)
+            if (match) commands.set(match[1], match[2].trim())
+          }
+        }
+        resolve(commands)
+      }
+    )
+    child.stdin?.end()
+  })
+}
+
+/**
+ * Project roots for `pids`, pid -> root (or null). Runs `lsof -d cwd` and `ps`
+ * together: an explicit static-server directory flag (`--directory`, `-d`) wins
+ * over `cwd`, then a project `cwd`, then `/node_modules/` in the command line,
+ * and finally a `cwd` holding prototype subfolders with HTML pages.
+ */
+async function rootsOfPids(pids) {
+  if (pids.length === 0) return new Map()
+  const [cwds, commands] = await Promise.all([cwdsOf(pids), commandsOf(pids)])
+  const roots = new Map()
+  for (const pid of pids) {
+    const cwd = cwds.get(pid) ?? null
+    const cmd = commands.get(pid) ?? null
+    const explicit = servedDirFromCommand(cmd, cwd)
+    if (explicit) {
+      roots.set(pid, projectRootOfCwd(explicit, { allowNestedHtml: true }) ?? explicit)
+      continue
+    }
+    const fromCwd = cwd ? projectRootOfCwd(cwd) : null
+    if (fromCwd && path.resolve(fromCwd) !== OWN_ROOT && describeProject(fromCwd).hostFramework) {
+      roots.set(pid, fromCwd)
+      continue
+    }
+    const fromCmd = projectRootFromCommand(cmd, cwd)
+    if (fromCmd) {
+      roots.set(pid, fromCmd)
+      continue
+    }
+    const nested = cwd ? projectRootOfCwd(cwd, { allowNestedHtml: true }) : null
+    roots.set(pid, nested ?? fromCwd)
+  }
+  return roots
+}
+
 /**
  * The listener table, and the folders of every process in it listening on one
  * of `ports` — asked for before anyone knows which of those ports is an app.
@@ -338,7 +542,7 @@ async function lookAhead(ports, skip = null, netstat = runNetstat) {
   const table = (await listenerTable(netstat)) ?? (skip ? await listenerTableFromLsof() : null)
   const extra = skip && table ? unlistedPorts(table, ports, skip) : []
   const asked = [...new Set([...ports, ...extra].flatMap((port) => table?.get(port) ?? []))]
-  return { table, asked: new Set(asked), cwds: await cwdsOf(asked), extra }
+  return { table, asked: new Set(asked), roots: await rootsOfPids(asked), extra }
 }
 
 /**
@@ -372,15 +576,14 @@ function isOwnPort(table, port, skip) {
  * hostFramework }`, when the editor can open it; else null. This is the filter
  * that keeps the list to dev servers: every desktop app, sync client and
  * language server on the machine listens somewhere too, and some of them serve
- * HTML. A cwd inside a React, Angular or plain HTML project is what a dev
- * server has and they do not. A plain HTML folder also has to be what the port
- * serves (see `scanLocalApps`), since any process can be started in one.
+ * HTML. A cwd (or command line) inside a React, Angular or plain HTML project
+ * is what a dev server has and they do not. A plain HTML folder also has to be
+ * what the port serves (see `scanLocalApps`), since any process can be started
+ * in one.
  */
-function editableProjectOn(port, { table, cwds }) {
+function editableProjectOn(port, { table, roots }) {
   for (const pid of table?.get(port) ?? []) {
-    const cwd = cwds.get(pid)
-    if (!cwd) continue
-    const root = projectRootOfCwd(cwd)
+    const root = roots.get(pid)
     if (!root || path.resolve(root) === OWN_ROOT) continue
     const { hostFramework } = describeProject(root)
     if (hostFramework) return { root, hostFramework }
@@ -390,8 +593,8 @@ function editableProjectOn(port, { table, cwds }) {
 
 /**
  * The project root for whatever is listening on each of `ports`, by asking
- * that process for its own working directory — which, for a dev server, IS the
- * project root. Resolves port -> root, null where there is no answer.
+ * that process for its own working directory (and falling back to its command
+ * line). Resolves port -> root, null where there is no answer.
  *
  * This is the difference between a start screen that fills the folder in for
  * you and one that sends you to a file picker to find a path the machine
@@ -409,16 +612,15 @@ function editableProjectOn(port, { table, cwds }) {
 async function projectRootsForPorts(ports, known = lookAhead(ports)) {
   const roots = new Map(ports.map((port) => [port, null]))
   if (process.platform !== "darwin" && process.platform !== "linux") return roots
-  const { table, asked, cwds: early } = await known
+  const { table, asked, roots: early } = await known
   const candidates = await Promise.all(
     ports.map(async (port) => table?.get(port) ?? (await listenerPids(port)))
   )
   const missing = [...new Set(candidates.flat())].filter((pid) => !asked.has(pid))
-  const cwds = missing.length ? new Map([...early, ...(await cwdsOf(missing))]) : early
+  const byPid = missing.length ? new Map([...early, ...(await rootsOfPids(missing))]) : early
   ports.forEach((port, index) => {
     for (const candidate of candidates[index]) {
-      const cwd = cwds.get(candidate)
-      const root = cwd ? projectRootOfCwd(cwd) : null
+      const root = byPid.get(candidate)
       if (root) {
         roots.set(port, root)
         break
@@ -576,6 +778,53 @@ const MAX_PAGE_FILE_BYTES = 8 * 1024 * 1024
  */
 const FIRST_OS_ASSIGNED_PORT = 32768
 
+const HREF_PATTERN = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
+const LISTING_HEADING = /<(?:title|h1)\b[^>]*>[\s\S]*?\b(?:directory listing|index of|files within)\b[\s\S]*?<\/(?:title|h1)>/i
+
+/**
+ * Whether `served` is a static server's directory listing for `root` — as
+ * `python -m http.server`, `serve` and `http-server` answer `/` when a folder
+ * of prototype subfolders (`redesign/t1/index.html`, `t1/index.html`) has no
+ * top-level `index.html`.
+ */
+export function servesDirectoryListing(served, root) {
+  if (typeof served !== "string" || served.length === 0) return false
+  let entries
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => !entry.name.startsWith("."))
+  } catch {
+    return false
+  }
+  if (entries.length === 0) return false
+  const byName = new Map(entries.map((entry) => [entry.name, entry]))
+  const matched = new Set()
+  let htmlEntry = false
+  for (const match of served.matchAll(HREF_PATTERN)) {
+    const raw = (match[1] ?? match[2] ?? "").replace(/[?#].*$/, "")
+    if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw)) continue
+    let decoded
+    try {
+      decoded = decodeURIComponent(raw)
+    } catch {
+      continue
+    }
+    const clean = decoded.replace(/^\.?\//, "").replace(/\/$/, "")
+    if (!clean || clean.includes("/") || clean === "." || clean === "..") continue
+    const entry = byName.get(clean)
+    if (!entry || matched.has(clean)) continue
+    matched.add(clean)
+    if (!htmlEntry) {
+      if (!entry.isDirectory() && /\.html?$/i.test(entry.name)) htmlEntry = true
+      else if (entry.isDirectory()) {
+        const sub = path.join(root, entry.name)
+        if (hasHtmlPage(sub) || hasNestedHtmlPage(sub, { maxDepth: 1 })) htmlEntry = true
+      }
+    }
+  }
+  if (!htmlEntry) return false
+  return matched.size >= 2 || (matched.size === 1 && LISTING_HEADING.test(served))
+}
+
 /**
  * Whether `served` is the file `text` as a server sends it: byte for byte, or
  * with only scripts and comments added, which a live-reload server injects and
@@ -669,11 +918,20 @@ function servedFileOf(candidates, served, complete) {
   }) ?? null
 }
 
-/** The working directories of the processes listening on `port`. */
-async function listenerCwds(port) {
+/** The served directories (explicit `--directory`/`-d` flag, then working directory) of listeners on `port`. */
+async function listenerServedDirs(port) {
   if (process.platform !== "darwin" && process.platform !== "linux") return []
-  const cwds = await cwdsOf(await listenerPids(port))
-  return [...cwds.values()].filter((cwd) => typeof cwd === "string" && path.isAbsolute(cwd))
+  const pids = await listenerPids(port)
+  if (pids.length === 0) return []
+  const [cwds, commands] = await Promise.all([cwdsOf(pids), commandsOf(pids)])
+  const dirs = []
+  for (const pid of pids) {
+    const cwd = cwds.get(pid) ?? null
+    const explicit = servedDirFromCommand(commands.get(pid), cwd)
+    if (explicit && path.isAbsolute(explicit)) dirs.push(explicit)
+    if (typeof cwd === "string" && path.isAbsolute(cwd)) dirs.push(cwd)
+  }
+  return [...new Set(dirs)]
 }
 
 /**
@@ -727,7 +985,7 @@ export async function projectRootForPage(
   const address = pageRequest(page)
   const suffixes = address && pageSuffixes(address.pathname)
   if (!suffixes || !Number.isInteger(port)) return null
-  const served = cwds ?? (await listenerCwds(port))
+  const served = cwds ?? (await listenerServedDirs(port))
   const candidates = pageFiles([...new Set([...served, ...homeBases(home)])], suffixes)
   if (candidates.length === 0) return null
   const app = await fetchPage(port, address.request, { hosts, timeoutMs })
@@ -840,10 +1098,12 @@ export async function scanLocalApps({
     })
   )
   // A folder of pages is the app on its port only when the port serves its
-  // index page. Any process can be started in such a folder.
-  const servesIndex = (hit, root) => {
+  // index page or a directory listing of its entries. Any process can be
+  // started in such a folder.
+  const servesFolder = (hit, root) => {
     const text = readPageFile(path.join(root, "index.html"))
-    return text !== null && servesFile(hit.page, text, { complete: hit.complete })
+    if (text !== null && servesFile(hit.page, text, { complete: hit.complete })) return true
+    return servesDirectoryListing(hit.page, root)
   }
   const probeUnlisted = async (look) => {
     const found = look.extra.map((port) => ({ port, project: editableProjectOn(port, look) })).filter((entry) => entry.project)
@@ -852,7 +1112,7 @@ export async function scanLocalApps({
       probe(found.filter((entry) => entry.project.hostFramework !== "html").map((entry) => entry.port)),
       probe(pages.map((entry) => entry.port), { whole: true }),
     ])
-    return [...apps, ...sites.map((hit, index) => (hit && servesIndex(hit, pages[index].project.root) ? hit : null))]
+    return [...apps, ...sites.map((hit, index) => (hit && servesFolder(hit, pages[index].project.root) ? hit : null))]
   }
   // The fixed list is probed at once, as before. Unlisted ports wait for the
   // look-ahead, because only a process's folder says whether it is worth a probe.
@@ -921,8 +1181,9 @@ export function describeProject(dir) {
   result.hasPackageJson = hasFile(target, "package.json")
   const htmlPage = hasHtmlPage(target)
   if (!pkg) {
-    // A folder of pages a static server serves has no manifest to read.
-    if (htmlPage) result.framework = result.hostFramework = "html"
+    // A folder of pages a static server serves has no manifest to read,
+    // including a parent folder holding prototype subfolders (e.g. t1/index.html).
+    if (htmlPage || hasNestedHtmlPage(target)) result.framework = result.hostFramework = "html"
     return result
   }
 

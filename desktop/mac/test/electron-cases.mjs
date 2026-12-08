@@ -711,9 +711,17 @@ await check("window.open: a desk URL opens with the title bar, another web page 
   for (const key of ["x", "y", "width", "height"]) assert.equal(desk.overrideBrowserWindowOptions[key], undefined, `${key} would override the page`)
   assert.deepEqual(open("https://example.com/docs"), { action: "deny" })
   assert.deepEqual(open("http://localhost:4100/"), { action: "deny" })
+  assert.deepEqual(open("codex://threads/thr_1"), { action: "deny" })
+  assert.deepEqual(open("claude://resume?session=s1&cwd=%2Frepo"), { action: "deny" })
   assert.deepEqual(open("file:///etc/passwd"), { action: "deny" })
   assert.deepEqual(open("javascript:alert(1)"), { action: "deny" })
-  assert.deepEqual(fake.log.filter((e) => e[0] === "external").map((e) => e[1]), ["https://example.com/docs", "http://localhost:4100/"])
+  assert.deepEqual(open("smb://server/share"), { action: "deny" })
+  assert.deepEqual(fake.log.filter((e) => e[0] === "external").map((e) => e[1]), [
+    "https://example.com/docs",
+    "http://localhost:4100/",
+    "codex://threads/thr_1",
+    "claude://resume?session=s1&cwd=%2Frepo",
+  ])
   // A window window.open makes gets the same handler.
   const child = new fake.electron.BrowserWindow({})
   first.webContents.emit("did-create-window", child)

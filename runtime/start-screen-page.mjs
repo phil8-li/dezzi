@@ -64,16 +64,24 @@ const el = {
   waitingNote: $("waiting-note"), waitingBack: $("waiting-back"), waitingStop: $("waiting-stop"),
   current: $("current"), currentName: $("current-name"), editors: $("editors"),
   currentChange: $("current-change"),
-  chooseTitle: $("choose-title"), stopped: $("stopped"),
+  chooseHead: $("choose-head"), chooseTitle: $("choose-title"), stopped: $("stopped"),
+  harnessStatus: $("harness-status"), harnessStatusText: $("harness-status-text"),
+  archiveConfirm: $("archive-confirm"), archiveConfirmTitle: $("archive-confirm-title"),
+  archiveConfirmDesc: $("archive-confirm-desc"), archiveConfirmCancel: $("archive-confirm-cancel"),
+  archiveConfirmDezzi: $("archive-confirm-dezzi"), archiveConfirmRun: $("archive-confirm-run"),
+  commandsPanel: $("commands-panel"), commandsTitle: $("commands-panel-title"),
+  commandsClose: $("commands-close"), commandsHarnessState: $("commands-harness-state"),
+  commandsHarnessText: $("commands-harness-text"), commandsDetect: $("commands-detect"),
+  cmdStart: $("cmd-start"), cmdArchive: $("cmd-archive"), cmdRename: $("cmd-rename"),
+  commandsStatus: $("commands-status"), commandsError: $("commands-error"),
+  commandsCancel: $("commands-cancel"), commandsSave: $("commands-save"),
   recentSection: $("recent-section"), recent: $("recent"), recentAll: $("recent-all"),
   archivedSection: $("archived-section"), archivedToggle: $("archived-toggle"),
   archivedCount: $("archived-count"), archived: $("archived"),
   agentsSection: $("agents-section"), agentsToggle: $("agents-toggle"), agentsCount: $("agents-count"),
   agentsBody: $("agents-body"), agents: $("agents"), agentsError: $("agents-error"), agentsNotes: $("agents-notes"),
   agentsStatus: $("agents-status"),
-  appearanceSection: $("appearance-section"), appearanceToggle: $("appearance-toggle"),
-  appearanceName: $("appearance-name"), appearanceBody: $("appearance-body"),
-  accentAvatar: $("accent-avatar"), swatches: $("swatches"), waitingAvatar: $("waiting-avatar"),
+  waitingAvatar: $("waiting-avatar"),
   menu: $("row-menu"), toast: $("toast"),
 }
 
@@ -156,15 +164,19 @@ function setFace(next) {
   clearTimeout(currentTimer)
   face = next
   main.dataset.face = next
+  el.chooseHead.hidden = next !== "chooser"
   el.chooseTitle.hidden = next !== "chooser"
   el.form.hidden = next !== "chooser"
+  if (next !== "chooser") {
+    closeArchiveConfirm(false)
+    closeCommandsPanel(false)
+  }
   el.current.hidden = next !== "card"
   el.waiting.hidden = next !== "waiting" && next !== "lost"
   el.progress.classList.toggle("progress--stalled", next === "lost")
   // The avatar thinks while the page waits and looks worried once contact is
   // lost; off the wait it rests, so no loop runs behind a hidden face.
   deAvatar.set(el.waitingAvatar, next === "lost" ? "oops" : next === "waiting" ? "think" : "idle")
-  el.appearanceSection.hidden = next !== "chooser"
   paintAgentsSection()
 }
 
@@ -202,10 +214,13 @@ function deskOrigin() {
 const IN_DESK = deskOrigin() !== null
 
 /** Asks the desk to show \`url\`. False outside the desk; the caller navigates. */
-function handToDesk(url) {
+function handToDesk(url, { navigate = false } = {}) {
   const target = deskOrigin()
   if (!target) return false
-  window.parent.postMessage({ type: "dezzi-desk:go", url }, target)
+  window.parent.postMessage(
+    navigate ? { type: "dezzi-desk:go", url, navigate: true } : { type: "dezzi-desk:go", url },
+    target
+  )
   return true
 }
 
@@ -312,6 +327,16 @@ function filePageOf(value) {
     return url.pathname !== "/" && /(\\/|\\.html?)$/i.test(url.pathname) ? url.pathname : null
   } catch {
     return null
+  }
+}
+
+/** Whether a typed address names a specific page path, query or fragment rather than a bare origin. */
+function hasExplicitPath(value) {
+  try {
+    const url = new URL(/^[a-z]+:\\/\\//i.test(value) ? value : "http://" + value)
+    return url.pathname + url.search + url.hash !== "/"
+  } catch {
+    return false
   }
 }
 
@@ -685,12 +710,48 @@ el.agentsToggle.addEventListener("click", () => {
   if (open) refreshAgents()
 })
 
+/** Connected local AI harness agents, in server order. */
+const connectedAgents = () => agents.filter((agent) => agent.state === "connected")
+const primaryHarness = () => connectedAgents()[0] ?? null
+
+/** Updates the header harness indicator and any open Harness commands sheet. */
+function paintHarnessStatus() {
+  const connected = connectedAgents()
+  const primary = connected[0] ?? null
+  el.harnessStatus.hidden = face !== "chooser" || agents.length === 0
+  if (primary) {
+    el.harnessStatus.dataset.state = "connected"
+    el.harnessStatusText.textContent = connected.length > 1 ? primary.name + " +" + (connected.length - 1) : primary.name
+    el.harnessStatus.setAttribute("aria-label", "Local AI harness: " + connected.map((a) => a.name).join(", ") + " connected. Manage agents.")
+  } else {
+    el.harnessStatus.dataset.state = "off"
+    el.harnessStatusText.textContent = "Connect harness"
+    el.harnessStatus.setAttribute("aria-label", "No local AI harness connected. Open Agents to connect.")
+  }
+  if (commandsTarget) paintCommandsHarness()
+}
+
+function openAgentsSection() {
+  if (el.agentsSection.hidden) return
+  try {
+    sessionStorage.setItem(AGENTS_OPEN, "1")
+  } catch {}
+  showAgents(true)
+  refreshAgents()
+  if (typeof el.agentsSection.scrollIntoView === "function") el.agentsSection.scrollIntoView({ block: "nearest" })
+  const firstAction = el.agents.querySelector("button")
+  ;(firstAction || el.agentsToggle).focus()
+}
+
+el.harnessStatus.addEventListener("click", openAgentsSection)
+
 /** The section's own parts besides the rows: shown or not, the count, the notes. */
 function paintAgentsSection() {
   el.agentsSection.hidden = face !== "chooser" || agents.length === 0
   el.agents.hidden = el.agents.children.length === 0
-  const connected = agents.filter((agent) => agent.state === "connected").length
+  const connected = connectedAgents().length
   el.agentsCount.textContent = connected + " connected"
+  paintHarnessStatus()
   // An agent whose adapter is missing says how to install it, as text that
   // can be selected and copied: the command is the whole answer.
   const notes = agents.filter((agent) => agent.state === "adapter" && agent.needs && agent.needs.package).map((agent) => {
@@ -855,82 +916,53 @@ async function pressAgent(id) {
  * More button. The item around the two takes the click, so a press anywhere on
  * the row but More chooses it.
  */
+// Prototype keys currently running a Start server job from the overflow menu.
+const startingKeys = new Set()
+
 function appRow(app, kind) {
   const item = document.createElement("div")
   item.className = "app-item"
   item.dataset.port = String(app.port)
   item.dataset.key = app.key || ""
+  item.dataset.kind = kind
   const row = document.createElement("button")
   row.type = "button"
   row.className = "app"
-  // On the radio too, so the checked row says its own port.
   row.dataset.port = String(app.port)
   row.setAttribute("role", "radio")
   row.setAttribute("aria-checked", "false")
   row.tabIndex = -1
-  // The non-color half of "this one is chosen". The accent edge is the other
-  // half, and a glyph is the one that survives forced-colors and a reader who
-  // cannot tell the two fills apart. It is aria-hidden because aria-checked
-  // already says this to a screen reader, and saying it twice is worse.
-  const check = document.createElement("span")
-  check.className = "app-check"
-  check.setAttribute("aria-hidden", "true")
-  check.textContent = "✓"
   const name = document.createElement("span")
   name.className = "app-name"
-  /*
-   * \`app.title\` falls back to "127.0.0.1:3001" for a dev server that serves no
-   * title, and \`.app-port\` then appends ":3001" to it — "127.0.0.1:3001:3001"
-   * on screen. The row that most needs a readable label is the one that gets a
-   * stutter, and it is the same row (no project folder) that already asks the
-   * most of the user.
-   */
   name.textContent = appName(app)
-  /*
-   * And the same string as a \`title\`, because \`.app-name\` ellipsises.
-   *
-   * Picking the right app is the only question this screen asks, and two dev
-   * servers out of one monorepo routinely share a prefix: "Acme Design System"
-   * and "Acme Design System Docs" are the same eighteen visible characters in a
-   * 448px card, so the cut falls exactly where the difference is. The editor's
-   * own app chooser met this and answered it with a tooltip; this screen ships
-   * the same row with nothing behind the ellipsis.
-   *
-   * A native \`title\` rather than a tooltip component, because this document is
-   * deliberately self-contained — it is served before any editor exists and has
-   * no component library to reach for — and the browser's own is free.
-   */
   name.title = appName(app)
-  const port = document.createElement("span")
-  port.className = "app-port"
-  port.textContent = ":" + app.port
-  row.append(check, name)
-  /*
-   * An app that already has an editor says so in words, not in a tint: Start
-   * on this row opens that editor rather than a second one. It is part of the
-   * row's accessible name on purpose, so a screen reader hears it too.
-   */
+  row.append(name)
   if (app.editor) {
     const open = document.createElement("span")
     open.className = "app-open"
     open.textContent = "Editing"
     row.append(open)
+  } else if (kind === "recent" && (app.starting || startingKeys.has(app.key))) {
+    const busyWord = document.createElement("span")
+    busyWord.className = "app-busy"
+    busyWord.textContent = "Starting…"
+    row.append(busyWord)
   }
-  /*
-   * A recent row is not running: Start on it starts its dev server, which no
-   * running row does. The Recent heading says it once for the eye ("Not
-   * running now"); six rows repeating it was noise. The row still says it to a
-   * screen reader, in its accessible name, because a reader that lands on one
-   * row with arrow keys may never hear the heading.
-   */
   if (kind === "recent") {
     const idle = document.createElement("span")
     idle.className = "sr-only"
     idle.textContent = ", not running"
     row.append(idle)
   }
-  row.append(port)
-  item.append(row, moreButton(app))
+  const port = document.createElement("span")
+  port.className = "app-port"
+  port.textContent = ":" + app.port
+  const check = document.createElement("span")
+  check.className = "app-check"
+  check.setAttribute("aria-hidden", "true")
+  check.append(checkIcon())
+  row.append(port, check)
+  item.append(row, moreButton(app, kind))
   item.addEventListener("click", (event) => {
     if (event.target.closest(".app-more, .app-rename")) return
     chooseApp(app)
@@ -939,28 +971,64 @@ function appRow(app, kind) {
 }
 
 /*
- * THE ROW'S ACTIONS, one More button per row. A list, so a later change adds
- * Duplicate as one more entry here. \`enabled\` keeps an action that cannot
- * apply to a row in its place, disabled, rather than gone. Rename app… is only in
- * the Mac app: the desk keeps app names (desktop/mac/desk-server.mjs), so a
- * browser tab has nowhere to put one.
+ * THE ROW'S ACTIONS, one More button per row. Stopped rows offer Start server
+ * first; every prototype offers Rename app, Archive branch, and Harness commands.
  */
-const ROW_ACTIONS = [
-  ...(IN_DESK
-    ? [{ id: "rename", label: "Rename app…", enabled: (app) => Boolean(app.key && app.projectRoot), run: (app) => renameApp(app) }]
-    : []),
-  {
-    id: "archive",
-    // The tab menu's label too: the two menus name the pair the same way.
-    label: "Archive app",
-    // A prototype is a folder and a port; an app whose folder nobody can work
-    // out is not one, so there is nothing to put away.
-    enabled: (app) => Boolean(app.key && app.projectRoot),
-    run: (app) => archiveApp(app),
-  },
-]
+function rowActionsFor(app, kind) {
+  const hasKey = Boolean(app.key && app.projectRoot)
+  const isStarting = Boolean(app.starting || startingKeys.has(app.key))
+  const list = []
+  if (kind === "recent") {
+    list.push({
+      id: "start-server",
+      label: isStarting ? "Starting server…" : "Start server",
+      enabled: () => hasKey && !isStarting,
+      run: () => startServerApp(app),
+    })
+  }
+  list.push(
+    {
+      id: "rename",
+      label: "Rename app",
+      enabled: () => hasKey,
+      run: () => renameApp(app),
+    },
+    {
+      id: "archive",
+      label: "Archive branch",
+      danger: true,
+      enabled: () => hasKey,
+      run: () => requestArchiveBranch(app),
+    },
+    { sep: true },
+    {
+      id: "commands",
+      label: "Harness commands…",
+      enabled: () => hasKey,
+      run: () => openCommandsPanel(app),
+    }
+  )
+  return list
+}
 
 const SVG = "http://www.w3.org/2000/svg"
+/** Crisp 14px check glyph for the selected row, drawn in currentColor. */
+function checkIcon() {
+  const svg = document.createElementNS(SVG, "svg")
+  svg.setAttribute("viewBox", "0 0 16 16")
+  svg.setAttribute("width", "14")
+  svg.setAttribute("height", "14")
+  svg.setAttribute("aria-hidden", "true")
+  svg.setAttribute("fill", "none")
+  const path = document.createElementNS(SVG, "path")
+  path.setAttribute("d", "M3.25 8.5 6.5 11.75 12.75 4.5")
+  path.setAttribute("stroke", "currentColor")
+  path.setAttribute("stroke-width", "1.75")
+  path.setAttribute("stroke-linecap", "round")
+  path.setAttribute("stroke-linejoin", "round")
+  svg.append(path)
+  return svg
+}
 /** Phosphor's DotsThree, regular, the More glyph every surface of the product uses. */
 function dotsIcon() {
   const svg = document.createElementNS(SVG, "svg")
@@ -979,7 +1047,7 @@ function dotsIcon() {
   return svg
 }
 
-function moreButton(app) {
+function moreButton(app, kind) {
   const button = document.createElement("button")
   button.type = "button"
   button.className = "app-more"
@@ -990,50 +1058,48 @@ function moreButton(app) {
   button.addEventListener("click", (event) => {
     event.stopPropagation()
     if (menuFor === button) closeMenu(true)
-    else openMenu(button, app)
+    else openMenu(button, app, kind)
   })
   button.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
     event.preventDefault()
-    openMenu(button, app, event.key === "ArrowUp" ? -1 : 0)
+    openMenu(button, app, kind, event.key === "ArrowUp" ? -1 : 0)
   })
   return button
 }
 
-/*
- * THE MENU. One element for every row, placed in the card rather than in the
- * row: the lists scroll, and a menu inside a scroller is cut off at its edge.
- * It opens under its button, end-aligned to it, and above it when there is no
- * room under it inside the card. A press outside, Escape, Tab or a scroll
- * closes it; a resize moves it with its button.
- */
 let menuFor = null
-function openMenu(button, app, focusIndex = 0) {
+function openMenu(button, app, kind, focusIndex = 0) {
   closeMenu(false)
   menuFor = button
   button.setAttribute("aria-expanded", "true")
   el.menu.setAttribute("aria-label", "Actions for " + appName(app))
-  el.menu.replaceChildren(
-    ...ROW_ACTIONS.map((action) => {
-      const item = document.createElement("button")
-      item.type = "button"
-      item.className = "menu-item"
-      item.setAttribute("role", "menuitem")
-      item.tabIndex = -1
-      item.dataset.action = action.id
-      item.textContent = action.label
-      if (!action.enabled(app)) item.setAttribute("aria-disabled", "true")
-      item.addEventListener("click", () => {
-        if (item.getAttribute("aria-disabled") === "true") return
-        closeMenu(true)
-        action.run(app)
-      })
-      return item
+  const nodes = rowActionsFor(app, kind).map((action) => {
+    if (action.sep) {
+      const sep = document.createElement("div")
+      sep.className = "menu-sep"
+      sep.setAttribute("role", "separator")
+      return sep
+    }
+    const item = document.createElement("button")
+    item.type = "button"
+    item.className = action.danger ? "menu-item menu-item--danger" : "menu-item"
+    item.setAttribute("role", "menuitem")
+    item.tabIndex = -1
+    item.dataset.action = action.id
+    item.textContent = action.label
+    if (!action.enabled(app)) item.setAttribute("aria-disabled", "true")
+    item.addEventListener("click", () => {
+      if (item.getAttribute("aria-disabled") === "true") return
+      closeMenu(true)
+      action.run(app)
     })
-  )
+    return item
+  })
+  el.menu.replaceChildren(...nodes)
   el.menu.hidden = false
   placeMenu(button)
-  const items = [...el.menu.children]
+  const items = [...el.menu.querySelectorAll('[role="menuitem"]')]
   const target = items[(focusIndex + items.length) % items.length]
   if (target) target.focus()
 }
@@ -1063,7 +1129,8 @@ function closeMenu(restoreFocus) {
 }
 
 el.menu.addEventListener("keydown", (event) => {
-  const items = [...el.menu.children]
+  const items = [...el.menu.querySelectorAll('[role="menuitem"]')]
+  if (!items.length) return
   const from = items.indexOf(document.activeElement)
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
   if (step !== undefined) {
@@ -1077,7 +1144,6 @@ el.menu.addEventListener("keydown", (event) => {
     event.stopPropagation()
     closeMenu(true)
   } else if (event.key === "Tab") {
-    // Back on its button, so the browser's own Tab carries on from there.
     closeMenu(true)
   }
 })
@@ -1154,23 +1220,306 @@ function listedRows() {
   return [...pair(el.apps, "running", apps), ...pair(el.recent, "recent", recent)]
 }
 
+/** Polls a start-screen chore job until done or failed. */
+async function pollActionJob(jobId, { onTick, onDone, onError } = {}) {
+  const step = async () => {
+    const response = await fetch("/api/prototypes/action?id=" + encodeURIComponent(jobId), { cache: "no-store" }).catch(() => null)
+    const job = response && response.ok ? await response.json().catch(() => null) : null
+    if (!job) {
+      if (onError) onError(LOST_CONTACT)
+      return
+    }
+    if (job.state === "running") {
+      if (onTick) onTick(job)
+      setTimeout(step, 500)
+      return
+    }
+    if (job.state === "done") {
+      if (onDone) onDone(job)
+    } else if (onError) {
+      onError(job.message || "Action failed.")
+    }
+  }
+  setTimeout(step, 250)
+}
+
 /*
- * ARCHIVE acts at once, with no confirmation: it is undone from the toast, and
- * Restore in Archived undoes it later. The row leaves both lists, the choice
- * moves to the next row when it was on this one, and focus goes to that row's
- * More button, the control the person was using.
+ * START SERVER from the overflow menu on a stopped prototype. Uses saved
+ * commands.startServer, else the project's detected dev script, else asks the
+ * connected local AI harness to determine and save the command.
  */
-async function archiveApp(app) {
+async function startServerApp(app) {
+  if (!app || !app.key || startingKeys.has(app.key)) return
+  startingKeys.add(app.key)
+  setLists(recent, archived)
+  render()
+  const data = await post("/api/prototypes/action", { key: app.key, action: "startServer" })
+  if (data.error) {
+    startingKeys.delete(app.key)
+    setLists(recent, archived)
+    render()
+    openCommandsPanel(app, data.error)
+    return
+  }
+  if (data.alreadyRunning) {
+    startingKeys.delete(app.key)
+    showToast(appName(app) + " is already running on :" + app.port + ".")
+    await refreshLists()
+    return
+  }
+  showToast(
+    data.mode === "harness" && data.agentName
+      ? data.agentName + " is finding how to start " + appName(app) + "…"
+      : "Starting " + appName(app) + "…"
+  )
+  if (data.jobId) {
+    pollActionJob(data.jobId, {
+      onDone: async (job) => {
+        startingKeys.delete(app.key)
+        showToast(job.message || "Started " + appName(app) + " on :" + app.port + ".")
+        await refreshLists()
+      },
+      onError: async (message) => {
+        startingKeys.delete(app.key)
+        setLists(recent, archived)
+        render()
+        showToast(message, {
+          label: "Commands",
+          ariaLabel: "Edit harness commands for " + appName(app),
+          run: () => openCommandsPanel(app),
+        })
+        await refreshLists()
+      },
+    })
+  } else {
+    startingKeys.delete(app.key)
+    await refreshLists()
+  }
+}
+
+/*
+ * ARCHIVE BRANCH: when a local AI harness is connected or an archiveBranch
+ * command is set, confirm once before running the git branch archive and hiding
+ * the app in Dezzi. When disconnected with no saved command, hide in Dezzi
+ * immediately with Undo.
+ */
+let archiveConfirmTarget = null
+function closeArchiveConfirm(restoreFocus) {
+  const prev = archiveConfirmTarget
+  archiveConfirmTarget = null
+  el.archiveConfirm.hidden = true
+  if (restoreFocus && prev) {
+    const row = listedRows().find((entry) => entry.app.key === prev.key)
+    if (row) row.item.querySelector(".app-more").focus()
+  }
+}
+
+function requestArchiveBranch(app) {
+  closeCommandsPanel(false)
+  const harness = primaryHarness()
+  const savedCmd = app.commands && app.commands.archiveBranch
+  if (!harness && !savedCmd) {
+    archiveApp(app, { mode: "dezzi" })
+    return
+  }
+  archiveConfirmTarget = app
+  const label = appName(app)
+  el.archiveConfirmTitle.textContent = app.branch
+    ? "Archive branch " + app.branch + "?"
+    : "Archive branch for " + label + "?"
+  el.archiveConfirmDesc.replaceChildren()
+  if (savedCmd) {
+    const code = document.createElement("code")
+    code.textContent = savedCmd
+    el.archiveConfirmDesc.append("Runs ", code, " and hides " + label + " in Dezzi.")
+  } else {
+    el.archiveConfirmDesc.textContent =
+      harness.name + " checks git status, safely archives " + (app.branch ? "branch " + app.branch : "the branch for " + label) + ", and hides " + label + " in Dezzi."
+  }
+  el.archiveConfirm.hidden = false
+  if (typeof el.archiveConfirm.scrollIntoView === "function") el.archiveConfirm.scrollIntoView({ block: "nearest" })
+  el.archiveConfirmCancel.focus()
+}
+
+el.archiveConfirmCancel.addEventListener("click", () => closeArchiveConfirm(true))
+el.archiveConfirmDezzi.addEventListener("click", () => {
+  const target = archiveConfirmTarget
+  closeArchiveConfirm(false)
+  if (target) archiveApp(target, { mode: "dezzi" })
+})
+el.archiveConfirmRun.addEventListener("click", () => {
+  const target = archiveConfirmTarget
+  closeArchiveConfirm(false)
+  if (target) archiveApp(target, { mode: "harness" })
+})
+
+/*
+ * HARNESS COMMANDS: view, edit, or auto-detect per-prototype commands
+ * (Start server, Archive branch, Rename app) using the connected local AI harness.
+ */
+let commandsTarget = null
+let commandsDetecting = false
+
+function paintCommandsHarness() {
+  const harness = primaryHarness()
+  if (harness) {
+    el.commandsHarnessState.dataset.state = "connected"
+    el.commandsHarnessText.textContent = harness.name + " connected"
+    el.commandsDetect.textContent = commandsDetecting ? "Detecting…" : "Detect with " + harness.name
+    if (commandsDetecting) el.commandsDetect.setAttribute("aria-disabled", "true")
+    else el.commandsDetect.removeAttribute("aria-disabled")
+  } else {
+    el.commandsHarnessState.dataset.state = "off"
+    el.commandsHarnessText.textContent = "No local AI harness connected"
+    el.commandsDetect.textContent = "Connect harness"
+    el.commandsDetect.removeAttribute("aria-disabled")
+  }
+}
+
+function closeCommandsPanel(restoreFocus) {
+  const prev = commandsTarget
+  commandsTarget = null
+  commandsDetecting = false
+  el.commandsPanel.hidden = true
+  show(el.commandsStatus, "")
+  show(el.commandsError, "")
+  if (restoreFocus && prev) {
+    const row = listedRows().find((entry) => entry.app.key === prev.key)
+    if (row) row.item.querySelector(".app-more").focus()
+  }
+}
+
+function openCommandsPanel(app, notice = "") {
+  closeArchiveConfirm(false)
+  commandsTarget = app
+  commandsDetecting = false
+  const cmds = app.commands || {}
+  el.commandsTitle.textContent = "Harness commands · " + appName(app)
+  el.cmdStart.value = cmds.startServer || ""
+  el.cmdStart.placeholder = app.devScript ? "npm run " + app.devScript : "pnpm dev --port " + app.port
+  el.cmdArchive.value = cmds.archiveBranch || ""
+  el.cmdArchive.placeholder = app.branch ? "git worktree remove . && git branch -d " + app.branch : "git branch -d feature-branch"
+  el.cmdRename.value = cmds.renameApp || ""
+  el.cmdRename.placeholder = "git branch -m new-name"
+  show(el.commandsStatus, "")
+  show(el.commandsError, notice)
+  paintCommandsHarness()
+  el.commandsPanel.hidden = false
+  if (typeof el.commandsPanel.scrollIntoView === "function") el.commandsPanel.scrollIntoView({ block: "nearest" })
+  el.cmdStart.focus()
+}
+
+el.commandsClose.addEventListener("click", () => closeCommandsPanel(true))
+el.commandsCancel.addEventListener("click", () => closeCommandsPanel(true))
+el.commandsDetect.addEventListener("click", async () => {
+  if (!commandsTarget || commandsDetecting) return
+  const harness = primaryHarness()
+  if (!harness) {
+    closeCommandsPanel(false)
+    openAgentsSection()
+    return
+  }
+  const target = commandsTarget
+  commandsDetecting = true
+  show(el.commandsError, "")
+  show(el.commandsStatus, harness.name + " is inspecting " + appName(target) + "…")
+  paintCommandsHarness()
+  const data = await post("/api/prototypes/commands", { key: target.key, detect: true, agentId: harness.id })
+  if (data.error) {
+    commandsDetecting = false
+    show(el.commandsStatus, "")
+    show(el.commandsError, data.error)
+    paintCommandsHarness()
+    return
+  }
+  if (data.jobId) {
+    pollActionJob(data.jobId, {
+      onTick: (job) => {
+        if (commandsTarget === target && job.statusText) show(el.commandsStatus, job.statusText)
+      },
+      onDone: (job) => {
+        commandsDetecting = false
+        if (job.commands) {
+          target.commands = job.commands
+          if (commandsTarget === target) {
+            el.cmdStart.value = job.commands.startServer || ""
+            el.cmdArchive.value = job.commands.archiveBranch || ""
+            el.cmdRename.value = job.commands.renameApp || ""
+          }
+        }
+        if (commandsTarget === target) {
+          show(el.commandsStatus, job.message || "Detected commands.")
+          paintCommandsHarness()
+        } else {
+          showToast(job.message || "Detected commands for " + appName(target) + ".")
+        }
+      },
+      onError: (message) => {
+        commandsDetecting = false
+        if (commandsTarget === target) {
+          show(el.commandsStatus, "")
+          show(el.commandsError, message)
+          paintCommandsHarness()
+        } else {
+          showToast(message)
+        }
+      },
+    })
+  } else {
+    commandsDetecting = false
+    paintCommandsHarness()
+  }
+})
+
+el.commandsSave.addEventListener("click", async () => {
+  if (!commandsTarget) return
+  const target = commandsTarget
+  show(el.commandsError, "")
+  const payload = {
+    startServer: el.cmdStart.value.trim(),
+    archiveBranch: el.cmdArchive.value.trim(),
+    renameApp: el.cmdRename.value.trim(),
+  }
+  el.commandsSave.disabled = true
+  const data = await post("/api/prototypes/commands", { key: target.key, commands: payload })
+  el.commandsSave.disabled = false
+  if (data.error) {
+    show(el.commandsError, data.error)
+    return
+  }
+  target.commands = data.commands || {
+    startServer: payload.startServer || null,
+    archiveBranch: payload.archiveBranch || null,
+    renameApp: payload.renameApp || null,
+  }
+  closeCommandsPanel(true)
+  showToast("Saved commands for " + appName(target) + ".")
+})
+
+/*
+ * ARCHIVE: hides the prototype in Dezzi, stops its editor/server, and when
+ * \`mode === "harness"\` runs the saved archiveBranch command or delegates git
+ * branch archiving to the connected local AI harness.
+ */
+async function archiveApp(app, { mode = "dezzi" } = {}) {
   const rows = listedRows()
   const at = rows.findIndex((row) => row.app === app)
   if (at === -1) return
   const wasChosen = rows[at].item.querySelector(".app").getAttribute("aria-checked") === "true"
-  const data = await post("/api/prototypes/archive", { key: app.key })
+  const harness = primaryHarness()
+  const data =
+    mode === "harness"
+      ? await post("/api/prototypes/action", {
+          key: app.key,
+          action: "archiveBranch",
+          mode: "harness",
+          ...(harness ? { agentId: harness.id } : {}),
+        })
+      : await post("/api/prototypes/archive", { key: app.key })
   if (data.error) {
     showToast(data.error)
     return
   }
-  // The next row on the same list, else the one before it, else any row left.
   const sameList = (row) => row && row.kind === rows[at].kind
   const next = sameList(rows[at + 1]) ? rows[at + 1] : sameList(rows[at - 1]) ? rows[at - 1] : rows.find((row, index) => index !== at) ?? null
   setApps(apps.filter((other) => other.key !== app.key))
@@ -1188,27 +1537,44 @@ async function archiveApp(app) {
   if (landing) landing.item.querySelector(".app-more").focus()
   else el.url.focus()
   const name = data.name || appName(app)
+  if (data.pending && data.jobId) {
+    showToast(
+      data.mode === "harness" && data.agentName
+        ? data.agentName + " is archiving " + (data.branch || name) + "…"
+        : "Archiving branch for " + name + "…"
+    )
+    pollActionJob(data.jobId, {
+      onDone: async (job) => {
+        showToast(job.message || "Archived branch for " + name + ".")
+        await refreshLists()
+      },
+      onError: async (message) => {
+        showToast(message)
+        await refreshLists()
+      },
+    })
+    return
+  }
   const reopen = data.stopped ? data.editor : null
-  showToast("Archived " + name + ".", { label: "Undo", name, run: () => restoreApp(app, reopen) })
-  // Only the server knows whether the app still answers on its port (an
-  // editor this screen did not start keeps it up), and the archived row must
-  // say Still running now, at the moment the person believes it stopped.
+  const note =
+    agentsLoaded && !primaryHarness() && !(app.commands && app.commands.archiveBranch)
+      ? "Archived " + name + " in Dezzi. Connect a harness to archive git branches."
+      : "Archived " + name + "."
+  showToast(note, { label: "Undo", name, run: () => restoreApp(app, reopen) })
   await refreshLists()
 }
 
 /*
- * RENAME, in the Mac app: the row's name turns into a field in place, as a
- * tab's name does. Enter or a click elsewhere saves, Escape lets it go, and
- * an empty name, or the folder's own, gives the row its folder name back. The
- * desk keeps the name, as it keeps a tab's (dezzi-desk:rename), so the
- * tab strip, the editor and the brief follow; this row shows it at once. The
- * field lies over the name rather than in it: the row is a button, and a
- * field inside a button takes neither clicks nor spaces as a field should.
+ * RENAME: works everywhere (Mac app and browser tabs). The row's name turns
+ * into an inline field; Enter or blur saves, Escape cancels, and empty or the
+ * folder's own name restores the folder name. Updates the Mac desk live when
+ * inside it, saves to the shared name store via POST /api/prototypes/action,
+ * and runs any saved renameApp harness command.
  */
 function renameApp(app) {
   const row = listedRows().find((entry) => entry.app === app)
+  if (!row) return
   const target = deskOrigin()
-  if (!row || !target) return
   const name = row.item.querySelector(".app-name")
   const at = name.getBoundingClientRect()
   const base = row.item.getBoundingClientRect()
@@ -1220,8 +1586,8 @@ function renameApp(app) {
   field.placeholder = folderOf(app) || ""
   field.setAttribute("aria-label", "App name")
   field.style.left = at.left - base.left - 5 + "px"
-  field.style.top = at.top - base.top + at.height / 2 - 12 + "px"
-  field.style.width = at.width + 10 + "px"
+  field.style.top = at.top - base.top + at.height / 2 - 13 + "px"
+  field.style.width = Math.max(120, at.width + 10) + "px"
   let done = false
   const finish = (save) => {
     if (done) return
@@ -1234,16 +1600,22 @@ function renameApp(app) {
       const folder = folderOf(app)
       const given = value && value !== folder ? value : null
       if (given !== (app.givenName || null)) {
-        // The line under the list names the app the screen picked through the
-        // same label; it kept the old name after a rename while the row
-        // showed the new one.
         const picked = "Picked " + appLabel(app) + " for you."
         app.givenName = given
         if (el.appsNote.textContent === picked) show(el.appsNote, "Picked " + appLabel(app) + " for you.")
-        // Under the row's own folder spelling, the one this screen reads names
-        // back with (givenAppName) and the editor registry gives its tab; the
-        // key is the real folder, which differs for a folder reached by a symlink.
-        window.parent.postMessage({ type: "dezzi-desk:rename", app: app.projectRoot + "|" + app.port, name: given || "", folder }, target)
+        if (target) {
+          window.parent.postMessage({ type: "dezzi-desk:rename", app: app.projectRoot + "|" + app.port, name: given || "", folder }, target)
+        }
+        if (app.key) {
+          post("/api/prototypes/action", { key: app.key, action: "renameApp", name: given || "" }).then((res) => {
+            if (res && res.pending && res.jobId) {
+              pollActionJob(res.jobId, {
+                onDone: (job) => showToast(job.message || "Renamed app to " + appName(app) + "."),
+                onError: (message) => showToast(message),
+              })
+            }
+          }).catch(() => {})
+        }
         name.textContent = appName(app)
         name.title = appName(app)
         row.item.querySelector(".app-more").setAttribute("aria-label", "More actions for " + appName(app))
@@ -1251,7 +1623,6 @@ function renameApp(app) {
     }
     if (hadFocus) row.item.querySelector(".app-more").focus()
   }
-  // Keys typed here are the field's: not the list's arrows, nor the form's Enter.
   field.addEventListener("keydown", (event) => {
     event.stopPropagation()
     if (event.key === "Enter") {
@@ -1339,7 +1710,8 @@ async function refreshLists(busy = () => false) {
  */
 const REFRESH_GAP_MS = 1500
 let refreshedAt = Date.now()
-const listBusy = () => !el.menu.hidden || Boolean(document.querySelector(".app-rename"))
+const listBusy = () =>
+  !el.menu.hidden || !el.archiveConfirm.hidden || !el.commandsPanel.hidden || Boolean(document.querySelector(".app-rename"))
 async function refreshSoon(force) {
   if (listBusy()) return
   const now = Date.now()
@@ -1357,40 +1729,23 @@ window.addEventListener("message", (event) => {
   // The desk showed a toast of its own, or answers for the one it shows: one
   // of the two stays (deskToast).
   if (data.type === "dezzi-desk:toast") deskToast(data)
-  else refreshSoon(true)
+  else refreshSoon(data.force !== false)
 })
 
 /*
- * APPEARANCE: the accent color, the one setting the product has. The server
- * renders the page in the stored accent (\`data-de-accent\` on \`<html>\`,
+ * ACCENT: this page renders in the stored accent (\`data-de-accent\` on \`<html>\`,
  * absent for the default, and the avatar's tones in its style), and the
- * stylesheet holds every accent's roles, so a pick re-colors the page by
- * changing that attribute and that style. A disclosure built as Agents is:
- * closed on arrival, open or closed for the session, the color's name where
- * Agents has its count.
- *
- * A pick shows at once and is stored by POST /api/appearance. When the store
- * refuses, the page goes back to the stored color and the toast says why, as
- * a refused archive does. Inside the Mac app the desk is told after the store
- * took it (dezzi-desk:accent), and it re-colors itself and every other
- * frame; when another window changed it, the desk tells this page the same
- * way, and the page applies it without storing or telling anyone.
+ * stylesheet holds every accent's roles. The accent picker lives in the
+ * editor's Changes tab (Settings); inside the Mac app the desk forwards picks
+ * here over \`dezzi-desk:accent\`, so Home re-colors live without a reload.
  */
 const ACCENTS = ${JSON.stringify(ACCENTS)}
 const DEFAULT_ACCENT = ${JSON.stringify(DEFAULT_ACCENT)}
-const APPEARANCE_OPEN = "dezzi.start.appearance-open"
 const accentOf = (id) => ACCENTS.find((entry) => entry.id === id)
-// What the store holds, as far as this page knows; a refused pick returns here.
-let storedAccent = accentOf(document.documentElement.dataset.deAccent) ? document.documentElement.dataset.deAccent : DEFAULT_ACCENT
-let shownAccent = storedAccent
-// Which pick is the latest: an older answer neither tells the desk nor undoes a newer pick.
-let accentAsk = 0
-const swatchList = () => [...el.swatches.querySelectorAll(".swatch")]
 
 function applyAccent(id) {
   const accent = accentOf(id)
   if (!accent) return
-  shownAccent = id
   const root = document.documentElement
   if (id === DEFAULT_ACCENT) root.removeAttribute("data-de-accent")
   else root.setAttribute("data-de-accent", id)
@@ -1398,87 +1753,12 @@ function applyAccent(id) {
     const at = declaration.indexOf(":")
     root.style.setProperty(declaration.slice(0, at), declaration.slice(at + 1))
   }
-  el.appearanceName.textContent = accent.name
-  // One tab stop, on the chosen swatch, as a native radio group has.
-  for (const swatch of swatchList()) {
-    const chosen = swatch.dataset.accent === id
-    swatch.setAttribute("aria-checked", String(chosen))
-    swatch.tabIndex = chosen ? 0 : -1
-  }
 }
-
-// A pointer pick cheers once. An arrow pick re-colors without it: the avatar
-// never moves on a keyboard action, and arrowing along the row to compare
-// colors would make it hop at every press (DESIGN.md, Avatar, Motion).
-async function pickAccent(id, { cheer = true } = {}) {
-  if (!accentOf(id) || id === shownAccent) return
-  applyAccent(id)
-  if (cheer) deAvatar.play(el.accentAvatar, "happy")
-  const ask = ++accentAsk
-  const data = await post("/api/appearance", { accent: id })
-  if (data.error) {
-    if (ask !== accentAsk) return
-    // It did not work, so the avatar stops cheering beside the toast.
-    deAvatar.set(el.accentAvatar, "idle")
-    const hadFocus = el.swatches.contains(document.activeElement)
-    applyAccent(storedAccent)
-    if (hadFocus) el.swatches.querySelector('[aria-checked="true"]').focus()
-    showToast(data.error)
-    return
-  }
-  storedAccent = data.accent || id
-  if (ask !== accentAsk) return
-  // The store's last write is this pick, so the page and the desk show it,
-  // also when the desk spoke for another window while the answer was out.
-  applyAccent(storedAccent)
-  const desk = deskOrigin()
-  if (desk) window.parent.postMessage({ type: "dezzi-desk:accent", accent: storedAccent }, desk)
-}
-
-el.swatches.addEventListener("click", (event) => {
-  const swatch = event.target.closest(".swatch")
-  if (swatch) pickAccent(swatch.dataset.accent)
-})
-// Arrows move and select, wrapping, as a native radio group does.
-el.swatches.addEventListener("keydown", (event) => {
-  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
-  if (!step) return
-  event.preventDefault()
-  const list = swatchList()
-  const from = list.indexOf(event.target.closest(".swatch"))
-  const next = list[(from + step + list.length) % list.length]
-  next.focus()
-  pickAccent(next.dataset.accent, { cheer: false })
-})
-
-function appearanceOpen() {
-  try {
-    return sessionStorage.getItem(APPEARANCE_OPEN) === "1"
-  } catch {
-    return false
-  }
-}
-function showAppearance(open) {
-  el.appearanceBody.hidden = !open
-  el.appearanceToggle.setAttribute("aria-expanded", String(open))
-}
-el.appearanceToggle.addEventListener("click", () => {
-  const open = el.appearanceBody.hidden
-  try {
-    sessionStorage.setItem(APPEARANCE_OPEN, open ? "1" : "0")
-  } catch {
-    /* a closed section next time is all this costs */
-  }
-  showAppearance(open)
-})
-showAppearance(appearanceOpen())
-applyAccent(storedAccent)
 
 window.addEventListener("message", (event) => {
   const data = event.data
   if (!data || data.type !== "dezzi-desk:accent") return
   if (!IN_DESK || event.origin !== deskOrigin() || !accentOf(data.accent)) return
-  storedAccent = data.accent
   applyAccent(data.accent)
 })
 
@@ -1582,7 +1862,7 @@ function showToast(message, action = null) {
     undo.type = "button"
     undo.className = "toast-action"
     undo.textContent = action.label
-    undo.setAttribute("aria-label", action.label + " archiving " + action.name)
+    undo.setAttribute("aria-label", action.ariaLabel || (action.label + " archiving " + action.name))
     undo.addEventListener("click", async () => {
       undo.disabled = true
       // The Undo is spent: what it says next takes the place at once.
@@ -1651,7 +1931,16 @@ window.addEventListener("pagehide", () => {
 })
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !menuFor && el.toast.firstChild) dismissToast()
+  if (event.key !== "Escape") return
+  if (!el.commandsPanel.hidden) {
+    event.preventDefault()
+    closeCommandsPanel(true)
+  } else if (!el.archiveConfirm.hidden) {
+    event.preventDefault()
+    closeArchiveConfirm(true)
+  } else if (!menuFor && el.toast.firstChild) {
+    dismissToast()
+  }
 })
 
 /*
@@ -1731,20 +2020,39 @@ async function chooseApp(app) {
     : chosenKey === app.key && portOf(el.url.value.trim()) === app.port
   if (!same) el.url.value = app.url
   chosenKey = app.key ?? null
-  rootFor = portOf(app.url)
   // A recent row is not running, whatever an earlier typed address found.
   if (!apps.includes(app)) upFor = null
   if (app.projectRoot) {
     const token = nextLookup()
+    if (root && root.path !== app.projectRoot) {
+      root = null
+      devScript = null
+    }
     const data = await askServer("/api/project?path=" + encodeURIComponent(app.projectRoot), el.folderError)
     // Another row, a typed folder, or a typed address took over meanwhile.
     if (token !== lookup) return false
-    if (data && adoptProject(token, data.project) && app.devScript && data.project.devScripts.includes(app.devScript)) {
-      // Started again the way Dezzi last started it.
-      devScript = app.devScript
-      el.script.value = devScript
+    if (data && adoptProject(token, data.project)) {
+      rootFor = portOf(app.url)
+      if (app.devScript && data.project.devScripts.includes(app.devScript)) {
+        // Started again the way Dezzi last started it.
+        devScript = app.devScript
+        el.script.value = devScript
+      }
+      // A plain HTML recent row has no dev script to run: if a shared static
+      // server already answers on its port, Start can attach directly instead
+      // of blocking on "No dev script".
+      if (!apps.includes(app) && data.project.hostFramework === "html" && !devScript) {
+        const probe = await fetch("/api/app-folder?url=" + encodeURIComponent(app.url))
+          .then((response) => (response.ok ? response.json() : null))
+          .catch(() => null)
+        if (token !== lookup) return false
+        if (probe && probe.running) upFor = portOf(app.url)
+      }
     }
-  } else forgetProject(app)
+  } else {
+    rootFor = portOf(app.url)
+    forgetProject(app)
+  }
   render()
   return true
 }
@@ -1761,15 +2069,15 @@ async function chooseApp(app) {
  * listed port: one static server can serve many folders on one port, and
  * only the page says which of them this is.
  */
-async function followAddress() {
+async function followAddress({ retry = false } = {}) {
   const typed = el.url.value.trim()
   const port = portOf(typed)
   const page = filePageOf(typed)
   const key = page === null ? port : port + page
-  if (port === null || key === rootFor) return
+  if (port === null || (key === rootFor && (!retry || root !== null))) return
   if (rootFor === null && el.path.value.trim() !== "") return
   const app = matchedApp()
-  if (app && page === null) return chooseApp(app)
+  if (app && page === null && app.projectRoot) return chooseApp(app)
   const token = nextLookup()
   const data = await askServer("/api/app-folder?url=" + encodeURIComponent(typed), el.folderError)
   // Typed on while that was in flight; the later keystroke owns the field.
@@ -2029,8 +2337,8 @@ async function showRunning() {
  * already shows it; in case it does neither, the chooser is left up, where
  * that app's row says Editing.
  */
-function openEditor(url) {
-  if (!handToDesk(url)) {
+function openEditor(url, { navigate = false } = {}) {
+  if (!handToDesk(url, { navigate })) {
     location.replace(url)
     return
   }
@@ -2072,9 +2380,10 @@ el.form.addEventListener("submit", async (event) => {
 
 async function submit() {
   clearErrors()
-  // An address pasted and submitted at once has not had its folder looked up.
+  // An address pasted and submitted at once has not had its folder looked up,
+  // and a previous lookup that found nothing may succeed once the app is up.
   clearTimeout(addressTyping)
-  await followAddress()
+  await followAddress({ retry: true })
 
   /*
    * The field takes the focus and the tint, so the sentence no longer has to
@@ -2099,6 +2408,8 @@ async function submit() {
     return
   }
 
+  const typedUrl = el.url.value.trim()
+  const navigate = hasExplicitPath(typedUrl)
   const script = up ? null : devScript
   busy = true
   render()
@@ -2108,7 +2419,7 @@ async function submit() {
     response = await fetch("/api/start", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url: el.url.value.trim(), projectRoot: root.path, devScript: script }),
+      body: JSON.stringify({ url: typedUrl, projectRoot: root.path, devScript: script }),
     })
   } catch {
     busy = false
@@ -2131,13 +2442,13 @@ async function submit() {
   // An editor started outside this screen has no id here to ask about, and
   // needs no wait: it is already up at the address the answer carries.
   if (data && data.existing && !data.id && data.url) {
-    openEditor(data.url)
+    openEditor(data.url, { navigate })
     return
   }
   // An app whose editor already runs gets that editor back, not a second one,
   // and the wait below is then only as long as one status read.
   const name = (app && appLabel(app)) || folderOf({ projectRoot: root.path }) || "your app"
-  waitForEditor(data && data.id, name, Boolean(data && data.existing), script)
+  waitForEditor(data && data.id, name, Boolean(data && data.existing), script, navigate)
 }
 
 /*
@@ -2150,7 +2461,7 @@ async function submit() {
  * gets the card above instead. Inside the desk it asks the desk instead; see
  * \`openEditor\`.
  */
-function waitForEditor(id, name, existing, script) {
+function waitForEditor(id, name, existing, script, navigate = false) {
   setFace("waiting")
   show(el.stopped, "")
   const heading = existing
@@ -2196,7 +2507,7 @@ function waitForEditor(id, name, existing, script) {
       return
     }
     if (data && data.ready) {
-      openEditor(data.url)
+      openEditor(data.url, { navigate })
       return
     }
     // It died on the way up. The chooser is still here, so this is a sentence
@@ -2526,6 +2837,77 @@ update.apply.addEventListener("click", async () => {
   pollUpdate()
 })
 
+/*
+ * 100% SMOOTH CORNERS FALLBACK (Electron 35 / Chromium 134): browsers that
+ * natively support CSS \`corner-shape: superellipse(2)\` do nothing here; older
+ * engines get exact analytical superellipse(2) clip-paths on rounded surfaces.
+ */
+function initSmoothCorners() {
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function" || CSS.supports("corner-shape", "round")) return
+  if (typeof ResizeObserver !== "function") return
+  document.documentElement.classList.add("de-smooth-fallback")
+  const SELECTOR = ".card, .app, .primary, .ghost, .danger-btn, .menu, .menu-item, .toast, .app-more, .row-restore, .row-action, .harness-status, .sheet-panel, #url, .path, select, .cmd-input, .archived-item, .agent-item"
+  const STEPS = 8
+  const squirclePath = (w, h, r) => {
+    const rad = Math.min(r, w / 2, h / 2)
+    if (rad <= 0.5 || w <= 0 || h <= 0) return ""
+    const pts = []
+    const addCorner = (cx, cy, sx, sy, reverse) => {
+      for (let i = 0; i <= STEPS; i += 1) {
+        const k = reverse ? STEPS - i : i
+        const t = (k / STEPS) * (Math.PI / 2)
+        const dx = rad * Math.sqrt(Math.cos(t))
+        const dy = rad * Math.sqrt(Math.sin(t))
+        pts.push((cx + sx * dx).toFixed(2) + " " + (cy + sy * dy).toFixed(2))
+      }
+    }
+    addCorner(w - rad, rad, 1, -1, true)
+    addCorner(w - rad, h - rad, 1, 1, false)
+    addCorner(rad, h - rad, -1, 1, true)
+    addCorner(rad, rad, -1, -1, false)
+    return "path('M " + pts.join(" L ") + " Z')"
+  }
+  const radii = new WeakMap()
+  const paint = (node) => {
+    if (!node || !node.isConnected) return
+    let r = radii.get(node)
+    if (r === undefined) {
+      r = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0
+      radii.set(node, r)
+    }
+    const rect = node.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || r <= 0) return
+    const p = squirclePath(rect.width, rect.height, r)
+    if (p) {
+      node.style.clipPath = p
+      node.dataset.smoothReady = "1"
+    }
+  }
+  const ro = new ResizeObserver((entries) => {
+    for (const entry of entries) paint(entry.target)
+  })
+  const observed = new WeakSet()
+  const watch = (rootNode) => {
+    if (!rootNode || rootNode.nodeType !== 1) return
+    const list = rootNode.matches(SELECTOR) ? [rootNode, ...rootNode.querySelectorAll(SELECTOR)] : [...rootNode.querySelectorAll(SELECTOR)]
+    for (const node of list) {
+      if (observed.has(node)) continue
+      observed.add(node)
+      ro.observe(node)
+      paint(node)
+    }
+  }
+  watch(document.body)
+  if (typeof MutationObserver === "function") {
+    new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) watch(node)
+      }
+    }).observe(document.body, { childList: true, subtree: true })
+  }
+}
+
+initSmoothCorners()
 pollUpdate()
 boot()
 refreshAgents()
@@ -2534,11 +2916,10 @@ refreshAgents()
 /**
  * A live avatar with an id the script finds it by; \`extra\` adds attributes to its root.
  *
- * Both avatars on this page start a line on the card's text edge: the waiting
- * face above its heading, the Accent color row before its label. So each is
- * drawn in its bounding box (\`"box"\`), and its coat starts where the text
- * does. The optical middle is for a box that centers the avatar; here it
- * would indent the animal 4px from the edge it is aligned to.
+ * The waiting face starts on the card's text edge above its heading, so it is
+ * drawn in its bounding box (\`"box"\`) and its coat starts where the text does.
+ * The optical middle is for a box that centers the avatar; here it would indent
+ * the animal 4px from the edge it is aligned to.
  */
 const EDGE_VIEW = avatar.avatarView("point", "box")
 function liveAvatar(id, size, emotion, extra = "") {
@@ -2552,11 +2933,6 @@ function liveAvatar(id, size, emotion, extra = "") {
  */
 export function startScreenPage({ accent } = {}) {
   const chosen = pageAccent(accent)
-  const swatches = ACCENT_COLORS.map(({ id, name }) => {
-    const checked = id === chosen
-    return `<button type="button" class="swatch" role="radio" data-accent="${id}" aria-label="${name}" aria-checked="${checked}" tabindex="${checked ? 0 : -1}" style="--swatch: ${accentHex(id)}"></button>`
-  }).join("\n        ")
-  const chosenName = ACCENT_COLORS.find(({ id }) => id === chosen).name
   return `<!doctype html>
 <html lang="en"${chosen === DEFAULT_ACCENT ? "" : ` data-de-accent="${chosen}"`} style="${avatarToneDeclarations(accentHex(chosen))}">
 <head>
@@ -2568,17 +2944,17 @@ export function startScreenPage({ accent } = {}) {
 <style>${startScreenStyle()}</style>
 </head>
 <body>
+  <div class="card-frame">
   <main class="card">
   <!--
     EACH FACE LEADS WITH ITS OWN QUESTION, NOT WITH THE PRODUCT'S NAME.
-
-    This was a \`dezzi\` wordmark over every face. It told a reader which
-    tool they had opened, which they already knew, and nothing about what to do
-    next. The chooser's title is here; an editor that is already up has
-    \`#current-name\`, and the wait has \`#progress\`. Only one face is up at a
-    time, so only one of them is ever shown.
   -->
-  <h1 class="title" id="choose-title">Choose an app to edit</h1>
+  <div class="modal-head" id="choose-head">
+    <h1 class="title" id="choose-title">Choose an app to edit</h1>
+    <button type="button" class="harness-status" id="harness-status" data-state="off" hidden>
+      <span class="harness-dot" aria-hidden="true"></span><span id="harness-status-text"></span>
+    </button>
+  </div>
 
   <!--
     What is running, for a tab that arrived here rather than one that pressed
@@ -2602,6 +2978,51 @@ export function startScreenPage({ accent } = {}) {
     muted grey, the same weight as a hint — so a crash read like advice.
   -->
   <p class="error" id="stopped" role="alert" hidden></p>
+
+  <!-- Inline confirmation for Archive branch when a local AI harness or archive command is active. -->
+  <section class="sheet-panel" id="archive-confirm" role="region" aria-labelledby="archive-confirm-title" hidden>
+    <h2 class="sheet-title" id="archive-confirm-title"></h2>
+    <p class="sheet-sub" id="archive-confirm-desc"></p>
+    <div class="sheet-actions">
+      <button type="button" class="ghost" id="archive-confirm-cancel">Cancel</button>
+      <button type="button" class="ghost" id="archive-confirm-dezzi">Hide in Dezzi only</button>
+      <button type="button" class="danger-btn" id="archive-confirm-run">Archive branch</button>
+    </div>
+  </section>
+
+  <!-- Inline per-app Harness commands sheet (Start server, Archive branch, Rename app). -->
+  <section class="sheet-panel" id="commands-panel" role="region" aria-labelledby="commands-panel-title" hidden>
+    <div class="sheet-head">
+      <h2 class="sheet-title" id="commands-panel-title"></h2>
+      <button type="button" class="text-button" id="commands-close" aria-label="Close harness commands">Close</button>
+    </div>
+    <div class="sheet-harness">
+      <span class="sheet-harness-state" id="commands-harness-state" data-state="off">
+        <span class="harness-dot" aria-hidden="true"></span><span id="commands-harness-text"></span>
+      </span>
+      <button type="button" class="ghost" id="commands-detect">Detect</button>
+    </div>
+    <div class="cmd-fields">
+      <div class="cmd-field">
+        <label class="label" for="cmd-start">Start server</label>
+        <input id="cmd-start" class="cmd-input" type="text" spellcheck="false">
+      </div>
+      <div class="cmd-field">
+        <label class="label" for="cmd-archive">Archive branch</label>
+        <input id="cmd-archive" class="cmd-input" type="text" spellcheck="false">
+      </div>
+      <div class="cmd-field">
+        <label class="label" for="cmd-rename">Rename app</label>
+        <input id="cmd-rename" class="cmd-input" type="text" spellcheck="false">
+      </div>
+    </div>
+    <p class="note" id="commands-status" role="status" hidden></p>
+    <p class="error" id="commands-error" role="alert" hidden></p>
+    <div class="sheet-actions">
+      <button type="button" class="ghost" id="commands-cancel">Cancel</button>
+      <button type="button" class="primary" id="commands-save">Save commands</button>
+    </div>
+  </section>
 
   <!--
     THE WHOLE SCREEN IS ONE QUESTION — which app do you want to edit — AND IT
@@ -2721,27 +3142,7 @@ export function startScreenPage({ accent } = {}) {
       <ul class="agents" id="agents" aria-label="Agents"></ul>
       <p class="error" id="agents-error" role="alert" hidden></p>
       <div class="agents-notes" id="agents-notes" hidden></div>
-      <p class="note" id="agents-help">Dezzi starts a connected agent when you press Send to agent. Each send opens a new chat session.</p>
-    </div>
-  </div>
-
-  <!--
-    The accent color, the product's one setting; see \`pickAccent\`. Built as
-    Agents is, after it, and closed on arrival. The avatar at the row's start
-    wears the color and is glad once when a color is picked.
-  -->
-  <div class="section" id="appearance-section">
-    <button type="button" class="disclosure" id="appearance-toggle" aria-expanded="false" aria-controls="appearance-body">
-      <span class="disclosure-caret" aria-hidden="true"></span>Appearance <span class="disclosure-count" id="appearance-name">${chosenName}</span>
-    </button>
-    <div class="appearance-body" id="appearance-body" hidden>
-      <div class="accent-row">
-        ${liveAvatar("accent-avatar", 28, "idle", "data-blink ")}
-        <span class="label" id="accent-label">Accent color</span>
-        <div class="swatches" id="swatches" role="radiogroup" aria-labelledby="accent-label">
-        ${swatches}
-        </div>
-      </div>
+      <p class="note" id="agents-help">Dezzi starts a connected agent when you send from the Actions tab. Choose Same chat or New chat there.</p>
     </div>
   </div>
 
@@ -2797,6 +3198,7 @@ export function startScreenPage({ accent } = {}) {
   <!-- The rows' More menu, one for every row; see \`openMenu\`. -->
   <div class="menu" id="row-menu" role="menu" hidden></div>
 </main>
+</div>
 <!-- What an action did, and its Undo; see \`showToast\`. -->
 <div class="toast-region" id="toast" role="status" aria-live="polite"></div>
 <script type="module">${CLIENT}</script>

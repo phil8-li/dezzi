@@ -134,6 +134,8 @@ export interface RunInfo {
   proof: RunProof | null
   /** The agent's "Question:" line, for a done run the designer can answer (decision set D8). */
   question: string | null
+  /** Clickable link that opens the agent's chat session, when the harness exposes one. */
+  sessionUrl: string | null
 }
 
 export interface ChangeInfo {
@@ -441,6 +443,45 @@ function cleanProof(value: unknown): RunProof | null {
   return { lines, moreLines: count(raw.moreLines) ?? 0, moreFiles: count(raw.moreFiles) ?? 0 }
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+const BLOCKED_LINK_SCHEMES = new Set([
+  "javascript:",
+  "data:",
+  "vbscript:",
+  "file:",
+  "blob:",
+  "about:",
+  "chrome:",
+  "chrome-extension:",
+  "view-source:",
+  "smb:",
+  "afp:",
+  "nfs:",
+  "ssh:",
+  "ftp:",
+])
+
+/** Validates a chat session link before binding it to an anchor `href`. */
+export function cleanSessionUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  const protocol = parsed.protocol.toLowerCase()
+  if (BLOCKED_LINK_SCHEMES.has(protocol)) return null
+  if (protocol === "https:") return parsed.hostname ? parsed.href : null
+  if (protocol === "http:") return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ? parsed.href : null
+  if (/^[a-z][a-z0-9+.-]*:$/.test(protocol)) {
+    return parsed.hostname || parsed.pathname.replace(/^\/+/, "") ? parsed.href : null
+  }
+  return null
+}
+
 export function cleanRun(value: unknown): RunInfo | null {
   if (!value || typeof value !== "object") return null
   const raw = value as Record<string, unknown>
@@ -477,6 +518,7 @@ export function cleanRun(value: unknown): RunInfo | null {
     where: cleanWhere(raw.where),
     proof: cleanProof(raw.proof),
     question: text(raw.question, 300),
+    sessionUrl: cleanSessionUrl(raw.sessionUrl),
   }
 }
 
@@ -586,6 +628,7 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
       where: null,
       proof: null,
       question: null,
+      sessionUrl: null,
     },
     outside: null,
   })
@@ -609,7 +652,7 @@ export function seedFollowUp(changeId: string, previousRunId: string, run: { id:
     summary: null,
     resolvedAt: null,
     results: null,
-    run: { ...run, state: "queued", message: null, activity: null, startedAt: null, endedAt: null, permissions: [], files: [], undo: "none", undoReason: null, where: null, proof: null, question: null },
+    run: { ...run, state: "queued", message: null, activity: null, startedAt: null, endedAt: null, permissions: [], files: [], undo: "none", undoReason: null, where: null, proof: null, question: null, sessionUrl: info.run.sessionUrl ?? null },
   })
   sentHere.add(changeId)
   announce()

@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 89 call sites.
+ * means heavier" stays one rule rather than 90 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -593,6 +593,28 @@ const ICONS = {
         "fill-rule": "evenodd",
         "fill": "currentColor",
         "stroke": "none",
+      },
+    ],
+    ],
+  },
+  "CursorStandard": {
+    // phosphor/cursor — inks 18.0x18.0 of 24
+    shapes: [
+    [
+      "path",
+      {
+        "d": "M15.75 12.44L20.07 10.781L20.101 10.769A1.5 1.5 0 0 0 19.969 7.975L4.961 3.075A1.495 1.495 0 0 0 3.075 4.961L7.975 19.969A1.483 1.483 0 0 0 9.326 21L9.399 21A1.485 1.485 0 0 0 10.769 20.101L10.781 20.07L12.44 15.75L17.25 20.56A1.5 1.5 0 0 0 19.372 20.56L20.56 19.372A1.5 1.5 0 0 0 20.56 17.25zM18.31 19.5L13.5 14.69A1.5 1.5 0 0 0 11.063 15.152C11.063 15.162 11.054 15.172 11.05 15.182L9.396 19.494L4.5 4.5L19.486 9.394L15.178 11.047L15.148 11.06A1.5 1.5 0 0 0 14.686 13.497L14.686 13.497L19.5 18.31z",
+        "fill": "currentColor",
+      },
+    ],
+    ],
+    // filled — inks 18.0x18.0 of 24
+    filled: [
+    [
+      "path",
+      {
+        "d": "M20.671 19.481L19.481 20.671A1.125 1.125 0 0 1 17.888 20.671L12.584 15.367L10.781 20.07L10.769 20.101A1.485 1.485 0 0 1 9.399 21L9.326 21A1.483 1.483 0 0 1 7.975 19.969L3.075 4.961A1.495 1.495 0 0 1 4.961 3.075L19.969 7.975A1.5 1.5 0 0 1 20.101 10.769L20.07 10.781L15.367 12.588L20.671 17.89A1.125 1.125 0 0 1 20.671 19.481z",
+        "fill": "currentColor",
       },
     ],
     ],

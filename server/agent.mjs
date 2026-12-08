@@ -33,7 +33,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import { KNOWN_AGENTS } from "../runtime/agent-catalog.mjs"
-import { PERMISSION_POLICIES } from "../runtime/agent-runs.mjs"
+import { PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap } from "../runtime/agent-runs.mjs"
 import { appName } from "../runtime/app-name.mjs"
 import { httpError } from "../runtime/http-error.mjs"
 import { agentControl } from "./agent-control.mjs"
@@ -222,6 +222,9 @@ async function writeHandoff(config, prompt, request) {
       change: { ...change, sessionPrompt: "" },
       agentId: request.agentId,
       policy: request.policy ?? "edits",
+      session: request.session ?? "new",
+      project: request.project ?? null,
+      configOptions: request.agentConfig ?? null,
       prompt,
       brief: change.brief,
     })
@@ -335,6 +338,23 @@ export function createAgent(config) {
         }
         if (request.policy !== undefined && !PERMISSION_POLICIES.includes(request.policy)) {
           throw httpError("Choose what the agent may do: ask, edits or all.", 400)
+        }
+        if (request.session !== undefined && !SESSION_MODES.includes(request.session)) {
+          throw httpError("Choose how each send starts: new or current.", 400)
+        }
+        if (
+          request.project !== undefined &&
+          request.project !== null &&
+          (typeof request.project !== "string" || (request.project !== "" && request.project !== "current" && !/^proj_[0-9a-f]{12}$/.test(request.project)))
+        ) {
+          throw httpError("Dezzi does not know that project.", 400)
+        }
+        if (request.agentConfig !== undefined && request.agentConfig !== null) {
+          try {
+            cleanConfigMap(request.agentConfig, { strict: true })
+          } catch {
+            throw httpError("Choose valid agent settings.", 400)
+          }
         }
       }
 

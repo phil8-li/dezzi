@@ -20,6 +20,7 @@
  */
 
 import { isChrome } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { selectionOwnsInput } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { LayerElement, Selection } from "../core/types"
@@ -46,18 +47,20 @@ export function installTextEditNotes(context: EditorContext, writer: Writer): vo
   let doubleClickAt = -Infinity
   let session: Session | null = null
 
-  window.addEventListener(
-    "dblclick",
-    (event) => {
-      if (!selectionOwnsInput()) return
-      doubleClickAt = performance.now()
-      const target = event.target
-      if (!(target instanceof Element)) return
-      const host = target.closest("[contenteditable]")
-      if (host && host.getAttribute("contenteditable") !== "false") editableBefore.add(host)
-    },
-    true
-  )
+  withDezziListeners(() => {
+    window.addEventListener(
+      "dblclick",
+      (event) => {
+        if (!selectionOwnsInput()) return
+        doubleClickAt = performance.now()
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const host = target.closest("[contenteditable]")
+        if (host && host.getAttribute("contenteditable") !== "false") editableBefore.add(host)
+      },
+      true
+    )
+  })
 
   const finish = (): void => {
     const current = session
@@ -82,31 +85,33 @@ export function installTextEditNotes(context: EditorContext, writer: Writer): vo
     return find()
   }
 
-  window.addEventListener(
-    "focusin",
-    (event) => {
-      const element = event.target
-      if (!(element instanceof HTMLElement)) return
-      if (element.getAttribute("contenteditable") !== "true" || editableBefore.has(element)) return
-      if (isChrome(element) || session?.element === element) return
-      if (!selectionOwnsInput() || performance.now() - doubleClickAt > DOUBLE_CLICK_WINDOW_MS) return
-      finish()
-      // Read on focus, before the first keystroke: the engine focuses the
-      // element in the same task it makes it editable.
-      const watcher = new MutationObserver(() => {
-        if (element.getAttribute("contenteditable") !== "true") finish()
-      })
-      watcher.observe(element, { attributes: true, attributeFilter: ["contenteditable"] })
-      session = { element, before: { text: element.textContent ?? "", html: element.innerHTML }, watcher }
-    },
-    true
-  )
+  withDezziListeners(() => {
+    window.addEventListener(
+      "focusin",
+      (event) => {
+        const element = event.target
+        if (!(element instanceof HTMLElement)) return
+        if (element.getAttribute("contenteditable") !== "true" || editableBefore.has(element)) return
+        if (isChrome(element) || session?.element === element) return
+        if (!selectionOwnsInput() || performance.now() - doubleClickAt > DOUBLE_CLICK_WINDOW_MS) return
+        finish()
+        // Read on focus, before the first keystroke: the engine focuses the
+        // element in the same task it makes it editable.
+        const watcher = new MutationObserver(() => {
+          if (element.getAttribute("contenteditable") !== "true") finish()
+        })
+        watcher.observe(element, { attributes: true, attributeFilter: ["contenteditable"] })
+        session = { element, before: { text: element.textContent ?? "", html: element.innerHTML }, watcher }
+      },
+      true
+    )
 
-  window.addEventListener(
-    "focusout",
-    (event) => {
-      if (session && event.target === session.element) finish()
-    },
-    true
-  )
+    window.addEventListener(
+      "focusout",
+      (event) => {
+        if (session && event.target === session.element) finish()
+      },
+      true
+    )
+  })
 }

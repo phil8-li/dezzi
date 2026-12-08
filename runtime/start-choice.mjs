@@ -20,7 +20,7 @@ import { isLoopbackHost } from "./chooser-url.mjs"
 import { httpError as badRequest } from "./http-error.mjs"
 
 import { isDirectory } from "./local-apps.mjs"
-import { hasHtmlPage } from "./project-facts.mjs"
+import { hasHtmlPage, hasNestedHtmlPage } from "./project-facts.mjs"
 
 // The one loopback rule, re-exported for the start screen, which guarded its
 // routes with a private copy of it.
@@ -70,15 +70,19 @@ export const pastedPath = (value) =>
 /** The port a parsed URL reaches, with the scheme's default when it names none. */
 const portOf = (parsed) => Number(parsed.port) || (parsed.protocol === "https:" ? 443 : 80)
 
+/** Loopback addresses typed without a scheme, as browsers display them in the address bar. */
+const BARE_LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/?#]|$)/i
+
 /** A typed app address, checked: `{ appUrl, appPort, appPath }`, or a 400 that says what is wrong. */
 export function parseAppUrl(value) {
   if (typeof value !== "string" || value.trim() === "") throw badRequest("Choose an app, or type the address of the one to edit.")
 
+  const raw = value.trim()
   let parsed
   try {
-    parsed = new URL(value.trim())
+    parsed = new URL(BARE_LOOPBACK.test(raw) ? `http://${raw}` : raw)
   } catch {
-    throw badRequest(`"${value.trim()}" is not a valid address. Try http://localhost:3000.`)
+    throw badRequest(`"${raw}" is not a valid address. Try http://localhost:3000.`)
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw badRequest(`Use an http:// or https:// address.`)
   if (!isLoopbackHost(parsed.origin)) {
@@ -171,7 +175,9 @@ export function resolveProject(raw) {
   try {
     text = fs.readFileSync(path.join(projectRoot, "package.json"), "utf8")
   } catch {
-    if (!htmlPage) throw badRequest(`No package.json or HTML page in ${projectRoot}. Pick the folder that holds one.`)
+    if (!htmlPage && !hasNestedHtmlPage(projectRoot)) {
+      throw badRequest(`No package.json or HTML page in ${projectRoot}. Pick the folder that holds one.`)
+    }
   }
   let manifest = {}
   if (text !== null) {
@@ -193,11 +199,17 @@ export function resolveProject(raw) {
    *
    * The signals are the ones `resolveHostFramework` reads — the two
    * dependencies, and for a plain HTML project a page at the top of the folder
-   * — and they are checked here rather than delegated because this must fail
-   * as a sentence on the page. Refusing later, inside the child process,
-   * reaches the terminal that nobody running the start screen is looking at.
+   * (or prototype subfolders when there is no package.json) — and they are
+   * checked here rather than delegated because this must fail as a sentence on
+   * the page. Refusing later, inside the child process, reaches the terminal
+   * that nobody running the start screen is looking at.
    */
-  if (typeof dependencies.react !== "string" && typeof dependencies["@angular/core"] !== "string" && !htmlPage) {
+  if (
+    typeof dependencies.react !== "string" &&
+    typeof dependencies["@angular/core"] !== "string" &&
+    !htmlPage &&
+    !(text === null && hasNestedHtmlPage(projectRoot))
+  ) {
     throw badRequest(
       `${name} is not a React, Angular or plain HTML project, the three kinds the editor supports.`
     )

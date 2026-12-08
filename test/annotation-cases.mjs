@@ -2072,10 +2072,12 @@ check("an empty session is the empty state and Settings — no headings, no butt
    */
   assert.deepEqual(
     Array.from(pane.children).map((node) => node.className),
-    ["de-empty de-ann-empty", "de-section", "de-section"]
+    ["de-empty de-ann-empty", "de-section", "de-section", "de-section"]
   )
   assert.ok(sections()[0].querySelector(".de-mcp"), "the first section left is not MCP")
-  assert.ok(sections()[1].querySelector(".de-ann-settings"), "the last section left is not Settings")
+  assert.ok(sections()[1].querySelector(".de-ann-settings"), "the second section left is not Settings")
+  assert.ok(sections()[2].querySelector(".de-ann-appearance"), "the last section left is not Appearance")
+  assert.equal(sections()[2].querySelector(".de-section-toggle").getAttribute("aria-expanded"), "false", "Appearance footer did not start collapsed")
   // The old shapes, stated as negatives so neither can quietly come back.
   assert.equal(pane.querySelector(".de-ann-footer"), null, "the footer survived the restructure")
   assert.equal(pane.querySelector(".de-ann-group"), null, "the groups came back inside a section")
@@ -2087,11 +2089,11 @@ check("the whole-session buttons arrive with the first thing the session holds",
 
   note(saveButton, "Something to hand over")
   assert.ok(pane.querySelector(".de-ann-ctas"), "a note did not bring the buttons back")
-  // Under the list and above MCP and Settings, which is the position that makes
-  // their scope readable: they act on everything written above them.
+  // Under the list and above Agent, Settings and the Appearance footer, which is
+  // the position that makes their scope readable: they act on everything above them.
   assert.deepEqual(
     Array.from(pane.children).map((node) => node.className),
-    ["de-section", "de-ann-ctas", "de-section", "de-section"]
+    ["de-section", "de-ann-ctas", "de-section", "de-section", "de-section"]
   )
 
   seedTab()
@@ -2108,7 +2110,7 @@ check("a note brings the Notes and edits section with it, holding the rows and n
    */
   assert.deepEqual(
     Array.from(pane.children).map((node) => node.className),
-    ["de-section", "de-ann-ctas", "de-section", "de-section"]
+    ["de-section", "de-ann-ctas", "de-section", "de-section", "de-section"]
   )
   const notes = sections()[0]
   assert.equal(notes.querySelector(".de-section-title").textContent.trim(), "Notes and edits")
@@ -2162,7 +2164,7 @@ check("one outbox heading, and Settings is said once", () => {
    */
   assert.deepEqual(
     titles.map((node) => node.textContent.trim()),
-    ["Notes and edits", "MCP", "Settings"]
+    ["Notes and edits", "Agent", "Settings", "Appearance"]
   )
   assert.equal(titles[2].tagName, "SPAN", "the settings title is a control again")
   // Settings folds like the outbox: a toggle and a chevron, open on arrival.
@@ -2171,11 +2173,14 @@ check("one outbox heading, and Settings is said once", () => {
   assert.ok(toggle, "settings has no fold")
   assert.ok(settingsHeader.querySelector(".de-chevron"), "settings has no chevron")
   assert.equal(toggle.getAttribute("aria-expanded"), "true", "settings arrived folded")
+  // Appearance sits as a collapsible footer, collapsed by default.
+  const appearanceHeader = sections()[3].querySelector(".de-section-header")
+  assert.equal(appearanceHeader.querySelector(".de-section-toggle").getAttribute("aria-expanded"), "false", "Appearance arrived open")
 })
 
 check("settings starts open, folds, and survives a repaint", () => {
   seedTab()
-  const settingsSection = sections().at(-1)
+  const settingsSection = sections().find((node) => node.querySelector(".de-ann-settings"))
   const body = settingsSection.querySelector(".de-section-body")
   const inner = pane.querySelector(".de-ann-settings-body")
   assert.equal(body.hidden, false, "settings arrived folded")
@@ -2731,9 +2736,14 @@ check("the detail menu offers every level and writes the one you pick", () => {
    * A native select carries its own role and cannot collide.
    */
   assert.deepEqual(
-    Array.from(pane.querySelectorAll('[role="tab"], [role="tablist"], [role="radio"]')),
+    Array.from(pane.querySelectorAll('[role="tab"], [role="tablist"]')),
     [],
     "the detail control joined the inspector's own tablist"
+  )
+  assert.deepEqual(
+    Array.from(menu.closest(".de-ann-detail").querySelectorAll('[role="radio"]')),
+    [],
+    "the detail control returned to a radiogroup"
   )
   assert.equal(menu.getAttribute("aria-label"), "Brief detail")
 
@@ -2773,7 +2783,7 @@ check("the menu repaints from the store, and a stored junk level does not blank 
 check("brief detail is offered once, as the first row in Settings", () => {
   seedTab()
   note(saveButton, "Something to hand over")
-  const settingsPane = sections().at(-1)
+  const settingsPane = sections().find((node) => node.querySelector(".de-ann-settings"))
   assert.equal(pane.querySelectorAll(".de-ann-detail").length, 1, "one setting has two controls")
   const row = settingsPane.querySelector(".de-ann-setting")
   assert.ok(row.classList.contains("de-ann-detail"), "the detail menu is not the first setting")
@@ -2797,7 +2807,7 @@ check("the fold no longer offers to turn the lane on the editor", () => {
    * this file; what is gone is the row that let a designer walk into it by
    * accident while annotating an app.
    */
-  const settingsPane = sections().at(-1)
+  const settingsPane = sections().find((node) => node.querySelector(".de-ann-settings"))
   assert.ok(
     !Array.from(settingsPane.querySelectorAll(".de-ann-setting-label")).some((node) =>
       node.textContent.includes("Annotate the editor")
@@ -2808,36 +2818,39 @@ check("the fold no longer offers to turn the lane on the editor", () => {
 
 check("each setting's hint opens on hover of its label, with no help dot", () => {
   seedTab()
-  const pane = sections().at(-1)
-  assert.equal(pane.querySelector(".de-ann-help"), null, "a help dot is still drawn")
-  // Seven rows (Send all when a note is saved is roadmap D7); Agent
-  // may shows only while Send to names an agent, and the D7 row only while
-  // Send to agent is offered.
-  const rows = Array.from(pane.querySelectorAll(".de-ann-setting"))
-  assert.equal(rows.length, 7, "expected seven settings")
-  assert.equal(rows.filter((row) => !row.hidden).length, 5, "expected five settings in view with no agent")
-  for (const row of rows) {
+  const settingsPane = sections().find((node) => node.querySelector(".de-ann-settings"))
+  const appearancePane = sections().find((node) => node.querySelector(".de-ann-appearance"))
+  assert.equal(settingsPane.querySelector(".de-ann-help"), null, "a help dot is still drawn")
+  // Five rows in Settings (Brief detail, Send all when a note is saved, Show
+  // pins, Clear on copy or send, Block page interactions); the D7 row shows
+  // only while Send is offered. Two rows in the Appearance footer (Accent color, Avatar cursor).
+  const settingsRows = Array.from(settingsPane.querySelectorAll(".de-ann-setting"))
+  assert.equal(settingsRows.length, 5, "expected five settings in Settings")
+  assert.equal(settingsRows.filter((row) => !row.hidden).length, 4, "expected four settings in view with no agent")
+  const appearanceRows = Array.from(appearancePane.querySelectorAll(".de-ann-setting"))
+  assert.equal(appearanceRows.length, 2, "expected two settings in Appearance")
+  for (const row of [...settingsRows, ...appearanceRows]) {
     const label = row.querySelector(".de-ann-setting-label")
-    // The detail row's control is a menu, described the same way a switch is.
-    const toggle = row.querySelector(".de-ann-toggle, select")
+    // Each control (switch, select, or swatch radiogroup) describes itself with the same hint.
+    const control = row.querySelector('.de-ann-toggle, select, [role="radiogroup"]')
     const hint = label.getAttribute("data-de-tip")
     assert.ok(hint, `${label.textContent} opens no hint on hover`)
     assert.equal(label.querySelector("svg"), null, `${label.textContent} still carries a glyph`)
-    assert.equal(toggle.getAttribute("aria-description"), hint, `${label.textContent}'s switch does not describe itself`)
+    assert.equal(control.getAttribute("aria-description"), hint, `${label.textContent}'s control does not describe itself`)
   }
 })
 
-check("the MCP sentence is the section title's hover, not a line in the body", () => {
+check("the Agent sentence is the section title's hover, not a line in the body", () => {
   seedTab()
-  const mcp = sections().find((node) => node.querySelector(".de-mcp"))
-  assert.ok(mcp, "no MCP section")
-  assert.equal(mcp.querySelector(".de-mcp .de-ann-brief"), null, "the brief is still in the MCP body")
-  const title = mcp.querySelector(".de-section-title")
-  assert.match(title.getAttribute("data-de-tip") ?? "", /MCP settings/, "the MCP title opens no hint")
+  const agent = sections().find((node) => node.querySelector(".de-mcp"))
+  assert.ok(agent, "no Agent section")
+  assert.equal(agent.querySelector(".de-mcp .de-ann-brief"), null, "the brief is still in the Agent body")
+  const title = agent.querySelector(".de-section-title")
+  assert.match(title.getAttribute("data-de-tip") ?? "", /local harness agent.*MCP/i, "the Agent title opens no hint")
   assert.equal(
-    mcp.querySelector(".de-section-toggle").getAttribute("aria-description"),
+    agent.querySelector(".de-section-toggle").getAttribute("aria-description"),
     title.getAttribute("data-de-tip"),
-    "the MCP hint is silent to a screen reader"
+    "the Agent hint is silent to a screen reader"
   )
 })
 

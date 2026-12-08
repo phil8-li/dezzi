@@ -103,9 +103,13 @@ export function startShell(electron, options = {}) {
   // without one, and nothing else: no camera, microphone, location or
   // notifications for a framed dev app.
   const granted = (permission, url) => ALLOWED_PERMISSIONS.has(permission) && isLoopbackWeb(url)
+  const SAFE_APP_SCHEMES = new Set(["codex:", "claude:", "claude-cli:", "cursor:", "opencode:", "vscode:", "zed:", "antigravity:"])
   const isWeb = (value) => {
     try {
-      return ["http:", "https:"].includes(new URL(value).protocol)
+      const parsed = new URL(value)
+      const protocol = parsed.protocol.toLowerCase()
+      if (protocol === "http:" || protocol === "https:") return true
+      return SAFE_APP_SCHEMES.has(protocol) && Boolean(parsed.hostname || parsed.pathname.replace(/^\/+/, ""))
     } catch {
       return false
     }

@@ -90,6 +90,7 @@
 
 import { TOAST_FALLBACK_ATTR, TOAST_FALLBACK_CARD_ATTR, toasterCss } from "./css/toast"
 import { CHROME_ATTR } from "./dom"
+import { withDezziListeners } from "./focus"
 import { mountChrome } from "./top-layer"
 
 type View = typeof import("./toaster-view")
@@ -559,10 +560,14 @@ export function prepareToasterOnFirstInput(): void {
   }
   const start = () => {
     for (const type of first) window.removeEventListener(type, start, true)
-    for (const type of activity) window.addEventListener(type, rearm, options)
+    withDezziListeners(() => {
+      for (const type of activity) window.addEventListener(type, rearm, options)
+    })
     rearm()
   }
-  for (const type of first) window.addEventListener(type, start, options)
+  withDezziListeners(() => {
+    for (const type of first) window.addEventListener(type, start, options)
+  })
 }
 
 function destroy(): void {

@@ -44,6 +44,7 @@
  */
 
 import { anchoredSide, heldByWindow, holdTransitions, insetSet, isChrome, round, saveInline, type Inset } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import {
   clampInto,
   lengthCompanions,
@@ -710,5 +711,7 @@ export function installTransform(context: EditorContext, writer: Writer): void {
 
   const handlers = { move: onMove, release, cancel, valid }
 
-  window.addEventListener("pointerdown", onPointerDown, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", onPointerDown, true)
+  })
 }

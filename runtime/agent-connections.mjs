@@ -52,24 +52,75 @@ function catalogIds(ids) {
   return CATALOG_IDS.filter((id) => wanted.has(id))
 }
 
-/** The record, `{ disconnected: [id, …] }`. Never throws. */
-export function readConnections(file = connectionsFile()) {
+const MAX_SESSION_TEMPLATE = 512
+const MAX_CUSTOM_PROJECTS = 50
+
+function cleanSessionUrls(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof key !== "string" || !key || typeof value !== "string") continue
+    const trimmed = value.trim()
+    if (trimmed && trimmed.length <= MAX_SESSION_TEMPLATE) out[key] = trimmed
+  }
+  return out
+}
+
+function cleanProjects(raw) {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== "string") continue
+    const trimmed = item.trim()
+    if (!trimmed || !path.isAbsolute(trimmed) || trimmed.includes("\0") || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= MAX_CUSTOM_PROJECTS) break
+  }
+  return out
+}
+
+function readRawRecord(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return { disconnected: [] }
-    return { disconnected: catalogIds(parsed.disconnected) }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.version !== 1) return null
+    return parsed
   } catch {
-    return { disconnected: [] }
+    return null
   }
 }
 
-/** Writes the record; ids outside the catalog are dropped. Throws what the file system threw. */
-export function writeConnections(file, { disconnected = [] } = {}) {
+/** Optional user-configured session URL templates and extra project folders from `agents.json`. Never throws. */
+export function readAgentPreferences(file = connectionsFile()) {
+  const parsed = readRawRecord(file)
+  if (!parsed) return { sessionUrls: {}, projects: [] }
+  return {
+    sessionUrls: cleanSessionUrls(parsed.sessionUrls),
+    projects: cleanProjects(parsed.projects),
+  }
+}
+
+/** The record, `{ disconnected: [id, …] }`. Never throws. */
+export function readConnections(file = connectionsFile()) {
+  const parsed = readRawRecord(file)
+  if (!parsed) return { disconnected: [] }
+  return { disconnected: catalogIds(parsed.disconnected) }
+}
+
+/** Writes the record; ids outside the catalog are dropped. Preserves optional preferences if present. Throws what the file system threw. */
+export function writeConnections(file, { disconnected = [], sessionUrls = null, projects = null } = {}) {
   const record = { disconnected: catalogIds(disconnected) }
+  const payload = { version: 1, ...record }
+  const existing = sessionUrls === null || projects === null ? readAgentPreferences(file) : null
+  const urls = cleanSessionUrls(sessionUrls === null ? existing?.sessionUrls : sessionUrls)
+  const folders = cleanProjects(projects === null ? existing?.projects : projects)
+  if (Object.keys(urls).length > 0) payload.sessionUrls = urls
+  if (folders.length > 0) payload.projects = folders
   // The seam a test names may sit outside the state root, where the writer
   // would not make the folder private or the file 0600 by itself.
   makePrivateDir(path.dirname(file))
-  writeFileAtomic(file, `${JSON.stringify({ version: 1, ...record }, null, 2)}\n`, { mode: PRIVATE_FILE_MODE })
+  writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`, { mode: PRIVATE_FILE_MODE })
   return record
 }
 

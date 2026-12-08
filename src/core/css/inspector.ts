@@ -397,7 +397,7 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
   position: relative;
   height: ${t.size.tabBar}px;
   display: flex; align-items: center; gap: ${t.space.sm}px;
-  padding: 0 ${t.space.sm}px;
+  padding: 0 ${t.space.md}px;
   border-bottom: 1px solid ${t.color.border};
 }
 .de-layerhead-title {
@@ -423,13 +423,13 @@ export const inspectorCss = `/* ---------- inspector tabs ---------- */
 .de-layerhead-menu {
   z-index: 2;
   top: calc(50% + ${t.size.miniSize / 2 + t.space["2xs"]}px);
-  inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2}px;
+  inset-inline-end: ${t.space.md + (t.size.rowHeight - t.size.miniSize) / 2}px;
   outline: none;
 }
 /* Ask agent's card ends under its own trigger, one mini button and one gap
    in from More actions. */
 .de-layerhead-menu--ask {
-  inset-inline-end: ${t.space.sm + (t.size.rowHeight - t.size.miniSize) / 2 + t.size.miniSize + t.space.sm}px;
+  inset-inline-end: ${t.space.md + (t.size.rowHeight - t.size.miniSize) / 2 + t.size.miniSize + t.space.sm}px;
 }
 .de-layerhead-menu .de-layerhead-menu-row {
   display: flex; align-items: center; justify-content: space-between; gap: ${t.space.lg}px;

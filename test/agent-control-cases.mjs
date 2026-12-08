@@ -118,7 +118,7 @@ async function serve(root, mcpPort) {
   }
 }
 
-function runControl(root, { mode = "", script = [], hubUrl = null, token = null } = {}) {
+function runControl(root, { mode = "", script = [], hubUrl = null, token = null, service: extraService = {} } = {}) {
   return configureAgentControl({
     projectRoot: root,
     hubUrl,
@@ -128,6 +128,7 @@ function runControl(root, { mode = "", script = [], hubUrl = null, token = null 
       env: { ...process.env, FAKE_ACP_MODE: mode, FAKE_ACP_SCRIPT: JSON.stringify({ steps: script }) },
       askShell: async () => null,
       runs: { stopGraceMs: 1_000, killGraceMs: 500 },
+      ...extraService,
     },
   })
 }
@@ -149,11 +150,27 @@ const mcp = configureMcpControl({ port: mcpPort, isLocalRequest: () => true })
 await mcp.boot()
 const app = await serve(root, mcpPort)
 
-await check("GET /agent/agents lists the installed agents as { id, name }", async () => {
+await check("GET /agent/agents lists the installed agents and connection rows; POST /agent/agents disconnects and reconnects", async () => {
   runControl(root)
   const { status, body } = await app.get("/agent/agents")
   assert.equal(status, 200)
-  assert.deepEqual(body, { agents: [{ id: "cloudcode", name: "CloudCode" }] })
+  assert.deepEqual(body.agents, [{ id: "cloudcode", name: "CloudCode" }])
+  assert.equal(body.connections.find((row) => row.id === "cloudcode")?.state, "connected")
+
+  const off = await app.post("/agent/agents", { id: "cloudcode", connected: false })
+  assert.equal(off.status, 200)
+  assert.equal(off.body.ok, true)
+  assert.equal(off.body.agent.state, "off")
+  const afterOff = await app.get("/agent/agents")
+  assert.deepEqual(afterOff.body.agents, [])
+  assert.equal(afterOff.body.connections.find((row) => row.id === "cloudcode")?.state, "off")
+
+  const on = await app.post("/agent/agents", { id: "cloudcode", connected: true })
+  assert.equal(on.status, 200)
+  assert.equal(on.body.ok, true)
+  assert.equal(on.body.agent.state, "connected")
+  const afterOn = await app.get("/agent/agents")
+  assert.deepEqual(afterOn.body.agents, [{ id: "cloudcode", name: "CloudCode" }])
 })
 
 await check("POST /agent via run writes the handoff file, starts the agent, and the agent resolves the change over dezzi-run", async () => {
@@ -334,13 +351,76 @@ await check("hub placement with a start screen that does not answer: no agents, 
   const deadPort = await freePort()
   runControl(root, { hubUrl: `http://127.0.0.1:${deadPort}/`, token: "t" })
   const started = Date.now()
-  assert.deepEqual((await app.get("/agent/agents")).body, { agents: [] })
+  assert.deepEqual((await app.get("/agent/agents")).body, { agents: [], connections: [], projects: {}, options: {} })
   const send = await app.post("/agent", SEND)
   assert.deepEqual(send.body, { ok: false, message: HUB_SILENT_START })
   assert.equal(send.body.message, "The start screen isn’t answering, so the agent was not started. The brief is saved to the handoff file.")
   const log = await app.get("/agent/run?id=run_zz_00")
   assert.equal(log.status, 502)
   assert.ok(Date.now() - started < 8_000, "answers within the timeouts")
+})
+
+await check("GET /agent/agents lists projects and POST /agent forwards valid project ids and refuses bad ones", async () => {
+  const other = repo()
+  const prefsFile = path.join(tmp, "prefs-control", "agents.json")
+  fs.mkdirSync(path.dirname(prefsFile), { recursive: true })
+  fs.writeFileSync(prefsFile, JSON.stringify({ version: 1, disconnected: [], projects: [other] }))
+  const logFile = path.join(tmp, "control-project.jsonl")
+  runControl(root, {
+    service: {
+      agents: AGENTS,
+      connectionsFile: prefsFile,
+      env: { ...process.env, FAKE_ACP_LOG: logFile, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }) },
+    },
+  })
+  const listed = (await app.get("/agent/agents")).body
+  const projects = listed.projects?.cloudcode ?? []
+  assert.equal(projects.length, 2, `expected current + configured project, got ${JSON.stringify(projects)}`)
+  assert.equal(projects[0].id, "current")
+  assert.ok(!JSON.stringify(projects).includes(other), "no raw absolute path in GET /agent/agents")
+
+  const bad = await app.post("/agent", { ...SEND, project: "/etc/passwd" })
+  assert.equal(bad.status, 400)
+  const picked = projects[1].id
+  const ok = await app.post("/agent", { ...SEND, project: picked })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.outcome, "started")
+  await settled(app, ok.body.changeId)
+  const sessions = fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.method === "session/new")
+  assert.equal(sessions.at(-1).params.cwd, other)
+
+  // GET /agent/agents?options= probes ACP configOptions and POST /agent validates & forwards agentConfig.
+  const rawOptions = [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: "m/1", options: [{ value: "m/1", name: "One" }, { value: "m/2", name: "Two" }] },
+    { id: "thought_level", name: "Effort", category: "thought_level", type: "select", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  ]
+  const optLog = path.join(tmp, "control-opts.jsonl")
+  runControl(root, {
+    service: {
+      agents: AGENTS,
+      connectionsFile: path.join(tmp, "prefs-control-opts", "agents.json"),
+      env: {
+        ...process.env,
+        FAKE_ACP_LOG: optLog,
+        FAKE_ACP_CONFIG_OPTIONS: JSON.stringify(rawOptions),
+        FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }),
+      },
+    },
+  })
+  const probed = (await app.get("/agent/agents?options=cloudcode")).body
+  assert.deepEqual(probed.options?.cloudcode?.map((o) => o.id), ["model", "thought_level"])
+  assert.equal((await app.post("/agent", { ...SEND, agentConfig: ["bad"] })).status, 400)
+  const sentOpt = await app.post("/agent", { ...SEND, agentConfig: { model: "m/2", thought_level: "high" } })
+  assert.equal(sentOpt.status, 200)
+  await settled(app, sentOpt.body.changeId)
+  const applied = fs
+    .readFileSync(optLog, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((e) => e.method === "session/set_config_option")
+    .map((e) => [e.params.configId, e.params.value])
+  assert.deepEqual(applied, [["model", "m/2"], ["thought_level", "high"]])
 })
 
 /**

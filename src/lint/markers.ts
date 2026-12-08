@@ -41,6 +41,7 @@
  */
 
 import { el, isChrome } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { editorMarksShown, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
 import { markerLayer } from "../annotations/store"
@@ -542,8 +543,10 @@ export function installLintMarkers(context: EditorContext): void {
   // panel would otherwise only be repositioned when the window itself moved.
   window.addEventListener("scroll", wake, { capture: true, passive: true })
   window.addEventListener("resize", wake)
-  window.addEventListener("pointerdown", wake, { capture: true, passive: true })
-  window.addEventListener("keydown", wake, { capture: true, passive: true })
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", wake, { capture: true, passive: true })
+    window.addEventListener("keydown", wake, { capture: true, passive: true })
+  })
 
   const stopLint = subscribeToLint(onLintChange)
   // Every input of the stand-down gate, `canvasView` included: badges hidden

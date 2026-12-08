@@ -340,7 +340,7 @@ export function installInspector(editor: EditorContext): void {
 
   const tabs: TabDefinition[] = [
     { id: "design", label: "Design", tab: design },
-    { id: "annotations", label: "Changes", tab: annotationsTab(editor) },
+    { id: "annotations", label: "Actions", tab: annotationsTab(editor) },
     { id: "system", label: "Design system", tab: designSystemTab(editor) },
   ]
 

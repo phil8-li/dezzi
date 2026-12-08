@@ -116,7 +116,7 @@ import { appDisplayName, onAppNameChange } from "../core/app-name"
 import { readStored, writeStored } from "../core/app-scope"
 import { config } from "../core/config"
 import { el } from "../core/dom"
-import { focusControl } from "../core/focus"
+import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
 import { playExit } from "../core/motion"
 import { tokens } from "../core/tokens"
@@ -1774,11 +1774,13 @@ export function installAppChooser(
   trigger.addEventListener("pointerenter", warm)
   trigger.addEventListener("focusin", warm)
 
-  window.addEventListener("pointerdown", onPointerDown, true)
-  window.addEventListener("keydown", onKeyDown, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("keydown", onKeyDown, true)
+    window.addEventListener("blur", onBlur)
+  })
   window.addEventListener("scroll", onScroll, true)
   window.addEventListener("resize", onScroll)
-  window.addEventListener("blur", onBlur)
   // Closed when the editor is hidden. The menu hangs off `document.body`, not
   // off the panel, so nothing that hides carries it away: ⌘. left it open over
   // the page, its rows still switching apps. Same call as the library sign-in.

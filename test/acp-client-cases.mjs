@@ -17,7 +17,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { createAcpClient, normalizeToolCall, normalizeUpdate, rawPathsOf } from "../runtime/acp-client.mjs"
+import { createAcpClient, extractSessionUrl, normalizeConfigOptions, normalizeToolCall, normalizeUpdate, rawPathsOf, safeSessionUrl } from "../runtime/acp-client.mjs"
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))
 
@@ -588,6 +588,101 @@ await check("null options do not throw", async () => {
     const session = await client.newSession(null)
     assert.equal(session.ok, true)
     assert.equal((await client.prompt(session.sessionId, "x", null)).ok, true)
+  } finally {
+    await client.close()
+  }
+})
+
+await check("session URLs are extracted from ACP metadata and session_info_update, rejecting unsafe schemes", async () => {
+  assert.equal(safeSessionUrl("http://localhost:4096/abc/session/s1"), "http://localhost:4096/abc/session/s1")
+  assert.equal(safeSessionUrl("https://app.example.com/chat/s1"), "https://app.example.com/chat/s1")
+  assert.equal(safeSessionUrl("codex://threads/thr_1"), "codex://threads/thr_1")
+  assert.equal(safeSessionUrl("claude://resume?session=s1&cwd=%2Ftmp"), "claude://resume?session=s1&cwd=%2Ftmp")
+  assert.equal(safeSessionUrl("http://evil.example.com/chat/s1"), null, "non-loopback http is refused")
+  assert.equal(safeSessionUrl("javascript:alert(1)"), null)
+  assert.equal(safeSessionUrl("file:///etc/passwd"), null)
+  assert.equal(safeSessionUrl("data:text/html,hi"), null)
+  assert.equal(safeSessionUrl("mytool://chat/s1"), null, "unknown scheme needs explicit opt-in")
+  assert.equal(safeSessionUrl("mytool://chat/s1", { allowCustomSchemes: true }), "mytool://chat/s1")
+  assert.equal(safeSessionUrl("javascript:alert(1)", { allowCustomSchemes: true }), null)
+
+  assert.equal(extractSessionUrl({ _meta: { nested: { chatUrl: "https://chat.example.com/s1" } } }), "https://chat.example.com/s1")
+  assert.equal(extractSessionUrl({ _meta: { sessionUrl: "javascript:alert(1)" } }), null)
+
+  const infoUpdate = normalizeUpdate({ sessionId: "s1", update: { sessionUpdate: "session_info_update", _meta: { sessionUrl: "http://localhost:4096/dir/session/s1" }, title: "Fix" } })
+  assert.deepEqual(infoUpdate, { kind: "session-info", sessionId: "s1", sessionUrl: "http://localhost:4096/dir/session/s1", title: "Fix" })
+
+  const { client, events } = fake({ env: { FAKE_ACP_SESSION_URL: "http://localhost:4096/demo/session/{sessionId}" } })
+  try {
+    await client.start()
+    const session = await client.newSession({ cwd: tmp })
+    assert.equal(session.ok, true)
+    assert.equal(session.sessionUrl, `http://localhost:4096/demo/session/${session.sessionId}`)
+  } finally {
+    await client.close()
+  }
+
+  const delayed = fake()
+  try {
+    await delayed.client.start()
+    const session = await delayed.client.newSession({ cwd: tmp })
+    assert.equal(session.sessionUrl, null)
+    const turn = await delayed.client.prompt(session.sessionId, steps({ sessionInfo: { url: "https://chat.example.com/s/{sessionId}" } }))
+    assert.equal(turn.ok, true)
+    assert.equal(delayed.events.find((e) => e.kind === "session-info")?.sessionUrl, `https://chat.example.com/s/${session.sessionId}`)
+  } finally {
+    await delayed.client.close()
+  }
+})
+
+await check("ACP configOptions normalize flat, grouped, boolean and legacy models, and setConfigOption updates them", async () => {
+  const normalized = normalizeConfigOptions(
+    [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "p/m1",
+        options: [
+          { group: "fast", name: "Fast", options: [{ value: "p/m1", name: "M1" }, { value: "p/m2", name: "M2" }] },
+        ],
+      },
+      { id: "thought_level", name: "Effort", category: "thought_level", type: "select", currentValue: "medium", options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
+      { id: "web_search", name: "Web search", type: "boolean", currentValue: true },
+    ],
+    null
+  )
+  assert.equal(normalized.length, 3)
+  assert.equal(normalized[0].options[0].group, "Fast")
+  assert.equal(normalized[2].type, "boolean")
+  assert.equal(normalized[2].currentValue, true)
+
+  const fromLegacy = normalizeConfigOptions(null, { currentModelId: "m-a", availableModels: [{ modelId: "m-a", name: "Model A" }, { modelId: "m-b", name: "Model B" }] })
+  assert.equal(fromLegacy.length, 1)
+  assert.equal(fromLegacy[0].id, "model")
+  assert.equal(fromLegacy[0].legacyModel, true)
+  assert.equal(fromLegacy[0].options.length, 2)
+
+  const update = normalizeUpdate({
+    sessionId: "s1",
+    update: { sessionUpdate: "config_option_update", configOptions: [{ id: "thought_level", name: "Effort", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }] },
+  })
+  assert.equal(update.kind, "config-options")
+  assert.equal(update.configOptions[0].currentValue, "high")
+
+  const rawOptions = [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: "a/m1", options: [{ value: "a/m1", name: "M1" }, { value: "a/m2", name: "M2" }] },
+    { id: "thought_level", name: "Effort", category: "thought_level", type: "select", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  ]
+  const { client } = fake({ env: { FAKE_ACP_CONFIG_OPTIONS: JSON.stringify(rawOptions) } })
+  try {
+    await client.start()
+    const session = await client.newSession({ cwd: tmp })
+    assert.equal(session.configOptions.length, 2)
+    const set = await client.setConfigOption(session.sessionId, "thought_level", "high")
+    assert.equal(set.ok, true)
+    assert.equal(set.configOptions.find((opt) => opt.id === "thought_level").currentValue, "high")
   } finally {
     await client.close()
   }

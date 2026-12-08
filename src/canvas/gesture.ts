@@ -34,6 +34,7 @@
  * once, and a release can never commit what a guard would have refused.
  */
 
+import { withDezziListeners } from "../core/focus"
 import { selectionOwnsInput, subscribe } from "../core/store"
 
 /**
@@ -186,12 +187,14 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
 
   const entry = { cancel }
   live.add(entry)
-  window.addEventListener("pointermove", onMove, true)
-  window.addEventListener("pointerup", onUp, true)
-  window.addEventListener("pointercancel", onPointerCancel, true)
-  window.addEventListener("lostpointercapture", onLostCapture, true)
-  window.addEventListener("keydown", onKey, true)
-  window.addEventListener("blur", onBlur)
+  withDezziListeners(() => {
+    window.addEventListener("pointermove", onMove, true)
+    window.addEventListener("pointerup", onUp, true)
+    window.addEventListener("pointercancel", onPointerCancel, true)
+    window.addEventListener("lostpointercapture", onLostCapture, true)
+    window.addEventListener("keydown", onKey, true)
+    window.addEventListener("blur", onBlur)
+  })
 
   return {
     startX: press.clientX,

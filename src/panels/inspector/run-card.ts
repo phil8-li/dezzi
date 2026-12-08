@@ -295,6 +295,17 @@ export function runCard(options: RunCardOptions): RunCard {
   const cancel = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => endConflict() }, ["Cancel"])
   const conflictFoot = el("div", { class: "de-run-foot", hidden: true }, [rest, cancel])
 
+  const sessionLink = el(
+    "a",
+    {
+      class: "de-run-session-link",
+      target: "_blank",
+      rel: "noopener noreferrer",
+    },
+    ["Open chat", icon("ExternalLink", tokens.icon.marker)]
+  )
+  const sessionRow = el("div", { class: "de-run-session", hidden: true }, [sessionLink])
+
   const question = el("div", { class: "de-run-question" })
   const replyInput = el("input", {
     class: "de-run-reply-input",
@@ -333,7 +344,7 @@ export function runCard(options: RunCardOptions): RunCard {
    */
   const announcer = el("div", { class: "de-announcer", role: "status", "aria-live": "polite", "aria-atomic": "true" })
 
-  const node = el("div", { class: "de-run", hidden: true }, [head, line, reply, ask, conflictFoot, log, announcer])
+  const node = el("div", { class: "de-run", hidden: true }, [head, line, reply, ask, conflictFoot, sessionRow, log, announcer])
 
   /* ---------- the card's own state ---------- */
 
@@ -792,6 +803,16 @@ export function runCard(options: RunCardOptions): RunCard {
     }
     conflictFoot.hidden = !(conflict && conflict.runId === run.id)
     rest.disabled = undoing
+
+    const href = run.sessionUrl
+    sessionRow.hidden = !href
+    if (href) {
+      if (sessionLink.getAttribute("href") !== href) sessionLink.setAttribute("href", href)
+      sessionLink.setAttribute("aria-label", `Open chat in ${run.agentName}`)
+      sessionLink.title = `Open this chat session in ${run.agentName}`
+    } else {
+      sessionLink.removeAttribute("href")
+    }
     paintLog()
   }
 

@@ -1218,8 +1218,8 @@ await check("an axis and a documented prop of the same name are one row, and the
   // places and a designer has to know which is which.
   const notes = [...node.querySelectorAll(".de-variant-note")].map((n) => n.textContent)
   assert.equal(notes.length, 2)
-  assert.match(notes[0], /previews its classes, not the .* prop, and goes to Changes\./)
-  assert.match(notes[1], /preview.* and go to Changes\./)
+  assert.match(notes[0], /previews its classes, not the .* prop, and goes to Actions\./)
+  assert.match(notes[1], /preview.* and go to Actions\./)
 })
 
 await check("a source declaration alone still draws the block, with no owner invented", async () => {

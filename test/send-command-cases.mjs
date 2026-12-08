@@ -332,7 +332,7 @@ await check("two open notes show 2 on Send; after a send the count goes, and a n
   noteOn(lede, "Larger lede")
   tab.update()
   await settle()
-  assert.equal(primary().textContent, "Send to agent", "the label changed with the count")
+  assert.equal(primary().textContent, "Start new chat", "the label changed with the count")
   assert.equal(primary().dataset.deCount, "2", "Send does not show the two open notes")
   assert.equal(primary().style.getPropertyValue("--de-count-w"), "calc(1ch + 0.7em)")
   assert.match(primary().title, /, 2 to send( \(|$)/)
@@ -442,7 +442,11 @@ await check("the hint beside the buttons shows only while a send can go", async 
   let box = composeOn(lede, "x")
   let hint = box.querySelector(".de-ann-composer-hint")
   assert.ok(hint, "no hint")
-  assert.equal(hint.textContent, "Ctrl+Enter to send now")
+  assert.equal(hint.textContent, "Ctrl+Enter start new chat")
+  editor.updateSettings({ sendMode: "current" })
+  assert.equal(hint.textContent, "Ctrl+Enter send to chat")
+  editor.updateSettings({ sendMode: null })
+  assert.equal(hint.textContent, "Ctrl+Enter start new chat")
   assert.equal(hint.hidden, false, "hidden although an agent is attached")
   // The line is visual; the field names it and its chord while it shows.
   const field = box.querySelector(".de-ann-composer-text")
@@ -478,7 +482,7 @@ console.log("\nSend all when a note is saved (D7)")
 
 const saveNote = (box) =>
   Array.from(box.querySelectorAll("button"))
-    .find((b) => b.textContent === "Save note")
+    .find((b) => b.textContent === "Save note" || b.textContent === "Save & send")
     .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
 
 await check("with the setting on, saving a note sends it once and stamps it; off, nothing sends", async () => {
@@ -491,7 +495,10 @@ await check("with the setting on, saving a note sends it once and stamps it; off
 
   reset()
   editor.updateSettings({ sendOnSave: true })
-  saveNote(composeOn(lede, "Shorter lede"))
+  const autoBox = composeOn(lede, "Shorter lede")
+  assert.equal(autoBox.querySelector(".de-button--primary").textContent, "Save & send", "composer CTA reflects Send on save")
+  assert.equal(autoBox.querySelector(".de-ann-composer-hint").textContent, "↵ starts new chat")
+  saveNote(autoBox)
   await settle()
   assert.equal(sends().length, 1, "Save note with the setting on sent nothing, or sent twice")
   assert.match(sends()[0].body.brief, /Shorter lede/)

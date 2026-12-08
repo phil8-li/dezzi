@@ -29,6 +29,7 @@
  */
 
 import { CHROME_ATTR, el } from "./dom"
+import { isHoldingPopover, shieldChromeRoot, withDezziListeners } from "./focus"
 
 const OURS = `[${CHROME_ATTR}]`
 
@@ -57,6 +58,7 @@ const remember = (node: Element): void => {
  * The token picker's search field is one.
  */
 export function mountChrome(...nodes: Node[]): void {
+  for (const node of nodes) shieldChromeRoot(node)
   ;(box ?? document.body).append(...nodes)
 }
 
@@ -79,7 +81,7 @@ const layerable = (node: EventTarget | null): node is Element =>
   node instanceof Element && !ours(node) && (node.localName === "dialog" || node.hasAttribute("popover"))
 
 const inTopLayer = (node: Element): boolean =>
-  node.isConnected && (matches(node, ":modal") || matches(node, ":popover-open"))
+  node.isConnected && (isHoldingPopover(node) || matches(node, ":modal") || matches(node, ":popover-open"))
 
 /** Its own exit transitions and those of its `::backdrop`, while they run. */
 function leaving(node: Element): Animation[] {
@@ -148,6 +150,7 @@ export function keepChromeOnTop(): () => void {
     // Listed before the new box is on `<body>`, where it would count as a root.
     const roots = box ? Array.from(box.children) : homeRoots()
     const next = el("div", { class: "de-top-layer", popover: "manual" })
+    shieldChromeRoot(next)
     parent.append(next)
     if (typeof next.showPopover === "function") next.showPopover()
     for (const node of roots) move(next, node)
@@ -239,8 +242,10 @@ export function keepChromeOnTop(): () => void {
       })
     : null
 
-  document.addEventListener("beforetoggle", onBeforeToggle, true)
-  document.addEventListener("toggle", onToggle, true)
+  withDezziListeners(() => {
+    document.addEventListener("beforetoggle", onBeforeToggle, true)
+    document.addEventListener("toggle", onToggle, true)
+  })
   dialogs?.observe(document.documentElement, { attributes: true, attributeFilter: ["open"], subtree: true })
   // Whatever the app already had open when the editor arrived.
   for (const node of Array.from(document.querySelectorAll("dialog[open], [popover]"))) {

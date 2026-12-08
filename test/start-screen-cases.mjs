@@ -36,6 +36,7 @@ import {
   DEFAULT_SCAN_PORTS,
   describeProject,
   projectRootForPort,
+  projectRootFromCommand,
   projectRootFromPage,
   scanLocalApps,
 } from "../runtime/local-apps.mjs"
@@ -273,6 +274,63 @@ await check("discovery falls back to lsof when netstat exits cleanly with no lis
   }
 })
 
+await check("discovery and port folder lookup still find lsof when PATH omits /usr/sbin", async () => {
+  const dir = fs.realpathSync(reactProject())
+  const react = await childServer(dir, "Missing Sbin Prototype")
+  const prevPath = process.env.PATH
+  try {
+    if ((await projectRootForPort(react.port)) === null) {
+      console.log("       skip (this machine will not name another process's folder)")
+      return
+    }
+    process.env.PATH = (prevPath ?? "")
+      .split(path.delimiter)
+      .filter((entry) => entry !== "/usr/sbin" && entry !== "/sbin")
+      .join(path.delimiter)
+    const root = await projectRootForPort(react.port)
+    assert.equal(root, dir)
+    const found = await scanLocalApps({ ports: [], discover: { pids: [], ports: [] }, netstat: () => Promise.resolve(null) })
+    const row = found.find((app) => app.port === react.port)
+    assert.ok(row, "the unlisted prototype was missed when PATH omitted /usr/sbin")
+    assert.equal(row.projectRoot, dir)
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH
+    else process.env.PATH = prevPath
+    react.close()
+  }
+})
+
+await check("a dev server started from outside its project folder is still found from its command line", async () => {
+  const { spawn } = await import("node:child_process")
+  const dir = fs.realpathSync(reactProject({ name: "spaced-cmd-app" }))
+  const spacedParent = fs.realpathSync(fixture("spaced cmd"))
+  const spacedDir = path.join(spacedParent, "my app")
+  fs.cpSync(dir, spacedDir, { recursive: true })
+  const binDir = path.join(spacedDir, "node_modules", ".bin")
+  fs.mkdirSync(binDir, { recursive: true })
+  const binScript = path.join(binDir, "dev-server.cjs")
+  fs.writeFileSync(
+    binScript,
+    `const s = require("node:http").createServer((q, r) => { r.writeHead(200, { "content-type": "text/html" }); r.end("<title>Outside Cwd App</title>") }); s.listen(0, "127.0.0.1", () => console.log(s.address().port))\n`
+  )
+  assert.equal(projectRootFromCommand(`/opt/homebrew/bin/node ${binScript} --port 3056`), spacedDir)
+  assert.equal(projectRootFromCommand("/Applications/SomeApp.app/Contents/MacOS/SomeApp"), null)
+
+  // Spawn from a non-project folder so `lsof -d cwd` yields nothing and `ps` takes over.
+  const child = spawn(process.execPath, [binScript], { cwd: fixture("outside-cwd"), stdio: ["ignore", "pipe", "inherit"] })
+  const port = await new Promise((resolve) => child.stdout.once("data", (chunk) => resolve(Number(String(chunk).trim()))))
+  try {
+    const root = await projectRootForPort(port)
+    assert.equal(root, spacedDir)
+    const found = await scanLocalApps({ ports: [], discover: { pids: [], ports: [] }, netstat: () => Promise.resolve(null) })
+    const row = found.find((app) => app.port === port)
+    assert.ok(row, "dev server started from outside its project folder was missed")
+    assert.equal(row.projectRoot, spacedDir)
+  } finally {
+    child.kill()
+  }
+})
+
 await check("a project describes itself completely", () => {
   const dir = reactProject()
   fs.writeFileSync(path.join(dir, "next.config.mjs"), "export default {}\n")
@@ -453,6 +511,69 @@ await check("a target that is not local is refused, in a sentence", async () => 
   })
   assert.equal(status, 400)
   assert.match(body.error, /local|loopback|localhost/i)
+})
+
+await check("scheme-less loopback addresses work for app-folder and start, while non-loopback stays refused", async () => {
+  const { status: folderStatus, body: folderBody } = await json(
+    `${screen.url}/api/app-folder?url=${encodeURIComponent(`localhost:${app.port}/dashboard`)}`
+  )
+  assert.equal(folderStatus, 200)
+  assert.equal(folderBody.running, true)
+
+  for (const bad of ["localhost.evil.com:3000", "localhost:3000@evil.com", "ftp://localhost:3000"]) {
+    const { status } = await json(`${screen.url}/api/app-folder?url=${encodeURIComponent(bad)}`)
+    assert.equal(status, 400, `${bad} should be refused`)
+  }
+})
+
+await check("GET /api/app-folder falls back to projectRootForPort when the cached scan listed that port without a folder", async () => {
+  const dir = fs.realpathSync(reactProject())
+  const react = await childServer(dir, "Null Root Row")
+  const isolated = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    scan: async () => [{ port: react.port, url: `http://127.0.0.1:${react.port}`, title: "Null Root Row", projectRoot: null, packageName: null }],
+  })
+  try {
+    if ((await projectRootForPort(react.port)) === null) {
+      console.log("       skip (this machine will not name another process's folder)")
+      return
+    }
+    const { status, body } = await json(`${isolated.url}/api/app-folder?url=${encodeURIComponent(`http://localhost:${react.port}/`)}`)
+    assert.equal(status, 200)
+    assert.equal(body.running, true)
+    assert.equal(body.project?.path, dir)
+  } finally {
+    isolated.close()
+    react.close()
+  }
+})
+
+await check("POST /api/start resolves a running app's folder from its address alone when projectRoot is omitted", async () => {
+  const dir = fs.realpathSync(reactProject())
+  const react = await childServer(dir, "Address Only App")
+  const isolated = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {} })
+  try {
+    if ((await projectRootForPort(react.port)) === null) {
+      console.log("       skip (this machine will not name another process's folder)")
+      return
+    }
+    const next = isolated.nextChoice()
+    const { status, body } = await json(`${isolated.url}/api/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: `localhost:${react.port}/` }),
+    })
+    assert.equal(status, 200, body?.error)
+    assert.equal(body.ok, true)
+    const choice = await next
+    assert.equal(choice.appPort, react.port)
+    assert.equal(choice.projectRoot, dir)
+  } finally {
+    isolated.close()
+    react.close()
+  }
 })
 
 await check("a folder with no package.json is refused", async () => {
@@ -890,8 +1011,8 @@ await check("a rename on Home repaints the 'Picked … for you.' line with the n
     const picked = $("apps").querySelector('[data-port="3000"]')
     const row = [...$("apps").children].find((item) => item.contains(picked))
     row.querySelector(".app-more").click()
-    const rename = [...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…")
-    assert.ok(rename, "no Rename app… in the Mac app's Home")
+    const rename = [...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app")
+    assert.ok(rename, "no Rename app in the start screen's overflow menu")
     rename.click()
     const field = row.querySelector(".app-rename")
     field.value = "Checkout · cart flow"
@@ -901,7 +1022,7 @@ await check("a rename on Home repaints the 'Picked … for you.' line with the n
     // A note that says something else is left alone.
     $("apps-note").textContent = "Could not check what is running."
     row.querySelector(".app-more").click()
-    ;[...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app…").click()
+    ;[...doc.querySelectorAll(".menu-item")].find((item) => item.textContent === "Rename app").click()
     const again = row.querySelector(".app-rename")
     again.value = "Checkout"
     again.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
@@ -1309,6 +1430,44 @@ await check("a folder the user typed stays when the address changes", async () =
     $("folder-path").dispatchEvent(new dom.window.Event("input", { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 400))
     await typeAddress(dom, "http://localhost:4555")
+    assert.equal($("folder-path").value, ELSEWHERE)
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("pressing Start editing retries folder lookup when an earlier lookup for the same address found nothing", async () => {
+  let calls = 0
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/app-folder": () => {
+      calls += 1
+      return calls === 1 ? { project: null, running: false } : { project: projectSaid(ELSEWHERE), running: true }
+    },
+    "/api/start": () => ({ ok: true, id: "e9", existing: false, replaced: null, url: null }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    await typeAddress(dom, "http://localhost:3056/")
+    assert.equal(calls, 1)
+    assert.equal($("folder-path").value, "")
+
+    $("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    assert.equal(calls, 2)
+    assert.equal($("folder-path").value, ELSEWHERE)
+    const started = dom.requests.find((request) => request.path === "/api/start")
+    assert.ok(started, `Start editing failed after retry: ${$("submit-error").textContent}`)
+    assert.deepEqual(started.body, { url: "http://localhost:3056/", projectRoot: ELSEWHERE, devScript: null })
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("typing the address of a listed row with no folder still asks /api/app-folder", async () => {
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, { 3001: projectSaid(ELSEWHERE) })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    await typeAddress(dom, "http://localhost:3001/")
     assert.equal($("folder-path").value, ELSEWHERE)
   } finally {
     dom.window.close()
@@ -1881,6 +2040,28 @@ await check("inside the desk, a ready editor is asked of the desk, not loaded in
     } finally {
       tab.window.close()
     }
+  }
+})
+
+await check("inside the desk, submitting an explicit page path asks the desk to navigate there", async () => {
+  const sent = []
+  const targetUrl = "http://localhost:3456/redesign/t1/"
+  const routes = {
+    "/api/app-folder": () => ({ project: projectSaid(KNOWN), running: true }),
+    "/api/start": () => ({ ok: true, id: "e9", existing: true, url: targetUrl }),
+    "/api/status": (url) =>
+      url.searchParams.get("id") ? { ready: true, url: targetUrl, stopped: null } : statusOf([READY_E9]),
+  }
+  const dom = await mountPage(ROWS, { [KNOWN]: projectSaid(KNOWN) }, {}, routes, deskFrame(sent))
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    $("url").value = "http://localhost:3000/redesign/t1/"
+    $("url").dispatchEvent(new dom.window.Event("input", { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await pressStart(dom)
+    assert.deepEqual(sent, [{ message: { type: "dezzi-desk:go", url: targetUrl, navigate: true }, target: DESK }])
+  } finally {
+    dom.window.close()
   }
 })
 
@@ -3099,7 +3280,7 @@ await check("every listed app carries its prototype key, and an archived one lea
     assert.equal(after.archived.length, 1)
     const row = after.archived[0]
     assert.deepEqual(Object.keys(row).sort(), [
-      "archivedAt", "devScript", "givenName", "key", "lastUsedAt", "name", "packageName", "port", "projectRoot", "running", "url",
+      "archivedAt", "branch", "commands", "devScript", "givenName", "key", "lastUsedAt", "name", "packageName", "port", "projectRoot", "running", "starting", "url",
     ])
     // Still answering on its port: the archive did not stop it.
     assert.equal(row.running, true)
@@ -3335,6 +3516,65 @@ await check("an editor stopped while fifty others end still drops its token when
   }
 })
 
+await check("a static page on a shared plain-text-root server leaves Running apps once stopped and is not marked Still running when archived", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const siteDir = fixture("one-pager")
+  fs.writeFileSync(path.join(siteDir, "index.html"), "<!doctype html><title>One Pager</title><main>Hello</main>\n")
+  const staticServer = http.createServer((req, res) => {
+    if (req.url === "/") {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" })
+      res.end("html-links: /p/<path>\n")
+      return
+    }
+    if (req.url === "/p/one-pager/index.html") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end(fs.readFileSync(path.join(siteDir, "index.html"), "utf8"))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise((resolve) => staticServer.listen(0, "127.0.0.1", resolve))
+  const staticPort = staticServer.address().port
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({}),
+    // `staticServer` runs in this test process; omit own-process filtering so
+    // `scanLocalApps` treats it as an external shared static server.
+    scan: (options) => scanLocalApps({ ...options, discover: null }),
+  })
+  const get = async () => (await json(`${screen.url}/api/apps`)).body
+  const post = (route, body) => json(`${screen.url}${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  try {
+    const start = await post("/api/start", { url: `http://127.0.0.1:${staticPort}/p/one-pager/index.html#connect`, projectRoot: siteDir, devScript: null })
+    assert.equal(start.status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportReady("http://localhost:3999", { appUrl: `http://127.0.0.1:${staticPort}`, projectRoot: siteDir, packageName: null }, choice.id)
+
+    const live = await get()
+    assert.equal(live.apps.some((app) => app.port === staticPort && app.projectRoot === siteDir), true, "active editor on shared static server was not listed")
+
+    assert.equal((await post("/api/stop", { id: choice.id })).status, 200)
+    screen.reportStopped("stopped", choice.id)
+
+    const stopped = await get()
+    assert.equal(stopped.apps.some((app) => app.port === staticPort), false, "stopped static page stayed under Running apps")
+    assert.equal(stopped.recent.some((app) => app.port === staticPort && app.projectRoot === siteDir), true, "stopped static page did not move to Recent")
+
+    const archived = await post("/api/prototypes/archive", { key: prototypeKey(siteDir, staticPort) })
+    assert.equal(archived.status, 200)
+    assert.equal(archived.body.running, false, "archived static page on shared server was reported Still running")
+    const afterArchive = await get()
+    assert.equal(afterArchive.archived[0].running, undefined, "archived static row showed Still running")
+  } finally {
+    screen.close()
+    await new Promise((resolve) => staticServer.close(resolve))
+    process.env.HOME = before
+  }
+})
+
 await check("an unknown key is a 404 with a sentence, and the routes take JSON only", async () => {
   await withListedScreen(() => [], async ({ screen, post }) => {
     for (const route of ["/api/prototypes/archive", "/api/prototypes/restore"]) {
@@ -3472,14 +3712,13 @@ await check("each row has one More button, named for its app, that opens a menu 
     more.click()
     assert.equal($("row-menu").hidden, false)
     assert.equal(more.getAttribute("aria-expanded"), "true")
-    const [archive] = [...$("row-menu").children]
-    assert.equal(archive.getAttribute("role"), "menuitem")
-    assert.equal(archive.textContent, "Archive app", "Home's menu names the action as the tab menu does")
-    assert.equal(document.activeElement, archive)
+    const menuItems = [...$("row-menu").querySelectorAll('[role="menuitem"]')]
+    assert.deepEqual(menuItems.map((i) => i.textContent), ["Rename app", "Archive branch", "Harness commands…"])
+    assert.equal(document.activeElement, menuItems[0])
     // Opening the menu chose nothing.
     assert.equal($("url").value, "http://127.0.0.1:3000")
 
-    archive.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    menuItems[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     assert.equal($("row-menu").hidden, true)
     assert.equal(more.getAttribute("aria-expanded"), "false")
     assert.equal(document.activeElement, more)
@@ -3489,9 +3728,19 @@ await check("each row has one More button, named for its app, that opens a menu 
     document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }))
     assert.equal($("row-menu").hidden, true, "a press outside left the menu open")
 
-    // An app whose folder nobody knows is not a prototype: Archive stays, disabled.
+    // A stopped recent row includes Start server first.
+    items[2].querySelector(".app-more").click()
+    assert.deepEqual(
+      [...$("row-menu").querySelectorAll('[role="menuitem"]')].map((i) => i.textContent),
+      ["Start server", "Rename app", "Archive branch", "Harness commands…"]
+    )
+    document.body.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }))
+
+    // An app whose folder nobody knows is not a prototype: actions stay, disabled.
     items[1].querySelector(".app-more").click()
-    assert.equal($("row-menu").children[0].getAttribute("aria-disabled"), "true")
+    for (const item of $("row-menu").querySelectorAll('[role="menuitem"]')) {
+      assert.equal(item.getAttribute("aria-disabled"), "true")
+    }
   } finally {
     dom.window.close()
   }
@@ -3515,7 +3764,7 @@ await check("Archive acts at once, moves the choice on, and its toast's Undo sta
     const $ = (id) => document.getElementById(id)
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
     $("apps").children[0].querySelector(".app-more").click()
-    $("row-menu").children[0].click()
+    $("row-menu").querySelector('[data-action="archive"]').click()
     await new Promise((resolve) => setTimeout(resolve, 30))
     assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/archive").body, { key: `${KNOWN}|3000` })
     assert.deepEqual([...$("apps").children].map((item) => item.dataset.port), ["3001"])
@@ -3563,7 +3812,7 @@ await check("an app archived while something else keeps it up says Still running
     const { document } = dom.window
     const $ = (id) => document.getElementById(id)
     $("apps").children[0].querySelector(".app-more").click()
-    $("row-menu").children[0].click()
+    $("row-menu").querySelector('[data-action="archive"]').click()
     await new Promise((resolve) => setTimeout(resolve, 60))
     const row = $("archived").children[0]
     assert.ok(row, "the archived app has no row")
@@ -3598,6 +3847,29 @@ await check("a recent row is chosen like a running one, and Start editing starts
     const start = dom.requests.find((request) => request.path === "/api/start")
     assert.deepEqual(start.body, { url: "http://127.0.0.1:3201", projectRoot: "/p/proto-1", devScript: "start" })
     assert.equal($("progress-text").textContent, "Starting your app…")
+  } finally {
+    dom.window.close()
+  }
+})
+
+await check("a plain HTML recent row whose static server already answers starts with no dev script", async () => {
+  const htmlProto = { ...recentRow(2), port: 4099, url: "http://127.0.0.1:4099", projectRoot: "/p/one-pager", name: "one-pager", devScript: null, key: "/p/one-pager|4099" }
+  const htmlSaid = brokenProject("/p/one-pager", { hasPackageJson: false, packageName: null, devScripts: [], hasReact: false, framework: "html", hostFramework: "html" })
+  const dom = await mountPage([], { "/p/one-pager": htmlSaid }, {}, {
+    "/api/apps": () => ({ apps: [], recent: [htmlProto], archived: [] }),
+    "/api/app-folder": () => ({ project: null, running: true }),
+    "/api/start": () => ({ ok: true, id: "e8", existing: false, replaced: null, url: null }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    $("recent").children[0].click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal($("url").value, "http://127.0.0.1:4099")
+    assert.equal($("folder-path").value, "/p/one-pager")
+    assert.equal($("hint").textContent, "")
+    await pressStart(dom, 80)
+    const start = dom.requests.find((request) => request.path === "/api/start")
+    assert.deepEqual(start.body, { url: "http://127.0.0.1:4099", projectRoot: "/p/one-pager", devScript: null })
   } finally {
     dom.window.close()
   }
@@ -3715,7 +3987,7 @@ await check("in the Mac app, Home and the desk show one toast between them: the 
     const { window } = dom
     const $ = (id) => window.document.getElementById(id)
     $("apps").children[0].querySelector(".app-more").click()
-    ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+    ;[...$("row-menu").children].find((item) => item.textContent === "Archive branch").click()
     await new Promise((resolve) => setTimeout(resolve, 40))
     assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
     const told = sent.filter((entry) => entry.message.type === "dezzi-desk:toast")
@@ -3769,7 +4041,7 @@ await check("in the Mac app, a hold for the desk's Undo never outlives it: Resto
     const text = () => $("toast").querySelector(".toast-text")?.textContent
     const archiveFirst = async () => {
       $("apps").children[0].querySelector(".app-more").click()
-      ;[...$("row-menu").children].find((item) => item.textContent === "Archive app").click()
+      ;[...$("row-menu").children].find((item) => item.textContent === "Archive branch").click()
       await new Promise((resolve) => setTimeout(resolve, 40))
     }
     // 1. The desk's Undo is up (it archived a tab), and Home has no toast.
@@ -4132,7 +4404,7 @@ await check("under the list: the adapter's command, then one line for every agen
     assert.ok(notes.every((note) => note.classList.contains("note")))
     // Order in the body: list, error line, notes, help.
     assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes", "agents-help"])
-    assert.equal($("agents-help").textContent, "Dezzi starts a connected agent when you press Send to agent. Each send opens a new chat session.")
+    assert.equal($("agents-help").textContent, "Dezzi starts a connected agent when you send from the Actions tab. Choose Same chat or New chat there.")
   } finally {
     dom.window.close()
   }
@@ -4619,15 +4891,15 @@ await check("Agents shows only on the chooser, never over the wait, and is back 
   }
 })
 
-// ── Appearance: the accent color (moment 5) and the waiting avatar (moment 4) ──
+// ── Accent rendering and the waiting avatar (Appearance picker moved to Changes › Settings) ──
 
 console.log("\nAppearance")
 
 const { ACCENT_COLORS, DEFAULT_ACCENT, avatarToneDeclarations: toneDeclarations } = await import("../dist/tokens.mjs")
-const { readAccent, writeAccent } = await import("../runtime/appearance.mjs")
+const { writeAccent } = await import("../runtime/appearance.mjs")
 const htmlTag = (html) => /<html[^>]*>/.exec(html)[0]
 
-await check("the page renders in the stored accent: the attribute and the avatar's tones on <html>, none for the default", async () => {
+await check("the page renders in the stored accent with no Appearance picker on the start screen", async () => {
   const teal = htmlTag(startScreenPage({ accent: "teal" }))
   assert.match(teal, / data-de-accent="teal"/)
   assert.ok(teal.includes(`style="${toneDeclarations("#12a5b8")}"`), teal)
@@ -4636,12 +4908,14 @@ await check("the page renders in the stored accent: the attribute and the avatar
     assert.doesNotMatch(tag, /data-de-accent/, `${accent} drew an attribute`)
     assert.ok(tag.includes(`style="${toneDeclarations("#4a5df9")}"`), `${accent}: ${tag}`)
   }
-  // The header says the color's name, and the chosen swatch is the one checked.
+  // Appearance settings moved out of the start screen into the Changes tab's Settings section.
   const dom = new JSDOM(startScreenPage({ accent: "yellow" }))
   const $ = (id) => dom.window.document.getElementById(id)
-  assert.equal($("appearance-name").textContent, "Yellow")
-  assert.equal($("swatches").querySelector('[aria-checked="true"]').dataset.accent, "yellow")
-  // The stylesheet re-declares the roles for each of the seven others, in both appearances.
+  assert.equal($("appearance-section"), null, "Appearance section stayed on the start screen")
+  assert.equal($("appearance-toggle"), null, "Appearance toggle stayed on the start screen")
+  assert.equal($("swatches"), null, "Accent swatches stayed on the start screen")
+  assert.equal($("accent-avatar"), null, "Appearance avatar stayed on the start screen")
+  // The stylesheet still re-declares the roles for each of the seven others, in both appearances.
   const css = startScreenStyle()
   for (const { id } of ACCENT_COLORS) {
     const count = css.split(`:root[data-de-accent="${id}"] {`).length - 1
@@ -4649,189 +4923,49 @@ await check("the page renders in the stored accent: the attribute and the avatar
   }
 })
 
-await check("POST /api/appearance stores the accent, replies it, and the next load renders in it; an unknown id is a 400", async () => {
+await check("the start screen serves stored accents on GET / and has no POST /api/appearance route", async () => {
   const own = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {} })
   try {
-    const post = (body, headers = {}) =>
-      json(`${own.url}/api/appearance`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
-    const picked = await post({ accent: "green" })
-    assert.equal(picked.status, 200)
-    assert.deepEqual(picked.body, { accent: "green" })
-    assert.equal(readAccent(), "green")
+    assert.equal(writeAccent("green"), true)
     assert.match(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-accent="green"/)
-
-    for (const body of [{ accent: "plaid" }, { accent: 3 }, {}, null]) {
-      const refused = await post(body)
-      assert.equal(refused.status, 400, JSON.stringify(body))
-      assert.match(refused.body.error, /accent/)
-    }
-    assert.equal(readAccent(), "green", "a refused pick changed the store")
-
-    // Loopback only, as every route: a page on another origin is refused, and
-    // a body that is not JSON (a form post) is refused before the route runs.
-    const evil = await post({ accent: "red" }, { origin: "https://evil.example" })
-    assert.equal(evil.status, 403)
-    const form = await fetch(`${own.url}/api/appearance`, { method: "POST", headers: { "content-type": "text/plain" }, body: '{"accent":"red"}' })
-    assert.equal(form.status, 415)
-    assert.equal(readAccent(), "green")
-
-    // Back to the default: no attribute at all.
-    assert.equal((await post({ accent: "indigo" })).status, 200)
+    const gone = await json(`${own.url}/api/appearance`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ accent: "red" }),
+    })
+    assert.equal(gone.status, 404, "POST /api/appearance was not removed")
+    assert.equal(writeAccent("indigo"), true)
     assert.doesNotMatch(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-accent/)
   } finally {
     own.close()
   }
 })
 
-const swatchParts = (dom) => {
-  const $ = (id) => dom.window.document.getElementById(id)
-  const swatches = () => [...$("swatches").querySelectorAll(".swatch")]
-  return { $, swatches, checked: () => swatches().filter((node) => node.getAttribute("aria-checked") === "true").map((node) => node.dataset.accent) }
-}
-const key = (node, name) => node.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent("keydown", { key: name, bubbles: true }))
-
-await check("Appearance is a disclosure after Agents with the color's name, remembered for the session, and only on the chooser", async () => {
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/start": () => ({ ok: true, id: "e9", existing: false, replaced: null, url: null }),
-  })
-  try {
-    const { $ } = swatchParts(dom)
-    const section = $("appearance-section")
-    assert.equal(section.previousElementSibling, $("agents-section"), "Appearance is not right after Agents")
-    const toggle = $("appearance-toggle")
-    assert.equal(toggle.className, $("agents-toggle").className)
-    assert.equal(toggle.textContent.replace(/\s+/g, " ").trim(), "Appearance Indigo")
-    assert.equal(toggle.getAttribute("aria-expanded"), "false")
-    assert.equal($("appearance-body").hidden, true)
-    toggle.click()
-    assert.equal(toggle.getAttribute("aria-expanded"), "true")
-    assert.equal($("appearance-body").hidden, false)
-    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.appearance-open"), "1")
-    await pressStart(dom, 100)
-    assert.equal(section.hidden, true, "Appearance stayed up over the wait")
-    $("waiting-back").click()
-    await settle()
-    assert.equal(section.hidden, false)
-  } finally {
-    dom.window.close()
-  }
-  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {}, (window) => window.sessionStorage.setItem("dezzi.start.appearance-open", "1"))
-  try {
-    assert.equal(again.window.document.getElementById("appearance-body").hidden, false, "the open state was not remembered")
-  } finally {
-    again.window.close()
-  }
-})
-
-await check("the swatches are one radio group: named for their colors, one checked, one tab stop, arrows move and select", async () => {
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/appearance": (_url, body) => ({ accent: body.accent }) })
-  try {
-    const { $, swatches, checked } = swatchParts(dom)
-    const group = $("swatches")
-    assert.equal(group.getAttribute("role"), "radiogroup")
-    assert.equal($(group.getAttribute("aria-labelledby")).textContent, "Accent color")
-    assert.deepEqual(swatches().map((node) => node.getAttribute("aria-label")), ACCENT_COLORS.map((accent) => accent.name))
-    assert.ok(swatches().every((node) => node.getAttribute("role") === "radio" && node.tagName === "BUTTON"))
-    assert.deepEqual(checked(), ["indigo"])
-    assert.deepEqual(swatches().map((node) => node.tabIndex), [0, -1, -1, -1, -1, -1, -1, -1])
-    // The avatar at the row's start: point, 28px, idle, blinking.
-    const face = $("accent-avatar")
-    assert.equal(face.getAttribute("data-form"), "point")
-    assert.equal(face.getAttribute("width"), "28")
-    assert.equal(face.getAttribute("data-emotion"), "idle")
-    assert.ok(face.hasAttribute("data-blink"))
-
-    swatches()[0].focus()
-    key(swatches()[0], "ArrowRight")
-    await settle()
-    assert.deepEqual(checked(), ["red"])
-    assert.equal(dom.window.document.activeElement, swatches()[1])
-    assert.deepEqual(swatches().map((node) => node.tabIndex), [-1, 0, -1, -1, -1, -1, -1, -1])
-    const root = dom.window.document.documentElement
-    assert.equal(root.getAttribute("data-de-accent"), "red")
-    assert.equal(root.style.getPropertyValue("--de-av-k400"), "#ff4d3d")
-    assert.equal($("appearance-name").textContent, "Red")
-    // An arrow is a keyboard action: the avatar does not hop at each press along the row.
-    assert.equal(face.getAttribute("data-emotion"), "idle", "the avatar moved on a keyboard pick")
-    assert.deepEqual(dom.requests.filter((request) => request.path === "/api/appearance").map((request) => request.body), [{ accent: "red" }])
-
-    // Left from the first wraps to the last, Up goes back, and a click picks.
-    key(swatches()[1], "ArrowLeft")
-    key(swatches()[0], "ArrowLeft")
-    await settle()
-    assert.deepEqual(checked(), ["pink"])
-    assert.equal(dom.window.document.activeElement, swatches()[7])
-    assert.equal(face.getAttribute("data-emotion"), "idle", "the avatar moved on a keyboard pick")
-    swatches()[0].click()
-    await settle()
-    assert.deepEqual(checked(), ["indigo"])
-    assert.equal(face.getAttribute("data-emotion"), "happy", "the avatar was not glad at a pointer pick")
-    assert.equal(root.hasAttribute("data-de-accent"), false, "the default kept an attribute")
-    assert.equal(root.style.getPropertyValue("--de-av-k400"), "#4a5df9")
-    // Another key does nothing to the choice.
-    key(swatches()[0], "Enter")
-    await settle()
-    assert.deepEqual(checked(), ["indigo"])
-  } finally {
-    dom.window.close()
-  }
-})
-
-await check("a pick the store refuses goes back to the stored color and the toast says why", async () => {
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/appearance": () => ({ [STATUS]: 500, body: { error: "Could not save the accent color. Try again." } }),
-  })
-  try {
-    const { $, swatches, checked } = swatchParts(dom)
-    swatches()[3].focus()
-    swatches()[3].click()
-    await settle()
-    assert.deepEqual(checked(), ["indigo"])
-    assert.equal(dom.window.document.documentElement.hasAttribute("data-de-accent"), false)
-    assert.equal($("appearance-name").textContent, "Indigo")
-    assert.equal(dom.window.document.activeElement, swatches()[0], "focus stayed on a swatch that is not chosen")
-    assert.equal($("toast").querySelector(".toast-text").textContent, "Could not save the accent color. Try again.")
-    // Happy means it worked: the avatar does not smile beside the refusal.
-    assert.equal($("accent-avatar").getAttribute("data-emotion"), "idle", "the avatar kept cheering a refused pick")
-  } finally {
-    dom.window.close()
-  }
-})
-
-await check("in the Mac app a pick tells the desk once stored, and the desk's accent is applied without storing or echoing", async () => {
+await check("in the Mac app the start screen still follows dezzi-desk:accent live, only from the desk origin", async () => {
   const sent = []
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/appearance": (_url, body) => ({ accent: body.accent }) }, deskFrame(sent))
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {}, deskFrame(sent))
   try {
     const { window } = dom
-    const { swatches, checked } = swatchParts(dom)
-    swatches()[2].click()
-    await settle()
-    const told = () => sent.filter((entry) => entry.message.type === "dezzi-desk:accent")
-    assert.deepEqual(told(), [{ message: { type: "dezzi-desk:accent", accent: "orange" }, target: DESK }])
-
     const say = (data, origin = DESK) => window.dispatchEvent(new window.MessageEvent("message", { data, origin }))
-    const posts = () => dom.requests.filter((request) => request.path === "/api/appearance").length
     say({ type: "dezzi-desk:accent", accent: "violet" })
-    assert.deepEqual(checked(), ["violet"])
     assert.equal(window.document.documentElement.getAttribute("data-de-accent"), "violet")
-    assert.equal(window.document.getElementById("appearance-name").textContent, "Violet")
-    assert.equal(posts(), 1, "the desk's accent was stored again")
-    assert.equal(told().length, 1, "the desk's accent was echoed back")
+    assert.equal(window.document.documentElement.style.getPropertyValue("--de-av-k400"), "#8b5cf6")
+    assert.equal(sent.filter((entry) => entry.message.type === "dezzi-desk:accent").length, 0, "the desk's accent was echoed back")
     // Another origin, or an id it does not know, changes nothing.
     say({ type: "dezzi-desk:accent", accent: "red" }, "http://localhost:9999")
     say({ type: "dezzi-desk:accent", accent: "plaid" })
-    assert.deepEqual(checked(), ["violet"])
+    assert.equal(window.document.documentElement.getAttribute("data-de-accent"), "violet")
+    // Default removes data-de-accent.
+    say({ type: "dezzi-desk:accent", accent: "indigo" })
+    assert.equal(window.document.documentElement.hasAttribute("data-de-accent"), false)
   } finally {
     dom.window.close()
   }
-  // A browser tab tells nobody, and takes no word from a parent.
-  const tab = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, { "/api/appearance": (_url, body) => ({ accent: body.accent }) })
+  // A plain browser tab takes no word from a parent.
+  const tab = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {})
   try {
-    const { swatches, checked } = swatchParts(tab)
-    swatches()[5].click()
-    await settle()
     tab.window.dispatchEvent(new tab.window.MessageEvent("message", { data: { type: "dezzi-desk:accent", accent: "red" }, origin: DESK }))
-    assert.deepEqual(checked(), ["teal"])
+    assert.equal(tab.window.document.documentElement.hasAttribute("data-de-accent"), false)
   } finally {
     tab.window.close()
   }
@@ -4877,7 +5011,7 @@ await check("the waiting face's avatar thinks while it waits and looks worried o
  * optical middle, for a tile, a button or a disc that centers it (Phil,
  * 2026-12-06); on an edge-aligned line that view indents the animal 4px.
  */
-await check("the two avatars sit on the text edge in their bounding box, not on the optical middle", async () => {
+await check("the waiting avatar sits on the text edge in its bounding box, not on the optical middle", async () => {
   const page = startScreenPage()
   const { avatarView } = await import("../dist/avatar.mjs")
   const box = avatarView("point", "box")
@@ -4885,11 +5019,9 @@ await check("the two avatars sit on the text edge in their bounding box, not on 
   assert.ok(box.x - middle.x > 50, "the two views are the same, so this case checks nothing")
   const r1 = (v) => Math.round(v * 10) / 10
   const want = `viewBox="${r1(box.x)} ${r1(box.y)} ${r1(box.size)} ${r1(box.size)}"`
-  for (const id of ["accent-avatar", "waiting-avatar"]) {
-    const tag = new RegExp(`<svg id="${id}"[^>]*>`).exec(page)
-    assert.ok(tag, `no ${id}`)
-    assert.ok(tag[0].includes(want), `${id} is not drawn in its bounding box: ${/viewBox="[^"]*"/.exec(tag[0])}`)
-  }
+  const tag = /<svg id="waiting-avatar"[^>]*>/.exec(page)
+  assert.ok(tag, "no waiting-avatar")
+  assert.ok(tag[0].includes(want), `waiting-avatar is not drawn in its bounding box: ${/viewBox="[^"]*"/.exec(tag[0])}`)
 })
 
 await check("the page carries the avatar's stylesheet and script once", async () => {
@@ -4899,6 +5031,218 @@ await check("the page carries the avatar's stylesheet and script once", async ()
   assert.equal(page.split(avatarClientJs()).length - 1, 1)
   assert.equal((page.match(/<script/g) || []).length, 1)
   assert.doesNotThrow(() => new Function(CLIENT))
+})
+
+console.log("\nStreamlined modal, overflow actions, and local AI harness commands")
+
+await check("the modal uses borderless list rows, clean selection without a left bar, and 100% corner smoothing", () => {
+  const css = startScreenStyle()
+  const appRule = /\n\.app \{([^}]*)\}/.exec(css)
+  assert.ok(appRule, "missing .app rule")
+  assert.match(appRule[1], /background: transparent;/)
+  assert.match(appRule[1], /border: 1px solid transparent;/)
+  const checkedRule = /\n\.app\[aria-checked="true"\] \{([^}]*)\}/.exec(css)
+  assert.ok(checkedRule, "missing selected row rule")
+  assert.doesNotMatch(checkedRule[1], /inset 2px 0 0/, "sloppy left border stayed on selected row")
+  assert.match(css, /@supports \(corner-shape: round\)/)
+  assert.match(css, /corner-shape: var\(--corner\)/)
+  assert.match(css, /html\.de-smooth-fallback/)
+  // Editing status is plain text, not a bordered pill.
+  const openRule = /\n\.app-open \{([^}]*)\}/.exec(css)
+  assert.ok(openRule)
+  assert.doesNotMatch(openRule[1], /border:/)
+})
+
+await check("the server stores and detects per-app harness commands, renames apps, and runs start/archive actions", async () => {
+  const dir = reactProject({ scripts: {} })
+  // Seed a git HEAD so branch detection is exercised too.
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true })
+  fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/feat/streamlined-modal\n")
+  const storedNames = {}
+  const choreCalls = []
+  const fakeHarness = {
+    async runChore({ projectRoot, prompt, onDone }) {
+      choreCalls.push({ projectRoot, prompt })
+      const runId = `chore_${choreCalls.length}`
+      const text = prompt.includes("Archive the git branch")
+        ? "Archived branch feat/streamlined-modal safely."
+        : JSON.stringify({
+            startServer: `node -e "require('http').createServer((q,r)=>r.end('ok')).listen(${3188})"`,
+            archiveBranch: "echo archived",
+            renameApp: "",
+          })
+      setTimeout(() => {
+        onDone?.({ id: runId, agentId: "cloudcode", agentName: "CloudCode", state: "done", text, lastMessage: text })
+      }, 15)
+      return { ok: true, runId, agentId: "cloudcode", agentName: "CloudCode" }
+    },
+    choreView() {
+      return null
+    },
+  }
+  const serverPort = await freePort()
+  const key = rememberPrototype({ projectRoot: dir, appPort: serverPort, packageName: "fixture-app" }).key
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    scan: async () => [],
+    deskNames: () => ({ ...storedNames }),
+    saveDeskName: (appKey, name) => {
+      if (name) storedNames[appKey] = name
+      else delete storedNames[appKey]
+    },
+    choreRunner: fakeHarness,
+  })
+  try {
+    const appsBefore = await (await fetch(`${screen.url}/api/apps`)).json()
+    const row = appsBefore.recent.find((entry) => entry.key === key)
+    assert.ok(row, "recent row missing")
+    assert.equal(row.branch, "feat/streamlined-modal")
+    assert.deepEqual(row.commands, { startServer: null, archiveBranch: null, renameApp: null })
+
+    // Save commands directly.
+    const saved = await json(`${screen.url}/api/prototypes/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        key,
+        commands: {
+          startServer: `node -e "require('http').createServer((q,r)=>r.end('ok')).listen(${serverPort})"`,
+          archiveBranch: "echo archived-ok",
+          renameApp: "",
+        },
+      }),
+    })
+    assert.equal(saved.status, 200)
+    assert.match(saved.body.commands.startServer, /createServer/)
+    assert.equal(saved.body.commands.archiveBranch, "echo archived-ok")
+    assert.equal(saved.body.commands.renameApp, null)
+
+    // Rename app via /api/prototypes/action works outside the Mac desk.
+    const renamed = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, action: "renameApp", name: "Checkout Flow" }),
+    })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.body.name, "Checkout Flow")
+    assert.equal(storedNames[`${dir}|${serverPort}`], "Checkout Flow")
+
+    // Start server runs the saved startServer command and becomes ready on its port.
+    const started = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, action: "startServer" }),
+    })
+    assert.equal(started.status, 200)
+    assert.equal(started.body.pending, true)
+    let job
+    await until(async () => {
+      job = await (await fetch(`${screen.url}/api/prototypes/action?id=${started.body.jobId}`)).json()
+      return job.state !== "running"
+    }, "startServer job to settle")
+    assert.equal(job.state, "done", job.message)
+
+    // Auto-detect commands via the local AI harness.
+    const detected = await json(`${screen.url}/api/prototypes/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, detect: true }),
+    })
+    assert.equal(detected.status, 200)
+    assert.equal(detected.body.pending, true)
+    let detJob
+    await until(async () => {
+      detJob = await (await fetch(`${screen.url}/api/prototypes/action?id=${detected.body.jobId}`)).json()
+      return detJob.state !== "running"
+    }, "detectCommands job")
+    assert.equal(detJob.state, "done", detJob.message)
+    assert.equal(detJob.commands.archiveBranch, "echo archived")
+
+    // Archive branch runs the saved archiveBranch command and archives in Dezzi.
+    const archived = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, action: "archiveBranch", mode: "harness" }),
+    })
+    assert.equal(archived.status, 200)
+    assert.equal(archived.body.pending, true)
+    assert.equal(archived.body.mode, "command")
+    let archJob
+    await until(async () => {
+      archJob = await (await fetch(`${screen.url}/api/prototypes/action?id=${archived.body.jobId}`)).json()
+      return archJob.state !== "running"
+    }, "archiveBranch job")
+    assert.equal(archJob.state, "done", archJob.message)
+  } finally {
+    screen.close()
+  }
+})
+
+await check("the modal header and Harness commands reflect connected vs disconnected local AI harness", async () => {
+  const server = agentRoutes([
+    { id: "cloudcode", name: "CloudCode", state: "connected", command: "cloudcode", version: "1.4.2", needs: null },
+    { id: "jetski", name: "JetSki", state: "off", command: "jetski", version: null, needs: null },
+  ])
+  const recentProto = { ...recentRow(0), branch: "feat/cards", commands: { startServer: "pnpm dev", archiveBranch: null, renameApp: null } }
+  const savedCommands = []
+  const actionsSent = []
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent: [recentProto], archived: [] }),
+    "/api/agents": server.route,
+    "/api/prototypes/commands": (_url, body) => {
+      savedCommands.push(body)
+      return { ok: true, key: body.key, commands: body.commands }
+    },
+    "/api/prototypes/action": (_url, body) => {
+      actionsSent.push(body)
+      if (body.action === "archiveBranch") return { ok: true, key: body.key, name: "proto-0", pending: false, dezziOnly: false }
+      return { ok: true, key: body.key, name: body.name || "proto-0" }
+    },
+  })
+  try {
+    const { document } = dom.window
+    const $ = (id) => document.getElementById(id)
+    assert.equal($("harness-status").hidden, false)
+    assert.equal($("harness-status").dataset.state, "connected")
+    assert.equal($("harness-status-text").textContent, "CloudCode")
+
+    // Open Harness commands on the recent prototype.
+    $("recent").children[0].querySelector(".app-more").click()
+    $("row-menu").querySelector('[data-action="commands"]').click()
+    assert.equal($("commands-panel").hidden, false)
+    assert.equal($("commands-harness-text").textContent, "CloudCode connected")
+    assert.equal($("commands-detect").textContent, "Detect with CloudCode")
+    assert.equal($("cmd-start").value, "pnpm dev")
+    $("cmd-archive").value = "git worktree remove ."
+    $("commands-save").click()
+    await settle()
+    assert.equal($("commands-panel").hidden, true)
+    assert.equal(savedCommands.length, 1)
+    assert.equal(savedCommands[0].commands.archiveBranch, "git worktree remove .")
+
+    // Archive branch opens inline confirmation when harness is connected or command is set.
+    $("recent").children[0].querySelector(".app-more").click()
+    $("row-menu").querySelector('[data-action="archive"]').click()
+    assert.equal($("archive-confirm").hidden, false)
+    assert.match($("archive-confirm-title").textContent, /feat\/cards/)
+    $("archive-confirm-run").click()
+    await settle()
+    assert.equal($("archive-confirm").hidden, true)
+    assert.equal(actionsSent.some((a) => a.action === "archiveBranch" && a.mode === "harness"), true)
+
+    // Disconnecting the agent updates the header indicator to Connect harness.
+    $("harness-status").click()
+    await settle()
+    assert.equal($("agents-body").hidden, false)
+    $("agents").querySelector('[data-id="cloudcode"] button').click()
+    await settle()
+    assert.equal($("harness-status").dataset.state, "off")
+    assert.equal($("harness-status-text").textContent, "Connect harness")
+  } finally {
+    dom.window.close()
+  }
 })
 
 app.close()

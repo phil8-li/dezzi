@@ -92,6 +92,7 @@
 import { copyHandover } from "../annotations/handover"
 import { TOOLBAR_INSET } from "../core/css/toolbar"
 import { editorMode, modeChanged } from "../core/store"
+import { avatarCursorEnabled, onAvatarCursorChange } from "../core/accent"
 import { avatarGlyph, type AvatarGlyph } from "../core/avatar"
 import { el } from "../core/dom"
 import { focusControl } from "../core/focus"
@@ -168,7 +169,7 @@ const glyphMarks = new WeakMap<HTMLElement, { name: IconName; mark: SwapMark }>(
 const hoverResetters = new WeakMap<HTMLElement, () => void>()
 
 function drawGlyph(button: HTMLElement, name: IconName, weight: IconWeight): void {
-  if (button.dataset.deWeight === weight) return
+  if (button.dataset.deWeight === weight && glyphMarks.get(button)?.name === name) return
   button.dataset.deWeight = weight
   hoverResetters.get(button)?.()
   let entry = glyphMarks.get(button)
@@ -365,6 +366,8 @@ export function installToolbar(context: EditorContext): void {
    * it is drawn as now. Renaming it would be a rename in files this change does
    * not own, for no gain a reader of the bar can see.
    */
+  const cursorGlyph = (): IconName => (avatarCursorEnabled() ? "Cursor" : "CursorStandard")
+
   const interactiveButton = el(
     "button",
     {
@@ -384,7 +387,7 @@ export function installToolbar(context: EditorContext): void {
        */
       onclick: () => context.chooseMode(editorMode() === "inspecting" ? "interactive" : "inspecting"),
     },
-    [icon("Cursor", GLYPH, MODES.inspecting.weight)]
+    [icon(cursorGlyph(), GLYPH, MODES.inspecting.weight)]
   )
 
   /** Name, tip and glyph are one fact about the mode, so one function writes them. */
@@ -407,7 +410,7 @@ export function installToolbar(context: EditorContext): void {
      * only distinguishes one of them. Filled means "a click selects", which is
      * true in exactly one of the three modes.
      */
-    drawGlyph(interactiveButton, "Cursor", mode.weight)
+    drawGlyph(interactiveButton, cursorGlyph(), mode.weight)
   }
 
   /*
@@ -1082,6 +1085,7 @@ export function installToolbar(context: EditorContext): void {
   })
   context.onRefresh(syncPressed)
   onHistoryChange(syncPressed)
+  onAvatarCursorChange(paintMode)
 
   /*
    * This bar has no keyboard listener. It publishes what its controls DO, and
@@ -1296,6 +1300,51 @@ function runStory(svg: SVGSVGElement): HoverRun | null {
       )
     }
     return { holds: false, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
+  }
+
+  // 1b. Inspect (CursorStandard): original standard cursor hover story — clicks
+  // along its pointing nose and three click rays radiate from the tip, holding while hovered.
+  if (name === "CursorStandard") {
+    const path = svg.querySelector<SVGPathElement>("path")
+    if (!path) return null
+    track(
+      path,
+      [
+        { transform: "translate(0px, 0px)", offset: 0 },
+        { transform: "translate(-1.8px, -1.8px)", offset: 0.28 },
+        { transform: "translate(-1.8px, -1.8px)", offset: 0.42 },
+        { transform: "translate(0.25px, 0.25px)", offset: 0.8 },
+        { transform: "translate(0px, 0px)", offset: 1 },
+      ],
+      { duration: 540, easing: EASE_OUT },
+      actorAnims
+    )
+    const rays = [
+      "M1.7 1.7 L-0.4 -0.4",
+      "M4.4 1.1 L4.8 -1.2",
+      "M1.1 4.4 L-1.2 4.8",
+    ]
+    rays.forEach((d, index) => {
+      const ray = svgNode("path", {
+        d,
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": 1.75,
+        "stroke-linecap": "round",
+        "stroke-dasharray": 4,
+      })
+      svg.append(ray)
+      track(
+        ray,
+        [
+          { strokeDashoffset: 4, opacity: 0, offset: 0 },
+          { strokeDashoffset: 3.6, opacity: 1, offset: 0.12 },
+          { strokeDashoffset: 0, opacity: 1, offset: 1 },
+        ],
+        { duration: 220, delay: 130 + index * 30, easing: EASE_OUT, fill: "both" }
+      )
+    })
+    return { holds: true, anims, actorAnims, cleanup: makeCleanup(), leaving: false, token: 0 }
   }
 
   // 2. Notes (MessageSquare): three message dots appear left-to-right and hold while hovered.

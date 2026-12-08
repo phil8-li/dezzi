@@ -505,7 +505,7 @@ await check("at most 5 runs wait per root and 20 in all; the next start throws q
     })()
     assert.equal(perRoot?.code, "queue-full")
     assert.match(perRoot.message, /^5 changes are already waiting for an agent in this project$/)
-    assert.equal(perRoot.next, "Wait for one to finish, or stop one in the Changes tab, then send again.")
+    assert.equal(perRoot.next, "Wait for one to finish, or stop one in the Actions tab, then send again.")
     for (const root of roots.slice(1)) for (let index = 0; index < 5 && runs.list().filter((v) => v.state === "queued").length < 20; index += 1) runs.start({ projectRoot: root, agentId: "fake", prompt: "later" })
     assert.equal(runs.list().filter((v) => v.state === "queued").length, 20)
     const other = repo()
@@ -1801,6 +1801,59 @@ await check("probe: an agent that needs a sign-in says so, and a check never say
   assert.equal(failureSentence({ reason: "not-ready" }, agent, "start"), "Fake Agent could not finish the run.", "a run's sentence changed")
   assert.equal(failureSentence({ reason: "needs-sign-in" }, agent, "start"), "Fake Agent could not finish the run.", "a run's sentence changed")
   assert.equal(failureSentence({ reason: "exited" }, agent, "check"), "Fake Agent quit before it could start. Run fake in a terminal to see why.")
+})
+
+await check("workspaceRoot runs the session in the chosen project, isolates warm sessions, and propagates sessionUrl", async () => {
+  const parent = repo()
+  const appDir = path.join(parent, "app")
+  fs.mkdirSync(appDir, { recursive: true })
+  fs.writeFileSync(path.join(appDir, "page.tsx"), "<h1>Hi</h1>\n")
+  const log = path.join(tmp, "workspace-root.jsonl")
+  const resolved = []
+  const runs = registry({
+    log,
+    resolveSessionUrl: async ({ agentId, sessionId, cwd }) => {
+      resolved.push({ agentId, sessionId, cwd })
+      return `http://localhost:4096/${Buffer.from(cwd, "utf8").toString("base64url")}/session/${sessionId}`
+    },
+  })
+  try {
+    // First run in parent workspace root (monorepo): edits app/page.tsx, resolves sessionUrl.
+    const firstId = runs.start({
+      projectRoot: appDir,
+      workspaceRoot: parent,
+      agentId: "fake",
+      prompt: steps({ askThenWrite: "app/page.tsx", content: "<h1>Workspace</h1>\n" }, { say: "Updated." }),
+    })
+    const first = await settled(runs, firstId)
+    assert.equal(first.state, "done")
+    assert.equal(fs.readFileSync(path.join(appDir, "page.tsx"), "utf8"), "<h1>Workspace</h1>\n")
+    assert.equal(first.workspaceRoot, parent)
+    assert.equal(first.checkpointRoot, parent)
+    assert.equal(first.sessionUrl, `http://localhost:4096/${Buffer.from(parent, "utf8").toString("base64url")}/session/${first.sessionId}`)
+    assert.equal(resolved[0].cwd, parent)
+
+    // Undo restores app/page.tsx cleanly while authorizing against appDir (projectRoot).
+    const undone = await runs.undo(firstId, { projectRoot: appDir })
+    assert.equal(undone.ok, true, undone.message)
+    assert.equal(fs.readFileSync(path.join(appDir, "page.tsx"), "utf8"), "<h1>Hi</h1>\n")
+
+    // Second run on appDir itself with continueSession: true must NOT reuse parent's warm session.
+    const secondId = runs.start({
+      projectRoot: appDir,
+      workspaceRoot: appDir,
+      agentId: "fake",
+      continueSession: true,
+      prompt: steps({ say: "App only." }),
+    })
+    const second = await settled(runs, secondId)
+    assert.equal(second.state, "done")
+    assert.equal(second.resumed, false, "switching workspaceRoot must open a fresh session in the new folder")
+    const opened = logLines(log).filter((line) => line.method === "session/new")
+    assert.deepEqual(opened.map((line) => line.params.cwd), [parent, appDir])
+  } finally {
+    await runs.close()
+  }
 })
 
 if (previousTmpdir === undefined) delete process.env.TMPDIR

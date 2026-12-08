@@ -75,11 +75,12 @@ export function resetDeskThemeForTest(): void {
 }
 
 /**
- * The `type` of the message the desk posts with the accent color a person
- * chose on the start screen: sent to every frame when it changes and to a
- * frame when it loads. Kept here, as the desk said it, until
- * `core/accent.ts` applies and stores it; the message can arrive before the
- * chrome is drawn. desktop/mac/shell-page.mjs spells the same string.
+ * The `type` of the message the desk exchanges with its frames for the accent
+ * color a person chose in the Changes tab: sent from the editor to the desk
+ * (`tellDeskAccent`), then forwarded by the desk to every other frame (editors
+ * and Home) and to every frame when it loads. Kept here, as the desk said it,
+ * until `core/accent.ts` applies and stores it; the message can arrive before
+ * the chrome is drawn. desktop/mac/shell-page.mjs spells the same string.
  */
 export const DESK_ACCENT_MESSAGE = "dezzi-desk:accent"
 
@@ -99,6 +100,45 @@ export function onDeskAccentChange(listener: () => void): () => void {
 /** Test seam: forget what the desk said. */
 export function resetDeskAccentForTest(): void {
   deskAccentValue = null
+}
+
+/** Tell the desk this editor picked `accent`, so the strip, Home and sibling tabs follow live. */
+export function tellDeskAccent(accent: string, win: Window = window): void {
+  const target = deskOrigin(win)
+  if (!target) return
+  win.parent.postMessage({ type: DESK_ACCENT_MESSAGE, accent }, target)
+}
+
+/**
+ * The `type` of the message the desk relays between editor tabs for the
+ * Avatar cursor setting: true for the branded avatar cursor, false for the
+ * standard cursor. desktop/mac/shell-page.mjs spells the same string.
+ */
+export const DESK_CURSOR_MESSAGE = "dezzi-desk:cursor"
+
+let deskCursorValue: boolean | null = null
+const deskCursorListeners = new Set<() => void>()
+
+/** The cursor setting the desk last relayed; null outside the desk and before it speaks. */
+export function deskAvatarCursor(): boolean | null {
+  return deskCursorValue
+}
+
+export function onDeskCursorChange(listener: () => void): () => void {
+  deskCursorListeners.add(listener)
+  return () => deskCursorListeners.delete(listener)
+}
+
+/** Test seam: forget what the desk relayed for the cursor. */
+export function resetDeskCursorForTest(): void {
+  deskCursorValue = null
+}
+
+/** Tell the desk this editor toggled the avatar cursor, so sibling editor tabs follow live. */
+export function tellDeskCursor(avatar: boolean, win: Window = window): void {
+  const target = deskOrigin(win)
+  if (!target) return
+  win.parent.postMessage({ type: DESK_CURSOR_MESSAGE, avatar }, target)
 }
 
 /**
@@ -240,6 +280,12 @@ export function followDeskName(win: Window = window): void {
       if (typeof message.accent !== "string") return
       deskAccentValue = message.accent.slice(0, 40)
       for (const listener of [...deskAccentListeners]) listener()
+      return
+    }
+    if (message.type === DESK_CURSOR_MESSAGE) {
+      if (typeof message.avatar !== "boolean") return
+      deskCursorValue = message.avatar
+      for (const listener of [...deskCursorListeners]) listener()
       return
     }
     if (message.type !== DESK_NAME_MESSAGE) return

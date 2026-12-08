@@ -54,20 +54,21 @@
  */
 
 import { appDisplayName } from "../core/app-name"
+import { appScope } from "../core/app-scope"
 import { isProjectSourcePath } from "../core/bridge"
 import { COPY_REFUSED, copyText } from "../core/clipboard"
 import { shortcutText } from "../core/keymap"
 import type { ToastMessage } from "../core/toast"
 import { recordChatSend, requestAgent } from "../ai/transport"
 import type { AgentOutcome, AgentRequest } from "../core/types"
-import { canSendToChat, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
+import { canSendToChat, hostName, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
 import { removeNotesStep } from "./actions"
-import { agentName, agentsListed, installedAgents, mcpAgentSeen } from "./agent-run"
+import { agentConnected, agentConnection, agentName, agentOptions, agentProjects, agentsListed, installedAgents, mcpAgentSeen, type AgentConfigChoice, type AgentConfigOption } from "./agent-run"
 import { rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent } from "./change-state"
 import { edits, markEditsSent, removeEdit } from "./journal"
 import { buildAnnotationBrief, outboxId, outboxItems, outboxSummary } from "./output"
 import { annotationSettings, annotationsAt, markNotesSent, notesPageKey, removeAnnotations } from "./store"
-import { AGENT_POLICIES, type AgentPolicy, type OutboxItem, type SendTarget } from "./types"
+import { AGENT_POLICIES, type AgentPolicy, type OutboxItem, type SendMode, type SendTarget } from "./types"
 
 type Toast = (message: ToastMessage, kind?: "info" | "error") => void
 
@@ -120,27 +121,54 @@ export function targetAgent(target: SendTarget): string | null {
 }
 
 /**
- * Where the next send goes: the chat the agent is in, a new one, or an
- * installed agent Dezzi starts.
+ * Which agent connection handles sends: the host agent's panel (`panel`), a
+ * local harness agent Dezzi starts (`agent:<id>`), or an external agent over
+ * MCP (`mcp`).
  *
- * The designer's pick when there is one, and an agent pick only while that
- * agent is installed (before the first answer about installed agents, the
- * pick is taken on trust; the server refuses an agent that is gone). Unpicked:
+ * The designer's pick when valid (a picked local agent stays selected while
+ * installed on this Mac — connected or disconnected — so the panel can offer
+ * Connect right beside it rather than jumping away). Unpicked:
  *
- *   beside a chat that can post ---------------------> Current chat
- *   an agent attached over MCP during this page load -> New chat (what a send to a waiting agent asks for)
- *   an installed agent --------------------------------> the first one
- *   none of these -------------------------------------> New chat
+ *   beside a chat that can post ---------------------> panel
+ *   a connected local harness agent -----------------> the first one
+ *   an agent attached over MCP during this page load -> mcp
+ *   inside an agent panel that cannot post ----------> panel
+ *   none of these -----------------------------------> mcp
  */
 export function sendTarget(): SendTarget {
   const picked = annotationSettings().sendTarget
-  if (picked === "current" || picked === "new") return picked
+  if (picked === "panel" && inAgentPanel()) return "panel"
+  if (picked === "mcp") return "mcp"
   const agent = typeof picked === "string" ? targetAgent(picked as SendTarget) : null
-  if (agent && (!agentsListed() || agentName(agent))) return picked as SendTarget
-  if (canSendToChat()) return "current"
-  if (mcpAgentSeen()) return "new"
+  if (agent) {
+    if (!agentsListed()) return picked as SendTarget
+    const conn = agentConnection(agent)
+    if (conn) {
+      if (conn.state === "connected" || conn.state === "off") return picked as SendTarget
+    } else if (installedAgents().some((entry) => entry.id === agent)) {
+      return picked as SendTarget
+    }
+  }
+  if (canSendToChat()) return "panel"
   const first = installedAgents()[0]
-  return first ? `agent:${first.id}` : "new"
+  if (first) return `agent:${first.id}`
+  if (mcpAgentSeen()) return "mcp"
+  if (inAgentPanel()) return "panel"
+  return "mcp"
+}
+
+/**
+ * How each send initiates: keep going in the same conversation (`current`) or
+ * start a new chat (`new`).
+ *
+ * Unpicked: inside a host agent panel the chat sits right beside the canvas,
+ * so sends stay in that chat; for a local harness agent or external MCP, each
+ * send starts a new chat.
+ */
+export function sendMode(target: SendTarget = sendTarget()): SendMode {
+  const picked = annotationSettings().sendMode
+  if (picked === "current" || picked === "new") return picked
+  return target === "panel" && canSendToChat() ? "current" : "new"
 }
 
 /** What a started agent may do, as the setting says it, read defensively. */
@@ -149,34 +177,135 @@ export function agentPolicy(): AgentPolicy {
   return AGENT_POLICIES.some((policy) => policy.id === stored) ? stored : "edits"
 }
 
-/** Who a send goes to, as the button's tooltip names it. */
+/** Storage key for the chosen workspace project of this app and agent. */
+export function agentProjectKey(agentId: string): string {
+  return `${appScope()}:${agentId}`
+}
+
+/** Active workspace project id for local agent `agentId`, or null when the harness offers none. */
+export function agentProject(agentId: string): string | null {
+  const list = agentProjects(agentId)
+  if (!list.length) return null
+  const picked = annotationSettings().agentProjects[agentProjectKey(agentId)]
+  if (picked && list.some((entry) => entry.id === picked)) return picked
+  return list.find((entry) => entry.isDefault)?.id ?? list[0].id
+}
+
+/** Choices available for one ACP config option, accounting for per-model effort variants. */
+export function optionChoicesFor(agentId: string, option: AgentConfigOption): readonly AgentConfigChoice[] {
+  if (option.variantsByModel) {
+    const modelOpt = agentOptions(agentId).find((entry) => entry.category === "model" || entry.id === "model")
+    const stored = annotationSettings().agentConfig[agentId] ?? {}
+    const activeModel =
+      modelOpt && typeof stored[modelOpt.id] === "string" && modelOpt.options?.some((c) => c.value === stored[modelOpt.id])
+        ? (stored[modelOpt.id] as string)
+        : typeof modelOpt?.currentValue === "string"
+          ? modelOpt.currentValue
+          : ""
+    return option.variantsByModel[activeModel] ?? []
+  }
+  return option.options ?? []
+}
+
+/** Effective UI value for one ACP config option of `agentId`. */
+export function agentOptionValue(agentId: string, option: AgentConfigOption): string | boolean {
+  const stored = annotationSettings().agentConfig[agentId] ?? {}
+  const picked = stored[option.id]
+  if (option.type === "boolean") {
+    return typeof picked === "boolean" ? picked : option.currentValue === true
+  }
+  const choices = optionChoicesFor(agentId, option)
+  if (option.variantsByModel) {
+    if (picked === "") return ""
+    if (typeof picked === "string" && choices.some((c) => c.value === picked)) return picked
+    if (typeof option.currentValue === "string" && choices.some((c) => c.value === option.currentValue)) return option.currentValue
+    return ""
+  }
+  if (typeof picked === "string" && choices.some((c) => c.value === picked)) return picked
+  if (typeof option.currentValue === "string" && choices.some((c) => c.value === option.currentValue)) return option.currentValue
+  return choices[0]?.value ?? ""
+}
+
+/** Active ACP config overrides to send for `agentId`, filtered to valid advertised options. */
+export function agentConfigValues(agentId: string): Record<string, string | boolean> {
+  const list = agentOptions(agentId)
+  const stored = annotationSettings().agentConfig[agentId]
+  if (!list.length || !stored) return {}
+  const out: Record<string, string | boolean> = {}
+  for (const opt of list) {
+    if (!(opt.id in stored)) continue
+    const picked = stored[opt.id]
+    if (opt.type === "boolean") {
+      if (typeof picked === "boolean") out[opt.id] = picked
+      continue
+    }
+    const choices = optionChoicesFor(agentId, opt)
+    if (opt.variantsByModel) {
+      if (picked === "" || (typeof picked === "string" && choices.some((c) => c.value === picked))) {
+        out[opt.id] = picked
+      }
+      continue
+    }
+    if (typeof picked === "string" && choices.some((c) => c.value === picked)) {
+      out[opt.id] = picked
+    }
+  }
+  return out
+}
+
+/** Who a send goes to, as tooltips and receipts name it. */
 export function targetName(target: SendTarget = sendTarget()): string {
   const agent = targetAgent(target)
-  return agent ? (agentName(agent) ?? "your agent") : "your agent"
+  if (agent) return agentConnection(agent)?.name ?? agentName(agent) ?? "your agent"
+  if (target === "panel") return hostName() ?? "your agent"
+  return "your agent"
+}
+
+/** Primary annotation CTA label, reflecting how each send initiates. */
+export function sendActionLabel(mode: SendMode = sendMode()): string {
+  return mode === "new" ? "Start new chat" : "Send to chat"
+}
+
+/** Full description for tooltips and assistive tech on the primary Send CTA. */
+export function sendTooltip(
+  count: number,
+  chord: string,
+  target: SendTarget = sendTarget(),
+  mode: SendMode = sendMode(target)
+): string {
+  const destination = target === "mcp" ? "your agent via MCP" : targetName(target)
+  const chat = mode === "new" ? "in a new chat" : "in the same chat"
+  const said = count > 0 ? `, ${count} to send` : ""
+  return `Send every note and edit to ${destination} ${chat}${said}${chord ? ` (${chord})` : ""}`
+}
+
+/** Quiet hint inside the note composer, reflecting the active send mode. */
+export function composerSendHint(chord: string, mode: SendMode = sendMode()): string {
+  return mode === "new" ? `${chord} start new chat` : `${chord} send to chat`
 }
 
 /**
  * What the designer is told when the chat did not take a send.
  *
- * A refused new chat names the other target, because an agent can refuse the
+ * A refused new chat names the other mode, because an agent can refuse the
  * one and take the other: Antigravity starts a chat only from a conversation
  * that is in a project, and posts in the current one from any.
  */
-function chatRefusal(result: Extract<ChatSend, { ok: false }>, asked: SendTarget): string {
+function chatRefusal(result: Extract<ChatSend, { ok: false }>, asked: SendMode): string {
   if (result.reason === "timeout") return "The agent didn’t answer. Check the chat for your message before you send again."
   if (result.reason === "gesture") return "The chat needs a click in this panel first. Click the canvas, then send again."
   if (asked === "new") {
-    return "The agent didn’t start a new chat, so nothing was sent. Choose Current chat under Send to, or copy the brief and paste it into the chat."
+    return "The agent didn’t start a new chat, so nothing was sent. Choose Same chat under Each send, or copy the brief and paste it into the chat."
   }
   return "The agent didn’t take the message, so nothing was sent. Copy the brief and paste it into the chat."
 }
 
 /** What the designer is told when the chat took it, by where it was asked to go and where it went. */
-function chatReceipt(asked: SendTarget, landed: SendTarget): string {
+function chatReceipt(asked: SendMode, landed: SendMode): string {
   if (landed === "new") return "Sent to a new chat."
   // An agent with no way to start a chat from its panel puts the message in
   // the one it is in, which is still a delivery and has to be called what it is.
-  return asked === "new" ? "Sent to the current chat. This agent can’t start a new one from the panel." : "Sent to the current chat."
+  return asked === "new" ? "Sent to the same chat. This agent can’t start a new one from the panel." : "Sent to the same chat."
 }
 
 /**
@@ -278,16 +407,17 @@ export function unsentCount(items: OutboxItem[] = outboxItems()): number {
 }
 
 /**
- * Is there anyone to send to? An agent that attached over MCP during this
- * page load (latched in `agent-run.ts`: one that drops off is still
- * configured, and the queue holds a send until it comes back), the agent
- * whose panel this editor is in (the send goes into its chat, or says to
- * paste it there), or an installed agent the target names, which Dezzi
- * starts itself.
+ * Is the active connection ready to receive a send?
+ *
+ * One authoritative answer read by the Agent section status mark, the Send
+ * button, the ⌘↵ command, the composer hint and Send on save, so no two
+ * surfaces can disagree about whether an agent is connected.
  */
-export function sendReachable(): boolean {
-  const agent = targetAgent(sendTarget())
-  return mcpAgentSeen() || inAgentPanel() || Boolean(agent && agentName(agent))
+export function sendReachable(target: SendTarget = sendTarget()): boolean {
+  const agent = targetAgent(target)
+  if (agent) return agentConnected(agent)
+  if (target === "panel") return inAgentPanel()
+  return mcpAgentSeen()
 }
 
 /**
@@ -489,7 +619,8 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   // Read once, at the press: the setting and the panel can both change while
   // the send is out, and a send goes where it was aimed.
   const target = sendTarget()
-  const throughChat = canSendToChat()
+  const mode = sendMode(target)
+  const throughChat = target === "panel" && canSendToChat()
   tokens += 1
   const token = tokens
   moveSend({ kind: "sending", token, itemIds })
@@ -517,7 +648,17 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
      * from the request, and there is no chat to paste into. The server's own
      * sentence is the receipt, whatever it is.
      */
-    const response = await requestAgent(apiBase, { ...request, via: "run", agentId, policy: agentPolicy() })
+    const project = agentProject(agentId)
+    const agentConfig = agentConfigValues(agentId)
+    const response = await requestAgent(apiBase, {
+      ...request,
+      via: "run",
+      agentId,
+      policy: agentPolicy(),
+      session: mode,
+      ...(project && project !== "current" ? { project } : {}),
+      ...(Object.keys(agentConfig).length ? { agentConfig } : {}),
+    })
     const started = response.ok && response.outcome === "started"
     const changeId = started ? (response.changeId ?? null) : null
     const result: HandoverResult = {
@@ -558,17 +699,17 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
      */
     const record = await recordChatSend(apiBase, request)
     if (superseded()) return { ...nothing, sent: false, stale: true }
-    const sent = await sendToChat(chatPrompt(brief, record.resolveNote), target)
+    const sent = await sendToChat(chatPrompt(brief, record.resolveNote), mode)
     const changeId = sent.ok ? record.changeId : null
     const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId, itemIds, stale: false }
     if (superseded()) return { ...result, stale: true }
     if (!sent.ok) {
-      const reason = chatRefusal(sent, target)
+      const reason = chatRefusal(sent, mode)
       toast(reason, "error")
       moveSend({ kind: "failed", reason })
       return result
     }
-    toast(chatReceipt(target, sent.target))
+    toast(chatReceipt(mode, sent.target))
     const at = new Date().toISOString()
     stampSent(words, numbers, page, at, changeId)
     moveSend({ kind: "sent", at, outcome: "delivered", changeId })
@@ -582,14 +723,14 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
    * need the click's transient activation.
    *
    * A new session opens with the session prompt, so that is what is copied
-   * and what the waiting agent forwards. A send for the current chat carries
+   * and what the waiting agent forwards. A send for the same chat carries
    * no session prompt at all: that absence is how the queue says "do it here".
    *
    * In an agent's panel that cannot post, the paste goes into the chat beside
    * it, so what is copied is what the panel would have posted there.
    */
-  const newSession = target === "new"
-  const unposted = inAgentPanel()
+  const newSession = mode === "new"
+  const unposted = target === "panel" && inAgentPanel()
   const copy = copyText(unposted ? chatPrompt(brief) : newSession ? sessionPrompt(brief) : brief)
 
   const response = await requestAgent(apiBase, newSession ? { ...request, sessionPrompt: sessionPrompt(brief) } : request)

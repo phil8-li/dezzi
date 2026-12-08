@@ -46,10 +46,10 @@ const realHome = os.homedir()
 process.env.HOME = tempHome
 
 const { createDeskServer, createOpenQueue, manifest } = await import("../desk-server.mjs")
-const { GLYPHS, isDeskTitle } = await import("../shell-page.mjs")
+const { GLYPHS, isDeskTitle, shellPage } = await import("../shell-page.mjs")
 const { APP_FEATURES, findMacChrome, profileChromeCommand } = await import("../chrome-pipe.mjs")
 const { buildPlist, LABEL, plistPath } = await import("../launch-agent.mjs")
-const { DEFAULT_DESK_PORT, DESK_LABEL, deskPlistPath, deskUrlFromHost } = await import("../../../runtime/mac-desk.mjs")
+const { DEFAULT_DESK_PORT, DESK_LABEL, deskPlistPath, deskUrlFromHost, ensureSystemPath } = await import("../../../runtime/mac-desk.mjs")
 
 let passed = 0
 let failed = 0
@@ -1537,7 +1537,7 @@ await check("a running editor with no tab gets no tab, dashed or otherwise, and 
   try {
     const doc = dom.window.document
     await sleep(30)
-    assert.deepEqual([...doc.querySelectorAll("#tabs > *")].map((node) => node.textContent.replace(/⌘\d/, "")), ["Home"])
+    assert.deepEqual([...doc.querySelectorAll("#tabs > *")].map((node) => node.textContent.replace(/⌘\d/, "")), ["New"])
     assert.ok(![...doc.querySelectorAll("iframe")].some((f) => f.src.includes("4100")), "the running editor was loaded unasked")
   } finally {
     dom.window.close()
@@ -1630,7 +1630,7 @@ await check("a tab reopens on its app's last page, over the page saved with it",
 
 /*
  * The frame says which app it shows. A Home tab that started an editor used to
- * keep the name "Home" whenever the window lacked focus or another tab was on
+ * keep the name "New" whenever the window lacked focus or another tab was on
  * the same editor, and an editor tab kept the name of the app before a switch.
  */
 await check("a tab is named by the app its frame says it shows", async () => {
@@ -1831,11 +1831,11 @@ await check("go from a Home tab: an app with a tab is selected and the Home tab 
     // the desk reaches it on: one site, so its cookies and storage are its own.
     assert.equal(d.frame("h1").src, "http://localhost:3455/")
     // studio runs too, and gets no tab until it is asked for.
-    assert.deepEqual(d.labels(), ["Home", "shop", "docs", "Home"])
+    assert.deepEqual(d.labels(), ["New", "shop", "docs", "New"])
     const before = d.srcs()
     d.say("h1", { type: "dezzi-desk:go", url: "http://localhost:4102/guide" }, "http://localhost:3455")
     assert.equal(d.selected(), "docs")
-    assert.deepEqual(d.labels(), ["shop", "docs", "Home"])
+    assert.deepEqual(d.labels(), ["shop", "docs", "New"])
     assert.deepEqual(d.srcs(), { a: before.a, b: before.b, h2: before.h2 }, "a tab was reloaded")
 
     // The old spelling of the start screen is the same sender.
@@ -1884,6 +1884,25 @@ await check("go onto a stopped editor's tab loads the page it was sent, even bef
       assert.equal(live.frame("b").src, was, "a live tab was reloaded")
     } finally {
       live.close()
+    }
+
+    // When Home sends an explicit prototype path (navigate: true), the live tab moves to it.
+    const nav = await multiDesk({
+      tabs: [tabOn("a", SHOP), tabOn("b", DOCS, { src: "http://localhost:4102/redesign/t1/" }), { id: "h1", kind: "home" }],
+      active: "h1",
+      lists: [[SHOP, DOCS]],
+      url: "http://localhost:3454/",
+    })
+    try {
+      nav.say("h1", { type: "dezzi-desk:go", url: "http://localhost:4102/redesign/t4/", navigate: true }, "http://localhost:3455")
+      assert.equal(nav.selected(), "docs")
+      assert.equal(nav.frame("b").src, "http://localhost:4102/redesign/t4/", "an explicit prototype path did not navigate the live tab")
+      assert.deepEqual(nav.labels(), ["shop", "docs"])
+      // An editor tab cannot force-navigate another editor's live tab.
+      nav.say("a", { type: "dezzi-desk:go", url: "http://localhost:4102/redesign/t8/", navigate: true }, "http://localhost:4101")
+      assert.equal(nav.frame("b").src, "http://localhost:4102/redesign/t4/", "an editor tab navigated another live editor")
+    } finally {
+      nav.close()
     }
   } finally {
     d.close()
@@ -1997,7 +2016,7 @@ await check("a tab that moved to another editor is not emptied by the next list"
     d.doc.querySelectorAll(".tab")[0].click()
     await d.poll()
     assert.notEqual(d.frame("a").src, "about:blank")
-    assert.deepEqual(d.labels(), ["Home", "docs"])
+    assert.deepEqual(d.labels(), ["New", "docs"])
   } finally {
     d.close()
   }
@@ -2088,7 +2107,7 @@ await check("saved tabs survive the move to localhost: the old page mirrors them
 
   const fresh = await multiDesk({ lists: [[{ ...SHOP, page: "/#/cart" }]], remote: copy, url: "http://localhost:3454/" })
   try {
-    assert.deepEqual(fresh.labels(), ["Home", "shop"])
+    assert.deepEqual(fresh.labels(), ["New", "shop"])
     assert.equal(fresh.selected(), "shop")
     assert.equal(fresh.frame("a").src, "http://localhost:4101/#/cart")
     assert.deepEqual(fresh.saved().tabs.map((t) => t.id), ["h1", "a"])
@@ -2103,7 +2122,7 @@ await check("saved tabs survive the move to localhost: the old page mirrors them
     assert.deepEqual(late.puts, [])
     assert.equal(late.saved(), null)
     await late.poll()
-    assert.deepEqual(late.labels(), ["Home", "shop"])
+    assert.deepEqual(late.labels(), ["New", "shop"])
     assert.ok(late.puts.every((p) => p.tabs.some((t) => t.id === "a")), "a lone Home tab replaced the desk's copy")
   } finally {
     late.close()
@@ -2413,15 +2432,15 @@ await check("a stopped editor's tab is drawn stopped while the others stay live,
     d.press({ key: "3" })
     assert.equal(d.selected(), "docs")
     d.press({ key: "1" })
-    assert.equal(d.selected(), "Home")
+    assert.equal(d.selected(), "New")
     d.press({ key: "9" })
     assert.equal(d.selected(), "docs")
     d.press({ key: "2" })
     d.press({ key: "w" })
-    assert.deepEqual(d.labels(), ["Home", "docs"])
+    assert.deepEqual(d.labels(), ["New", "docs"])
     assert.equal(d.selected(), "docs")
     d.press({ key: "t" })
-    assert.deepEqual(d.labels(), ["Home", "docs", "Home"])
+    assert.deepEqual(d.labels(), ["New", "docs", "New"])
     assert.equal(d.doc.querySelectorAll(".tab")[2].getAttribute("aria-selected"), "true")
   } finally {
     d.close()
@@ -2437,7 +2456,7 @@ await check("Open in Mac app for a second editor opens its own tab, and a tab em
   try {
     const shopSrc = d.frame("a").src
     d.hand("http://127.0.0.1:4102/guide")
-    assert.deepEqual(d.labels(), ["Home", "shop", "docs"])
+    assert.deepEqual(d.labels(), ["New", "shop", "docs"])
     assert.equal(d.selected(), "docs")
     assert.equal(d.frame("a").src, shopSrc)
 
@@ -2907,7 +2926,7 @@ await check("a revival whose editor another tab here shows selects that tab unto
     const loads = watchLoads(d, b)
     start.answer({ state: "ready", url: "http://localhost:4109/#/home" })
     await sleep(10)
-    assert.deepEqual(d.labels(), ["shop", "Home"])
+    assert.deepEqual(d.labels(), ["shop", "New"])
     assert.equal(d.doc.querySelector('.tab[aria-selected="true"]').dataset.id, "b")
     assert.equal(d.frame("b"), b, "the live tab was loaded again in a new frame")
     assert.deepEqual(loads, [], "the live tab was loaded again")
@@ -2937,8 +2956,8 @@ await check("a revival whose editor another window shows has that window show it
     await until(() => other.selected() === "shop").catch(() => {})
     assert.equal(other.selected(), "shop", "the window showing the editor was not asked to show it")
     assert.equal(other.doc.querySelector('iframe[data-id="b"]'), shown, "the other window's tab was loaded again")
-    assert.deepEqual(other.labels(), ["Home", "shop"])
-    assert.deepEqual(here.labels(), ["Home"])
+    assert.deepEqual(other.labels(), ["New", "shop"])
+    assert.deepEqual(here.labels(), ["New"])
     assert.equal(here.frames().some((src) => src.startsWith("http://localhost:4109")), false, "the editor was loaded here too")
     assert.equal(here.doc.getElementById("toast").textContent, "shop is open in another window")
   } finally {
@@ -3038,15 +3057,15 @@ await check("an answer for a tab that left the front, or was closed, loads nothi
     await sleep(10)
     assert.equal(d.frame("a"), frame, "a tab in the background was loaded")
     assert.deepEqual(loads, [], "a tab in the background was loaded")
-    assert.equal(d.selected(), "Home")
+    assert.equal(d.selected(), "New")
     assert.equal(d.booting(), false)
     d.doc.querySelector('.tab[data-id="a"]').click()
     assert.equal(start.asks.length, 2)
     d.press({ key: "w" })
-    assert.deepEqual(d.labels(), ["docs", "Home"])
+    assert.deepEqual(d.labels(), ["docs", "New"])
     start.answer({ state: "ready", url: "http://localhost:4101/" })
     await sleep(10)
-    assert.deepEqual(d.labels(), ["docs", "Home"])
+    assert.deepEqual(d.labels(), ["docs", "New"])
     assert.equal(d.booting(), false)
     assert.deepEqual(d.errors, [])
   } finally {
@@ -3150,7 +3169,7 @@ await check("a stopped tab moved in front from another window asks for its edito
     await sleep(1100)
     assert.deepEqual(start.asks, [])
     a.tab("shop").dispatchEvent(new a.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
-    const move = [...a.doc.querySelectorAll("#menu button")].find((item) => item.textContent === "Move to window with Home")
+    const move = [...a.doc.querySelectorAll("#menu button")].find((item) => item.textContent === "Move to window with New")
     move.click()
     await until(() => b.labels().includes("shop")).catch(() => {})
     assert.equal(b.selected(), "shop")
@@ -3975,46 +3994,66 @@ const accentHeard = (frame) => {
   return heard
 }
 
-await check("a color picked on Home re-colors the desk with no reload and reaches every other frame, only from a Home tab on the start screen", async () => {
+const cursorHeard = (frame) => {
+  const heard = []
+  const prev = frame.contentWindow.postMessage
+  frame.contentWindow.postMessage = (message, origin) => {
+    if (message.type === "dezzi-desk:cursor") heard.push([message.avatar, origin])
+    else if (typeof prev === "function") prev(message, origin)
+  }
+  return heard
+}
+
+await check("a color picked in an editor re-colors the desk with no reload and reaches every other frame, only from that editor's origin", async () => {
   const { avatarToneDeclarations, accentHex } = await import("../../../dist/tokens.mjs")
-  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP), { id: "h2", kind: "home" }], active: "h1", lists: [[SHOP]], url: FRESH })
+  const d = await multiDesk({ tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP), tabOn("b", DOCS)], active: "a", lists: [[SHOP, DOCS]], url: FRESH })
   try {
-    const heard = { h1: accentHeard(d.frame("h1")), a: accentHeard(d.frame("a")), h2: accentHeard(d.frame("h2")) }
+    const heard = { h1: accentHeard(d.frame("h1")), a: accentHeard(d.frame("a")), b: accentHeard(d.frame("b")) }
+    const cursor = { h1: cursorHeard(d.frame("h1")), a: cursorHeard(d.frame("a")), b: cursorHeard(d.frame("b")) }
     // A frame that loads hears the accent, as it hears the theme.
-    d.frame("h2").dispatchEvent(new d.win.Event("load"))
-    d.frame("a").dispatchEvent(new d.win.Event("load"))
-    assert.deepEqual(heard.h2, [["indigo", "http://localhost:3455"]])
-    assert.deepEqual(heard.a, [["indigo", "http://localhost:4101"]])
+    d.frame("h1").dispatchEvent(new d.win.Event("load"))
+    d.frame("b").dispatchEvent(new d.win.Event("load"))
+    assert.deepEqual(heard.h1, [["indigo", "http://localhost:3455"]])
+    assert.deepEqual(heard.b, [["indigo", "http://localhost:4102"]])
     const root = d.doc.documentElement
     const pick = (id, accent, origin) => d.say(id, { type: "dezzi-desk:accent", accent }, origin)
-    // Not from an editor's frame, another origin in a Home tab, or an id the list does not know.
-    pick("a", "red", "http://localhost:4101")
-    pick("h1", "red", "http://localhost:9999")
-    pick("h1", "chartreuse", "http://localhost:3455")
-    pick("h1", "hasOwnProperty", "http://localhost:3455")
-    pick(null, "red", "http://localhost:3455")
-    assert.equal(root.hasAttribute("data-de-accent"), false)
-    assert.equal(heard.a.length, 1)
-
+    // Not from Home, another origin in an editor tab, or an id the list does not know.
     pick("h1", "red", "http://localhost:3455")
+    pick("a", "red", "http://localhost:9999")
+    pick("a", "chartreuse", "http://localhost:4101")
+    pick("a", "hasOwnProperty", "http://localhost:4101")
+    pick(null, "red", "http://localhost:4101")
+    assert.equal(root.hasAttribute("data-de-accent"), false)
+    assert.equal(heard.b.length, 1)
+
+    pick("a", "red", "http://localhost:4101")
     assert.equal(root.getAttribute("data-de-accent"), "red")
     for (const part of avatarToneDeclarations(accentHex("red")).split(";")) {
       const [name, value] = part.split(":")
       assert.equal(root.style.getPropertyValue(name), value, name)
     }
-    assert.deepEqual(heard.a.at(-1), ["red", "http://localhost:4101"])
-    assert.deepEqual(heard.h2.at(-1), ["red", "http://localhost:3455"])
-    assert.deepEqual(heard.h1, [], "the accent went back to the Home that sent it")
+    assert.deepEqual(heard.b.at(-1), ["red", "http://localhost:4102"])
+    assert.deepEqual(heard.h1.at(-1), ["red", "http://localhost:3455"])
+    assert.deepEqual(heard.a, [], "the accent went back to the editor that sent it")
     // The same pick again tells nobody anything.
-    pick("h1", "red", "http://localhost:3455")
-    assert.equal(heard.a.length, 2)
+    pick("a", "red", "http://localhost:4101")
+    assert.equal(heard.b.length, 2)
     // The default takes the attribute away.
-    pick("h2", "indigo", "http://localhost:3455")
+    pick("b", "indigo", "http://localhost:4102")
     assert.equal(root.hasAttribute("data-de-accent"), false)
     assert.equal(root.style.getPropertyValue("--de-av-k400"), accentHex("indigo"))
-    assert.deepEqual(heard.h1, [["indigo", "http://localhost:3455"]])
-    assert.deepEqual(heard.a.at(-1), ["indigo", "http://localhost:4101"])
-    assert.equal(heard.h2.at(-1)[0], "red", "the accent went back to the Home that sent it")
+    assert.deepEqual(heard.a, [["indigo", "http://localhost:4101"]])
+    assert.deepEqual(heard.h1.at(-1), ["indigo", "http://localhost:3455"])
+    assert.equal(heard.b.at(-1)[0], "red", "the accent went back to the editor that sent it")
+
+    // Avatar cursor toggles relay between editor frames (never Home, never echoed, rejected from Home/wrong origin).
+    d.say("h1", { type: "dezzi-desk:cursor", avatar: false }, "http://localhost:3455")
+    d.say("a", { type: "dezzi-desk:cursor", avatar: false }, "http://localhost:9999")
+    assert.deepEqual(cursor.b, [])
+    d.say("a", { type: "dezzi-desk:cursor", avatar: false }, "http://localhost:4101")
+    assert.deepEqual(cursor.b, [[false, "http://localhost:4102"]])
+    assert.deepEqual(cursor.a, [], "cursor toggle echoed back to sender")
+    assert.deepEqual(cursor.h1, [], "Home was sent a cursor toggle")
     assert.deepEqual(d.errors, [])
   } finally {
     d.close()
@@ -4221,19 +4260,19 @@ await check("a dragged tab swaps with a neighbour once it covers half of it, doe
     // Tabs here are 100px wide, 102px apart. shop moves 60px right: past half
     // of docs, though its middle (190) is still short of docs' middle (232).
     a.drag("shop", [[130, 19], [140, 20], [190, 19]])
-    assert.deepEqual(a.labels(), ["docs", "shop", "Home"], "docs did not step aside once shop covered half of it")
+    assert.deepEqual(a.labels(), ["docs", "shop", "New"], "docs did not step aside once shop covered half of it")
     assert.equal(a.selected(), "shop", "the dragged tab is the one showing")
     assert.deepEqual(JSON.parse(app.desk.storage.get("dezzi.desk.tabs.v1")).tabs.map((t) => t.id), ["b", "a", "h1"])
     // Back over half of docs, then 4px the other way, inside the threshold:
     // the tab keeps its new slot.
     a.drag("shop", [[232, 19], [200, 19], [180, 19], [184, 19]])
-    assert.deepEqual(a.labels(), ["shop", "docs", "Home"], "the tab jittered back across the boundary")
+    assert.deepEqual(a.labels(), ["shop", "docs", "New"], "the tab jittered back across the boundary")
     // Most of the way over Home: the last slot.
     a.drag("shop", [[130, 19], [200, 19], [300, 19]])
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"])
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"])
     // A press that never moves.
-    a.drag("Home", [[232, 19]])
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"])
+    a.drag("New", [[232, 19]])
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"])
     // Escape puts a dragged tab back.
     const el = a.tab("docs")
     const fire = (type, x) => el.dispatchEvent(new a.win.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: 19 }))
@@ -4241,7 +4280,7 @@ await check("a dragged tab swaps with a neighbour once it covers half of it, doe
     fire("pointermove", 400)
     a.win.dispatchEvent(new a.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
     fire("pointerup", 400)
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"])
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"])
   } finally {
     app.closeAll()
   }
@@ -4358,7 +4397,7 @@ await check("a tab that leaves the list mid-drag is not dropped back, and takes 
     new a.win.BroadcastChannel("dezzi-desk").postMessage({ t: "claimed", url: SHOP.url, from: "wother" })
     await sleep(20)
     fire("pointerup", 200)
-    assert.deepEqual(a.labels(), ["docs", "Home"], "the drop brought the claimed tab back, or took another out")
+    assert.deepEqual(a.labels(), ["docs", "New"], "the drop brought the claimed tab back, or took another out")
   } finally {
     app.closeAll()
   }
@@ -4371,13 +4410,13 @@ await check("⌘⇧← and ⌘⇧→ move the focused tab, so a tab moves withou
     const key = (label, k) =>
       a.tab(label).dispatchEvent(new a.win.KeyboardEvent("keydown", { key: k, metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
     key("shop", "ArrowRight")
-    assert.deepEqual(a.labels(), ["docs", "shop", "Home"])
+    assert.deepEqual(a.labels(), ["docs", "shop", "New"])
     key("shop", "ArrowRight")
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"])
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"])
     key("shop", "ArrowRight")
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"], "the last tab wrapped around")
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"], "the last tab wrapped around")
     key("docs", "ArrowLeft")
-    assert.deepEqual(a.labels(), ["docs", "Home", "shop"])
+    assert.deepEqual(a.labels(), ["docs", "New", "shop"])
   } finally {
     app.closeAll()
   }
@@ -4389,7 +4428,7 @@ await check("a tab pulled out of the strip opens in a new window where it is let
     const a = await app.open({ tabs: { tabs: [tabOn("a", SHOP), tabOn("b", DOCS, { src: "http://localhost:4102/guide" }), { id: "h1", kind: "home" }], active: "a" } })
     assert.ok(a.frames().includes("http://localhost:4102/guide"))
     a.drag("docs", [[232, 19], [235, 60], [240, 400]])
-    assert.deepEqual(a.labels(), ["shop", "Home"])
+    assert.deepEqual(a.labels(), ["shop", "New"])
     assert.ok(!a.frames().includes("http://localhost:4102/guide"), "the old window kept its frame, and with it the editor's socket")
     assert.equal(a.popups.length, 1)
     const { href, features } = a.popups[0]
@@ -4431,7 +4470,7 @@ await check("a tab let go over another window's strip moves into it there, and a
     await until(() => b.doc.querySelector(".tab.incoming")).catch(() => {})
     assert.ok(b.doc.querySelector(".tab.incoming"), "the other window shows no slot where the tab will land")
     assert.equal(b.doc.querySelector(".tab.incoming .label").textContent, "docs")
-    assert.equal(a.doc.querySelector(".tab-ghost .hint").textContent, "Move to window with Home and 1 other tab")
+    assert.equal(a.doc.querySelector(".tab-ghost .hint").textContent, "Move to window with New and 1 other tab")
     fire("pointerup", 1250, 19)
     await until(() => a.labels().length === 1).catch(() => {})
     assert.equal(b.doc.querySelector(".tab.incoming"), null)
@@ -4510,7 +4549,7 @@ await check("a window's only tab drags the whole window, which hangs below anoth
     assert.ok(main.doc.querySelector(".tab.incoming"), "a window that cannot move could not reach the main strip")
     go("pointerup", 200, 20)
     await until(() => stuck.closed()).catch(() => {})
-    assert.deepEqual(main.labels(), ["shop", "Home"])
+    assert.deepEqual(main.labels(), ["shop", "New"])
     // Found in the real app: the desk reopened a window exactly on top of the
     // main one, where it could not move, and its tab could not reach the
     // strip underneath. The strip under the pointer counts, below the window too.
@@ -4525,7 +4564,7 @@ await check("a window's only tab drags the whole window, which hangs below anoth
     assert.match(over.doc.querySelector(".tab-ghost .hint")?.textContent ?? "", /^Move to window with /)
     press("pointerup", 320)
     await until(() => over.closed()).catch(() => {})
-    assert.deepEqual(main.labels(), ["shop", "Home", "docs"])
+    assert.deepEqual(main.labels(), ["shop", "New", "docs"])
   } finally {
     again.closeAll()
   }
@@ -4543,18 +4582,18 @@ await check("a tab's menu moves it to a new window or into another window", asyn
     }
     const pick = (items, label) => items.find((i) => i.textContent === label)
     let items = menu("docs")
-    assert.deepEqual(items.map((i) => i.textContent), ["Copy address", "Rename app…", "Archive app", "Move to new window", "Move to window with Home", "Close tab"])
-    pick(items, "Move to window with Home").click()
+    assert.deepEqual(items.map((i) => i.textContent), ["Copy address", "Rename app…", "Archive app", "Move to new window", "Move to window with New", "Close tab"])
+    pick(items, "Move to window with New").click()
     await until(() => a.labels().length === 2).catch(() => {})
-    assert.deepEqual(a.labels(), ["shop", "Home"])
-    assert.deepEqual(b.labels(), ["Home", "docs"])
+    assert.deepEqual(a.labels(), ["shop", "New"])
+    assert.deepEqual(b.labels(), ["New", "docs"])
     assert.ok(a.doc.getElementById("menu").hidden)
     pick(menu("shop"), "Move to new window").click()
-    assert.deepEqual(a.labels(), ["Home"])
+    assert.deepEqual(a.labels(), ["New"])
     assert.equal(a.popups.length, 1)
     assert.match(a.popups[0].features, /^popup,left=40,top=40,/, "a moved tab opens beside the window")
     // A window's only tab cannot leave by its menu for a new window, or be closed.
-    items = menu("Home")
+    items = menu("New")
     assert.equal(pick(items, "Move to new window").disabled, true)
     assert.equal(items.at(-1).disabled, true)
   } finally {
@@ -4600,7 +4639,7 @@ await check("a tab's menu copies the address of the page it shows, on its app's 
     assert.equal(toast(), "Copied http://localhost:3041/p/page/index.html?tune#films")
     assert.ok(a.doc.getElementById("menu").hidden, "the menu stayed open after the copy")
     assert.equal(await copy("old"), "http://localhost:5199/settings?tab=2")
-    assert.equal(await copy("Home"), "http://localhost:3455/")
+    assert.equal(await copy("New"), "http://localhost:3455/")
     // An app the desk cannot name has no address to copy; the item keeps its place.
     const docs = menu("docs")
     assert.deepEqual(docs.slice(0, 2).map((i) => [i.textContent, i.disabled]), [["Copy address", true], ["Rename app…", false]])
@@ -4631,7 +4670,7 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     field().value = "  Checkout  "
     key(field(), "Enter")
     assert.equal(field(), null)
-    assert.deepEqual(a.labels(), ["Checkout", "docs", "shop", "Home"])
+    assert.deepEqual(a.labels(), ["Checkout", "docs", "shop", "New"])
     assert.equal(a.doc.title, "Checkout — Dezzi")
     assert.deepEqual(app.desk.names, { "/p/shop|3041": "Checkout" }, "the name is the app's, kept by the desk")
     // The strip is rebuilt on every poll; a name being typed survives it.
@@ -4640,19 +4679,19 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     await sleep(2200)
     assert.equal(field()?.value, "Guide")
     key(field(), "Escape")
-    assert.deepEqual(a.labels(), ["Checkout", "docs", "shop", "Home"], "Escape saved the name")
+    assert.deepEqual(a.labels(), ["Checkout", "docs", "shop", "New"], "Escape saved the name")
     // Home has no name to change.
-    a.tab("Home").dispatchEvent(new a.win.MouseEvent("dblclick", { bubbles: true }))
+    a.tab("New").dispatchEvent(new a.win.MouseEvent("dblclick", { bubbles: true }))
     assert.equal(field(), null)
     const menu = (label) => {
       a.tab(label).dispatchEvent(new a.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
       return [...a.doc.querySelectorAll("#menu button")]
     }
-    assert.deepEqual(menu("Home").slice(0, 2).map((i) => i.textContent), ["Copy address", "Move to new window"])
+    assert.deepEqual(menu("New").slice(0, 2).map((i) => i.textContent), ["Copy address", "Move to new window"])
     let items = menu("Checkout")
     assert.deepEqual(items.slice(0, 3).map((i) => i.textContent), ["Copy address", "Rename app…", "Use folder name"])
     items[2].click()
-    assert.deepEqual(a.labels(), ["shop", "docs", "shop", "Home"])
+    assert.deepEqual(a.labels(), ["shop", "docs", "shop", "New"])
     assert.deepEqual(app.desk.names, {})
     // An empty name is the folder's name too.
     menu("shop")[1].click()
@@ -4661,7 +4700,7 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     key(a.tab("Cart"), "F2")
     field().value = ""
     key(field(), "Enter")
-    assert.deepEqual(a.labels(), ["shop", "docs", "shop", "Home"])
+    assert.deepEqual(a.labels(), ["shop", "docs", "shop", "New"])
     menu("shop")[1].click()
     field().value = "Cart"
     key(field(), "Enter")
@@ -4669,9 +4708,9 @@ await check("a tab renamed by a double-click, F2 or its menu keeps the name for 
     app.desk.storage.delete("dezzi.desk.tabs.v1.names")
     const b = await app.open({ url: "http://localhost:3454/?window=wother", at: { x: 1100, y: 0 } })
     await sleep(1100)
-    menu("Cart").find((i) => i.textContent === "Move to window with Home").click()
+    menu("Cart").find((i) => i.textContent === "Move to window with New").click()
     await until(() => b.labels().includes("Cart"))
-    assert.deepEqual(b.labels(), ["Home", "Cart"])
+    assert.deepEqual(b.labels(), ["New", "Cart"])
   } finally {
     app.closeAll()
   }
@@ -4708,7 +4747,7 @@ await check("a window opened while the app is up is a new window with a Home tab
     const fresh = await app.open()
     assert.equal(main.id(), "main")
     assert.match(fresh.id(), /^w[a-z0-9]+$/)
-    assert.deepEqual(fresh.labels(), ["Home"])
+    assert.deepEqual(fresh.labels(), ["New"])
     assert.ok(!fresh.frames().some((src) => src.includes("4101")), "the new window took the main window's editor")
     assert.deepEqual(main.labels(), ["shop"])
   } finally {
@@ -4830,8 +4869,18 @@ await check("a window asked for an editor another window shows leaves its tabs a
       })
     )
     await until(() => c.selected() === "docs").catch(() => {})
-    assert.deepEqual(a.labels(), ["Home"])
+    assert.deepEqual(a.labels(), ["New"])
     assert.equal(c.selected(), "docs")
+    // When Home sends an explicit prototype path (navigate: true), the other window navigates its tab too.
+    a.win.dispatchEvent(
+      new a.win.MessageEvent("message", {
+        data: { type: "dezzi-desk:go", url: "http://localhost:4102/redesign/t4/", navigate: true },
+        origin: "http://localhost:3455",
+        source: a.doc.querySelector('iframe[data-id="h1"]').contentWindow,
+      })
+    )
+    await until(() => c.doc.querySelector('iframe[data-id="b"]')?.src === "http://localhost:4102/redesign/t4/").catch(() => {})
+    assert.equal(c.doc.querySelector('iframe[data-id="b"]')?.src, "http://localhost:4102/redesign/t4/")
   } finally {
     app.closeAll()
   }
@@ -4847,22 +4896,26 @@ await check("an accent picked in one window reaches the other windows and their 
     const frameIn = (w, id) => w.doc.querySelector(`iframe[data-id="${id}"]`)
     const aHome = accentHeard(frameIn(a, "h1")), aEditor = accentHeard(frameIn(a, "a"))
     const bHome = accentHeard(frameIn(b, "h2")), bEditor = accentHeard(frameIn(b, "b"))
-    // What b says on the channel about the accent: nothing, it only listens.
+    const bCursor = cursorHeard(frameIn(b, "b"))
+    // What b says on the channel about the accent or cursor: nothing, it only listens.
     const echoed = []
     const send = b.win.BroadcastChannel.prototype.postMessage
     b.win.BroadcastChannel.prototype.postMessage = function (data) {
-      if (data && data.t === "accent") echoed.push(data)
+      if (data && (data.t === "accent" || data.t === "cursor")) echoed.push(data)
       return send.call(this, data)
     }
-    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:accent", accent: "teal" }, origin: "http://localhost:3455", source: frameIn(a, "h1").contentWindow }))
+    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:accent", accent: "teal" }, origin: "http://localhost:4101", source: frameIn(a, "a").contentWindow }))
     assert.equal(a.doc.documentElement.getAttribute("data-de-accent"), "teal")
     await until(() => b.doc.documentElement.getAttribute("data-de-accent") === "teal")
     await sleep(50)
-    assert.deepEqual(aEditor, [["teal", "http://localhost:4101"]])
-    assert.deepEqual(aHome, [])
+    assert.deepEqual(aHome, [["teal", "http://localhost:3455"]])
+    assert.deepEqual(aEditor, [])
     assert.deepEqual(bHome, [["teal", "http://localhost:3455"]])
     assert.deepEqual(bEditor, [["teal", "http://localhost:4102"]])
-    assert.deepEqual(echoed, [], "the other window sent the accent back")
+    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:cursor", avatar: false }, origin: "http://localhost:4101", source: frameIn(a, "a").contentWindow }))
+    await until(() => bCursor.length === 1)
+    assert.deepEqual(bCursor, [[false, "http://localhost:4102"]])
+    assert.deepEqual(echoed, [], "the other window sent the accent or cursor back")
   } finally {
     app.closeAll()
   }
@@ -4921,7 +4974,7 @@ await check("archive and restore from the desk reach the start screen under its 
     ])
     const unknown = await post("/api/apps/archive", { key: "/p/gone|5173" })
     assert.equal(unknown.status, 404)
-    assert.deepEqual(unknown.json, { error: "Home has no record of this app." })
+    assert.deepEqual(unknown.json, { error: "The start screen has no record of this app." })
     assert.equal((await post("/api/apps/archive", { key: "shop" })).status, 400)
     for (const route of ["/api/apps/archive", "/api/apps/restore"]) {
       assert.equal((await post(route, { key: `${folder}|5173` }, { origin: "http://127.0.0.1:3466" })).status, 403, `${route} took an editor's ask`)
@@ -4958,7 +5011,7 @@ await check("an archive Home answers slowly still reaches the tab, and one it ne
   try {
     const answer = await request(hung.desk.port, { method: "POST", pathname: "/api/apps/archive", body: JSON.stringify({ key: `${real}|5173` }) })
     assert.equal(answer.status, 504)
-    assert.deepEqual(answer.json, { error: "Home did not answer in time.", unknown: true })
+    assert.deepEqual(answer.json, { error: "The start screen did not answer in time.", unknown: true })
   } finally {
     await hung.close()
   }
@@ -4969,7 +5022,7 @@ await check("an archive Home answers slowly still reaches the tab, and one it ne
   try {
     const answer = await request(gone.desk.port, { method: "POST", pathname: "/api/apps/archive", body: JSON.stringify({ key: `${real}|5173` }) })
     assert.equal(answer.status, 503, `a broken connection was answered ${answer.status}: ${JSON.stringify(answer.json)}`)
-    assert.deepEqual(answer.json, { error: "Home is not answering yet. Try again in a moment." })
+    assert.deepEqual(answer.json, { error: "The start screen is not answering yet. Try again in a moment." })
   } finally {
     await gone.close()
   }
@@ -5001,7 +5054,7 @@ await check("the desk lists archived apps from the record, under the spellings i
     assert.deepEqual(list.json, { archived: [`${real}|5173`, `${folder}|5173`], spellings: { [`${real}|5173`]: [`${folder}|5173`] } })
     const down = await request(lone.port, { method: "POST", pathname: "/api/apps/archive", body: JSON.stringify({ key: "/p/live|3000" }) })
     assert.equal(down.status, 503)
-    assert.deepEqual(down.json, { error: "Home is not answering yet. Try again in a moment." })
+    assert.deepEqual(down.json, { error: "The start screen is not answering yet. Try again in a moment." })
   } finally {
     await lone.close()
     fs.rmSync(prototypesPath(), { force: true })
@@ -5052,11 +5105,11 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     items[3].click()
     await until(() => a.labels().length === 2)
     assert.deepEqual(archive.asks, [["/api/apps/archive", { key: SHOP_APP }]])
-    assert.deepEqual(a.labels(), ["docs", "Home"])
+    assert.deepEqual(a.labels(), ["docs", "New"])
     assert.equal(appsTold().length, 1, "Home was not told of the archive")
     assert.match(appsTold()[0][1], /^http:\/\/(localhost|127\.0\.0\.1):\d+$/)
-    await until(() => b.labels()[0] === "Home")
-    assert.deepEqual(b.labels(), ["Home"], "the other window kept the archived app's tab")
+    await until(() => b.labels()[0] === "New")
+    assert.deepEqual(b.labels(), ["New"], "the other window kept the archived app's tab")
     const toast = a.doc.getElementById("toast"), undo = a.doc.getElementById("toastAction")
     assert.equal(toast.hidden, false)
     assert.equal(a.doc.getElementById("toastText").textContent, "Archived Checkout.")
@@ -5072,7 +5125,7 @@ await check("Archive app in a tab's menu closes every tab of the app in every wi
     await until(() => a.labels().length === 3)
     assert.deepEqual(archive.asks[1], ["/api/apps/restore", { key: SHOP_APP }], "an editor the archive did not stop needs no reopen")
     assert.equal(appsTold().length, 2, "Home was not told of the Undo")
-    assert.deepEqual(a.labels(), ["Checkout", "docs", "Home"])
+    assert.deepEqual(a.labels(), ["Checkout", "docs", "New"])
     assert.equal(a.selected(), "Checkout")
     assert.ok(a.frames().includes("http://localhost:4101/#/cart"), "the tab came back on another page")
     assert.equal(toast.hidden, true)
@@ -5277,13 +5330,13 @@ await check("a hold for Home's Undo never outlives it: plain desk toasts show af
 // may have done it; the tab said "Could not archive" for an archive Home then
 // listed. It says what it knows, and the next list settles the tab.
 await check("an archive Home did not answer in time says so, not that it failed", async () => {
-  const archive = archiveRoutes({ archive: () => [504, { error: "Home did not answer in time.", unknown: true }] })
+  const archive = archiveRoutes({ archive: () => [504, { error: "The start screen did not answer in time.", unknown: true }] })
   const d = await multiDesk({ tabs: [tabOn("a", SHOP, { app: SHOP_APP }), tabOn("b", DOCS)], active: "a", lists: [[SHOP, DOCS]], url: "http://localhost:3454/", routes: archive.route })
   try {
     d.doc.querySelector('.tab[data-id="a"]').dispatchEvent(new d.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 30 }))
     ;[...d.doc.querySelectorAll("#menu button")].find((i) => i.textContent === "Archive app").click()
     await until(() => !d.doc.getElementById("toast").hidden)
-    assert.equal(d.doc.getElementById("toastText").textContent, "Home did not answer in time. Check Home to see whether shop is archived.")
+    assert.equal(d.doc.getElementById("toastText").textContent, "The start screen did not answer in time. Check the New tab to see whether shop is archived.")
     assert.deepEqual(d.labels(), ["shop", "docs"], "a tab closed on an archive nobody confirmed")
   } finally {
     d.close()
@@ -5663,7 +5716,7 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
     const homeHeard = []
     d.frame("h1").contentWindow.postMessage = (message) => homeHeard.push(message.type)
     d.say("h1", rename({ app: SHOP_APP, name: "Checkout", folder: "shop" }), "http://localhost:3455")
-    assert.deepEqual(d.labels(), ["Home", "Checkout"])
+    assert.deepEqual(d.labels(), ["New", "Checkout"])
     await until(() => puts.length === 1)
     assert.deepEqual(puts, [{ app: SHOP_APP, name: "Checkout" }])
     // Home reads names from the server, so it is told once the desk has the name.
@@ -5672,7 +5725,7 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
     d.say("a", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:4101")
     d.say("h1", rename({ app: SHOP_APP, name: "Cart", folder: "shop" }), "http://localhost:9999")
     await sleep(20)
-    assert.deepEqual(d.labels(), ["Home", "Checkout"])
+    assert.deepEqual(d.labels(), ["New", "Checkout"])
     // An app with no tab here is named all the same, and its folder's name is no name.
     d.say("h1", rename({ app: "/p/other|3001", name: "Other", folder: "other" }), "http://localhost:3455")
     d.say("h1", rename({ app: SHOP_APP, name: "shop", folder: "shop" }), "http://localhost:3455")
@@ -5680,7 +5733,35 @@ await check("Rename app… on Home renames the app as a tab's rename does, only 
     await d.poll()
     await until(() => puts.length === 3)
     assert.deepEqual(puts.slice(1), [{ app: "/p/other|3001", name: "Other" }, { app: SHOP_APP, name: "" }])
-    assert.deepEqual(d.labels(), ["Home", "shop"])
+    assert.deepEqual(d.labels(), ["New", "shop"])
+  } finally {
+    d.close()
+  }
+})
+
+await check("Home refreshes its running apps when the Mac window regains focus or when switching back to Home", async () => {
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { app: SHOP_APP })],
+    active: "h1",
+    lists: [[SHOP]],
+    url: "http://localhost:3454/",
+  })
+  try {
+    const homeHeard = []
+    d.frame("h1").contentWindow.postMessage = (message) => homeHeard.push(JSON.parse(JSON.stringify(message)))
+    // Focus while an editor tab is in front does not nudge Home.
+    d.doc.querySelector('.tab[data-id="a"]').click()
+    d.win.dispatchEvent(new d.win.Event("focus"))
+    assert.equal(homeHeard.filter((m) => m.type === "dezzi-desk:apps").length, 0)
+    // Switching back to Home nudges it to refresh running apps.
+    d.doc.querySelector('.tab[data-id="h1"]').click()
+    assert.deepEqual(
+      homeHeard.filter((m) => m.type === "dezzi-desk:apps"),
+      [{ type: "dezzi-desk:apps", force: false }]
+    )
+    // Regaining window focus while Home is in front nudges it again.
+    d.win.dispatchEvent(new d.win.Event("focus"))
+    assert.equal(homeHeard.filter((m) => m.type === "dezzi-desk:apps").length, 2)
   } finally {
     d.close()
   }
@@ -5706,16 +5787,34 @@ await check("an update on offer shows in the title bar, and opens Home", async (
     assert.equal(button.hidden, false)
     assert.equal(button.textContent, "Update available")
     button.click()
-    assert.equal(d.selected(), "Home", "the button opens a Home tab, where the update is")
-    assert.deepEqual(d.labels(), ["shop", "Home"])
+    assert.equal(d.selected(), "New", "the button opens a Home tab, where the update is")
+    assert.deepEqual(d.labels(), ["shop", "New"])
     update = { state: "updating", step: "Installing dependencies" }
     await d.poll()
     assert.equal(button.textContent, "Updating…")
     button.click()
-    assert.deepEqual(d.labels(), ["shop", "Home"], "an open Home tab is reused")
+    assert.deepEqual(d.labels(), ["shop", "New"], "an open Home tab is reused")
     update = { state: "current" }
     await d.poll()
     assert.equal(button.hidden, true)
+  } finally {
+    d.close()
+  }
+})
+
+await check("the New tab uses balanced no-close inner padding and the grid_view glyph", async () => {
+  const html = shellPage({ repoRoot: path.resolve(MAC, "..", ".."), version: "dev" })
+  assert.match(html, /\.tab\.no-close\s*\{\s*padding-inline:\s*calc\(var\(--ext\)\s*\+\s*10px\)\s+calc\(var\(--ext\)\s*\+\s*10px\);/)
+  assert.ok(html.includes(GLYPHS.grid_view), "the New tab does not draw the grid_view glyph")
+  const d = await multiDesk({ tabs: [{ id: "h", kind: "home" }, tabOn("a", SHOP)], active: "h", lists: [[SHOP]] })
+  try {
+    const newTab = d.doc.querySelector('.tab[data-id="h"]')
+    const appTab = d.doc.querySelector('.tab[data-id="a"]')
+    assert.equal(newTab.querySelector(".label").textContent, "New")
+    assert.equal(newTab.classList.contains("no-close"), true)
+    assert.equal(newTab.querySelector(".close"), null)
+    assert.equal(appTab.classList.contains("no-close"), false)
+    assert.ok(appTab.querySelector(".close"))
   } finally {
     d.close()
   }
@@ -5779,7 +5878,15 @@ await check("plist has the label, absolute program, env, logs and keep-alive pol
   assert.match(xml, /<key>Label<\/key>\s*<string>dev\.dezzi\.desk<\/string>/)
   assert.match(xml, /<key>ProgramArguments<\/key>\s*<array>\s*<string>\/opt\/homebrew\/bin\/node<\/string>\s*<string>\/Users\/me\/dezzi\/desktop\/mac\/desk-server\.mjs<\/string>\s*<\/array>/)
   assert.match(xml, /<key>WorkingDirectory<\/key>\s*<string>\/Users\/me\/dezzi<\/string>/)
-  assert.match(xml, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/)
+  assert.match(xml, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/)
+  const complete = buildPlist({
+    ...plistInput,
+    env: { PATH: "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/Users/me", LANG: "en_US.UTF-8" },
+  })
+  assert.match(complete, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/)
+  assert.equal(ensureSystemPath(undefined, { platform: "darwin" }), "/usr/bin:/bin:/usr/sbin:/sbin")
+  assert.equal(ensureSystemPath("/opt/homebrew/bin:/usr/bin:/bin", { platform: "darwin" }), "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+  assert.equal(ensureSystemPath("C:\\Windows\\System32", { platform: "win32" }), "C:\\Windows\\System32")
   assert.match(xml, /<key>HOME<\/key>\s*<string>\/Users\/me<\/string>/)
   assert.match(xml, /<key>LANG<\/key>/)
   assert.match(xml, /<key>StandardOutPath<\/key>\s*<string>\/Users\/me\/Library\/Logs\/Dezzi\/desk\.log<\/string>/)

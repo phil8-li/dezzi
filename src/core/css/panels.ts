@@ -400,15 +400,15 @@ html.dezzi-chrome-hidden .de-separator {
      column of its own: the body below pads to 8, so every section title sat two
      pixels right of the rows it heads and the left edge of the panel read as
      bent. One step, both sides. */
-  padding: 0 ${t.space.sm}px;
+  padding: 0 ${t.space.md}px;
   color: ${t.color.text};
   font-size: ${t.type.body}; font-weight: ${t.type.weightSection};
 }
 /* The bottom step is the heavier one on purpose: the header carries the air
-   above the first row, and the 12 below the last one is the whole rest between
+   above the first row, and 16 below the last one is the clean rest between
    this section's rows and the next section's hairline. */
 .de-section-body {
-  padding: ${t.space["2xs"]}px ${t.space.sm}px ${t.space.md}px;
+  padding: ${t.space.xs}px ${t.space.md}px ${t.space.lg}px;
   display: flex; flex-direction: column; gap: ${t.space.sm}px;
 }
 /* An author \`display\` beats the UA [hidden] rule, so restate it. This is the
@@ -1847,7 +1847,7 @@ html.dezzi-chrome-hidden .de-separator {
  */
 .de-select-shell { position: relative; display: block; min-width: 0; }
 /* Room for the mark, so a long option never runs under it. */
-.de-select-shell > .de-select { padding-right: ${t.space.xl}px; }
+.de-select-shell > .de-select { padding-right: ${t.space.xl}px; overflow: hidden; text-overflow: ellipsis; }
 .de-select-caret {
   position: absolute; top: 50%; right: ${t.space["2xs"]}px;
   transform: translateY(-50%);

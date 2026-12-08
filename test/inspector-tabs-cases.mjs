@@ -225,7 +225,7 @@ console.log("\nInspector tab host")
 await check("three tabs, named for the three things you can be looking at", () => {
   assert.deepEqual(
     tabs().map((node) => node.textContent.trim()),
-    ["Design", "Changes", "Design system"]
+    ["Design", "Actions", "Design system"]
   )
   // The ids too, because they are not decoration: the toolbar's pending
   // indicator writes that same string into the store, and the keyboard layer
@@ -338,14 +338,14 @@ await check("the strip and the store agree, in both directions", () => {
 
   // The other way: an external write moves the strip.
   context.setState({ inspectorTab: "annotations" })
-  assert.equal(tabNamed("Changes").getAttribute("aria-selected"), "true")
-  assert.equal(paneFor("Changes").hidden, false)
+  assert.equal(tabNamed("Actions").getAttribute("aria-selected"), "true")
+  assert.equal(paneFor("Actions").hidden, false)
   assert.equal(paneFor("Design system").hidden, true)
 
   // And a write naming the tab already showing is not a switch at all, which is
   // the case that would spin if either guard were dropped.
   context.setState({ inspectorTab: "annotations" })
-  assert.equal(tabNamed("Changes").getAttribute("aria-selected"), "true")
+  assert.equal(tabNamed("Actions").getAttribute("aria-selected"), "true")
 
   click(tabNamed("Design"))
   assert.equal(context.getState().inspectorTab, "design")
@@ -361,28 +361,28 @@ await check("an id that names no tab shows Design rather than an empty panel", (
   context.setState({ inspectorTab: "prototype" })
   assert.equal(tabNamed("Design").getAttribute("aria-selected"), "true")
   assert.equal(paneFor("Design").hidden, false, "every pane was hidden")
-  assert.equal(paneFor("Changes").hidden, true)
+  assert.equal(paneFor("Actions").hidden, true)
   context.setState({ inspectorTab: "design" })
 })
 
 await check("a click on the tab already showing re-reads it and writes nothing", () => {
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
   let writes = 0
   const stop = context.subscribe((next, previous) => {
     if (next.inspectorTab !== previous.inspectorTab) writes += 1
   })
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
   stop()
   assert.equal(writes, 0)
-  assert.equal(paneFor("Changes").hidden, false)
+  assert.equal(paneFor("Actions").hidden, false)
   click(tabNamed("Design"))
 })
 
 // ── The outbox, and the copy button in its new home ────────────────────────
 
-console.log("\nThe Changes tab")
+console.log("\nThe Actions tab")
 
-const notesPane = () => paneFor("Changes")
+const notesPane = () => paneFor("Actions")
 /**
  * The OUTBOX's Copy, scoped to the button row rather than swept off the pane.
  *
@@ -450,7 +450,7 @@ await check("the copy button lives in the panel, and the toolbar holds no copy a
     to: "0 2px 8px rgba(0,0,0,.3)",
     element: CTA,
   })
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
   assert.ok(copyButton(), "the Notes tab has no copy button")
   const strays = Array.from(context.slots.toolbar.querySelectorAll("button")).filter((node) =>
     node.textContent.trim().startsWith("Copy")
@@ -460,7 +460,7 @@ await check("the copy button lives in the panel, and the toolbar holds no copy a
 
 await check("an empty outbox takes the buttons away and says what would ever be in it", async () => {
   await reset()
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
   /*
    * The button used to be here and disabled. The whole row leaves now, which
    * is the same statement made once instead of four times: a disabled Copy, a
@@ -488,7 +488,7 @@ await check("a pinned note and a recorded edit are one list, and arm the button"
     to: "0 2px 8px rgba(0,0,0,.3)",
     element: CTA,
   })
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
 
   assert.equal(copyButton().disabled, false)
   /*
@@ -500,7 +500,7 @@ await check("a pinned note and a recorded edit are one list, and arm the button"
     Array.from(notesPane().querySelectorAll(".de-section-title")).map((node) =>
       node.textContent.trim()
     ),
-    ["Notes and edits", "MCP", "Settings"]
+    ["Notes and edits", "Agent", "Settings", "Appearance"]
   )
   assert.match(notesPane().textContent, /This gap is too tight/)
   // The edit's note, in words: the row says what happened, not the property.
@@ -516,7 +516,7 @@ await check("a pinned note and a recorded edit are one list, and arm the button"
   )
   // A note needs the agent, so the one primary button sends.
   const primary = notesPane().querySelector(".de-ann-ctas .de-button--primary")
-  assert.equal(primary.textContent.trim(), "Send to agent")
+  assert.equal(primary.textContent.trim(), "Start new chat")
   assert.equal(primary.disabled, false)
 })
 
@@ -576,7 +576,7 @@ await check("Copy and Send to agent are bare labels, so the four controls share 
   click(copyButton())
   assert.equal(copyButton().textContent.trim(), "Copy")
   const send = Array.from(notesPane().querySelectorAll("button")).find((node) =>
-    node.textContent.trim().startsWith("Send to agent")
+    node.textContent.trim() === "Start new chat" || node.textContent.trim() === "Send to chat"
   )
   assert.ok(send, "the Send button is gone")
   assert.equal(send.querySelector("svg"), null, "Send still carries a mark")
@@ -590,7 +590,7 @@ await check("dropping the last row empties the list and takes the buttons with i
     to: "0 2px 8px rgba(0,0,0,.3)",
     element: CTA,
   })
-  click(tabNamed("Changes"))
+  click(tabNamed("Actions"))
   assert.equal(copyButton().disabled, false)
 
   const drop = notesPane().querySelector('[aria-label^="Discard edit"]')
