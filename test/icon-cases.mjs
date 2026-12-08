@@ -452,7 +452,7 @@ check("no glyph's stroke is clipped by the viewBox at any rung", () => {
  * else must stay one drawing, because two drawings are two things to keep in
  * agreement, and a glyph that grew a fill weight nobody asks for is dead data.
  */
-const COUNTERPARTS = ["Cursor", "PanelLeft", "PanelRight", "Grid2x2", "Ruler"]
+const COUNTERPARTS = ["Cursor", "CursorStandard", "PanelLeft", "PanelRight", "Grid2x2", "Ruler"]
 
 check("a glyph is one drawing, unless a toggle fills it", () => {
   for (const name of ICON_NAMES) {
@@ -543,7 +543,7 @@ check("an authored counterpart states every fill, and never floods its frame", (
  * the bar's four toggles draw. A fifth toggle reaching for a mark of bare lines
  * fails here rather than in a screenshot.
  */
-const TOGGLE_GLYPHS = ["Cursor", "MessageSquare", "PanelLeft", "PanelRight", "Ruler"]
+const TOGGLE_GLYPHS = ["Cursor", "CursorStandard", "MessageSquare", "PanelLeft", "PanelRight", "Ruler"]
 
 check("every toggle's mark paints real area when it fills", () => {
   for (const name of TOGGLE_GLYPHS) {

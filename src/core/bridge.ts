@@ -9,6 +9,7 @@
 
 import { isAngularHost, owningComponentName, resolveAngularSource } from "./angular"
 import { config } from "./config"
+import { withDezziListeners } from "./focus"
 import { notify, type ToastAction, type ToastKind, type ToastMessage } from "./toast"
 import type { SourceRef } from "./types"
 
@@ -159,7 +160,7 @@ function withEditorToast(bridge: RewriteBridge): RewriteBridge {
  * fails to: it keeps the bounded wait and the error the boot reports.
  */
 export function whenBridgeReady(): Promise<RewriteBridge> {
-  window.__DEZZI_VENDOR_BOOT__?.()
+  withDezziListeners(() => window.__DEZZI_VENDOR_BOOT__?.())
   if (window.__DEZZI_BRIDGE__) {
     return Promise.resolve(withEditorToast(withAngularElementInfo(window.__DEZZI_BRIDGE__)))
   }

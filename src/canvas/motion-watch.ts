@@ -31,6 +31,8 @@
  * keeps it awake for as long as it can still move a box.
  */
 
+import { withDezziListeners } from "../core/focus"
+
 /** Properties whose animation cannot move a border box, so cannot move an outline. */
 const PAINT_ONLY = new Set([
   "opacity",
@@ -191,23 +193,25 @@ export function watchForMotion(wake: () => void, wakeNow: () => void): MotionWat
   wrapAnimate()
 
   const capture = { capture: true, passive: true }
-  for (const type of [
-    "scroll",
-    "pointerdown",
-    "pointermove",
-    "pointerup",
-    "wheel",
-    "keydown",
-    "keyup",
-    "focusin",
-    "load",
-    "transitionrun",
-    "animationstart",
-  ]) {
-    window.addEventListener(type, onEvent, capture)
-  }
-  window.addEventListener("resize", onEvent)
-  window.addEventListener("blur", onEvent)
+  withDezziListeners(() => {
+    for (const type of [
+      "scroll",
+      "pointerdown",
+      "pointermove",
+      "pointerup",
+      "wheel",
+      "keydown",
+      "keyup",
+      "focusin",
+      "load",
+      "transitionrun",
+      "animationstart",
+    ]) {
+      window.addEventListener(type, onEvent, capture)
+    }
+    window.addEventListener("resize", onEvent)
+    window.addEventListener("blur", onEvent)
+  })
   document.addEventListener("visibilitychange", onEvent)
   document.fonts?.addEventListener("loadingdone", onEvent)
 

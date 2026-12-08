@@ -15,6 +15,7 @@
  */
 
 import { round } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { discoveredStore } from "./discover"
 
 /** The slice of leva's `Store` we read. Structural on purpose — see above. */
@@ -637,7 +638,9 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
   const win = typeof window === "undefined" ? null : window
   win?.addEventListener("popstate", followPage)
   win?.addEventListener("hashchange", followPage)
-  win?.addEventListener("focus", onReturn)
+  withDezziListeners(() => {
+    win?.addEventListener("focus", onReturn)
+  })
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onReturn)
 
   return () => {

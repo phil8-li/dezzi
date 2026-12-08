@@ -657,7 +657,7 @@ export const instanceSection: InspectorSection = (context) => {
   if (declaration) {
     body.push(
       el("div", { class: "de-variant-note" }, [
-        `Picking an option previews its classes, not the ${declaration.name || "component"} prop, and goes to Changes.`,
+        `Picking an option previews its classes, not the ${declaration.name || "component"} prop, and goes to Actions.`,
       ])
     )
   }
@@ -681,7 +681,7 @@ export const instanceSection: InspectorSection = (context) => {
     body.push(
       el("div", { class: "de-variant-note" }, [
         previewable
-          ? `Props preview${hostTag ? ` on ${hostTag}` : ""} and go to Changes.${
+          ? `Props preview${hostTag ? ` on ${hostTag}` : ""} and go to Actions.${
               stated ? " The rest are documented only." : ""
             }`
           : `Documented by ${match.libraryName}. Read-only: ${

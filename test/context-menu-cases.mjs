@@ -507,7 +507,7 @@ await check("a pass files one note per selected layer and toasts once, with Send
     assert.equal(note.kind, "element")
     assert.equal(note.comment, prompt)
   }
-  assert.deepEqual(toasts, [["Added “Tidy spacing” to Changes for 2 layers", "info"]])
+  assert.deepEqual(toasts, [["Added “Tidy spacing” to Actions for 2 layers", "info"]])
   assert.equal(toastActions[0].label, "Send")
   const sent = []
   const listen = (event) => sent.push(event.type)

@@ -15,6 +15,7 @@
  */
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 /** The config files `react-rewrite-cli@0.1.1`'s `detect()` accepts as Next. */
@@ -93,6 +94,35 @@ export function hasRootFile(projectRoot, names) {
 }
 
 const HTML_PAGE = /\.html?$/i
+const MAX_NESTED_ENTRIES = 64
+const MAX_NESTED_DIRS = 64
+const SKIPPED_NESTED_DIRS = new Set([
+  "node_modules",
+  "Applications",
+  "Desktop",
+  "Documents",
+  "Downloads",
+  "Library",
+  "Movies",
+  "Music",
+  "Pictures",
+  "Public",
+])
+
+function isBroadContainer(dir) {
+  const target = path.resolve(dir)
+  if (path.dirname(target) === target) return true
+  const home = path.resolve(os.homedir())
+  if (target === home || target === path.join(home, "Projects")) return true
+  const tmp = path.resolve(os.tmpdir())
+  if (target === tmp) return true
+  try {
+    if (fs.realpathSync(target) === fs.realpathSync(tmp)) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
 
 /**
  * Whether the folder has an HTML page at its top level. Listed rather than
@@ -109,12 +139,47 @@ export function hasHtmlPage(projectRoot) {
 }
 
 /**
- * A project the editor opens as plain HTML: an HTML page at its top level, and
+ * Whether a subfolder of `projectRoot` (within `maxDepth`) holds an HTML page
+ * — as a static server's root does when each prototype lives in its own folder
+ * (`redesign/t1/index.html`, `t1/index.html`) with no top-level `index.html`.
+ * Broad container directories (`/`, `~`, `~/Projects`, tmpdir) are excluded.
+ */
+export function hasNestedHtmlPage(projectRoot, { maxDepth = 2 } = {}) {
+  if (maxDepth < 1 || isBroadContainer(projectRoot)) return false
+  const queue = [{ dir: path.resolve(projectRoot), depth: 0 }]
+  let visited = 0
+  while (queue.length > 0 && visited < MAX_NESTED_DIRS) {
+    const { dir, depth } = queue.shift()
+    let entries
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    let seen = 0
+    for (const entry of entries) {
+      if (seen >= MAX_NESTED_ENTRIES) break
+      if (entry.name.startsWith(".")) continue
+      seen += 1
+      if (depth > 0 && !entry.isDirectory() && HTML_PAGE.test(entry.name)) return true
+      if (depth < maxDepth && entry.isDirectory() && !SKIPPED_NESTED_DIRS.has(entry.name)) {
+        visited += 1
+        if (visited <= MAX_NESTED_DIRS) queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 })
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * A project the editor opens as plain HTML: an HTML page at its top level, or
+ * prototype subfolders holding HTML pages when there is no `package.json`, and
  * neither React nor Angular among its dependencies. A folder of pages served by
  * a static server usually has no package.json at all, which is why the page
  * and not the manifest is the test.
  */
 export function isPlainHtmlProject(projectRoot, manifest = readManifest(projectRoot)) {
   const dependencies = manifestDependencies(manifest)
-  return !dependencies.react && !dependencies["@angular/core"] && hasHtmlPage(projectRoot)
+  if (dependencies.react || dependencies["@angular/core"]) return false
+  return hasHtmlPage(projectRoot) || (!manifest && hasNestedHtmlPage(projectRoot))
 }

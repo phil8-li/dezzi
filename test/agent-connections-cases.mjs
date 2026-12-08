@@ -29,7 +29,7 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-c
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { CONNECTION_STATES, connectionRow, connectionRows, connectionsFile, readConnections, setConnected, writeConnections } = await import("../runtime/agent-connections.mjs")
+const { CONNECTION_STATES, connectionRow, connectionRows, connectionsFile, readAgentPreferences, readConnections, setConnected, writeConnections } = await import("../runtime/agent-connections.mjs")
 const { KNOWN_AGENTS, detectAgents } = await import("../runtime/agent-catalog.mjs")
 const { createStartScreen } = await import("../runtime/start-screen.mjs")
 const { createAgentControl } = await import("../server/agent-control.mjs")
@@ -112,6 +112,31 @@ await check("setConnected writes only a change, and refuses an id outside the ca
   assert.deepEqual(recordOf(file), { version: 1, disconnected: ["cloudcode"] })
   assert.throws(() => setConnected(file, "../../bin/sh", false), /unknown agent/)
   assert.throws(() => setConnected(file, "tester", false), /unknown agent/)
+})
+
+await check("optional sessionUrls and projects in agents.json are read safely and preserved across setConnected", () => {
+  const file = path.join(tmp, "prefs", "agents.json")
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      disconnected: [],
+      sessionUrls: { codex: "codex://threads/{sessionId}", bad: 123 },
+      projects: ["/tmp/proj-a", "relative/ignored", "/tmp/proj-a"],
+    })
+  )
+  assert.deepEqual(readAgentPreferences(file), {
+    sessionUrls: { codex: "codex://threads/{sessionId}" },
+    projects: ["/tmp/proj-a"],
+  })
+  setConnected(file, "codex", false)
+  assert.deepEqual(recordOf(file), {
+    version: 1,
+    disconnected: ["codex"],
+    sessionUrls: { codex: "codex://threads/{sessionId}" },
+    projects: ["/tmp/proj-a"],
+  })
 })
 
 // ── Rows ───────────────────────────────────────────────────────────────────

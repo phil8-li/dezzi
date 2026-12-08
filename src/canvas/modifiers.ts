@@ -20,6 +20,7 @@
  * while another window had focus sends no keyup here.
  */
 
+import { withDezziListeners } from "../core/focus"
 import { isMac } from "../core/keymap"
 
 export interface Modifiers {
@@ -75,9 +76,11 @@ export function installModifiers(): void {
   if (installed) return
   installed = true
   mac = isMac()
-  window.addEventListener("pointermove", fromEvent, true)
-  window.addEventListener("pointerdown", fromEvent, true)
-  window.addEventListener("keydown", fromEvent, true)
-  window.addEventListener("keyup", fromEvent, true)
-  window.addEventListener("blur", () => read(NONE))
+  withDezziListeners(() => {
+    window.addEventListener("pointermove", fromEvent, true)
+    window.addEventListener("pointerdown", fromEvent, true)
+    window.addEventListener("keydown", fromEvent, true)
+    window.addEventListener("keyup", fromEvent, true)
+    window.addEventListener("blur", () => read(NONE))
+  })
 }

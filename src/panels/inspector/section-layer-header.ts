@@ -27,7 +27,7 @@ import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { runCommand } from "../../core/commands"
 import { el } from "../../core/dom"
 import { CODE_VIEWS, codeText, elementCode } from "../../core/element-code"
-import { focusControl } from "../../core/focus"
+import { focusControl, withDezziListeners } from "../../core/focus"
 import { icon, type IconName } from "../../core/icons"
 import { shortcutText } from "../../core/keymap"
 import { getResolver } from "../../core/resolve"
@@ -206,7 +206,9 @@ function menuButton(header: HTMLElement, options: MenuButtonOptions, items: () =
     header.append(node)
     menu = node
     trigger.setAttribute("aria-expanded", "true")
-    document.addEventListener("pointerdown", onOutside, true)
+    withDezziListeners(() => {
+      document.addEventListener("pointerdown", onOutside, true)
+    })
     if (viaKeyboard) move("first")
     else focusControl(node)
   }

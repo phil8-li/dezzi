@@ -585,15 +585,16 @@ async function clearNotes(page) {
   await until(() => rows(page), (list) => list.length === 0, "an earlier scenario's notes would not leave")
 }
 
-async function aimAt(page, target) {
+async function aimAt(page, mode) {
   await page.click("#de-tab-annotations")
-  await page.locator(".de-ann-send-to select").selectOption(target)
+  await page.locator(".de-ann-send-to select").selectOption("mcp")
+  await page.locator(".de-ann-send-mode select").selectOption(mode)
 }
 
 async function pressSend(page) {
   await page.click("#de-tab-annotations")
-  const button = page.locator(".de-ann-actions .de-button--primary", { hasText: "Send to agent" })
-  await button.waitFor({ state: "visible", timeout: 10000 }).catch(() => { throw new Fail("Send to agent is not offered") })
+  const button = page.locator(".de-ann-actions .de-button--primary", { hasText: /^(Start new chat|Send to chat)$/ })
+  await button.waitFor({ state: "visible", timeout: 10000 }).catch(() => { throw new Fail("Send CTA is not offered") })
   await button.click()
 }
 
@@ -1658,7 +1659,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       const tile = await until(() => styleOf(page, "tile", "border-radius"), (now) => now.inline === "28px", "the unsent edit's preview was not put back after the reload", 6000)
       check(tile.computed === "28px", `the tile gives ${tile.computed} after the reload, not the 28px preview`)
       const label = await page.locator(".de-ann-actions .de-button--primary").textContent()
-      check(label === "Send to agent", `after the reload the primary button says "${label}"; the unsent edit is new work`)
+      check(/^(Start new chat|Send to chat)$/.test(label ?? ""), `after the reload the primary button says "${label}"; the unsent edit is new work`)
       // The agent's change lands by hot update: the restored row reads the plain value and says Done.
       const change = await settled(sent.changeId)
       const later = await until(() => rows(page), (list) => list.some((row) => row.word === "Done"), "the restored sent row never said Done after the run landed", 15000)
@@ -1696,10 +1697,10 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       await page.click("#de-tab-annotations")
       await sleep(2500)
       const hidden = await page.evaluate(() => {
-        const button = [...document.querySelectorAll(".de-ann-actions .de-button--primary")].find((node) => /Send to agent|Nothing new/.test(node.textContent))
+        const button = [...document.querySelectorAll(".de-ann-actions .de-button--primary")].find((node) => /Start new chat|Send to chat|Nothing new/.test(node.textContent))
         return !button || button.hidden || !button.getClientRects().length
       })
-      check(hidden, "Send to agent shows with no agent installed and nothing attached")
+      check(hidden, "Send shows with no agent installed and nothing attached")
       const options = await page.evaluate(() => [...document.querySelectorAll(".de-ann-send-to select option")].map((o) => o.value))
       // With an agent installed: the button shows and its tooltip names it.
       await page.unroute("**/__dezzi/agent/agents")
@@ -1708,7 +1709,7 @@ function runScenarios({ src, stack, runKit, home, dir, openPage }) {
       await pinNote(page, "title", "Make the heading bolder")
       await page.keyboard.press("Escape")
       await aimAtAgent(page)
-      const button = page.locator(".de-ann-actions .de-button--primary", { hasText: "Send to agent" })
+      const button = page.locator(".de-ann-actions .de-button--primary", { hasText: /^(Start new chat|Send to chat)$/ })
       await button.waitFor({ state: "visible", timeout: 10000 }).catch(() => { throw new Fail("Send to agent is not offered with an agent installed") })
       const tip = await button.getAttribute("title")
       check(/CloudCode/.test(tip ?? ""), `the tooltip says "${tip}"`)

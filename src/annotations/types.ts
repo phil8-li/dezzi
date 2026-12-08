@@ -369,23 +369,39 @@ export interface AnnotationSettings {
    */
   blockPageInteractions: boolean
   /**
-   * Where Send to agent puts a send: the chat the agent is in, or a new one.
+   * Which agent connection handles sends: a local harness agent Dezzi starts
+   * (`agent:<id>`), the host panel beside the canvas (`panel`), or an external
+   * agent attached over MCP (`mcp`).
    *
-   * Null until the designer picks, and null is a real answer: the right
-   * default depends on where the editor is. In an agent's panel the chat is
-   * beside the canvas, so a send belongs in it. In a window of its own a send
-   * reaches an agent parked in `wait_for_change`, and has always asked it for
-   * a new session so the chat that is waiting stays a waiter. `sendTarget` in
-   * `handover.ts` reads the two apart; a pick here overrides both.
+   * Null until the designer picks: unpicked, a host panel that can post comes
+   * first, then the first connected local agent, then MCP (`sendTarget` in
+   * `handover.ts`).
    */
   sendTarget: SendTarget | null
   /**
-   * What an agent Dezzi starts may do without asking (`via: "run"`):
+   * How each send initiates: continuing the same conversation (`current`) or
+   * starting a new chat (`new`).
+   *
+   * Null until the designer picks: unpicked, a host panel defaults to `current`
+   * (the chat beside the canvas) and a local agent or MCP defaults to `new`.
+   */
+  sendMode: SendMode | null
+  /** What an agent Dezzi starts may do without asking (`via: "run"`):
    * read and edit files in the project (`edits`, the default), ask before
-   * each step (`ask`), or anything (`all`). Read only while Send to is an
-   * agent; the setting row shows only then.
+   * each step (`ask`), or anything (`all`). Read only while Connect to is a
+   * local agent; the setting row shows only then.
    */
   agentPolicy: AgentPolicy
+  /**
+   * Chosen workspace project id per app and local agent (`${appScope}:${agentId}` → project id).
+   * Scoped per app so picking a project for one app never redirects sends from another.
+   */
+  agentProjects: Record<string, string>
+  /**
+   * Chosen ACP session config options per local agent (`agentId → { [configId]: value }`).
+   * Holds model, effort level, and any other setting the local harness advertises.
+   */
+  agentConfig: Record<string, Record<string, string | boolean>>
   /**
    * Send all when a note is saved (roadmap D7, built on the study's reading; Phil
    * decides). Off by default. On, a note saved in the composer goes out as a
@@ -428,11 +444,14 @@ export interface AnnotationSettings {
 type AnnotationScope = "app" | "editor"
 
 /**
- * Where a send goes: the chat the agent is in, one it starts for it, or an
- * agent Dezzi starts itself (`agent:` and the catalog id, roadmap
- * phase 2).
+ * Which agent connection handles sends: the host agent's panel (`panel`), an
+ * external agent over MCP (`mcp`), or a local harness agent Dezzi starts
+ * itself (`agent:` and the catalog id).
  */
-export type SendTarget = "current" | "new" | `agent:${string}`
+export type SendTarget = "panel" | "mcp" | `agent:${string}`
+
+/** How each send initiates: keep going in the same conversation or start a new chat. */
+export type SendMode = "current" | "new"
 
 /** What a started agent may do without asking. See `AnnotationSettings.agentPolicy`. */
 export type AgentPolicy = "ask" | "edits" | "all"
@@ -444,10 +463,10 @@ export const AGENT_POLICIES: ReadonlyArray<{ id: AgentPolicy; label: string }> =
   { id: "all", label: "Do anything" },
 ]
 
-/** The two targets, in the order the setting offers them. */
-export const SEND_TARGETS: ReadonlyArray<{ id: "current" | "new"; label: string }> = [
-  { id: "current", label: "Current chat" },
-  { id: "new", label: "New chat" },
+/** The two send modes, in the order the setting offers them. */
+export const SEND_MODES: ReadonlyArray<{ id: SendMode; label: string; hint: string }> = [
+  { id: "current", label: "Same chat", hint: "Keep going in the same conversation across sends." },
+  { id: "new", label: "New chat", hint: "Start a new chat for each send." },
 ]
 
 export const DEFAULT_SETTINGS: AnnotationSettings = {
@@ -461,9 +480,12 @@ export const DEFAULT_SETTINGS: AnnotationSettings = {
   hideUntilRestart: false,
   clearOnCopy: false,
   blockPageInteractions: true,
-  // Unpicked: see `AnnotationSettings.sendTarget`.
+  // Unpicked: see `AnnotationSettings.sendTarget` and `AnnotationSettings.sendMode`.
   sendTarget: null,
+  sendMode: null,
   agentPolicy: "edits",
+  agentProjects: {},
+  agentConfig: {},
   sendOnSave: false,
 }
 

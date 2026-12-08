@@ -40,6 +40,8 @@
  *   any       --track([])-->         idle
  */
 
+import { withDezziListeners } from "../../core/focus"
+
 /** A marquee over a page can pick hundreds; the panel shows the set as one "Mixed". */
 const MAX_TRACKED = 50
 /** The backstop's period: what it catches has no event, so it can be a beat late. */
@@ -151,26 +153,28 @@ export function followSelection(options: {
   const resized = typeof ResizeObserver === "function" ? new ResizeObserver(soon) : null
   const mutated = typeof MutationObserver === "function" ? new MutationObserver(soon) : null
 
-  window.addEventListener("resize", soon)
-  window.addEventListener(
-    "pointerdown",
-    (event) => {
-      const target = event.target as Node | null
-      const inside = target !== null && host.contains(target)
-      // A press on the page closes the list, and pays what it held off.
-      if (menu && !inside) soon()
-      pressed = inside
-      menu = inside && target instanceof HTMLSelectElement ? target : null
-    },
-    true
-  )
   const release = (): void => {
     if (!pressed) return
     pressed = false
     soon()
   }
-  window.addEventListener("pointerup", release, true)
-  window.addEventListener("pointercancel", release, true)
+  window.addEventListener("resize", soon)
+  withDezziListeners(() => {
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        const target = event.target as Node | null
+        const inside = target !== null && host.contains(target)
+        // A press on the page closes the list, and pays what it held off.
+        if (menu && !inside) soon()
+        pressed = inside
+        menu = inside && target instanceof HTMLSelectElement ? target : null
+      },
+      true
+    )
+    window.addEventListener("pointerup", release, true)
+    window.addEventListener("pointercancel", release, true)
+  })
   host.addEventListener("change", () => (menu = null), true)
   host.addEventListener("focusout", () => {
     menu = null

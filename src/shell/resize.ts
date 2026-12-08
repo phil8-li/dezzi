@@ -87,6 +87,7 @@ import {
 import type { PanelController, PanelOptions } from "motion-panels"
 
 import { el } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { readJsonPref, writeJsonPref } from "../core/prefs"
 import { tokens } from "../core/tokens"
 import { prefersReducedMotion } from "../core/motion"
@@ -441,7 +442,7 @@ export function mountPanelResize(options: PanelResizeOptions): PanelResize {
   for (const side of SIDES) {
     const entry = entries[side]
     teardown.push(entry.controller.attach(entry.panel))
-    teardown.push(attachSeparator(entry.separator, group, entry.controller))
+    teardown.push(withDezziListeners(() => attachSeparator(entry.separator, group, entry.controller)))
     teardown.push(entry.controller.motion.size.on("change", () => publish(entry)))
     teardown.push(
       entry.controller.subscribe(() => {

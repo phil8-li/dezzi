@@ -1093,7 +1093,7 @@ async function interactionFlows(page, cdp) {
       const left = []
       await select('[data-testid="card-2"] h3')
       for (let r = 0; r < RUNS; r++) {
-        for (const name of ["Changes", "Design system", "Design"]) {
+        for (const name of ["Actions", "Design system", "Design"]) {
           right.push((await timedClick(`.de-panel--right .de-tab:has(> .de-tab-label:text-is("${name}"))`)).latency)
         }
         for (const name of ["Design options", "Layers"]) {
@@ -1239,8 +1239,8 @@ async function interactionFlows(page, cdp) {
         await input.fill(r % 2 ? "18" : "20")
         await input.press("Enter")
         await sleep(300)
-        await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Changes"))').click()
-        const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*Send to agent\s*$/ }).first()
+        await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Actions"))').click()
+        const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*(Start new chat|Send to chat)\s*$/ }).first()
         await button.waitFor({ state: "visible", timeout: 5000 })
         await sleep(200)
         const before = count()
@@ -1529,8 +1529,8 @@ async function toastAfterSend(page, size) {
   await input.fill(size)
   await input.press("Enter")
   await sleep(300)
-  await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Changes"))').click({ timeout: 5000 })
-  const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*Send to agent\s*$/ }).first()
+  await page.locator('.de-panel--right .de-tab:has(> .de-tab-label:text-is("Actions"))').click({ timeout: 5000 })
+  const button = page.locator('.de-panel--right button:visible').filter({ hasText: /^\s*(Start new chat|Send to chat)\s*$/ }).first()
   await button.waitFor({ state: "visible", timeout: 5000 })
   await sleep(300)
   await page.evaluate(() => {

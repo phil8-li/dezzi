@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url"
  */
 const SYMBOLS = path.join(path.dirname(fileURLToPath(import.meta.url)), "symbols")
 export const GLYPHS = Object.fromEntries(
-  ["add", "close", "folder", "home", "refresh", "web_asset"].map((name) => [
+  ["add", "close", "folder", "grid_view", "refresh", "web_asset"].map((name) => [
     name,
     fs.readFileSync(path.join(SYMBOLS, `${name}.svg`), "utf8").match(/<path d="([^"]+)"/)[1],
   ])
@@ -367,6 +367,10 @@ ${HOME_LIGHT}
     }
   }
 ${accentRules()}  * { box-sizing: border-box; }
+  @supports (corner-shape: round) {
+    *, *::before, *::after { corner-shape: superellipse(2); }
+    .spinner { corner-shape: round; }
+  }
   html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink);
     font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased; overflow: hidden; }
@@ -403,8 +407,11 @@ ${accentRules()}  * { box-sizing: border-box; }
   /* Level with the tabs' contents, which sit in the body below --tab-top. */
   #newTab { align-self: flex-start; margin-top: calc(var(--tab-top) + (var(--strip-h) + 1px - var(--tab-top) - 28px) / 2); }
   .tab { position: relative; display: flex; align-items: center; gap: 6px; flex: 0 1 216px; min-width: 72px;
-    padding: var(--tab-top) calc(var(--ext) + 6px) 0 calc(var(--ext) + 9px); border: 0; background: transparent;
+    padding: var(--tab-top) calc(var(--ext) + 6px) 1px calc(var(--ext) + 9px); border: 0; background: transparent;
     color: var(--ink-2); cursor: default; font-size: 12px; transition: color .12s; }
+  /* Tabs with no close button (New, or a window's only tab) balance left and
+     right optical padding instead of keeping the close button's tighter 6px end inset. */
+  .tab.no-close { padding-inline: calc(var(--ext) + 10px) calc(var(--ext) + 10px); }
   .tab + .tab { margin-left: calc(-1 * var(--overlap)); }
   .tab::before { content: ""; position: absolute; z-index: -1; left: var(--ext); right: var(--ext);
     top: var(--tab-top); bottom: 5px; border-radius: 8px; transition: background-color .12s; }
@@ -639,7 +646,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const customName = (t) => (t.kind === "editor" ? names[nameKey(t)] || names[t.url] || null : null)
   // What a tab is called everywhere in the window: the strip, the tip, the
   // window title, menus, and a dragged copy.
-  const labelOf = (t) => (t.kind === "home" ? "Home" : customName(t) || t.name || t.url)
+  const labelOf = (t) => (t.kind === "home" ? "New" : customName(t) || t.name || t.url)
   function takeNames(next) {
     if (!next || typeof next !== "object") return false
     const same = JSON.stringify(next) === JSON.stringify(names)
@@ -676,17 +683,20 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   if (lightScheme && lightScheme.addEventListener) lightScheme.addEventListener("change", () => { for (const t of tabs) tellTheme(t) })
 
-  // The accent color. The start screen stores a pick and tells the desk from
-  // its Home tab ("dezzi-desk:accent"); the desk paints itself in it
-  // (data-de-accent and the avatar's tones on <html>, as the server rendered
-  // them), tells every frame, editors and Home, and the other windows over
-  // the channel. The desk stores nothing. Each frame hears the accent when it
+  // The accent color and avatar cursor setting. An editor stores a pick from
+  // its Changes tab and tells the desk ("dezzi-desk:accent" / "dezzi-desk:cursor");
+  // the desk paints itself in the accent (data-de-accent and the avatar's tones
+  // on <html>, as the server rendered them), tells every other frame (editors
+  // and Home for accent; editors for cursor), and tells other windows over the
+  // channel. The desk stores nothing. Each frame hears the accent when it
   // loads, as it hears the theme. Empty when dist/ was never built.
   const ACCENT_TONES = ${JSON.stringify(accentTones())}
   const DEFAULT_ACCENT = ${JSON.stringify(ACCENTS ? ACCENTS.DEFAULT_ACCENT : null)}
   let accent = ${JSON.stringify(accent)}
-  // Tab id -> the accent last sent to its frame (tellAccent).
+  let avatarCursor = null
+  // Tab id -> the accent / cursor last sent to its frame.
   const toldAccent = new Map()
+  const toldCursor = new Map()
   function applyAccent(next) {
     if (typeof next !== "string" || !Object.prototype.hasOwnProperty.call(ACCENT_TONES, next) || next === accent) return false
     accent = next
@@ -706,13 +716,23 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toldAccent.set(t.id, accent)
     try { f.contentWindow.postMessage({ type: "dezzi-desk:accent", accent }, origin) } catch {}
   }
+  function tellCursor(t) {
+    if (t.kind !== "editor" || avatarCursor === null) return
+    const f = frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (!origin || toldCursor.get(t.id) === avatarCursor) return
+    toldCursor.set(t.id, avatarCursor)
+    try { f.contentWindow.postMessage({ type: "dezzi-desk:cursor", avatar: avatarCursor }, origin) } catch {}
+  }
   // A message posted while the frame still held about:blank went nowhere: a
-  // loaded frame hears the accent again.
+  // loaded frame hears the accent and cursor again.
   framesEl.addEventListener("load", (ev) => {
     const t = ev.target && ev.target.tagName === "IFRAME" ? tabs.find((x) => x.id === ev.target.dataset.id) : null
     if (!t) return
     toldAccent.delete(t.id)
+    toldCursor.delete(t.id)
     tellAccent(t)
+    tellCursor(t)
   }, true)
 
   // The desk's names, with the renames it has not taken yet laid over them.
@@ -998,7 +1018,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function announce() {
     if (!identified() || isGone()) return
     const cur = tabs.find((t) => t.id === active)
-    const name = cur ? labelOf(cur) : "Home"
+    const name = cur ? labelOf(cur) : "New"
     post({ t: "state", tabs: tabs.map(({ id, kind, url }) => ({ id, kind, url })),
       title: tabs.length > 1 ? name + " and " + (tabs.length - 1) + (tabs.length === 2 ? " other tab" : " other tabs") : name, focusedAt, geo: geometry() })
   }
@@ -1130,7 +1150,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Escape on the toast is the toast's, not the editor's in front.
   toastEl.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); dismissToast() } })
 
-  const HOME_GLYPH = ${JSON.stringify(glyph("home", 16))}
+  const NEW_GLYPH = ${JSON.stringify(glyph("grid_view", 16))}
   const EDIT_GLYPH = ${JSON.stringify(glyph("web_asset", 16))}
   const X = ${JSON.stringify(glyph("close", 16))}
 
@@ -1149,16 +1169,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     tabs.forEach((t, i) => {
       if (incoming && incoming.index === i) tabsEl.append(incomingTab())
       const b = document.createElement("div")
-      b.className = "tab"; b.setAttribute("role", "tab"); b.tabIndex = t.id === active ? 0 : -1
+      const hasClose = tabs.length > 1 && t.kind !== "home"
+      b.className = hasClose ? "tab" : "tab no-close"
+      b.setAttribute("role", "tab"); b.tabIndex = t.id === active ? 0 : -1
       b.dataset.id = t.id
       b.setAttribute("aria-selected", String(t.id === active))
       if (tabStatus(t) === "stopped" && health) b.classList.add(isArchived(t) ? "archived" : "dead")
       const name = labelOf(t)
       tipData(b, "tab:" + t.id, name, t.kind === "home" ? hostOf(homeUrl) : appAddress(editors.find((e) => e.url === t.url)))
-      b.innerHTML = '<span class="glyph">' + (t.kind === "home" ? HOME_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
-        // Home carries no close mark: a ✕ on the tab that holds the app list
+      b.innerHTML = '<span class="glyph">' + (t.kind === "home" ? NEW_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
+        // New carries no close mark: a ✕ on the tab that holds the app list
         // invited closing it. Its menu, ⌘W and a middle click still close it.
-        (tabs.length > 1 && t.kind !== "home" ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
+        (hasClose ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
       b.querySelector(".label").textContent = name
       b.onmousedown = (ev) => { if (ev.button === 1) { ev.preventDefault(); closeByMouse(t.id) } }
       b.onclick = (ev) => { if (ev.target.closest(".close")) closeByMouse(t.id); else select(t.id) }
@@ -1653,6 +1675,16 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (origin) try { f.contentWindow.postMessage({ type, ...extra }, origin) } catch {}
     }
   }
+  // An active Home iframe does not receive window focus when the Mac app comes
+  // back from Chrome or when the user switches tabs back to Home; nudge it to
+  // re-scan running apps (throttled inside Home by REFRESH_GAP_MS).
+  function refreshFrontHome() {
+    const t = tabs.find((x) => x.id === active && x.kind === "home")
+    if (!t) return
+    const f = frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (origin) try { f.contentWindow.postMessage({ type: "dezzi-desk:apps", force: false }, origin) } catch {}
+  }
 
   // Archive, from a tab's menu. The tab goes in every window once the start
   // screen has the archive, and the toast's Undo puts it back where it was,
@@ -1667,7 +1699,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // Home took the ask and did not answer in time (desk-server.mjs): the
     // archive may have happened, so the tab says what it knows, and the next
     // list marks the tab archived if it did.
-    if (answer.unknown) { tellHomes(); toast("Home did not answer in time. Check Home to see whether " + name + " is archived.", 8000); return }
+    if (answer.unknown) { tellHomes(); toast("The start screen did not answer in time. Check the New tab to see whether " + name + " is archived.", 8000); return }
     if (answer.error) { toast("Could not archive " + name + ". " + answer.error, 8000); return }
     const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
     markArchived(apps, true)
@@ -1685,7 +1717,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   async function undoArchive({ key, apps, name, saved, index, filler, reopen }) {
     const answer = await deskJson("/api/apps/restore", reopen ? { key, reopen } : { key })
-    if (answer.unknown) { tellHomes(); toast("Home did not answer in time. Check Home to see whether " + name + " is back.", 8000); return }
+    if (answer.unknown) { tellHomes(); toast("The start screen did not answer in time. Check the New tab to see whether " + name + " is back.", 8000); return }
     if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
     markArchived(apps, false)
     post({ t: "restored", apps })
@@ -1753,7 +1785,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
       if (f) f.hidden = t.id !== active
     }
-    for (const t of tabs) { tellName(t); tellTheme(t); tellAccent(t) }
+    for (const t of tabs) { tellName(t); tellTheme(t); tellAccent(t); tellCursor(t) }
     // Another tab in front: a Home's Undo left behind no longer holds the
     // desk's toast, and a Home that comes in front hears what the desk shows.
     if (active !== toastFront) {
@@ -1797,7 +1829,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // that leaves focus on a tab, a button or the page.
   framesEl.addEventListener("load", (ev) => { if (ev.target === frameOf(active)) focusFront() }, true)
   addEventListener("click", () => focusFront())
-  addEventListener("focus", () => focusFront())
+  addEventListener("focus", () => { focusFront(); refreshFrontHome() })
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshFrontHome() })
 
   // ---- The boot sheet ----
   //
@@ -2031,11 +2064,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // editor again. A stale one is not loaded first: that load could only show
   // the refused connection, and the revival's load is its only one.
   function select(id) {
+    const changed = active !== id
     active = id
     const t = tabs.find((x) => x.id === id)
     if (revivable(t)) revive(t)
     else if (t?.stale) loadTab(t)
     render()
+    if (changed && t?.kind === "home") refreshFrontHome()
   }
   function newHome() { insertTab({ id: uid(), kind: "home" }); render() }
 
@@ -2093,10 +2128,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const names = els.map((el) => textWidth(el.querySelector(".label")?.textContent || "", "measure-label"))
     if (!names.some((w) => w > 0)) return
     const cs = getComputedStyle(els[0])
-    const gap = px(cs.columnGap, 6), sides = px(cs.paddingLeft, 17) + px(cs.paddingRight, 14), least = px(cs.minWidth, 72)
+    const gap = px(cs.columnGap, 6), least = px(cs.minWidth, 72)
+    const sidesOf = (el) => {
+      const ecs = getComputedStyle(el)
+      const noClose = el.classList.contains("no-close")
+      return px(ecs.paddingLeft, noClose ? 18 : 17) + px(ecs.paddingRight, noClose ? 18 : 14)
+    }
     const overlap = overlapPx()
     // The glyph, the name (a pixel spare, so rounding never cuts it), and the close button.
-    const wants = els.map((el, i) => sides + 16 + gap + Math.ceil(names[i]) + 1 + (el.querySelector(".close") ? gap + 16 : 0))
+    const wants = els.map((el, i) => sidesOf(el) + 16 + gap + Math.ceil(names[i]) + 1 + (el.querySelector(".close") ? gap + 16 : 0))
     const room = roomForTabs()
     let widths = wants.map((w) => Math.max(least, w))
     if (widths.reduce((t, w) => t + w, 0) - overlap * (widths.length - 1) > room) widths = fitWidths(wants, room, least, overlap)
@@ -2329,6 +2369,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toldName.delete(t.id)
     toldTheme.delete(t.id)
     toldAccent.delete(t.id)
+    toldCursor.delete(t.id)
     // Other windows drop their tab on it too.
     post({ t: "claimed", url: origin })
     render()
@@ -2356,11 +2397,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const url = onLocalhost(data.url)
     const e = editors.find((x) => x.url === origin)
     const shown = tabs.find((x) => x.kind === "editor" && x.url === origin)
+    const navigate = Boolean(fromHome && data.navigate === true)
     // Another window shows that editor: that window selects its tab, as the
     // tab here would have been. This tab stays as it is.
     const elsewhere = !shown && editorPeer(origin)
     if (elsewhere) {
-      post({ t: "reveal", to: elsewhere, url })
+      post(navigate ? { t: "reveal", to: elsewhere, url, navigate: true } : { t: "reveal", to: elsewhere, url })
       toast((e ? labelOf({ kind: "editor", ...e }) : new URL(url).host) + " is open in another window")
       return
     }
@@ -2372,8 +2414,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       // on the running editor's key loads the page it was sent, once, here.
       // A new tab (key null until the next list) whose frame already said it
       // shows this editor is live too: reloading it lost the edits made in it.
+      // When the person explicitly typed a different page path on Home (such as
+      // another prototype on the same static server port), navigate there.
       const live = (e && shown.key === editorKey(e)) || (tabStatus(shown) === "new" && showingIn.get(shown.id) === origin)
       if (!live) loadTab(shown, url, { key: e ? editorKey(e) : null })
+      else if (navigate && url !== shown.src) loadTab(shown, url, { key: e ? editorKey(e) : shown.key })
       select(shown.id)
       return
     }
@@ -2412,20 +2457,35 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     render()
   })
 
-  // A color picked on Home (runtime/start-screen-page.mjs), which stored it
-  // already. Only from a Home tab showing the start screen, as a rename is.
-  // The desk takes it, tells every other frame and window, and never sends
-  // it back to the frame it came from.
+  // A color picked in an editor's Changes tab (src/core/accent.ts), which
+  // stored it already. Only from an editor tab on that tab's editor origin.
+  // The desk takes it, tells every other frame (editors and Home) and window,
+  // and never sends it back to the frame it came from.
   addEventListener("message", (ev) => {
     const data = ev.data
     if (!data || data.type !== "dezzi-desk:accent" || typeof data.accent !== "string") return
     const t = tabOfSource(ev.source)
-    const startScreen = homeUrl && localOrigin(homeUrl)
-    if (!t || t.kind !== "home" || !startScreen || localOrigin(ev.origin) !== startScreen) return
+    const sender = t && localOrigin(ev.origin)
+    if (!t || t.kind !== "editor" || !sender || sender !== localOrigin(t.url)) return
     if (!applyAccent(data.accent)) return
     toldAccent.set(t.id, accent)
     for (const x of tabs) tellAccent(x)
     post({ t: "accent", accent })
+  })
+
+  // The avatar cursor toggle flipped in an editor's Changes tab. Only from an
+  // editor tab on its editor origin; relayed to every other editor tab and window.
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "dezzi-desk:cursor" || typeof data.avatar !== "boolean") return
+    const t = tabOfSource(ev.source)
+    const sender = t && localOrigin(ev.origin)
+    if (!t || t.kind !== "editor" || !sender || sender !== localOrigin(t.url)) return
+    if (data.avatar === avatarCursor) return
+    avatarCursor = data.avatar
+    toldCursor.set(t.id, avatarCursor)
+    for (const x of tabs) tellCursor(x)
+    post({ t: "cursor", avatar: avatarCursor })
   })
 
   // Home showed a toast of its own, or answers for the one it shows: one of
@@ -2632,9 +2692,16 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         peers.set(m.from, { tabs: Array.isArray(m.tabs) ? m.tabs : [], title: String(m.title || ""), focusedAt: m.focusedAt || 0, geo: m.geo, seen: Date.now() })
         return
       }
-      // A window that does not know its id yet still wears the accent.
+      // A window that does not know its id yet still wears the accent and relays cursor changes.
       if (m.t === "accent") {
         if (applyAccent(m.accent)) for (const t of tabs) tellAccent(t)
+        return
+      }
+      if (m.t === "cursor" && typeof m.avatar === "boolean") {
+        if (m.avatar !== avatarCursor) {
+          avatarCursor = m.avatar
+          for (const t of tabs) tellCursor(t)
+        }
         return
       }
       if (!identified() || isGone()) return
@@ -2651,7 +2718,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       else if (m.t === "archived" && Array.isArray(m.apps)) { markArchived(m.apps, true); closeAppTabs(m.apps); tellHomes() }
       else if (m.t === "restored" && Array.isArray(m.apps)) { markArchived(m.apps, false); render(); tellHomes() }
       else if (m.t === "apps") tellHomes()
-      else if (m.t === "reveal" && typeof m.url === "string") reveal(m.url)
+      else if (m.t === "reveal" && typeof m.url === "string") reveal(m.url, m.navigate === true)
       else if (m.t === "hover") hovered(m)
       else if (m.t === "adopt") adoptTab(m)
       else if (m.t === "adopted") movesWaiting.get(m.req)?.()
@@ -2666,12 +2733,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
 
   // Another window was asked for an editor this window shows.
-  function reveal(href) {
+  function reveal(href, navigate = false) {
     const origin = localOrigin(href)
     const t = origin && tabs.find((x) => x.kind === "editor" && x.url === origin)
     if (!t) return
     const e = editors.find((x) => x.url === origin)
-    if (!(e && t.key === editorKey(e))) loadTab(t, onLocalhost(href), { key: e ? editorKey(e) : null })
+    const live = Boolean(e && t.key === editorKey(e))
+    const next = onLocalhost(href)
+    if (!live) loadTab(t, next, { key: e ? editorKey(e) : null })
+    else if (navigate && next !== t.src) loadTab(t, next, { key: e ? editorKey(e) : t.key })
     select(t.id)
     window.focus()
   }
@@ -2715,8 +2785,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   let incoming = null
   function incomingTab() {
     const b = document.createElement("div")
-    b.className = "tab incoming"
-    b.innerHTML = '<span class="glyph">' + (incoming.kind === "home" ? HOME_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>'
+    b.className = "tab incoming no-close"
+    b.innerHTML = '<span class="glyph">' + (incoming.kind === "home" ? NEW_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>'
     b.querySelector(".label").textContent = incoming.name
     return b
   }

@@ -27,14 +27,19 @@
  * runtime/start-choice.mjs.
  */
 
+import { spawn } from "node:child_process"
 import fs from "node:fs"
 import { createRequire } from "node:module"
+import os from "node:os"
 import path from "node:path"
 
+import { agentEnv } from "./agent-runs.mjs"
+import { AGENT_DIRS } from "./agent-service.mjs"
 import { appName, givenAppName } from "./app-name.mjs"
-import { LOOPBACK_ADDRESSES, probePort, stopOrphanDevServer } from "./dev-server.mjs"
+import { LOOPBACK_ADDRESSES, loopbackHostFor, probePort, stopOrphanDevServer } from "./dev-server.mjs"
 import { forgetOrphanDevServer, listEditors, listOrphanDevServers } from "./editor-registry.mjs"
-import { lastPage, rememberedPages, rememberPage } from "./last-pages.mjs"
+import { onExit } from "./exit-hooks.mjs"
+import { lastPage, rememberPage } from "./last-pages.mjs"
 import { isLocalRequest } from "./loopback.mjs"
 import {
   DEFAULT_SCAN_PORTS,
@@ -43,7 +48,7 @@ import {
   projectRootForPort,
   scanLocalApps,
 } from "./local-apps.mjs"
-import { readDeskNames } from "./mac-desk.mjs"
+import { ensureSystemPath, readDeskNames, writeDeskName } from "./mac-desk.mjs"
 import {
   badRequest,
   inBrowser,
@@ -57,16 +62,18 @@ import {
 } from "./start-choice.mjs"
 import { isPlainHtmlProject } from "./project-facts.mjs"
 import {
+  COMMAND_KEYS,
   archivePrototype,
   findPrototype,
   listPrototypes,
+  normalizeCommands,
   prototypeKey,
   rememberPrototype,
   restorePrototype,
+  setPrototypeCommands,
 } from "./prototypes.mjs"
-import { readAccent, writeAccent } from "./appearance.mjs"
+import { readAccent } from "./appearance.mjs"
 import { pageAccent, startScreenPage } from "./start-screen-page.mjs"
-import { isAccentId } from "./start-screen-style.mjs"
 
 /*
  * Required, not imported. An ES module import of `node:http` copies every one
@@ -263,6 +270,8 @@ export async function createStartScreen({
    * scan. Tests pass their own.
    */
   deskNames = readDeskNames,
+  /* Writes one app's given name into the shared store; tests pass their own. */
+  saveDeskName = writeDeskName,
   /*
    * How the screen finds what is running (runtime/local-apps.mjs). Only a
    * harness passes another: the start screen's pictures point it at servers
@@ -271,14 +280,16 @@ export async function createStartScreen({
   scan = scanLocalApps,
   /* How long an archive waits for the scan that says whether the app runs on; tests shorten it. */
   archiveRunningMs = ARCHIVE_RUNNING_MS,
+  /* Optional override for start-screen harness chores in tests. */
+  choreRunner = null,
 } = {}) {
   if (!isLoopbackHost(host)) throw new Error(`The start screen is loopback-only and cannot bind ${host}`)
 
   /*
    * The chores an agent may ask the shared MCP endpoint for (the `apps` tool's
-   * list, archive, restore; server/mcp-app.mjs): this screen's own routes,
-   * asked over loopback, so an agent's archive is exactly the archive the
-   * page's menu does, the editor it stops included. A refusal keeps the
+   * list, archive, restore, commands; server/mcp-app.mjs): this screen's own
+   * routes, asked over loopback, so an agent's archive is exactly the archive
+   * the page's menu does, the editor it stops included. A refusal keeps the
    * route's status and sentence.
    */
   const chores = {
@@ -298,6 +309,7 @@ export async function createStartScreen({
     list: () => chores.ask("GET", "/api/apps"),
     archive: (key) => chores.ask("POST", "/api/prototypes/archive", { key }),
     restore: (key) => chores.ask("POST", "/api/prototypes/restore", { key }),
+    commands: (key, commands) => chores.ask("POST", "/api/prototypes/commands", { key, commands }),
   }
 
   // Imported only when asked for: it brings the MCP server and the config
@@ -582,37 +594,57 @@ export async function createStartScreen({
     }
   }
   /*
-   * Pages of apps opened before, newest first: the live editors' own, then
-   * every page an editor has reported (runtime/last-pages.mjs). The scan asks
-   * for them to list an app whose server it cannot otherwise recognise, such
-   * as a static server that answers `/` with plain text.
+   * Pages of live editors, newest first: the ones this screen started, then
+   * any started outside it (a terminal), using each editor's last reported
+   * page. The scan asks for them to list an actively edited app whose server
+   * it cannot otherwise recognise, such as a shared static file server that
+   * answers `/` with plain text.
+   *
+   * Stopped pages from `rememberedPages()` are not recalled here: a shared
+   * static file server stays running permanently for many folders, so recalling
+   * historical pages kept stopped prototypes under "Running apps" forever and
+   * falsely marked archived ones "Still running". Stopped static pages stay in
+   * Recent instead.
    */
-  function rememberedApps() {
+  function rememberedApps(editors = []) {
     const live = liveRecords()
       .filter((record) => record.path)
       .map((record) => ({ port: record.appPort, projectRoot: record.projectRoot, page: record.path }))
-    return [...live, ...rememberedPages()]
+    const external = editors
+      .filter((entry) => !startedPorts.has(entry.proxyPort) && entry.projectRoot && Number.isInteger(entry.appPort))
+      .map((entry) => ({
+        port: entry.appPort,
+        projectRoot: entry.projectRoot,
+        page: lastPage({ port: entry.appPort, projectRoot: entry.projectRoot }),
+      }))
+      .filter((entry) => entry.page)
+    return [...live, ...external]
   }
   function scanApps() {
     const editors = readRegistry()
     const extraPorts = knownAppPorts(editors)
+    const remembered = rememberedApps(editors)
+    const rememberedSig = remembered.map((entry) => `${entry.port}|${entry.projectRoot}|${entry.page}`).join("\n")
     if (
       lastScan &&
       Date.now() - lastScan.at < SCAN_REUSE_MS &&
-      extraPorts.every((port) => lastScan.ports.has(port))
+      extraPorts.every((port) => lastScan.ports.has(port)) &&
+      lastScan.rememberedSig === rememberedSig
     ) {
       return Promise.resolve(lastScan.apps)
     }
+    if (scanning && scanning.rememberedSig === rememberedSig) return scanning.promise
     const scanPorts = [...new Set([...DEFAULT_SCAN_PORTS, ...extraPorts])]
-    scanning ??= scan({ ports: scanPorts, discover: ownProcesses(editors), remembered: rememberedApps() })
+    const promise = scan({ ports: scanPorts, discover: ownProcesses(editors), remembered })
       .then((apps) => {
-        lastScan = { at: Date.now(), ports: new Set(scanPorts), apps }
+        lastScan = { at: Date.now(), ports: new Set(scanPorts), rememberedSig, apps }
         return apps
       })
       .finally(() => {
-        scanning = null
+        if (scanning?.promise === promise) scanning = null
       })
-    return scanning
+    scanning = { rememberedSig, promise }
+    return promise
   }
 
   /*
@@ -644,10 +676,334 @@ export async function createStartScreen({
       givenName: givenAppName(names, record.projectRoot, record.appPort),
       packageName: record.packageName,
       // The script it was last started with, which the page starts it with again.
-      devScript: record.devScript,
+      devScript: record.devScript ?? describeProject(record.projectRoot).devScripts[0] ?? null,
+      commands: normalizeCommands(record.commands),
+      branch: gitBranchFor(record.projectRoot),
+      starting: isServerStarting(record.key),
       lastUsedAt: record.lastUsedAt,
       archivedAt: record.archivedAt,
     }
+  }
+
+  /*
+   * Fast zero-subprocess git branch lookup for a project folder (supports both
+   * normal `.git` directories and worktree `.git` pointer files). Cached for
+   * 5 seconds so repeated `/api/apps` calls stay instant and never flake.
+   */
+  const branchCache = new Map()
+  const BRANCH_CACHE_MS = 5000
+  function gitBranchFor(projectRoot) {
+    if (typeof projectRoot !== "string" || !projectRoot) return null
+    const now = Date.now()
+    const cached = branchCache.get(projectRoot)
+    if (cached && now - cached.at < BRANCH_CACHE_MS) return cached.branch
+    let branch = null
+    let dir = projectRoot
+    for (let depth = 0; depth < 6; depth += 1) {
+      const dotGit = path.join(dir, ".git")
+      try {
+        const stat = fs.statSync(dotGit)
+        let gitDir = null
+        if (stat.isDirectory()) gitDir = dotGit
+        else if (stat.isFile()) {
+          const ptr = fs.readFileSync(dotGit, "utf8")
+          const match = /^gitdir:\s*(.+)$/m.exec(ptr)
+          if (match) gitDir = path.resolve(dir, match[1].trim())
+        }
+        if (gitDir) {
+          const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim()
+          const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(head)
+          branch = ref ? ref[1].trim() : null
+          break
+        }
+      } catch {
+        /* walk up to parent folder */
+      }
+      const parent = path.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    branchCache.set(projectRoot, { at: now, branch })
+    if (branchCache.size > 200) branchCache.delete(branchCache.keys().next().value)
+    return branch
+  }
+
+  /** Extracts `{ startServer, archiveBranch, renameApp }` from a harness JSON reply. */
+  function parseDetectedCommands(rawText) {
+    const source = String(rawText ?? "")
+    const candidates = []
+    for (const match of source.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) candidates.push(match[1])
+    const start = source.indexOf("{")
+    const end = source.lastIndexOf("}")
+    if (start >= 0 && end > start) candidates.push(source.slice(start, end + 1))
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate.trim())
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue
+        const found = {}
+        let any = false
+        for (const field of COMMAND_KEYS) {
+          if (typeof parsed[field] === "string" && parsed[field].trim()) {
+            found[field] = parsed[field].trim()
+            any = true
+          }
+        }
+        if (any) return normalizeCommands(found)
+      } catch {
+        /* try next candidate */
+      }
+    }
+    return null
+  }
+
+  /** Clean environment for prototype shell commands, keeping system & tool bins on PATH. */
+  function commandEnv(extra = {}) {
+    const base = agentEnv(process.env)
+    const home = process.env.HOME || os.homedir()
+    const pathParts = ensureSystemPath(base.PATH).split(path.delimiter).filter(Boolean)
+    for (const dir of AGENT_DIRS) {
+      const resolved = dir.startsWith("~/") ? path.join(home, dir.slice(2)) : dir
+      if (!pathParts.includes(resolved)) pathParts.push(resolved)
+    }
+    return { ...base, PATH: pathParts.join(path.delimiter), ...extra }
+  }
+
+  /** Standalone dev servers started from the overflow menu's Start server action, by key. */
+  const startedServers = new Map()
+  /** Active and recent start-screen chore jobs (start server, detect commands, archive branch, rename). */
+  const jobs = new Map()
+  let nextJobId = 1
+  const MAX_JOBS = 40
+  const STANDALONE_SERVER_WAIT_MS = 60_000
+  const COMMAND_TIMEOUT_MS = 60_000
+
+  function isServerStarting(key) {
+    for (const job of jobs.values()) {
+      if (job.kind === "startServer" && job.key === key && job.state === "running") return true
+    }
+    return false
+  }
+
+  function stopStartedServer(key) {
+    const entry = startedServers.get(key)
+    if (!entry) return false
+    startedServers.delete(key)
+    entry.stop()
+    return true
+  }
+
+  function createJob(fields) {
+    const id = `job_${nextJobId++}`
+    const job = {
+      id,
+      kind: fields.kind,
+      key: fields.key,
+      name: fields.name ?? null,
+      port: fields.port ?? null,
+      state: "running",
+      statusText: fields.statusText ?? "Working…",
+      message: null,
+      command: fields.command ?? null,
+      commands: null,
+      agentName: fields.agentName ?? null,
+      choreRunId: null,
+      startedAt: Date.now(),
+      endedAt: null,
+    }
+    jobs.set(id, job)
+    const finished = [...jobs.values()].filter((item) => item.state !== "running")
+    for (const old of finished.slice(0, Math.max(0, finished.length - MAX_JOBS))) jobs.delete(old.id)
+    return job
+  }
+
+  function finishJob(job, state, patch = {}) {
+    if (job.state !== "running") return
+    Object.assign(job, patch, { state, endedAt: Date.now() })
+  }
+
+  const activeHarness = () => choreRunner ?? mcpHub
+
+  function jobView(job) {
+    if (job.choreRunId && job.state === "running") {
+      const snap = activeHarness()?.choreView?.(job.choreRunId)
+      if (snap) {
+        if (snap.activity) job.statusText = snap.activity
+        if (snap.agentName) job.agentName = snap.agentName
+      }
+    }
+    return {
+      id: job.id,
+      kind: job.kind,
+      key: job.key,
+      name: job.name,
+      port: job.port,
+      state: job.state,
+      statusText: job.statusText,
+      message: job.message,
+      command: job.command,
+      commands: job.commands,
+      agentName: job.agentName,
+    }
+  }
+
+  /** Starts a standalone dev server in `projectRoot` and tracks readiness on `port` in `job`. */
+  function launchStandaloneServer(job, { key, projectRoot, port, name, command }) {
+    stopStartedServer(key)
+    job.command = command
+    job.statusText = `Starting ${name}…`
+    const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh"
+    const args = process.platform === "win32" ? ["/c", command] : ["-c", command]
+    const child = spawn(shell, args, {
+      cwd: projectRoot,
+      env: commandEnv({
+        PORT: String(port),
+        HOST: LOOPBACK,
+        DEZZI_APP_PORT: String(port),
+        DEZZI_APP_NAME: name,
+        DEZZI_PROJECT_ROOT: projectRoot,
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    })
+    let exited = null
+    let stderrTail = ""
+    const keepOutput = (chunk) => {
+      stderrTail = `${stderrTail}${String(chunk)}`.slice(-400)
+    }
+    child.stdout?.on("data", keepOutput)
+    child.stderr?.on("data", keepOutput)
+    child.once("exit", (code, signal) => {
+      exited = { code, signal }
+      if (startedServers.get(key)?.child === child) startedServers.delete(key)
+    })
+    child.once("error", (error) => {
+      exited = { code: null, signal: null, message: error.message }
+      if (startedServers.get(key)?.child === child) startedServers.delete(key)
+    })
+    let stopped = false
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM")
+        else if (!exited) child.kill("SIGTERM")
+      } catch {
+        /* already gone */
+      }
+    }
+    onExit(stop)
+    startedServers.set(key, { child, pgid: child.pid ?? null, port, command, stop })
+    log(`[dezzi] starting server for ${name}: ${command}`)
+
+    const deadline = Date.now() + STANDALONE_SERVER_WAIT_MS
+    const poll = async () => {
+      if (closed || stopped) {
+        finishJob(job, "failed", { message: `Server start for ${name} was cancelled.` })
+        return
+      }
+      if (exited) {
+        const why = exited.message ?? (exited.signal ? `killed by ${exited.signal}` : `exited with code ${exited.code}`)
+        const detail = stderrTail.trim().split(/\r?\n/).pop()
+        finishJob(job, "failed", {
+          message: detail ? `Could not start ${name} (${why}): ${detail}` : `Could not start ${name} (${why}).`,
+        })
+        return
+      }
+      const hostUp = await loopbackHostFor(port, 350).catch(() => null)
+      if (hostUp) {
+        lastScan = null
+        finishJob(job, "done", { statusText: "Running", message: `Started ${name} on :${port}.` })
+        return
+      }
+      if (Date.now() > deadline) {
+        finishJob(job, "failed", {
+          message: `${name} did not answer on :${port} within ${Math.round(STANDALONE_SERVER_WAIT_MS / 1000)}s.`,
+        })
+        return
+      }
+      setTimeout(poll, 300).unref?.()
+    }
+    setTimeout(poll, 200).unref?.()
+  }
+
+  /** Runs a bounded one-shot shell command (archive branch or rename hook) and settles `job`. */
+  function runOneShotCommand(job, { projectRoot, port, name, command, successMessage }) {
+    job.command = command
+    const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh"
+    const args = process.platform === "win32" ? ["/c", command] : ["-c", command]
+    const child = spawn(shell, args, {
+      cwd: projectRoot,
+      env: commandEnv({
+        PORT: String(port),
+        DEZZI_APP_PORT: String(port),
+        DEZZI_APP_NAME: name,
+        DEZZI_PROJECT_ROOT: projectRoot,
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    })
+    let out = ""
+    const keep = (chunk) => {
+      out = `${out}${String(chunk)}`.slice(-400)
+    }
+    child.stdout?.on("data", keep)
+    child.stderr?.on("data", keep)
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM")
+        else child.kill("SIGTERM")
+      } catch {}
+      finishJob(job, "failed", { message: `Command timed out after ${Math.round(COMMAND_TIMEOUT_MS / 1000)}s.` })
+    }, COMMAND_TIMEOUT_MS)
+    timer.unref?.()
+    child.once("error", (error) => {
+      clearTimeout(timer)
+      finishJob(job, "failed", { message: `Command failed: ${error.message}` })
+    })
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer)
+      if (code === 0) {
+        lastScan = null
+        finishJob(job, "done", { statusText: "Done", message: successMessage })
+      } else {
+        const line = out.trim().split(/\r?\n/).pop()
+        const why = signal ? `killed by ${signal}` : `exit ${code}`
+        finishJob(job, "failed", { message: line ? `Command failed (${why}): ${line}` : `Command failed (${why}).` })
+      }
+    })
+  }
+
+  /** Framework-aware npm dev command when no custom startServer command is saved. */
+  function defaultScriptCommand(projectRoot, script, port) {
+    const info = describeProject(projectRoot)
+    const quoted = /^[A-Za-z0-9:_-]+$/.test(script) ? script : JSON.stringify(script)
+    if (info.hostFramework === "angular") return `npm run ${quoted} -- --host 127.0.0.1 --port ${port}`
+    if (info.framework === "vite") return `npm run ${quoted} -- --host 127.0.0.1 --port ${port}`
+    if (info.framework === "next") return `npm run ${quoted} -- -H 127.0.0.1 -p ${port}`
+    return `npm run ${quoted}`
+  }
+
+  /** Builds a `known` payload for prototype updates from `knownPrototype(key)`. */
+  function knownMeta(found) {
+    if (found.record) return null
+    return {
+      projectRoot: found.listed.projectRoot,
+      appPort: found.listed.port,
+      appUrl: found.listed.url,
+      packageName: found.listed.packageName,
+    }
+  }
+
+  /** Project root, port, packageName and current display name for a known prototype. */
+  function prototypeDetails(found) {
+    const projectRoot = found.record?.projectRoot ?? found.listed.projectRoot
+    const port = found.record?.appPort ?? found.listed.port
+    const packageName = found.record?.packageName ?? found.listed?.packageName ?? null
+    const devScript = found.record?.devScript ?? null
+    const commands = normalizeCommands(found.record?.commands)
+    const name = givenAppName(deskNames(), projectRoot, port) ?? appName({ projectRoot, packageName })
+    const branch = gitBranchFor(projectRoot)
+    return { projectRoot, port, packageName, devScript, commands, name, branch }
   }
 
   /** The live editor this screen started for a prototype, or undefined. */
@@ -819,24 +1175,20 @@ export async function createStartScreen({
     return pages.get(accent)
   }
 
+  /** The project folder behind a typed address, matching the page, the scan, or the listening process. */
+  async function appFolderFor(rawUrl) {
+    const { appPort, appPath } = parseAppUrl(rawUrl)
+    const byPage = /^\/[^?#]/.test(appPath) ? projectRootForPage(appPort, appPath) : null
+    const listed = (await scanApps()).find((app) => app.port === appPort)
+    const root = (await byPage) ?? listed?.projectRoot ?? (await projectRootForPort(appPort))
+    return { appPort, listed, root }
+  }
+
   // Read-only and stateless, all of them, except `/api/start` and `/api/stop`
   // — which are the point — `POST /api/agents`, the update, and the MCP
   // routes at the end, which only an editor can call.
   const routes = {
     "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(readAccent()))),
-    /*
-     * The accent color, picked under Appearance. Stored in the machine store
-     * every editor origin copies at boot (runtime/appearance.mjs), so the
-     * editors, the desk and this page agree. The page inlines the value at
-     * render, so there is no GET.
-     */
-    "POST /api/appearance": async (req, res) => {
-      const body = await readJsonBody(req)
-      const accent = body && typeof body === "object" ? body.accent : undefined
-      if (!isAccentId(accent)) throw badRequest("That is not one of the accent colors, so nothing was changed.")
-      if (!writeAccent(accent)) throw badRequest("Could not save the accent color. Try again.", 500)
-      sendJson(res, 200, { accent })
-    },
     /*
      * Each row also says whether that app already has an editor, so opening it
      * goes to that editor instead of starting another. Worked out per answer,
@@ -851,7 +1203,15 @@ export async function createStartScreen({
       const rows = apps.map((raw) => {
         const app = projectFromEditor(raw, registry)
         const key = prototypeKey(app.projectRoot, app.port)
-        return { ...app, key, givenName: givenAppName(names, app.projectRoot, app.port), editor: editorForApp(app, registry) }
+        const saved = prototypes.get(key)
+        return {
+          ...app,
+          key,
+          givenName: givenAppName(names, app.projectRoot, app.port),
+          editor: editorForApp(app, registry),
+          commands: normalizeCommands(saved?.commands),
+          branch: gitBranchFor(app.projectRoot),
+        }
       })
       const shown = rows.filter((row) => prototypes.get(row.key)?.archivedAt == null)
       const running = new Set(rows.map((row) => row.key))
@@ -895,10 +1255,7 @@ export async function createStartScreen({
      * not ask for a dev script to start an app that is already up.
      */
     "GET /api/app-folder": async (_req, res, url) => {
-      const { appPort, appPath } = parseAppUrl(url.searchParams.get("url") ?? "")
-      const byPage = /^\/[^?#]/.test(appPath) ? projectRootForPage(appPort, appPath) : null
-      const listed = (await scanApps()).find((app) => app.port === appPort)
-      const root = (await byPage) ?? (listed ? listed.projectRoot : await projectRootForPort(appPort))
+      const { appPort, listed, root } = await appFolderFor(url.searchParams.get("url") ?? "")
       const running =
         Boolean(listed) || (await Promise.all(LOOPBACK_ADDRESSES.map((host) => probePort(host, appPort)))).some(Boolean)
       sendJson(res, 200, { project: root ? describeProject(root) : null, running })
@@ -949,6 +1306,13 @@ export async function createStartScreen({
     "POST /api/start": async (req, res) => {
       const body = await readJsonBody(req)
       if (!body) throw badRequest("Choose an app and a project folder before starting.")
+      if (typeof body === "object" && (typeof body.projectRoot !== "string" || body.projectRoot.trim() === "")) {
+        const { root } = await appFolderFor(body.url)
+        if (root) {
+          sendJson(res, 200, startChoice({ ...body, projectRoot: root }))
+          return
+        }
+      }
       sendJson(res, 200, startChoice(body))
     },
     /*
@@ -987,7 +1351,7 @@ export async function createStartScreen({
       const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
       const live = liveFor(key)
       let editor = null
-      let stoppedOrphan = false
+      let stoppedOrphan = stopStartedServer(key)
       if (live) {
         editor = { url: live.appUrl + (live.path ?? ""), projectRoot: live.projectRoot }
         transition(live.id, "stop", { reason: `The editor for ${appName(live)} was stopped because the app was archived.` })
@@ -995,7 +1359,7 @@ export async function createStartScreen({
         stops.push({ id: live.id })
       } else {
         log(`[dezzi] archived ${name}`)
-        stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort)
+        stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort) || stoppedOrphan
         // A scan from before the stop would still list the server just stopped.
         if (stoppedOrphan) lastScan = null
       }
@@ -1050,6 +1414,299 @@ export async function createStartScreen({
         }
       }
       sendJson(res, 200, { ok: true, key, name, started })
+    },
+    /*
+     * Per-prototype harness commands (`startServer`, `archiveBranch`,
+     * `renameApp`). Passing `{ key, commands }` saves them immediately; passing
+     * `{ key, detect: true }` asks the connected local AI harness to inspect
+     * the folder and populate them automatically.
+     */
+    "POST /api/prototypes/commands": async (req, res) => {
+      const body = (await readJsonBody(req)) ?? {}
+      const key = keyOf(body)
+      const found = knownPrototype(key)
+      if (!found) throw unknownKey()
+      const info = prototypeDetails(found)
+      if (body.detect === true) {
+        const harness = activeHarness()
+        if (!harness?.runChore) {
+          throw badRequest("No local AI harness is available on this start screen. Connect one in Agents first.", 409)
+        }
+        const job = createJob({ kind: "detectCommands", key, name: info.name, port: info.port, statusText: "Detecting commands…" })
+        const prompt = [
+          `Inspect the project at "${info.projectRoot}" (app "${info.name}", port ${info.port}${info.branch ? `, git branch "${info.branch}"` : ""}).`,
+          "Do not edit any files or run destructive commands. Read package.json, scripts, or docs to determine:",
+          `1. startServer: the exact shell command to start the dev server on port ${info.port}.`,
+          `2. archiveBranch: a safe shell command to archive or clean up this git branch/worktree (or empty string if this is main or not a git worktree).`,
+          "3. renameApp: optional shell command to run after renaming the app, or empty string if Dezzi's display rename is enough.",
+          'Reply with ONLY one JSON object: {"startServer":"...","archiveBranch":"...","renameApp":"..."}.',
+        ].join("\n")
+        const started = await harness.runChore({
+          projectRoot: info.projectRoot,
+          agentId: typeof body.agentId === "string" && body.agentId ? body.agentId : null,
+          prompt,
+          policy: "edits",
+          onDone: (snap) => {
+            if (snap.state !== "done") {
+              finishJob(job, "failed", { message: snap.message || `${snap.agentName} could not detect commands.` })
+              return
+            }
+            const parsed = parseDetectedCommands(snap.text || snap.lastMessage)
+            if (!parsed) {
+              finishJob(job, "failed", { message: `${snap.agentName} finished without returning commands.` })
+              return
+            }
+            const updated = setPrototypeCommands(key, parsed, knownMeta(found))
+            finishJob(job, "done", {
+              statusText: "Done",
+              commands: updated ? updated.commands : parsed,
+              message: `Updated commands for ${info.name} with ${snap.agentName}.`,
+            })
+          },
+        })
+        if (!started.ok) {
+          jobs.delete(job.id)
+          throw badRequest(started.message, started.status ?? 409)
+        }
+        job.choreRunId = started.runId
+        job.agentName = started.agentName
+        job.statusText = `${started.agentName} is inspecting ${info.name}…`
+        sendJson(res, 200, { ok: true, pending: true, jobId: job.id, agentName: started.agentName })
+        return
+      }
+      if (!body.commands || typeof body.commands !== "object" || Array.isArray(body.commands)) {
+        throw badRequest("Send { key, commands: { startServer, archiveBranch, renameApp } }.")
+      }
+      const updated = setPrototypeCommands(key, body.commands, knownMeta(found))
+      if (!updated) throw unknownKey()
+      sendJson(res, 200, { ok: true, key, commands: updated.commands })
+    },
+    /*
+     * Overflow menu actions for one prototype: `startServer`, `archiveBranch`,
+     * and `renameApp`. Uses saved per-app commands when configured, and falls
+     * back to the connected local AI harness when available.
+     */
+    "POST /api/prototypes/action": async (req, res) => {
+      const body = (await readJsonBody(req)) ?? {}
+      const key = keyOf(body)
+      const action = typeof body.action === "string" ? body.action : ""
+      const found = knownPrototype(key)
+      if (!found) throw unknownKey()
+      const info = prototypeDetails(found)
+      const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null
+
+      if (action === "renameApp") {
+        if (typeof body.name !== "string") throw badRequest("Send name as text; an empty name uses the folder name.")
+        const folder = path.basename(info.projectRoot)
+        const clean = body.name.replace(/\s+/g, " ").trim().slice(0, 80)
+        const nextGiven = clean && clean !== folder ? clean : ""
+        saveDeskName(`${info.projectRoot}|${info.port}`, nextGiven)
+        const shown = nextGiven || folder
+        let jobId = null
+        if (info.commands.renameApp && body.runCommand !== false) {
+          const job = createJob({ kind: "renameApp", key, name: shown, port: info.port, statusText: `Running rename command…` })
+          runOneShotCommand(job, {
+            projectRoot: info.projectRoot,
+            port: info.port,
+            name: shown,
+            command: info.commands.renameApp,
+            successMessage: `Renamed app to ${shown}.`,
+          })
+          jobId = job.id
+        }
+        sendJson(res, 200, { ok: true, key, name: shown, givenName: nextGiven || null, ...(jobId ? { pending: true, jobId } : {}) })
+        return
+      }
+
+      if (action === "startServer") {
+        const up = await loopbackHostFor(info.port, 350).catch(() => null)
+        if (up) {
+          lastScan = null
+          sendJson(res, 200, { ok: true, alreadyRunning: true, key, port: info.port, name: info.name })
+          return
+        }
+        const savedCmd = info.commands.startServer
+        if (savedCmd) {
+          const job = createJob({ kind: "startServer", key, name: info.name, port: info.port, command: savedCmd })
+          launchStandaloneServer(job, { key, projectRoot: info.projectRoot, port: info.port, name: info.name, command: savedCmd })
+          sendJson(res, 200, { ok: true, pending: true, jobId: job.id, mode: "command", command: savedCmd })
+          return
+        }
+        const script = info.devScript ?? describeProject(info.projectRoot).devScripts[0] ?? null
+        if (script) {
+          const cmd = defaultScriptCommand(info.projectRoot, script, info.port)
+          const job = createJob({ kind: "startServer", key, name: info.name, port: info.port, command: cmd })
+          launchStandaloneServer(job, { key, projectRoot: info.projectRoot, port: info.port, name: info.name, command: cmd })
+          sendJson(res, 200, { ok: true, pending: true, jobId: job.id, mode: "script", command: cmd })
+          return
+        }
+        const harness = activeHarness()
+        if (harness?.runChore) {
+          const job = createJob({ kind: "startServer", key, name: info.name, port: info.port, statusText: "Finding start command…" })
+          const prompt = [
+            `Inspect the project at "${info.projectRoot}" (app "${info.name}").`,
+            `Find the exact shell command to start its local dev server on port ${info.port}. Do not start the server yourself and do not edit files.`,
+            'Reply with ONLY one JSON object: {"startServer":"..."}.',
+          ].join("\n")
+          const started = await harness.runChore({
+            projectRoot: info.projectRoot,
+            agentId,
+            prompt,
+            policy: "edits",
+            onDone: (snap) => {
+              if (snap.state !== "done") {
+                finishJob(job, "failed", { message: snap.message || `${snap.agentName} could not find a start command.` })
+                return
+              }
+              const parsed = parseDetectedCommands(snap.text || snap.lastMessage)
+              if (!parsed?.startServer) {
+                finishJob(job, "failed", { message: `${snap.agentName} could not determine a start command. Set one in Harness commands.` })
+                return
+              }
+              setPrototypeCommands(key, { startServer: parsed.startServer }, knownMeta(found))
+              job.commands = normalizeCommands({ ...info.commands, startServer: parsed.startServer })
+              launchStandaloneServer(job, { key, projectRoot: info.projectRoot, port: info.port, name: info.name, command: parsed.startServer })
+            },
+          })
+          if (started.ok) {
+            job.choreRunId = started.runId
+            job.agentName = started.agentName
+            job.statusText = `${started.agentName} is finding how to start ${info.name}…`
+            sendJson(res, 200, { ok: true, pending: true, jobId: job.id, mode: "harness", agentName: started.agentName })
+            return
+          }
+          jobs.delete(job.id)
+        }
+        throw badRequest(
+          "No start command is set for this app. Connect a local AI harness to detect it, or set a Start server command in Harness commands.",
+          400
+        )
+      }
+
+      if (action === "archiveBranch") {
+        const record = archivePrototype(key, knownMeta(found))
+        if (!record) throw unknownKey()
+        const live = liveFor(key)
+        let editor = null
+        let stoppedOrphan = stopStartedServer(key)
+        if (live) {
+          editor = { url: live.appUrl + (live.path ?? ""), projectRoot: live.projectRoot }
+          transition(live.id, "stop", { reason: `The editor for ${appName(live)} was stopped because the app was archived.` })
+          log(`[dezzi] archived ${info.name} and stopped its editor`)
+          stops.push({ id: live.id })
+        } else {
+          log(`[dezzi] archived ${info.name}`)
+          stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort) || stoppedOrphan
+          if (stoppedOrphan) lastScan = null
+        }
+        const dezziOnly = body.mode === "dezzi"
+        if (!dezziOnly && info.commands.archiveBranch) {
+          const job = createJob({
+            kind: "archiveBranch",
+            key,
+            name: info.name,
+            port: info.port,
+            command: info.commands.archiveBranch,
+            statusText: `Archiving branch for ${info.name}…`,
+          })
+          runOneShotCommand(job, {
+            projectRoot: info.projectRoot,
+            port: info.port,
+            name: info.name,
+            command: info.commands.archiveBranch,
+            successMessage: `Archived branch for ${info.name}.`,
+          })
+          sendJson(res, 200, {
+            ok: true,
+            pending: true,
+            jobId: job.id,
+            key,
+            name: info.name,
+            branch: info.branch,
+            stopped: Boolean(live),
+            editor,
+            mode: "command",
+            command: info.commands.archiveBranch,
+          })
+          return
+        }
+        const harness = !dezziOnly ? activeHarness() : null
+        if (harness?.runChore) {
+          const job = createJob({ kind: "archiveBranch", key, name: info.name, port: info.port, statusText: `Archiving branch for ${info.name}…` })
+          const prompt = [
+            `Archive the git branch/worktree for app "${info.name}" at "${info.projectRoot}"${info.branch ? ` (current branch: "${info.branch}")` : ""}.`,
+            "Check git status first. Never force-delete uncommitted changes or main/master.",
+            "If this is a feature branch or worktree with uncommitted changes, save them safely (stash or archive commit/tag) before archiving.",
+            "If this is a git worktree on a non-main branch, archive it safely (for example tag archive/<branch> and clean up the worktree/branch).",
+            "Reply with one concise sentence stating what you archived or why it was left untouched.",
+          ].join("\n")
+          const started = await harness.runChore({
+            projectRoot: info.projectRoot,
+            agentId,
+            prompt,
+            policy: "all",
+            onDone: (snap) => {
+              if (snap.state === "done") {
+                lastScan = null
+                finishJob(job, "done", {
+                  statusText: "Archived",
+                  message: snap.lastMessage || `Archived branch for ${info.name} with ${snap.agentName}.`,
+                })
+              } else {
+                finishJob(job, "failed", { message: snap.message || `${snap.agentName} could not archive the branch.` })
+              }
+            },
+          })
+          if (started.ok) {
+            job.choreRunId = started.runId
+            job.agentName = started.agentName
+            job.statusText = `${started.agentName} is archiving ${info.branch || info.name}…`
+            sendJson(res, 200, {
+              ok: true,
+              pending: true,
+              jobId: job.id,
+              key,
+              name: info.name,
+              branch: info.branch,
+              stopped: Boolean(live),
+              editor,
+              mode: "harness",
+              agentName: started.agentName,
+            })
+            return
+          }
+          jobs.delete(job.id)
+        }
+        let timer = null
+        const running = stoppedOrphan
+          ? false
+          : await Promise.race([
+              answersNow(key),
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve(null), archiveRunningMs)
+              }),
+            ]).finally(() => clearTimeout(timer))
+        sendJson(res, 200, {
+          ok: true,
+          key,
+          name: info.name,
+          branch: info.branch,
+          stopped: Boolean(live),
+          editor,
+          running,
+          dezziOnly: true,
+          noHarness: !dezziOnly,
+        })
+        return
+      }
+
+      throw badRequest("Choose an action: startServer, archiveBranch, or renameApp.")
+    },
+    "GET /api/prototypes/action": (_req, res, url) => {
+      const id = url.searchParams.get("id") ?? ""
+      const job = jobs.get(id)
+      if (!job) throw badRequest("No prototype action with that id.", 404)
+      sendJson(res, 200, jobView(job))
     },
     /*
      * The page's Agents section: which local agents Dezzi may start,
@@ -1296,6 +1953,7 @@ export async function createStartScreen({
       closed = true
       unsubscribe?.()
       clearTimeout(restartTimer)
+      for (const key of [...startedServers.keys()]) stopStartedServer(key)
       choices.close()
       stops.close()
       // The page holds a keep-alive socket open for its status poll, and

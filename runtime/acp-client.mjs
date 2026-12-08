@@ -145,6 +145,179 @@ const COMMAND_LIMIT = 200
 export const MAX_PLAN_ENTRIES = 50
 export const MAX_PLAN_TEXT = 500
 const RAW_MAX_NODES = 1_000
+const MAX_SESSION_URL_CHARS = 2_048
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+const SAFE_APP_SCHEMES = new Set(["codex:", "claude:", "claude-cli:", "cursor:", "opencode:", "vscode:", "zed:", "antigravity:"])
+const BLOCKED_SCHEMES = new Set([
+  "javascript:",
+  "data:",
+  "vbscript:",
+  "file:",
+  "blob:",
+  "about:",
+  "chrome:",
+  "chrome-extension:",
+  "view-source:",
+  "smb:",
+  "afp:",
+  "nfs:",
+  "ssh:",
+  "ftp:",
+])
+const SESSION_URL_KEYS = ["sessionUrl", "session_url", "chatUrl", "chat_url", "webUrl", "web_url", "deepLink", "deep_link", "url"]
+
+/**
+ * Validates a chat session link before it can cross to the browser.
+ * Allows https:, loopback http:, and known desktop app URI schemes (or any
+ * non-blocked custom scheme when `allowCustomSchemes` is set for an explicit
+ * user template). Returns the normalized URL string, or null when unsafe.
+ */
+export function safeSessionUrl(value, { allowCustomSchemes = false } = {}) {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_SESSION_URL_CHARS || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  let parsed
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  const protocol = parsed.protocol.toLowerCase()
+  if (BLOCKED_SCHEMES.has(protocol)) return null
+  if (protocol === "https:") {
+    return parsed.hostname ? parsed.href : null
+  }
+  if (protocol === "http:") {
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ? parsed.href : null
+  }
+  if (SAFE_APP_SCHEMES.has(protocol) || (allowCustomSchemes && /^[a-z][a-z0-9+.-]*:$/.test(protocol))) {
+    return parsed.hostname || parsed.pathname.replace(/^\/+/, "") ? parsed.href : null
+  }
+  return null
+}
+
+function readUrlField(object) {
+  if (!isPlainObject(object)) return null
+  for (const key of SESSION_URL_KEYS) {
+    const safe = safeSessionUrl(object[key])
+    if (safe) return safe
+  }
+  return null
+}
+
+/** Extracts the first safe session URL from an ACP response, update, or its `_meta` block. */
+export function extractSessionUrl(payload) {
+  if (!isPlainObject(payload)) return null
+  const direct = readUrlField(payload)
+  if (direct) return direct
+  const meta = payload._meta
+  if (!isPlainObject(meta)) return null
+  const fromMeta = readUrlField(meta)
+  if (fromMeta) return fromMeta
+  for (const nested of Object.values(meta)) {
+    const fromNested = readUrlField(nested)
+    if (fromNested) return fromNested
+  }
+  return null
+}
+
+const MAX_CONFIG_OPTIONS = 20
+const MAX_CONFIG_CHOICES = 600
+
+function cleanShort(value, limit) {
+  if (typeof value !== "string") return ""
+  const trimmed = value.trim()
+  return trimmed.length > limit ? trimmed.slice(0, limit) : trimmed
+}
+
+function normalizeSelectChoices(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  const seen = new Set()
+  const pushChoice = (item, group = null) => {
+    if (!item || typeof item !== "object" || out.length >= MAX_CONFIG_CHOICES) return
+    const value = cleanShort(item.value ?? item.id ?? item.modelId, 200)
+    if (!value || seen.has(value)) return
+    seen.add(value)
+    const name = cleanShort(item.name, 120) || value
+    const description = cleanShort(item.description, 240) || null
+    out.push({ value, name, ...(description ? { description } : {}), ...(group ? { group } : {}) })
+  }
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue
+    if (Array.isArray(entry.options)) {
+      const group = cleanShort(entry.name ?? entry.group, 80) || null
+      for (const nested of entry.options) pushChoice(nested, group)
+    } else {
+      pushChoice(entry, null)
+    }
+    if (out.length >= MAX_CONFIG_CHOICES) break
+  }
+  return out
+}
+
+/**
+ * Normalizes ACP `configOptions` (and legacy `models` when no model configOption
+ * is advertised) into one bounded array of select and boolean controls.
+ */
+export function normalizeConfigOptions(rawOptions, rawModels = null) {
+  const out = []
+  const seen = new Set()
+  if (Array.isArray(rawOptions)) {
+    for (const raw of rawOptions) {
+      if (!raw || typeof raw !== "object" || out.length >= MAX_CONFIG_OPTIONS) continue
+      const id = cleanShort(raw.id, 80)
+      if (!id || seen.has(id)) continue
+      const name = cleanShort(raw.name, 80) || id
+      const description = cleanShort(raw.description, 240) || null
+      const category = cleanShort(raw.category, 40) || null
+      const isBoolean = raw.type === "boolean" || (raw.type !== "select" && typeof raw.currentValue === "boolean" && !Array.isArray(raw.options))
+      if (isBoolean) {
+        seen.add(id)
+        out.push({
+          id,
+          name,
+          description,
+          category,
+          type: "boolean",
+          currentValue: raw.currentValue === true,
+        })
+        continue
+      }
+      const options = normalizeSelectChoices(raw.options)
+      if (options.length === 0) continue
+      seen.add(id)
+      const currentValue = cleanShort(raw.currentValue, 200)
+      out.push({
+        id,
+        name,
+        description,
+        category,
+        type: "select",
+        currentValue: currentValue || options[0].value,
+        options,
+      })
+    }
+  }
+  const hasModel = out.some((opt) => opt.category === "model" || opt.id === "model")
+  if (!hasModel && rawModels && typeof rawModels === "object" && Array.isArray(rawModels.availableModels) && out.length < MAX_CONFIG_OPTIONS) {
+    const options = normalizeSelectChoices(rawModels.availableModels)
+    if (options.length > 0) {
+      const currentValue = cleanShort(rawModels.currentModelId, 200)
+      out.unshift({
+        id: "model",
+        name: "Model",
+        description: null,
+        category: "model",
+        type: "select",
+        currentValue: currentValue || options[0].value,
+        options,
+        legacyModel: true,
+      })
+    }
+  }
+  return out
+}
 
 function ring() {
   const lines = []
@@ -298,8 +471,20 @@ export function normalizeUpdate(params) {
         }
       case "current_mode_update":
         return { kind: "mode", sessionId, modeId: String(update.currentModeId ?? "") }
-      default:
+      case "config_option_update":
+        return { kind: "config-options", sessionId, configOptions: normalizeConfigOptions(update.configOptions) }
+      case "session_info_update":
+        return {
+          kind: "session-info",
+          sessionId,
+          sessionUrl: extractSessionUrl(update),
+          title: typeof update.title === "string" ? update.title : null,
+        }
+      default: {
+        const sessionUrl = extractSessionUrl(update)
+        if (sessionUrl) return { kind: "session-info", sessionId, sessionUrl, title: null }
         return { kind: "other", sessionId, type, raw: update ?? null }
+      }
     }
   } catch {
     return { kind: "other", sessionId, type, raw: update ?? null }
@@ -766,7 +951,7 @@ export function createAcpClient({
   return {
     start,
 
-    /** `session/new`. Answers `{ ok, sessionId, modes: { currentModeId, availableModes } | null }`. */
+    /** `session/new`. Answers `{ ok, sessionId, modes: { currentModeId, availableModes } | null, sessionUrl }`. */
     async newSession(options = {}) {
       const { cwd: sessionCwd = cwd, mcpServers = [] } = options ?? {}
       if (state !== "ready") return notReady()
@@ -777,9 +962,12 @@ export function createAcpClient({
         return { ok: false, reason: "rpc-error", code: null, message: "The agent answered session/new without a sessionId." }
       }
       const modes = answer.result.modes
+      const configOptions = normalizeConfigOptions(answer.result.configOptions, answer.result.models)
       return {
         ok: true,
         sessionId,
+        sessionUrl: extractSessionUrl(answer.result),
+        configOptions,
         modes:
           modes && Array.isArray(modes.availableModes)
             ? {
@@ -820,6 +1008,22 @@ export function createAcpClient({
     async setMode(sessionId, modeId) {
       if (state !== "ready") return notReady()
       const answer = await call("session/set_mode", { sessionId, modeId }, limits.setMode)
+      return answer.ok ? { ok: true } : answer
+    },
+
+    /** `session/set_config_option`; sets a session option (model, thought_level, etc.). */
+    async setConfigOption(sessionId, configId, value, { type } = {}) {
+      if (state !== "ready") return notReady()
+      const params = { sessionId, configId, value, ...(type === "boolean" ? { type: "boolean" } : {}) }
+      const answer = await call("session/set_config_option", params, limits.setMode)
+      if (!answer.ok) return answer
+      return { ok: true, configOptions: normalizeConfigOptions(answer.result.configOptions) }
+    },
+
+    /** Legacy ACP `session/set_model`; fallback when an agent does not support `session/set_config_option`. */
+    async setModel(sessionId, modelId) {
+      if (state !== "ready") return notReady()
+      const answer = await call("session/set_model", { sessionId, modelId }, limits.setMode)
       return answer.ok ? { ok: true } : answer
     },
 

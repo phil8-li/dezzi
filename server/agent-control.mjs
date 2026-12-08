@@ -30,6 +30,8 @@ import { mcpControl } from "./mcp-control.mjs"
 
 const HUB_TIMEOUT_MS = 4000
 const READ_TIMEOUT_MS = 1500
+/** Connect probes the agent binary (up to 15 s), so the hub relay waits past that. */
+const CONNECT_TIMEOUT_MS = 20_000
 
 export const HUB_SILENT_START = "The start screen isn’t answering, so the agent was not started. The brief is saved to the handoff file."
 const HUB_SILENT = "The start screen isn’t answering."
@@ -77,7 +79,7 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       return viaHub ? "hub" : "local"
     },
 
-    /** Installed agents, `[{ id, name }]`; `[]` when none or when the hub does not answer. */
+    /** Installed, connected agents, `[{ id, name }]`; `[]` when none or when the hub does not answer. */
     async agents() {
       if (!viaHub) {
         try {
@@ -90,14 +92,84 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       return status === 200 && Array.isArray(payload?.agents) ? payload.agents.filter((agent) => typeof agent?.id === "string").map((agent) => ({ id: agent.id, name: String(agent.name ?? agent.id) })) : []
     },
 
+    /** Installed, connected agents plus discovered harness projects and ACP config options. */
+    async agentsAndProjects({ probeAgentId = null } = {}) {
+      if (!viaHub) {
+        try {
+          const svc = local()
+          if (probeAgentId) {
+            const [agents, options] = await Promise.all([
+              svc.agents().catch(() => []),
+              svc.options(null, { probeAgentId }).catch(() => ({})),
+            ])
+            const projects = projectRoot ? await svc.projects(projectRoot).catch(() => ({})) : {}
+            return { agents, projects, options }
+          }
+          const [agents, projects, options] = await Promise.all([
+            svc.agents().catch(() => []),
+            projectRoot ? svc.projects(projectRoot).catch(() => ({})) : Promise.resolve({}),
+            svc.options(null, { probeAgentId: null }).catch(() => ({})),
+          ])
+          return { agents, projects, options }
+        } catch {
+          return { agents: [], projects: {}, options: {} }
+        }
+      }
+      const params = {}
+      if (probeAgentId) params.options = probeAgentId
+      const route = projectRoot || probeAgentId ? `api/agent/agents?${query(params)}` : "api/agent/agents"
+      const { status, payload } = await hub("GET", route, undefined, probeAgentId ? CONNECT_TIMEOUT_MS : HUB_TIMEOUT_MS)
+      if (status !== 200) return { agents: [], projects: {}, options: {} }
+      const agents = Array.isArray(payload?.agents)
+        ? payload.agents.filter((agent) => typeof agent?.id === "string").map((agent) => ({ id: agent.id, name: String(agent.name ?? agent.id) }))
+        : []
+      const projects = payload?.projects && typeof payload.projects === "object" && !Array.isArray(payload.projects) ? payload.projects : {}
+      const options = payload?.options && typeof payload.options === "object" && !Array.isArray(payload.options) ? payload.options : {}
+      return { agents, projects, options }
+    },
+
+    /** Full catalog connection rows (`runtime/agent-connections.mjs`); `[]` when none or hub silent. */
+    async connections() {
+      if (!viaHub) {
+        try {
+          return await local().connections()
+        } catch {
+          return []
+        }
+      }
+      const { status, payload } = await hub("GET", "api/agents", undefined, READ_TIMEOUT_MS)
+      return status === 200 && Array.isArray(payload?.agents) ? payload.agents : []
+    },
+
+    /** Connects (probes + saves) or disconnects one catalog agent; answers `[status, body]`. */
+    async setConnected(id, connected) {
+      if (!viaHub) {
+        const answer = connected ? await local().connect(id) : await local().disconnect(id)
+        if (answer.ok) return [200, { ok: true, agent: answer.agent }]
+        return [answer.status ?? 500, answer.agent ? { error: answer.message, agent: answer.agent } : { error: answer.message }]
+      }
+      const { status, payload } = await hub("POST", "api/agents", { id, connected }, connected ? CONNECT_TIMEOUT_MS : HUB_TIMEOUT_MS)
+      if (status === 502 && !payload) return [502, { error: HUB_SILENT }]
+      if (payload && typeof payload === "object") return [status, payload]
+      return [502, { error: HUB_SILENT }]
+    },
+
     /** Starts a run for one send; see contract 3.2. Never throws for "the hub is away". */
-    async start({ change, agentId, policy, prompt, brief }) {
-      if (!viaHub) return local().start({ projectRoot, change, agentId, policy, prompt, brief })
+    async start({ change, agentId, policy, session, project = null, configOptions = null, prompt, brief }) {
+      if (!viaHub) return local().start({ projectRoot, change, agentId, policy, session, project, configOptions, prompt, brief })
       // The change carries the prompt and the brief, sent once: the body is
       // about one brief long, and the start screen reads up to 1 MB of it
       // (the editor's own route cap), so only a brief near that size is
       // refused there (413), after it is already in the handoff file.
-      const { status, payload } = await hub("POST", "api/agent/start", { projectRoot, change: { ...change, prompt, brief }, agentId, policy })
+      const { status, payload } = await hub("POST", "api/agent/start", {
+        projectRoot,
+        change: { ...change, prompt, brief },
+        agentId,
+        policy,
+        session,
+        ...(project ? { project } : {}),
+        ...(configOptions && Object.keys(configOptions).length ? { configOptions } : {}),
+      })
       if (status === 502 && !payload) return { ok: false, message: HUB_SILENT_START }
       if (status === 413) return { ok: false, message: HUB_TOO_LARGE }
       if (payload && typeof payload.ok === "boolean") return status === 400 ? { ...payload, status: 400 } : payload

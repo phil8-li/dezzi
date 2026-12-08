@@ -72,7 +72,7 @@ import {
 import { hasCommand, registerCommand, runCommand } from "../core/commands"
 import { arrange, arrangeRef, siblingLines } from "../core/arrange"
 import { el, isChrome } from "../core/dom"
-import { usingKeyboard } from "../core/focus"
+import { usingKeyboard, withDezziListeners } from "../core/focus"
 import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
@@ -303,9 +303,11 @@ export function installShortcuts(context: EditorContext): void {
    * press itself flips the modality to keyboard before this listener asks.
    */
   let keyFocus: EventTarget | null = null
-  document.addEventListener("focusin", (event) => {
-    keyFocus = usingKeyboard() ? event.target : null
-  }, true)
+  withDezziListeners(() => {
+    document.addEventListener("focusin", (event) => {
+      keyFocus = usingKeyboard() ? event.target : null
+    }, true)
+  })
 
   /** This listener took the Space press, so its repeats and its keyup are ours too. */
   let spaceTaken = false
@@ -316,14 +318,16 @@ export function installShortcuts(context: EditorContext): void {
    * hold that flipped the mode mid-drag would end the drag in another mode.
    */
   let pressed = false
-  window.addEventListener("pointerdown", (event) => {
-    if (event.button === 0) pressed = true
-  }, true)
   const lift = (): void => {
     pressed = false
   }
-  window.addEventListener("pointerup", lift, true)
-  window.addEventListener("pointercancel", lift, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", (event) => {
+      if (event.button === 0) pressed = true
+    }, true)
+    window.addEventListener("pointerup", lift, true)
+    window.addEventListener("pointercancel", lift, true)
+  })
 
   /** The mode a Space press may lend to the app, or null when Space keeps its own meaning. */
   const holdable = (event: KeyboardEvent): "inspecting" | "annotating" | null => {
@@ -347,19 +351,21 @@ export function installShortcuts(context: EditorContext): void {
   }
 
   // A focused app button activates on the keyup, so that is taken as well.
-  window.addEventListener(
-    "keyup",
-    (event) => {
-      if (event.code !== "Space" || !spaceTaken) return
-      event.preventDefault()
-      event.stopPropagation()
+  withDezziListeners(() => {
+    window.addEventListener(
+      "keyup",
+      (event) => {
+        if (event.code !== "Space" || !spaceTaken) return
+        event.preventDefault()
+        event.stopPropagation()
+        letGo()
+      },
+      true
+    )
+    window.addEventListener("blur", () => {
+      lift()
       letGo()
-    },
-    true
-  )
-  window.addEventListener("blur", () => {
-    lift()
-    letGo()
+    })
   })
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") letGo()
@@ -376,52 +382,54 @@ export function installShortcuts(context: EditorContext): void {
 
   /* ── The listener ───────────────────────────────────────────────────────── */
 
-  window.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.code === "Space") {
-        if (!event.repeat) {
-          const mode = holdable(event)
-          if (mode) {
-            spaceTaken = true
-            startSpaceHold(mode)
+  withDezziListeners(() => {
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.code === "Space") {
+          if (!event.repeat) {
+            const mode = holdable(event)
+            if (mode) {
+              spaceTaken = true
+              startSpaceHold(mode)
+            }
           }
+          // No page scroll and no button press for the hold's whole length.
+          if (spaceTaken) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
+          // The color popover's area and hue give Space no meaning; the page scroll it fell to closed the card.
+          if (document.activeElement?.matches('.de-token-popover [role="slider"]')) event.preventDefault()
         }
-        // No page scroll and no button press for the hold's whole length.
-        if (spaceTaken) {
+        /*
+         * Escape closes the sheet before anything else looks at it.
+         *
+         * Ahead of `shortcutFor` because Escape is the canvas's deselect and this
+         * is a modal over it: a sheet that stayed open while the key it swallowed
+         * cleared the selection behind it would be two things happening for one
+         * press. Nothing else in the editor can be reached while it is up.
+         */
+        if (panel.isOpen() && event.key === "Escape") {
           event.preventDefault()
           event.stopPropagation()
+          panel.close()
           return
         }
-        // The color popover's area and hue give Space no meaning; the page scroll it fell to closed the card.
-        if (document.activeElement?.matches('.de-token-popover [role="slider"]')) event.preventDefault()
-      }
-      /*
-       * Escape closes the sheet before anything else looks at it.
-       *
-       * Ahead of `shortcutFor` because Escape is the canvas's deselect and this
-       * is a modal over it: a sheet that stayed open while the key it swallowed
-       * cleared the selection behind it would be two things happening for one
-       * press. Nothing else in the editor can be reached while it is up.
-       */
-      if (panel.isOpen() && event.key === "Escape") {
+        const shortcut = shortcutFor(event, context.getState().chromeHidden)
+        if (!shortcut) return
+        // Only once something answered. See the header: an unregistered command
+        // means the lane is not mounted, and the page should get its key back.
+        if (!runCommand(shortcut.command)) return
         event.preventDefault()
         event.stopPropagation()
-        panel.close()
-        return
-      }
-      const shortcut = shortcutFor(event, context.getState().chromeHidden)
-      if (!shortcut) return
-      // Only once something answered. See the header: an unregistered command
-      // means the lane is not mounted, and the page should get its key back.
-      if (!runCommand(shortcut.command)) return
-      event.preventDefault()
-      event.stopPropagation()
-      // The key chose where to be; the release must not undo it.
-      endSpaceHold(false)
-    },
-    true
-  )
+        // The key chose where to be; the release must not undo it.
+        endSpaceHold(false)
+      },
+      true
+    )
+  })
 }
 
 /* ═════════════════════════════ the sheet ══════════════════════════════════ */

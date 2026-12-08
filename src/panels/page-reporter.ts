@@ -23,6 +23,7 @@
 
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
+import { withDezziListeners } from "../core/focus"
 import { tellDesk } from "../shell/desk"
 
 export interface PageReporter {
@@ -73,8 +74,10 @@ export function installPageReporter(context: EditorContext): PageReporter {
   }
   const pageTimer = window.setInterval(onRouteChange, 2000)
   tellDeskPage()
-  window.addEventListener("pointerdown", onUse, true)
-  window.addEventListener("keydown", onUse, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", onUse, true)
+    window.addEventListener("keydown", onUse, true)
+  })
   window.addEventListener("pagehide", onPageHide)
   window.addEventListener("hashchange", onRouteChange)
   window.addEventListener("popstate", onRouteChange)

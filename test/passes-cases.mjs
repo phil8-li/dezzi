@@ -219,7 +219,7 @@ await check("runPass files one note per connected layer and toasts once, with Se
   assert.deepEqual(lib.annotations().map((note) => note.element), [a, b])
   assert.ok(lib.annotations().every((note) => note.comment === lib.BUILT_IN_PASSES[2].prompt))
   assert.equal(toasts.length, 1)
-  assert.equal(toasts[0].message, "Added “Use design tokens” to Changes for 2 layers")
+  assert.equal(toasts[0].message, "Added “Use design tokens” to Actions for 2 layers")
   assert.equal(toasts[0].kind, "info")
   assert.equal(toasts[0].action.label, "Send")
   let asked = 0
@@ -233,15 +233,15 @@ await check("runPass files one note per connected layer and toasts once, with Se
   lib.clearAnnotations()
 })
 
-await check("a single layer reads 'Added “{Name}” to Changes'; a gone one files nothing", () => {
+await check("a single layer reads 'Added “{Name}” to Actions'; a gone one files nothing", () => {
   lib.clearAnnotations()
   document.body.innerHTML = '<div id="a"></div>'
   const toasts = []
   const toast = (message) => toasts.push(message)
   lib.runPass(lib.BUILT_IN_PASSES[0], document.querySelector("#a"), toast)
-  assert.deepEqual(toasts, ["Added “Polish” to Changes"])
+  assert.deepEqual(toasts, ["Added “Polish” to Actions"])
   assert.equal(lib.runPass(lib.BUILT_IN_PASSES[0], [document.createElement("div")], toast), 0)
-  assert.deepEqual(toasts, ["Added “Polish” to Changes"], "no toast when nothing was filed")
+  assert.deepEqual(toasts, ["Added “Polish” to Actions"], "no toast when nothing was filed")
   lib.clearAnnotations()
 })
 

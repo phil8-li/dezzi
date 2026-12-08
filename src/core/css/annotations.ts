@@ -126,10 +126,10 @@ const ACTIVE_SCALE = 1.12
  * rather than "a wider row gap" once the section titles are as quiet as they
  * are below.
  */
-const GUTTER = t.space.sm
+const GUTTER = t.space.md
 const SECTION_GAP = t.space.lg
-/** Hairline to section title: the header's own 8 plus the section's 4. */
-const SECTION_LEAD = t.space.md
+/** Hairline to section title: the header's own 10 plus the section's 6. */
+const SECTION_LEAD = t.space.lg
 
 /**
  * The floor for anything you have to hit.
@@ -593,9 +593,9 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-ann {
   flex: 1 0 auto;
   display: flex; flex-direction: column;
-  /* No side gutter: every section runs edge to edge, so each header's hover
-     band is the panel's full width. The bodies inset their own content. */
-  padding: 0 0 ${t.space.lg}px;
+  /* No side or bottom gutter: headers run edge to edge and the Appearance footer
+     sits flush against the bottom edge of the panel. Bodies inset themselves. */
+  padding: 0;
 }
 
 /*
@@ -610,8 +610,8 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * is the largest step in the tab, so where one section ends reads before
  * anything inside it does.
  */
-.de-ann > .de-section { padding-top: ${t.space["2xs"]}px; }
-.de-ann .de-section-body { padding: 0 ${GUTTER}px ${SECTION_GAP}px; }
+.de-ann > .de-section { padding-top: ${t.space.xs}px; }
+.de-ann .de-section-body { padding: ${t.space["2xs"]}px ${GUTTER}px ${SECTION_GAP}px; }
 
 /*
  * THIS TAB'S HEADINGS ARE THE SHELL'S, not its own.
@@ -659,6 +659,9 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  */
 .de-ann-detail > .de-select-shell,
 .de-ann-send-to > .de-select-shell,
+.de-ann-project > .de-select-shell,
+.de-ann-harness-option > .de-select-shell,
+.de-ann-send-mode > .de-select-shell,
 .de-ann-policy > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
 
 /*
@@ -683,7 +686,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * scrolled inside it would be two scrollbars a few pixels apart.
  */
 .de-ann-list {
-  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
+  display: flex; flex-direction: column; gap: ${t.space.sm}px;
 }
 
 /*
@@ -917,8 +920,13 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * into another program, so it keeps its full width rather than an ellipsis.
  * Mono, selectable, and still allowed to break mid-URL at the narrowest.
  */
-/* The address row, then the Stay on switch: the Settings rows' rhythm. */
-.de-mcp { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
+/* The unified Agent section: connection picker, conditional MCP details or Connect row, send mode and policy. */
+.de-mcp { display: flex; flex-direction: column; gap: ${t.space.sm}px; }
+.de-ann-harness-options { display: flex; flex-direction: column; gap: ${t.space.sm}px; }
+.de-ann-harness-options[hidden] { display: none; }
+.de-mcp-details { display: flex; flex-direction: column; gap: ${t.space.sm}px; }
+.de-mcp-details[hidden] { display: none; }
+.de-agent-connect > .de-button { flex: none; margin-left: auto; }
 .de-mcp-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: ${t.space["2xs"]}px; }
 .de-mcp-url {
   flex: 1 1 auto; min-width: 0;
@@ -1163,6 +1171,19 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 /* The agent's question is what the person must read: full ink. */
 .de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
 .de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
+.de-run-session { display: flex; align-items: center; }
+.de-run-session-link {
+  display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px;
+  min-height: ${TARGET}px; max-width: 100%;
+  border-radius: ${t.radius.xs};
+  color: ${t.color.accentText};
+  text-decoration: none;
+}
+.de-run-session-link svg { flex: none; }
+@media (hover: hover) and (pointer: fine) {
+  .de-run-session-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+}
+.de-run-session-link:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 /*
  * The agent's closing question (decision set D8): full ink like a permission
  * question and whole (the server caps it at 300 characters), because it is
@@ -1295,21 +1316,17 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run-proof:focus .de-run-proof-one { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .de-run-proof-more { line-height: ${TARGET}px; color: ${t.color.textDim}; }
 
-/* Inside the box now, not instead of it, so it is inset from the hairline
-   rather than from the panel: 16/12 are the tab's own steps, where the 20/16 it
-   carried were sized for an empty state that owned the whole pane. */
+/* Generous vertical padding around the 40px empty-state avatar and caption. */
 .de-ann-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: ${t.space.sm}px;
-  padding: ${t.space.lg}px ${t.space.md}px;
+  padding: ${t.space["3xl"]}px ${t.space.md}px;
   color: ${t.color.textDim};
   text-align: center;
   line-height: ${t.type.leadingBody};
 }
 
-/* The avatar keeps the 24px box the feature glyph had and overhangs it by
-   8px a side, so the sentence under it does not move. */
-.de-ann-empty-face { display: block; width: ${t.icon.feature}px; height: ${t.icon.feature}px; }
-.de-ann-empty-face .de-avatar { margin: -8px; }
+/* The 40px avatar holds its full box, so the padding above and the gap below are real painted space. */
+.de-ann-empty-face { display: flex; align-items: center; justify-content: center; width: ${t.space["5xl"]}px; height: ${t.space["5xl"]}px; }
 /* A hidden editor only slides the inspector away, so the face stays mounted:
    its blink stops there, as the launcher's breath does while it is parked. */
 html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
@@ -1520,12 +1537,25 @@ html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
   display: flex; flex-direction: column;
 }
 /*
- * Settings has no hairline under it: it is the last thing in the column, so a
- * rule there divides nothing.
+ * Settings has no hairline under it: Appearance below it owns the footer's
+ * top hairline, so there is never a double rule or a dangling line in whitespace.
  */
 .de-ann > .de-section:has(> .de-section-fold > .de-section-body > .de-ann-settings) {
   border-bottom: 0;
 }
+/*
+ * Appearance sits as a collapsible footer item at the foot of the Actions tab,
+ * collapsed by default. \`margin-top: auto\` pins it to the bottom of the panel
+ * when the list above is short, and lets it scroll cleanly below Settings when tall.
+ */
+.de-ann > .de-section:has(> .de-section-fold > .de-section-body > .de-ann-appearance) {
+  margin-top: auto;
+  padding: ${t.space.xs}px 0;
+  border-top: 1px solid ${t.color.border};
+  border-bottom: 0;
+}
+.de-ann-appearance { display: flex; flex-direction: column; }
+.de-ann-appearance > .de-ann-setting-group { gap: ${t.space.md}px; }
 /* MCP carries the hairline on BOTH sides: the one above divides it from the
    Notes group (or the empty state), the one below from Settings. */
 .de-ann > .de-section:has(> .de-section-fold > .de-section-body > .de-mcp) {
@@ -1555,8 +1585,8 @@ html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
  */
 /* ${t.space["2xs"]}px between ${t.size.rowHeight}px rows: enough to tell two settings apart, well
    under the ${t.space.sm}px from the title, so the run still reads as one group. */
-.de-ann-setting-group { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
-.de-ann-setting-group + .de-ann-setting-group { margin-top: ${t.space.sm}px; }
+.de-ann-setting-group { display: flex; flex-direction: column; gap: ${t.space.sm}px; }
+.de-ann-setting-group + .de-ann-setting-group { margin-top: ${t.space.md}px; }
 
 /*
  * One setting, one line. The whole point of the block.
@@ -1578,6 +1608,73 @@ html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
 }
 /* An author \`display\` beats the UA [hidden] rule, so restate it. */
 .de-ann-setting[hidden] { display: none; }
+/* Stacked setting (label line over a full-width swatch strip), declared after \`.de-ann-setting\`. */
+.de-ann-setting.de-ann-setting--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: ${t.space.xs}px;
+}
+.de-ann-setting-head {
+  display: flex;
+  align-items: center;
+  gap: ${t.space.sm}px;
+  min-height: ${t.size.rowHeight}px;
+}
+.de-ann-accent-face {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+/*
+ * Eight accent swatches on one row across every inspector width (200px to 38%).
+ * Each target shrinks smoothly down to 20px at minimum width so no orphan wraps.
+ */
+.de-ann-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(20px, 24px));
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+.de-ann-swatch {
+  width: 24px;
+  height: 24px;
+  max-width: 100%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  cursor: pointer;
+}
+.de-ann-swatch-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  corner-shape: round;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, ${t.color.text} 14%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-ann-swatch:not([aria-checked="true"]):hover > .de-ann-swatch-dot {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, ${t.color.text} 14%, transparent),
+      0 0 0 1.5px ${t.color.bg},
+      0 0 0 3px ${t.color.borderInteractive};
+  }
+}
+.de-ann-swatch[aria-checked="true"] > .de-ann-swatch-dot {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, ${t.color.text} 14%, transparent),
+    0 0 0 1.5px ${t.color.bg},
+    0 0 0 3px ${t.color.text};
+}
+.de-ann-swatch:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 /*
  * The slack goes in FRONT of the control, not into the label.
  *

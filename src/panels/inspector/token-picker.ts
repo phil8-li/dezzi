@@ -14,7 +14,7 @@
 
 import { clamp, clear, el } from "../../core/dom"
 import { playExit, smoothScroll } from "../../core/motion"
-import { focusControl } from "../../core/focus"
+import { focusControl, withDezziListeners } from "../../core/focus"
 import { subscribe } from "../../core/store"
 import { icon } from "../../core/icons"
 import { tokens } from "../../core/tokens"
@@ -724,8 +724,10 @@ export function openPicker(
   field.setAttribute("aria-expanded", "true")
   render("")
   open = { generation: mine, field, close, survives: Boolean(color) }
-  window.addEventListener("pointerdown", onPointerDown, true)
-  window.addEventListener("keydown", onKeyDown, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("keydown", onKeyDown, true)
+  })
   window.addEventListener("scroll", onScroll, true)
   window.addEventListener("resize", onResize)
   /*

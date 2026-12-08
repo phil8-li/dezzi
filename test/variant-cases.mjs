@@ -513,7 +513,7 @@ check("the section says plainly that it previews classes, not the prop", () => {
   renderSection()
   const note = host.querySelector(".de-variant-note")
   assert.ok(note)
-  assert.match(note.textContent, /previews its classes, not the .* prop, and goes to Changes\./)
+  assert.match(note.textContent, /previews its classes, not the .* prop, and goes to Actions\./)
   assert.doesNotMatch(note.textContent, /writes/)
 })
 

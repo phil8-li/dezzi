@@ -84,7 +84,7 @@ export const LAUNCH_STATUSES = Object.freeze(["inline", "host-required", "unknow
 /** The tools defined in `server/mcp.mjs` that run here; see the top of this file. */
 export const HAND_TOOLS = Object.freeze(["list_unsent", "select_element", "propose_options", "apps"])
 /** What `apps` does, by its `action` argument. */
-export const APP_ACTIONS = Object.freeze(["list", "archive", "restore", "rename"])
+export const APP_ACTIONS = Object.freeze(["list", "archive", "restore", "rename", "commands"])
 /** Longest option name: it is a button on a one-line bar. */
 export const MAX_OPTION_NAME = 24
 /** Most CSS properties one option previews. */
@@ -190,7 +190,17 @@ function appRow(row, state) {
     (typeof row?.name === "string" && row.name) ||
     (projectRoot ? path.basename(projectRoot) : null) ||
     (port ? `localhost:${port}` : "app")
-  return { key: typeof row?.key === "string" ? row.key : null, name, port, projectRoot, state }
+  const branch = typeof row?.branch === "string" && row.branch ? row.branch : null
+  const commands = row?.commands && typeof row.commands === "object" ? row.commands : null
+  return {
+    key: typeof row?.key === "string" ? row.key : null,
+    name,
+    port,
+    projectRoot,
+    state,
+    ...(branch ? { branch } : {}),
+    ...(commands && (commands.startServer || commands.archiveBranch || commands.renameApp) ? { commands } : {}),
+  }
 }
 
 /**
@@ -479,7 +489,7 @@ export function createMcpApp({
     }
     const page = state.url || appAddress(editor, editor.page)
     const head = unsent.count === 0
-      ? `${editor.app}: ${page}. Nothing unsent: every note and edit on the Changes tab has been sent.`
+      ? `${editor.app}: ${page}. Nothing unsent: every note and edit on the Actions tab has been sent.`
       : `${editor.app}: ${page}. ${unsent.count} unsent ${unsent.count === 1 ? "item" : "items"}, numbered as the next send would number them. They stay unsent until the designer sends them.`
     return {
       ...text(unsent.count === 0 ? head : `${head}\n\n${unsent.brief}`),
@@ -560,7 +570,7 @@ export function createMcpApp({
       hidden: "The editor was hidden, so no options were shown.",
     }
     const sentence = picked
-      ? `The designer kept ${JSON.stringify(picked)}. It is an edit on their Changes tab now: make it in the source (${(edit ?? []).map((change) => `${change.property}: ${change.to}`).join("; ") || "no property moved"}).`
+      ? `The designer kept ${JSON.stringify(picked)}. It is an edit on their Actions tab now: make it in the source (${(edit ?? []).map((change) => `${change.property}: ${change.to}`).join("; ") || "no property moved"}).`
       : (said[reason] ?? said.dismissed)
     return { ...text(`${editor.app}: ${sentence}`), structuredContent: { picked, edit: picked ? edit ?? [] : null, reason, proposalId: null } }
   }
@@ -793,12 +803,42 @@ export function createMcpApp({
     }
   }
 
-  /** `apps`: one tool, four chores, by `action`. */
+  async function setCommands(args) {
+    if (!chores?.commands) return noChores()
+    const key = keyOf(args)
+    if (!key) return needKey("commands")
+    if (!folderKey(key)) return noApp(key)
+    const raw = args.commands
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return failure({
+        error: "commands must be an object with startServer, archiveBranch, or renameApp.",
+        code: "invalid_argument",
+        next: "Call apps again with action commands, key, and commands.",
+      })
+    }
+    let answer
+    try {
+      answer = await chores.commands(key, raw)
+    } catch (error) {
+      return choreFailure(error)
+    }
+    const saved = answer?.commands ?? {}
+    const parts = Object.entries(saved)
+      .filter(([, value]) => Boolean(value))
+      .map(([name, value]) => `${name}: ${value}`)
+    return {
+      ...text(parts.length ? `Saved harness commands for ${key}: ${parts.join("; ")}.` : `Cleared harness commands for ${key}.`),
+      structuredContent: { ok: true, key, commands: saved },
+    }
+  }
+
+  /** `apps`: one tool, five chores, by `action`. */
   function apps(args) {
     const action = args.action
     if (action === "list") return listApps()
     if (action === "archive" || action === "restore") return archiveOrRestore(action, args)
     if (action === "rename") return renameApp(args)
+    if (action === "commands") return setCommands(args)
     return failure({
       error: typeof action === "string" && action ? `apps has no action ${JSON.stringify(action)}.` : "apps needs action.",
       code: "invalid_argument",

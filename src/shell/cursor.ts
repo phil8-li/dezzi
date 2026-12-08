@@ -36,9 +36,11 @@
  * boot must not pay twice.
  */
 
+import { avatarCursorEnabled, onAvatarCursorChange } from "../core/accent"
 import { avatarCursor, type AvatarForm } from "../core/avatar"
 import { config } from "../core/config"
 import { EDITOR_ROOT_SELECTOR, isChrome } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 
 /** On `<html>` while a pointer is down on the page: the pressed frame. */
 export const POINTER_DOWN_ATTR = "data-de-pointer-down"
@@ -103,11 +105,14 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   const drawn = new Set<AvatarForm>()
   // The frames in the sheet, by form and pressed state.
   const frames = new Map<string, Frame>()
-  // Moves on with the accent and at teardown: a drawing that ends late, for a
-  // color the page no longer wears or a shell that has gone, is dropped.
+  // Moves on with the accent, cursor toggle, and at teardown: a drawing that ends late,
+  // for a color the page no longer wears or a disabled/gone cursor, is dropped.
   let generation = 0
   let hex = ""
   let style: HTMLStyleElement | null = null
+  let enabled = avatarCursorEnabled()
+  let lastOwns = false
+  let lastAnnotating = false
 
   const chrome = [EDITOR_ROOT_SELECTOR, config.chrome.trustedSelector].filter(Boolean).join(",")
   // `:where`, so the page part adds no weight: the chrome list holds an id,
@@ -151,7 +156,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   }
 
   const write = (): void => {
-    if (!frames.size) return
+    if (!enabled || !frames.size) return
     if (!style) {
       style = document.createElement("style")
       style.id = STYLE_ID
@@ -223,7 +228,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   watcher?.observe(html, { attributes: true, attributeFilter: ["data-de-accent", "style"] })
 
   const down = (event: PointerEvent): void => {
-    if (!html.classList.contains("dezzi-inspecting") || isChrome(event.target)) return
+    if (!enabled || !html.classList.contains("dezzi-inspecting") || isChrome(event.target)) return
     if (!html.hasAttribute(POINTER_DOWN_ATTR)) html.setAttribute(POINTER_DOWN_ATTR, "")
   }
   const up = (): void => {
@@ -237,17 +242,36 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   const hidden = (): void => {
     if (document.visibilityState === "hidden") up()
   }
-  window.addEventListener("pointerdown", down, true)
-  window.addEventListener("pointerup", up, true)
-  window.addEventListener("pointercancel", up, true)
-  window.addEventListener("pointermove", move, { capture: true, passive: true })
-  window.addEventListener("blur", up)
-  document.addEventListener("visibilitychange", hidden)
+  const offCursor = onAvatarCursorChange((next) => {
+    if (next === enabled) return
+    enabled = next
+    if (!enabled) {
+      generation += 1
+      hex = ""
+      drawn.clear()
+      frames.clear()
+      up()
+      style?.remove()
+      style = null
+      return
+    }
+    if (lastOwns) need(lastAnnotating ? "talk" : "point")
+  })
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", down, true)
+    window.addEventListener("pointerup", up, true)
+    window.addEventListener("pointercancel", up, true)
+    window.addEventListener("pointermove", move, { capture: true, passive: true })
+    window.addEventListener("blur", up)
+    document.addEventListener("visibilitychange", hidden)
+  })
 
   return {
     sync(owns, annotating) {
+      lastOwns = owns
+      lastAnnotating = annotating
       html.classList.toggle(ANNOTATING_CLASS, owns && annotating)
-      if (!owns) {
+      if (!owns || !enabled) {
         up()
         return
       }
@@ -256,6 +280,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
     destroy() {
       generation += 1
       frames.clear()
+      offCursor()
       watcher?.disconnect()
       window.removeEventListener("pointerdown", down, true)
       window.removeEventListener("pointerup", up, true)

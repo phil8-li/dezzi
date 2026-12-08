@@ -256,8 +256,8 @@ try {
   await shoot("1280-archived-sheet-hover")
   await page.mouse.move(1000, 700)
 
-  // 5. Home's row menu, when this checkout's Home has Rename app….
-  await tabEl("Home").click()
+  // 5. New tab's row menu, when this checkout's start screen has Rename app.
+  await tabEl("New").click()
   const home = page.frameLocator('iframe[data-id="home"]')
   await home.locator("#apps .app-item").first().waitFor()
   await home.locator("#apps .app-item").first().hover()
@@ -265,9 +265,9 @@ try {
   await page.waitForTimeout(200)
   const homeItems = await home.locator(".menu-item").allTextContents()
   checks.homeMenu = homeItems
-  if (homeItems.includes("Rename app…")) {
+  if (homeItems.includes("Rename app")) {
     await shoot("1280-home-menu-rename")
-    await home.locator(".menu-item", { hasText: "Rename app…" }).click()
+    await home.locator(".menu-item", { hasText: "Rename app" }).click()
     await page.waitForTimeout(150)
     await home.locator(".app-rename").fill("Checkout · cart flow")
     await shoot("1280-home-rename-field")

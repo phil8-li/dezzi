@@ -215,7 +215,7 @@ let first = null
 
 await check("an editor relaying MCP: a send starts a run the hub holds, the agent resolves it on the hub's endpoint, and /changes carries run", async () => {
   assert.equal(mcp.placement, "relayed")
-  assert.deepEqual((await app.get("/agent/agents")).body, { agents: [{ id: "cloudcode", name: "CloudCode" }] })
+  assert.deepEqual((await app.get("/agent/agents")).body.agents, [{ id: "cloudcode", name: "CloudCode" }])
   const { body } = await app.post("/agent", SEND)
   assert.equal(body.ok, true, body.message)
   assert.equal(body.message, "Sent to CloudCode.")
@@ -506,6 +506,14 @@ await check("POST /api/agent/undo: another folder's token cannot undo the run", 
   const undo = await asB("POST", "api/agent/undo", { id: runA.runId })
   assert.equal(undo.status, 404)
   assert.equal(undo.body.message, "That run is not known here.")
+})
+
+await check("GET /api/agent/agents?root= returns discovered projects and POST /api/agent/start forwards project", async () => {
+  const withProjects = await asA("GET", `api/agent/agents?root=${encodeURIComponent(ownA)}`)
+  assert.equal(withProjects.status, 200)
+  assert.equal(withProjects.body.projects?.cloudcode?.[0]?.id, "current")
+  const bad = await asA("POST", "api/agent/start", { projectRoot: ownA, agentId: "cloudcode", project: "proj_000000000000", change: SEND })
+  assert.equal(bad.status, 400)
 })
 
 await app.close()

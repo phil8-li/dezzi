@@ -17,7 +17,7 @@
  */
 
 import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
-import { installChromeFocusShield } from "../core/focus"
+import { installChromeFocusShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
 import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
@@ -46,7 +46,7 @@ import {
 import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
 import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
-import { canSend, onSendChange, requestSend, sendSavedNote } from "./handover"
+import { canSend, composerSendHint, onSendChange, requestSend, sendMode, sendSavedNote, sendTarget, targetName } from "./handover"
 import { onAgentRunChange } from "./agent-run"
 import { onHostBridgeChange } from "../shell/agent-host"
 import { onInsetsChange } from "../shell/insets"
@@ -523,6 +523,9 @@ export function notesBusy(): boolean {
 
 export function installAnnotations(context: EditorContext): void {
   installChromeFocusShield()
+  setNotesCanvasBlockGate(
+    () => annotationSettings().scope === "app" && annotationSettings().blockPageInteractions
+  )
   const layer = el("div", { class: "de-ann-layer" })
   context.slots.overlay.append(layer)
 
@@ -1024,18 +1027,40 @@ export function installAnnotations(context: EditorContext): void {
 
     /*
      * One quiet line beside the buttons, and only while a send can go: the
-     * same test the Send to agent button and the ⌘↵ command read
-     * (`canSend`), asked as "with this note added". Repainted while the card
-     * is open, because an agent can attach or a send finish under it.
+     * same test the Changes tab's Send button and the ⌘↵ command read
+     * (`canSend`), asked as "with this note added". Reflects the active send
+     * mode (new chat vs same chat) and Send on save, and repaints while the
+     * card is open when settings, agents or sends change underneath it.
      */
     const chord = shortcutText("notes.send")
-    const hint = el("span", { class: "de-ann-composer-hint", id: COMPOSER_HINT_ID }, [`${chord} to send now`])
+    const hint = el("span", { class: "de-ann-composer-hint", id: COMPOSER_HINT_ID }, [])
+    const saveButton = el("button", { class: "de-button de-button--primary", type: "button", onclick: saveAndMaybeSend }, [
+      "Save note",
+    ])
     // The line is visual; while it shows, the field names it and the chord
     // too, so a screen reader hears what a sighted person reads beside it.
     const keys = ariaKeys("notes.send")
     const paintHint = (): void => {
-      const show = Boolean(chord) && canSend({ adding: true })
+      const ready = canSend({ adding: true })
+      const show = Boolean(chord) && ready
       if (hint.hidden === show) hint.hidden = !show
+      if (ready) {
+        const target = sendTarget()
+        const mode = sendMode(target)
+        const destination = target === "mcp" ? "your agent via MCP" : targetName(target)
+        const chat = mode === "new" ? "in a new chat" : "in the same chat"
+        const autoSend = annotationSettings().sendOnSave
+        saveButton.textContent = autoSend ? "Save & send" : "Save note"
+        if (autoSend) saveButton.title = `Save note and send all to ${destination} ${chat}`
+        else saveButton.removeAttribute("title")
+        if (show) {
+          hint.textContent = autoSend ? (mode === "new" ? "↵ starts new chat" : "↵ sends to chat") : composerSendHint(chord, mode)
+          hint.title = autoSend ? `Enter saves and sends all to ${destination} ${chat}` : `Save and send all to ${destination} ${chat}`
+        }
+      } else {
+        saveButton.textContent = "Save note"
+        saveButton.removeAttribute("title")
+      }
       if (show) {
         text.setAttribute("aria-describedby", COMPOSER_HINT_ID)
         if (keys) text.setAttribute("aria-keyshortcuts", keys)
@@ -1045,7 +1070,7 @@ export function installAnnotations(context: EditorContext): void {
       }
     }
     paintHint()
-    const hintStops = [onSendChange(paintHint), onAgentRunChange(paintHint), onHostBridgeChange(paintHint)]
+    const hintStops = [onSendChange(paintHint), onAgentRunChange(paintHint), onHostBridgeChange(paintHint), onSettingsChange(paintHint)]
     const stopHint = (): void => {
       for (const stop of hintStops.splice(0)) stop()
     }
@@ -1066,9 +1091,7 @@ export function installAnnotations(context: EditorContext): void {
         el("div", { class: "de-ann-composer-actions" }, [
           hint,
           el("button", { class: "de-button", type: "button", onclick: close }, ["Cancel"]),
-          el("button", { class: "de-button de-button--primary", type: "button", onclick: saveAndMaybeSend }, [
-            "Save note",
-          ]),
+          saveButton,
         ]),
       ]
     )
@@ -1093,7 +1116,9 @@ export function installAnnotations(context: EditorContext): void {
     // measured at the height its text needs rather than at the empty one.
     grow()
     const position = place(card, anchor)
-    window.addEventListener("keydown", onKey, true)
+    withDezziListeners(() => {
+      window.addEventListener("keydown", onKey, true)
+    })
     dismiss = close
     // Inside the Mac app's cross-origin iframe, take frame focus before moving
     // the caret into the field so typing lands in the composer on the first key.
@@ -1138,9 +1163,11 @@ export function installAnnotations(context: EditorContext): void {
     }
     const holdTimer = setTimeout(releaseHold, 120)
     ;(holdTimer as unknown as { unref?: () => void }).unref?.()
-    window.addEventListener("click", onTrailingClick, true)
-    window.addEventListener("pointerdown", releaseHold, true)
-    window.addEventListener("keydown", releaseHold, true)
+    withDezziListeners(() => {
+      window.addEventListener("click", onTrailingClick, true)
+      window.addEventListener("pointerdown", releaseHold, true)
+      window.addEventListener("keydown", releaseHold, true)
+    })
     holdOpen = () => {
       clearTimeout(holdTimer)
       window.removeEventListener("click", onTrailingClick, true)
@@ -2490,23 +2517,25 @@ export function installAnnotations(context: EditorContext): void {
     }
     Event.prototype.stopImmediatePropagation.call(event)
   }
-  window.addEventListener("pointerdown", shieldComposerPointer, true)
-  window.addEventListener("mousedown", shieldComposerPointer, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", shieldComposerPointer, true)
+    window.addEventListener("mousedown", shieldComposerPointer, true)
 
-  window.addEventListener("pointerdown", onPointerDown, true)
-  window.addEventListener("pointermove", onPointerMove, true)
-  window.addEventListener("pointerup", onPointerUp, true)
-  window.addEventListener("pointercancel", onPointerCancel, true)
-  window.addEventListener("dragstart", onDragStart, true)
-  window.addEventListener("keydown", onStrokeKey, true)
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("pointermove", onPointerMove, true)
+    window.addEventListener("pointerup", onPointerUp, true)
+    window.addEventListener("pointercancel", onPointerCancel, true)
+    window.addEventListener("dragstart", onDragStart, true)
+    window.addEventListener("keydown", onStrokeKey, true)
 
-  // Blocking `click` alone is not enough, which is what the selection lane gets
-  // away with: a dropdown written against the native pattern closes on
-  // `mousedown`, so by the time a click could be swallowed the item the user
-  // was annotating has gone.
-  for (const type of ["mousedown", "mouseup", "click", "dblclick"]) {
-    window.addEventListener(type, swallow, true)
-  }
+    // Blocking `click` alone is not enough, which is what the selection lane gets
+    // away with: a dropdown written against the native pattern closes on
+    // `mousedown`, so by the time a click could be swallowed the item the user
+    // was annotating has gone.
+    for (const type of ["mousedown", "mouseup", "click", "dblclick"]) {
+      window.addEventListener(type, swallow, true)
+    }
+  })
 
   /**
    * The panel's half of the correspondence.
@@ -2564,8 +2593,10 @@ export function installAnnotations(context: EditorContext): void {
   // panel would otherwise only be repositioned when the window itself moved.
   window.addEventListener("scroll", wake, { capture: true, passive: true })
   window.addEventListener("resize", wake)
-  window.addEventListener("pointerdown", wake, { capture: true, passive: true })
-  window.addEventListener("keydown", wake, { capture: true, passive: true })
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", wake, { capture: true, passive: true })
+    window.addEventListener("keydown", wake, { capture: true, passive: true })
+  })
   /*
    * A route change can bring an unattached note's element back, and it moves
    * the notes themselves: they are filed per page, so the store re-reads them

@@ -141,9 +141,9 @@ export function fileRequest(
   }
   if (!filed) return 0
   // The names are verbs ("Check accessibility"), so the toast quotes one as
-  // the object of its own verb; "Check accessibility added to Changes" did
+  // the object of its own verb; "Check accessibility added to Actions" did
   // not parse.
-  const added = `Added “${title}” to Changes`
+  const added = `Added “${title}” to Actions`
   toast(filed > 1 ? `${added} for ${filed} layers` : added, "info", {
     label: "Send",
     onClick: () => window.dispatchEvent(new CustomEvent(SEND_REQUEST_EVENT, { detail: { source: "pass" } })),

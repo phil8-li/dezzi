@@ -846,7 +846,7 @@ await check("tools/list names the four that work the queue, the hands and the on
   // One tool for a read and three writes: its hints are the writes', and the
   // description owns the side effect an archive has.
   const apps = response.body.result.tools.find((tool) => tool.name === "apps")
-  assert.deepEqual(apps.inputSchema.properties.action.enum, ["list", "archive", "restore", "rename"])
+  assert.deepEqual(apps.inputSchema.properties.action.enum, ["list", "archive", "restore", "rename", "commands"])
   assert.deepEqual(apps.inputSchema.required, ["action"])
   assert.equal(apps.annotations.readOnlyHint, false)
   assert.match(apps.description, /stops the editor the start screen runs for it/)
@@ -1650,7 +1650,7 @@ await check("apps lists, archives, restores and renames through one tool", async
   for (const args of [{}, { action: "delete", key: "/work/pricing|3901" }, { action: 3 }]) {
     const refused = await hand("apps", args)
     assert.equal(refused.payload.code, "invalid_argument", JSON.stringify(args))
-    assert.match(refused.payload.next, /list, archive, restore or rename/)
+    assert.match(refused.payload.next, /list, archive, restore, rename or commands/)
   }
   // Rename needs no start screen; without the Mac app it says so, through the same tool.
   deskAt = null
@@ -2006,7 +2006,7 @@ globalThis.fetch = async (url, init) => {
  */
 const sendButton = () =>
   Array.from(tab.node.querySelectorAll("button")).find(
-    (node) => node.textContent.trim() === "Send to agent"
+    (node) => node.textContent.trim() === "Start new chat"
   ) ?? null
 const copyButton = () =>
   Array.from(tab.node.querySelectorAll("button")).find((node) => node.textContent.trim() === "Copy") ??

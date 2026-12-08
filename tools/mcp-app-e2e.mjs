@@ -1110,7 +1110,7 @@ async function main() {
     await booted(inner)
     await bridgeOpen(view)
     await pinNote(inner)
-    await editorTab(inner, /^Changes/).click()
+    await editorTab(inner, /^Actions/).click()
     const target = inner.locator(".de-ann-send-to select")
     if ((await target.inputValue()) !== "current") throw new Fail(`beside a chat the send is aimed at ${await target.inputValue()}`)
     // The menu is a control a pointer can reach, in the row's own place, and
@@ -1131,9 +1131,9 @@ async function main() {
     if (boxes.target.right !== boxes.detail.right || boxes.target.width !== boxes.detail.width) {
       throw new Fail(`the two menus are not one box: ${JSON.stringify(boxes)}`)
     }
-    const send = inner.locator(".de-button--primary", { hasText: "Send to agent" })
+    const send = inner.locator(".de-button--primary", { hasText: /^(Start new chat|Send to chat)$/ })
     await send.waitFor({ state: "visible", timeout: 5000 }).catch(() => {
-      throw new Fail("Send to agent is not offered beside a chat")
+      throw new Fail("Send CTA is not offered beside a chat")
     })
     const before = Date.now()
     await send.click()
@@ -1147,7 +1147,7 @@ async function main() {
     if (!text.includes(NOTE)) throw new Fail("the brief in the chat is missing the note")
     if (!text.includes(`**URL:** http://localhost:${app.port}`)) throw new Fail("the brief does not name the app by its own address")
     if (message._meta) throw new Fail("a send for the current chat asked for a new one")
-    await until(() => toastsIn(inner), (toasts) => toasts.some((toast) => toast.includes("Sent to the current chat.")), "the editor did not say where the send went")
+    await until(() => toastsIn(inner), (toasts) => toasts.some((toast) => toast.includes("Sent to the same chat.")), "the editor did not say where the send went")
     // The record on disk, and nothing left for a waiting agent: the chat's
     // send is registered as "taken" (so the agent in that chat can resolve
     // it, and the page can show it settle), never queued as pending.
@@ -1172,9 +1172,9 @@ async function main() {
     await booted(inner)
     await bridgeOpen(view)
     await pinNote(inner, "Start a chat for this one")
-    await editorTab(inner, /^Changes/).click()
-    await inner.locator(".de-ann-send-to select").selectOption("new")
-    await inner.locator(".de-button--primary", { hasText: "Send to agent" }).click()
+    await editorTab(inner, /^Actions/).click()
+    await inner.locator(".de-ann-send-mode select").selectOption("new")
+    await inner.locator(".de-button--primary", { hasText: /^Start new chat$/ }).click()
     const log = await until(() => hostLog(page), (now) => now.messages.length > 0, "the send did not reach the host")
     // Read off the wire, not off the host's handler: the official bridge's
     // schema drops what it does not know before the handler sees it.
@@ -1187,7 +1187,7 @@ async function main() {
       // The toast draws its first sentence as a title and the rest under it.
       await until(
         () => toastsIn(inner),
-        (toasts) => toasts.some((toast) => toast.includes("Sent to the current chat") && toast.includes("can’t start a new one from the panel")),
+        (toasts) => toasts.some((toast) => toast.includes("Sent to the same chat") && toast.includes("can’t start a new one from the panel")),
         "the editor claimed a new chat the host never started"
       )
       return "asked for a new chat; the host used the current one, and the editor said so"
@@ -1205,10 +1205,10 @@ async function main() {
     await booted(inner)
     await bridgeOpen(view)
     await pinNote(inner, "No chat to post this in")
-    await editorTab(inner, /^Changes/).click()
-    const target = inner.locator(".de-ann-send-to select")
-    if ((await target.inputValue()) !== "new") throw new Fail(`with no chat to post in, the send is aimed at ${await target.inputValue()}`)
-    const send = inner.locator(".de-button--primary", { hasText: "Send to agent" })
+    await editorTab(inner, /^Actions/).click()
+    const mode = inner.locator(".de-ann-send-mode select")
+    if ((await mode.inputValue()) !== "new") throw new Fail(`with no chat to post in, Each send is ${await mode.inputValue()}`)
+    const send = inner.locator(".de-button--primary", { hasText: /^Start new chat$/ })
     await send.waitFor({ state: "visible", timeout: 5000 }).catch(() => {
       throw new Fail("Send to agent is not offered in a panel that cannot post")
     })
@@ -1342,11 +1342,12 @@ async function main() {
     const panels = await panelsOf(page.mainFrame())
     if (panels.left !== "0px" || !/^[1-9]\d*px$/.test(panels.right)) throw new Fail(`a tab opens with panels ${JSON.stringify(panels)}`)
     await pinNote(page.mainFrame(), "From a tab")
-    await editorTab(page.mainFrame(), /^Changes/).click()
-    const target = page.locator(".de-ann-send-to select")
-    if ((await target.inputValue()) !== "new") throw new Fail(`in a tab the send is aimed at ${await target.inputValue()}`)
+    await editorTab(page.mainFrame(), /^Actions/).click()
+    await page.locator(".de-ann-send-to select").selectOption("mcp")
+    const mode = page.locator(".de-ann-send-mode select")
+    if ((await mode.inputValue()) !== "new") throw new Fail(`in a tab Each send is ${await mode.inputValue()}`)
     // An agent has connected over MCP (this tool), so the queue is offered.
-    const send = page.locator(".de-button--primary", { hasText: "Send to agent" })
+    const send = page.locator(".de-button--primary", { hasText: /^Start new chat$/ })
     await send.waitFor({ state: "visible", timeout: 10000 }).catch(() => {
       throw new Fail("Send to agent is not offered though an agent is connected")
     })

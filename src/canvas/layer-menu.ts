@@ -39,7 +39,7 @@ import { copyText, COPY_REFUSED } from "../core/clipboard"
 import { hasCommand, runCommand } from "../core/commands"
 import { el, isCanvasElement, isChrome } from "../core/dom"
 import { CODE_VIEWS, codeText, elementCode } from "../core/element-code"
-import { focusControl } from "../core/focus"
+import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
 import { shortcutText } from "../core/keymap"
 import { playExit } from "../core/motion"
@@ -528,44 +528,46 @@ export function installLayerMenu(context: EditorContext): void {
     focusControl(target)
   }
 
-  window.addEventListener("contextmenu", onContextMenu, true)
-  window.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (state !== "closed" && !menu.contains(event.target as Node)) close()
-    },
-    true
-  )
-  window.addEventListener(
-    "keydown",
-    (event) => {
-      if (state === "closed") return
-      const inSubmenu = Boolean(openSub?.contains(document.activeElement))
-      const rows = inSubmenu ? submenuRows(openSub) : menuItems()
-      const index = rows.indexOf(document.activeElement as HTMLButtonElement)
-      if (event.key === "Escape" && !inSubmenu) close(true)
-      else if ((event.key === "Escape" || event.key === "ArrowLeft") && inSubmenu) {
-        const opener = triggerOf(openSub)
-        closeSubmenu()
-        focusControl(opener)
-      } else if (event.key === "ArrowDown") focusRow(rows, index + 1)
-      else if (event.key === "ArrowUp") focusRow(rows, index < 0 ? -1 : index - 1)
-      else if (event.key === "Home") focusRow(rows, 0)
-      else if (event.key === "End") focusRow(rows, rows.length - 1)
-      else if (event.key === "ArrowRight" && document.activeElement === trigger) openSubmenu(submenu, true)
-      else if (event.key === "ArrowRight" && askTrigger && document.activeElement === askTrigger) {
-        openSubmenu(askMenu, true)
-      }
-      else if (event.key === "Tab") close(true)
-      else if ((event.key === "Enter" || event.key === " ") && index >= 0) rows[index].click()
-      else return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-    },
-    true
-  )
-  window.addEventListener("scroll", () => close(), true)
-  window.addEventListener("blur", () => close())
+  withDezziListeners(() => {
+    window.addEventListener("contextmenu", onContextMenu, true)
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (state !== "closed" && !menu.contains(event.target as Node)) close()
+      },
+      true
+    )
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (state === "closed") return
+        const inSubmenu = Boolean(openSub?.contains(document.activeElement))
+        const rows = inSubmenu ? submenuRows(openSub) : menuItems()
+        const index = rows.indexOf(document.activeElement as HTMLButtonElement)
+        if (event.key === "Escape" && !inSubmenu) close(true)
+        else if ((event.key === "Escape" || event.key === "ArrowLeft") && inSubmenu) {
+          const opener = triggerOf(openSub)
+          closeSubmenu()
+          focusControl(opener)
+        } else if (event.key === "ArrowDown") focusRow(rows, index + 1)
+        else if (event.key === "ArrowUp") focusRow(rows, index < 0 ? -1 : index - 1)
+        else if (event.key === "Home") focusRow(rows, 0)
+        else if (event.key === "End") focusRow(rows, rows.length - 1)
+        else if (event.key === "ArrowRight" && document.activeElement === trigger) openSubmenu(submenu, true)
+        else if (event.key === "ArrowRight" && askTrigger && document.activeElement === askTrigger) {
+          openSubmenu(askMenu, true)
+        }
+        else if (event.key === "Tab") close(true)
+        else if ((event.key === "Enter" || event.key === " ") && index >= 0) rows[index].click()
+        else return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      },
+      true
+    )
+    window.addEventListener("scroll", () => close(), true)
+    window.addEventListener("blur", () => close())
+  })
   // Closed when the editor hides or stands down: interactive mode, Notes,
   // canvas view. The card is in the overlay layer, which does not stand down,
   // so ⌘. or H left it open over the page, its rows still acting on the app the

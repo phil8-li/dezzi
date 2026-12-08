@@ -22,10 +22,26 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { writeFileAtomic } from "./state-dir.mjs"
+
 // DEZZI_DESK_LABEL runs a second desk beside the installed one, under a
 // LaunchAgent of its own, so a test can restart it without touching the app.
 export const DESK_LABEL = process.env.DEZZI_DESK_LABEL || "dev.dezzi.desk"
 export const DEFAULT_DESK_PORT = 3454
+
+export const SYSTEM_PATH_DIRS = Object.freeze(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+
+/**
+ * Preserves a PATH's order and appends any missing standard POSIX system
+ * directories. LaunchAgents, Electron apps and stripped shells often omit
+ * `/usr/sbin`, where macOS keeps `lsof` and `netstat`.
+ */
+export function ensureSystemPath(raw, { platform = process.platform } = {}) {
+  if (platform === "win32") return typeof raw === "string" ? raw : ""
+  const dirs = typeof raw === "string" && raw.trim() ? raw.split(":").filter(Boolean) : []
+  for (const dir of SYSTEM_PATH_DIRS) if (!dirs.includes(dir)) dirs.push(dir)
+  return dirs.join(":")
+}
 
 /*
  * The names a person gave apps in the desk's tab strip. desktop/mac/desk-server.mjs
@@ -45,6 +61,28 @@ export function readDeskNames(file = deskNamesPath()) {
   } catch {
     return {}
   }
+}
+
+const MAX_DESK_NAME = 80
+const MAX_DESK_NAMES = 500
+
+/**
+ * Writes one app's given name into `desk-names.json`, matching the format
+ * `desktop/mac/desk-server.mjs` uses so a rename from a browser tab or from
+ * the Mac app updates the same store. Empty name clears the override.
+ */
+export function writeDeskName(appKey, name, file = deskNamesPath()) {
+  if (typeof appKey !== "string" || !appKey || appKey.length > 4096) return null
+  const clean = typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, MAX_DESK_NAME) : ""
+  const names = { ...readDeskNames(file) }
+  if (clean) names[appKey] = clean
+  else delete names[appKey]
+  const keys = Object.keys(names)
+  if (keys.length > MAX_DESK_NAMES) {
+    for (const old of keys.slice(0, keys.length - MAX_DESK_NAMES)) delete names[old]
+  }
+  writeFileAtomic(file, `${JSON.stringify({ names }, null, 2)}\n`, { mode: 0o600 })
+  return clean || null
 }
 
 export function deskPlistPath(home = os.homedir()) {

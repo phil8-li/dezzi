@@ -86,6 +86,7 @@ const bundled = await build({
       export { shellCss } from "./src/core/css"
       export { mountShell } from "./src/shell/shell"
       export { installCursor } from "./src/shell/cursor"
+      export { installAccent, setAccent, setAvatarCursor } from "./src/core/accent"
       export {
         editorOwnsInput,
         getState,
@@ -1997,6 +1998,46 @@ await check("a canvas that cannot draw leaves the page its own cursors", async (
     assert.equal(cursorSheet(), null, "a sheet with no drawing to show")
   } finally {
     cursor.destroy()
+    editorModule.setMode("inspecting")
+  }
+})
+
+await check("toggling Avatar cursor off removes the avatar cursor sheet, suppresses pressed state, and re-enables cleanly in the current accent", async () => {
+  const html = window.document.documentElement
+  const page = window.document.createElement("button")
+  window.document.body.append(page)
+  const canvas = fakeCanvas()
+  const cursor = editorModule.installCursor(canvas.raster)
+  try {
+    editorModule.installAccent(window)
+    editorModule.setAccent("indigo")
+    editorModule.setAvatarCursor(true)
+    cursor.sync(true, false)
+    await canvas.finish()
+    assert.ok(cursorSheet(), "avatar cursor sheet was not written when enabled")
+
+    // Turn off: removes sheet, suppresses pointer-down pressed attribute, skips rasterizing Notes mode.
+    const callsBefore = canvas.calls.length
+    editorModule.setAvatarCursor(false)
+    assert.equal(cursorSheet(), null, "cursor sheet stayed after toggling Avatar cursor off")
+    cursor.sync(true, true)
+    assert.equal(canvas.calls.length, callsBefore, "cursor rasterized while Avatar cursor was off")
+    page.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, buttons: 1 }))
+    assert.equal(html.hasAttribute("data-de-pointer-down"), false, "pressed frame armed while Avatar cursor was off")
+    page.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true }))
+
+    // Change accent while off, then turn back on: draws in the new accent, not the stale one.
+    editorModule.setAccent("red")
+    editorModule.setAvatarCursor(true)
+    await canvas.finish()
+    assert.ok(cursorSheet(), "cursor sheet did not return when re-enabled")
+    const redDraw = canvas.calls.at(-1).image
+    assert.ok(redDraw.includes("%23ff4d3d") || redDraw.includes("#ff4d3d"), "re-enabled cursor used stale accent instead of red")
+  } finally {
+    cursor.destroy()
+    page.remove()
+    editorModule.setAvatarCursor(true)
+    editorModule.setAccent("indigo")
     editorModule.setMode("inspecting")
   }
 })

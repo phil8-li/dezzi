@@ -55,8 +55,8 @@ export const EVENTS = [
       { event: "Send with nothing in the outbox (⌘↵)", message: "Nothing to send. Pin a note or make an edit first.", kind: "info", source: "src/annotations/handover.ts", find: '"Nothing to send. Pin a note or make an edit first."' },
       { event: "Copy with every item answered by the agent", message: "Nothing to copy. Your agent answered every item.", kind: "info", source: "src/annotations/handover.ts", find: '"Nothing to copy. Your agent answered every item."' },
       { event: "Send (⌘↵) with no agent connected", message: "Nothing sent: no agent is connected. Press ⌥⌘C to copy the notes, then paste them into your agent’s chat.", kind: "info", source: "src/annotations/handover.ts", find: "Nothing sent: no agent is connected. Press ${copy} to copy the notes" },
-      { event: "Send into the chat beside the canvas", message: "Sent to the current chat.", kind: "info", source: "src/annotations/handover.ts", find: '"Sent to the current chat."' },
-      { event: "Send to a new chat the agent could not start", message: "Sent to the current chat. This agent can’t start a new one from the panel.", kind: "info", source: "src/annotations/handover.ts", find: "This agent can’t start a new one from the panel." },
+      { event: "Send into the chat beside the canvas", message: "Sent to the same chat.", kind: "info", source: "src/annotations/handover.ts", find: '"Sent to the same chat."' },
+      { event: "Send to a new chat the agent could not start", message: "Sent to the same chat. This agent can’t start a new one from the panel.", kind: "info", source: "src/annotations/handover.ts", find: "This agent can’t start a new one from the panel." },
       { event: "Send from a panel that cannot post", message: "This panel can’t post in your agent’s chat, so the brief is on the clipboard. Paste it into the chat.", kind: "info", source: "src/annotations/handover.ts", find: "so the brief is on the clipboard. Paste it into the chat." },
       { event: "Send, server unreachable", message: "Could not reach the agent. Check that dezzi is running, then send again (Failed to fetch).", kind: "error", source: "src/ai/transport.ts", find: "Could not reach the agent. Check" },
       { event: "Send, agent route answers with an error", message: "The agent route returned an error (500). Check the dezzi terminal, then send again.", kind: "error", source: "src/ai/transport.ts", find: "The agent route returned an error (" },
@@ -85,8 +85,8 @@ export const EVENTS = [
   {
     group: "Ask agent: passes and the layer header",
     items: [
-      { event: "Run a pass from the layer header or the canvas menu", message: "Added “Check accessibility” to Changes", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "const added = `Added “${title}” to Changes`" },
-      { event: "Run a pass on several layers", message: "Added “Check accessibility” to Changes for 3 layers", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "`${added} for ${filed} layers`" },
+      { event: "Run a pass from the layer header or the canvas menu", message: "Added “Check accessibility” to Actions", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "const added = `Added “${title}” to Actions`" },
+      { event: "Run a pass on several layers", message: "Added “Check accessibility” to Actions for 3 layers", kind: "info", action: "Send", source: "src/annotations/passes.ts", find: "`${added} for ${filed} layers`" },
       { event: "Layer header: copy the element's name", message: "Copied PriceCard", kind: "info", source: "src/panels/inspector/section-layer-header.ts", find: "editor.toast(`Copied ${view.label}`)" },
       { event: "Layer header: copy a source path", message: "Copied path to PriceCard", kind: "info", source: "src/panels/inspector/section-layer-header.ts", find: "editor.toast(`Copied path to ${kind.label}`)" },
       { event: "Layer header: no source file to copy", message: "No source file found for PriceCard", kind: "error", source: "src/panels/inspector/section-layer-header.ts", find: "`No source file found for ${kind.label}`" },

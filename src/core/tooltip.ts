@@ -87,6 +87,7 @@
 
 import { TIP_CLOSE_MS, TIP_TRAVEL_MS, TIP_WRAP_WIDTH } from "./css/tooltip"
 import { el } from "./dom"
+import { withDezziListeners } from "./focus"
 import { prefersReducedMotion } from "./motion"
 import { mountChrome } from "./top-layer"
 import { tokens as t } from "./tokens"
@@ -827,13 +828,15 @@ export function installTooltips(): () => void {
    */
   const onPointerDown = (): void => hideTip()
 
-  document.addEventListener("pointerover", onPointerOver, true)
-  document.addEventListener("pointerout", onPointerOut, true)
-  document.addEventListener("focusin", onFocusIn, true)
-  document.addEventListener("focusout", onFocusOut, true)
-  document.addEventListener("keydown", onKeyDown, true)
-  document.addEventListener("pointerdown", onPointerDown, true)
-  window.addEventListener("blur", hideTip)
+  withDezziListeners(() => {
+    document.addEventListener("pointerover", onPointerOver, true)
+    document.addEventListener("pointerout", onPointerOut, true)
+    document.addEventListener("focusin", onFocusIn, true)
+    document.addEventListener("focusout", onFocusOut, true)
+    document.addEventListener("keydown", onKeyDown, true)
+    document.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("blur", hideTip)
+  })
 
   release = () => {
     document.removeEventListener("pointerover", onPointerOver, true)

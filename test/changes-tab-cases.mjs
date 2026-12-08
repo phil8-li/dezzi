@@ -96,6 +96,8 @@ const bundled = await build({
       export { installToolbar } from "./src/shell/toolbar"
       export { runCommand } from "./src/core/commands"
       export { annotationsCss } from "./src/core/css/annotations"
+      export { ACCENT_COLORS } from "./src/core/accent-colors"
+      export { avatarCursorEnabled, currentAccent, installAccent, resetAppearanceForTest, setAccent, setAvatarCursor } from "./src/core/accent"
     `,
     resolveDir: PACKAGE,
     loader: "ts",
@@ -195,7 +197,7 @@ const groups = () =>
         Number(n.textContent.trim())
       ),
     }))
-    .filter((group) => group.title !== "Settings" && group.title !== "MCP")
+    .filter((group) => group.title !== "Settings" && group.title !== "Agent" && group.title !== "Appearance")
 
 const primary = () => tab.node.querySelector(".de-ann-ctas .de-button--primary")
 // Only the buttons on screen: without an agent the primary button is `hidden`.
@@ -298,14 +300,14 @@ await check("ONE primary button, Send to agent, even for an edit the codemod cou
   tab.update()
 
   // Exactly two labelled buttons: the primary and Copy. No Apply to code.
-  assert.deepEqual(ctaLabels(), ["Send to agent", "Copy"])
+  assert.deepEqual(ctaLabels(), ["Start new chat", "Copy"])
   assert.equal(primary().disabled, false, "an edit left the button disabled")
-  assert.equal(primary().querySelector("svg"), null, "Send to agent carries a mark")
+  assert.equal(primary().querySelector("svg"), null, "Send carries a mark")
   assert.doesNotMatch(primary().title, /write/i, "the title still says the editor writes files")
 
   pin("Tighten this")
   tab.update()
-  assert.deepEqual(ctaLabels(), ["Send to agent", "Copy"])
+  assert.deepEqual(ctaLabels(), ["Start new chat", "Copy"])
   assert.equal(tab.node.querySelectorAll(".de-ann-ctas .de-button--primary").length, 1)
 })
 
@@ -403,7 +405,7 @@ await check("an unwritable edit alone makes the button send", async () => {
   // The MCP status answer lands on a later task; the button waits for it.
   await settle()
   tab.update()
-  assert.equal(primary().textContent.trim(), "Send to agent")
+  assert.equal(primary().textContent.trim(), "Start new chat")
   assert.equal(primary().disabled, false)
 })
 
@@ -461,7 +463,7 @@ await check("a queued send stamps every item, and the button then has nothing ne
 
     pin("Second")
     await settle()
-    assert.equal(primary().textContent.trim(), "Send to agent", "a new note did not bring Send back")
+    assert.equal(primary().textContent.trim(), "Start new chat", "a new note did not bring Send back")
     assert.equal(primary().disabled, false)
     const brief = ui.buildAnnotationBrief()
     assert.match(brief, /\*\*Earlier changes:\*\* chg-1/, "the header does not name the earlier change")
@@ -588,7 +590,7 @@ await check("an undelivered send clears nothing, stamps nothing, and adds only t
     assert.equal(ui.annotations()[0].sentAt, undefined, "a send that reached nobody stamped the note")
     assert.equal(toasts.at(-1)[0], `${UNDELIVERED} Also copied to the clipboard.`)
     assert.doesNotMatch(toasts.at(-1)[0], /Copy the brief/)
-    assert.equal(primary().textContent.trim(), "Send to agent")
+    assert.equal(primary().textContent.trim(), "Start new chat")
     assert.equal(primary().disabled, false, "the list cannot be sent again once an agent attaches")
   } finally {
     agent.restore()
@@ -658,21 +660,21 @@ await check("a completion for a send that was superseded is ignored", async () =
 
 console.log("\nMCP")
 
-await check("MCP is its own section, with the status as a mark in its header", async () => {
+await check("Agent is one coherent section, with the unified status mark in its header", async () => {
   reset()
   await settle()
-  const mcp = Array.from(tab.node.querySelectorAll(".de-section")).find(
-    (node) => node.querySelector(".de-section-title").textContent.trim() === "MCP"
+  const agent = Array.from(tab.node.querySelectorAll(".de-section")).find(
+    (node) => node.querySelector(".de-section-title").textContent.trim() === "Agent"
   )
-  assert.ok(mcp, "there is no MCP section")
-  assert.ok(mcp.querySelector(".de-mcp-url"), "the address is not in the MCP section")
+  assert.ok(agent, "there is no Agent section")
+  assert.ok(agent.querySelector(".de-mcp-url"), "the MCP address is not in the Agent section")
   assert.equal(
     tab.node.querySelector(".de-ann-settings .de-mcp-url"),
     null,
     "the address is still inside Settings"
   )
-  const mark = mcp.querySelector(".de-section-header .de-mcp-state")
-  assert.ok(mark, "the status is not a mark in the MCP header")
+  const mark = agent.querySelector(".de-section-header .de-mcp-state")
+  assert.ok(mark, "the status is not a mark in the Agent header")
   assert.equal(mark.dataset.deState, "on")
   assert.match(mark.getAttribute("aria-label"), /Connected/)
   assert.equal(mark.textContent, "", "the status is still a sentence, not a mark")
@@ -701,7 +703,7 @@ await check("an endpoint that is not running says the start screen's reason when
   }
 })
 
-await check("an installed agent is someone to send to: with nothing attached the button is there, and its tooltip names the agent", async () => {
+await check("an installed agent is someone to send to: with nothing attached on MCP the Agent status is on, the button is there, and its tooltip names the agent", async () => {
   mcpStatus = { ...AGENT_ATTACHED, agents: 0, waiting: 0 }
   installed = [{ id: "cloudcode", name: "CloudCode" }]
   try {
@@ -709,9 +711,12 @@ await check("an installed agent is someone to send to: with nothing attached the
     await settle()
     pin("Tighten this")
     tab.update()
-    assert.deepEqual(ctaLabels(), ["Send to agent", "Copy"])
+    const mark = tab.node.querySelector(".de-section-header .de-mcp-state")
+    assert.equal(mark.dataset.deState, "on", "a connected local agent still looked disconnected")
+    assert.equal(mark.title, "Connected to CloudCode.")
+    assert.deepEqual(ctaLabels(), ["Start new chat", "Copy"])
     assert.equal(primary().hidden, false)
-    assert.equal(primary().title, "Send every note and edit to CloudCode, 1 to send (Ctrl+Enter)", "the tooltip names the target, the chord that sends from anywhere and the count")
+    assert.equal(primary().title, "Send every note and edit to CloudCode in a new chat, 1 to send (Ctrl+Enter)", "the tooltip names the target, mode, chord and count")
   } finally {
     mcpStatus = AGENT_ATTACHED
     installed = null
@@ -1160,6 +1165,90 @@ await check("the empty tab shows a talk avatar that blinks, and drops it with th
   tab.update()
   assert.ok(face(), "an emptied list did not get its avatar back")
   assert.equal(tab.node.querySelectorAll(".de-ann-empty .de-avatar").length, 1)
+})
+
+await check("Appearance footer starts collapsed, expands cleanly, and syncs Accent color and Avatar cursor live", () => {
+  window.localStorage.clear()
+  ui.resetAppearanceForTest()
+  ui.installAccent(window)
+  reset()
+  const appearanceSection = Array.from(tab.node.querySelectorAll(".de-section")).find((node) =>
+    node.querySelector(".de-ann-appearance")
+  )
+  assert.ok(appearanceSection, "Appearance footer section missing")
+  const foldToggle = appearanceSection.querySelector(".de-section-toggle")
+  const foldBody = appearanceSection.querySelector(".de-section-body")
+  assert.equal(foldToggle.getAttribute("aria-expanded"), "false", "Appearance footer must start collapsed")
+  assert.equal(foldBody.hidden, true, "Appearance footer body must start hidden")
+  foldToggle.click()
+  assert.equal(foldToggle.getAttribute("aria-expanded"), "true")
+  assert.equal(foldBody.hidden, false)
+
+  const appearance = appearanceSection.querySelector(".de-ann-appearance")
+  const group = appearance.querySelector('.de-ann-swatches[role="radiogroup"]')
+  assert.ok(group, "Accent color radiogroup missing from Appearance")
+  const swatches = [...group.querySelectorAll(".de-ann-swatch")]
+  assert.deepEqual(
+    swatches.map((node) => node.getAttribute("aria-label")),
+    ui.ACCENT_COLORS.map((accent) => accent.name)
+  )
+  assert.deepEqual(
+    swatches.map((node) => node.getAttribute("data-de-tip")),
+    ui.ACCENT_COLORS.map((accent) => accent.name),
+    "each swatch should carry a hover tooltip naming its color"
+  )
+  assert.deepEqual(
+    swatches.map((node) => node.tabIndex),
+    [0, -1, -1, -1, -1, -1, -1, -1]
+  )
+  const faceHost = appearance.querySelector(".de-ann-accent-face")
+  const face = faceHost.querySelector(".de-avatar")
+  assert.ok(face, "Accent color avatar preview missing")
+  assert.equal(appearance.querySelector(".de-ann-accent-name"), null, "static color name label should be removed")
+  assert.equal(face.getAttribute("data-form"), "point")
+  assert.equal(face.getAttribute("width"), "20")
+  assert.equal(face.getAttribute("data-emotion"), "idle")
+  assert.equal(face.hasAttribute("data-blink"), false, "row avatar must not run an idle blink")
+
+  // Hovering a swatch previews that color on the avatar and leaving clears it.
+  swatches[4].dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }))
+  assert.equal(faceHost.style.getPropertyValue("--de-av-k400"), "#1fb86a", "hover did not preview green on the avatar")
+  assert.equal(ui.currentAccent(), "indigo", "hover must not commit the accent")
+  group.dispatchEvent(new window.PointerEvent("pointerleave", { bubbles: false, pointerType: "mouse" }))
+  assert.equal(faceHost.style.getPropertyValue("--de-av-k400"), "", "leaving did not clear the hover preview")
+
+  // Keyboard arrows move focus, wrap, and select without cheering the avatar.
+  swatches[0].focus()
+  swatches[0].dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+  assert.equal(ui.currentAccent(), "pink")
+  assert.equal(swatches[7].getAttribute("aria-checked"), "true")
+  assert.equal(swatches[7].tabIndex, 0)
+  assert.equal(face.getAttribute("data-emotion"), "idle", "arrow key moved the avatar")
+
+  // Pointer click picks and cheers the avatar once.
+  swatches[1].dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
+  assert.equal(ui.currentAccent(), "red")
+  assert.equal(window.document.documentElement.getAttribute("data-de-accent"), "red")
+  assert.equal(face.getAttribute("data-emotion"), "happy", "pointer pick did not cheer the avatar")
+
+  // Avatar cursor switch defaults to on and toggles cleanly both ways.
+  const cursorToggle = appearance.querySelector('.de-ann-cursor [role="switch"]')
+  assert.ok(cursorToggle, "Avatar cursor switch missing from Appearance")
+  assert.equal(cursorToggle.getAttribute("aria-label"), "Avatar cursor")
+  assert.equal(cursorToggle.getAttribute("aria-checked"), "true")
+  assert.equal(ui.avatarCursorEnabled(), true)
+
+  cursorToggle.dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
+  assert.equal(ui.avatarCursorEnabled(), false)
+  assert.equal(cursorToggle.getAttribute("aria-checked"), "false")
+
+  // External change syncs the switch back.
+  ui.setAvatarCursor(true)
+  assert.equal(cursorToggle.getAttribute("aria-checked"), "true")
+  ui.setAccent("indigo")
+  assert.equal(swatches[0].getAttribute("aria-checked"), "true")
+  // Restore collapsed state for cleanliness.
+  foldToggle.click()
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

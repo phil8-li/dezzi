@@ -241,6 +241,13 @@ async function runTurn(sessionId, text) {
     else if (step.pid) say(sessionId, `pid ${process.pid} `)
     else if (step.askAfterAnswer !== undefined) session.askAfterAnswer = step.askAfterAnswer
     else if (step.askNoWait !== undefined) lateAsk(sessionId, session, step.askNoWait)
+    else if (step.sessionInfo !== undefined) {
+      update(sessionId, {
+        sessionUpdate: "session_info_update",
+        ...(step.sessionInfo.title ? { title: step.sessionInfo.title } : {}),
+        ...(step.sessionInfo.url ? { _meta: { sessionUrl: String(step.sessionInfo.url).replaceAll("{sessionId}", sessionId) } } : {}),
+      })
+    }
   }
   return session.cancelled ? "cancelled" : stopReason
 }
@@ -359,6 +366,25 @@ async function handle(message) {
       const startMode = flags.has("modes-auto") ? "accept-edits" : "default"
       sessions.set(sessionId, { cwd: message.params.cwd, cancelled: false, mode: startMode, mcpServers: message.params.mcpServers ?? [] })
       const result = { sessionId }
+      if (process.env.FAKE_ACP_SESSION_URL) {
+        result._meta = { sessionUrl: process.env.FAKE_ACP_SESSION_URL.replaceAll("{sessionId}", sessionId) }
+      }
+      if (process.env.FAKE_ACP_CONFIG_OPTIONS) {
+        try {
+          const parsed = JSON.parse(process.env.FAKE_ACP_CONFIG_OPTIONS)
+          sessions.get(sessionId).configOptions = parsed
+          result.configOptions = parsed
+        } catch {
+          /* ignore malformed test JSON */
+        }
+      }
+      if (process.env.FAKE_ACP_MODELS) {
+        try {
+          result.models = JSON.parse(process.env.FAKE_ACP_MODELS)
+        } catch {
+          /* ignore malformed test JSON */
+        }
+      }
       if (flags.has("modes") || flags.has("modes-auto")) {
         result.modes = {
           currentModeId: startMode,
@@ -423,6 +449,22 @@ async function handle(message) {
       if (session) session.mode = message.params.modeId
       send({ id: message.id, result: {} })
       update(message.params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: message.params.modeId })
+      return
+    }
+    case "session/set_config_option": {
+      const session = sessions.get(message.params.sessionId)
+      if (session && Array.isArray(session.configOptions)) {
+        session.configOptions = session.configOptions.map((opt) =>
+          opt.id === message.params.configId ? { ...opt, currentValue: message.params.value } : opt
+        )
+      }
+      send({ id: message.id, result: { configOptions: session?.configOptions ?? [] } })
+      return
+    }
+    case "session/set_model": {
+      const session = sessions.get(message.params.sessionId)
+      if (session) session.modelId = message.params.modelId
+      send({ id: message.id, result: {} })
       return
     }
     case "session/prompt": {

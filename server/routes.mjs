@@ -410,7 +410,24 @@ function runIdOf(value) {
 async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
   const control = agentControl(projectRoot)
   if (rest === "/agent/agents" && req.method === "GET") {
-    sendJson(res, 200, { agents: await control.agents() })
+    const rawOptions = searchParams.get("options")
+    const probeAgentId = typeof rawOptions === "string" && /^[a-z0-9_-]{1,40}$/i.test(rawOptions) ? rawOptions : null
+    const [{ agents, projects, options }, connections] = await Promise.all([control.agentsAndProjects({ probeAgentId }), control.connections()])
+    sendJson(res, 200, { agents, connections, projects, options })
+    return true
+  }
+  if (rest === "/agent/agents" && req.method === "POST") {
+    const body = await readJsonBody(req)
+    const valid =
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      Object.keys(body).every((key) => key === "id" || key === "connected") &&
+      typeof body.id === "string" &&
+      typeof body.connected === "boolean"
+    if (!valid) throw badRequest("Choose an agent and whether it is connected.")
+    const [status, payload] = await control.setConnected(body.id, body.connected)
+    sendJson(res, status, payload)
     return true
   }
   if (rest === "/agent/run" && req.method === "GET") {

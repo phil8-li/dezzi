@@ -113,12 +113,16 @@
  */
 
 import { execFile } from "node:child_process"
+import crypto from "node:crypto"
+import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { FINAL_STATES, PERMISSION_POLICIES, createAgentRuns, listAgents } from "./agent-runs.mjs"
+import { safeSessionUrl } from "./acp-client.mjs"
+import { FINAL_STATES, PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap, createAgentRuns, listAgents } from "./agent-runs.mjs"
 import { KNOWN_AGENTS } from "./agent-catalog.mjs"
-import { connectionRows, connectionsFile as defaultConnectionsFile, readConnections, setConnected } from "./agent-connections.mjs"
+import { connectionRows, connectionsFile as defaultConnectionsFile, readAgentPreferences, readConnections, setConnected } from "./agent-connections.mjs"
+import { PRIVATE_FILE_MODE, makePrivateDir, writeFileAtomic } from "./state-dir.mjs"
 import { nativeRoot } from "./run-checkpoint.mjs"
 import { changeStateView } from "../server/handoff.mjs"
 import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/mcp.mjs"
@@ -142,9 +146,31 @@ const LOGIN_SHELL_TIMEOUT_MS = 5_000
 const LIMIT_STOPS = new Set(["refusal", "max_tokens", "max_turn_requests", "cancelled"])
 const LIVE_CALL = new Set(["pending", "in_progress"])
 const UNKNOWN_AGENT = "Dezzi does not know that agent."
+const UNKNOWN_PROJECT = "Dezzi does not know that project."
+const BAD_CONFIG = "Choose valid agent settings."
 const CLOSING_CHECK = "Dezzi is closing, so the agent was not checked."
 const CLOSING_CHANGE = "Dezzi is closing, so nothing was changed."
 const VERSION_LIMIT = 80
+const OPTIONS_TTL_MS = 24 * 60 * 60 * 1000
+const AUTO_MODE_RE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
+const EFFORT_ID_RE = /^(thought_level|effort|reasoning_effort|thinking|variant|__variant)$/i
+const PROJECT_ID_RE = /^proj_[0-9a-f]{12}$/
+const MAX_PROJECTS = 30
+const MAX_CACHED_PROJECTS = 60
+const OPENCODE_DEFAULT_URL = "http://127.0.0.1:4096"
+const OPENCODE_SESSION_TIMEOUT_MS = 800
+const OPENCODE_PROJECTS_TIMEOUT_MS = 3_000
+const OPENCODE_PROJECTS_TTL_MS = 60_000
+const OPENCODE_MISS_TTL_MS = 15_000
+const GIT_TIMEOUT_MS = 1_000
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+const SEPARATE_STORE_AGENTS = new Set(["claude", "codex", "cursor", "gemini", "agy"])
+const PUBLIC_SESSION_TEMPLATES = Object.freeze({
+  codex: "codex://threads/{sessionId}",
+  claude: "claude://resume?session={sessionId}&cwd={cwd}",
+})
+const TEMP_PREFIXES = ["/tmp", "/private/tmp", "/var", "/private/var"]
+const SYSTEM_PREFIXES = ["/System", "/Library", "/usr", "/opt", "/dev", "/etc", "/bin", "/sbin"]
 
 /** Where installers put agent binaries, searched after PATH (R9). `~` is the person's home. */
 export const AGENT_DIRS = Object.freeze([
@@ -370,6 +396,352 @@ export function plainText(markdown) {
     .trim()
 }
 
+/** Opaque stable id for a discovered project folder, so raw paths never cross to the browser. */
+export function projectOpaqueId(realPath) {
+  return `proj_${crypto.createHash("sha256").update(realPath).digest("hex").slice(0, 12)}`
+}
+
+/** Expands a generic session URL template (`{sessionId}`, `{cwd}`, `{cwdBase64}`) and validates safety. */
+export function expandSessionUrlTemplate(template, { sessionId, cwd }, { allowCustomSchemes = false } = {}) {
+  if (typeof template !== "string" || !template.trim() || typeof sessionId !== "string" || !sessionId) return null
+  const dir = typeof cwd === "string" ? cwd : ""
+  const expanded = template
+    .trim()
+    .replaceAll("{sessionId}", encodeURIComponent(sessionId))
+    .replaceAll("{cwd}", encodeURIComponent(dir))
+    .replaceAll("{cwdBase64}", Buffer.from(dir, "utf8").toString("base64url"))
+  return safeSessionUrl(expanded, { allowCustomSchemes })
+}
+
+function loopbackHttpBase(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null
+  try {
+    const parsed = new URL(raw.trim())
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return null
+  }
+}
+
+function browserOrigin(baseUrl) {
+  try {
+    const parsed = new URL(baseUrl)
+    if (parsed.hostname === "127.0.0.1") parsed.hostname = "localhost"
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return baseUrl
+  }
+}
+
+function openCodeHeaders(env) {
+  const headers = { accept: "application/json" }
+  const password = typeof env?.OPENCODE_SERVER_PASSWORD === "string" ? env.OPENCODE_SERVER_PASSWORD : ""
+  if (password) {
+    const user = typeof env?.OPENCODE_SERVER_USERNAME === "string" && env.OPENCODE_SERVER_USERNAME ? env.OPENCODE_SERVER_USERNAME : "opencode"
+    headers.authorization = `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`
+  }
+  return headers
+}
+
+function isTempPath(dir) {
+  const normalized = dir.replace(/\/+$/, "") || "/"
+  return TEMP_PREFIXES.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))
+}
+
+function isUsableProjectDir(dir, home, { allowTemp = false, allowHome = false } = {}) {
+  if (typeof dir !== "string" || !dir || !path.isAbsolute(dir) || dir.includes("\0")) return false
+  const normalized = dir.replace(/\/+$/, "") || "/"
+  if (normalized === "/") return false
+  if (home && normalized === home) return allowHome
+  if (!allowTemp && isTempPath(normalized)) return false
+  if (SYSTEM_PREFIXES.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))) return false
+  const parts = normalized.split(path.sep)
+  if (parts.includes("node_modules") || parts.includes(".git")) return false
+  if (home && normalized.startsWith(`${home}${path.sep}`)) {
+    const first = normalized.slice(home.length + 1).split(path.sep)[0] ?? ""
+    if (first.startsWith(".") || first === "Library") return false
+  }
+  return true
+}
+
+function isExistingDir(dir) {
+  try {
+    return fs.statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function runGit(root, args) {
+  return new Promise((resolve) => {
+    try {
+      execFile("git", ["-C", root, ...args], { timeout: GIT_TIMEOUT_MS, encoding: "utf8", maxBuffer: 256 * 1024 }, (error, stdout) => {
+        resolve(error ? null : String(stdout ?? ""))
+      })
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+/** Finds listening TCP ports owned by a local process matching `commandName` (best-effort, bounded). */
+function listeningPortsForCommand(commandName) {
+  if (!commandName || process.platform === "win32") return Promise.resolve([])
+  const wanted = path.basename(commandName).toLowerCase()
+  return new Promise((resolve) => {
+    try {
+      execFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], { timeout: 600, encoding: "utf8", maxBuffer: 512 * 1024 }, (error, stdout) => {
+        if (error && !stdout) {
+          resolve([])
+          return
+        }
+        const ports = new Set()
+        let matched = false
+        for (const line of String(stdout ?? "").split(/\r?\n/)) {
+          if (line.startsWith("c")) {
+            const proc = line.slice(1).toLowerCase()
+            matched = proc === wanted || proc.startsWith(`${wanted}-`)
+          } else if (matched && line.startsWith("n")) {
+            const port = Number(/:(\d+)$/.exec(line.slice(1))?.[1])
+            if (Number.isInteger(port) && port > 0 && port < 65536) {
+              ports.add(port)
+              if (ports.size >= 8) break
+            }
+          }
+        }
+        resolve([...ports])
+      })
+    } catch {
+      resolve([])
+    }
+  })
+}
+
+/** Finds listening TCP ports owned by `pid` or its direct child processes (handles shell-wrapped CLIs). */
+function listeningPortsForPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || process.platform === "win32") return Promise.resolve([])
+  return new Promise((resolve) => {
+    try {
+      execFile("pgrep", ["-P", String(pid)], { timeout: 300, encoding: "utf8" }, (_err, childOut) => {
+        const pids = [pid]
+        for (const line of String(childOut ?? "").split(/\r?\n/)) {
+          const child = Number(line.trim())
+          if (Number.isInteger(child) && child > 0 && !pids.includes(child)) pids.push(child)
+        }
+        execFile("lsof", ["-nP", "-a", "-p", pids.join(","), "-iTCP", "-sTCP:LISTEN", "-F", "n"], { timeout: 500, encoding: "utf8" }, (error, stdout) => {
+          if (error && !stdout) {
+            resolve([])
+            return
+          }
+          const ports = new Set()
+          for (const line of String(stdout ?? "").split(/\r?\n/)) {
+            if (!line.startsWith("n")) continue
+            const port = Number(/:(\d+)$/.exec(line.slice(1))?.[1])
+            if (Number.isInteger(port) && port > 0 && port < 65536) ports.add(port)
+          }
+          resolve([...ports])
+        })
+      })
+    } catch {
+      resolve([])
+    }
+  })
+}
+
+async function readGitWorkspaces(root) {
+  const [topRaw, wtRaw] = await Promise.all([
+    runGit(root, ["rev-parse", "--show-toplevel"]),
+    runGit(root, ["worktree", "list", "--porcelain"]),
+  ])
+  const repoRoot = topRaw?.trim() ? nativeRoot(topRaw.trim()) : null
+  const worktrees = []
+  if (wtRaw) {
+    let current = null
+    const flush = () => {
+      if (current?.path && isExistingDir(current.path)) worktrees.push(current)
+      current = null
+    }
+    for (const line of wtRaw.split(/\r?\n/)) {
+      if (!line.trim()) {
+        flush()
+        continue
+      }
+      if (line.startsWith("worktree ")) {
+        flush()
+        const where = line.slice("worktree ".length).trim()
+        if (where) current = { path: nativeRoot(where), branch: null }
+      } else if (current && line.startsWith("branch ")) {
+        const ref = line.slice("branch ".length).trim()
+        current.branch = ref.replace(/^refs\/heads\//, "") || null
+      }
+    }
+    flush()
+  }
+  return { repoRoot: repoRoot && isExistingDir(repoRoot) ? repoRoot : null, worktrees }
+}
+
+/** Reads project folder paths from Claude Code's standard `.claude.json` file. */
+export function readClaudeProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
+  const candidates = []
+  if (typeof env.CLAUDE_CONFIG_DIR === "string" && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) {
+    candidates.push(path.join(env.CLAUDE_CONFIG_DIR, ".claude.json"))
+  }
+  if (home) candidates.push(path.join(home, ".claude.json"))
+  for (const file of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
+      if (!parsed || typeof parsed !== "object" || !parsed.projects || typeof parsed.projects !== "object" || Array.isArray(parsed.projects)) continue
+      return Object.keys(parsed.projects)
+        .filter((dir) => isUsableProjectDir(dir, home, { allowTemp }) && isExistingDir(dir))
+        .map((dir) => ({ path: nativeRoot(dir), name: null, detail: null, updatedAt: 0 }))
+    } catch {
+      /* file absent or unreadable */
+    }
+  }
+  return []
+}
+
+/** Reads project folder paths from Codex's standard `config.toml` `[projects."..."]` sections. */
+export function readCodexProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
+  const base = typeof env.CODEX_HOME === "string" && path.isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : home ? path.join(home, ".codex") : null
+  if (!base) return []
+  try {
+    const raw = fs.readFileSync(path.join(base, "config.toml"), "utf8")
+    const found = []
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^\s*\[projects\.(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\]\s*(?:#.*)?$/.exec(line)
+      if (!match) continue
+      const dir = match[1] !== undefined ? match[1].replace(/\\(["\\])/g, "$1") : match[2]
+      if (isUsableProjectDir(dir, home, { allowTemp }) && isExistingDir(dir)) {
+        found.push({ path: nativeRoot(dir), name: null, detail: null, updatedAt: 0 })
+      }
+    }
+    return found
+  } catch {
+    return []
+  }
+}
+
+function relationRank(target, root) {
+  if (target === root) return 0
+  if (root.startsWith(`${target}${path.sep}`) || target.startsWith(`${root}${path.sep}`)) return 1
+  if (path.dirname(target) === path.dirname(root)) return 2
+  return 3
+}
+
+function formatEffortName(value) {
+  const s = String(value ?? "").trim()
+  if (!s) return "Default"
+  return s.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase())
+}
+
+function configOptionRank(opt) {
+  if (opt.category === "model" || opt.id === "model") return 0
+  if (opt.category === "thought_level" || EFFORT_ID_RE.test(opt.id)) return 1
+  return 2
+}
+
+/**
+ * Turns raw ACP `configOptions` into UI-ready harness controls:
+ *   - filters auto-approve modes (Agent may governs permission policy);
+ *   - splits `<base>/<variant>` model suffixes into a separate Effort control
+ *     when the harness does not already advertise a dedicated thought_level option;
+ *   - orders Model, Effort, then any remaining harness options.
+ */
+export function formatUiConfigOptions(rawOptions) {
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) return []
+  const items = rawOptions.map((opt) => ({
+    ...opt,
+    options: Array.isArray(opt.options) ? opt.options.map((choice) => ({ ...choice })) : undefined,
+  }))
+  const hasEffort = items.some((opt) => opt.category === "thought_level" || EFFORT_ID_RE.test(opt.id))
+  let syntheticEffort = null
+  const out = []
+
+  for (const opt of items) {
+    if (opt.type === "boolean") {
+      out.push({
+        id: opt.id,
+        name: opt.name,
+        description: opt.description ?? null,
+        category: opt.category ?? null,
+        type: "boolean",
+        currentValue: opt.currentValue === true,
+      })
+      continue
+    }
+    if (!Array.isArray(opt.options) || opt.options.length === 0) continue
+    const isMode = opt.category === "mode" || opt.id === "mode"
+    let choices = isMode ? opt.options.filter((choice) => !AUTO_MODE_RE.test(choice.value) && !AUTO_MODE_RE.test(choice.name)) : opt.options
+    let currentValue = opt.currentValue
+
+    const isModel = opt.category === "model" || opt.id === "model"
+    if (isModel && !hasEffort) {
+      const valueSet = new Set(choices.map((choice) => choice.value))
+      const variantsByModel = {}
+      const baseChoices = []
+      for (const choice of choices) {
+        const slash = choice.value.lastIndexOf("/")
+        if (slash > 0) {
+          const base = choice.value.slice(0, slash)
+          const suffix = choice.value.slice(slash + 1)
+          if (valueSet.has(base) && suffix && choice.name.toLowerCase().endsWith(`(${suffix.toLowerCase()})`)) {
+            variantsByModel[base] ??= []
+            variantsByModel[base].push({ value: suffix, name: formatEffortName(suffix) })
+            continue
+          }
+        }
+        baseChoices.push(choice)
+      }
+      if (Object.keys(variantsByModel).length > 0) {
+        choices = baseChoices
+        let currentVariant = ""
+        if (typeof currentValue === "string") {
+          const slash = currentValue.lastIndexOf("/")
+          if (slash > 0) {
+            const base = currentValue.slice(0, slash)
+            const suffix = currentValue.slice(slash + 1)
+            if (variantsByModel[base]?.some((entry) => entry.value === suffix)) {
+              currentValue = base
+              currentVariant = suffix
+            }
+          }
+        }
+        syntheticEffort = {
+          id: "__variant",
+          name: "Effort",
+          description: "How much reasoning effort the model spends.",
+          category: "thought_level",
+          type: "select",
+          currentValue: currentVariant,
+          options: [],
+          variantsByModel,
+        }
+      }
+    }
+
+    if (choices.length < 2) continue
+    if (!choices.some((choice) => choice.value === currentValue)) currentValue = choices[0].value
+    out.push({
+      id: opt.id,
+      name: opt.name,
+      description: opt.description ?? null,
+      category: opt.category ?? null,
+      type: "select",
+      currentValue,
+      options: choices.map((choice) => ({
+        value: choice.value,
+        name: choice.name,
+        ...(choice.description ? { description: choice.description } : {}),
+        ...(choice.group ? { group: choice.group } : {}),
+      })),
+    })
+  }
+  if (syntheticEffort) out.push(syntheticEffort)
+  return out.sort((a, b) => configOptionRank(a) - configOptionRank(b))
+}
+
 /**
  * @param {object} options
  * @param {object} options.queue          a handoff queue (`createHandoffQueue`)
@@ -382,8 +754,10 @@ export function plainText(markdown) {
  * @param {Function} [options.askShell]   the login shell lookup (tests)
  * @param {string} [options.connectionsFile] the connected-agents record (tests); by default
  *   agents.json in the state folder, resolved per call
+ * @param {string|false|null} [options.openCodeUrl] loopback OpenCode-compatible HTTP server base URL
+ *   (tests or override; defaults to OPENCODE_URL or http://127.0.0.1:4096 when not using a fake table)
  */
-export function createAgentService({ queue, endpoint = () => null, env = process.env, extraDirs = [], agents = null, log = () => {}, runs: runOptions = {}, askShell = loginShellPath, connectionsFile = null } = {}) {
+export function createAgentService({ queue, endpoint = () => null, env = process.env, extraDirs = [], agents = null, log = () => {}, runs: runOptions = {}, askShell = loginShellPath, connectionsFile = null, openCodeUrl = undefined } = {}) {
   if (!queue) throw new TypeError("createAgentService: queue is required")
   let registry = null
   let registryPromise = null
@@ -396,11 +770,54 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   const byChange = new Map()
   /** runId → changeId */
   const byRun = new Map()
+  /** runId → { id, root, roots, view, onDone } for start-screen chore runs (not tied to a Changes row). */
+  const choreRuns = new Map()
+  const MAX_CHORE_RUNS = 40
   /** runId → { mark, calls }: where the agent's last message starts in `text`. */
   const marks = new Map()
   /** agentId → the version its last passed check read from `initialize`, in this process. */
   const versions = new Map()
   const recordFile = () => connectionsFile ?? defaultConnectionsFile()
+  const optionsFile = () => path.join(path.dirname(recordFile()), "agent-options.json")
+  const projectsFile = () => path.join(path.dirname(recordFile()), "agent-projects.json")
+  const optionsCache = new Map()
+
+  function readOptionsStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(optionsFile(), "utf8"))
+      if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !parsed.agents || typeof parsed.agents !== "object") return {}
+      return parsed.agents
+    } catch {
+      return {}
+    }
+  }
+
+  function saveAgentOptions(agentId, rawOptions) {
+    if (typeof agentId !== "string" || !agentId || !Array.isArray(rawOptions) || rawOptions.length === 0) return
+    const entry = { updatedAt: Date.now(), options: rawOptions }
+    optionsCache.set(agentId, entry)
+    try {
+      const store = readOptionsStore()
+      store[agentId] = entry
+      const file = optionsFile()
+      makePrivateDir(path.dirname(file))
+      writeFileAtomic(file, `${JSON.stringify({ version: 1, agents: store }, null, 2)}\n`, { mode: PRIVATE_FILE_MODE })
+    } catch {
+      /* disk cache failure is non-fatal */
+    }
+  }
+
+  function cachedRawOptions(agentId) {
+    const now = Date.now()
+    const inMem = optionsCache.get(agentId)
+    if (inMem && now - inMem.updatedAt < OPTIONS_TTL_MS) return inMem.options
+    const fromDisk = readOptionsStore()[agentId]
+    if (fromDisk && Array.isArray(fromDisk.options) && now - Number(fromDisk.updatedAt ?? 0) < OPTIONS_TTL_MS) {
+      optionsCache.set(agentId, fromDisk)
+      return fromDisk.options
+    }
+    return null
+  }
   const disconnected = () => new Set(readConnections(recordFile()).disconnected)
   const inCatalog = (agentId) => KNOWN_AGENTS.some((agent) => agent.id === agentId)
   /** agentId → { seq, connected } of the last connect or disconnect that began. */
@@ -436,12 +853,398 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   }
   /** The home folders a view writes as "~", longest first, so a nested one wins. */
   const homes = [...new Set([env.DEZZI_AGENT_HOME, env.HOME, os.homedir()].filter((dir) => typeof dir === "string" && path.isAbsolute(dir) && dir.length > 1).map((dir) => dir.replace(/[\\/]+$/, "")))].sort((a, b) => b.length - a.length)
+  const primaryHome = homes[0] ?? os.homedir()
+  const explicitOpenCodeBase =
+    openCodeUrl === false || openCodeUrl === null
+      ? false
+      : loopbackHttpBase(openCodeUrl) ?? loopbackHttpBase(env.OPENCODE_URL) ?? null
+  const openCodeDiscoveryAllowed = explicitOpenCodeBase !== false && (explicitOpenCodeBase !== null || !agents)
+  /** Cached OpenCode-compatible `/project` entries per cache key: `{ at, ttl, allowTemp, items }`. */
+  const openCodeProjectsCache = new Map()
+  const openCodeProjectsPending = new Map()
+  /** Server-side allowlist of discovered project folders per editor root: `root → Map<id, { path, name }>`. */
+  const knownProjects = new Map()
+
+  function readProjectsStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(projectsFile(), "utf8"))
+      if (!parsed || typeof parsed !== "object" || parsed.version !== 1 || !parsed.agents || typeof parsed.agents !== "object") return {}
+      return parsed.agents
+    } catch {
+      return {}
+    }
+  }
+
+  function saveCachedProjects(agentId, items) {
+    if (!agentId || !Array.isArray(items) || items.length === 0) return
+    const kept = []
+    for (const item of items) {
+      if (kept.length >= MAX_CACHED_PROJECTS) break
+      if (typeof item.path !== "string" || !item.path || !isExistingDir(item.path)) continue
+      kept.push({ path: item.path, name: item.name ?? null, hasMeta: Boolean(item.hasMeta), updatedAt: Number(item.updatedAt ?? 0) || 0 })
+    }
+    if (!kept.length) return
+    try {
+      const store = readProjectsStore()
+      store[agentId] = { updatedAt: Date.now(), items: kept }
+      const file = projectsFile()
+      makePrivateDir(path.dirname(file))
+      writeFileAtomic(file, `${JSON.stringify({ version: 1, agents: store }, null, 2)}\n`, { mode: PRIVATE_FILE_MODE })
+    } catch {
+      /* disk cache failure is non-fatal */
+    }
+  }
+
+  function readCachedProjects(agentId, { allowTemp = false } = {}) {
+    const entry = readProjectsStore()[agentId]
+    if (!entry || !Array.isArray(entry.items) || Date.now() - Number(entry.updatedAt ?? 0) >= OPTIONS_TTL_MS) return []
+    return entry.items
+      .filter((item) => item && typeof item.path === "string" && isUsableProjectDir(item.path, primaryHome, { allowTemp, allowHome: Boolean(item.hasMeta) }))
+      .map((item) => ({ path: item.path, name: typeof item.name === "string" ? item.name : null, detail: null, hasMeta: Boolean(item.hasMeta), updatedAt: Number(item.updatedAt ?? 0) || 0 }))
+  }
+
+  async function isHealthyOpenCode(baseUrl) {
+    try {
+      const res = await fetch(`${baseUrl}/global/health`, {
+        headers: openCodeHeaders(env),
+        signal: AbortSignal.timeout(400),
+      })
+      if (!res.ok) return false
+      const body = await res.json().catch(() => null)
+      return Boolean(body && typeof body === "object" && body.healthy === true)
+    } catch {
+      return false
+    }
+  }
+
+  /** Every healthy OpenCode-compatible loopback URL for `agentId`, ordered: explicit / 4096 / agentPid / command ports. */
+  async function healthyOpenCodeUrls({ agentId = null, agentPid = null } = {}) {
+    if (!openCodeDiscoveryAllowed) return []
+    if (typeof explicitOpenCodeBase === "string") return [explicitOpenCodeBase]
+    const cmd = KNOWN_AGENTS.find((agent) => agent.id === agentId)?.command ?? null
+    const [pidPorts, cmdPorts] = await Promise.all([
+      agentPid ? listeningPortsForPid(agentPid) : Promise.resolve([]),
+      cmd ? listeningPortsForCommand(cmd) : Promise.resolve([]),
+    ])
+    const orderedPorts = [...new Set([4096, ...pidPorts, ...cmdPorts])]
+    const candidates = orderedPorts.map((port) => `http://127.0.0.1:${port}`)
+    const checks = await Promise.all(candidates.map(async (url) => ((await isHealthyOpenCode(url)) ? url : null)))
+    return checks.filter(Boolean)
+  }
+
+  function parseOpenCodeProjects(payload, { allowTemp = false } = {}) {
+    const raw = Array.isArray(payload) ? payload : []
+    const items = []
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue
+      const worktree = typeof entry.worktree === "string" ? entry.worktree.trim() : ""
+      const customName = typeof entry.name === "string" && entry.name.trim() ? cut(entry.name.trim(), 80) : null
+      const hasMeta = Boolean(customName || entry.icon)
+      if (!isUsableProjectDir(worktree, primaryHome, { allowTemp, allowHome: hasMeta })) continue
+      const name = customName || (primaryHome && worktree.replace(/\/+$/, "") === primaryHome ? "Home" : null)
+      const updatedAt = Number(entry.time?.updated ?? entry.time?.created ?? 0) || 0
+      items.push({ path: worktree, name, detail: null, hasMeta, updatedAt })
+    }
+    // Named/icon sidebar projects first (newest first), then other projects by recency.
+    items.sort((a, b) => Number(b.hasMeta) - Number(a.hasMeta) || b.updatedAt - a.updatedAt)
+    return items
+  }
+
+  async function readProjectsFromServer(baseUrl, { allowTemp = false } = {}) {
+    try {
+      const response = await fetch(`${baseUrl}/project`, {
+        headers: openCodeHeaders(env),
+        signal: AbortSignal.timeout(OPENCODE_PROJECTS_TIMEOUT_MS),
+      })
+      if (!response.ok) return null
+      const payload = await response.json().catch(() => null)
+      if (!Array.isArray(payload)) return null
+      const items = parseOpenCodeProjects(payload, { allowTemp })
+      // Score prefers servers with real sidebar projects (named/icon) so an orphan temp-dir server never wins.
+      let metaExisting = 0
+      for (const item of items) {
+        if (!item.hasMeta) break
+        if (isExistingDir(item.path)) metaExisting += 1
+        if (metaExisting >= 20) break
+      }
+      return { baseUrl, items, score: metaExisting * 1000 + Math.min(items.length, 500) }
+    } catch {
+      return null
+    }
+  }
+
+  function rememberProject(root, id, entry) {
+    let map = knownProjects.get(root)
+    if (!map) {
+      if (knownProjects.size >= 50) knownProjects.delete(knownProjects.keys().next().value)
+      map = new Map()
+      knownProjects.set(root, map)
+    }
+    map.set(id, entry)
+  }
+
+  async function fetchOpenCodeProjects({ allowTemp = false, agentId = null, agentPid = null, force = false } = {}) {
+    if (!openCodeDiscoveryAllowed) return []
+    const cacheKey = typeof explicitOpenCodeBase === "string" ? explicitOpenCodeBase : `${agentId ?? ""}:${allowTemp}`
+    const now = Date.now()
+    const cached = openCodeProjectsCache.get(cacheKey)
+    if (!force && cached && now - cached.at < cached.ttl) {
+      return cached.items
+    }
+    if (!force && openCodeProjectsPending.has(cacheKey)) {
+      return openCodeProjectsPending.get(cacheKey)
+    }
+    const task = (async () => {
+      try {
+        const urls = await healthyOpenCodeUrls({ agentId, agentPid })
+        const results = (await Promise.all(urls.map((url) => readProjectsFromServer(url, { allowTemp })))).filter(Boolean)
+        results.sort((a, b) => b.score - a.score)
+        const best = results[0]
+        if (best && best.items.length > 0) {
+          openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_PROJECTS_TTL_MS, items: best.items })
+          if (agentId && !allowTemp) saveCachedProjects(agentId, best.items)
+          return best.items
+        }
+        const fromDisk = agentId ? readCachedProjects(agentId, { allowTemp }) : []
+        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk })
+        return fromDisk
+      } catch {
+        const fromDisk = agentId ? readCachedProjects(agentId, { allowTemp }) : []
+        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk })
+        return fromDisk
+      } finally {
+        openCodeProjectsPending.delete(cacheKey)
+      }
+    })()
+    openCodeProjectsPending.set(cacheKey, task)
+    return task
+  }
+
+  async function probeOpenCodeSession(sessionId, cwd, agentId = null, agentPid = null) {
+    if (!openCodeDiscoveryAllowed || !sessionId) return null
+    const urls = await healthyOpenCodeUrls({ agentId, agentPid })
+    for (const baseUrl of urls) {
+      try {
+        const response = await fetch(`${baseUrl}/session/${encodeURIComponent(sessionId)}`, {
+          headers: openCodeHeaders(env),
+          signal: AbortSignal.timeout(OPENCODE_SESSION_TIMEOUT_MS),
+        })
+        if (!response.ok) continue
+        const data = await response.json().catch(() => null)
+        if (!data || typeof data !== "object" || data.id !== sessionId) continue
+        const dir = typeof data.directory === "string" && data.directory.trim() ? data.directory.trim() : cwd
+        const encodedDir = Buffer.from(dir, "utf8").toString("base64url")
+        return safeSessionUrl(`${browserOrigin(baseUrl)}/${encodedDir}/session/${encodeURIComponent(sessionId)}`)
+      } catch {
+        /* try next healthy server */
+      }
+    }
+    return null
+  }
+
+  /**
+   * Resolves a clickable chat session link generically across local harnesses:
+   *   1. User-configured template in agents.json (`sessionUrls[agentId]`) or DEZZI_AGENT_SESSION_URL
+   *   2. Running OpenCode-compatible local web server (verified via GET /session/:id across healthy ports)
+   *   3. Public catalog deep links (Codex, Claude Code)
+   */
+  async function resolveSessionUrl({ agentId, sessionId, cwd, agentPid = null }) {
+    if (typeof sessionId !== "string" || !sessionId) return null
+    const prefs = readAgentPreferences(recordFile())
+    const userTemplate = prefs.sessionUrls[agentId] ?? (typeof env.DEZZI_AGENT_SESSION_URL === "string" ? env.DEZZI_AGENT_SESSION_URL : "")
+    if (userTemplate) {
+      const url = expandSessionUrlTemplate(userTemplate, { sessionId, cwd }, { allowCustomSchemes: true })
+      if (url) return url
+    }
+    if (!SEPARATE_STORE_AGENTS.has(agentId) || openCodeUrl) {
+      const fromServer = await probeOpenCodeSession(sessionId, cwd, agentId, agentPid)
+      if (fromServer) return fromServer
+    }
+    const knownTemplate = PUBLIC_SESSION_TEMPLATES[agentId]
+    if (knownTemplate) {
+      return expandSessionUrlTemplate(knownTemplate, { sessionId, cwd })
+    }
+    return null
+  }
+
+  function userConfiguredProjects() {
+    const prefs = readAgentPreferences(recordFile())
+    const fromEnv =
+      typeof env.DEZZI_AGENT_PROJECTS === "string" && env.DEZZI_AGENT_PROJECTS
+        ? env.DEZZI_AGENT_PROJECTS.split(path.delimiter).map((item) => item.trim()).filter(Boolean)
+        : []
+    const out = []
+    for (const dir of [...prefs.projects, ...fromEnv]) {
+      if (path.isAbsolute(dir) && isExistingDir(dir)) {
+        out.push({ path: nativeRoot(dir), name: null, detail: null, updatedAt: 0 })
+      }
+    }
+    return out
+  }
+
+  async function discoverProjects(projectRoot, agentId, shared = null) {
+    if (typeof projectRoot !== "string" || !projectRoot) return []
+    let root
+    try {
+      root = nativeRoot(projectRoot)
+    } catch {
+      return []
+    }
+    if (!isExistingDir(root)) return []
+    const git = shared?.git ?? (await readGitWorkspaces(root))
+    const custom = shared?.custom ?? userConfiguredProjects()
+    const raw = [{ path: root, name: null, detail: "Current app", isDefault: true, tier: 0, updatedAt: Number.MAX_SAFE_INTEGER }]
+    if (git.repoRoot && git.repoRoot !== root) {
+      raw.push({ path: git.repoRoot, name: null, detail: "Repository root", isDefault: false, tier: 1, updatedAt: 0 })
+    }
+    for (const wt of git.worktrees) {
+      if (wt.path === root || wt.path === git.repoRoot) continue
+      raw.push({
+        path: wt.path,
+        name: null,
+        detail: wt.branch ? `Worktree · ${cut(wt.branch, 40)}` : "Worktree",
+        isDefault: false,
+        tier: 1,
+        updatedAt: 0,
+      })
+    }
+    for (const entry of custom) {
+      raw.push({ ...entry, isDefault: false, tier: 2 })
+    }
+    const allowTemp = isTempPath(root)
+    const harnessCandidates = []
+    if (agentId === "claude") {
+      harnessCandidates.push(...readClaudeProjects(env, primaryHome, { allowTemp }))
+    } else if (agentId === "codex") {
+      harnessCandidates.push(...readCodexProjects(env, primaryHome, { allowTemp }))
+    } else if (!SEPARATE_STORE_AGENTS.has(agentId) || openCodeUrl) {
+      const fromServer = shared?.openCode ?? (await fetchOpenCodeProjects({ allowTemp, agentId }))
+      // Sidebar projects (named or with an icon) lead so they match the harness's left rail,
+      // then folders related to the current app, then most recently updated.
+      const prioritized = [...fromServer].sort((a, b) => {
+        const ma = a.hasMeta ? 0 : 1
+        const mb = b.hasMeta ? 0 : 1
+        if (ma !== mb) return ma - mb
+        const ra = relationRank(a.path, root)
+        const rb = relationRank(b.path, root)
+        if (ra !== rb) return ra - rb
+        return b.updatedAt - a.updatedAt
+      })
+      for (const entry of prioritized) {
+        if (harnessCandidates.length >= MAX_PROJECTS) break
+        if (!isExistingDir(entry.path)) continue
+        harnessCandidates.push({ ...entry, path: nativeRoot(entry.path) })
+      }
+    }
+    for (const entry of harnessCandidates) {
+      raw.push({
+        ...entry,
+        isDefault: false,
+        tier: entry.hasMeta ? 1 : relationRank(entry.path, root) <= 2 ? 2 : 3,
+      })
+    }
+
+    // Deduplicate by real path, keeping the highest-priority role while adopting a harness custom name & sidebar flag.
+    const byPath = new Map()
+    for (const item of raw) {
+      const existing = byPath.get(item.path)
+      if (!existing) {
+        byPath.set(item.path, { ...item })
+      } else {
+        if (!existing.name && item.name) existing.name = item.name
+        if (!existing.detail && item.detail) existing.detail = item.detail
+        if (item.hasMeta) existing.hasMeta = true
+        if (item.tier < existing.tier) existing.tier = item.tier
+      }
+    }
+
+    // Smart default: if the current app folder itself is not a named/sidebar project,
+    // pick the closest enclosing sidebar project (deeper than 1 level under $HOME) so
+    // sessions started from Dezzi appear in that sidebar project instead of an unlisted subfolder.
+    const currentItem = byPath.get(root)
+    let defaultPath = root
+    if (currentItem && !currentItem.hasMeta) {
+      const enclosing = [...byPath.values()]
+        .filter(
+          (item) =>
+            item.hasMeta &&
+            item.path !== root &&
+            item.path !== primaryHome &&
+            path.dirname(item.path) !== primaryHome &&
+            root.startsWith(`${item.path}${path.sep}`)
+        )
+        .sort((a, b) => b.path.length - a.path.length)
+      if (enclosing[0]) defaultPath = enclosing[0].path
+    }
+
+    const ordered = [...byPath.values()].sort((a, b) => {
+      const da = a.path === defaultPath ? 0 : 1
+      const db = b.path === defaultPath ? 0 : 1
+      if (da !== db) return da - db
+      const ma = a.hasMeta ? 0 : 1
+      const mb = b.hasMeta ? 0 : 1
+      if (ma !== mb) return ma - mb
+      if (a.tier !== b.tier) return a.tier - b.tier
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+
+    const list = ordered.slice(0, MAX_PROJECTS).map((item) => ({
+      id: item.path === root ? "current" : projectOpaqueId(item.path),
+      path: item.path,
+      name: cut(item.name || path.basename(item.path) || "Project", 80),
+      detail: item.detail ? cut(item.detail, 80) : null,
+      isDefault: item.path === defaultPath,
+    }))
+
+    // Disambiguate colliding basenames with one parent folder segment (never an absolute path).
+    const nameCounts = new Map()
+    for (const item of list) {
+      const key = item.name.toLowerCase()
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
+    }
+    for (const item of list) {
+      if ((nameCounts.get(item.name.toLowerCase()) ?? 0) > 1) {
+        const parent = path.basename(path.dirname(item.path))
+        if (parent && parent !== path.sep) {
+          item.detail = item.detail ? `${parent} · ${item.detail}` : parent
+        }
+      }
+      rememberProject(root, item.id, { path: item.path, name: item.name })
+    }
+    return list.map(({ id, name, detail, isDefault }) => ({ id, name, detail, isDefault }))
+  }
+
+  async function resolveWorkspace(projectRoot, agentId, projectId) {
+    const root = nativeRoot(projectRoot)
+    if (projectId === undefined || projectId === null || projectId === "" || projectId === "current") {
+      return { ok: true, workspaceRoot: root }
+    }
+    if (typeof projectId !== "string" || !PROJECT_ID_RE.test(projectId)) {
+      return { ok: false, status: 400, message: UNKNOWN_PROJECT }
+    }
+    let found = knownProjects.get(root)?.get(projectId)
+    if (!found) {
+      await discoverProjects(root, agentId)
+      found = knownProjects.get(root)?.get(projectId)
+    }
+    if (!found || !isExistingDir(found.path)) {
+      return { ok: false, status: 400, message: UNKNOWN_PROJECT }
+    }
+    return { ok: true, workspaceRoot: found.path }
+  }
 
   function ensureRegistry() {
     if (registry) return Promise.resolve(registry)
     registryPromise ??= agentEnvironment(env, { extraDirs, askShell }).then((agentEnv) => {
       if (closed) throw new Error("The agent service is closed.")
-      registry = createAgentRuns({ ...runOptions, agents, env: agentEnv, extraDirs: [] })
+      registry = createAgentRuns({
+        ...runOptions,
+        agents,
+        env: agentEnv,
+        extraDirs: [],
+        resolveSessionUrl,
+        onConfigOptions: (agentId, configOptions) => saveAgentOptions(agentId, configOptions),
+      })
       registry.subscribe(onRun)
       return registry
     })
@@ -458,6 +1261,18 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         mark.mark = view.text.length
       }
       marks.set(view.id, mark)
+      const chore = choreRuns.get(view.id)
+      if (chore) {
+        chore.view = view
+        if (FINAL_STATES.includes(view.state) && !chore.settled) {
+          chore.settled = true
+          try {
+            chore.onDone?.(choreSnapshot(chore))
+          } catch (error) {
+            log(`[dezzi] chore completion handler failed (${view.id}): ${error?.message ?? error}`)
+          }
+        }
+      }
       if (FINAL_STATES.includes(view.state)) {
         settle(view)
         forgetEvicted()
@@ -473,6 +1288,29 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       }
     } catch (error) {
       log(`[dezzi] could not settle run ${view?.id}: ${error?.message ?? error}`)
+    }
+  }
+
+  function choreSnapshot(chore) {
+    const view = chore.view
+    if (!view) return null
+    const roots = chore.roots
+    const text = relativeText(roots, view.text ?? "", homes)
+    const last = relativeText(roots, lastMessage(view), homes)
+    const final = FINAL_STATES.includes(view.state)
+    const ok = view.state === "done" && !LIMIT_STOPS.has(view.stopReason)
+    return {
+      id: view.id,
+      agentId: view.agentId,
+      agentName: view.agentName,
+      state: final ? (ok ? "done" : "failed") : "running",
+      runState: view.state,
+      activity: activityOf(view, roots),
+      text: text.length > TEXT_LIMIT ? text.slice(-TEXT_LIMIT) : text,
+      lastMessage: last.slice(0, SUMMARY_LIMIT),
+      message: cut(view.message, MESSAGE_LIMIT),
+      startedAt: view.startedAt ?? null,
+      endedAt: view.endedAt ?? null,
     }
   }
 
@@ -745,6 +1583,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       ...chainUndo(chain, files),
       ...chainProof(chain, view, roots),
       question: questionOf(view),
+      sessionUrl: typeof view.sessionUrl === "string" ? view.sessionUrl : null,
     }
   }
 
@@ -845,17 +1684,99 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       return installed.sort((a, b) => order(a.id) - order(b.id)).map((agent) => ({ id: agent.id, name: agent.name }))
     },
 
-    async start({ projectRoot, change = {}, agentId, policy = "edits", prompt = "", brief = "" } = {}) {
+    async projects(projectRoot, agentIds = null) {
+      if (closed || typeof projectRoot !== "string" || !projectRoot) return {}
+      let root
+      try {
+        root = nativeRoot(projectRoot)
+      } catch {
+        return {}
+      }
+      if (!isExistingDir(root)) return {}
+      const ids = Array.isArray(agentIds)
+        ? agentIds.filter((id) => typeof id === "string" && id)
+        : (await detectedNow()).filter((agent) => agent.installed).map((agent) => agent.id)
+      if (ids.length === 0) return {}
+      const openCodeAgentId = ids.find((id) => !SEPARATE_STORE_AGENTS.has(id) || Boolean(openCodeUrl)) ?? null
+      const [git, openCode] = await Promise.all([
+        readGitWorkspaces(root),
+        openCodeAgentId ? fetchOpenCodeProjects({ allowTemp: isTempPath(root), agentId: openCodeAgentId }) : Promise.resolve([]),
+      ])
+      const shared = { git, custom: userConfiguredProjects(), openCode }
+      const out = {}
+      for (const id of ids) {
+        out[id] = await discoverProjects(root, id, shared)
+      }
+      return out
+    },
+
+    async options(agentIds = null, { probeAgentId = null, refresh = false } = {}) {
+      if (closed) return {}
+      const ids = Array.isArray(agentIds)
+        ? agentIds.filter((id) => typeof id === "string" && id)
+        : (await detectedNow()).filter((agent) => agent.installed).map((agent) => agent.id)
+      const out = {}
+      for (const id of ids) {
+        const cached = refresh && id === probeAgentId ? null : cachedRawOptions(id)
+        if (cached) {
+          const formatted = formatUiConfigOptions(cached)
+          if (formatted.length > 0) out[id] = formatted
+        }
+      }
+      if (probeAgentId && typeof probeAgentId === "string" && (refresh || !out[probeAgentId])) {
+        const off = disconnected()
+        if (!off.has(probeAgentId)) {
+          const runs = await ensureRegistry().catch(() => null)
+          const installed = runs?.agents().find((agent) => agent.id === probeAgentId && agent.installed)
+          if (runs && installed) {
+            const probed = await runs
+              .probeOptions(probeAgentId, {
+                onProbed: async ({ agentId: probedId, pid }) => {
+                  if (!SEPARATE_STORE_AGENTS.has(probedId) || openCodeUrl) {
+                    await fetchOpenCodeProjects({ allowTemp: false, agentId: probedId, agentPid: pid, force: true })
+                  }
+                },
+              })
+              .catch(() => null)
+            if (probed?.ok && Array.isArray(probed.configOptions) && probed.configOptions.length > 0) {
+              saveAgentOptions(probeAgentId, probed.configOptions)
+              const formatted = formatUiConfigOptions(probed.configOptions)
+              if (formatted.length > 0) out[probeAgentId] = formatted
+            }
+          }
+        }
+      }
+      return out
+    },
+
+    async start({ projectRoot, change = {}, agentId, policy = "edits", session = "new", project = null, configOptions = null, prompt = "", brief = "" } = {}) {
       if (closed) return { ok: false, message: "Dezzi is closing, so the agent was not started." }
       if (!PERMISSION_POLICIES.includes(policy)) return { ok: false, status: 400, message: "Choose what the agent may do: ask, edits or all." }
+      if (!SESSION_MODES.includes(session)) return { ok: false, status: 400, message: "Choose how each send starts: new or current." }
+      let cleanedConfig = {}
+      try {
+        cleanedConfig = cleanConfigMap(configOptions, { strict: true })
+      } catch {
+        return { ok: false, status: 400, message: BAD_CONFIG }
+      }
       const known = KNOWN_AGENTS.some((agent) => agent.id === agentId) || Boolean(agents?.some((agent) => agent.id === agentId))
       if (!known) return { ok: false, status: 400, message: "Dezzi does not know that agent." }
       const runs = await ensureRegistry()
       const row = runs.agents().find((agent) => agent.id === agentId)
       const name = row?.name ?? agentName(agentId)
       if (!row?.installed) return { ok: false, message: `${name} is not installed on this Mac.` }
-      if (disconnected().has(agentId)) return { ok: false, message: `${name} is not connected. Connect it on the start screen.` }
+      if (disconnected().has(agentId)) return { ok: false, message: `${name} is not connected. Connect it in the Actions tab or on the start screen.` }
       if (typeof projectRoot !== "string" || !projectRoot) return { ok: false, message: "This editor has no project folder, so the agent was not started." }
+      const resolvedWorkspace = await resolveWorkspace(projectRoot, agentId, project)
+      if (!resolvedWorkspace.ok) return resolvedWorkspace
+      const root = nativeRoot(projectRoot)
+      const workspaceRoot = resolvedWorkspace.workspaceRoot
+      const appDir =
+        workspaceRoot === root
+          ? null
+          : root.startsWith(`${workspaceRoot}${path.sep}`)
+            ? path.relative(workspaceRoot, root).split(path.sep).join("/")
+            : root
 
       // The prompt is capped like the brief: it is what the agent is asked
       // when the brief is empty (runPromptFor), and it is held in memory while
@@ -870,13 +1791,14 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           return null
         }
       })()
-      const ask = { request: prompt, brief: cappedBrief, changeId: entry.id }
+      const ask = { request: prompt, brief: cappedBrief, changeId: entry.id, appDir }
       const plainPrompt = runPromptFor(ask)
       const mcpPrompt = url ? runPromptFor({ ...ask, mcpServer: RUN_MCP_SERVER }) : null
       let runId
       try {
         runId = runs.start({
           projectRoot,
+          workspaceRoot,
           agentId,
           prompt: plainPrompt,
           mcpPrompt,
@@ -884,14 +1806,16 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           app: change.app ?? null,
           mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
           permission: policy,
+          continueSession: session === "current",
+          configOptions: cleanedConfig,
         })
       } catch (error) {
         queue.resolve(entry.id, { resolution: "rejected", summary: `${name} was not started.` })
         if (error?.code === "queue-full") return { ok: false, status: 429, code: error.code, message: `${name} was not started: ${error.message}.`, next: error.next }
         return { ok: false, message: `${name} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
       }
-      const root = nativeRoot(projectRoot)
-      byChange.set(entry.id, { runId, root, roots: [...new Set([root, path.resolve(projectRoot)])], settled: false, ask: { request: prompt, brief: cappedBrief }, chain: [runId], views: new Map(), asking: null, exchanges: [], undoing: false })
+      const roots = [...new Set([root, path.resolve(projectRoot), workspaceRoot])].sort((a, b) => b.length - a.length)
+      byChange.set(entry.id, { runId, root, roots, settled: false, ask: { request: prompt, brief: cappedBrief }, chain: [runId], views: new Map(), asking: null, exchanges: [], undoing: false })
       byRun.set(runId, entry.id)
       // A run that turned final before it was in the maps (an agent that
       // vanished between the check and the start) is settled now.
@@ -1019,6 +1943,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       try {
         next = registry.start({
           projectRoot,
+          workspaceRoot: view.workspaceRoot ?? projectRoot,
           agentId: view.agentId,
           prompt: runPromptFor(ask),
           mcpPrompt: url ? runPromptFor({ ...ask, mcpServer: RUN_MCP_SERVER }) : null,
@@ -1026,6 +1951,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           app: view.app ?? null,
           mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
           permission: view.policy,
+          configOptions: view.configOptions ?? null,
           resume: view.sessionId ? { sessionId: view.sessionId, runId: view.id, prompt: runReplyPrompt({ question, answer, changeId, mcpServer: view.mcp && url ? RUN_MCP_SERVER : null }) } : null,
         })
       } catch (error) {
@@ -1061,6 +1987,78 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       const answer = { ok: false, reason, message: reason === "busy" ? "An agent is working in this project; undo when it finishes." : result.message, restored: (result.restored ?? []).map(rel).filter(Boolean) }
       if (Array.isArray(result.conflicts)) answer.conflicts = result.conflicts.map((item) => ({ path: rel(item.path) ?? "(outside the project)", why: item.why })).slice(0, MAX_FILES)
       return answer
+    },
+
+    async runChore({ projectRoot, agentId = null, prompt = "", policy = "all", onDone = null } = {}) {
+      if (closed) return { ok: false, status: 503, message: "Dezzi is closing, so the local AI harness was not started." }
+      if (!PERMISSION_POLICIES.includes(policy)) return { ok: false, status: 400, message: "Invalid permission policy." }
+      if (typeof projectRoot !== "string" || !projectRoot) return { ok: false, status: 400, message: "This app has no project folder." }
+      const runs = await ensureRegistry().catch(() => null)
+      if (!runs || closed) return { ok: false, status: 503, message: "The local AI harness is not ready." }
+      const off = disconnected()
+      const connected = runs.agents().filter((agent) => agent.installed && !off.has(agent.id))
+      const chosen = agentId
+        ? connected.find((agent) => agent.id === agentId)
+        : connected[0] ?? null
+      if (!chosen) {
+        return {
+          ok: false,
+          status: 409,
+          message: agentId
+            ? `${agentName(agentId)} is not connected. Connect a local AI harness in Agents first.`
+            : "No local AI harness is connected. Connect one in Agents first.",
+        }
+      }
+      const root = nativeRoot(projectRoot)
+      const cappedPrompt = capRunText(prompt, "request")
+      const url = (() => {
+        try {
+          return endpoint() || null
+        } catch {
+          return null
+        }
+      })()
+      let runId
+      try {
+        runId = runs.start({
+          projectRoot,
+          workspaceRoot: root,
+          agentId: chosen.id,
+          prompt: cappedPrompt,
+          mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
+          permission: policy,
+          continueSession: false,
+        })
+      } catch (error) {
+        if (error?.code === "queue-full") return { ok: false, status: 429, message: `${chosen.name} is busy: ${error.message}.` }
+        return { ok: false, status: 500, message: `${chosen.name} did not start: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
+      }
+      const roots = [...new Set([root, path.resolve(projectRoot)])].sort((a, b) => b.length - a.length)
+      const chore = { id: runId, root, roots, view: runs.get(runId), settled: false, onDone }
+      choreRuns.set(runId, chore)
+      // Bound finished chore records.
+      const finished = [...choreRuns.values()].filter((item) => item.settled)
+      for (const old of finished.slice(0, Math.max(0, finished.length - MAX_CHORE_RUNS))) choreRuns.delete(old.id)
+      if (chore.view && FINAL_STATES.includes(chore.view.state) && !chore.settled) {
+        chore.settled = true
+        onDone?.(choreSnapshot(chore))
+      }
+      return { ok: true, runId, agentId: chosen.id, agentName: chosen.name }
+    },
+
+    choreView(runId) {
+      const chore = typeof runId === "string" ? choreRuns.get(runId) : null
+      if (!chore) return null
+      if (registry) {
+        const live = registry.get(runId)
+        if (live) chore.view = live
+      }
+      return choreSnapshot(chore)
+    },
+
+    stopChore(runId) {
+      if (!registry || typeof runId !== "string" || !choreRuns.has(runId)) return false
+      return registry.stop(runId)
     },
 
     pids() {

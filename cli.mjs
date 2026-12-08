@@ -25,7 +25,10 @@ import { fileURLToPath } from "node:url"
 import { appName } from "./runtime/app-name.mjs"
 import { findConfigFile } from "./runtime/config-file.mjs"
 import { onExit, signalForExitCode } from "./runtime/exit-hooks.mjs"
+import { ensureSystemPath } from "./runtime/mac-desk.mjs"
 import { realRoot } from "./runtime/state-dir.mjs"
+
+if (process.platform !== "win32") process.env.PATH = ensureSystemPath(process.env.PATH)
 
 /*
  * Sixteen file-system threads instead of libuv's four, unless the person

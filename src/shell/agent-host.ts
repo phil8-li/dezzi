@@ -58,10 +58,11 @@ import { onChangeStates, runLive } from "../annotations/change-state"
 import { briefItems } from "../annotations/handover"
 import { readProposal, showOptions, type ProposeCommand, type ProposalResult } from "../annotations/options"
 import { onAnnotationsChange } from "../annotations/store"
-import type { SendTarget } from "../annotations/types"
+import type { SendMode } from "../annotations/types"
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
 import { isChrome } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { toSelectable } from "../core/resolve"
 import { getState } from "../core/store"
 import type { ThemeName } from "../core/tokens"
@@ -97,7 +98,7 @@ type HostBridge =
 /** What became of one send through the chat. */
 export type ChatSend =
   /** `target` is where it landed: an agent that cannot start a chat puts it in the current one. */
-  | { ok: true; target: SendTarget; conversationId: string | null }
+  | { ok: true; target: SendMode; conversationId: string | null }
   /**
    * `unsupported`: no panel, or one that cannot message. `gesture`: nobody has
    * touched the panel. `refused`: the agent said no. `timeout`: it said nothing.
@@ -180,6 +181,11 @@ function tellListeners(): void {
       console.warn("[dezzi] host bridge listener failed", error)
     }
   }
+}
+
+/** The host agent's name, when the attached panel reported one. */
+export function hostName(): string | null {
+  return bridge.kind === "attached" ? bridge.host : null
 }
 
 /** Whether a send can go straight into the agent's chat. */
@@ -301,7 +307,7 @@ const sends = new Map<string, { resolve: (result: ChatSend) => void; timer: numb
  * Puts `text` in the agent's chat as the designer's message, in the chat the
  * agent is in or in a new one. Never rejects: the answer says what happened.
  */
-export function sendToChat(text: string, target: SendTarget): Promise<ChatSend> {
+export function sendToChat(text: string, target: SendMode): Promise<ChatSend> {
   if (!canSendToChat()) return Promise.resolve({ ok: false, reason: "unsupported" })
   sendCount += 1
   const id = `send-${sendCount}`
@@ -445,7 +451,9 @@ export function listenForAgentHost(): void {
   window.addEventListener("message", onMessage)
   // Capture, on the window: ahead of the canvas and of the vendor's guard,
   // both of which cancel the press before a later listener would see it.
-  window.addEventListener("pointerdown", takeFocus, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointerdown", takeFocus, true)
+  })
   toPanel({ type: HOST_PROBE }, "*")
 }
 

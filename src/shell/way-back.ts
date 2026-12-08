@@ -32,6 +32,7 @@
  */
 
 import { runCommand } from "../core/commands"
+import { withDezziListeners } from "../core/focus"
 import { everywhereShortcut, shortcutFor } from "../core/keymap"
 import { getState } from "../core/store"
 import { DESK_KEY_MESSAGE, handToDesk, isDeskOrigin } from "./desk"
@@ -105,8 +106,10 @@ function onBlur(event: Event): void {
 }
 
 function listen(win: Window): void {
-  win.addEventListener("keydown", answer, true)
-  win.addEventListener("blur", onBlur)
+  withDezziListeners(() => {
+    win.addEventListener("keydown", answer, true)
+    win.addEventListener("blur", onBlur)
+  })
   win.document.addEventListener("load", onLoad, true)
   for (const frame of win.document.querySelectorAll("iframe, frame")) adopt(frame)
 }

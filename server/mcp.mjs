@@ -235,10 +235,12 @@ const runServerRule = (server) =>
  * which said it speaks HTTP MCP) one more rule keeps it to that server, and it
  * ends with the resolve note naming that server; without one the run settles the change itself when the turn ends.
  */
-export function runPromptFor({ request = "", brief = "", changeId, mcpServer = null } = {}) {
+export function runPromptFor({ request = "", brief = "", changeId, mcpServer = null, appDir = null } = {}) {
   const body = typeof brief === "string" && brief.trim() ? brief.trim() : String(request ?? "").trim()
+  const dir = typeof appDir === "string" && appDir.trim() ? appDir.trim() : null
   const lines = [
     "Make the design changes in this Dezzi brief, in the source of this project.",
+    ...(dir ? [`The app being edited is in \`${dir}\` (file paths in the brief are relative to it).`] : []),
     "",
     body,
     "",
@@ -541,7 +543,7 @@ function toolDefinitions() {
       name: "list_unsent",
       title: "List what the designer has not sent",
       description:
-        "Return the notes and edits the designer has on Dezzi's Changes tab and has not sent yet, as the " +
+        "Return the notes and edits the designer has on Dezzi's Actions tab and has not sent yet, as the " +
         "brief the next Send to agent would carry, numbered the same way. Read it when the user says to look at " +
         "what they are working on, or before you change something they may be editing. It changes nothing: the " +
         "items stay unsent, and the designer still decides when to send them.",
@@ -588,7 +590,7 @@ function toolDefinitions() {
         "by pointing at it, keeps one with a click, or presses None. Use it when the brief leaves a value open " +
         "(\"make it roomier\", \"try a warmer color\"). It blocks until the designer picks, for up to " +
         `${MAX_WAIT_SECONDS} seconds per call; the bar stays up for ${PROPOSAL_SECONDS} seconds, so on a timeout call it again with ` +
-        "the proposalId it returned to keep waiting. A kept option becomes an ordinary edit on the Changes tab, " +
+        "the proposalId it returned to keep waiting. A kept option becomes an ordinary edit on the Actions tab, " +
         "and the result lists its property changes: put them in the source the way you would an edit from a " +
         "send. Nothing is written to the project by Dezzi.",
       inputSchema: {
@@ -632,17 +634,27 @@ function toolDefinitions() {
       title: "Dezzi's apps",
       description:
         "Dezzi's apps, by action. list: running, recent and archived apps with key, name, port, " +
-        "projectRoot, state. archive: put an app away as the start screen's Archive does; it stops the editor " +
+        "projectRoot, state, branch and saved harness commands. archive: put an app away as the start screen's Archive does; it stops the editor " +
         "the start screen runs for it (a terminal-started one runs on); restore brings it back. rename: set the " +
         "name Dezzi shows (kept by the Mac app, never in the project; empty = folder name); needs the Mac " +
-        "app. list, archive and restore need the start screen to serve this endpoint. Keys come from list or " +
-        "open_dezzi.",
+        "app. commands: set or clear per-app harness commands (startServer, archiveBranch, renameApp) shown in " +
+        "the start screen's overflow menu without running them. list, archive, restore and commands need the " +
+        "start screen to serve this endpoint. Keys come from list or open_dezzi.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "archive", "restore", "rename"], description: "list, archive, restore or rename; see the description." },
-          key: { type: "string", description: "The app's key from list or open_dezzi; for archive, restore and rename." },
+          action: { type: "string", enum: ["list", "archive", "restore", "rename", "commands"], description: "list, archive, restore, rename or commands; see the description." },
+          key: { type: "string", description: "The app's key from list or open_dezzi; for archive, restore, rename and commands." },
           name: { type: "string", description: "For rename: the new name (at most 80 characters); empty for the folder name." },
+          commands: {
+            type: "object",
+            description: "For commands: shell commands for this app's chores. Pass empty string to clear a command.",
+            properties: {
+              startServer: { type: "string", description: "Command that starts this app's dev server on its port." },
+              archiveBranch: { type: "string", description: "Command that archives this app's git branch or worktree." },
+              renameApp: { type: "string", description: "Optional command run after renaming this app." },
+            },
+          },
         },
         required: ["action"],
       },

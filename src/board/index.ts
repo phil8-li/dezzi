@@ -65,7 +65,7 @@ import {
   boardTrustedVtCss,
 } from "../core/css/board"
 import { el } from "../core/dom"
-import { focusControl } from "../core/focus"
+import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
 import { tokens } from "../core/tokens"
 import { isTextEntryEvent } from "../core/keymap"
@@ -1371,7 +1371,9 @@ export function installBoard(context: EditorContext): Board {
     ["hashchange", onRouteChange as EventListener, { capture: false }],
     ["popstate", onRouteChange as EventListener, { capture: false }],
   ]
-  for (const [type, fn, options] of listeners) window.addEventListener(type, fn, options)
+  withDezziListeners(() => {
+    for (const [type, fn, options] of listeners) window.addEventListener(type, fn, options)
+  })
 
   /* ── the rest of the editor ───────────────────────────────────────────── */
 

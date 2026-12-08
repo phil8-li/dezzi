@@ -20,6 +20,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -28,7 +29,7 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-s
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { AGENT_DIRS, agentEnvironment, createAgentService, loginShellPath, plainText, resetLoginShellPath, RUN_MCP_SERVER, toolCallWords } = await import("../runtime/agent-service.mjs")
+const { AGENT_DIRS, agentEnvironment, createAgentService, formatUiConfigOptions, loginShellPath, plainText, resetLoginShellPath, RUN_MCP_SERVER, toolCallWords } = await import("../runtime/agent-service.mjs")
 const { createHandoffQueue } = await import("../server/handoff.mjs")
 const { createMcpEndpoint } = await import("../server/mcp.mjs")
 
@@ -64,12 +65,12 @@ function repo() {
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8")
 const AGENTS = [{ id: "cloudcode", name: "CloudCode", command: process.execPath, args: [FAKE] }]
 
-function service({ mode = "", script = null, scriptFile = null, log = null, queue = createHandoffQueue(), endpoint = () => null, agents = AGENTS, runs = {}, connectionsFile = null } = {}) {
-  const env = { ...process.env, FAKE_ACP_MODE: mode }
+function service({ mode = "", script = null, scriptFile = null, log = null, queue = createHandoffQueue(), endpoint = () => null, agents = AGENTS, runs = {}, connectionsFile = null, openCodeUrl = undefined, env: customEnv = null } = {}) {
+  const env = { ...(customEnv ?? process.env), FAKE_ACP_MODE: mode }
   if (script) env.FAKE_ACP_SCRIPT = JSON.stringify({ steps: script })
   if (log) env.FAKE_ACP_LOG = log
   if (scriptFile) env.FAKE_ACP_SCRIPT_FILE = scriptFile
-  const made = createAgentService({ queue, endpoint, env, agents, connectionsFile, askShell: async () => null, runs: { stopGraceMs: 1_000, killGraceMs: 500, ...runs } })
+  const made = createAgentService({ queue, endpoint, env, agents, connectionsFile, openCodeUrl, askShell: async () => null, runs: { stopGraceMs: 1_000, killGraceMs: 500, ...runs } })
   return { service: made, queue }
 }
 
@@ -139,8 +140,9 @@ await check("a run registers its change born taken (origin run), works, and the 
     assert.deepEqual(view.run.permissions, [])
     assert.equal(typeof view.run.startedAt, "number")
     assert.equal(typeof view.run.endedAt, "number")
-    assert.deepEqual(Object.keys(view.run).sort(), ["activity", "agentId", "agentName", "endedAt", "files", "id", "message", "permissions", "startedAt", "state", "undo", "undoReason", "where", "proof", "question"].sort())
+    assert.deepEqual(Object.keys(view.run).sort(), ["activity", "agentId", "agentName", "endedAt", "files", "id", "message", "permissions", "startedAt", "state", "undo", "undoReason", "where", "proof", "question", "sessionUrl"].sort())
     assert.equal(view.run.question, null, "D8: no Question: line, no question")
+    assert.equal(view.run.sessionUrl, null, "no session link without a harness URL")
     // 1.1 and 2.11: read by Dezzi from git and the checkpoint, not from the agent's words.
     assert.deepEqual(view.run.where, { repo: path.basename(root), branch: "main", added: 1, removed: 1 })
     assert.deepEqual(view.run.proof, { lines: [{ path: "page.tsx", line: 1, old: "Hello", new: "Bye" }], moreLines: 0, moreFiles: 0 })
@@ -586,7 +588,7 @@ await check("a full line of waiting runs is a refusal with a code and a next ste
     assert.equal(refused.status, 429)
     assert.equal(refused.code, "queue-full")
     assert.equal(refused.message, "CloudCode was not started: 1 changes are already waiting for an agent in this project.")
-    assert.equal(refused.next, "Wait for one to finish, or stop one in the Changes tab, then send again.")
+    assert.equal(refused.next, "Wait for one to finish, or stop one in the Actions tab, then send again.")
   } finally {
     await svc.close()
   }
@@ -1340,6 +1342,41 @@ await check("an answer to the agent's question still goes on in the session that
   }
 })
 
+await check("session current keeps going in the same warm session across sends; session new starts a new one", async () => {
+  const root = repo()
+  const log = path.join(tmp, "continue-session.log")
+  const scriptFile = path.join(tmp, "continue-session.json")
+  writeScript(scriptFile, { say: "First turn done." })
+  const { service: svc } = service({ scriptFile, log })
+  try {
+    const first = await svc.start({ projectRoot: root, change: { prompt: "first", brief: "first" }, agentId: "cloudcode", session: "current", prompt: "first", brief: "first" })
+    assert.equal(first.ok, true, first.message)
+    await settledChange(svc, first.changeId, root)
+    writeScript(scriptFile, { say: "Second turn done." })
+    const second = await svc.start({ projectRoot: root, change: { prompt: "second", brief: "second" }, agentId: "cloudcode", session: "current", prompt: "second", brief: "second" })
+    assert.equal(second.ok, true, second.message)
+    await settledChange(svc, second.changeId, root)
+    const one = svc.registry.get(first.runId)
+    const two = svc.registry.get(second.runId)
+    assert.equal(sessionsOpened(log), 1, "session current opened a second session")
+    assert.equal(two.sessionId, one.sessionId, "the second send did not continue the first session")
+    assert.equal(two.resumed, true)
+    assert.equal(two.agentPid, one.agentPid)
+
+    // Switching back to session: "new" opens a fresh session on the warm agent.
+    writeScript(scriptFile, { say: "Third turn in new chat." })
+    const third = await svc.start({ projectRoot: root, change: { prompt: "third", brief: "third" }, agentId: "cloudcode", session: "new", prompt: "third", brief: "third" })
+    assert.equal(third.ok, true, third.message)
+    await settledChange(svc, third.changeId, root)
+    const three = svc.registry.get(third.runId)
+    assert.equal(sessionsOpened(log), 2)
+    assert.notEqual(three.sessionId, one.sessionId)
+    assert.equal(three.resumed, false)
+  } finally {
+    await svc.close()
+  }
+})
+
 const CONNECT_AGENTS = [
   ...AGENTS,
   { id: "jetski", name: "JetSki", command: process.execPath, args: [FAKE] },
@@ -1357,7 +1394,7 @@ await check("a disconnected agent leaves agents() and start() refuses it before 
   try {
     assert.deepEqual(await svc.agents(), [{ id: "cloudcode", name: "CloudCode" }, { id: "jetski", name: "JetSki" }, { id: "tester", name: "Tester" }].filter((agent) => agent.id !== "jetski"))
     const refused = await send(svc, repo(), { agentId: "jetski" })
-    assert.deepEqual(refused, { ok: false, message: "JetSki is not connected. Connect it on the start screen." })
+    assert.deepEqual(refused, { ok: false, message: "JetSki is not connected. Connect it in the Actions tab or on the start screen." })
     assert.equal(queue.list("all").length, 0, "a change was registered for an agent that is not connected")
   } finally {
     await svc.close()
@@ -1580,6 +1617,383 @@ await check("a failed re-check of a connected agent clears the version shown; a 
     assert.equal((await svc.connections()).find((row) => row.id === "cloudcode").version, null)
   } finally {
     await svc.close()
+  }
+})
+
+await check("sessionUrl resolves generically from ACP metadata, user template, OpenCode-compatible HTTP server, and public deep links", async () => {
+  const root = repo()
+
+  // 1. Direct ACP _meta.sessionUrl
+  const acpMeta = service({
+    env: { ...process.env, FAKE_ACP_SESSION_URL: "https://chat.example.com/sessions/{sessionId}", FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }) },
+  })
+  try {
+    const started = await send(acpMeta.service, root)
+    const view = await settledChange(acpMeta.service, started.changeId, root)
+    assert.equal(view.run.sessionUrl, "https://chat.example.com/sessions/fake_sess_1")
+  } finally {
+    await acpMeta.service.close()
+  }
+
+  // 2. User-configured template in agents.json (preserved across disconnect/connect)
+  const prefsFile = path.join(tmp, "session-prefs", "agents.json")
+  fs.mkdirSync(path.dirname(prefsFile), { recursive: true })
+  fs.writeFileSync(prefsFile, JSON.stringify({ version: 1, disconnected: [], sessionUrls: { tester: "http://localhost:7777/{cwdBase64}/chat/{sessionId}" } }))
+  const templated = service({
+    agents: [{ id: "tester", name: "Tester", command: process.execPath, args: [FAKE] }],
+    connectionsFile: prefsFile,
+    env: { ...process.env, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }) },
+  })
+  try {
+    const started = await send(templated.service, root, { agentId: "tester" })
+    const view = await settledChange(templated.service, started.changeId, root)
+    const expectedB64 = Buffer.from(root, "utf8").toString("base64url")
+    assert.equal(view.run.sessionUrl, `http://localhost:7777/${expectedB64}/chat/fake_sess_1`)
+  } finally {
+    await templated.service.close()
+  }
+
+  // 3. Verified OpenCode-compatible local HTTP server (200 matches session id; 404 yields null)
+  let acceptSessions = true
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === "/session/fake_sess_1" && acceptSessions) {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ id: "fake_sess_1", directory: root }))
+      return
+    }
+    res.writeHead(404, { "content-type": "application/json" })
+    res.end(JSON.stringify({ error: "not found" }))
+  })
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve))
+  const mockPort = mockServer.address().port
+  const fromHttp = service({
+    agents: [{ id: "tester", name: "Tester", command: process.execPath, args: [FAKE] }],
+    openCodeUrl: `http://127.0.0.1:${mockPort}`,
+    env: { ...process.env, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }) },
+  })
+  try {
+    const first = await send(fromHttp.service, root, { agentId: "tester" })
+    const firstView = await settledChange(fromHttp.service, first.changeId, root)
+    const b64 = Buffer.from(root, "utf8").toString("base64url")
+    assert.equal(firstView.run.sessionUrl, `http://localhost:${mockPort}/${b64}/session/fake_sess_1`)
+    acceptSessions = false
+    const second = await send(fromHttp.service, root, { agentId: "tester" })
+    const secondView = await settledChange(fromHttp.service, second.changeId, root)
+    assert.equal(secondView.run.sessionUrl, null, "404 on the local server must produce no link")
+  } finally {
+    await fromHttp.service.close()
+    await new Promise((resolve) => mockServer.close(resolve))
+  }
+
+  // 4. Public desktop deep links for Codex and Claude Code
+  const publicAgents = service({
+    agents: [
+      { id: "codex", name: "Codex", command: process.execPath, args: [FAKE] },
+      { id: "claude", name: "Claude Code", command: process.execPath, args: [FAKE] },
+    ],
+    env: { ...process.env, FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Done." }] }) },
+  })
+  try {
+    const codexRun = await send(publicAgents.service, root, { agentId: "codex" })
+    const codexView = await settledChange(publicAgents.service, codexRun.changeId, root)
+    assert.equal(codexView.run.sessionUrl, "codex://threads/fake_sess_1")
+
+    const claudeRun = await send(publicAgents.service, root, { agentId: "claude" })
+    const claudeView = await settledChange(publicAgents.service, claudeRun.changeId, root)
+    assert.equal(claudeView.run.sessionUrl, `claude://resume?session=fake_sess_1&cwd=${encodeURIComponent(root)}`)
+  } finally {
+    await publicAgents.service.close()
+  }
+})
+
+await check("generic project discovery finds git roots/worktrees, Claude/Codex configs, and OpenCode-compatible projects without leaking raw paths", async () => {
+  const mono = repo()
+  const appDir = path.join(mono, "app")
+  fs.mkdirSync(appDir, { recursive: true })
+  fs.writeFileSync(path.join(appDir, "page.tsx"), "<h1>App</h1>\n")
+  const wtDir = path.join(tmp, `wt-${Date.now()}`)
+  execFileSync("git", ["-C", mono, "worktree", "add", "-b", "alt-branch", wtDir], { stdio: "ignore" })
+  const claudeExtra = path.join(tmp, "claude-extra")
+  const codexExtra = path.join(tmp, "codex-extra")
+  const ocExtra = path.join(tmp, "oc-extra")
+  fs.mkdirSync(claudeExtra)
+  fs.mkdirSync(codexExtra)
+  fs.mkdirSync(ocExtra)
+
+  const fakeHome = path.join(tmp, "proj-home")
+  const claudeDir = path.join(fakeHome, "claude-cfg")
+  const codexDir = path.join(fakeHome, "codex-cfg")
+  fs.mkdirSync(claudeDir, { recursive: true })
+  fs.mkdirSync(codexDir, { recursive: true })
+  fs.writeFileSync(path.join(claudeDir, ".claude.json"), JSON.stringify({ projects: { [claudeExtra]: { allowedTools: [] } } }))
+  fs.writeFileSync(path.join(codexDir, "config.toml"), `[projects.${JSON.stringify(codexExtra)}]\ntrust_level = "trusted"\n`)
+
+  let projectRequests = 0
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === "/project") {
+      projectRequests += 1
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify([
+        { id: "p1", worktree: ocExtra, name: "Design Workspace", time: { updated: Date.now() } },
+        { id: "p2", worktree: "/nonexistent/deleted/folder", name: "Gone", time: { updated: Date.now() } },
+      ]))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve))
+  const mockPort = mockServer.address().port
+  const acpLog = path.join(tmp, "proj-start.jsonl")
+
+  const { service: svc } = service({
+    agents: [
+      { id: "tester", name: "Tester", command: process.execPath, args: [FAKE] },
+      { id: "claude", name: "Claude Code", command: process.execPath, args: [FAKE] },
+      { id: "codex", name: "Codex", command: process.execPath, args: [FAKE] },
+    ],
+    openCodeUrl: `http://127.0.0.1:${mockPort}`,
+    env: {
+      ...process.env,
+      HOME: fakeHome,
+      CLAUDE_CONFIG_DIR: claudeDir,
+      CODEX_HOME: codexDir,
+      FAKE_ACP_LOG: acpLog,
+      FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Question: Keep spacing?" }] }),
+    },
+  })
+  try {
+    const map = await svc.projects(appDir)
+    assert.ok(!JSON.stringify(map).includes(tmp), "project list must never leak absolute paths")
+    assert.equal(map.tester[0].id, "current")
+    assert.ok(map.tester.some((p) => p.detail === "Repository root"), "discovers parent git repo root")
+    assert.ok(map.tester.some((p) => p.detail?.includes("alt-branch")), "discovers git worktree")
+    const named = map.tester.find((p) => p.name === "Design Workspace")
+    assert.ok(named && /^proj_[0-9a-f]{12}$/.test(named.id), "discovers custom-named project with opaque id")
+    assert.ok(!map.tester.some((p) => p.name === "Gone"), "filters out missing directories")
+    assert.ok(map.claude.some((p) => p.name === "claude-extra"), "reads Claude Code projects")
+    assert.ok(map.codex.some((p) => p.name === "codex-extra"), "reads Codex projects")
+    assert.equal(projectRequests, 1)
+    // Second call uses the 60s cache.
+    await svc.projects(appDir)
+    assert.equal(projectRequests, 1, "OpenCode /project list is cached")
+
+    // Starting with an unknown project id is refused with 400.
+    const bad = await send(svc, appDir, { agentId: "tester", project: "proj_000000000000" })
+    assert.equal(bad.ok, false)
+    assert.equal(bad.status, 400)
+
+    // Starting with the chosen repository root runs ACP in that folder and passes appDir in the prompt.
+    const repoEntry = map.tester.find((p) => p.detail === "Repository root")
+    const started = await send(svc, appDir, { agentId: "tester", project: repoEntry.id })
+    assert.equal(started.ok, true, started.message)
+    const asked = await until(() => {
+      const view = changeOf(svc, started.changeId, appDir)
+      return view && view.run?.state === "done" && view.run.question && view.run.undo !== "saving" ? view : null
+    }, "asking run in chosen project")
+    const entries = fs.readFileSync(acpLog, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    const newSession = entries.find((e) => e.method === "session/new")
+    assert.equal(newSession.params.cwd, mono, "session/new cwd is the chosen project folder")
+    const promptText = entries.find((e) => e.method === "session/prompt").params.prompt[0].text
+    assert.match(promptText, /The app being edited is in `app`/, "prompt names relative app folder when workspace differs")
+
+    // Follow-up reply inherits the same workspaceRoot and resumes the warm session.
+    const replied = await svc.reply(asked.run.id, appDir, "Yes, keep it")
+    assert.equal(replied.ok, true, replied.message)
+    await until(() => {
+      const view = changeOf(svc, started.changeId, appDir)
+      return view && view.run?.id === replied.runId && FINAL.includes(view.run.state) ? view : null
+    }, "reply run to finish")
+    const sessionsAfter = fs.readFileSync(acpLog, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.method === "session/new")
+    assert.equal(sessionsAfter.length, 1, "reply stayed in the chosen project's warm session")
+  } finally {
+    await svc.close()
+    await new Promise((resolve) => mockServer.close(resolve))
+    execFileSync("git", ["-C", mono, "worktree", "remove", "--force", wtDir], { stdio: "ignore" })
+  }
+})
+
+await check("generic ACP harness settings: probes, caches to disk, splits model variants into Effort, filters auto-modes, and applies on start", async () => {
+  const root = repo()
+  const rawOptions = [
+    {
+      id: "mode",
+      name: "Session Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "build",
+      options: [
+        { value: "build", name: "Build" },
+        { value: "plan", name: "Plan" },
+        { value: "accept-edits", name: "Accept edits" },
+      ],
+    },
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "p/alpha",
+      options: [
+        { value: "p/alpha", name: "Alpha" },
+        { value: "p/alpha/low", name: "Alpha (low)" },
+        { value: "p/alpha/high", name: "Alpha (high)" },
+        { value: "p/beta", name: "Beta" },
+      ],
+    },
+    {
+      id: "web_search",
+      name: "Web search",
+      type: "boolean",
+      currentValue: false,
+    },
+  ]
+
+  // Format check: ordered Model -> Effort -> Mode -> Web search, auto-mode stripped, variants split.
+  const formatted = formatUiConfigOptions(rawOptions)
+  assert.deepEqual(formatted.map((opt) => opt.id), ["model", "__variant", "mode", "web_search"])
+  assert.deepEqual(formatted[0].options.map((c) => c.value), ["p/alpha", "p/beta"])
+  assert.deepEqual(formatted[1].variantsByModel["p/alpha"].map((c) => c.value), ["low", "high"])
+  assert.equal(formatted[1].variantsByModel["p/beta"], undefined)
+  assert.deepEqual(formatted[2].options.map((c) => c.value), ["build", "plan"], "auto-mode option must be filtered out")
+
+  const prefsDir = path.join(tmp, "opts-cache")
+  const connFile = path.join(prefsDir, "agents.json")
+  const acpLog = path.join(tmp, "opts-apply.jsonl")
+  const { service: svc } = service({
+    agents: [{ id: "tester", name: "Tester", command: process.execPath, args: [FAKE] }],
+    connectionsFile: connFile,
+    env: {
+      ...process.env,
+      FAKE_ACP_LOG: acpLog,
+      FAKE_ACP_CONFIG_OPTIONS: JSON.stringify(rawOptions),
+      FAKE_ACP_SCRIPT: JSON.stringify({ steps: [{ say: "Configured." }] }),
+    },
+  })
+  try {
+    // Before probing, options() without probeAgentId returns empty.
+    assert.deepEqual(await svc.options(["tester"]), {})
+    // On-demand probe populates options and writes agent-options.json beside agents.json.
+    const probed = await svc.options(["tester"], { probeAgentId: "tester" })
+    assert.deepEqual(probed.tester.map((o) => o.id), ["model", "__variant", "mode", "web_search"])
+    assert.equal(fs.existsSync(path.join(prefsDir, "agent-options.json")), true)
+
+    // Invalid configOptions is refused with 400.
+    const bad = await send(svc, root, { agentId: "tester", configOptions: { model: { nested: true } } })
+    assert.equal(bad.ok, false)
+    assert.equal(bad.status, 400)
+
+    // Starting with model + effort (__variant) + mode + boolean applies each via session/set_config_option.
+    const started = await send(svc, root, {
+      agentId: "tester",
+      configOptions: { model: "p/alpha", __variant: "high", mode: "plan", web_search: true },
+    })
+    assert.equal(started.ok, true, started.message)
+    await settledChange(svc, started.changeId, root)
+    const calls = fs
+      .readFileSync(acpLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "session/set_config_option")
+      .map((entry) => ({ configId: entry.params.configId, value: entry.params.value }))
+    assert.deepEqual(calls, [
+      { configId: "model", value: "p/alpha/high" },
+      { configId: "mode", value: "plan" },
+      { configId: "web_search", value: true },
+    ])
+  } finally {
+    await svc.close()
+  }
+
+  // A fresh service instance reads the cached options from disk without probing again.
+  const { service: fresh } = service({
+    agents: [{ id: "tester", name: "Tester", command: process.execPath, args: [FAKE] }],
+    connectionsFile: connFile,
+  })
+  try {
+    const cached = await fresh.options(["tester"])
+    assert.deepEqual(cached.tester.map((o) => o.id), ["model", "__variant", "mode", "web_search"])
+  } finally {
+    await fresh.close()
+  }
+})
+
+await check("sidebar projects (named/icon) rank first, closest enclosing sidebar project becomes default, and disk cache survives server shutdown", async () => {
+  const fakeHome = path.join(tmp, "rail-home")
+  const projectsDir = path.join(fakeHome, "Projects")
+  const enclosing = path.join(projectsDir, "Command Center")
+  const subRepo = path.join(enclosing, "acc-proto")
+  const appDir = path.join(subRepo, "ui")
+  const otherRail = path.join(projectsDir, "Design Studio")
+  const unnamedRecent = path.join(projectsDir, "scratch-unnamed")
+  fs.mkdirSync(appDir, { recursive: true })
+  fs.mkdirSync(otherRail, { recursive: true })
+  fs.mkdirSync(unnamedRecent, { recursive: true })
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: subRepo })
+  execFileSync("git", ["config", "user.email", "t@e"], { cwd: subRepo })
+  execFileSync("git", ["config", "user.name", "t"], { cwd: subRepo })
+  fs.writeFileSync(path.join(appDir, "page.tsx"), "<h1>Hi</h1>\n")
+  execFileSync("git", ["add", "-A"], { cwd: subRepo })
+  execFileSync("git", ["commit", "-q", "-m", "first"], { cwd: subRepo })
+
+  const now = Date.now()
+  let up = true
+  const mockServer = http.createServer((req, res) => {
+    if (!up) {
+      res.writeHead(503)
+      res.end()
+      return
+    }
+    if (req.url === "/project") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(
+        JSON.stringify([
+          { id: "p0", worktree: fakeHome, name: "", icon: { color: "blue" }, time: { updated: now - 500 } },
+          { id: "p1", worktree: projectsDir, name: "All Projects", icon: { color: "gray" }, time: { updated: now - 400 } },
+          { id: "p2", worktree: enclosing, name: "Command Center Rail", icon: { color: "green" }, time: { updated: now - 300 } },
+          { id: "p3", worktree: otherRail, name: "Design Studio Rail", icon: { color: "purple" }, time: { updated: now - 200 } },
+          { id: "p4", worktree: unnamedRecent, name: "", time: { updated: now } },
+        ])
+      )
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve))
+  const mockPort = mockServer.address().port
+  const connFile = path.join(tmp, "rail-state", "agents.json")
+
+  const { service: svc } = service({
+    agents: [{ id: "tester", name: "Tester", command: process.execPath, args: [FAKE] }],
+    connectionsFile: connFile,
+    openCodeUrl: `http://127.0.0.1:${mockPort}`,
+    env: { ...process.env, HOME: fakeHome },
+  })
+  try {
+    const map = await svc.projects(appDir)
+    const list = map.tester
+    // Enclosing sidebar project (2 levels under HOME) wins as default over `ui` and over 1-level `~/Projects`.
+    assert.equal(list[0].name, "Command Center Rail")
+    assert.equal(list[0].isDefault, true)
+    assert.ok(list.slice(0, 4).some((p) => p.name === "Design Studio Rail"), "other sidebar projects sit at the top")
+    assert.ok(list.some((p) => p.id === "current" && p.isDefault === false), "current app stays selectable")
+    assert.ok(list.some((p) => p.name === "Home"), "sidebar home entry gets friendly Home label")
+    // Sidebar projects rank ahead of newer unnamed scratch folders.
+    const railIdx = list.findIndex((p) => p.name === "Design Studio Rail")
+    const unnamedIdx = list.findIndex((p) => p.name === "scratch-unnamed")
+    assert.ok(railIdx !== -1 && (unnamedIdx === -1 || railIdx < unnamedIdx), "named/icon sidebar projects rank ahead of unnamed folders")
+
+    // Exact-match app folder inside a sidebar project keeps `current` as default with its custom sidebar name.
+    const exact = (await svc.projects(otherRail)).tester
+    assert.equal(exact[0].id, "current")
+    assert.equal(exact[0].name, "Design Studio Rail")
+    assert.equal(exact[0].isDefault, true)
+  } finally {
+    await svc.close()
+    up = false
+    await new Promise((resolve) => mockServer.close(resolve))
   }
 })
 

@@ -10,7 +10,13 @@
 import { config } from "../core/config"
 import { shellCss } from "../core/css"
 import { CHROME_ATTR, el } from "../core/dom"
-import { focusControl, installChromeFocusShield, installFocusModality } from "../core/focus"
+import {
+  focusControl,
+  installChromeFocusShield,
+  installFocusModality,
+  shieldChromeRoot,
+  withDezziListeners,
+} from "../core/focus"
 import type { EditorSlots } from "../core/context"
 import { readPref } from "../core/prefs"
 import { keepChromeOnTop } from "../core/top-layer"
@@ -133,10 +139,12 @@ function restoreChromeFocus(): () => void {
   }
 
   const types = ["pointerdown", "mousedown", "click", "pointerup", "mouseup", "dblclick"]
-  for (const type of types) {
-    window.addEventListener(type, declaw, true)
-    document.documentElement.addEventListener(type, reclaw, true)
-  }
+  withDezziListeners(() => {
+    for (const type of types) {
+      window.addEventListener(type, declaw, true)
+      document.documentElement.addEventListener(type, reclaw, true)
+    }
+  })
   return () => {
     for (const type of types) {
       window.removeEventListener(type, declaw, true)
@@ -378,6 +386,7 @@ export function mountShell(): Shell {
    */
   root.classList.add("de-root--arriving")
   root.style.display = "none"
+  shieldChromeRoot(root)
   document.body.append(root)
   document.documentElement.classList.add("dezzi-active")
   // Above an app's modal or popover, which no z-index reaches; see `core/top-layer`.

@@ -350,5 +350,54 @@ await check("blocked storage throws nowhere: the accent still applies for the se
   }
 })
 
+await check("avatarCursor defaults to true, toggles cleanly, survives accent picks, and syncs over storage and desk messages without echo", () => {
+  window.localStorage.clear()
+  R.resetAppearanceForTest()
+  R.desk.resetDeskAccentForTest()
+  R.desk.resetDeskCursorForTest()
+  R.installAccent(window)
+  assert.equal(R.avatarCursorEnabled(), true)
+
+  const seenCursor = []
+  const offCursor = R.onAvatarCursorChange((value) => seenCursor.push(value))
+  const deskSent = []
+  const fakeParent = { postMessage: (message, target) => deskSent.push({ message, target }) }
+  window.name = "dezzi-desk:1"
+  frameIn(fakeParent)
+  try {
+    R.setAvatarCursor(false)
+    assert.equal(R.avatarCursorEnabled(), false)
+    assert.equal(stored(), JSON.stringify({ accent: "indigo", avatarCursor: false }))
+    assert.deepEqual(deskSent.at(-1), { message: { type: "dezzi-desk:cursor", avatar: false }, target: DESK })
+
+    // Changing accent keeps avatarCursor: false and posts dezzi-desk:accent.
+    R.setAccent("green")
+    assert.equal(stored(), JSON.stringify({ accent: "green", avatarCursor: false }))
+    assert.deepEqual(deskSent.at(-1), { message: { type: "dezzi-desk:accent", accent: "green" }, target: DESK })
+
+    // Receiving accent and cursor from the desk applies and stores without echoing back.
+    const countBefore = deskSent.length
+    deliver({ type: "dezzi-desk:accent", accent: "teal" }, { source: fakeParent })
+    deliver({ type: "dezzi-desk:cursor", avatar: true }, { source: fakeParent })
+    assert.equal(R.currentAccent(), "teal")
+    assert.equal(R.avatarCursorEnabled(), true)
+    assert.equal(stored(), JSON.stringify({ accent: "teal" }))
+    assert.equal(deskSent.length, countBefore, "desk messages echoed back")
+
+    // Another browser tab's storage event toggles cursor too.
+    window.localStorage.setItem("dezzi.appearance", JSON.stringify({ accent: "teal", avatarCursor: false }))
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "dezzi.appearance" }))
+    assert.equal(R.avatarCursorEnabled(), false)
+    R.setAvatarCursor(true)
+    assert.deepEqual(seenCursor, [false, true, false, true])
+  } finally {
+    offCursor()
+    frameIn(null)
+    window.localStorage.clear()
+    R.resetAppearanceForTest()
+    R.installAccent(window)
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed) process.exit(1)

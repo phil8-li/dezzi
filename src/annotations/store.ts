@@ -271,10 +271,63 @@ function loadSettings(): void {
   const rawSettings = readStored(SETTINGS_KEY)
   if (rawSettings) {
     try {
-      const parsed = JSON.parse(rawSettings) as Partial<AnnotationSettings>
+      const parsed = JSON.parse(rawSettings) as Record<string, unknown>
       // Merged over the defaults rather than replacing them, so a settings blob
       // written by an older build is missing keys rather than breaking the panel.
-      settings = { ...DEFAULT_SETTINGS, ...parsed }
+      settings = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AnnotationSettings>) }
+      /*
+       * Migrate the old mixed `sendTarget` ("current" / "new") into `sendMode`
+       * so an existing user who picked "New chat" or "Current chat" keeps that
+       * chat preference without losing their connected local harness agent.
+       */
+      if (parsed.sendTarget === "current" || parsed.sendTarget === "new") {
+        if (parsed.sendMode !== "current" && parsed.sendMode !== "new") {
+          settings.sendMode = parsed.sendTarget
+        }
+        settings.sendTarget = null
+      }
+      if (settings.sendMode !== "current" && settings.sendMode !== "new") {
+        settings.sendMode = null
+      }
+      if (
+        settings.sendTarget !== null &&
+        settings.sendTarget !== "panel" &&
+        settings.sendTarget !== "mcp" &&
+        !(typeof settings.sendTarget === "string" && settings.sendTarget.startsWith("agent:") && settings.sendTarget.length > "agent:".length)
+      ) {
+        settings.sendTarget = null
+      }
+      const rawProjects = parsed.agentProjects
+      const cleanProjects: Record<string, string> = {}
+      if (rawProjects && typeof rawProjects === "object" && !Array.isArray(rawProjects)) {
+        for (const [key, value] of Object.entries(rawProjects as Record<string, unknown>)) {
+          if (typeof key === "string" && key.length > 0 && key.length <= 128 && typeof value === "string" && value.length > 0 && value.length <= 64) {
+            cleanProjects[key] = value
+            if (Object.keys(cleanProjects).length >= 100) break
+          }
+        }
+      }
+      settings.agentProjects = cleanProjects
+      const rawConfig = parsed.agentConfig
+      const cleanConfig: Record<string, Record<string, string | boolean>> = {}
+      if (rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)) {
+        for (const [agentKey, map] of Object.entries(rawConfig as Record<string, unknown>)) {
+          if (!agentKey || agentKey.length > 64 || !map || typeof map !== "object" || Array.isArray(map)) continue
+          const entries: Record<string, string | boolean> = {}
+          for (const [configId, value] of Object.entries(map as Record<string, unknown>)) {
+            if (!configId || configId.length > 80) continue
+            if (typeof value === "boolean" || (typeof value === "string" && value.length <= 200)) {
+              entries[configId] = value
+              if (Object.keys(entries).length >= 20) break
+            }
+          }
+          if (Object.keys(entries).length > 0) {
+            cleanConfig[agentKey] = entries
+            if (Object.keys(cleanConfig).length >= 20) break
+          }
+        }
+      }
+      settings.agentConfig = cleanConfig
       /*
        * And keys the defaults DON'T have are dropped, which is the other half of
        * the same bargain.

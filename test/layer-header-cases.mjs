@@ -221,7 +221,7 @@ await check("Create component files a note in the Changes outbox", () => {
   assert.match(notes[0].comment, /^Create a reusable component from this <section>/)
   assert.equal(notes[0].target.tagName, "section")
   assert.equal(notes[0].element, element)
-  assert.equal(toasts[0].message, "Added “Create component” to Changes")
+  assert.equal(toasts[0].message, "Added “Create component” to Actions")
   assert.equal(toasts[0].action?.label, "Send", "acknowledged as every preset request is, with Send")
 })
 
@@ -282,7 +282,7 @@ await check("a pass files the pass's prompt as a note and toasts with Send", () 
   assert.equal(notes[0].element, element)
   assert.equal(notes[0].comment, lib.BUILT_IN_PASSES[0].prompt)
   assert.equal(toasts.length, 1)
-  assert.equal(toasts[0].message, "Added “Polish” to Changes")
+  assert.equal(toasts[0].message, "Added “Polish” to Actions")
   assert.equal(toasts[0].action.label, "Send")
   const sent = []
   const listen = () => sent.push(true)
@@ -304,7 +304,7 @@ await check("with several layers selected, one note each and one toast", () => {
   button(header(base.context), "Ask agent").click()
   askRowNamed("Improve copy").click()
   assert.deepEqual(lib.annotations().map((note) => note.element), [a, b])
-  assert.deepEqual(base.toasts.map((toast) => toast.message), ["Added “Improve copy” to Changes for 2 layers"])
+  assert.deepEqual(base.toasts.map((toast) => toast.message), ["Added “Improve copy” to Actions for 2 layers"])
   lib.clearAnnotations()
 })
 

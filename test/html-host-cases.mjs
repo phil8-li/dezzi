@@ -31,7 +31,10 @@ import {
   describeProject,
   projectRootForPage,
   projectRootForPort,
+  projectRootFromCommand,
   scanLocalApps,
+  servedDirFromCommand,
+  servesDirectoryListing,
   servesFile,
 } from "../runtime/local-apps.mjs"
 import { resolveProject } from "../runtime/start-choice.mjs"
@@ -424,6 +427,102 @@ await check("a static server on a port off the fixed list is found by the folder
     pages.close()
     helper.close()
     worker.close()
+  }
+})
+
+await check("a static server started with --directory from outside its folder is found for both port scan and pasted page", async () => {
+  const spacedParent = project({})
+  const spacedDir = path.join(spacedParent, "Command Center", "adk dev prototype")
+  fs.mkdirSync(path.join(spacedDir, "redesign", "t1"), { recursive: true })
+  fs.writeFileSync(path.join(spacedDir, "index.html"), PAGE)
+  fs.writeFileSync(path.join(spacedDir, "redesign", "t1", "index.html"), ABOUT)
+  const outsideCwd = project({ "package.json": JSON.stringify({ name: "other-react", dependencies: { react: "^19.0.0" } }) })
+
+  assert.equal(
+    servedDirFromCommand(`python3 -m http.server 4321 --bind 127.0.0.1 --directory ${spacedDir}`),
+    spacedDir
+  )
+  assert.equal(
+    servedDirFromCommand(`python3 -m http.server 4321 -d ${path.join("Command Center", "adk dev prototype")}`, spacedParent),
+    spacedDir
+  )
+  assert.equal(
+    servedDirFromCommand(`caddy file-server --root ${spacedDir} --listen :4321`),
+    spacedDir
+  )
+  assert.equal(
+    servedDirFromCommand(`php -S 127.0.0.1:4321 -t ${spacedDir}`),
+    spacedDir
+  )
+  assert.equal(
+    servedDirFromCommand(`node /usr/local/lib/node_modules/serve/build/main.js ${spacedDir} -l 4321`),
+    spacedDir
+  )
+  assert.equal(servedDirFromCommand("/usr/local/bin/fix serve"), null)
+  assert.equal(
+    projectRootFromCommand(`python3 -m http.server 4321 --directory ${spacedDir}`),
+    spacedDir
+  )
+
+  const port = await freeChosenPort()
+  const source = `const fs = require("node:fs"), path = require("node:path")
+  const dir = process.argv[process.argv.indexOf("--directory") + 1]
+  const s = require("node:http").createServer((q, r) => {
+    let rel = decodeURIComponent(q.url.split("?")[0]).replace(/^\\/+/, "")
+    let file = path.join(dir, rel)
+    if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html")
+    if (!fs.existsSync(file)) { r.writeHead(404); return r.end() }
+    r.writeHead(200, { "content-type": "text/html; charset=utf-8" }); r.end(fs.readFileSync(file, "utf8"))
+  }); s.listen(${port}, "127.0.0.1", () => console.log(s.address().port))`
+  // Run from an unrelated React project so --directory must override cwd.
+  const child = spawn(
+    process.execPath,
+    ["-e", source, "--", "http.server", String(port), "--bind", "127.0.0.1", "--directory", spacedDir],
+    { cwd: outsideCwd, stdio: ["ignore", "pipe", "inherit"] }
+  )
+  await new Promise((resolve) => child.stdout.once("data", () => resolve()))
+  try {
+    if ((await projectRootForPort(port)) === null) {
+      console.log("       skip (this machine will not name another process's folder)")
+      return
+    }
+    assert.equal(await projectRootForPort(port), spacedDir)
+    assert.equal(await projectRootForPage(port, "/redesign/t1/"), spacedDir)
+    const rows = await scanLocalApps({ ports: [], discover: { pids: [], ports: [] } })
+    const row = rows.find((app) => app.port === port)
+    assert.ok(row, "static server launched with --directory was missed on unlisted port")
+    assert.equal(row.projectRoot, spacedDir)
+  } finally {
+    child.kill()
+  }
+})
+
+await check("a folder of subfolder HTML prototypes with no top-level index.html is accepted and listed from its directory listing", async () => {
+  const nested = project({
+    "redesign/t1/index.html": PAGE,
+    "redesign/t4/index.html": ABOUT,
+  })
+  assert.equal(describeProject(nested).hostFramework, "html")
+  assert.equal(resolveProject(nested).projectRoot, nested)
+  assert.equal(resolveConfig({}, { cwd: nested }).host.framework, "html")
+
+  const listingHtml = '<!DOCTYPE HTML><html><head><title>Directory listing for /</title></head><body><h1>Directory listing for /</h1><ul><li><a href="redesign/">redesign/</a></li></ul></body></html>'
+  assert.equal(servesDirectoryListing(listingHtml, nested), true)
+  assert.equal(servesDirectoryListing("<title>Some Desktop Helper</title><p>Hello</p>", nested), false)
+
+  const port = await freeChosenPort()
+  const server = await folderServer(nested, { body: listingHtml, port })
+  try {
+    if ((await projectRootForPort(port)) === null) {
+      console.log("       skip (this machine will not name another process's folder)")
+      return
+    }
+    const rows = await scanLocalApps({ ports: [], discover: { pids: [], ports: [] } })
+    const row = rows.find((app) => app.port === port)
+    assert.ok(row, "static server serving a directory listing of nested prototypes was not listed")
+    assert.equal(row.projectRoot, nested)
+  } finally {
+    server.close()
   }
 })
 

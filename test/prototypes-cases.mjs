@@ -76,6 +76,7 @@ await check("a use is remembered under the real folder and the app port", () => 
     appUrl: "http://localhost:3051",
     packageName: "studio",
     devScript: "dev",
+    commands: { startServer: null, archiveBranch: null, renameApp: null },
     firstSeenAt: 1000,
     lastUsedAt: 1000,
     archivedAt: null,

@@ -17,6 +17,7 @@
 
 import { registerCommand, type CommandId } from "../core/commands"
 import { isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
+import { installChromeFocusShield, setSelectionCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { canvasAction, isDeepSelect, NUDGE, ownsCanvasKeys, type CanvasAction } from "../core/keymap"
 import { getResolver, isLayerCandidate, toSelectable } from "../core/resolve"
 import { activeScope, clearSelection, isLocked, selectionOwnsInput, setScope } from "../core/store"
@@ -48,6 +49,8 @@ const CANVAS_COMMANDS: Record<Exclude<CanvasAction, "nudge">, CommandId> = {
 }
 
 export function installCanvas(context: EditorContext): void {
+  installChromeFocusShield()
+  setSelectionCanvasBlockGate(() => true)
   const writer = createWriter()
   const resolver = getResolver(context.bridge)
 
@@ -435,7 +438,9 @@ export function installCanvas(context: EditorContext): void {
    * the way back, painted again a keystroke later.
    */
   const pressedHere = new Set<string>()
-  window.addEventListener("blur", () => pressedHere.clear())
+  withDezziListeners(() => {
+    window.addEventListener("blur", () => pressedHere.clear())
+  })
 
   const onKeyUp = (event: KeyboardEvent) => {
     if (!pressedHere.delete(event.key)) return
@@ -457,14 +462,16 @@ export function installCanvas(context: EditorContext): void {
     event.stopPropagation()
   }
 
-  window.addEventListener("pointermove", onPointerMove, true)
-  window.addEventListener("pointerdown", onPointerDown, true)
-  window.addEventListener("pointerup", onPointerUp, true)
-  window.addEventListener("pointercancel", () => {
-    heldClick = null
-  }, true)
-  window.addEventListener("dblclick", onDoubleClick, true)
-  window.addEventListener("click", onClick, true)
-  window.addEventListener("keydown", onKeyDown, true)
-  window.addEventListener("keyup", onKeyUp, true)
+  withDezziListeners(() => {
+    window.addEventListener("pointermove", onPointerMove, true)
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("pointerup", onPointerUp, true)
+    window.addEventListener("pointercancel", () => {
+      heldClick = null
+    }, true)
+    window.addEventListener("dblclick", onDoubleClick, true)
+    window.addEventListener("click", onClick, true)
+    window.addEventListener("keydown", onKeyDown, true)
+    window.addEventListener("keyup", onKeyUp, true)
+  })
 }

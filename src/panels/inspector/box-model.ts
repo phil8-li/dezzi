@@ -36,6 +36,7 @@
  */
 
 import { el, isAutoMargin, round } from "../../core/dom"
+import { withDezziListeners } from "../../core/focus"
 import { chordLabel, isMac } from "../../core/keymap"
 import { tokenDisplayName, tokensForProperty, type DesignTokenProperty } from "../../core/design-system"
 import { getState, setState } from "../../core/store"
@@ -358,7 +359,9 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       input.addEventListener("pointerup", onEnd)
       input.addEventListener("pointercancel", onEnd)
       input.addEventListener("lostpointercapture", onEnd)
-      window.addEventListener("keydown", onKey, true)
+      withDezziListeners(() => {
+        window.addEventListener("keydown", onKey, true)
+      })
       input.addEventListener("selectionchange", unselect)
     })
     return input

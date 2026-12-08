@@ -290,6 +290,7 @@ const SURFACES = {
   },
   async mcp(frame) {
     await editorTab(frame, /^Changes/).click()
+    await frame.locator(".de-ann-send-to select").selectOption("mcp").catch(() => {})
     const address = frame.locator(".de-mcp-url")
     await frame.waitForFunction(() => /^https?:/.test(document.querySelector(".de-mcp-url")?.textContent ?? ""), null, { timeout: 10000 })
       .catch(() => { throw new Fail("the MCP address never appeared") })

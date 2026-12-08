@@ -190,7 +190,7 @@ const bundled = await build({
       export { annotationsTab } from "./src/panels/inspector/tab-annotations"
       export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, buildSelectionBrief } from "./src/annotations/output"
-      export { chatPrompt, handOver, hasUnsent, resetSendForTest, sendState, sendTarget, sessionPrompt } from "./src/annotations/handover"
+      export { chatPrompt, handOver, hasUnsent, resetSendForTest, sendMode, sendState, sendTarget, sessionPrompt } from "./src/annotations/handover"
       export { edits, recordEdit, resetJournalForTest } from "./src/annotations/journal"
       export { resetHistory } from "./src/core/history"
       export { pendingOptions, resetOptionsForTest } from "./src/annotations/options"
@@ -465,18 +465,21 @@ await check("a frame with no origin of its own is told the editor cannot run the
 
 console.log("\nSend to agent, beside a chat")
 
-await check("unpicked, a send goes to the chat beside the editor, and to a new session without one", async () => {
+await check("unpicked, a send goes to the chat beside the editor in the same chat, and to MCP in a new chat without one", async () => {
   reset()
-  assert.equal(ui.sendTarget(), "new", "in a window of its own a send has always started a new session")
+  assert.equal(ui.sendTarget(), "mcp", "in a window of its own without local agents a send uses MCP")
+  assert.equal(ui.sendMode(), "new", "in a window of its own a send starts a new chat by default")
   await attachPanel()
-  assert.equal(ui.sendTarget(), "current")
-  ui.updateSettings({ sendTarget: "new" })
-  assert.equal(ui.sendTarget(), "new", "the designer's pick was overridden by where the editor is")
+  assert.equal(ui.sendTarget(), "panel")
+  assert.equal(ui.sendMode(), "current")
+  ui.updateSettings({ sendMode: "new" })
+  assert.equal(ui.sendMode(), "new", "the designer's pick was overridden by where the editor is")
   reset()
-  ui.updateSettings({ sendTarget: "current" })
-  assert.equal(ui.sendTarget(), "current")
-  ui.updateSettings({ sendTarget: "somewhere" })
-  assert.equal(ui.sendTarget(), "new", "a stored value that is no target was taken as one")
+  ui.updateSettings({ sendMode: "current" })
+  assert.equal(ui.sendMode(), "current")
+  ui.updateSettings({ sendTarget: "somewhere", sendMode: "somewhere" })
+  assert.equal(ui.sendTarget(), "mcp", "a stored value that is no target was taken as one")
+  assert.equal(ui.sendMode(), "new", "a stored value that is no mode was taken as one")
 })
 
 await check("with a panel, the brief goes into the chat as the designer's message", async () => {
@@ -495,7 +498,7 @@ await check("with a panel, the brief goes into the chat as the designer's messag
   const result = await sending
   assert.equal(result.ok, true)
   assert.equal(result.outcome, "delivered")
-  assert.deepEqual(toasts, [["Sent to the current chat.", undefined]])
+  assert.deepEqual(toasts, [["Sent to the same chat.", undefined]])
   assert.equal(ui.sendState().kind, "sent")
 
   // The durable copy, and nothing queued: the chat already has the work.
@@ -523,7 +526,7 @@ await check("a chat send registers a change: the message ends with the server's 
   assert.equal(result.changeId, "chg-chat-1")
   assert.equal(ui.annotations()[0].sentIn, "chg-chat-1", "the note carries no change id, so its result can never come back")
   assert.equal(ui.annotations()[0].sentAs, 1)
-  assert.deepEqual(toasts, [["Sent to the current chat.", undefined]], "the receipt changed")
+  assert.deepEqual(toasts, [["Sent to the same chat.", undefined]], "the receipt changed")
 })
 
 await check("a record that takes longer than 1.5 s does not hold the send: it goes without an id", async () => {
@@ -559,11 +562,11 @@ await check("what the chat took is stamped sent, so the button has nothing new t
 await check("a send for a new chat says where it actually landed", async () => {
   for (const [landed, conversationId, expected] of [
     ["new", "conv-7", "Sent to a new chat."],
-    ["current", null, "Sent to the current chat. This agent can’t start a new one from the panel."],
+    ["current", null, "Sent to the same chat. This agent can’t start a new one from the panel."],
   ]) {
     reset()
     await attachPanel()
-    ui.updateSettings({ sendTarget: "new" })
+    ui.updateSettings({ sendMode: "new" })
     note()
     const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
     await settle()
@@ -582,12 +585,12 @@ await check("a chat that does not take the message leaves the list unsent, and i
     ["timeout", /didn’t answer. Check the chat/],
     ["gesture", /needs a click in this panel/],
     // An agent can refuse a new chat and take the current one, so the other
-    // target is named: Antigravity starts one only from a project.
-    ["refused", /didn’t start a new chat, so nothing was sent\. Choose Current chat under Send to/, "new"],
+    // mode is named: Antigravity starts one only from a project.
+    ["refused", /didn’t start a new chat, so nothing was sent\. Choose Same chat under Each send/, "new"],
   ]) {
     reset()
     await attachPanel()
-    if (asked) ui.updateSettings({ sendTarget: asked })
+    if (asked) ui.updateSettings({ sendMode: asked })
     note()
     const sending = ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
     await settle()
@@ -638,7 +641,8 @@ await check("without a panel the send goes to the queue: a new session by defaul
 await check("in a panel that may not post, the send is queued and the designer is told to paste it", async () => {
   reset()
   await attachPanel(HELLO_NO_CHAT)
-  assert.equal(ui.sendTarget(), "new", "a chat that takes no message is not one to send to")
+  assert.equal(ui.sendTarget(), "panel")
+  assert.equal(ui.sendMode(), "new", "a chat that takes no message defaults to a new chat")
   note()
   const brief = ui.buildAnnotationBrief()
   const result = await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
@@ -662,9 +666,9 @@ await check("in a panel that may not post, the send is queued and the designer i
   assert.match(toasts.at(-1)[0], /^Delivered to your agent — it was waiting\. Also copied to the clipboard\.$/)
 })
 
-await check("picked for the current chat, the queue is sent no session prompt: that is how it says do it here", async () => {
+await check("picked for the same chat, the queue is sent no session prompt: that is how it says do it here", async () => {
   reset({ framed: false })
-  ui.updateSettings({ sendTarget: "current" })
+  ui.updateSettings({ sendMode: "current" })
   note()
   // Read before the send: afterwards the note says it was sent before.
   const brief = ui.buildAnnotationBrief()
@@ -960,26 +964,29 @@ const settingRows = (tab) =>
     (row) => row.querySelector(".de-ann-setting-label").textContent
   )
 
-await check("Send to is a setting with the two targets, after Brief detail", () => {
+await check("Connect to and Each send live in the unified Agent section, and Each send offers Same chat and New chat", () => {
   reset({ framed: false })
   const tab = ui.annotationsTab(context)
   tab.update()
-  assert.deepEqual(settingRows(tab).slice(0, 2), ["Brief detail", "Send to"])
-  const menu = tab.node.querySelector(".de-ann-send-to select")
-  assert.equal(menu.getAttribute("aria-label"), "Send to")
-  assert.deepEqual(Array.from(menu.options).map((option) => [option.value, option.textContent]), [
-    ["current", "Current chat"],
+  assert.deepEqual(settingRows(tab).slice(0, 1), ["Brief detail"])
+  const targetMenu = tab.node.querySelector(".de-mcp .de-ann-send-to select")
+  assert.equal(targetMenu.getAttribute("aria-label"), "Connect to")
+  assert.equal(targetMenu.value, "mcp")
+  const modeMenu = tab.node.querySelector(".de-mcp .de-ann-send-mode select")
+  assert.equal(modeMenu.getAttribute("aria-label"), "Each send")
+  assert.deepEqual(Array.from(modeMenu.options).map((option) => [option.value, option.textContent]), [
+    ["current", "Same chat"],
     ["new", "New chat"],
   ])
-  assert.equal(menu.value, "new", "outside a panel the default is the one a send has always had")
-  const label = tab.node.querySelector(".de-ann-send-to .de-ann-setting-label")
-  assert.equal(menu.getAttribute("aria-description"), label.getAttribute("data-de-tip"), "the menu does not describe itself")
-  menu.value = "current"
-  menu.dispatchEvent(new window.Event("change"))
-  assert.equal(ui.annotationSettings().sendTarget, "current")
+  assert.equal(modeMenu.value, "new", "outside a panel the default is a new chat")
+  const label = tab.node.querySelector(".de-ann-send-mode .de-ann-setting-label")
+  assert.equal(modeMenu.getAttribute("aria-description"), label.getAttribute("data-de-tip"), "the menu does not describe itself")
+  modeMenu.value = "current"
+  modeMenu.dispatchEvent(new window.Event("change"))
+  assert.equal(ui.annotationSettings().sendMode, "current")
 })
 
-await check("beside a chat the menu shows the current chat, and the button is there with no agent on the queue", async () => {
+await check("beside a chat the menu shows the host chat in Same chat mode, and the button reflects it", async () => {
   reset()
   const tab = ui.annotationsTab(context)
   note()
@@ -990,11 +997,12 @@ await check("beside a chat the menu shows the current chat, and the button is th
   await attachPanel()
   assert.equal(button.hidden, false, "the chat beside the editor is an agent to send to")
   assert.equal(button.disabled, false)
-  assert.equal(button.textContent, "Send to agent")
-  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "current")
+  assert.equal(button.textContent, "Send to chat")
+  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "panel")
+  assert.equal(tab.node.querySelector(".de-ann-send-mode select").value, "current")
 })
 
-await check("in a panel that may not post, the button is still there and the menu shows a new chat", async () => {
+await check("in a panel that may not post, the button is still there and Each send shows New chat", async () => {
   reset()
   const tab = ui.annotationsTab(context)
   note()
@@ -1003,7 +1011,9 @@ await check("in a panel that may not post, the button is still there and the men
   const button = tab.node.querySelector(".de-button--primary")
   await attachPanel(HELLO_NO_CHAT)
   assert.equal(button.hidden, false, "an agent's own panel is an agent to send to, chat or no chat")
-  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "new")
+  assert.equal(tab.node.querySelector(".de-ann-send-to select").value, "panel")
+  assert.equal(tab.node.querySelector(".de-ann-send-mode select").value, "new")
+  assert.equal(button.textContent, "Start new chat")
 })
 
 // -------------------------------------------------------------- the host's theme

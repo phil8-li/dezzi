@@ -585,8 +585,24 @@ export function createMcpHub({
       }
       if (name !== "agents" && root && !knownRoot(root)) return [403, { error: UNKNOWN_ROOT }]
       switch (name) {
-        case "agents":
-          return [200, { agents: await service.agents().catch(() => []) }]
+        case "agents": {
+          const agents = await service.agents().catch(() => [])
+          const probeAgentId = typeof input.options === "string" && input.options ? input.options : null
+          if (!root && !probeAgentId) return [200, { agents }]
+          let options
+          let projects
+          if (probeAgentId) {
+            // Probe options first so any embedded harness server's project list is cached before reading projects.
+            options = await service.options(null, { probeAgentId }).catch(() => ({}))
+            projects = root ? await service.projects(root).catch(() => ({})) : {}
+          } else {
+            ;[projects, options] = await Promise.all([
+              root ? service.projects(root).catch(() => ({})) : Promise.resolve({}),
+              service.options(null, { probeAgentId: null }).catch(() => ({})),
+            ])
+          }
+          return [200, { agents, projects, options }]
+        }
         case "start": {
           const change = input.change && typeof input.change === "object" ? input.change : {}
           const answer = await service.start({
@@ -595,6 +611,9 @@ export function createMcpHub({
             change: root ? { ...change, projectRoot: root } : change,
             agentId: input.agentId,
             policy: input.policy ?? "edits",
+            session: input.session ?? "new",
+            project: input.project ?? null,
+            configOptions: input.configOptions ?? null,
             prompt: typeof input.change?.prompt === "string" ? input.change.prompt : "",
             brief: typeof input.change?.brief === "string" ? input.change.brief : "",
           })
@@ -644,6 +663,21 @@ export function createMcpHub({
       const answer = body.connected ? await service.connect(body.id) : await service.disconnect(body.id)
       if (answer.ok) return [200, { ok: true, agent: answer.agent }]
       return [answer.status ?? 500, answer.agent ? { error: answer.message, agent: answer.agent } : { error: answer.message }]
+    },
+
+    /** Runs a start-screen chore (detect commands, archive branch, etc.) on the connected local AI harness. */
+    runChore(options) {
+      return service.runChore(options)
+    },
+
+    /** Reads one start-screen chore run's state. */
+    choreView(runId) {
+      return service.choreView(runId)
+    },
+
+    /** Stops a start-screen chore run. */
+    stopChore(runId) {
+      return service.stopChore(runId)
     },
 
     /** For tests: the agent service this hub holds. */

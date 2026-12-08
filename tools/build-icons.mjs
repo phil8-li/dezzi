@@ -93,6 +93,8 @@ const MAP = {
   // `avatarGlyph` in `src/core/avatar.ts`; `test/icon-cases.mjs` fails when the
   // two drift apart.
   Cursor: legacy,
+  // Original Phosphor cursor arrow, shown when the user toggles Avatar cursor off.
+  CursorStandard: { from: "cursor", filled: true },
   Ruler: legacy,
   MessageSquare: legacy,
   PanelLeft: legacy,

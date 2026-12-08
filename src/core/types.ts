@@ -171,6 +171,12 @@ export interface AgentRequest {
   agentId?: string
   /** What that agent may do without asking, with `via: "run"`. */
   policy?: "ask" | "edits" | "all"
+  /** Whether a local agent run continues the same conversation or starts a new chat, with `via: "run"`. */
+  session?: "current" | "new"
+  /** Opaque id of the chosen workspace project for a local agent run, with `via: "run"`. */
+  project?: string
+  /** Chosen ACP session config options (model, effort, mode, etc.) for a local agent run, with `via: "run"`. */
+  agentConfig?: Record<string, string | boolean>
 }
 
 /**
