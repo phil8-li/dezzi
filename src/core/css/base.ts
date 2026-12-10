@@ -549,6 +549,16 @@ html.dezzi-inspecting svg {
   font-variant-numeric: inherit;
 }
 /*
+ * Editable fields inside chrome stay selectable even when the host app sets
+ * \`user-select: none\` on \`<body>\`, and opt out of \`text-wrap-style: pretty\`
+ * so typing never pays multi-line optimal-breaking layout on every keystroke.
+ */
+[data-dezzi] :where(input, textarea) {
+  user-select: text;
+  -webkit-user-select: text;
+  text-wrap-style: auto;
+}
+/*
  * Ink is declared at the ROOTS of the chrome, not on every node of it.
  *
  * \`el()\` stamps CHROME_ATTR on everything it builds — 1604 elements in a live

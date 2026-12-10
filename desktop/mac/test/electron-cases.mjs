@@ -524,6 +524,7 @@ function fakeElectron({ lock = true, dark = true } = {}) {
       this.url = ""
       this.on = on(this.handlers)
       this.emit = emit(this.handlers)
+      this.session = fake.defaultSession
     }
     setWindowOpenHandler(fn) {
       this.openHandler = fn
@@ -535,6 +536,13 @@ function fakeElectron({ lock = true, dark = true } = {}) {
     }
     getURL() {
       return this.url
+    }
+    executeJavaScript(code) {
+      log.push(["exec", code])
+      return Promise.resolve()
+    }
+    replaceMisspelling(word) {
+      log.push(["replaceMisspelling", word])
     }
   }
   class BrowserWindow {
@@ -589,12 +597,22 @@ function fakeElectron({ lock = true, dark = true } = {}) {
     emit: emit(appHandlers),
     whenReady: () => Promise.resolve(),
   }
+  fake.popups = []
+  fake.defaultSession = {
+    setPermissionRequestHandler: (fn) => (fake.permission = fn),
+    setPermissionCheckHandler: (fn) => (fake.permissionCheck = fn),
+    setSpellCheckerEnabled: (enabled) => log.push(["spellChecker", enabled]),
+    addWordToSpellCheckerDictionary: (word) => log.push(["addWord", word]),
+  }
   fake.electron = {
     app: fake.app,
     BrowserWindow,
-    Menu: { buildFromTemplate: (template) => ({ template }), setApplicationMenu: (m) => (fake.menu = m.template) },
+    Menu: {
+      buildFromTemplate: (template) => ({ template, popup: (opts) => fake.popups.push({ template, opts }) }),
+      setApplicationMenu: (m) => (fake.menu = m.template),
+    },
     shell: { openExternal: (url) => log.push(["external", url]) },
-    session: { defaultSession: { setPermissionRequestHandler: (fn) => (fake.permission = fn), setPermissionCheckHandler: (fn) => (fake.permissionCheck = fn) } },
+    session: { defaultSession: fake.defaultSession },
     nativeTheme: { shouldUseDarkColors: dark },
   }
   fake.loads = () => log.filter((e) => e[0] === "load").map((e) => e[1])
@@ -649,7 +667,7 @@ await check("the first window draws its strip in the title bar and loads the des
   assert.deepEqual(o.trafficLightPosition, { x: 13, y: 12 })
   assert.deepEqual([o.width, o.height, o.minWidth, o.minHeight], [1280, 860, 480, 320])
   assert.equal(o.backgroundColor, "#1a1a1a")
-  assert.deepEqual(o.webPreferences, { contextIsolation: true, sandbox: true, nodeIntegration: false })
+  assert.deepEqual(o.webPreferences, { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true })
   assert.deepEqual(fake.loads(), [`${DESK}/`])
   assert.ok(fake.app.userAgentFallback.endsWith(` ${UA_TOKEN}`))
   assert.match(fake.app.userAgentFallback, /^Mozilla\/5\.0/, "the user agent lost Electron's own")
@@ -821,10 +839,16 @@ await check("the offline retry skips a closed window, asks once at a time, and T
   // Try again: the offline page's reload is a navigation; it is held and the desk is asked now.
   let prevented = 0
   const before = asks
+  const view = fake.menu.find((top) => top.label === "View").submenu
+  const reloadTab = view.find((item) => item.label === "Reload This Tab")
+  reloadTab.click(reloadTab, first)
+  assert.equal(asks, before + 1, "⌘R on the offline page did not ask the desk")
+  await sleep(1)
+  const beforeTry = asks
   up = true
   first.webContents.emit("will-navigate", { preventDefault: () => (prevented += 1) }, fake.loads().at(-1))
   assert.equal(prevented, 1)
-  assert.equal(asks, before + 1, "Try again did not ask the desk")
+  assert.equal(asks, beforeTry + 1, "Try again did not ask the desk")
   await sleep(1)
   assert.equal(fake.loads().at(-1), `${DESK}/`, "Try again did not load the desk once it answered")
   // Back on the desk, a navigation is an ordinary one again.
@@ -894,6 +918,14 @@ await check("the menu has New Window and Close Window, and no item takes ⌘W, �
   const close = items.find((item) => item.role === "close")
   assert.equal(close.accelerator, "Shift+CmdOrCtrl+W")
   assert.equal(close.label, "Close Window")
+  const view = fake.menu.find((top) => top.label === "View").submenu
+  const reloadTab = view.find((item) => item.label === "Reload This Tab")
+  assert.equal(reloadTab.accelerator, "CmdOrCtrl+R")
+  const reloadWin = view.find((item) => item.role === "reload")
+  assert.equal(reloadWin.label, "Reload Window")
+  assert.equal(reloadWin.accelerator, "Shift+CmdOrCtrl+R")
+  reloadTab.click(reloadTab, fake.windows[0])
+  assert.ok(fake.log.some(([kind, code]) => kind === "exec" && code.includes('getElementById("reload")')), "⌘R did not click #reload on the active window")
   const file = fake.menu.find((top) => top.label === "File").submenu
   const newWindow = file.find((item) => item.label === "New Window")
   assert.equal(newWindow.accelerator, "CmdOrCtrl+N")
@@ -1129,6 +1161,63 @@ async function pageKind(userAgent) {
     dom.window.close()
   }
 }
+
+await check("the Electron window enables spellcheck and pops up spelling suggestions and edit actions on right-click", async () => {
+  const { fake, first } = await shellOn()
+  assert.ok(
+    fake.log.some((entry) => entry[0] === "spellChecker" && entry[1] === true),
+    "defaultSession.setSpellCheckerEnabled(true) was not called"
+  )
+
+  // Right-click on a misspelled word inside an editable field shows suggestions + Add to Dictionary + Edit roles.
+  first.webContents.emit("context-menu", {}, {
+    isEditable: true,
+    misspelledWord: "speling",
+    dictionarySuggestions: ["spelling", "spewing"],
+    selectionText: "speling",
+    editFlags: { canUndo: true, canRedo: false, canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+  })
+  assert.equal(fake.popups.length, 1, "context-menu did not pop up a menu for an editable field")
+  const items = fake.popups[0].template
+  const spelling = items.find((i) => i.label === "spelling")
+  assert.ok(spelling, "spelling suggestion missing from context menu")
+  spelling.click()
+  assert.ok(
+    fake.log.some((entry) => entry[0] === "replaceMisspelling" && entry[1] === "spelling"),
+    "clicking suggestion did not call replaceMisspelling"
+  )
+  const addWord = items.find((i) => i.label === "Add to Dictionary")
+  assert.ok(addWord, "Add to Dictionary missing from context menu")
+  addWord.click()
+  assert.ok(
+    fake.log.some((entry) => entry[0] === "addWord" && entry[1] === "speling"),
+    "Add to Dictionary did not call addWordToSpellCheckerDictionary"
+  )
+  for (const role of ["undo", "redo", "cut", "copy", "paste", "selectAll"]) {
+    assert.ok(items.some((i) => i.role === role), `editable context menu missing role ${role}`)
+  }
+
+  // Non-editable canvas with no selection pops up nothing (never fights Dezzi's custom context menu).
+  first.webContents.emit("context-menu", {}, {
+    isEditable: false,
+    misspelledWord: "",
+    dictionarySuggestions: [],
+    selectionText: "",
+    editFlags: {},
+  })
+  assert.equal(fake.popups.length, 1, "non-editable empty area should not open a native menu")
+
+  // Non-editable selected text pops up Copy.
+  first.webContents.emit("context-menu", {}, {
+    isEditable: false,
+    misspelledWord: "",
+    dictionarySuggestions: [],
+    selectionText: "copied text",
+    editFlags: { canCopy: true },
+  })
+  assert.equal(fake.popups.length, 2, "selected text should open a Copy menu")
+  assert.ok(fake.popups[1].template.some((i) => i.role === "copy"))
+})
 
 await check("the Electron window's user agent makes the page an app window; a browser tab stays a tab", async () => {
   const chrome = "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"

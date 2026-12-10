@@ -93,7 +93,7 @@ export interface ComposerAvatar {
    */
   seat(anchor?: ComposerAnchor): void
   /** The card grew or shrank with the note: the seat it has follows its edge, and no other is chosen. */
-  follow(): void
+  follow(cardBox?: ComposerBox): void
   /**
    * The card is closing. `exit` plays the card's own exit (`playExit`); a
    * cancel rides on the copy it leaves, a save plays the after-image on `layer`.
@@ -190,6 +190,8 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
   let upper = 0
   /** The note's target, which no seat meets while the card hangs clear of it (`away`). */
   let target: ComposerBox | null = null
+  /** Last measured canvas edges/pins from `seat()`, reused while typing so `follow()` avoids DOM queries. */
+  let lastRoom: ComposerEdges | null = null
 
   /**
    * Where `seat` puts the avatar on a card at `box`: its inline offsets, its
@@ -264,23 +266,29 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
 
   const apply = (box: ComposerBox, room: ComposerEdges): void => {
     if (!chosen) {
-      node.style.display = "none"
+      if (node.style.display !== "none") node.style.display = "none"
       return
     }
     const at = spot(chosen, box, room)
-    Object.assign(node.style, at.style)
+    const style = node.style
+    if (style.left !== at.style.left) style.left = at.style.left
+    if (style.right !== at.style.right) style.right = at.style.right
+    if (style.top !== at.style.top) style.top = at.style.top
+    if (style.bottom !== at.style.bottom) style.bottom = at.style.bottom
     // Hidden, not moved, while the seat at the card's present size lies on
     // what it keeps off: a note cut back after `settle` lifted the card keeps
     // the lifted top, so its foot, and a seat held from it, rise toward the
     // target and its pins. That is the avatar getting out of the way, not a
     // reaction to typing; it shows again, on the same seat, once clear.
-    node.style.display = blocked(room, at.box) ? "none" : ""
+    const nextDisplay = blocked(room, at.box) ? "none" : ""
+    if (style.display !== nextDisplay) style.display = nextDisplay
   }
 
 
   const seat = (anchor?: ComposerAnchor): void => {
     const box = card.getBoundingClientRect()
     const room = edges()
+    lastRoom = room
     if (anchor) {
       away = anchor.top + anchor.height <= box.top ? "down" : anchor.top >= box.bottom ? "up" : null
       target = { left: anchor.left, top: anchor.top, right: anchor.left + anchor.width, bottom: anchor.top + anchor.height }
@@ -305,8 +313,8 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
 
   return {
     seat,
-    follow() {
-      apply(card.getBoundingClientRect(), edges())
+    follow(cardBox) {
+      apply(cardBox ?? card.getBoundingClientRect(), lastRoom ?? edges())
     },
     close(saved, exit, layer) {
       const box = node.getBoundingClientRect()

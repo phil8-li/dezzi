@@ -17,7 +17,7 @@
  */
 
 import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
-import { installChromeFocusShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
+import { installChromeFocusShield, setChromeDragShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
 import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
@@ -535,6 +535,14 @@ export function installAnnotations(context: EditorContext): void {
   let outline: HTMLElement | null = null
   let composer: HTMLElement | null = null
   let dismiss: () => void = () => {}
+  /** True while dragging a text selection that started in the composer textarea. */
+  let selectingComposerText = false
+  let releaseComposerHold: (() => void) | null = null
+  const endComposerTextDrag = (): void => {
+    if (!selectingComposerText) return
+    selectingComposerText = false
+    setChromeDragShield(false)
+  }
 
   /**
    * The element under the pointer while annotating.
@@ -715,6 +723,9 @@ export function installAnnotations(context: EditorContext): void {
       event.stopPropagation()
       return
     }
+    // Never cancel `mouseup` finishing a text drag-selection started inside the
+    // composer textarea even when the pointer drifted outside the card edge.
+    if (selectingComposerText && event.type === "mouseup") return
     if (!annotating() || !editorOwnsInput()) return
     if (!targetable(event.target)) return
     // Editor scope always swallows. The whole gesture is aimed at the editor's
@@ -867,11 +878,12 @@ export function installAnnotations(context: EditorContext): void {
    * and sliding it sideways mid-sentence would be the card wandering away from
    * the pin it names.
    */
-  const settle = (node: HTMLElement): void => {
+  const settle = (node: HTMLElement): ComposerBox => {
     const box = node.getBoundingClientRect()
     const top = clamp(box.top, EDGE, Math.max(EDGE, window.innerHeight - EDGE - box.height))
-    if (Math.abs(top - box.top) < 0.5) return
+    if (Math.abs(top - box.top) < 0.5) return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
     node.style.top = `${top}px`
+    return { left: box.left, top, right: box.right, bottom: top + box.height }
   }
 
   /**
@@ -907,30 +919,83 @@ export function installAnnotations(context: EditorContext): void {
       placeholder: "What should change?",
       "aria-label": "Note",
       rows: 3,
+      spellcheck: "true",
+      autocorrect: "on",
+      autocapitalize: "sentences",
     })
     text.value = initial
 
     /**
-     * The field follows the note, instead of being dragged to fit it.
+     * The field follows the note without forcing redundant layouts per keystroke.
      *
-     * `css/annotations.ts` sets `resize: none` and a `max-height`; this is the
-     * other half of that decision. Height is measured from the content — the
-     * box is collapsed to `auto` first, because a field that has already grown
-     * reports its own height as `scrollHeight` and would never come back down
-     * when the note is cut back to one line. Past the ceiling the stylesheet
-     * caps the box and the field scrolls, so this can never place the actions
-     * out of reach the way the grip could.
-     *
-     * A field that reports no layout at all — jsdom, or a card mounted while
-     * hidden — is left at its stylesheet height rather than pinned to 0px.
+     * Forward typing checks `scrollHeight` in place (never collapsing to `auto`)
+     * and short-circuits completely once at `max-height` so long notes never jump
+     * `scrollTop`. Deletions and replacements collapse only when the field is
+     * taller than its floor, restoring `scrollTop` around the probe. Returns
+     * whether the applied height changed so `settle` and `face.follow` run only
+     * on actual line-count transitions.
      */
-    const grow = (): void => {
-      text.style.height = "auto"
+    const PLAIN_INSERTS = new Set(["insertText", "insertLineBreak", "insertCompositionText"])
+    let hasLayout = false
+    let minH = 0
+    let maxH = Number.POSITIVE_INFINITY
+    let borderY = 0
+    let lastHeight = 0
+    let lastLength = initial.length
+    let metricsRead = false
+
+    const readMetrics = (): void => {
+      if (metricsRead) return
+      metricsRead = true
+      const cs = getComputedStyle(text)
+      const parsedMin = Number.parseFloat(cs.minHeight)
+      const parsedMax = Number.parseFloat(cs.maxHeight)
+      minH = Number.isFinite(parsedMin) && parsedMin > 0 ? parsedMin : 0
+      maxH = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : Number.POSITIVE_INFINITY
+      const oh = text.offsetHeight
+      const ch = text.clientHeight
+      borderY = oh > ch ? oh - ch : 0
+    }
+
+    const grow = (event?: Event): boolean => {
+      const nextLength = text.value.length
+      const prevLength = lastLength
+      lastLength = nextLength
+      const inputType = event && "inputType" in event ? String((event as InputEvent).inputType || "") : ""
+      const canOnlyGrow = Boolean(event) && (PLAIN_INSERTS.has(inputType) || (!inputType && nextLength > prevLength))
+
+      if (hasLayout) {
+        readMetrics()
+        if (canOnlyGrow && lastHeight >= maxH) return false
+        if (!canOnlyGrow && lastHeight > 0 && lastHeight <= minH && nextLength <= prevLength) return false
+      }
+
+      if (canOnlyGrow && hasLayout && lastHeight > 0) {
+        const content = text.scrollHeight
+        if (!content) return false
+        const needed = Math.min(maxH, Math.max(minH, content + borderY))
+        if (needed <= lastHeight) return false
+        text.style.height = `${needed}px`
+        lastHeight = needed
+        return true
+      }
+
+      const savedScroll = text.scrollTop
+      text.style.height = minH > 0 ? `${minH}px` : "auto"
       const content = text.scrollHeight
-      if (!content) return
-      // `box-sizing: border-box` in the chrome's reset, so the height we set
-      // has to carry the borders that `scrollHeight` leaves out.
-      text.style.height = `${content + text.offsetHeight - text.clientHeight}px`
+      if (!content) {
+        if (minH > 0) text.style.height = ""
+        return false
+      }
+      hasLayout = true
+      readMetrics()
+      const needed = Math.min(maxH, Math.max(minH, content + borderY))
+      const next = `${needed}px`
+      const changed = needed !== lastHeight
+      if (text.style.height !== next) text.style.height = next
+      if (savedScroll && text.scrollTop !== savedScroll) text.scrollTop = savedScroll
+      lastHeight = needed
+      return changed
     }
 
     let holdOpen: (() => void) | null = null
@@ -938,11 +1003,13 @@ export function installAnnotations(context: EditorContext): void {
     const releaseHold = (): void => {
       holdOpen?.()
       holdOpen = null
+      if (releaseComposerHold === releaseHold) releaseComposerHold = null
     }
 
     /** Whether the card is closing on a saved note: the avatar answers it. */
     let saved = false
     const close = (): void => {
+      endComposerTextDrag()
       releaseHold()
       stopReseat()
       stopHint()
@@ -1017,12 +1084,14 @@ export function installAnnotations(context: EditorContext): void {
       })
     })
 
-    text.addEventListener("input", () => {
-      grow()
-      if (card) {
-        settle(card)
-        face?.follow()
-      }
+    text.addEventListener("input", (event) => {
+      const resized = grow(event)
+      if (!card) return
+      // When the browser laid out the field and its height did not change,
+      // the card's geometry is unchanged — skip `settle` and `face.follow`.
+      if (!resized && hasLayout) return
+      const box = settle(card)
+      face?.follow(box)
     })
 
     /*
@@ -1174,6 +1243,7 @@ export function installAnnotations(context: EditorContext): void {
       window.removeEventListener("pointerdown", releaseHold, true)
       window.removeEventListener("keydown", releaseHold, true)
     }
+    releaseComposerHold = releaseHold
     return (box: Box) => {
       if (composer !== card) return
       place(card, box, false)()
@@ -2354,6 +2424,7 @@ export function installAnnotations(context: EditorContext): void {
       return
     }
 
+    if (selectingComposerText) return
     // With a drawing's composer open a click does nothing, so nothing is
     // outlined as if it would pin.
     const next = !draft && targetable(event.target) ? elementAt(event.clientX, event.clientY) : null
@@ -2508,18 +2579,40 @@ export function installAnnotations(context: EditorContext): void {
     if (!composer) return
     const target = event.target
     if (!(target instanceof Node) || !composer.contains(target)) return
+    releaseComposerHold?.()
     if (window.parent !== window && !document.hasFocus()) window.focus()
     const field = composer.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")
     const onButton = target instanceof Element && target.closest("button") !== null
+    if (field && target === field && (event as MouseEvent).button === 0) {
+      selectingComposerText = true
+      setChromeDragShield(true)
+    }
     if (field && target !== field && !onButton) {
       if (event.type === "mousedown") Event.prototype.preventDefault.call(event)
-      field.focus({ preventScroll: true })
+      if (document.activeElement !== field) field.focus({ preventScroll: true })
     }
     Event.prototype.stopImmediatePropagation.call(event)
+  }
+  const shieldComposerDblClick = (event: Event): void => {
+    if (!composer) return
+    const target = event.target
+    if (!(target instanceof Node) || !composer.contains(target)) return
+    // Keep vendor (`react-rewrite-cli`'s `al`) and host double-click handlers
+    // off the open composer while letting the browser's native textarea
+    // word-selection (handled on mousedown) run untouched.
+    Event.prototype.stopImmediatePropagation.call(event)
+  }
+  const finishComposerTextDrag = (): void => {
+    endComposerTextDrag()
   }
   withDezziListeners(() => {
     window.addEventListener("pointerdown", shieldComposerPointer, true)
     window.addEventListener("mousedown", shieldComposerPointer, true)
+    window.addEventListener("dblclick", shieldComposerDblClick, true)
+    window.addEventListener("pointerup", finishComposerTextDrag, false)
+    window.addEventListener("mouseup", finishComposerTextDrag, false)
+    window.addEventListener("pointercancel", finishComposerTextDrag, false)
+    window.addEventListener("blur", finishComposerTextDrag)
 
     window.addEventListener("pointerdown", onPointerDown, true)
     window.addEventListener("pointermove", onPointerMove, true)
@@ -2593,9 +2686,16 @@ export function installAnnotations(context: EditorContext): void {
   // panel would otherwise only be repositioned when the window itself moved.
   window.addEventListener("scroll", wake, { capture: true, passive: true })
   window.addEventListener("resize", wake)
+  const wakeOnPageInput = (event: Event): void => {
+    // Keys or clicks inside Dezzi's own chrome (e.g. typing in the note
+    // composer) never move host page elements; waking the 60fps pin loop on
+    // every keystroke added 30 layout passes per character typed.
+    if (isChrome(event.target)) return
+    wake()
+  }
   withDezziListeners(() => {
-    window.addEventListener("pointerdown", wake, { capture: true, passive: true })
-    window.addEventListener("keydown", wake, { capture: true, passive: true })
+    window.addEventListener("pointerdown", wakeOnPageInput, { capture: true, passive: true })
+    window.addEventListener("keydown", wakeOnPageInput, { capture: true, passive: true })
   })
   /*
    * A route change can bring an unattached note's element back, and it moves
@@ -2696,13 +2796,18 @@ export function installAnnotations(context: EditorContext): void {
     stopLayer()
     window.removeEventListener("pointerdown", shieldComposerPointer, true)
     window.removeEventListener("mousedown", shieldComposerPointer, true)
+    window.removeEventListener("dblclick", shieldComposerDblClick, true)
+    window.removeEventListener("pointerup", finishComposerTextDrag, false)
+    window.removeEventListener("mouseup", finishComposerTextDrag, false)
+    window.removeEventListener("pointercancel", finishComposerTextDrag, false)
+    window.removeEventListener("blur", finishComposerTextDrag)
     window.removeEventListener(HOVER_EVENT, onPanelHover)
     window.removeEventListener(EDIT_EVENT, onPanelEdit)
     window.removeEventListener(COMPOSE_EVENT, onCompose)
     window.removeEventListener("scroll", wake, true)
     window.removeEventListener("resize", wake)
-    window.removeEventListener("pointerdown", wake, true)
-    window.removeEventListener("keydown", wake, true)
+    window.removeEventListener("pointerdown", wakeOnPageInput, true)
+    window.removeEventListener("keydown", wakeOnPageInput, true)
     document.removeEventListener("selectionchange", onSelectionChange)
     window.removeEventListener("popstate", onRoute)
     window.removeEventListener("hashchange", onRoute)

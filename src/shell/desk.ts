@@ -143,7 +143,7 @@ export function tellDeskCursor(avatar: boolean, win: Window = window): void {
 
 /**
  * The `type` of the message this editor posts with one of the desk's tab keys
- * typed in it: ⌘1–9, ⌘T and ⌘W.
+ * typed in it: ⌘1–9, ⌘T, ⌘W and ⌘R.
  *
  * They are the desk's keys, as Chrome's tab keys are Chrome's, and Chrome's
  * work wherever focus is. Inside the app focus is in this frame nearly always,
@@ -159,8 +159,8 @@ export const DESK_TAB_KEY_MESSAGE = "dezzi-desk:tab-key"
  * is taken here, because ⌃T transposes two letters in a Mac text field.
  */
 export function isDeskTabKey(event: KeyboardEvent): boolean {
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return false
-  return /^[1-9tw]$/i.test(event.key)
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
+  return /^[1-9twr]$/i.test(event.key)
 }
 
 /**

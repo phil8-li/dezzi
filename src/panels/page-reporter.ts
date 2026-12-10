@@ -36,6 +36,17 @@ function currentPage(): string {
   return `${window.location.pathname}${window.location.search}${window.location.hash}`
 }
 
+/**
+ * What the server remembers as this app's last page: hash-router routes
+ * (`#/x`, `#!/x`) stay, while in-page scroll anchors (`#teams`) are dropped so
+ * a reload or reopen lands at the top of the page.
+ */
+function rememberedPage(): string {
+  const hash = window.location.hash
+  const routeHash = hash.startsWith("#/") || hash.startsWith("#!/") ? hash : ""
+  return `${window.location.pathname}${window.location.search}${routeHash}`
+}
+
 export function installPageReporter(context: EditorContext): PageReporter {
   let used = false
   const onUse = (event: Event): void => {
@@ -45,7 +56,7 @@ export function installPageReporter(context: EditorContext): PageReporter {
   }
   let reported = ""
   const reportPage = (beacon = false): void => {
-    const page = currentPage()
+    const page = rememberedPage()
     if (!used || !config.app.url || (page === reported && !beacon)) return
     reported = page
     const body = JSON.stringify({ appUrl: config.app.url, page })
