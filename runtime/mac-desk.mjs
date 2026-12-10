@@ -18,6 +18,7 @@
  * from here, and the dependency cannot point the other way.
  */
 
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -29,7 +30,7 @@ import { writeFileAtomic } from "./state-dir.mjs"
 export const DESK_LABEL = process.env.DEZZI_DESK_LABEL || "dev.dezzi.desk"
 export const DEFAULT_DESK_PORT = 3454
 
-export const SYSTEM_PATH_DIRS = Object.freeze(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+const SYSTEM_PATH_DIRS = Object.freeze(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 
 /**
  * Preserves a PATH's order and appends any missing standard POSIX system
@@ -53,18 +54,117 @@ export function deskNamesPath(home = os.homedir()) {
   return path.join(home, "Library", "Application Support", "Dezzi", "desk-names.json")
 }
 
+export const MAX_DESK_NAME = 80
+export const MAX_DESK_NAMES = 500
+const NAME_LOCK_STALE_MS = 5_000
+const NAME_LOCK_WAIT_MS = 1_000
+const nameLockSleep = new Int32Array(new SharedArrayBuffer(4))
+
+/** Canonical normalization shared by the Mac desk and the start screen. */
+export function normalizeDeskName(name) {
+  return typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, MAX_DESK_NAME) : ""
+}
+
 /** The desk's tab names, `{ "projectRoot|port": name }`; {} when there is no file or it does not parse. */
 export function readDeskNames(file = deskNamesPath()) {
   try {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"))
-    return saved && saved.names && typeof saved.names === "object" ? saved.names : {}
+    if (!saved || !saved.names || typeof saved.names !== "object" || Array.isArray(saved.names)) return {}
+    const out = {}
+    for (const [key, value] of Object.entries(saved.names)) {
+      if (typeof key !== "string" || !key || key.length > 4096) continue
+      const clean = normalizeDeskName(value)
+      if (clean) out[key] = clean
+    }
+    return out
   } catch {
     return {}
   }
 }
 
-const MAX_DESK_NAME = 80
-const MAX_DESK_NAMES = 500
+function withNamesLock(file, fn) {
+  const lockPath = `${file}.lock`
+  const nonce = crypto.randomBytes(12).toString("hex")
+  const payload = JSON.stringify({ pid: process.pid, nonce })
+  const readLock = () => {
+    try {
+      return JSON.parse(fs.readFileSync(lockPath, "utf8"))
+    } catch {
+      return null
+    }
+  }
+  const tryLock = () => {
+    try {
+      fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(lockPath, payload, { flag: "wx", mode: 0o600 })
+      return true
+    } catch (error) {
+      if (error?.code === "EEXIST") return false
+      throw error
+    }
+  }
+  const release = () => {
+    const held = readLock()
+    if (held && held.nonce === nonce) {
+      try {
+        fs.unlinkSync(lockPath)
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  let locked = tryLock()
+  const deadline = Date.now() + NAME_LOCK_WAIT_MS
+  while (!locked && Date.now() < deadline) {
+    try {
+      if (Date.now() - fs.statSync(lockPath).mtimeMs > NAME_LOCK_STALE_MS) {
+        const held = readLock()
+        if (!held || held.nonce !== nonce) {
+          try {
+            fs.unlinkSync(lockPath)
+          } catch {
+            /* raced */
+          }
+        }
+      }
+    } catch {
+      /* vanished */
+    }
+    locked = tryLock()
+    if (!locked) Atomics.wait(nameLockSleep, 0, 0, 10)
+  }
+  if (!locked) throw new Error("desk names store is busy")
+  try {
+    return fn()
+  } finally {
+    release()
+  }
+}
+
+/**
+ * Atomically updates one app's given name in `desk-names.json` under a lock,
+ * enforcing one canonical normalization, capacity cap, and 0600 file mode
+ * across both the Mac desk and start-screen callers. Empty name clears it.
+ */
+export function updateDeskNames(appKey, name, file = deskNamesPath()) {
+  if (typeof appKey !== "string" || !appKey || appKey.length > 4096) return { ok: false, error: "app name required" }
+  const clean = normalizeDeskName(name)
+  return withNamesLock(file, () => {
+    const names = readDeskNames(file)
+    if (clean) {
+      delete names[appKey]
+      names[appKey] = clean
+    } else {
+      delete names[appKey]
+    }
+    const keys = Object.keys(names)
+    if (keys.length > MAX_DESK_NAMES) {
+      for (const old of keys.slice(0, keys.length - MAX_DESK_NAMES)) delete names[old]
+    }
+    writeFileAtomic(file, `${JSON.stringify({ names }, null, 2)}\n`, { mode: 0o600 })
+    return { ok: true, name: clean || null, names }
+  })
+}
 
 /**
  * Writes one app's given name into `desk-names.json`, matching the format
@@ -72,17 +172,8 @@ const MAX_DESK_NAMES = 500
  * the Mac app updates the same store. Empty name clears the override.
  */
 export function writeDeskName(appKey, name, file = deskNamesPath()) {
-  if (typeof appKey !== "string" || !appKey || appKey.length > 4096) return null
-  const clean = typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, MAX_DESK_NAME) : ""
-  const names = { ...readDeskNames(file) }
-  if (clean) names[appKey] = clean
-  else delete names[appKey]
-  const keys = Object.keys(names)
-  if (keys.length > MAX_DESK_NAMES) {
-    for (const old of keys.slice(0, keys.length - MAX_DESK_NAMES)) delete names[old]
-  }
-  writeFileAtomic(file, `${JSON.stringify({ names }, null, 2)}\n`, { mode: 0o600 })
-  return clean || null
+  const result = updateDeskNames(appKey, name, file)
+  return result.ok ? result.name : null
 }
 
 export function deskPlistPath(home = os.homedir()) {

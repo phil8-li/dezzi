@@ -22,6 +22,8 @@ import path from "node:path"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
+
+import { escapeXml } from "./launch-agent.mjs"
 import zlib from "node:zlib"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -111,7 +113,7 @@ function candidateApps(home = os.homedir(), options = {}) {
 }
 
 /** Every executable in Electron.app, relative to it: what an allow rule has to name. */
-export const ELECTRON_EXECUTABLES = [
+const ELECTRON_EXECUTABLES = [
   "Contents/MacOS/Electron",
   ...["", " (Renderer)", " (GPU)", " (Plugin)"].map(
     (kind) => `Contents/Frameworks/Electron Helper${kind}.app/Contents/MacOS/Electron Helper${kind}`
@@ -119,15 +121,15 @@ export const ELECTRON_EXECUTABLES = [
   "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
 ]
 
-export const ICON_FILE = "dezzi.icns"
+const ICON_FILE = "dezzi.icns"
 export const DOCK_ICON_FILE = "dezzi-icon.png"
 // Apple macOS app icon grid: 824 px artwork centered inside a 1024 px canvas
 // (412 px inside 512 px, 50 px transparent margin per side), matching native
 // macOS apps in the Dock and Cmd+Tab switcher.
-export const MAC_ICON_SCALE = 824 / 1024
+const MAC_ICON_SCALE = 824 / 1024
 
 /** Runs a file, never throwing: `{ code, signal, stdout, stderr, error }`. */
-export function runFile(cmd, argv, { timeoutMs = 0, env } = {}) {
+function runFile(cmd, argv, { timeoutMs = 0, env } = {}) {
   return new Promise((resolve) => {
     // Our own timeout sends SIGTERM, so a SIGKILL can only come from outside.
     execFile(cmd, argv, { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGTERM", ...(env ? { env: { ...process.env, ...env } } : {}) }, (error, stdout, stderr) => {
@@ -142,8 +144,6 @@ export function runFile(cmd, argv, { timeoutMs = 0, env } = {}) {
     })
   })
 }
-
-const escapeXml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
 /**
  * Electron's Info.plist, renamed to Dezzi. Text in, text out: the file
@@ -213,7 +213,7 @@ const CRC_TABLE = (() => {
   return table
 })()
 
-function crc32(buf) {
+export function crc32(buf) {
   let c = 0xffffffff
   for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
   return (c ^ 0xffffffff) >>> 0
@@ -475,7 +475,7 @@ export async function fetchElectron({
   return app
 }
 
-export const VERSION_PROBE = ["-p", "process.versions.electron"]
+const VERSION_PROBE = ["-p", "process.versions.electron"]
 
 /** The value after `<label> :` on a santactl fileinfo line, or null. */
 const santaField = (out, label) => new RegExp(`^${label}\\s*:\\s*(.*)$`, "m").exec(out)?.[1]?.trim() ?? null
@@ -499,7 +499,12 @@ export async function startCheck({ app, run = runFile, exists = fs.existsSync, s
     const files = []
     for (const rel of ELECTRON_EXECUTABLES) {
       const info = await run(santactl, ["fileinfo", path.join(app, rel)], { timeoutMs: 15000 })
-      if (info.code !== 0) continue
+      if (info.code !== 0) {
+        const detail = info.timedOut
+          ? `santactl fileinfo timed out on ${rel}`
+          : info.error?.message || `santactl fileinfo exited ${info.code ?? info.signal} on ${rel}`
+        return { ok: false, reason: "failed", detail }
+      }
       const decision = [santaField(info.stdout, "Rule"), santaField(info.stdout, "Expected Decision")]
       if (decision.some((value) => value?.startsWith("Blocked"))) files.push({ path: rel, sha256: santaField(info.stdout, "SHA-256") })
     }
@@ -576,8 +581,29 @@ async function moveIntoPlace(source, app, run) {
     }
     fs.rmSync(source, { recursive: true, force: true })
   }
-  fs.rmSync(app, { recursive: true, force: true })
-  fs.renameSync(temp, app)
+  const backup = `${app}.old`
+  fs.rmSync(backup, { recursive: true, force: true })
+  const hadApp = fs.existsSync(app)
+  if (hadApp) fs.renameSync(app, backup)
+  try {
+    fs.renameSync(temp, app)
+  } catch (error) {
+    if (hadApp) {
+      try {
+        fs.renameSync(backup, app)
+      } catch {
+        /* rollback best effort */
+      }
+    }
+    throw error
+  }
+  if (hadApp) {
+    try {
+      fs.rmSync(backup, { recursive: true, force: true })
+    } catch {
+      /* best effort cleanup */
+    }
+  }
 }
 
 /** What the desk runs to bring the app forward, or launch it. */

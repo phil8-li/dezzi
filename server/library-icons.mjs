@@ -4,33 +4,13 @@
  * data.
  */
 
+import { normalizeIcon } from "./icon-set.mjs"
 import { isPlainObject } from "./library-common.mjs"
 import { emptyCatalog } from "./library-catalog.mjs"
 
 /** Guards on a file nobody in this process wrote, not product limits. */
 const MAX_ICON_DRAWINGS = 4000
 const MAX_GLYPH_NAMES = 5000
-
-/**
- * One drawing, by the rules `server/icon-set.mjs` already applies to the host's
- * own set — a non-empty `nodes` array of `[tag, attrs]` pairs, `currentColor`
- * when no root fill was declared. Kept identical on purpose: the picker has one
- * renderer, and a library glyph that normalized differently would render
- * differently from a host glyph for no reason the user could see.
- */
-function normalizeDrawing(name, raw) {
-  if (!isPlainObject(raw) || !Array.isArray(raw.nodes) || raw.nodes.length === 0) return null
-  const nodes = raw.nodes.filter(
-    (node) => Array.isArray(node) && typeof node[0] === "string" && isPlainObject(node[1])
-  )
-  if (nodes.length === 0) return null
-  return {
-    name,
-    nodes,
-    rootFill: typeof raw.rootFill === "string" ? raw.rootFill : "currentColor",
-    ...(typeof raw.rootStroke === "string" ? { rootStroke: raw.rootStroke } : {}),
-  }
-}
 
 /** A glyph named but not drawn. Keys on `name` so the two dialects list alike. */
 function glyphName(entry) {
@@ -77,7 +57,7 @@ export function parseIconLibrary(parsed, name) {
     for (const [key, raw] of Object.entries(parsed)) {
       if (key.startsWith("$")) continue
       if (drawings.length >= MAX_ICON_DRAWINGS) break
-      const drawing = normalizeDrawing(key, raw)
+      const drawing = normalizeIcon(key, raw)
       if (drawing) drawings.push(drawing)
     }
     catalog.iconDrawings = drawings

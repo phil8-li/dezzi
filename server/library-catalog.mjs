@@ -76,7 +76,7 @@ export function totalTokens(counts) {
 }
 
 /** How many of the count groups a source actually put anything in. */
-export function filledGroups(counts) {
+function filledGroups(counts) {
   return Object.values(counts ?? {}).filter((value) => Number.isFinite(value) && value > 0).length
 }
 
@@ -127,8 +127,8 @@ export function isEmptyCatalog(catalog) {
  *    shades, or a twelve-step ramp declared for light and again for dark —
  *    where a dozen colours is still what one busy component declares inline.
  */
-export const MIN_SYSTEM_TOKENS = 8
-export const MIN_SINGLE_AXIS_TOKENS = 24
+const MIN_SYSTEM_TOKENS = 8
+const MIN_SINGLE_AXIS_TOKENS = 24
 
 /**
  * Whether a parsed candidate is enough of a design system to be offered

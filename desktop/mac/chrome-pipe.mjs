@@ -21,6 +21,7 @@ import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { StringDecoder } from "node:string_decoder"
 
 /**
  * The stable Chrome's binary, found by name in the two folders macOS installs
@@ -124,12 +125,22 @@ function lockOwnerCommand(pid) {
   }
 }
 
+function escapeRegex(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/** True when `command` carries `--user-data-dir=<userDataDir>` as an exact token. */
+function hasUserDataDirFlag(command, userDataDir) {
+  if (typeof command !== "string" || !command || typeof userDataDir !== "string" || !userDataDir) return false
+  return new RegExp(`(?:^|\\s)--user-data-dir=${escapeRegex(userDataDir)}(?=\\s|$)`).test(command)
+}
+
 /** The command line of the Chrome that owns this profile, or null when none does. */
 export function profileChromeCommand(userDataDir) {
   const pid = lockPid(userDataDir)
   if (!pid || !profileInUse(userDataDir)) return null
   const command = lockOwnerCommand(pid)
-  return command?.includes(`--user-data-dir=${userDataDir}`) ? command : null
+  return hasUserDataDirFlag(command, userDataDir) ? command : null
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -145,7 +156,7 @@ export async function quitProfileChrome(userDataDir, timeoutMs = 10000) {
   if (!pid || !profileInUse(userDataDir)) return true
   const command = lockOwnerCommand(pid)
   if (command === null) return !profileInUse(userDataDir)
-  if (!command.includes(`--user-data-dir=${userDataDir}`)) return false
+  if (!hasUserDataDirFlag(command, userDataDir)) return false
   try {
     process.kill(pid, "SIGTERM")
   } catch {}
@@ -177,21 +188,31 @@ export async function openChrome({ userDataDir, args = [], binary = CHROME_BINAR
   const toChrome = chrome.stdio[3]
   const fromChrome = chrome.stdio[4]
   const pending = new Map()
+  const decoder = new StringDecoder("utf8")
   let buffer = ""
   let nextId = 0
-  let exited = false
+  /** Pipe session phase: "probing" | "open" | "closing" | "exited". */
+  let phase = "probing"
+  let resolveExit
+  const exitedPromise = new Promise((resolve) => (resolveExit = resolve))
+
   // Each waiting request's answer is settled once, and its timer cleared with
   // it, so a Chrome that exits leaves no timer holding the installer open.
-  const settleAll = () => {
-    exited = true
-    for (const answer of pending.values()) answer({ error: { message: "Chrome exited" } })
+  const settlePending = (message) => {
+    for (const answer of pending.values()) answer({ error: { message } })
     pending.clear()
   }
-  chrome.once("exit", settleAll)
+  const onExit = () => {
+    if (phase === "exited") return
+    phase = "exited"
+    settlePending("Chrome exited")
+    resolveExit()
+  }
+  chrome.once("exit", onExit)
   // A binary that cannot be run emits "error", maybe with no "exit".
-  chrome.once("error", settleAll)
+  chrome.once("error", onExit)
   fromChrome.on("data", (chunk) => {
-    buffer += chunk.toString()
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk)
     let end
     while ((end = buffer.indexOf("\0")) >= 0) {
       const frame = buffer.slice(0, end)
@@ -208,12 +229,12 @@ export async function openChrome({ userDataDir, args = [], binary = CHROME_BINAR
       }
     }
   })
-  fromChrome.on("error", () => {})
-  toChrome.on("error", () => {})
+  fromChrome.on("error", () => settlePending("Chrome pipe read failed"))
+  toChrome.on("error", () => settlePending("Chrome pipe write failed"))
 
   const send = (method, params = {}, ms = 30000, sessionId) =>
     new Promise((resolve) => {
-      if (exited) return resolve({ error: { message: "Chrome exited" } })
+      if (phase === "exited") return resolve({ error: { message: "Chrome exited" } })
       const id = ++nextId
       const timer = setTimeout(() => {
         pending.delete(id)
@@ -223,25 +244,69 @@ export async function openChrome({ userDataDir, args = [], binary = CHROME_BINAR
         clearTimeout(timer)
         resolve(message)
       })
-      toChrome.write(`${JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params })}\0`)
+      try {
+        toChrome.write(`${JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params })}\0`)
+      } catch (error) {
+        pending.delete(id)
+        clearTimeout(timer)
+        resolve({ error: { message: error?.message ?? "Chrome pipe write failed" } })
+      }
     })
+
+  /** Bounded SIGTERM -> SIGKILL shutdown wait so SingletonLock is released cleanly. */
+  async function killAndWait(graceMs = 3000) {
+    if (phase === "exited") return
+    phase = "closing"
+    try {
+      chrome.kill("SIGTERM")
+    } catch {
+      /* already gone */
+    }
+    let timer
+    await Promise.race([
+      exitedPromise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, graceMs)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
+    if (phase !== "exited") {
+      try {
+        chrome.kill("SIGKILL")
+      } catch {
+        /* already gone */
+      }
+      await Promise.race([
+        exitedPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 1000)
+          timer.unref?.()
+        }),
+      ]).finally(() => clearTimeout(timer))
+    }
+  }
 
   // Ready is the first answer on the pipe, not a fixed sleep.
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const version = await send("Browser.getVersion", {}, 2000)
-    if (version.result) break
-    if (exited || Date.now() > deadline) {
-      chrome.kill()
+    if (version.result) {
+      phase = "open"
+      break
+    }
+    if (phase === "exited" || Date.now() > deadline) {
+      await killAndWait()
       throw new Error("Chrome did not answer on the debugging pipe")
     }
     await sleep(300)
   }
 
   async function close() {
-    if (!exited) await send("Browser.close", {}, 5000)
-    for (let i = 0; i < 20 && !exited; i += 1) await sleep(250)
-    if (!exited) chrome.kill()
+    if (phase === "exited") return
+    phase = "closing"
+    await send("Browser.close", {}, 5000)
+    for (let i = 0; i < 20 && phase !== "exited"; i += 1) await sleep(250)
+    if (phase !== "exited") await killAndWait()
   }
 
   return { send, close, process: chrome }

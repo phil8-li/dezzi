@@ -402,7 +402,7 @@ export async function createStartScreen({
       record.state = "stopping"
       record.reason = reason
       // The scan kept from before the stop would still list the app as up.
-      lastScan = null
+      invalidateScan()
     } else if (event === "exit") {
       if (record.state === "gone") return false
       const asked = record.state === "stopping"
@@ -412,13 +412,14 @@ export async function createStartScreen({
       // Stopped (Stop, Archive, a replacement): a supervisor that had to
       // SIGKILL it left the dev server it started behind.
       if (asked) stopOrphanedDevServers(record.projectRoot, record.appPort)
-      lastScan = null
+      invalidateScan()
     } else {
       throw new Error(`No editor transition "${event}"`)
     }
     // Bounded: one sentence per editor ever ended would grow all session.
-    // Only ended ones: a stopping record dropped here would never see its exit.
-    const ended = [...records.values()].filter((other) => other.state === "gone")
+    // Only ended ones, and never `latest`: a stopping record dropped here would
+    // never see its exit, and dropping `latest` would lose GET /api/status's stop reason.
+    const ended = [...records.values()].filter((other) => other.state === "gone" && other.id !== latest)
     for (const old of ended.slice(0, Math.max(0, ended.length - MAX_ENDED))) records.delete(old.id)
     liveCountChanged()
     return true
@@ -548,6 +549,11 @@ export async function createStartScreen({
    */
   let lastScan = null
   let scanning = null
+  let scanGen = 0
+  function invalidateScan() {
+    scanGen += 1
+    lastScan = null
+  }
   function readRegistry() {
     try {
       return listEditors()
@@ -633,17 +639,18 @@ export async function createStartScreen({
     ) {
       return Promise.resolve(lastScan.apps)
     }
-    if (scanning && scanning.rememberedSig === rememberedSig) return scanning.promise
+    if (scanning && scanning.gen === scanGen && scanning.rememberedSig === rememberedSig) return scanning.promise
+    const gen = scanGen
     const scanPorts = [...new Set([...DEFAULT_SCAN_PORTS, ...extraPorts])]
     const promise = scan({ ports: scanPorts, discover: ownProcesses(editors), remembered })
       .then((apps) => {
-        lastScan = { at: Date.now(), ports: new Set(scanPorts), rememberedSig, apps }
+        if (gen === scanGen) lastScan = { at: Date.now(), ports: new Set(scanPorts), rememberedSig, apps }
         return apps
       })
       .finally(() => {
         if (scanning?.promise === promise) scanning = null
       })
-    scanning = { rememberedSig, promise }
+    scanning = { gen, rememberedSig, promise }
     return promise
   }
 
@@ -872,18 +879,12 @@ export async function createStartScreen({
     }
     child.stdout?.on("data", keepOutput)
     child.stderr?.on("data", keepOutput)
-    child.once("exit", (code, signal) => {
-      exited = { code, signal }
-      if (startedServers.get(key)?.child === child) startedServers.delete(key)
-    })
-    child.once("error", (error) => {
-      exited = { code: null, signal: null, message: error.message }
-      if (startedServers.get(key)?.child === child) startedServers.delete(key)
-    })
     let stopped = false
+    let unregisterExit = () => {}
     const stop = () => {
       if (stopped) return
       stopped = true
+      unregisterExit()
       try {
         if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM")
         else if (!exited) child.kill("SIGTERM")
@@ -891,7 +892,17 @@ export async function createStartScreen({
         /* already gone */
       }
     }
-    onExit(stop)
+    child.once("exit", (code, signal) => {
+      exited = { code, signal }
+      unregisterExit()
+      if (startedServers.get(key)?.child === child) startedServers.delete(key)
+    })
+    child.once("error", (error) => {
+      exited = { code: null, signal: null, message: error.message }
+      unregisterExit()
+      if (startedServers.get(key)?.child === child) startedServers.delete(key)
+    })
+    unregisterExit = onExit(stop)
     startedServers.set(key, { child, pgid: child.pid ?? null, port, command, stop })
     log(`[dezzi] starting server for ${name}: ${command}`)
 
@@ -911,11 +922,13 @@ export async function createStartScreen({
       }
       const hostUp = await loopbackHostFor(port, 350).catch(() => null)
       if (hostUp) {
-        lastScan = null
+        invalidateScan()
         finishJob(job, "done", { statusText: "Running", message: `Started ${name} on :${port}.` })
         return
       }
       if (Date.now() > deadline) {
+        stop()
+        if (startedServers.get(key)?.child === child) startedServers.delete(key)
         finishJob(job, "failed", {
           message: `${name} did not answer on :${port} within ${Math.round(STANDALONE_SERVER_WAIT_MS / 1000)}s.`,
         })
@@ -943,27 +956,48 @@ export async function createStartScreen({
       detached: process.platform !== "win32",
     })
     let out = ""
+    let done = false
+    let killTimer = null
     const keep = (chunk) => {
       out = `${out}${String(chunk)}`.slice(-400)
     }
     child.stdout?.on("data", keep)
     child.stderr?.on("data", keep)
-    const timer = setTimeout(() => {
+    const signalChild = (sig) => {
       try {
-        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM")
-        else child.kill("SIGTERM")
-      } catch {}
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, sig)
+        else child.kill(sig)
+      } catch {
+        /* already gone */
+      }
+    }
+    const unregisterExit = onExit(() => {
+      if (!done) signalChild("SIGKILL")
+    })
+    const cleanup = () => {
+      done = true
+      clearTimeout(timer)
+      clearTimeout(killTimer)
+      unregisterExit()
+    }
+    const timer = setTimeout(() => {
+      if (done) return
+      signalChild("SIGTERM")
+      killTimer = setTimeout(() => {
+        if (!done) signalChild("SIGKILL")
+      }, 2_000)
+      killTimer.unref?.()
       finishJob(job, "failed", { message: `Command timed out after ${Math.round(COMMAND_TIMEOUT_MS / 1000)}s.` })
     }, COMMAND_TIMEOUT_MS)
     timer.unref?.()
     child.once("error", (error) => {
-      clearTimeout(timer)
+      cleanup()
       finishJob(job, "failed", { message: `Command failed: ${error.message}` })
     })
     child.once("exit", (code, signal) => {
-      clearTimeout(timer)
+      cleanup()
       if (code === 0) {
-        lastScan = null
+        invalidateScan()
         finishJob(job, "done", { statusText: "Done", message: successMessage })
       } else {
         const line = out.trim().split(/\r?\n/).pop()
@@ -1085,6 +1119,9 @@ export async function createStartScreen({
     )
     if (sameApp) {
       sameApp.path = appPath || (remembered ?? sameApp.path)
+      // Refresh Map order so a reused early record is not pruned first when it exits.
+      records.delete(sameApp.id)
+      records.set(sameApp.id, sameApp)
       latest = sameApp.id
       return { ok: true, id: sameApp.id, existing: true, replaced: null, url: browserUrl(sameApp) }
     }
@@ -1182,6 +1219,23 @@ export async function createStartScreen({
     const listed = (await scanApps()).find((app) => app.port === appPort)
     const root = (await byPage) ?? listed?.projectRoot ?? (await projectRootForPort(appPort))
     return { appPort, listed, root }
+  }
+
+  function requireSameOriginIfPresent(req) {
+    const origin = req.headers?.origin
+    if (!origin) return
+    let parsed
+    try {
+      parsed = new URL(String(origin))
+    } catch {
+      throw badRequest("Cross-origin requests cannot run prototype commands.", 403)
+    }
+    const myPort = server.address()?.port
+    const hostOk = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
+    const portOk = myPort && Number(parsed.port || 80) === myPort
+    if (parsed.protocol !== "http:" || !hostOk || !portOk) {
+      throw badRequest("Cross-origin requests cannot run prototype commands.", 403)
+    }
   }
 
   // Read-only and stateless, all of them, except `/api/start` and `/api/stop`
@@ -1341,12 +1395,7 @@ export async function createStartScreen({
       const key = keyOf(await readJsonBody(req))
       const known = knownPrototype(key)
       if (!known) throw unknownKey()
-      const record = archivePrototype(key, known.listed && {
-        projectRoot: known.listed.projectRoot,
-        appPort: known.listed.port,
-        appUrl: known.listed.url,
-        packageName: known.listed.packageName,
-      })
+      const record = archivePrototype(key, knownMeta(known))
       if (!record) throw unknownKey()
       const name = givenAppName(deskNames(), record.projectRoot, record.appPort) ?? appName(record)
       const live = liveFor(key)
@@ -1361,7 +1410,7 @@ export async function createStartScreen({
         log(`[dezzi] archived ${name}`)
         stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort) || stoppedOrphan
         // A scan from before the stop would still list the server just stopped.
-        if (stoppedOrphan) lastScan = null
+        if (stoppedOrphan) invalidateScan()
       }
       /*
        * `running`: the app still answers on its port, kept up by an editor or
@@ -1422,6 +1471,7 @@ export async function createStartScreen({
      * the folder and populate them automatically.
      */
     "POST /api/prototypes/commands": async (req, res) => {
+      requireSameOriginIfPresent(req)
       const body = (await readJsonBody(req)) ?? {}
       const key = keyOf(body)
       const found = knownPrototype(key)
@@ -1487,6 +1537,7 @@ export async function createStartScreen({
      * back to the connected local AI harness when available.
      */
     "POST /api/prototypes/action": async (req, res) => {
+      requireSameOriginIfPresent(req)
       const body = (await readJsonBody(req)) ?? {}
       const key = keyOf(body)
       const action = typeof body.action === "string" ? body.action : ""
@@ -1521,7 +1572,7 @@ export async function createStartScreen({
       if (action === "startServer") {
         const up = await loopbackHostFor(info.port, 350).catch(() => null)
         if (up) {
-          lastScan = null
+          invalidateScan()
           sendJson(res, 200, { ok: true, alreadyRunning: true, key, port: info.port, name: info.name })
           return
         }
@@ -1597,7 +1648,7 @@ export async function createStartScreen({
         } else {
           log(`[dezzi] archived ${info.name}`)
           stoppedOrphan = stopOrphanedDevServers(record.projectRoot, record.appPort) || stoppedOrphan
-          if (stoppedOrphan) lastScan = null
+          if (stoppedOrphan) invalidateScan()
         }
         const dezziOnly = body.mode === "dezzi"
         if (!dezziOnly && info.commands.archiveBranch) {
@@ -1647,7 +1698,7 @@ export async function createStartScreen({
             policy: "all",
             onDone: (snap) => {
               if (snap.state === "done") {
-                lastScan = null
+                invalidateScan()
                 finishJob(job, "done", {
                   statusText: "Archived",
                   message: snap.lastMessage || `Archived branch for ${info.name} with ${snap.agentName}.`,

@@ -24,9 +24,10 @@
  */
 
 import { execFileSync } from "node:child_process"
-import http from "node:http"
+import fs from "node:fs"
 
 import { resumeFile as defaultResumeFile, saveResume } from "../../runtime/updater.mjs"
+import { callJson } from "./editor-start.mjs"
 
 export function runCommand(cmd, argv, { allowFail = false } = {}) {
   try {
@@ -37,23 +38,10 @@ export function runCommand(cmd, argv, { allowFail = false } = {}) {
   }
 }
 
-/** The desk's /api/health, or null when nothing answers at `deskApi` (".../" with the slash). */
-export function deskHealth(deskApi, timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    const req = http.get(`${deskApi}api/health`, { timeout: timeoutMs }, (res) => {
-      let body = ""
-      res.on("data", (c) => (body += c))
-      res.on("end", () => {
-        try {
-          resolve(JSON.parse(body))
-        } catch {
-          resolve(null)
-        }
-      })
-    })
-    req.on("timeout", () => req.destroy())
-    req.on("error", () => resolve(null))
-  })
+/** The desk's /api/health, or null when nothing answers 2xx JSON at `deskApi` (".../" with the slash). */
+export async function deskHealth(deskApi, timeoutMs = 1500) {
+  const res = await callJson(`${deskApi}api/health`, { timeoutMs })
+  return res && res.status >= 200 && res.status < 300 ? res.body : null
 }
 
 /**
@@ -69,7 +57,9 @@ export function resumableEditors(health) {
     .map((row) => ({ url: row.appUrl, projectRoot: row.projectRoot, devScript: null }))
 }
 
-export function deskAgent({ domain, label, plistFile, deskApi, run = runCommand, resumeFile = defaultResumeFile(), log = () => {}, sleep = (s) => execFileSync("/bin/sleep", [String(s)]) }) {
+const defaultSleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+
+export function deskAgent({ domain, label, plistFile, deskApi, run = runCommand, resumeFile = defaultResumeFile(), log = () => {}, sleep = defaultSleep }) {
   const target = `${domain}/${label}`
 
   function state() {
@@ -92,35 +82,58 @@ export function deskAgent({ domain, label, plistFile, deskApi, run = runCommand,
     return editors.length
   }
 
-  function bootstrap() {
+  async function bootstrap() {
     // bootout is asynchronous; bootstrap fails with "Input/output error" if it races.
     for (let i = 0; i < 10; i += 1) {
       const result = run("/bin/launchctl", ["bootstrap", domain, plistFile], { allowFail: true })
       if (result.ok) return
       if (i === 9) throw new Error(`launchctl bootstrap failed: ${result.out.trim()}`)
-      sleep(0.5)
+      await sleep(0.5)
     }
   }
 
   /**
    * The one way the installer stops or restarts the desk. `save: false` only
    * where nothing will start the editors again (uninstall).
-   * Answers whether launchctl did what was asked.
+   * Answers whether launchctl did what was asked. Cleans up a newly written
+   * `resume.json` if the restart fails so no stale resume file is left on disk.
    */
   async function restartAgent({ action, save = true }) {
-    if (save) await saveEditors()
-    if (action === "stop") return run("/bin/launchctl", ["bootout", target], { allowFail: true }).ok
-    if (action === "reload") {
-      run("/bin/launchctl", ["bootout", target], { allowFail: true })
-      bootstrap()
-      return true
+    const savedCount = save ? await saveEditors() : 0
+    const rollbackResume = () => {
+      if (savedCount > 0) {
+        try {
+          fs.rmSync(resumeFile, { force: true })
+        } catch {
+          /* best effort */
+        }
+      }
     }
-    if (action === "restart") {
-      if (state().loaded) run("/bin/launchctl", ["kickstart", "-k", target])
-      else run("/bin/launchctl", ["bootstrap", domain, plistFile])
-      return true
+    try {
+      if (action === "stop") {
+        const ok = run("/bin/launchctl", ["bootout", target], { allowFail: true }).ok
+        if (!ok) rollbackResume()
+        return ok
+      }
+      if (action === "reload") {
+        run("/bin/launchctl", ["bootout", target], { allowFail: true })
+        await bootstrap()
+        return true
+      }
+      if (action === "restart") {
+        if (state().loaded) {
+          const kicked = run("/bin/launchctl", ["kickstart", "-k", target], { allowFail: true })
+          if (!kicked.ok) await bootstrap()
+        } else {
+          await bootstrap()
+        }
+        return true
+      }
+      throw new Error(`Unknown agent action: ${action}`)
+    } catch (error) {
+      rollbackResume()
+      throw error
     }
-    throw new Error(`Unknown agent action: ${action}`)
   }
 
   return { state, restartAgent }

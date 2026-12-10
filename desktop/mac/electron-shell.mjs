@@ -21,6 +21,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
+import { writeFileAtomic } from "../../runtime/state-dir.mjs"
 import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
 import { readAccent } from "../../runtime/appearance.mjs"
 import { DESK_LIGHT, offlinePage } from "./shell-page.mjs"
@@ -39,24 +40,89 @@ const DARK_GROUND = "#1a1a1a"
 // The strip height the page falls back to (shell-page.mjs, --strip-h).
 const STRIP_HEIGHT = 38
 export const UA_TOKEN = "DezziMac"
-export const ALLOWED_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write", "fullscreen", "pointerLock"])
+const ALLOWED_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write", "fullscreen", "pointerLock"])
+const WINDOW_ID = /^(main|w[a-z0-9]{1,24})$/
+const MAX_SAVED_BOUNDS = 32
+const DESK_PROBE_TIMEOUT_MS = 2500
 
 const defaultRun = (cmd, argv) =>
   new Promise((resolve) => execFile(cmd, argv, (error) => resolve({ code: error ? (error.code ?? 1) : 0 })))
 
-async function deskAnswers(fetchImpl, deskUrl) {
+async function deskAnswers(fetchImpl, deskUrl, timeoutMs = DESK_PROBE_TIMEOUT_MS) {
+  const controller = new AbortController()
+  let timer = null
+  const timedOut = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(false)
+    }, Math.max(1, timeoutMs))
+    timer.unref?.()
+  })
+  let probe
   try {
-    const res = await fetchImpl(`${deskUrl}/api/health`, { cache: "no-store" })
-    return Boolean(res?.ok)
+    probe = Promise.resolve(fetchImpl(`${deskUrl}/api/health`, { cache: "no-store", signal: controller.signal }))
+      .then((res) => Boolean(res?.ok))
+      .catch(() => false)
   } catch {
+    clearTimeout(timer)
     return false
   }
+  try {
+    return await Promise.race([probe, timedOut])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Pure context-menu template builder: builds spelling and edit sections
+ * independently and joins non-empty sections with `{ type: "separator" }` so
+ * leading/trailing/duplicate separators are unrepresentable.
+ */
+export function buildContextMenuTemplate(params = {}, { replaceMisspelling, addWordToDictionary } = {}) {
+  const editable = Boolean(params?.isEditable)
+  const misspelled = typeof params?.misspelledWord === "string" ? params.misspelledWord : ""
+  const selected = typeof params?.selectionText === "string" ? params.selectionText.trim() : ""
+  if (!editable && !misspelled && !selected) return []
+
+  const sections = []
+  if (misspelled) {
+    const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions : []
+    const spelling = suggestions.length
+      ? suggestions.map((word) => ({ label: word, click: () => replaceMisspelling?.(word) }))
+      : [{ label: "No Guesses Found", enabled: false }]
+    sections.push(spelling)
+    sections.push([{ label: "Add to Dictionary", click: () => addWordToDictionary?.(misspelled) }])
+  }
+
+  const flags = params?.editFlags ?? {}
+  if (editable) {
+    sections.push([
+      { role: "undo", enabled: flags.canUndo !== false },
+      { role: "redo", enabled: flags.canRedo !== false },
+    ])
+    sections.push([
+      { role: "cut", enabled: flags.canCut !== false },
+      { role: "copy", enabled: flags.canCopy !== false },
+      { role: "paste", enabled: flags.canPaste !== false },
+      { role: "selectAll", enabled: flags.canSelectAll !== false },
+    ])
+  } else if (selected) {
+    sections.push([{ role: "copy", enabled: flags.canCopy !== false }])
+  }
+
+  const items = []
+  for (let i = 0; i < sections.length; i += 1) {
+    if (i > 0) items.push({ type: "separator" })
+    items.push(...sections[i])
+  }
+  return items
 }
 
 const windowArg = (argv) => argv.find((arg) => typeof arg === "string" && arg.startsWith("--window="))?.slice("--window=".length) ?? null
 
 export function startShell(electron, options = {}) {
-  const { app, BrowserWindow, Menu, shell, session, nativeTheme } = electron
+  const { app, BrowserWindow, Menu, shell, session, nativeTheme, screen } = electron
   const {
     deskUrl: rawDeskUrl,
     home = os.homedir(),
@@ -70,6 +136,7 @@ export function startShell(electron, options = {}) {
     upWaitMs = 20000,
     upStepMs = 500,
     retryMs = 3000,
+    probeTimeoutMs = DESK_PROBE_TIMEOUT_MS,
   } = options
   const deskUrl = String(rawDeskUrl).replace(/\/+$/, "")
   const deskPort = new URL(deskUrl).port || "80"
@@ -116,28 +183,69 @@ export function startShell(electron, options = {}) {
   }
   const windowIdOf = (value) => {
     try {
-      return new URL(value).searchParams.get("window") || "main"
+      const candidate = new URL(value).searchParams.get("window")
+      return candidate && WINDOW_ID.test(candidate) ? candidate : "main"
     } catch {
       return "main"
     }
   }
 
-  // ---- Bounds, by window id (?window=), in one file in userData ----
-  // Each window's id is the one it was opened with, then the one its page
-  // names on a desk URL (it gives a new window an id with replaceState). Not
-  // read from its URL, which is "" before the first load and data: offline.
+  // ---- Bounds, by window id (?window=), in one null-prototype 0600 file in userData ----
   const ids = new WeakMap()
-  const idOf = (win) => ids.get(win) ?? "main"
+  const idOf = (win) => {
+    const id = ids.get(win)
+    return id && WINDOW_ID.test(id) ? id : "main"
+  }
+  const cleanBounds = (raw) => {
+    if (!raw || typeof raw !== "object") return null
+    const { x, y, width, height } = raw
+    if (![x, y, width, height].every((n) => typeof n === "number" && Number.isFinite(n))) return null
+    if (width < 200 || height < 200) return null
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
+  }
+  const clampToDisplays = (rect) => {
+    const displays = screen?.getAllDisplays?.()
+    if (!Array.isArray(displays) || displays.length === 0) return rect
+    const visible = displays.some((d) => {
+      const wa = d?.workArea
+      if (!wa) return false
+      const overlapX = Math.min(rect.x + rect.width, wa.x + wa.width) - Math.max(rect.x, wa.x)
+      const overlapY = Math.min(rect.y + rect.height, wa.y + wa.height) - Math.max(rect.y, wa.y)
+      return overlapX >= 64 && overlapY >= 64
+    })
+    if (visible) return rect
+    const wa = (screen.getPrimaryDisplay?.() ?? displays[0])?.workArea
+    if (!wa) return rect
+    const width = Math.min(rect.width, wa.width)
+    const height = Math.min(rect.height, wa.height)
+    const x = Math.max(wa.x, Math.min(rect.x, wa.x + wa.width - width))
+    const y = Math.max(wa.y, Math.min(rect.y, wa.y + wa.height - height))
+    return { x, y, width, height }
+  }
   const boundsFile = path.join(userData, "window-bounds.json")
-  let bounds = {}
+  const bounds = Object.create(null)
   try {
-    bounds = JSON.parse(fs.readFileSync(boundsFile, "utf8")) || {}
+    const parsed = JSON.parse(fs.readFileSync(boundsFile, "utf8"))
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [key, val] of Object.entries(parsed)) {
+        if (!WINDOW_ID.test(key)) continue
+        const clean = cleanBounds(val)
+        if (clean) bounds[key] = clean
+      }
+    }
   } catch {}
   function keepBounds(win) {
     try {
-      bounds[idOf(win)] = win.getBounds()
-      fs.mkdirSync(userData, { recursive: true })
-      fs.writeFileSync(boundsFile, JSON.stringify(bounds))
+      const id = idOf(win)
+      const clean = cleanBounds(win.getBounds())
+      if (!clean) return
+      delete bounds[id]
+      bounds[id] = clean
+      const keys = Object.keys(bounds).filter((k) => k !== "main")
+      while (Object.keys(bounds).length > MAX_SAVED_BOUNDS && keys.length > 0) {
+        delete bounds[keys.shift()]
+      }
+      writeFileAtomic(boundsFile, JSON.stringify(bounds), { mode: 0o600 })
     } catch {}
   }
   // A saved place for this id, unless a window with that id is up: File ›
@@ -145,7 +253,8 @@ export function startShell(electron, options = {}) {
   const savedBounds = (url, except = null) => {
     const id = windowIdOf(url)
     const open = BrowserWindow.getAllWindows().filter((w) => w !== except).map(idOf)
-    return bounds[id] && !open.includes(id) ? bounds[id] : {}
+    const entry = Object.prototype.hasOwnProperty.call(bounds, id) ? bounds[id] : null
+    return entry && !open.includes(id) ? clampToDisplays(entry) : {}
   }
 
   const ground = () => (nativeTheme?.shouldUseDarkColors === false ? DESK_LIGHT.ground : DARK_GROUND)
@@ -167,6 +276,7 @@ export function startShell(electron, options = {}) {
     win.on("focus", () => (lastUsed = win))
     win.on("close", () => keepBounds(win))
     win.on("closed", () => {
+      forgetOffline(win)
       if (lastUsed === win) lastUsed = null
     })
     contents.setWindowOpenHandler((details) => {
@@ -174,7 +284,7 @@ export function startShell(electron, options = {}) {
       // passes, and a tab pulled out of the strip names its window's place
       // and size (left, top, width, height), which must hold.
       if (isDeskUrl(details.url)) return { action: "allow", overrideBrowserWindowOptions: titleBar() }
-      if (isWeb(details.url)) shell.openExternal(details.url)
+      if (isWeb(details.url)) Promise.resolve(shell.openExternal(details.url)).catch(() => {})
       return { action: "deny" }
     })
     contents.on("did-create-window", (child, details = {}) => {
@@ -204,7 +314,7 @@ export function startShell(electron, options = {}) {
       }
       if (isDeskUrl(url)) return
       event.preventDefault()
-      if (isWeb(url)) shell.openExternal(url)
+      if (isWeb(url)) Promise.resolve(shell.openExternal(url)).catch(() => {})
     })
     // The desk went away under the window.
     contents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
@@ -214,41 +324,10 @@ export function startShell(electron, options = {}) {
     // Native spelling suggestions and edit actions on right-click inside text
     // fields (including the note composer in framed editor tabs) and selected text.
     contents.on("context-menu", (_event, params = {}) => {
-      const editable = Boolean(params.isEditable)
-      const misspelled = typeof params.misspelledWord === "string" ? params.misspelledWord : ""
-      const selected = typeof params.selectionText === "string" ? params.selectionText.trim() : ""
-      if (!editable && !misspelled && !selected) return
-      const items = []
-      if (misspelled) {
-        const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions : []
-        if (suggestions.length) {
-          for (const word of suggestions) {
-            items.push({ label: word, click: () => contents.replaceMisspelling?.(word) })
-          }
-        } else {
-          items.push({ label: "No Guesses Found", enabled: false })
-        }
-        items.push({ type: "separator" })
-        items.push({
-          label: "Add to Dictionary",
-          click: () => contents.session?.addWordToSpellCheckerDictionary?.(misspelled),
-        })
-        items.push({ type: "separator" })
-      }
-      const flags = params.editFlags ?? {}
-      if (editable) {
-        items.push(
-          { role: "undo", enabled: flags.canUndo !== false },
-          { role: "redo", enabled: flags.canRedo !== false },
-          { type: "separator" },
-          { role: "cut", enabled: flags.canCut !== false },
-          { role: "copy", enabled: flags.canCopy !== false },
-          { role: "paste", enabled: flags.canPaste !== false },
-          { role: "selectAll", enabled: flags.canSelectAll !== false }
-        )
-      } else if (selected) {
-        items.push({ role: "copy", enabled: flags.canCopy !== false })
-      }
+      const items = buildContextMenuTemplate(params, {
+        replaceMisspelling: (word) => contents.replaceMisspelling?.(word),
+        addWordToDictionary: (word) => contents.session?.addWordToSpellCheckerDictionary?.(word),
+      })
       if (items.length) Menu.buildFromTemplate(items).popup?.({ window: win })
     })
   }
@@ -256,15 +335,19 @@ export function startShell(electron, options = {}) {
   // Windows showing the offline page: { url to load back, timer, asking }.
   //   offline --tick or Try again, desk answers--> the desk URL loads
   //   offline --tick or Try again while one ask is out--> nothing (one at a time)
-  //   offline --window closed--> forgotten at the next tick
+  //   offline --window closed--> forgotten immediately
   const offline = new WeakMap()
 
   async function askDesk(win) {
     const state = offline.get(win)
     if (!state || state.asking) return
     state.asking = true
-    const up = await deskAnswers(fetchImpl, deskUrl)
-    state.asking = false
+    let up = false
+    try {
+      up = await deskAnswers(fetchImpl, deskUrl, probeTimeoutMs)
+    } finally {
+      state.asking = false
+    }
     if (win.isDestroyed?.()) return forgetOffline(win)
     if (!up || offline.get(win) !== state) return
     forgetOffline(win)
@@ -372,11 +455,11 @@ export function startShell(electron, options = {}) {
   }
 
   async function waitForDesk() {
-    if (await deskAnswers(fetchImpl, deskUrl)) return true
+    if (await deskAnswers(fetchImpl, deskUrl, probeTimeoutMs)) return true
     if (exists(deskPlistPath(home))) await run("/bin/launchctl", ["kickstart", `gui/${uid}/${DESK_LABEL}`])
     for (let waited = 0; waited < upWaitMs; waited += upStepMs) {
       await sleep(upStepMs)
-      if (await deskAnswers(fetchImpl, deskUrl)) return true
+      if (await deskAnswers(fetchImpl, deskUrl, probeTimeoutMs)) return true
     }
     return false
   }

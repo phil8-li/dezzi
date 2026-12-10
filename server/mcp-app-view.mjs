@@ -105,7 +105,10 @@ function dezziView(boot) {
   var SEND_TIMEOUT_MS = 60000
 
   var state = {
-    connected: false,
+    /** Host JSON-RPC lifecycle: "standalone" | "handshaking" | "connected" | "failed". */
+    hostConn: host ? "handshaking" : "standalone",
+    /** Current rendered surface: "awaiting-intent" | "blocked" | "unsupported" | "prompt" | "frame". */
+    surface: "awaiting-intent",
     hostInfo: null,
     can: { message: false, context: false, openLink: false, tools: false },
     context: {},
@@ -118,7 +121,10 @@ function dezziView(boot) {
     hasResult: false,
     /** The person pressed Open in a chat message. */
     opened: false,
-    /** The document in the frame: `{ origin, url, kind, key, attached, page, app }`. */
+    /**
+     * The document in the frame:
+     * `{ origin, url, kind, key, bridge: "idle" | "probing" | "open" | "refused", page, app }`.
+     */
     frame: null,
     /** The frame has been shown: from here a resize never takes the editor away. */
     live: false,
@@ -319,8 +325,9 @@ function dezziView(boot) {
   /* ---------- the one decision: what is on screen ---------- */
 
   function plan() {
-    if (!state.connected) return
+    if (state.hostConn !== "connected") return
     if (state.unsupported) {
+      state.surface = "unsupported"
       showBlock(
         "This agent can’t run the editor in a panel",
         "Its sandbox blocks the editor’s connection to Dezzi.",
@@ -329,6 +336,7 @@ function dezziView(boot) {
       return
     }
     if (state.blocked) {
+      state.surface = "blocked"
       showBlock(
         "Reopen this panel to load " + (state.blocked.app || "that app"),
         "It started after the panel opened. Close the panel, then open Dezzi again.",
@@ -337,7 +345,10 @@ function dezziView(boot) {
       return
     }
     // The call named an app and the answer is still out.
-    if (state.awaitingNamed) return
+    if (state.awaitingNamed) {
+      state.surface = "awaiting-intent"
+      return
+    }
 
     var editor = target()
     if (state.frame && state.live && state.shownSeq === state.intent.seq) {
@@ -345,7 +356,7 @@ function dezziView(boot) {
       // where the person took it: another page, or another app from the
       // editor's own menu. The one exception is a frame that never loaded,
       // pointed at a port the editor has since left.
-      var stale = !state.frame.attached && state.frame.kind === "editor" && editor && editor.origin !== state.frame.origin
+      var stale = state.frame.bridge !== "open" && state.frame.kind === "editor" && editor && editor.origin !== state.frame.origin
       if (!stale) {
         showFrame()
         applyIntent()
@@ -357,17 +368,21 @@ function dezziView(boot) {
     if (!editor) {
       var start = state.directory.startScreen
       if (state.intent.key) {
+        state.surface = "prompt"
         showBlock("That app isn’t open in Dezzi", "Open it in Dezzi, then open this panel again.", start ? chooseAction(start) : null)
       } else if (!start) {
+        state.surface = "prompt"
         showBlock("No app is open in Dezzi", "Start Dezzi on an app, then open this panel again.", null)
       } else if (wantFrame) {
         openFrame(start, "start", null)
       } else {
+        state.surface = "prompt"
         showBlock("Dezzi", "No app is open yet.", chooseAction(start))
       }
       return
     }
     if (!wantFrame) {
+      state.surface = "prompt"
       showBlock(editor.app || "Dezzi", addressOf(editor), { label: "Open editor", run: openHere })
       return
     }
@@ -449,7 +464,7 @@ function dezziView(boot) {
    * the frame itself ignores this, so it is sent either way.
    */
   function reportSize() {
-    if (!state.connected || state.context.displayMode === "fullscreen") return
+    if (state.hostConn !== "connected" || state.context.displayMode === "fullscreen") return
     var dims = state.context.containerDimensions
     if (dims && typeof dims.height === "number") return
     var height = frame.hidden
@@ -494,6 +509,7 @@ function dezziView(boot) {
     block.hidden = true
     frame.hidden = false
     state.live = true
+    state.surface = "frame"
     root.setAttribute("data-view", "frame")
     reportSize()
   }
@@ -506,14 +522,23 @@ function dezziView(boot) {
       showFrame()
       return
     }
+    clearInterval(helloTimer)
     var page = kind === "editor" ? state.intent.page || (editor && editor.page) || "" : ""
     var address = page && page.charAt(0) === "/" ? origin + page : url
-    state.frame = { origin: origin, url: address, kind: kind, key: editor ? editor.key : null, app: editor ? editor.app : null, attached: false, page: null }
+    state.frame = {
+      origin: origin,
+      url: address,
+      kind: kind,
+      key: editor ? editor.key : null,
+      app: editor ? editor.app : null,
+      bridge: kind === "editor" ? "probing" : "idle",
+      page: null,
+    }
     // The first page is already the one asked for, so the call owes no move.
     state.navigatedSeq = state.intent.seq
     frame.src = address
     showFrame()
-    helloUntilAttached()
+    if (kind === "editor") helloUntilAttached()
   }
 
   /**
@@ -522,17 +547,21 @@ function dezziView(boot) {
    */
   function helloUntilAttached() {
     clearInterval(helloTimer)
+    if (!state.frame || state.frame.kind !== "editor") return
     var tries = 0
     helloTimer = setInterval(function () {
       tries += 1
-      if (!state.frame || state.frame.attached || state.frame.refused || tries > HELLO_TRIES) clearInterval(helloTimer)
-      else hello()
+      if (!state.frame || state.frame.kind !== "editor" || state.frame.bridge === "open" || state.frame.bridge === "refused" || tries > HELLO_TRIES) {
+        clearInterval(helloTimer)
+      } else {
+        hello()
+      }
     }, HELLO_EVERY_MS)
   }
 
   function hello() {
     var current = state.frame
-    if (!current || !boot.ticket || !frame.contentWindow) return
+    if (!current || current.kind !== "editor" || current.bridge === "refused" || !boot.ticket || !frame.contentWindow) return
     try {
       frame.contentWindow.postMessage(
         {
@@ -556,7 +585,7 @@ function dezziView(boot) {
   frame.addEventListener("load", hello)
 
   function toEditor(message) {
-    if (!state.frame || !state.frame.attached || !frame.contentWindow) return false
+    if (!state.frame || state.frame.bridge !== "open" || !frame.contentWindow) return false
     try {
       frame.contentWindow.postMessage(message, state.frame.origin)
       return true
@@ -581,10 +610,10 @@ function dezziView(boot) {
       // A new document: the first load, a reload, or the editor's own switch
       // to another app, which lands on another port.
       if (!state.frame || state.frame.origin !== event.origin) {
-        state.frame = { origin: event.origin, url: event.origin, kind: "editor", key: null, app: null, attached: false, page: null }
+        state.frame = { origin: event.origin, url: event.origin, kind: "editor", key: null, app: null, bridge: "probing", page: null }
       } else {
-        state.frame.attached = false
-        state.frame.refused = false
+        state.frame.kind = "editor"
+        state.frame.bridge = "probing"
       }
       root.setAttribute("data-bridge", "waiting")
       hello()
@@ -594,7 +623,7 @@ function dezziView(boot) {
     if (!state.frame || state.frame.origin !== event.origin) return
     if (data.type === M.ready) {
       root.setAttribute("data-bridge", "open")
-      state.frame.attached = true
+      state.frame.bridge = "open"
       state.frame.kind = "editor"
       // After the editor's own switch to another app the frame's key is not
       // known; the directory names every editor by its origin.
@@ -606,7 +635,8 @@ function dezziView(boot) {
       applyIntent()
     } else if (data.type === M.refused) {
       root.setAttribute("data-bridge", "refused")
-      state.frame.refused = true
+      state.frame.bridge = "refused"
+      clearInterval(helloTimer)
     } else if (data.type === M.unsupported) {
       state.unsupported = typeof data.reason === "string" ? data.reason : "sandbox"
       plan()
@@ -621,7 +651,7 @@ function dezziView(boot) {
   function applyIntent() {
     var current = state.frame
     var intent = state.intent
-    if (!current || !current.attached || current.kind !== "editor" || intent.seq === state.appliedSeq) return
+    if (!current || current.bridge !== "open" || current.kind !== "editor" || intent.seq === state.appliedSeq) return
     if (intent.key && current.key && intent.key !== current.key) return
     if (intent.page && current.page !== intent.page && state.navigatedSeq !== intent.seq) {
       // The editor reloads on this page and says hello again; the selection
@@ -637,6 +667,7 @@ function dezziView(boot) {
   /* ---------- the editor's requests, carried to the host ---------- */
 
   function answerSend(id, answer) {
+    delete state.sends[id]
     answer.type = M.sendResult
     answer.id = id
     toEditor(answer)
@@ -727,7 +758,7 @@ function dezziView(boot) {
   })
 
   window.addEventListener("resize", function () {
-    if (state.connected && frame.hidden && !state.unsupported && !state.blocked) plan()
+    if (state.hostConn === "connected" && frame.hidden && !state.unsupported && !state.blocked) plan()
   })
 
   /* ---------- start ---------- */
@@ -746,14 +777,18 @@ function dezziView(boot) {
   var handshakeTimers = []
 
   function connect() {
+    handshakeTimers.forEach(clearTimeout)
+    handshakeTimers = []
     blockRun = null
     actionEl.hidden = true
     if (!host) {
+      state.hostConn = "standalone"
       block.hidden = false
       titleEl.textContent = "Dezzi"
       bodyEl.textContent = "This page is the Dezzi panel. Open it from a coding agent that shows MCP apps."
       return
     }
+    state.hostConn = "handshaking"
     block.hidden = true
     var done = false
     var stop = function () {
@@ -764,6 +799,7 @@ function dezziView(boot) {
     var fail = function () {
       if (done) return
       stop()
+      state.hostConn = "failed"
       frame.hidden = true
       block.hidden = false
       titleEl.textContent = "Dezzi couldn’t connect to this agent"
@@ -796,7 +832,7 @@ function dezziView(boot) {
             tools: Boolean(caps.serverTools),
           }
           mergeContext(result.hostContext)
-          state.connected = true
+          state.hostConn = "connected"
           notify("ui/notifications/initialized")
           plan()
           // A view opened without a call, or whose stored result is older than

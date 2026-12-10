@@ -119,9 +119,10 @@ import os from "node:os"
 import path from "node:path"
 
 import { safeSessionUrl } from "./acp-client.mjs"
-import { FINAL_STATES, PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap, createAgentRuns, listAgents } from "./agent-runs.mjs"
+import { FINAL_STATES, PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap, createAgentRuns, isAutoMode, listAgents } from "./agent-runs.mjs"
 import { KNOWN_AGENTS } from "./agent-catalog.mjs"
 import { connectionRows, connectionsFile as defaultConnectionsFile, readAgentPreferences, readConnections, setConnected } from "./agent-connections.mjs"
+import { isLoopbackHost } from "./chooser-url.mjs"
 import { PRIVATE_FILE_MODE, makePrivateDir, writeFileAtomic } from "./state-dir.mjs"
 import { nativeRoot } from "./run-checkpoint.mjs"
 import { changeStateView } from "../server/handoff.mjs"
@@ -129,7 +130,7 @@ import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/
 
 export const RUN_MCP_SERVER = "dezzi-run"
 /** R10: a brief larger than this is cut before it reaches the agent. */
-export const MAX_RUN_BRIEF_BYTES = 200 * 1024
+const MAX_RUN_BRIEF_BYTES = 200 * 1024
 
 const MESSAGE_LIMIT = 300
 const ACTIVITY_LIMIT = 120
@@ -152,18 +153,15 @@ const CLOSING_CHECK = "Dezzi is closing, so the agent was not checked."
 const CLOSING_CHANGE = "Dezzi is closing, so nothing was changed."
 const VERSION_LIMIT = 80
 const OPTIONS_TTL_MS = 24 * 60 * 60 * 1000
-const AUTO_MODE_RE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
 const EFFORT_ID_RE = /^(thought_level|effort|reasoning_effort|thinking|variant|__variant)$/i
 const PROJECT_ID_RE = /^proj_[0-9a-f]{12}$/
 const MAX_PROJECTS = 30
 const MAX_CACHED_PROJECTS = 60
-const OPENCODE_DEFAULT_URL = "http://127.0.0.1:4096"
 const OPENCODE_SESSION_TIMEOUT_MS = 800
 const OPENCODE_PROJECTS_TIMEOUT_MS = 3_000
 const OPENCODE_PROJECTS_TTL_MS = 60_000
 const OPENCODE_MISS_TTL_MS = 15_000
 const GIT_TIMEOUT_MS = 1_000
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 const SEPARATE_STORE_AGENTS = new Set(["claude", "codex", "cursor", "gemini", "agy"])
 const PUBLIC_SESSION_TEMPLATES = Object.freeze({
   codex: "codex://threads/{sessionId}",
@@ -397,13 +395,12 @@ export function plainText(markdown) {
 }
 
 /** Opaque stable id for a discovered project folder, so raw paths never cross to the browser. */
-export function projectOpaqueId(realPath) {
+function projectOpaqueId(realPath) {
   return `proj_${crypto.createHash("sha256").update(realPath).digest("hex").slice(0, 12)}`
 }
 
-/** Expands a generic session URL template (`{sessionId}`, `{cwd}`, `{cwdBase64}`) and validates safety. */
-export function expandSessionUrlTemplate(template, { sessionId, cwd }, { allowCustomSchemes = false } = {}) {
-  if (typeof template !== "string" || !template.trim() || typeof sessionId !== "string" || !sessionId) return null
+function expandSessionUrlTemplate(template, { sessionId, cwd }, { allowCustomSchemes = false } = {}) {
+  if (typeof template !== "string" || !template.trim() || !sessionId) return null
   const dir = typeof cwd === "string" ? cwd : ""
   const expanded = template
     .trim()
@@ -417,7 +414,7 @@ function loopbackHttpBase(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null
   try {
     const parsed = new URL(raw.trim())
-    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !isLoopbackHost(parsed.hostname)) return null
     return `${parsed.protocol}//${parsed.host}`
   } catch {
     return null
@@ -582,7 +579,7 @@ async function readGitWorkspaces(root) {
 }
 
 /** Reads project folder paths from Claude Code's standard `.claude.json` file. */
-export function readClaudeProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
+function readClaudeProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
   const candidates = []
   if (typeof env.CLAUDE_CONFIG_DIR === "string" && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) {
     candidates.push(path.join(env.CLAUDE_CONFIG_DIR, ".claude.json"))
@@ -603,7 +600,7 @@ export function readClaudeProjects(env = process.env, home = os.homedir(), { all
 }
 
 /** Reads project folder paths from Codex's standard `config.toml` `[projects."..."]` sections. */
-export function readCodexProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
+function readCodexProjects(env = process.env, home = os.homedir(), { allowTemp = false } = {}) {
   const base = typeof env.CODEX_HOME === "string" && path.isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : home ? path.join(home, ".codex") : null
   if (!base) return []
   try {
@@ -673,7 +670,7 @@ export function formatUiConfigOptions(rawOptions) {
     }
     if (!Array.isArray(opt.options) || opt.options.length === 0) continue
     const isMode = opt.category === "mode" || opt.id === "mode"
-    let choices = isMode ? opt.options.filter((choice) => !AUTO_MODE_RE.test(choice.value) && !AUTO_MODE_RE.test(choice.name)) : opt.options
+    let choices = isMode ? opt.options.filter((choice) => !isAutoMode({ id: choice.value, name: choice.name })) : opt.options
     let currentValue = opt.currentValue
 
     const isModel = opt.category === "model" || opt.id === "model"
@@ -763,18 +760,17 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   let registryPromise = null
   let closed = false
   /**
-   * changeId → { runId, root, roots, settled, ask: { request, brief },
-   *              chain: [runId, …] oldest first, asking: { runId, question } | null,
+   * changeId → { phase: "running" | "asking" | "undoing" | "settled",
+   *              runId, root, roots, ask: { request, brief, appDir },
+   *              chain: [runId, …] oldest first, question: string | null,
    *              exchanges: [{ question, answer }, …] }
    */
   const byChange = new Map()
   /** runId → changeId */
   const byRun = new Map()
-  /** runId → { id, root, roots, view, onDone } for start-screen chore runs (not tied to a Changes row). */
+  /** runId → { id, root, roots, view, settled, onDone } for start-screen chore runs (not tied to a Changes row). */
   const choreRuns = new Map()
   const MAX_CHORE_RUNS = 40
-  /** runId → { mark, calls }: where the agent's last message starts in `text`. */
-  const marks = new Map()
   /** agentId → the version its last passed check read from `initialize`, in this process. */
   const versions = new Map()
   const recordFile = () => connectionsFile ?? defaultConnectionsFile()
@@ -1235,43 +1231,43 @@ export function createAgentService({ queue, endpoint = () => null, env = process
 
   function ensureRegistry() {
     if (registry) return Promise.resolve(registry)
-    registryPromise ??= agentEnvironment(env, { extraDirs, askShell }).then((agentEnv) => {
-      if (closed) throw new Error("The agent service is closed.")
-      registry = createAgentRuns({
-        ...runOptions,
-        agents,
-        env: agentEnv,
-        extraDirs: [],
-        resolveSessionUrl,
-        onConfigOptions: (agentId, configOptions) => saveAgentOptions(agentId, configOptions),
+    registryPromise ??= agentEnvironment(env, { extraDirs, askShell })
+      .then((agentEnv) => {
+        if (closed) throw new Error("The agent service is closed.")
+        registry = createAgentRuns({
+          ...runOptions,
+          agents,
+          env: agentEnv,
+          extraDirs: [],
+          resolveSessionUrl,
+          onConfigOptions: (agentId, configOptions) => saveAgentOptions(agentId, configOptions),
+        })
+        registry.subscribe(onRun)
+        return registry
       })
-      registry.subscribe(onRun)
-      return registry
-    })
+      .catch((error) => {
+        registryPromise = null
+        throw error
+      })
     return registryPromise
+  }
+
+  function finishChore(chore) {
+    if (!chore || chore.settled) return
+    chore.settled = true
+    try {
+      chore.onDone?.(choreSnapshot(chore))
+    } catch (error) {
+      log(`[dezzi] chore completion handler failed (${chore.id}): ${error?.message ?? error}`)
+    }
   }
 
   function onRun(view) {
     try {
-      const mark = marks.get(view.id) ?? { mark: 0, calls: 0 }
-      // A new tool call starts a new message: what the agent says after its
-      // last call is its last message.
-      if (view.toolCalls.length !== mark.calls) {
-        mark.calls = view.toolCalls.length
-        mark.mark = view.text.length
-      }
-      marks.set(view.id, mark)
       const chore = choreRuns.get(view.id)
       if (chore) {
         chore.view = view
-        if (FINAL_STATES.includes(view.state) && !chore.settled) {
-          chore.settled = true
-          try {
-            chore.onDone?.(choreSnapshot(chore))
-          } catch (error) {
-            log(`[dezzi] chore completion handler failed (${view.id}): ${error?.message ?? error}`)
-          }
-        }
+        if (FINAL_STATES.includes(view.state)) finishChore(chore)
       }
       if (FINAL_STATES.includes(view.state)) {
         settle(view)
@@ -1327,21 +1323,22 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     for (const [runId, changeId] of byRun) {
       if (registry.get(runId)) continue
       byRun.delete(runId)
-      marks.delete(runId)
       const owned = byChange.get(changeId)
       if (owned?.runId !== runId) continue
-      if (owned.asking && queue.get(changeId)?.status === "taken") {
+      if (owned.phase === "asking" && queue.get(changeId)?.status === "taken") {
         queue.resolve(changeId, { resolution: "rejected", summary: "Not answered: the run that asked is too old to go on." })
       }
       byChange.delete(changeId)
     }
-    for (const runId of marks.keys()) if (!byRun.has(runId) && !registry.get(runId)) marks.delete(runId)
+    const finishedChores = [...choreRuns.values()].filter((item) => item.settled && !registry.get(item.id))
+    for (const old of finishedChores.slice(0, Math.max(0, finishedChores.length - MAX_CHORE_RUNS))) {
+      choreRuns.delete(old.id)
+    }
   }
 
   function lastMessage(view) {
-    const mark = marks.get(view.id)?.mark ?? 0
-    const tail = plainText(view.text.slice(mark))
-    return tail || plainText(view.text)
+    const tail = plainText(view.lastWords ?? "")
+    return tail || plainText(view.text ?? "")
   }
 
   function settle(view) {
@@ -1350,22 +1347,29 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     // A change keeps the last view of each of its runs, so its chain still
     // shows and undoes once the registry lets an older run go.
     if (owned?.chain?.includes(view.id)) owned.views.set(view.id, view)
-    if (!owned || owned.settled) return
-    owned.settled = true
+    if (!owned || owned.phase !== "running" || owned.runId !== view.id) return
     const entry = queue.get(changeId)
-    if (!entry) return
-    if (entry.status === "resolved" || entry.status === "rejected") return
+    if (!entry || entry.status === "resolved" || entry.status === "rejected") {
+      owned.phase = "settled"
+      owned.question = null
+      return
+    }
     if (view.state === "done" && !LIMIT_STOPS.has(view.stopReason)) {
       // An agent that ends on a question has not finished: the change waits.
       const question = questionAt(view, rootsOf(view))
       if (question) {
-        owned.asking = { runId: view.id, question }
+        owned.phase = "asking"
+        owned.question = question
         return
       }
+      owned.phase = "settled"
+      owned.question = null
       const said = lastMessage(view)
       queue.resolve(changeId, { resolution: "applied", summary: said ? said.slice(0, SUMMARY_LIMIT) : `${view.agentName} finished.` })
       return
     }
+    owned.phase = "settled"
+    owned.question = null
     queue.resolve(changeId, { resolution: "rejected", summary: view.message ?? (view.state === "stopped" ? "Stopped." : `${view.agentName} did not finish.`) })
   }
 
@@ -1514,9 +1518,9 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   function questionOf(view) {
     const changeId = byRun.get(view.id)
     const owned = changeId ? byChange.get(changeId) : null
-    if (!owned?.asking || owned.asking.runId !== view.id || owned.runId !== view.id) return null
+    if (!owned || owned.phase !== "asking" || !owned.question || owned.runId !== view.id) return null
     if (view.checkpoint?.status === "undone" || queue.get(changeId)?.status !== "taken") return null
-    return owned.asking.question
+    return owned.question
   }
 
   /** The change's runs, oldest first, from the registry or the change's own views; a run of no change is its own chain. */
@@ -1636,16 +1640,21 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     if (owned && owned.runId !== view.id) {
       return { ok: false, reason: "not-newest", message: "Undo the change's newest run; it puts back every run before it.", restored: [] }
     }
-    if (owned?.undoing) return { ok: false, reason: "busy", message: "These files are already going back.", restored: [] }
+    if (owned?.phase === "undoing") return { ok: false, reason: "busy", message: "These files are already going back.", restored: [] }
     const chain = chainOf(view)
     const single = chain.length === 1 && (owned?.chain?.length ?? 1) === 1
     const ids = chain.filter((one) => !(one.checkpoint?.status === "undone" || (one.checkpoint?.status === "ready" && (one.checkpoint.files ?? []).length === 0))).map((one) => one.id)
-    if (owned) owned.undoing = true
+    const priorPhase = owned?.phase ?? null
+    const priorQuestion = owned?.question ?? null
+    if (owned) owned.phase = "undoing"
     let result
     try {
       result = single ? await registry.undo(view.id, { partial, projectRoot }) : await registry.undoChain(ids, { partial, projectRoot })
     } finally {
-      if (owned) owned.undoing = false
+      if (owned && owned.phase === "undoing") {
+        owned.phase = priorPhase
+        owned.question = priorQuestion
+      }
     }
     // A run the registry no longer holds is marked in the change's own view.
     for (const id of result.undone ?? []) {
@@ -1658,8 +1667,9 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   function finishUndo(view, result) {
     const changeId = byRun.get(view.id)
     const owned = changeId ? byChange.get(changeId) : null
-    if (result.ok && owned?.asking?.runId === view.id) {
-      owned.asking = null
+    if (result.ok && owned?.phase === "asking" && owned.runId === view.id) {
+      owned.phase = "settled"
+      owned.question = null
       if (queue.get(changeId)?.status === "taken") queue.resolve(changeId, { resolution: "rejected", summary: "Undone." })
     }
     return result
@@ -1815,7 +1825,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         return { ok: false, message: `${name} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
       }
       const roots = [...new Set([root, path.resolve(projectRoot), workspaceRoot])].sort((a, b) => b.length - a.length)
-      byChange.set(entry.id, { runId, root, roots, settled: false, ask: { request: prompt, brief: cappedBrief }, chain: [runId], views: new Map(), asking: null, exchanges: [], undoing: false })
+      byChange.set(entry.id, { phase: "running", runId, root, roots, ask: { request: prompt, brief: cappedBrief, appDir }, chain: [runId], views: new Map(), question: null, exchanges: [] })
       byRun.set(runId, entry.id)
       // A run that turned final before it was in the maps (an agent that
       // vanished between the check and the start) is settled now.
@@ -1925,7 +1935,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       const changeId = byRun.get(runId)
       const owned = changeId ? byChange.get(changeId) : null
       const question = questionOf(view)
-      if (owned?.undoing) return { ok: false, message: "The files are going back, so the answer was not sent." }
+      if (owned?.phase === "undoing") return { ok: false, message: "The files are going back, so the answer was not sent." }
       if (!owned || !question) return { ok: false, message: `${view.agentName} has no question waiting for an answer.` }
       const answer = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : ""
       if (!answer) return { ok: false, status: 400, message: "Write an answer first." }
@@ -1938,7 +1948,12 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         }
       })()
       const exchanges = [...owned.exchanges, { question, answer }]
-      const ask = { request: owned.ask.request, brief: replyBrief({ brief: owned.ask.brief || owned.ask.request, exchanges, maxBytes: MAX_RUN_BRIEF_BYTES }), changeId }
+      const ask = {
+        request: owned.ask.request,
+        brief: replyBrief({ brief: owned.ask.brief || owned.ask.request, exchanges, maxBytes: MAX_RUN_BRIEF_BYTES }),
+        changeId,
+        appDir: owned.ask.appDir ?? null,
+      }
       let next
       try {
         next = registry.start({
@@ -1960,11 +1975,11 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         return { ok: false, message: `${view.agentName} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
       }
       // The change never left "taken"; the follow-up settles it as any run does.
+      owned.phase = "running"
+      owned.question = null
       owned.exchanges = exchanges
-      owned.asking = null
       owned.chain = [...owned.chain, next]
       owned.runId = next
-      owned.settled = false
       byRun.set(next, changeId)
       const now = registry.get(next)
       if (now && FINAL_STATES.includes(now.state)) settle(now)
@@ -2039,10 +2054,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       // Bound finished chore records.
       const finished = [...choreRuns.values()].filter((item) => item.settled)
       for (const old of finished.slice(0, Math.max(0, finished.length - MAX_CHORE_RUNS))) choreRuns.delete(old.id)
-      if (chore.view && FINAL_STATES.includes(chore.view.state) && !chore.settled) {
-        chore.settled = true
-        onDone?.(choreSnapshot(chore))
-      }
+      if (chore.view && FINAL_STATES.includes(chore.view.state)) finishChore(chore)
       return { ok: true, runId, agentId: chosen.id, agentName: chosen.name }
     },
 
@@ -2054,11 +2066,6 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         if (live) chore.view = live
       }
       return choreSnapshot(chore)
-    },
-
-    stopChore(runId) {
-      if (!registry || typeof runId !== "string" || !choreRuns.has(runId)) return false
-      return registry.stop(runId)
     },
 
     pids() {

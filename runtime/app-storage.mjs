@@ -54,7 +54,7 @@ function fileFor(key) {
 }
 
 /** A clean entry, or null for anything a page should not have sent. */
-export function normalizeEntry(raw) {
+function normalizeEntry(raw) {
   if (!raw || typeof raw !== "object") return null
   const { key, value, updatedAt } = raw
   if (typeof key !== "string" || !key.startsWith(KEY_PREFIX) || key.length > MAX_KEY_LENGTH) return null

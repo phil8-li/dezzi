@@ -53,18 +53,12 @@ import { parseCssLibrary } from "./library-css.mjs"
 import { glyphList, looksLikeDrawings, parseIconLibrary } from "./library-icons.mjs"
 import { figmaVariableLeaves, hasTokenLeaf, parseTokenLibrary, readableTokenCount } from "./library-tokens.mjs"
 
-export { slug, componentId } from "./library-common.mjs"
 export {
-  MIN_SINGLE_AXIS_TOKENS,
-  MIN_SYSTEM_TOKENS,
   describeCatalog,
   emptyCatalog,
-  filledGroups,
   isEmptyCatalog,
   libraryCounts,
-  totalTokens,
   worthAdopting,
-  worthOffering,
 } from "./library-catalog.mjs"
 
 /**

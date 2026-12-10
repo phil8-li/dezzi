@@ -38,6 +38,7 @@ import { isEditableSourcePath, resolveEditableSource } from "../config.mjs"
 import { PLUGINS, hostParse } from "./babel.mjs"
 import { collectFiles } from "./component-usage.mjs"
 import { createLimiter } from "./file-io.mjs"
+import { jsxName } from "./react-source.mjs"
 
 /** The walk is `component-usage.mjs`'s; the file cap is higher because a miss here costs an agent minutes. */
 const MAX_FILES = 4000
@@ -51,7 +52,7 @@ const MAX_FILE_BYTES = 1_000_000
  * seconds is far past a warm answer (milliseconds) and covers a first walk of
  * a few thousand files.
  */
-export const BUDGET_MS = 2000
+const BUDGET_MS = 2000
 const LISTING_TTL_MS = 5000
 const MAX_CANDIDATES = 3
 const MAX_TEXT_SOURCES = 3
@@ -133,14 +134,6 @@ export function normalizeQuery(raw) {
 /* -------------------------------------------------------------------------
  * Reading one file
  * ---------------------------------------------------------------------- */
-
-function jsxName(name) {
-  if (!name) return ""
-  if (name.type === "JSXIdentifier") return name.name
-  if (name.type === "JSXMemberExpression") return `${jsxName(name.object)}.${jsxName(name.property)}`
-  if (name.type === "JSXNamespacedName") return `${jsxName(name.namespace)}:${jsxName(name.name)}`
-  return ""
-}
 
 function attributeKey(name) {
   if (!name) return ""
@@ -632,7 +625,13 @@ export function createSourceLocator(config, options = {}) {
     return listing
   }
 
-  /** One file's entry, read when its stat changed. Never throws. */
+  /**
+   * File entry union:
+   *   { kind: "raw", file, mtimeMs, size, source }
+   *   | { kind: "parsed", file, mtimeMs, size, analysis }
+   *   | { kind: "invalid", file, mtimeMs, size }
+   * `source` is released as soon as the file parses (or fails to parse).
+   */
   async function load(file) {
     const stat = await fs.stat(file).catch(() => null)
     if (!stat || !stat.isFile() || stat.size > MAX_FILE_BYTES) return null
@@ -640,14 +639,15 @@ export function createSourceLocator(config, options = {}) {
     if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
       const source = await fs.readFile(file, "utf8").catch(() => null)
       if (source === null) return null
-      entry = { file, mtimeMs: stat.mtimeMs, size: stat.size, source, analysis: undefined }
+      entry = { kind: "raw", file, mtimeMs: stat.mtimeMs, size: stat.size, source }
       files.set(file, entry)
     }
     return entry
   }
 
   function analysisOf(entry) {
-    if (entry.analysis !== undefined) return entry.analysis
+    if (entry.kind === "parsed") return entry.analysis
+    if (entry.kind === "invalid") return null
     const extension = path.extname(entry.file).toLowerCase()
     const jsx = JSX_EXTENSIONS.has(extension)
     try {
@@ -657,12 +657,17 @@ export function createSourceLocator(config, options = {}) {
         errorRecovery: true,
         plugins: jsx ? PLUGINS : PLUGINS.filter((plugin) => plugin !== "jsx"),
       })
-      entry.analysis = analyze(ast, { jsx })
+      const analysis = analyze(ast, { jsx })
+      entry.kind = "parsed"
+      entry.analysis = analysis
+      entry.source = null
+      return analysis
     } catch {
       // A file mid-edit contributes nothing until it parses again.
-      entry.analysis = null
+      entry.kind = "invalid"
+      entry.source = null
+      return null
     }
-    return entry.analysis
   }
 
   const loadAll = (paths) => Promise.all(paths.map((file) => gate(() => load(file))))
@@ -724,12 +729,16 @@ export function createSourceLocator(config, options = {}) {
   })
 
   /** Where a text is written as a literal, for an edit to copy that lives in a constant or a prop. */
-  async function textSources(paths, text) {
+  async function textSources(paths, text, spent = () => {}) {
     if (!text || text.length < 2) return []
     const found = []
+    const needle = text.split(" ")[0]
     const entries = await loadAll(paths)
+    spent()
     for (const entry of entries) {
-      if (!entry || !entry.source.includes(text.split(" ")[0])) continue
+      spent()
+      if (!entry || entry.kind === "invalid") continue
+      if (entry.kind === "raw" && !entry.source.includes(needle)) continue
       const analysis = analysisOf(entry)
       if (!analysis) continue
       for (const literal of analysis.strings) {
@@ -763,7 +772,7 @@ export function createSourceLocator(config, options = {}) {
       // The analysis between the last batch and here can outlast a tight
       // budget on a loaded machine; the answer is still the budget's.
       spent()
-      const texts = query.wantText ? await textSources(walked.files, query.text) : []
+      const texts = query.wantText ? await textSources(walked.files, query.text, spent) : []
       return { ...base, ...answer, textSources: texts, truncated: walked.truncated, ms: Date.now() - started }
     }
 
@@ -790,8 +799,17 @@ export function createSourceLocator(config, options = {}) {
     const names = fromStack ? query.components : query.owners
     const entries = await loadAll(jsxFiles)
     spent()
-    const declaring = (name) =>
-      entries.filter((entry) => entry && name && entry.source.includes(name) && analysisOf(entry)?.components.has(name))
+    const declaring = (name) => {
+      if (!name) return []
+      const hits = []
+      for (const entry of entries) {
+        spent()
+        if (!entry || entry.kind === "invalid") continue
+        if (entry.kind === "raw" && !entry.source.includes(name)) continue
+        if (analysisOf(entry)?.components.has(name)) hits.push(entry)
+      }
+      return hits
+    }
 
     let owner = null
     let skipped = false

@@ -234,16 +234,18 @@ export function createOverlayResponder({ config, runtime, patchedOverlay }) {
       return true
     }
     const encoding = pickEncoding(req.headers["accept-encoding"])
-    void encodedBody(entry, encoding).then((payload) => {
-      if (res.destroyed) return
-      const plain = payload === entry.body
-      res.writeHead(200, {
-        ...headers,
-        ...(plain ? {} : { "Content-Encoding": encoding }),
-        "Content-Length": String(payload.length),
+    void encodedBody(entry, encoding)
+      .then((payload) => {
+        if (res.destroyed || res.writableEnded) return
+        const plain = payload === entry.body
+        res.writeHead(200, {
+          ...headers,
+          ...(plain ? {} : { "Content-Encoding": encoding }),
+          "Content-Length": String(payload.length),
+        })
+        res.end(req.method === "HEAD" ? undefined : payload)
       })
-      res.end(req.method === "HEAD" ? undefined : payload)
-    })
+      .catch(() => {})
     return true
   }
 

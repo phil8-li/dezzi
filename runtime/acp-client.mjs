@@ -107,13 +107,14 @@
  */
 
 import { spawn } from "node:child_process"
+import { isLoopbackHost } from "./chooser-url.mjs"
 
-export const PROTOCOL_VERSION = 1
-export const AUTH_REQUIRED = -32000
+const PROTOCOL_VERSION = 1
+const AUTH_REQUIRED = -32000
 const METHOD_NOT_FOUND = -32601
 
 /** Per-call timeouts. A prompt has none by default: the run registry bounds a whole run. */
-export const DEFAULT_TIMEOUTS = Object.freeze({
+const DEFAULT_TIMEOUTS = Object.freeze({
   initialize: 30_000,
   sessionNew: 60_000,
   setMode: 15_000,
@@ -142,11 +143,10 @@ const RAW_MAX_DEPTH = 4
 /** The longest command line a tool call keeps (its first line only). */
 const COMMAND_LIMIT = 200
 /** A plan keeps at most this many entries, each cut to this many characters. */
-export const MAX_PLAN_ENTRIES = 50
-export const MAX_PLAN_TEXT = 500
+const MAX_PLAN_ENTRIES = 50
+const MAX_PLAN_TEXT = 500
 const RAW_MAX_NODES = 1_000
 const MAX_SESSION_URL_CHARS = 2_048
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 const SAFE_APP_SCHEMES = new Set(["codex:", "claude:", "claude-cli:", "cursor:", "opencode:", "vscode:", "zed:", "antigravity:"])
 const BLOCKED_SCHEMES = new Set([
   "javascript:",
@@ -163,6 +163,10 @@ const BLOCKED_SCHEMES = new Set([
   "nfs:",
   "ssh:",
   "ftp:",
+  "ms-msdt:",
+  "shortcuts:",
+  "applescript:",
+  "devtools:",
 ])
 const SESSION_URL_KEYS = ["sessionUrl", "session_url", "chatUrl", "chat_url", "webUrl", "web_url", "deepLink", "deep_link", "url"]
 
@@ -188,7 +192,7 @@ export function safeSessionUrl(value, { allowCustomSchemes = false } = {}) {
     return parsed.hostname ? parsed.href : null
   }
   if (protocol === "http:") {
-    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ? parsed.href : null
+    return isLoopbackHost(parsed.hostname) ? parsed.href : null
   }
   if (SAFE_APP_SCHEMES.has(protocol) || (allowCustomSchemes && /^[a-z][a-z0-9+.-]*:$/.test(protocol))) {
     return parsed.hostname || parsed.pathname.replace(/^\/+/, "") ? parsed.href : null
@@ -526,19 +530,18 @@ export function createAcpClient({
   const stderr = ring()
   const noise = ring()
   const pending = new Map()
-  /** Open permission requests: rpc id → { sessionId, settle }. */
+  /** Open permission requests: rpc id → { sessionId }. */
   const permissions = new Map()
-  let child = null
   let nextId = 1
-  let state = "idle"
-  /** Set at the child's `exit`; the connection is finished only at `close`. */
-  let exitInfo = null
-  let finished = false
-  let closing = false
-  let outputClosed = false
+  /**
+   * Single discriminated connection phase union:
+   *   idle | spawning | initializing | ready | draining | closing | exited
+   * Every liveness predicate (`alive`, `running`, `state`, `info`, `pid`)
+   * derives directly from `conn`.
+   */
+  let conn = { phase: "idle", child: null, info: null, exitInfo: null }
   let closePromise = null
-  let killTimer = null
-  let initResult = null
+  let eofTimer = null
   let resolveExited
   const exited = new Promise((resolve) => (resolveExited = resolve))
 
@@ -547,18 +550,26 @@ export function createAcpClient({
     return tail ? `\n${tail}` : ""
   }
 
+  function settlePending(id, result) {
+    const entry = pending.get(id)
+    if (!entry) return false
+    pending.delete(id)
+    clearTimeout(entry.timer)
+    endTurn(entry)
+    entry.resolve(typeof result === "function" ? result(entry) : result)
+    return true
+  }
+
   function settleAll(failure) {
-    for (const [id, entry] of pending) {
-      pending.delete(id)
-      clearTimeout(entry.timer)
-      entry.resolve({ ...failure })
+    for (const id of [...pending.keys()]) {
+      settlePending(id, { ...failure })
     }
   }
 
   function send(message) {
-    if (!child || exitInfo || finished || !child.stdin?.writable) return false
+    if (!conn.child || conn.exitInfo || conn.phase === "exited" || !conn.child.stdin?.writable) return false
     try {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+      conn.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
       return true
     } catch {
       return false
@@ -567,29 +578,29 @@ export function createAcpClient({
 
   const closedFailure = () => ({ ok: false, reason: "closed", message: "The agent was closed." })
   const gone = () => {
-    if (closing) return closedFailure()
-    if (outputClosed && !exitInfo) return { ok: false, reason: "exited", code: null, signal: null, message: `The agent closed its output.${detail()}` }
-    const exit = exitInfo ?? { code: null, signal: null }
+    if ((conn.phase === "closing" && conn.reason === "closed") || (conn.phase === "exited" && conn.closedByCaller)) {
+      return closedFailure()
+    }
+    if ((conn.phase === "closing" && conn.reason === "eof" && !conn.exitInfo) || (conn.phase === "exited" && conn.eofClosed && !conn.exitInfo?.code && !conn.exitInfo?.signal)) {
+      return { ok: false, reason: "exited", code: null, signal: null, message: `The agent closed its output.${detail()}` }
+    }
+    const exit = conn.exitInfo ?? { code: null, signal: null }
     return { ok: false, reason: "exited", code: exit.code, signal: exit.signal, message: `The agent exited (${describeExit(exit)}).${detail()}` }
   }
 
   function call(method, params, timeoutMs) {
-    if (exitInfo || finished || closing || outputClosed) return Promise.resolve(gone())
+    if (conn.phase !== "initializing" && conn.phase !== "ready") return Promise.resolve(gone())
     return new Promise((resolve) => {
       const id = nextId++
       const entry = { method, resolve, timer: null, sessionId: method === "session/prompt" ? String(params?.sessionId ?? "") : null }
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
-          pending.delete(id)
-          endTurn(entry)
-          resolve({ ok: false, reason: "timeout", message: `No answer to ${method} within ${Math.round(timeoutMs / 1000)} s.${detail()}` })
+          settlePending(id, { ok: false, reason: "timeout", message: `No answer to ${method} within ${Math.round(timeoutMs / 1000)} s.${detail()}` })
         }, timeoutMs)
       }
       pending.set(id, entry)
       if (!send({ id, method, params })) {
-        pending.delete(id)
-        clearTimeout(entry.timer)
-        resolve({ ok: false, reason: "exited", message: `Could not write to the agent.${detail()}` })
+        settlePending(id, { ok: false, reason: "exited", message: `Could not write to the agent.${detail()}` })
       }
     })
   }
@@ -670,21 +681,17 @@ export function createAcpClient({
     }
     const isResponse = message.id !== undefined && message.id !== null && !message.method && ("result" in message || "error" in message)
     if (isResponse) {
-      const entry = pending.get(message.id)
-      if (!entry) return
-      pending.delete(message.id)
-      clearTimeout(entry.timer)
-      endTurn(entry)
+      if (!pending.has(message.id)) return
       if (message.error) {
         const code = Number(message.error.code)
         const words = String(message.error.message ?? "error")
         if (code === AUTH_REQUIRED) {
-          entry.resolve({ ok: false, reason: "needs-sign-in", code, message: words, authMethods: initResult?.authMethods ?? [] })
+          settlePending(message.id, { ok: false, reason: "needs-sign-in", code, message: words, authMethods: conn.info?.authMethods ?? [] })
         } else {
-          entry.resolve({ ok: false, reason: "rpc-error", code, data: message.error.data ?? null, message: words })
+          settlePending(message.id, { ok: false, reason: "rpc-error", code, data: message.error.data ?? null, message: words })
         }
       } else {
-        entry.resolve({ ok: true, result: message.result && typeof message.result === "object" ? message.result : {} })
+        settlePending(message.id, { ok: true, result: message.result && typeof message.result === "object" ? message.result : {} })
       }
       return
     }
@@ -714,38 +721,35 @@ export function createAcpClient({
    * for an answer that was thrown away.
    */
   const lineReader = (() => {
-    let pieces = []
-    let length = 0
-    let head = ""
-    let dropping = false
+    /** @type {{ mode: "buffering", pieces: string[], length: number } | { mode: "dropping", head: string }} */
+    let reader = { mode: "buffering", pieces: [], length: 0 }
     const take = (part) => {
-      if (!part) return
-      if (dropping) return
-      if (length + part.length > maxLineChars) {
-        head = (pieces.join("") + part).slice(0, 200)
-        pieces = []
-        length = 0
-        dropping = true
+      if (!part || reader.mode === "dropping") return
+      if (reader.length + part.length > maxLineChars) {
+        reader = { mode: "dropping", head: (reader.pieces.join("") + part).slice(0, 200) }
         return
       }
-      pieces.push(part)
-      length += part.length
+      reader.pieces.push(part)
+      reader.length += part.length
     }
     const flush = () => {
-      if (dropping) {
+      const current = reader
+      reader = { mode: "buffering", pieces: [], length: 0 }
+      if (current.mode === "dropping") {
         noise.line(`(a stdout line over ${maxLineChars} characters was dropped)`)
-        const id = /"id"\s*:\s*(\d+)/.exec(head)
-        const entry = id ? pending.get(Number(id[1])) : null
-        if (entry) {
-          pending.delete(Number(id[1]))
-          clearTimeout(entry.timer)
-          entry.resolve({ ok: false, reason: "rpc-error", code: null, data: null, message: `The agent's answer to ${entry.method} was too large to read.` })
+        const id = /"id"\s*:\s*(\d+)/.exec(current.head)
+        if (id) {
+          settlePending(Number(id[1]), (entry) => ({
+            ok: false,
+            reason: "rpc-error",
+            code: null,
+            data: null,
+            message: `The agent's answer to ${entry.method} was too large to read.`,
+          }))
         }
-      } else if (length) handleLine(pieces.join(""))
-      pieces = []
-      length = 0
-      head = ""
-      dropping = false
+      } else if (current.length) {
+        handleLine(current.pieces.join(""))
+      }
     }
     return {
       push(chunk) {
@@ -771,22 +775,22 @@ export function createAcpClient({
    * also when the agent had exited on its own first.
    */
   function sweepGroup() {
-    if (!child?.pid || process.platform === "win32") return
+    if (!conn.child?.pid || process.platform === "win32") return
     try {
-      process.kill(-child.pid, "SIGKILL")
+      process.kill(-conn.child.pid, "SIGKILL")
     } catch {
       /* the group is empty: nothing was left */
     }
   }
 
   function signal(name) {
-    if (!child || exitInfo) return
+    if (!conn.child || conn.exitInfo || conn.phase === "exited") return
     try {
-      if (process.platform !== "win32" && child.pid) process.kill(-child.pid, name)
-      else child.kill(name)
+      if (process.platform !== "win32" && conn.child.pid) process.kill(-conn.child.pid, name)
+      else conn.child.kill(name)
     } catch {
       try {
-        child.kill(name)
+        conn.child.kill(name)
       } catch {
         /* already gone */
       }
@@ -794,15 +798,20 @@ export function createAcpClient({
   }
 
   /** The connection's end: once, after the child is gone and its output read. */
-  function finish(code, sig) {
-    if (finished) return
-    finished = true
-    clearTimeout(killTimer)
-    exitInfo = exitInfo ?? { code: code ?? null, signal: sig ?? null }
-    state = "exited"
+  function finish(code, sig, { emitExit = true } = {}) {
+    if (conn.phase === "exited") return
+    clearTimeout(eofTimer)
+    eofTimer = null
+    clearTimeout(conn.drainTimer)
+    clearTimeout(conn.killTimer)
+    const exitInfo = conn.exitInfo ?? { code: code ?? null, signal: sig ?? null }
+    const closedByCaller = conn.phase === "closing" && conn.reason === "closed"
+    const eofClosed = conn.phase === "closing" && conn.reason === "eof"
+    conn = { phase: "exited", child: conn.child, info: conn.info, exitInfo, closedByCaller, eofClosed }
     permissions.clear()
     settleAll(gone())
     resolveExited(exitInfo)
+    if (!emitExit) return
     try {
       onExit(exitInfo)
     } catch {
@@ -812,8 +821,8 @@ export function createAcpClient({
 
   /** SIGTERM to the group, SIGKILL after graceMs; the answer to close(). */
   function terminate(immediate) {
-    if (finished) return exited.then(sweepGroup)
-    if (exitInfo) {
+    if (conn.phase === "exited") return exited.then(sweepGroup)
+    if (conn.exitInfo) {
       // Exited, still draining: whatever it started is all that is left.
       sweepGroup()
       return exited.then(sweepGroup)
@@ -823,50 +832,64 @@ export function createAcpClient({
       return exited.then(sweepGroup)
     }
     signal("SIGTERM")
-    clearTimeout(killTimer)
-    killTimer = setTimeout(() => signal("SIGKILL"), graceMs)
-    killTimer.unref?.()
+    clearTimeout(conn.killTimer)
+    const timer = setTimeout(() => signal("SIGKILL"), graceMs)
+    timer.unref?.()
+    conn.killTimer = timer
     return exited.then(() => {
-      clearTimeout(killTimer)
+      clearTimeout(timer)
       sweepGroup()
     })
   }
 
   async function start() {
-    if (state !== "idle") return { ok: false, reason: "spawn-failed", message: "start() was already called." }
-    state = "spawning"
-    const spawned = await new Promise((resolve) => {
-      try {
-        child = spawn(command, args, {
-          cwd,
-          env,
-          stdio: ["pipe", "pipe", "pipe"],
-          shell: false,
-          // Its own process group, so close() also reaches the tools and MCP
-          // servers the agent started, not only the agent.
-          detached: process.platform !== "win32",
-          windowsHide: true,
-        })
-      } catch (error) {
-        resolve({ error })
-        return
-      }
-      child.once("spawn", () => resolve({}))
-      child.once("error", (error) => resolve({ error }))
-    })
-    if (spawned.error) {
-      exitInfo = { code: null, signal: null }
-      finished = true
-      state = "exited"
-      resolveExited(exitInfo)
-      const missing = spawned.error.code === "ENOENT" || spawned.error.code === "EACCES"
+    if (conn.phase !== "idle") return { ok: false, reason: "spawn-failed", message: "start() was already called." }
+    let child
+    try {
+      child = spawn(command, args, {
+        cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+        // Its own process group, so close() also reaches the tools and MCP
+        // servers the agent started, not only the agent.
+        detached: process.platform !== "win32",
+        windowsHide: true,
+      })
+    } catch (error) {
+      finish(null, null, { emitExit: false })
+      const missing = error.code === "ENOENT" || error.code === "EACCES"
       return {
         ok: false,
         reason: missing ? "missing-binary" : "spawn-failed",
-        message: missing ? `${command} is not installed or not executable.` : `Could not start ${command}: ${spawned.error.message}`,
+        message: missing ? `${command} is not installed or not executable.` : `Could not start ${command}: ${error.message}`,
       }
     }
-    child.on("error", () => {})
+
+    conn = { phase: "spawning", child, info: null, exitInfo: null }
+    let didSpawn = false
+    const onChildExit = (code, sig) => {
+      if (conn.phase === "exited") return
+      clearTimeout(eofTimer)
+      eofTimer = null
+      const exitInfo = { code: code ?? null, signal: sig ?? null }
+      const drainTimer = setTimeout(() => {
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        finish(code, sig)
+      }, DRAIN_MS)
+      drainTimer.unref?.()
+      if (conn.phase === "closing") {
+        conn.exitInfo = exitInfo
+        conn.drainTimer = drainTimer
+        if (conn.reason === "closed") sweepGroup()
+      } else {
+        conn = { phase: "draining", child, info: conn.info, exitInfo, drainTimer }
+      }
+      child.once("close", () => clearTimeout(drainTimer))
+    }
+    const onChildClose = (code, sig) => finish(code ?? conn.exitInfo?.code, sig ?? conn.exitInfo?.signal, { emitExit: didSpawn })
+
     child.stdin.on("error", () => {})
     child.stderr.setEncoding("utf8")
     child.stderr.on("data", (chunk) => stderr.push(chunk))
@@ -874,30 +897,43 @@ export function createAcpClient({
     child.stdout.on("data", (chunk) => lineReader.push(chunk))
     child.stdout.on("end", () => {
       lineReader.end()
-      if (exitInfo || finished) return
+      if (conn.phase !== "spawning" && conn.phase !== "initializing" && conn.phase !== "ready") return
       // Output closed with the process still there: it can never answer. Give
       // the exit that usually follows a moment, then end it.
-      const timer = setTimeout(() => {
-        if (exitInfo || finished) return
-        outputClosed = true
+      eofTimer = setTimeout(() => {
+        eofTimer = null
+        if (conn.phase !== "spawning" && conn.phase !== "initializing" && conn.phase !== "ready") return
+        conn = { phase: "closing", child, info: conn.info, exitInfo: null, drainTimer: null, killTimer: null, reason: "eof" }
         settleAll(gone())
-        if (state === "ready" || state === "spawning") state = "closing"
         terminate(false)
       }, EOF_GRACE_MS)
-      timer.unref?.()
+      eofTimer.unref?.()
     })
-    child.once("exit", (code, sig) => {
-      exitInfo = { code, signal: sig }
-      if (closing) sweepGroup()
-      const drain = setTimeout(() => {
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-        finish(code, sig)
-      }, DRAIN_MS)
-      drain.unref?.()
-      child.once("close", () => clearTimeout(drain))
+    child.once("exit", onChildExit)
+    child.once("close", onChildClose)
+
+    const spawned = await new Promise((resolve) => {
+      child.once("spawn", () => {
+        didSpawn = true
+        resolve({})
+      })
+      child.on("error", (error) => {
+        if (!didSpawn) resolve({ error })
+      })
     })
-    child.once("close", (code, sig) => finish(code ?? exitInfo?.code, sig ?? exitInfo?.signal))
+    if (spawned.error) {
+      child.off("exit", onChildExit)
+      child.off("close", onChildClose)
+      finish(null, null, { emitExit: false })
+      const missing = spawned.error.code === "ENOENT" || spawned.error.code === "EACCES"
+      return {
+        ok: false,
+        reason: missing ? "missing-binary" : "spawn-failed",
+        message: missing ? `${command} is not installed or not executable.` : `Could not start ${command}: ${spawned.error.message}`,
+      }
+    }
+    if (conn.phase !== "spawning") return gone()
+    conn = { phase: "initializing", child, info: null, exitInfo: null }
 
     const answer = await call(
       "initialize",
@@ -917,36 +953,51 @@ export function createAcpClient({
       await closeClient()
       return { ok: false, reason: "protocol", message: `The agent speaks ACP version ${result.protocolVersion}; Dezzi speaks version ${PROTOCOL_VERSION}.` }
     }
-    if (closing || finished) return gone()
-    initResult = {
+    if (conn.phase !== "initializing") return gone()
+    const info = {
       agentInfo: result.agentInfo ?? null,
       agentCapabilities: result.agentCapabilities ?? {},
       authMethods: Array.isArray(result.authMethods) ? result.authMethods : [],
     }
-    state = "ready"
-    return { ok: true, ...initResult }
+    conn = { phase: "ready", child, info, exitInfo: null }
+    return { ok: true, ...info }
   }
 
   function closeClient({ immediate = false } = {}) {
-    closing = true
-    if (!child) {
+    if (conn.phase === "idle") {
       // Never started: nothing to end, and `exited` must still settle.
-      if (!finished) {
-        finished = true
-        exitInfo = exitInfo ?? { code: null, signal: null }
-        state = "exited"
-        resolveExited(exitInfo)
-      }
+      const exitInfo = { code: null, signal: null }
+      conn = { phase: "exited", child: null, info: null, exitInfo, closedByCaller: true, eofClosed: false }
+      resolveExited(exitInfo)
       closePromise = closePromise ?? Promise.resolve()
       return closePromise
     }
-    if (state !== "exited") state = "closing"
-    if (closePromise && !immediate) return closePromise
+    if (conn.phase === "exited") {
+      closePromise = closePromise ?? (conn.child ? exited.then(sweepGroup) : Promise.resolve())
+      return closePromise
+    }
+    clearTimeout(eofTimer)
+    eofTimer = null
+    if (conn.phase === "closing") {
+      conn.reason = "closed"
+      if (closePromise && !immediate) return closePromise
+      closePromise = terminate(immediate)
+      return closePromise
+    }
+    conn = {
+      phase: "closing",
+      child: conn.child,
+      info: conn.info,
+      exitInfo: conn.exitInfo ?? null,
+      drainTimer: conn.drainTimer ?? null,
+      killTimer: null,
+      reason: "closed",
+    }
     closePromise = terminate(immediate)
     return closePromise
   }
 
-  const notReady = () => (initResult && (finished || closing || outputClosed) ? gone() : { ok: false, reason: "not-ready", message: "The agent connection is not ready." })
+  const notReady = () => (conn.info && (conn.phase === "draining" || conn.phase === "closing" || conn.phase === "exited") ? gone() : { ok: false, reason: "not-ready", message: "The agent connection is not ready." })
 
   return {
     start,
@@ -954,7 +1005,7 @@ export function createAcpClient({
     /** `session/new`. Answers `{ ok, sessionId, modes: { currentModeId, availableModes } | null, sessionUrl }`. */
     async newSession(options = {}) {
       const { cwd: sessionCwd = cwd, mcpServers = [] } = options ?? {}
-      if (state !== "ready") return notReady()
+      if (conn.phase !== "ready") return notReady()
       const answer = await call("session/new", { cwd: sessionCwd, mcpServers }, limits.sessionNew)
       if (!answer.ok) return answer
       const sessionId = answer.result.sessionId
@@ -985,7 +1036,7 @@ export function createAcpClient({
 
     async prompt(sessionId, prompt, options = {}) {
       const { timeoutMs = limits.prompt } = options ?? {}
-      if (state !== "ready") return notReady()
+      if (conn.phase !== "ready") return notReady()
       const blocks = typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt
       const answer = await call("session/prompt", { sessionId, prompt: blocks }, timeoutMs)
       if (!answer.ok) return answer
@@ -1006,14 +1057,14 @@ export function createAcpClient({
 
     /** `session/set_mode`; call only with a mode the session offered. Answers `{ ok }`. */
     async setMode(sessionId, modeId) {
-      if (state !== "ready") return notReady()
+      if (conn.phase !== "ready") return notReady()
       const answer = await call("session/set_mode", { sessionId, modeId }, limits.setMode)
       return answer.ok ? { ok: true } : answer
     },
 
     /** `session/set_config_option`; sets a session option (model, thought_level, etc.). */
     async setConfigOption(sessionId, configId, value, { type } = {}) {
-      if (state !== "ready") return notReady()
+      if (conn.phase !== "ready") return notReady()
       const params = { sessionId, configId, value, ...(type === "boolean" ? { type: "boolean" } : {}) }
       const answer = await call("session/set_config_option", params, limits.setMode)
       if (!answer.ok) return answer
@@ -1022,7 +1073,7 @@ export function createAcpClient({
 
     /** Legacy ACP `session/set_model`; fallback when an agent does not support `session/set_config_option`. */
     async setModel(sessionId, modelId) {
-      if (state !== "ready") return notReady()
+      if (conn.phase !== "ready") return notReady()
       const answer = await call("session/set_model", { sessionId, modelId }, limits.setMode)
       return answer.ok ? { ok: true } : answer
     },
@@ -1038,30 +1089,29 @@ export function createAcpClient({
     close: closeClient,
 
     get pid() {
-      return child?.pid ?? null
+      return conn.child?.pid ?? null
     },
     /** Usable: started, not exited, not closing. */
     get alive() {
-      return Boolean(child) && !exitInfo && !finished && !closing && !outputClosed
+      return conn.phase === "spawning" || conn.phase === "initializing" || conn.phase === "ready"
     },
     /** The process exists, usable or not (closing, or ignoring SIGTERM). */
     get running() {
-      return Boolean(child?.pid) && !exitInfo && !finished
+      return Boolean(conn.child?.pid) && (conn.phase === "spawning" || conn.phase === "initializing" || conn.phase === "ready" || (conn.phase === "closing" && !conn.exitInfo))
     },
     get state() {
-      return state
+      return conn.phase
     },
     get info() {
-      return initResult
+      return conn.info
     },
     /** Resolves `{ code, signal }` once the process is gone (or never started and closed). */
     exited,
-    stderrTail: (count) => stderr.tail(count),
     noiseTail: (count) => noise.tail(count),
   }
 }
 
-export function describeExit({ code, signal } = {}) {
+function describeExit({ code, signal } = {}) {
   if (signal) return `killed by ${signal}`
   if (code === null || code === undefined) return "no exit code"
   return `exit code ${code}`

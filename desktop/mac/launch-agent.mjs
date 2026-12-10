@@ -23,7 +23,7 @@ export function logDir(home = os.homedir()) {
   return path.join(home, "Library", "Logs", "Dezzi")
 }
 
-const escapeXml = (value) =>
+export const escapeXml = (value) =>
   String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
 
 function plistValue(value, indent) {

@@ -83,7 +83,10 @@ export function matchMovedApp({ tab, candidates = [], tabs = [], known = [] } = 
   const weak = { tier: "weak", automatic: false, folder: named[0].folder || null, port: named[0].port }
   if (tab.folderExists !== false) return weak
 
-  const knownFolders = new Set(known.filter((k) => k && typeof k.folder === "string").map((k) => k.folder))
+  const knownFolders = new Set([
+    ...known.filter((k) => k && typeof k.folder === "string").map((k) => k.folder),
+    ...tabs.filter((t) => t && typeof t.folder === "string" && t.folder !== tab.folder).map((t) => t.folder),
+  ])
   const running = keysOf(candidates)
   const stale = new Set([...keysOf([...tabs, tab].filter((t) => t && t.packageName === name))].filter((key) => !running.has(key)))
   const fresh = named.filter((c) => c.folder && !knownFolders.has(c.folder))

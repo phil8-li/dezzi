@@ -121,21 +121,19 @@ export function looksLikeSsoWall(response, url = "") {
  * arrived from a web page, and a shell here would make that a command
  * injection.
  */
-function runFetchCommand(url, { timeoutMs = DEFAULT_TIMEOUT_MS, fetchCommand = null } = {}) {
+function runFetchCommand(url, { timeoutMs = DEFAULT_TIMEOUT_MS, fetchCommand = null, signal = null } = {}) {
   const argv = Array.isArray(fetchCommand) ? fetchCommand.filter((part) => typeof part === "string") : []
-  if (argv.length < 1) return Promise.resolve(null)
+  if (argv.length < 1 || signal?.aborted) return Promise.resolve(null)
 
   const [binary, ...rest] = argv.map((part) => part.split("{url}").join(url))
   return new Promise((resolve) => {
     execFile(
       binary,
       rest,
-      { timeout: timeoutMs, maxBuffer: MAX_RESPONSE_BYTES, encoding: "utf8" },
+      { timeout: timeoutMs, maxBuffer: MAX_RESPONSE_BYTES, encoding: "utf8", ...(signal ? { signal } : {}) },
       (error, stdout) => {
-        // A missing binary is the ordinary case for a config carried between
-        // machines: there is no helper here, so there is no second route, and
-        // the caller reports the wall.
-        if (error?.code === "ENOENT") {
+        // A missing binary or cancelled signal means there is no usable answer.
+        if (error?.code === "ENOENT" || error?.name === "AbortError" || signal?.aborted) {
           resolve(null)
           return
         }
@@ -264,14 +262,14 @@ async function readResponse(response) {
   }
 }
 
-/** Whether a helper's answer got through the wall. */
+/** Whether a helper's answer cleared the sign-in wall (including authenticated 404s on guessed paths). */
+function clearedWall(answer, url) {
+  return isPlainObject(answer) && Number(answer.status) > 0 && !looksLikeSsoWall(answer, url)
+}
+
+/** Whether a helper's answer cleared the wall AND succeeded (2xx). */
 function isRescue(answer, url) {
-  return (
-    isPlainObject(answer) &&
-    Number(answer.status) >= 200 &&
-    Number(answer.status) < 300 &&
-    !looksLikeSsoWall(answer, url)
-  )
+  return clearedWall(answer, url) && Number(answer.status) >= 200 && Number(answer.status) < 300
 }
 
 /**
@@ -279,7 +277,7 @@ function isRescue(answer, url) {
  * is derived from `outcome` here, so no two endings can disagree about what
  * `ok` or `sso` mean.
  */
-function settle(outcome, { status = 0, contentType = "", text = "", wall = null, error = "" } = {}) {
+function settle(outcome, { status = 0, contentType = "", text = "", wall = null, error = "", aborted = false } = {}) {
   return {
     outcome,
     ok: outcome === "answered" || outcome === "rescued",
@@ -288,16 +286,18 @@ function settle(outcome, { status = 0, contentType = "", text = "", wall = null,
     text,
     viaHelper: outcome === "rescued",
     sso: outcome === "walled",
+    ...(aborted ? { aborted: true } : {}),
     ...(outcome === "walled" ? { wall } : {}),
     error,
   }
 }
 
-function unreachable(error, url) {
-  const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError"
-  return timedOut
-    ? settle("timeout", { error: `${url} took too long to answer` })
-    : settle("unreachable", { error: `${url} could not be reached (${error?.message ?? "network error"})` })
+function unreachable(error, url, signal = null) {
+  const isTimeout = error?.name === "TimeoutError"
+  const isAbort = !isTimeout && (Boolean(signal?.aborted) || error?.name === "AbortError")
+  if (isAbort) return settle("timeout", { error: `${url} was cancelled`, aborted: true })
+  if (isTimeout) return settle("timeout", { error: `${url} took too long to answer` })
+  return settle("unreachable", { error: `${url} could not be reached (${error?.message ?? "network error"})` })
 }
 
 /**
@@ -380,7 +380,7 @@ export async function fetchLibraryUrl(url, options = {}) {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
-      return unreachable(error, target)
+      return unreachable(error, target, signal)
     }
 
     record = await readResponse(response)
@@ -432,13 +432,24 @@ export async function fetchLibraryUrl(url, options = {}) {
     })
   }
 
-  if (signal?.aborted) return unreachable(signal.reason, url)
-  const rescued = await throughHelper(String(url), { runHelper, timeoutMs, fetchCommand, helperGate })
-  if (rescued) {
-    return settle("rescued", {
-      status: Number(rescued.status),
-      contentType: String(rescued.contentType ?? ""),
-      text: typeof rescued.text === "string" ? rescued.text : "",
+  if (signal?.aborted) return unreachable(signal.reason, url, signal)
+  const helped = await throughHelper(String(url), { runHelper, timeoutMs, fetchCommand, helperGate, signal })
+  if (signal?.aborted) return unreachable(signal.reason, url, signal)
+  if (helped) {
+    if (isRescue(helped, String(url))) {
+      return settle("rescued", {
+        status: Number(helped.status),
+        contentType: String(helped.contentType ?? ""),
+        text: typeof helped.text === "string" ? helped.text : "",
+      })
+    }
+    // Helper cleared the wall (not SSO) but the probed path itself returned non-2xx (e.g. 404).
+    const status = Number(helped.status)
+    return settle("http-error", {
+      status,
+      contentType: String(helped.contentType ?? ""),
+      text: typeof helped.text === "string" ? helped.text : "",
+      error: `${url} answered HTTP ${status}`,
     })
   }
 
@@ -455,14 +466,28 @@ export async function fetchLibraryUrl(url, options = {}) {
   return settle("walled", { status: record.status, contentType: record.contentType, wall, error: SSO_SENTENCE })
 }
 
-/** The helper's answer when it got through the wall, or null. See `helperGate`. */
-async function throughHelper(url, { runHelper, timeoutMs, fetchCommand, helperGate }) {
+/**
+ * The helper's answer when it cleared the wall, or null.
+ * `helperGate` caches a 3-state verdict per origin:
+ *   "passed-wall" | "still-walled" | "unavailable"
+ * so an authenticated 404 on one guessed path never blocks later probes on
+ * that origin from using the helper.
+ */
+async function throughHelper(url, { runHelper, timeoutMs, fetchCommand, helperGate, signal }) {
   const origin = originOf(url)
   const scout = helperGate?.get(origin)
-  if (scout && !(await scout)) return null
-  const attempt = Promise.resolve(runHelper(url, { timeoutMs, fetchCommand })).catch(() => null)
-  if (helperGate && !scout) helperGate.set(origin, attempt.then((answer) => isRescue(answer, url)))
+  if (scout && (await scout) !== "passed-wall") return null
+  const attempt = Promise.resolve(runHelper(url, { timeoutMs, fetchCommand, signal })).catch(() => null)
+  if (helperGate && !scout) {
+    helperGate.set(
+      origin,
+      attempt.then((answer) => {
+        if (!isPlainObject(answer) || !(Number(answer.status) > 0)) return "unavailable"
+        return clearedWall(answer, url) ? "passed-wall" : "still-walled"
+      })
+    )
+  }
   const answer = await attempt
   // Judged against the pasted URL, not a hop: the helper fetched the URL itself.
-  return isRescue(answer, url) ? answer : null
+  return clearedWall(answer, url) ? answer : null
 }

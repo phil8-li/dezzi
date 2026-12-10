@@ -153,14 +153,21 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
   const queue = handoffQueue()
   const canStay = Boolean(hubUrl && token)
   const serial = createSerial()
-  /** See the table at the top of this file. Written only by `transition`. */
+  /**
+   * Single discriminated placement union:
+   *   { kind: "booting" }
+   *   | { kind: "local", server }
+   *   | { kind: "movingToHub" }
+   *   | { kind: "movingLocal" }
+   *   | { kind: "relayed", port: number | null }
+   *   | { kind: "awaitingHub", reason: string, askedAt: number }
+   *   | { kind: "off", reason: string | null }
+   *   | { kind: "closed" }
+   */
   let placement = { kind: "booting" }
-  /** When a status read last asked a start screen that cannot bind yet. */
-  let rejoinAskedAt = 0
-  /** The port the start screen reported at boot, for the launcher's log line. */
-  let hubPort = null
 
   function transition(next) {
+    if (placement.kind === "closed") return
     placement = next
   }
 
@@ -201,8 +208,8 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
    * status; one that cannot be handed stays here, and a state read still finds
    * it (`changesNow`).
    */
-  async function enterRelayed() {
-    transition({ kind: "relayed" })
+  async function enterRelayed(relayedPort = null) {
+    transition({ kind: "relayed", port: relayedPort })
     const unsettled = queue.list("all").filter((entry) => entry.status === "pending" || entry.status === "taken")
     for (const entry of unsettled) {
       try {
@@ -217,11 +224,11 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
   /** While waiting on the start screen, one more ask: relay from now on if it hosts. */
   async function rejoinHub() {
     if (placement.kind !== "awaitingHub") return
-    rejoinAskedAt = Date.now()
+    transition({ kind: "awaitingHub", reason: placement.reason, askedAt: Date.now() })
     try {
       const answer = await askHub((reply) => reply.starting)
-      if (answer?.hosting) await enterRelayed()
-      else if (answer?.reason) transition({ kind: "awaitingHub", reason: answer.reason })
+      if (answer?.hosting) await enterRelayed(answer.port ?? null)
+      else if (answer?.reason) transition({ kind: "awaitingHub", reason: answer.reason, askedAt: Date.now() })
     } catch {
       // Not answering right now; stay off and ask again next time.
     }
@@ -229,12 +236,17 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
 
   /** Binds the port here. Never throws; lands in `local` or `off(reason)`. */
   async function serveHere(retryMs = 0) {
+    if (placement.kind === "closed") return "closed"
     if (typeof port !== "number") {
       transition({ kind: "off", reason: null })
       return null
     }
     try {
       const server = await openEndpoint({ queue, isLocalRequest, port, retryMs, runOwns: ownedByRun })
+      if (placement.kind === "closed") {
+        await closeEndpoint(server, queue)
+        return "closed"
+      }
       transition({ kind: "local", server })
       return null
     } catch (error) {
@@ -245,35 +257,51 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
   }
 
   /** Closes the endpoint here, if any, and hands back the changes still waiting in it. */
-  async function stopServingHere() {
-    if (placement.kind === "local") await closeEndpoint(placement.server, queue)
+  async function stopServingHere(nextTransitional = null) {
+    const server = placement.kind === "local" ? placement.server : null
+    if (nextTransitional) transition(nextTransitional)
+    if (server) await closeEndpoint(server, queue)
     return queue.handOff()
   }
 
   async function moveToHub() {
+    if (placement.kind === "closed") throw refusal("This editor is closing.", 409)
     if (placement.kind === "relayed") return
-    const wasAwaiting = placement.kind === "awaitingHub"
-    const wasLocal = placement.kind === "local"
-    const handed = await stopServingHere()
+    const prev = placement
+    const wasAwaiting = prev.kind === "awaitingHub"
+    const wasLocal = prev.kind === "local"
+    const handed = await stopServingHere({ kind: "movingToHub" })
     try {
-      await hub("POST", "api/mcp/stay", { on: true, pending: handed })
-      transition({ kind: "relayed" })
+      const answer = await hub("POST", "api/mcp/stay", { on: true, pending: handed })
+      transition({ kind: "relayed", port: answer?.port ?? null })
     } catch (error) {
       queue.adopt(handed)
       // Still the start screen's to bind; this editor never takes it instead.
-      if (wasAwaiting) throw error
+      if (wasAwaiting) {
+        transition(prev)
+        throw error
+      }
       // Back where it was, so the agent has an endpoint either way.
       if (wasLocal) await serveHere(MOVE_RETRY_MS)
-      else transition({ kind: "off", reason: placement.reason ?? null })
+      else transition({ kind: "off", reason: prev.reason ?? null })
       throw error
     }
   }
 
   async function moveHere() {
+    if (placement.kind === "closed") throw refusal("This editor is closing.", 409)
     // Asked only when the start screen holds it: asking otherwise made it let
     // go of the port and hand back changes this process then dropped.
     if (placement.kind !== "relayed" && placement.kind !== "awaitingHub") return
-    const answer = await hub("POST", "api/mcp/stay", { on: false })
+    const prev = placement
+    transition({ kind: "movingLocal" })
+    let answer
+    try {
+      answer = await hub("POST", "api/mcp/stay", { on: false })
+    } catch (error) {
+      transition(prev)
+      throw error
+    }
     const handed = Array.isArray(answer?.handed) ? answer.handed : []
     queue.adopt(handed)
     const reason = await serveHere(MOVE_RETRY_MS)
@@ -281,8 +309,8 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
     // The start screen let go and this process cannot bind: give it back.
     const back = queue.handOff()
     try {
-      await hub("POST", "api/mcp/stay", { on: true, pending: back })
-      transition({ kind: "relayed" })
+      const restored = await hub("POST", "api/mcp/stay", { on: true, pending: back })
+      transition({ kind: "relayed", port: restored?.port ?? prev.port ?? null })
     } catch {
       queue.adopt(back)
       transition({ kind: "off", reason })
@@ -319,6 +347,9 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
 
   /** One send, recorded where the agent will see it. Runs on the chain. */
   async function deliverNow(input) {
+    if (placement.kind === "closed") {
+      return { outcome: "undelivered", changeId: null, cause: "no-endpoint", reason: "closed" }
+    }
     if (placement.kind === "awaitingHub") await rejoinHub()
     // Nobody serves this queue, and taking the port would split the agents.
     if (placement.kind === "awaitingHub") {
@@ -358,6 +389,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
    * Runs on the chain.
    */
   async function registerNow(input) {
+    if (placement.kind === "closed") return { changeId: null }
     if (placement.kind === "awaitingHub") await rejoinHub()
     if (placement.kind === "awaitingHub" || placement.kind === "off") return { changeId: null }
     if (placement.kind === "relayed") {
@@ -394,10 +426,11 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
      * id is a plain `unknown`, which the page may treat as final.
      */
     const away = () => ({ views: ids.map((id) => ({ ...changeStateView(id), away: true })), relayed: false })
-    if (placement.kind === "awaitingHub" && Date.now() - rejoinAskedAt >= REJOIN_STATUS_EVERY_MS) {
+    if (placement.kind === "closed") return away()
+    if (placement.kind === "awaitingHub" && Date.now() - placement.askedAt >= REJOIN_STATUS_EVERY_MS) {
       await rejoinHub()
     }
-    if (placement.kind === "awaitingHub" || placement.kind === "off") return away()
+    if (placement.kind === "awaitingHub" || placement.kind === "off" || placement.kind === "movingToHub" || placement.kind === "movingLocal") return away()
     if (placement.kind !== "relayed") return { views: queue.states(ids), relayed: false }
     let answered
     try {
@@ -439,7 +472,8 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
 
   /** What the panel shows. Runs on the chain. */
   async function statusNow(fallbackPort) {
-    if (placement.kind === "awaitingHub" && Date.now() - rejoinAskedAt >= REJOIN_STATUS_EVERY_MS) {
+    if (placement.kind === "closed") return view({ reason: "closed" })
+    if (placement.kind === "awaitingHub" && Date.now() - placement.askedAt >= REJOIN_STATUS_EVERY_MS) {
       await rejoinHub()
     }
     switch (placement.kind) {
@@ -478,12 +512,11 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
         // read makes a start screen that owns it try the port again.
         const answer = await askHub((reply) => reply.starting || reply.shared)
         if (answer?.hosting) {
-          hubPort = answer.port ?? null
-          await enterRelayed()
+          await enterRelayed(answer.port ?? null)
           return
         }
         if (answer?.starting || answer?.shared) {
-          transition({ kind: "awaitingHub", reason: answer?.reason ?? "The start screen couldn’t start MCP." })
+          transition({ kind: "awaitingHub", reason: answer?.reason ?? "The start screen couldn’t start MCP.", askedAt: 0 })
           return
         }
       } catch {
@@ -506,7 +539,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
       return mode()
     },
 
-    /** The placement's kind: booting, local, relayed, awaitingHub or off. */
+    /** The placement's kind: booting, local, movingToHub, movingLocal, relayed, awaitingHub, off or closed. */
     get placement() {
       return placement.kind
     },
@@ -521,7 +554,7 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
       return serial(async () => {
         await bootNow()
         const answer = { mode: mode(), port: null }
-        if (placement.kind === "relayed") answer.port = hubPort
+        if (placement.kind === "relayed") answer.port = placement.port
         if (placement.kind === "local") answer.port = port
         if (placement.kind === "off" || placement.kind === "awaitingHub") {
           if (placement.reason) answer.error = placement.reason
@@ -603,8 +636,10 @@ export function createMcpControl({ port = null, hubUrl = null, token = null, isL
      */
     close() {
       return serial(async () => {
-        if (placement.kind === "local") await closeEndpoint(placement.server, queue)
-        transition({ kind: "off", reason: "closed" })
+        if (placement.kind === "closed") return
+        const server = placement.kind === "local" ? placement.server : null
+        transition({ kind: "closed" })
+        if (server) await closeEndpoint(server, queue)
       })
     },
   }
@@ -623,6 +658,8 @@ export function mcpControl() {
 }
 
 export function configureMcpControl(options) {
+  const previous = shared
+  if (previous) void previous.close().catch(() => {})
   shared = createMcpControl(options)
   return shared
 }

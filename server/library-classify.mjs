@@ -135,7 +135,7 @@ export function colorOverRefusal(named, owner, value, wrapper) {
 /** The value has the last word when the name had nothing to say. */
 export function classifyValue(value, wrapper = null) {
   if (paintableColor(value, wrapper)) return { group: "colors", category: "color", matchIndex: -1 }
-  if (/^-?\d*\.?\d+(px|rem|em)$/i.test(String(value).trim())) {
+  if (/^-?(?:\d+(?:\.\d*)?|\.\d+)(px|rem|em)$/i.test(String(value).trim())) {
     return { group: "spacing", category: "spacing", matchIndex: -1 }
   }
   // A transition's length is recognisable on sight: `--x-fast: 150ms` is a

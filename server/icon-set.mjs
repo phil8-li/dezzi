@@ -42,7 +42,7 @@ export function resolveIconSetConfig(value, projectRoot) {
 }
 
 /** One drawing. Anything that is not this shape is dropped rather than served. */
-function normalizeIcon(name, raw) {
+export function normalizeIcon(name, raw) {
   if (!isPlainObject(raw) || !Array.isArray(raw.nodes) || raw.nodes.length === 0) return null
   const nodes = raw.nodes.filter(
     (node) => Array.isArray(node) && typeof node[0] === "string" && isPlainObject(node[1])

@@ -43,7 +43,7 @@ export const COMMAND_LIFE_MS = 60_000
 /** How long a taken command waits for its answer, and an answer for a late waiter. Past a proposal's 120 s. */
 export const ANSWER_KEEP_MS = 180_000
 /** The longest a page's poll is held open. */
-export const POLL_MAX_MS = 25_000
+const POLL_MAX_MS = 25_000
 const MAX_COMMANDS = 50
 const MAX_COMMAND_BYTES = 32 * 1024
 
@@ -66,7 +66,12 @@ let commandSequence = 0
 
 export function createHostState({ now = Date.now } = {}) {
   let state = null
-  /** id -> `{ id, command, at, takenAt, answer, answeredAt, waiters }`, oldest first. */
+  /**
+   * Command entry union (oldest first):
+   *   { phase: "queued", id, command, at, waiters }
+   *   | { phase: "taken", id, command, at, takenAt, waiters }
+   *   | { phase: "settled", id, command, at, answeredAt, answer }
+   */
   const commands = new Map()
   /** The open poll's `finish`, or null. */
   let openPoll = null
@@ -74,32 +79,47 @@ export function createHostState({ now = Date.now } = {}) {
   let polledAt = null
 
   function settle(entry, answer) {
-    entry.answer = answer
-    entry.answeredAt = now()
-    for (const waiter of [...entry.waiters]) waiter(answer)
-    entry.waiters.clear()
+    if (entry.phase === "settled") return
+    const waiters = entry.waiters
+    commands.set(entry.id, { phase: "settled", id: entry.id, command: entry.command, at: entry.at, answeredAt: now(), answer })
+    for (const waiter of [...waiters]) waiter(answer)
+    waiters.clear()
   }
 
   function sweep() {
     const time = now()
     for (const entry of [...commands.values()]) {
-      if (entry.answer === null && entry.takenAt === null && time - entry.at >= COMMAND_LIFE_MS) {
+      if (entry.phase === "queued" && time - entry.at >= COMMAND_LIFE_MS) {
         settle(entry, { expired: true })
+        continue
       }
-      const since = entry.answeredAt ?? entry.takenAt
-      if (since !== null && time - since >= ANSWER_KEEP_MS) commands.delete(entry.id)
+      if (entry.phase === "taken" && time - entry.takenAt >= ANSWER_KEEP_MS) {
+        settle(entry, { expired: true })
+        commands.delete(entry.id)
+        continue
+      }
+      if (entry.phase === "settled" && time - entry.answeredAt >= ANSWER_KEEP_MS) {
+        commands.delete(entry.id)
+      }
     }
-    while (commands.size > MAX_COMMANDS) commands.delete(commands.keys().next().value)
+    while (commands.size > MAX_COMMANDS) {
+      const oldestId = commands.keys().next().value
+      const oldest = commands.get(oldestId)
+      if (oldest && oldest.phase !== "settled") settle(oldest, { unknown: true })
+      commands.delete(oldestId)
+    }
   }
 
   function untaken() {
     sweep()
-    return [...commands.values()].filter((entry) => entry.takenAt === null && entry.answer === null)
+    return [...commands.values()].filter((entry) => entry.phase === "queued")
   }
 
   function hand(entries) {
     const time = now()
-    for (const entry of entries) entry.takenAt = time
+    for (const entry of entries) {
+      commands.set(entry.id, { phase: "taken", id: entry.id, command: entry.command, at: entry.at, takenAt: time, waiters: entry.waiters })
+    }
     return entries.map((entry) => ({ id: entry.id, ...entry.command }))
   }
 
@@ -147,39 +167,52 @@ export function createHostState({ now = Date.now } = {}) {
       commandSequence += 1
       const id = `cmd-${commandSequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       const { id: _ignored, ...rest } = command
-      commands.set(id, { id, command: rest, at: now(), takenAt: null, answer: null, answeredAt: null, waiters: new Set() })
+      commands.set(id, { phase: "queued", id, command: rest, at: now(), waiters: new Set() })
       sweep()
-      if (openPoll) openPoll()
+      if (openPoll) openPoll("normal")
       return id
     },
 
     /**
      * The page's answer for `id`, waiting up to `ms` for it: the answer, or
-     * null when none came in time (the command stays, for a later wait).
-     * `{ unknown: true }` for an id this editor does not hold.
+     * null when none came in time or `signal` aborted (the command stays, for
+     * a later wait). `{ unknown: true }` for an id this editor does not hold.
      */
-    waitFor(id, ms) {
+    waitFor(id, ms, signal = null) {
       sweep()
       const entry = commands.get(id)
       if (!entry) return Promise.resolve({ unknown: true })
-      if (entry.answer !== null) return Promise.resolve(entry.answer)
+      if (entry.phase === "settled") return Promise.resolve(entry.answer)
+      if (signal?.aborted) return Promise.resolve(null)
       return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          entry.waiters.delete(done)
-          resolve(null)
-        }, Math.max(0, ms))
-        const done = (answer) => {
+        let finished = false
+        const cleanup = () => {
           clearTimeout(timer)
+          entry.waiters.delete(done)
+          try {
+            signal?.removeEventListener("abort", onAbort)
+          } catch {
+            /* best effort */
+          }
+        }
+        const done = (answer) => {
+          if (finished) return
+          finished = true
+          cleanup()
           resolve(answer)
         }
+        const onAbort = () => done(null)
+        const timer = setTimeout(() => done(null), Math.max(0, ms))
         entry.waiters.add(done)
+        signal?.addEventListener("abort", onAbort, { once: true })
       })
     },
 
     /** The page answers one command. False for an id that is gone or already answered. */
     answer(id, result) {
+      sweep()
       const entry = typeof id === "string" ? commands.get(id) : null
-      if (!entry || entry.answer !== null) return false
+      if (!entry || entry.phase === "settled") return false
       settle(entry, result && typeof result === "object" ? result : { value: result ?? null })
       return true
     },
@@ -188,26 +221,34 @@ export function createHostState({ now = Date.now } = {}) {
      * The page's long poll: the commands waiting now, or the first ones to
      * arrive within `ms`, or none. A second poll ends the first with none,
      * and so does `signal` (the page's request closed): a command is never
-     * handed to a poll whose page can no longer hear it.
+     * handed to a poll whose page can no longer hear it, and a signal abort
+     * does not refresh `polledAt`.
      */
     poll(ms = POLL_MAX_MS, signal = null) {
+      if (signal?.aborted) return Promise.resolve([])
       polledAt = now()
-      if (openPoll) openPoll(true)
+      if (openPoll) openPoll("replaced")
       const ready = untaken()
       if (ready.length > 0) return Promise.resolve(hand(ready))
       return new Promise((resolve) => {
         let ended = false
-        const finish = (replaced = false) => {
+        const finish = (mode = "normal") => {
           if (ended) return
           ended = true
           clearTimeout(timer)
+          try {
+            signal?.removeEventListener("abort", onAbort)
+          } catch {
+            /* best effort */
+          }
           if (openPoll === finish) openPoll = null
-          polledAt = now()
-          resolve(replaced ? [] : hand(untaken()))
+          if (mode !== "aborted") polledAt = now()
+          resolve(mode === "normal" ? hand(untaken()) : [])
         }
-        const timer = setTimeout(() => finish(), Math.min(Math.max(0, ms), POLL_MAX_MS))
+        const onAbort = () => finish("aborted")
+        const timer = setTimeout(() => finish("normal"), Math.min(Math.max(0, ms), POLL_MAX_MS))
         openPoll = finish
-        signal?.addEventListener("abort", () => finish(true), { once: true })
+        signal?.addEventListener("abort", onAbort, { once: true })
       })
     },
 

@@ -33,13 +33,13 @@ import { realRoot } from "../runtime/state-dir.mjs"
 
 export const DESIGN_SYSTEM_MIME_TYPE = "text/markdown"
 /** The one file name read, at the project's top, spelled exactly so. */
-export const DESIGN_FILE = "DESIGN.md"
+const DESIGN_FILE = "DESIGN.md"
 /** Past this a design file is cut at a line: an agent reads it on every change. */
-export const MAX_DESIGN_FILE_BYTES = 256 * 1024
+const MAX_DESIGN_FILE_BYTES = 256 * 1024
 /** How much of one token stylesheet is read for the summary. */
 const MAX_STYLESHEET_BYTES = 512 * 1024
 /** How many tokens the summary names; the rest are counted. */
-export const MAX_SUMMARY_TOKENS = 80
+const MAX_SUMMARY_TOKENS = 80
 const MAX_TOKEN_VALUE = 80
 const MAX_URI = 4096
 

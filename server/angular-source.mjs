@@ -19,6 +19,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { resolveInsideProject } from "../runtime/source-guard.mjs"
 import { matchNode } from "./element-match.mjs"
 
 /**
@@ -209,18 +210,106 @@ function walkSources(root, onFile) {
  * ---------------------------------------------------------------------- */
 
 /**
- * Comments blanked, offsets preserved.
+ * Comments blanked, offsets preserved — linear O(N) scan with no backtracking.
  *
  * Replacing rather than removing keeps every index this module hands out an
  * index into the file as it sits on disk.
  */
 function blankComments(html) {
-  return html.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length))
+  let out = ""
+  let cursor = 0
+  for (;;) {
+    const start = html.indexOf("<!--", cursor)
+    if (start === -1) return cursor === 0 ? html : out + html.slice(cursor)
+    const end = html.indexOf("-->", start + 4)
+    if (end === -1) return cursor === 0 ? html : out + html.slice(cursor)
+    out += html.slice(cursor, start) + " ".repeat(end + 3 - start)
+    cursor = end + 3
+  }
 }
 
-const START_TAG = /<([a-zA-Z][-\w.:]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g
-const END_TAG = /<\/([a-zA-Z][-\w.:]*)\s*>/g
+const TAG_NAME_START = /[a-zA-Z]/
+const TAG_NAME_CHAR = /[-\w.:]/
 const ATTRIBUTE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+
+/** Linear O(N) tag tokenizer replacing backtracking START_TAG/END_TAG regexes. */
+function scanTags(source) {
+  const tokens = []
+  const n = source.length
+  let i = 0
+  while (i < n) {
+    const lt = source.indexOf("<", i)
+    if (lt === -1) break
+    if (source[lt + 1] === "/") {
+      let j = lt + 2
+      if (j < n && TAG_NAME_START.test(source[j])) {
+        const nameStart = j
+        j += 1
+        while (j < n && TAG_NAME_CHAR.test(source[j])) j += 1
+        const name = source.slice(nameStart, j).toLowerCase()
+        while (j < n && /\s/.test(source[j])) j += 1
+        if (source[j] === ">") {
+          tokens.push({ kind: "end", index: lt, name })
+          i = j + 1
+          continue
+        }
+      }
+      i = lt + 1
+      continue
+    }
+    let j = lt + 1
+    if (j >= n || !TAG_NAME_START.test(source[j])) {
+      i = lt + 1
+      continue
+    }
+    const nameStart = j
+    j += 1
+    while (j < n && TAG_NAME_CHAR.test(source[j])) j += 1
+    const rawName = source.slice(nameStart, j)
+    const attrStart = j
+    let quote = null
+    let closed = false
+    while (j < n) {
+      const ch = source[j]
+      if (quote) {
+        if (ch === quote) quote = null
+        j += 1
+        continue
+      }
+      if (ch === "\"" || ch === "'") {
+        quote = ch
+        j += 1
+        continue
+      }
+      if (ch === ">") {
+        closed = true
+        break
+      }
+      if (ch === "<") break
+      j += 1
+    }
+    if (!closed) {
+      i = j > lt + 1 ? j : lt + 1
+      continue
+    }
+    let attrEnd = j
+    let selfClosing = false
+    if (attrEnd > attrStart && source[attrEnd - 1] === "/") {
+      selfClosing = true
+      attrEnd -= 1
+    }
+    tokens.push({
+      kind: "start",
+      index: lt,
+      end: j + 1,
+      rawName,
+      rawAttributes: source.slice(attrStart, attrEnd),
+      selfClosing,
+    })
+    i = j + 1
+  }
+  return tokens
+}
 
 function parseAttributes(raw) {
   const attributes = new Map()
@@ -254,18 +343,7 @@ export function scanTemplate(html) {
   const source = blankComments(html)
   const nodes = []
   const stack = []
-  const tokens = []
-
-  START_TAG.lastIndex = 0
-  let match
-  while ((match = START_TAG.exec(source))) {
-    tokens.push({ kind: "start", index: match.index, match })
-  }
-  END_TAG.lastIndex = 0
-  while ((match = END_TAG.exec(source))) {
-    tokens.push({ kind: "end", index: match.index, name: match[1].toLowerCase() })
-  }
-  tokens.sort((a, b) => a.index - b.index)
+  const tokens = scanTags(source)
 
   // Same-tag counts per open parent, so `nthOfType` means the same thing here
   // as `previousElementSibling` counting does in the browser.
@@ -285,9 +363,8 @@ export function scanTemplate(html) {
       continue
     }
 
-    const [whole, rawName, rawAttributes, selfClosing] = token.match
-    const tagName = rawName.toLowerCase()
-    const attributes = parseAttributes(rawAttributes)
+    const tagName = token.rawName.toLowerCase()
+    const attributes = parseAttributes(token.rawAttributes)
     const parent = stack[stack.length - 1] ?? null
     const counter = counters[counters.length - 1]
     const seen = counter.get(tagName) ?? 0
@@ -303,8 +380,8 @@ export function scanTemplate(html) {
       parentClasses: parent?.classes ?? [],
       // The whole start tag, `<` through `>`.
       start: token.index,
-      end: token.index + whole.length,
-      selfClosing: Boolean(selfClosing) || VOID_ELEMENTS.has(tagName),
+      end: token.end,
+      selfClosing: token.selfClosing || VOID_ELEMENTS.has(tagName),
     }
     nodes.push(node)
     if (!node.selfClosing) {
@@ -445,23 +522,30 @@ export function createAngularSource(config) {
       if (!found && missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS) return null
     }
     const found = find(build())
-    if (!found) misses.set(rawName, Date.now())
+    if (!found) {
+      if (misses.size >= 200) misses.delete(misses.keys().next().value)
+      misses.set(rawName, Date.now())
+    }
     return found
   }
 
-  /** The template a component's markup lives in, with its text. */
+  /** The template a component's markup lives in, with its text (contained inside projectRoot). */
   const templateOf = (component) => {
     if (component.templateFile) {
+      const safe = resolveInsideProject(root, component.templateFile)
+      if (!safe) return { escaped: true }
       return {
-        file: component.templateFile,
-        text: fs.readFileSync(component.templateFile, "utf8"),
+        file: safe,
+        text: fs.readFileSync(safe, "utf8"),
         offset: 0,
       }
     }
     if (component.inlineTemplate) {
-      const text = fs.readFileSync(component.tsFile, "utf8")
+      const safe = resolveInsideProject(root, component.tsFile)
+      if (!safe) return { escaped: true }
+      const text = fs.readFileSync(safe, "utf8")
       return {
-        file: component.tsFile,
+        file: safe,
         text: text.slice(component.inlineTemplate.start, component.inlineTemplate.end),
         offset: component.inlineTemplate.start,
         whole: text,
@@ -470,9 +554,19 @@ export function createAngularSource(config) {
     return null
   }
 
+  const canonicalRoot = (() => {
+    try {
+      return fs.realpathSync(root)
+    } catch {
+      return root
+    }
+  })()
+
   const relative = (absolute) => {
     const value = path.relative(root, absolute)
-    return value.startsWith("..") ? absolute : value
+    if (!value.startsWith("..") && !path.isAbsolute(value)) return value
+    const canonical = path.relative(canonicalRoot, absolute)
+    return !canonical.startsWith("..") && !path.isAbsolute(canonical) ? canonical : absolute
   }
 
   /**
@@ -481,14 +575,15 @@ export function createAngularSource(config) {
    */
   const openTemplate = (componentName) => {
     const component = lookup(componentName)
-    if (!component) return { ok: false, reason: `no component class named ${componentName}` }
+    if (!component) return { ok: false, component: null, reason: `no component class named ${componentName}` }
     let template
     try {
       template = templateOf(component)
     } catch (error) {
-      return { ok: false, reason: `template unreadable (${error.message})` }
+      return { ok: false, component, reason: `template unreadable (${error.message})` }
     }
-    if (!template) return { ok: false, reason: `${component.componentName} has no template` }
+    if (template?.escaped) return { ok: false, component, reason: `${component.componentName} template is outside the project` }
+    if (!template) return { ok: false, component, reason: `${component.componentName} has no template` }
     return { ok: true, component, template }
   }
 
@@ -515,12 +610,14 @@ export function createAngularSource(config) {
     component(componentName) {
       const component = lookup(componentName)
       if (!component) return null
+      const safeTemplate = component.templateFile ? resolveInsideProject(root, component.templateFile) : null
+      const safeStyle = component.styleFile ? resolveInsideProject(root, component.styleFile) : null
       return {
         componentName: component.componentName,
         selector: component.selector,
         tsFile: relative(component.tsFile),
-        templateFile: component.templateFile ? relative(component.templateFile) : null,
-        styleFile: component.styleFile ? relative(component.styleFile) : null,
+        templateFile: safeTemplate ? relative(safeTemplate) : null,
+        styleFile: safeStyle ? relative(safeStyle) : null,
       }
     },
 
@@ -544,10 +641,11 @@ export function createAngularSource(config) {
           located: true,
         }
       }
-      const component = lookup(componentName)
+      const component = found.component
       if (!component) return null
+      const safeTemplate = component.templateFile ? resolveInsideProject(root, component.templateFile) : null
       return {
-        filePath: relative(component.templateFile ?? component.tsFile),
+        filePath: relative(safeTemplate ?? component.tsFile),
         lineNumber: 0,
         columnNumber: 0,
         componentName: component.componentName,
@@ -556,9 +654,11 @@ export function createAngularSource(config) {
       }
     },
 
-    /** Test seam: drops the cached component index. */
+    /** Test seam: drops the cached component index, file scans, and negative lookup cache. */
     reset() {
       index = null
+      scans.clear()
+      misses.clear()
     },
   }
 }

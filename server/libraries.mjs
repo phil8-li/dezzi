@@ -57,7 +57,7 @@ import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
 
 import { importedStylesheetFiles } from "./design-system-detect.mjs"
 import { looksLikeComponentLibrary, scanComponentLibrary } from "./library-components.mjs"
-import { describeCatalog, emptyCatalog, totalTokens, worthOffering } from "./library-catalog.mjs"
+import { describeCatalog, emptyCatalog, isEmptyCatalog, totalTokens, worthOffering } from "./library-catalog.mjs"
 import {
   CATALOG_READER_VERSION,
   LIBRARY_SOURCE_KINDS,
@@ -69,6 +69,7 @@ import {
 import { keepUnreadable } from "./library-auth.mjs"
 import { isPlainObject } from "./library-common.mjs"
 import { URL_SOURCE_KIND, isLibraryUrl, libraryNameFromUrl, parseUrlLibrary } from "./library-url.mjs"
+import { createSerial } from "./serial.mjs"
 
 /** A ceiling on the panel rather than a product limit: twenty cards is already a scroll. */
 const MAX_LIBRARIES = 20
@@ -281,16 +282,7 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
   const projectRoot = path.resolve(config.projectRoot)
   const storeDir = path.resolve(config.stateDir)
   const librariesFile = path.join(storeDir, "libraries.json")
-  let queue = Promise.resolve()
-
-  function serial(task) {
-    const run = queue.then(task, task)
-    queue = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
-  }
+  const serial = createSerial()
 
   /** A stored row, or null when the file was hand-edited into nonsense. */
   function normalizeEntry(value) {
@@ -405,6 +397,9 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
     }
     const catalog = parseLibrary(source.kind, text, { name: fallbackName })
     parsedCatalogs.set(key, { stamp: await stampOf([absolute, ...imports]), imports, catalog })
+    while (parsedCatalogs.size > MAX_PARSED_CATALOGS) {
+      parsedCatalogs.delete(parsedCatalogs.keys().next().value)
+    }
     return catalog
   }
 
@@ -446,6 +441,19 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
 
   /** `kind\0absolute\0name` -> `{ stamp, imports, catalog }`; see `readCatalog` and `stampOf`. */
   const parsedCatalogs = new Map()
+  const MAX_PARSED_CATALOGS = 64
+
+  function pruneParsedCatalog(source) {
+    if (!source || source.kind === URL_SOURCE_KIND) return
+    const absolute = path.resolve(projectRoot, source.path)
+    const prefix = `${source.kind}\0${absolute}\0`
+    for (const key of [...parsedCatalogs.keys()]) {
+      if (key.startsWith(prefix)) parsedCatalogs.delete(key)
+    }
+    while (parsedCatalogs.size > MAX_PARSED_CATALOGS) {
+      parsedCatalogs.delete(parsedCatalogs.keys().next().value)
+    }
+  }
 
   /**
    * The wire shape of one library — and the one place icon drawings are dropped.
@@ -482,8 +490,7 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
    */
   function isWalledEntry(entry) {
     if (entry?.source?.kind !== URL_SOURCE_KIND) return false
-    const components = entry.catalog?.components?.length ?? 0
-    const empty = !entry.catalog || components === 0
+    const empty = !entry.catalog || isEmptyCatalog(entry.catalog)
     return empty && /needs sign-in/i.test(String(entry.error ?? ""))
   }
 
@@ -555,7 +562,18 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
    * re-paste does. Only enabled rows: a switched-off library's tokens are in no
    * picker, and its first list after being switched on catches it.
    */
+  /**
+   * `id -> { phase: "running", promise } | { phase: "done" } | { phase: "failed", authKey, failedAt }`
+   * Failed/walled rereads retry automatically once auth changes or cooldown elapses.
+   */
   const rereads = new Map()
+  const REREAD_RETRY_COOLDOWN_MS = 60_000
+
+  async function authFingerprint(url) {
+    if (!authStore) return ""
+    const cred = await authStore.credentialFor(url).catch(() => null)
+    return cred ? `${cred.scheme ?? ""}:${cred.value ?? ""}` : ""
+  }
 
   function readByOlderRules(entry) {
     return (
@@ -566,50 +584,48 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
     )
   }
 
-  function reread(entry) {
-    const pending = rereads.get(entry.id)
-    if (pending) return pending
+  async function reread(entry) {
+    const existing = rereads.get(entry.id)
+    if (existing?.phase === "running") return existing.promise
+    if (existing?.phase === "done") return undefined
+    const authKey = await authFingerprint(entry.source.path)
+    if (existing?.phase === "failed") {
+      if (existing.authKey === authKey && Date.now() - existing.failedAt < REREAD_RETRY_COOLDOWN_MS) {
+        return undefined
+      }
+    }
     const run = fetchUrlCatalog(entry.source.path, entry.name)
       .then((fresh) => {
-        // A wall or an error keeps the row (see `applyFetched`), so there is
-        // nothing to write — and nobody to hand a challenge to from a list.
-        if (fresh.auth || fresh.error) return
+        // A wall or an error keeps the row (see `applyFetched`), so mark failed
+        // with the auth fingerprint that failed (retried when auth changes).
+        if (fresh.auth || fresh.error) {
+          rereads.set(entry.id, { phase: "failed", authKey, failedAt: Date.now() })
+          return
+        }
         return serial(async () => {
           const entries = await readEntries()
           const index = entries.findIndex((row) => row.id === entry.id)
-          if (index === -1) return
+          if (index === -1) {
+            rereads.delete(entry.id)
+            return
+          }
           entries[index] = applyFetched(entries[index], fresh)
           await writeEntries(entries)
+          rereads.set(entry.id, { phase: "done" })
         })
       })
-      .catch(() => undefined)
-    rereads.set(entry.id, run)
+      .catch(() => {
+        rereads.set(entry.id, { phase: "failed", authKey, failedAt: Date.now() })
+      })
+    rereads.set(entry.id, { phase: "running", promise: run })
     return run
   }
 
-  /**
-   * The one rule for what a re-fetch of a URL row writes, shared by the three
-   * paths that re-read one: a re-paste (`addUrl`), a refresh (`update`) and
-   * the re-read of rows cached by older rules (`reread`). They used to have
-   * three rules for one event, and the refresh's was the one that lost data:
-   * behind an expired sign-in it wrote the walled shape — no catalog, the
-   * "Needs sign-in" sentence — and the next `list()` swept the row out of the
-   * file, name, switch and all.
-   *
-   *   wall   the row is kept as it was; the caller throws the challenge
-   *          (`refuseWall`), so the panel's sign-in is the way back
-   *   error  the row is kept as it was, catalog included: a flaky connection
-   *          must not cost the tokens that worked a moment ago
-   *   ok     the catalog and its detail are replaced, the error cleared, and
-   *          the row stamped with the current reading rules
-   *
-   * Answers the row to store, which is `entry` itself when nothing changes.
-   */
   function applyFetched(entry, fresh) {
     if (fresh.auth || fresh.error) return entry
     return {
       ...entry,
-      catalog: fresh.catalog,
+      catalog: { ...fresh.catalog, name: entry.name },
       detail: fresh.detail,
       error: "",
       reader: CATALOG_READER_VERSION,
@@ -1175,8 +1191,13 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
         const entry = { ...entries[index] }
         if (typeof changes?.enabled === "boolean") entry.enabled = changes.enabled
         const renamed = typeof changes?.name === "string" ? changes.name.trim() : ""
-        if (renamed) entry.name = renamed.slice(0, MAX_NAME)
+        if (renamed) {
+          pruneParsedCatalog(entry.source)
+          entry.name = renamed.slice(0, MAX_NAME)
+          if (entry.catalog) entry.catalog = { ...entry.catalog, name: entry.name }
+        }
         const stored = refreshed ? applyFetched(entry, refreshed) : entry
+        if (refreshed && !refreshed.auth && !refreshed.error) rereads.delete(id)
 
         entries[index] = stored
         await writeEntries(entries)
@@ -1191,8 +1212,11 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
     async remove(id) {
       return serial(async () => {
         const entries = await readEntries()
+        const target = entries.find((entry) => entry.id === id)
         const kept = entries.filter((entry) => entry.id !== id)
         if (kept.length === entries.length) return { ok: false }
+        rereads.delete(id)
+        if (target) pruneParsedCatalog(target.source)
         await writeEntries(kept)
         return { ok: true }
       })

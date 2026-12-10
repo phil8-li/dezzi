@@ -66,6 +66,7 @@
  */
 
 import { execFile, execFileSync, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -75,6 +76,7 @@ import { fileURLToPath } from "node:url"
 
 import { DESK_LABEL, readDeskPlist } from "./mac-desk.mjs"
 import { SOURCE_STAMP, copyPayload } from "./payload.mjs"
+import { writeFileAtomic } from "./state-dir.mjs"
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -225,8 +227,9 @@ async function gitApply({ root, repo, run, progress }) {
   progress("Downloading the update")
   await git(["merge", "--ff-only", "--quiet", `refs/remotes/origin/${repo.branch}`])
   const changed = (await git(["diff", "--name-only", before, "HEAD"])).split("\n")
+  const depsChanged = changed.includes("package.json") || changed.includes("package-lock.json")
   try {
-    if (changed.includes("package.json") || changed.includes("package-lock.json")) {
+    if (depsChanged) {
       progress("Installing dependencies")
       // `npm ci` runs the prepare script, which builds dist/.
       const ci = await run(npmPath(), ["ci", "--no-audit", "--no-fund"], { cwd: root, timeoutMs: 10 * 60_000 })
@@ -243,8 +246,14 @@ async function gitApply({ root, repo, run, progress }) {
     // the only place anyone learns it.
     const reset = await run("git", ["reset", "--keep", before], { cwd: root })
     if (reset.code !== 0) throw fail(`${error.message}. Going back to ${shortCommit(before)} failed too`, reset.stderr || reset.stdout)
-    const rebuilt = await run(process.execPath, ["build.mjs"], { cwd: root, timeoutMs: 5 * 60_000 })
-    if (rebuilt.code !== 0) throw fail(`${error.message}. Rebuilding ${shortCommit(before)} failed too`, rebuilt.stderr || rebuilt.stdout)
+    if (depsChanged) {
+      // A failed `npm ci` can leave node_modules wiped; reinstall before rebuilding.
+      const ci = await run(npmPath(), ["ci", "--no-audit", "--no-fund"], { cwd: root, timeoutMs: 10 * 60_000 })
+      if (ci.code !== 0) throw fail(`${error.message}. Reinstalling dependencies for ${shortCommit(before)} failed too`, ci.stderr || ci.stdout)
+    } else {
+      const rebuilt = await run(process.execPath, ["build.mjs"], { cwd: root, timeoutMs: 5 * 60_000 })
+      if (rebuilt.code !== 0) throw fail(`${error.message}. Rebuilding ${shortCommit(before)} failed too`, rebuilt.stderr || rebuilt.stdout)
+    }
     throw error
   }
   return git(["rev-parse", "HEAD"])
@@ -389,25 +398,22 @@ export function createUpdater({
   // The commit this process loaded, which an update on disk does not change.
   const running = currentCommit(root)
   /*
-   * The state, one of the header's, with what each carries:
-   *   { kind: "idle" | "checking", check }
+   * Single discriminated state union:
+   *   { kind: "idle", check: null }
+   *   { kind: "checking", check, promise }
    *   { kind: "current" | "available" | "blocked" | "unsupported", check }
-   *   { kind: "updating", check, step }
+   *   { kind: "updating", check, step, promise }
    *   { kind: "updated", check, to }
-   *   { kind: "error", check, during: "check" | "update", error }
-   * `check` is the last check that answered, or null.
+   *   { kind: "error", check, during: "check" | "update", error, installed: string | null }
    */
   let state = { kind: "idle", check: null }
   let checkedAt = null
-  // The commit this process put on disk, once it has: from then on only a
-  // restart changes anything, whatever a later check would say.
-  let installed = null
   // Bumped by every check and every apply, so a check that answers after an
   // apply began is dropped rather than written over "updating".
   let generation = 0
-  let checking = null
-  let applying = null
   let timer = null
+
+  const installedCommit = () => (state.kind === "updated" ? state.to : state.kind === "error" ? state.installed ?? null : null)
 
   const listeners = new Set()
   function set(next) {
@@ -434,7 +440,7 @@ export function createUpdater({
       // a failed check: a laptop offline is not news.
       failed: state.kind === "error" ? state.during : null,
       checkedAt,
-      updatedTo: shortCommit(installed),
+      updatedTo: shortCommit(installedCommit()),
     }
   }
 
@@ -447,11 +453,14 @@ export function createUpdater({
 
   function checkNow() {
     // An update in progress or done owns the state until the restart.
-    if (state.kind === "updating" || state.kind === "updated" || installed) return Promise.resolve(status())
-    if (checking) return checking
+    if (state.kind === "updating" || state.kind === "updated" || installedCommit()) return Promise.resolve(status())
+    if (state.kind === "checking") return state.promise
     const token = ++generation
-    set({ kind: "checking", check: state.check })
-    checking = (async () => {
+    const priorCheck = state.check
+    let resolvePromise
+    const promise = new Promise((resolve) => (resolvePromise = resolve))
+    set({ kind: "checking", check: priorCheck, promise })
+    ;(async () => {
       try {
         const check = await runCheck()
         if (token !== generation) return status()
@@ -459,31 +468,34 @@ export function createUpdater({
         set({ kind: check.state, check })
         if (check.state === "available") log(`[dezzi] an update is available: ${check.behind ?? "new"} change${check.behind === 1 ? "" : "s"} on ${repo.branch}`)
       } catch (failure) {
-        if (token === generation) set({ kind: "error", check: state.check, during: "check", error: `Could not check for updates. ${failure.message}` })
-      } finally {
-        checking = null
+        if (token === generation) set({ kind: "error", check: priorCheck, during: "check", error: `Could not check for updates. ${failure.message}`, installed: null })
       }
       return status()
-    })()
-    return checking
+    })().then(resolvePromise)
+    return promise
   }
 
   function apply() {
-    if (applying) return applying
+    if (state.kind === "updating") return state.promise
     if (state.kind === "updated") return Promise.resolve(status())
     // The files are already new and only the restart failed: try it again.
+    const installed = installedCommit()
     if (installed) {
       set({ kind: "updated", check: state.check, to: installed })
       return Promise.resolve(status())
     }
+    const inFlightCheck = state.kind === "checking" ? state.promise : null
+    const priorCheck = state.check
     ++generation
-    set({ kind: "updating", check: state.check, step: "Starting the update" })
+    let resolvePromise
+    const promise = new Promise((resolve) => (resolvePromise = resolve))
+    set({ kind: "updating", check: priorCheck, step: "Starting the update", promise })
     log("[dezzi] update: starting the update…")
-    applying = (async () => {
+    ;(async () => {
       try {
         // Let a check in flight finish first: two fetches into one clone race
         // for its refs. Its answer is dropped (the generation moved on).
-        await checking
+        await inFlightCheck
         const check = await runCheck()
         checkedAt = new Date(now()).toISOString()
         if (check.state === "current") {
@@ -492,26 +504,25 @@ export function createUpdater({
         }
         if (check.state !== "available") throw new Error(check.reason ?? "No update is available.")
         const progress = (step) => {
-          set({ kind: "updating", check, step })
+          set({ kind: "updating", check, step, promise })
           log(`[dezzi] update: ${step.toLowerCase()}…`)
         }
         const to =
           kind === "git"
             ? await gitApply({ root, repo, run, progress })
             : await packageApply({ root, repo, run, download, commit: check.latest.commit, date: check.latest.date, progress })
-        installed = to
+        // Transition out of "updating" before notifying listeners so a synchronous
+        // restartFailed() + apply() retry inside onChange is never swallowed.
         set({ kind: "updated", check, to })
         log(`[dezzi] updated to ${shortCommit(to)}; restart to run it`)
       } catch (failure) {
         const error = `The update did not finish. ${failure.message}`
-        set({ kind: "error", check: state.check, during: "update", error })
+        set({ kind: "error", check: state.check, during: "update", error, installed: installedCommit() })
         log(`[dezzi] ${error}`)
-      } finally {
-        applying = null
       }
       return status()
-    })()
-    return applying
+    })().then(resolvePromise)
+    return promise
   }
 
   return {
@@ -526,7 +537,7 @@ export function createUpdater({
     restartFailed(reason) {
       if (state.kind !== "updated") return
       const error = `Dezzi updated, but could not restart. ${reason}`
-      set({ kind: "error", check: state.check, during: "update", error })
+      set({ kind: "error", check: state.check, during: "update", error, installed: state.to })
       log(`[dezzi] ${error}`)
     },
     /** Called with the status on every transition. Returns the unsubscribe. */
@@ -536,6 +547,7 @@ export function createUpdater({
     },
     /** Checks a few seconds from now, then on the interval. */
     start() {
+      clearTimeout(timer)
       const tick = () => {
         void checkNow()
         timer = setTimeout(tick, intervalMs)
@@ -546,6 +558,7 @@ export function createUpdater({
     },
     stop() {
       clearTimeout(timer)
+      timer = null
     },
   }
 }
@@ -588,19 +601,29 @@ export function resumeFile(home = os.homedir()) {
 
 /** The editors to start again once the restart is up: `[{ url, projectRoot, devScript }]`. */
 export function saveResume(editors, { file = resumeFile(), now = Date.now } = {}) {
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, JSON.stringify({ savedAt: now(), editors }))
+  writeFileAtomic(file, JSON.stringify({ savedAt: now(), editors }), { mode: 0o600 })
 }
 
-/** Reads and removes the resume list. Empty when there is none, or it is stale. */
+/** Reads and removes the resume list atomically (rename-then-read). Empty when there is none, or it is stale. */
 export function takeResume({ file = resumeFile(), now = Date.now, maxAgeMs = RESUME_MAX_AGE_MS } = {}) {
-  let saved
+  const claimed = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.take`
   try {
-    saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    fs.renameSync(file, claimed)
   } catch {
     return []
   }
-  fs.rmSync(file, { force: true })
+  let saved
+  try {
+    saved = JSON.parse(fs.readFileSync(claimed, "utf8"))
+  } catch {
+    return []
+  } finally {
+    try {
+      fs.rmSync(claimed, { force: true })
+    } catch {
+      /* best effort */
+    }
+  }
   if (!saved || now() - Number(saved.savedAt) > maxAgeMs || !Array.isArray(saved.editors)) return []
   return saved.editors.filter((entry) => entry && typeof entry.url === "string" && typeof entry.projectRoot === "string")
 }

@@ -47,7 +47,7 @@ export function stateRoot() {
  * account) is not an error: the write goes on as before.
  */
 export const PRIVATE_FILE_MODE = 0o600
-export const PRIVATE_DIR_MODE = 0o700
+const PRIVATE_DIR_MODE = 0o700
 const narrowedRoots = new Set()
 
 function isUnderStateRoot(file) {
@@ -77,7 +77,7 @@ export function makePrivateDir(dir, mode = PRIVATE_DIR_MODE) {
 }
 
 /** The async `makePrivateDir`, for a caller on the server's request path. */
-export async function makePrivateDirAsync(dir, mode = PRIVATE_DIR_MODE) {
+async function makePrivateDirAsync(dir, mode = PRIVATE_DIR_MODE) {
   await fs.promises.mkdir(dir, { recursive: true, mode })
   if (isUnderStateRoot(dir) || path.resolve(dir) === stateRoot()) narrowStateRoot()
 }

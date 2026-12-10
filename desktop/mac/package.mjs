@@ -42,6 +42,7 @@ import { fileURLToPath } from "node:url"
 import zlib from "node:zlib"
 
 import { SOURCE_STAMP, copyPayload } from "../../runtime/payload.mjs"
+import { crc32 } from "./electron-app.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -171,15 +172,26 @@ fi
 command -v npm >/dev/null 2>&1 || fail "npm was not found next to node ($(command -v node)). Reinstall Node.js."
 say "  node $NODE_VERSION at $(command -v node)"
 
-step 3 "Check Chrome"
-CHROME_APP=""
-for app in /Applications/*" Chrome.app" "$HOME"/Applications/*" Chrome.app"; do
-  if [ -d "$app" ]; then CHROME_APP="$app"; break; fi
+DRY=0
+ELECTRON=0
+for arg in "$@"; do
+  [ "$arg" = "--dry-run" ] && DRY=1
+  [ "$arg" = "--electron" ] && ELECTRON=1
 done
-if [ -n "$CHROME_APP" ]; then
-  say "  $CHROME_APP"
+
+step 3 "Check Chrome"
+if [ $ELECTRON -eq 1 ]; then
+  say "  skipped (--electron)"
 else
-  fail "Chrome is required (the app window is a Chrome web app)."
+  CHROME_APP=""
+  for app in /Applications/*" Chrome.app" "$HOME"/Applications/*" Chrome.app"; do
+    if [ -d "$app" ]; then CHROME_APP="$app"; break; fi
+  done
+  if [ -n "$CHROME_APP" ]; then
+    say "  $CHROME_APP"
+  else
+    fail "Chrome is required (the app window is a Chrome web app)."
+  fi
 fi
 
 step 4 "Copy ${PRODUCT} to $APP"
@@ -210,17 +222,32 @@ say "  dist/ present, vendor patch applies"
 step 7 "Install the ${PRODUCT} app"
 cd "$HOME" || fail "Cannot enter $HOME"
 case "$APP" in */"Library/Application Support/Dezzi/app") ;; *) fail "Unexpected install path $APP" ;; esac
-quiet rm -rf "$APP"
-quiet mv "$STAGING" "$APP"
-say "  installed files: $APP"
-cd "$APP" || fail "Cannot enter $APP"
+if [ $DRY -eq 1 ]; then
+  say "  (dry run) keeping $APP untouched; checking installer plan from staging"
+  cd "$STAGING" || fail "Cannot enter $STAGING"
+else
+  quiet rm -rf "$APP"
+  quiet mv "$STAGING" "$APP"
+  say "  installed files: $APP"
+  cd "$APP" || fail "Cannot enter $APP"
+fi
 node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
   printf '  | %s\n' "$line"
   printf '%s\n' "$line" >>"$LOG"
 done
 STATUS=$?
+if [ $DRY -eq 1 ]; then
+  cd "$HOME" || true
+  rm -rf "$STAGING"
+fi
 if [ $STATUS -ne 0 ]; then
   fail "desktop/mac/install.mjs exited with $STATUS."
+fi
+
+if [ $DRY -eq 1 ]; then
+  say ""
+  say "Dry run finished: nothing installed or overwritten. Logs: $LOGS"
+  exit 0
 fi
 
 # Written with cat, not cp: a new file has no quarantine flag, so macOS opens
@@ -230,10 +257,7 @@ rm -f "$SUPPORT/uninstall.command"
 cat "$APP/uninstall.command" >"$UNINSTALLER" 2>>"$LOG" && chmod 755 "$UNINSTALLER"
 
 say ""
-case " $* " in
-  *" --dry-run "*) say "Dry run finished: files copied to $APP, nothing loaded or launched. Logs: $LOGS" ;;
-  *) say "Done. Logs: $LOGS" ;;
-esac
+say "Done. Logs: $LOGS"
 say "To uninstall, double-click \"$UNINSTALLER\" or run: bash \"$UNINSTALLER\""
 `
 
@@ -279,6 +303,7 @@ elif [ -t 0 ]; then
 fi
 case "$ANSWER" in
   [yY]*)
+    case "$APP" in */"Library/Application Support/Dezzi/app") ;; *) echo "Unexpected install path $APP; refusing to delete."; exit 1 ;; esac
     rm -rf "$APP"
     rm -f "$SUPPORT/Uninstall ${PRODUCT}.command"
     rmdir "$SUPPORT" 2>/dev/null
@@ -313,7 +338,7 @@ Security, click Open Anyway, then Open.
 The files go to ~/Library/Application Support/Dezzi/app.
 
 Uninstall: in Terminal, run
-  bash ~/Library/Application\\ Support/Design\\ Layer/Uninstall\\ Design\\ Layer.command
+  bash ~/Library/Application\\ Support/Dezzi/Uninstall\\ ${PRODUCT}.command
 
 Logs: ~/Library/Logs/Dezzi/ (install.log, desk.log, start-screen.log)
 
@@ -334,18 +359,6 @@ function writeScripts() {
 
 function hasZip() {
   return !spawnSync("zip", ["-v"], { stdio: "ignore" }).error
-}
-
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-  let c = n
-  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-  return c >>> 0
-})
-
-function crc32(buffer) {
-  let c = 0xffffffff
-  for (const byte of buffer) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
 }
 
 function dosDateTime(date) {

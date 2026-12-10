@@ -19,7 +19,7 @@ import path from "node:path"
 
 import { resolveEditableSource } from "../config.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
-import { PLUGINS, bundledParse, hostParse } from "./babel.mjs"
+import { PLUGINS, bundledParse, hostParse, objectPropertyName, unwrapExpression as unwrap } from "./babel.mjs"
 
 /**
  * The shipped recognizers, and the export a host config should thread through.
@@ -36,30 +36,9 @@ export const DEFAULT_VARIANT_RECOGNIZERS = Object.freeze([
 const MAX_DECLARATIONS = 40
 const MAX_AXES = 24
 const MAX_OPTIONS = 64
+const MAX_VARIANT_CACHE = 500
 
-function unwrap(node) {
-  let current = node
-  while (
-    current &&
-    (current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TypeCastExpression" ||
-      current.type === "ParenthesizedExpression")
-  ) {
-    current = current.expression
-  }
-  return current
-}
-
-function propertyName(property) {
-  if (!property || property.type !== "ObjectProperty" || property.computed) return null
-  const key = property.key
-  if (key.type === "Identifier") return key.name
-  if (key.type === "StringLiteral" || key.type === "NumericLiteral") return String(key.value)
-  // `{ true: "…" }` — cva's boolean axes, which parse as a keyword key.
-  if (key.type === "BooleanLiteral") return String(key.value)
-  return null
-}
+const propertyName = (property) => objectPropertyName(property, { allowBoolean: true })
 
 function objectProperty(object, name) {
   if (!object || object.type !== "ObjectExpression") return null
@@ -246,8 +225,6 @@ export function createVariantCatalog(config, options = {}) {
   const cache = new Map()
 
   return {
-    recognizers: recognizers.map((entry) => entry.id),
-
     read(requested) {
       const raw = typeof requested === "string" ? requested.trim() : ""
       if (!raw) throw refusal("A variants lookup needs a file")
@@ -272,6 +249,7 @@ export function createVariantCatalog(config, options = {}) {
         parse,
       })
       const payload = { file: relative, recognizers: recognizers.map((entry) => entry.id), declarations }
+      if (cache.size >= MAX_VARIANT_CACHE) cache.delete(cache.keys().next().value)
       cache.set(absolute, { mtimeMs: stats.mtimeMs, size: stats.size, payload })
       return payload
     },

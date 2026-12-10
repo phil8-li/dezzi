@@ -69,7 +69,7 @@ function within(child, parent) {
 }
 
 /** The folder and port of a tab's app, split at the last "|", or a sentence saying what is wrong. */
-export function parseApp(value) {
+function parseApp(value) {
   if (typeof value !== "string" || value.length > 4096) return { error: "Starting an editor needs the tab's app: its project folder and port." }
   const cut = value.lastIndexOf("|")
   const folder = cut < 0 ? "" : value.slice(0, cut)
@@ -93,34 +93,48 @@ export function appKey(value) {
 }
 
 /**
- * One JSON request to the start screen. Resolves { status, body } (body null
- * when it is not JSON), or null when nothing answered within `timeoutMs`: a
- * start screen that hangs must not hang the window's ask. With
- * `reportTimeout`, a timeout resolves { timedOut: true } instead, so a caller
- * can tell a screen that took the ask and went quiet from one that refused
- * the connection (round 6 re-review N5); other failures still resolve null.
+ * One JSON request to a loopback server, bounded by a total wall-clock timeout
+ * (`AbortController`). Resolves `{ status, body }` (body null when not JSON),
+ * `{ timedOut: true }` when `reportTimeout` is set and the total deadline fires,
+ * or null on connection error / timeout without `reportTimeout`.
  */
-export function callJson(url, { method = "GET", body, timeoutMs, reportTimeout = false }) {
+export function callJson(url, { method = "GET", body, timeoutMs = 3000, reportTimeout = false } = {}) {
   return new Promise((resolve) => {
+    let settled = false
+    const controller = new AbortController()
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      controller.abort()
+      finish(reportTimeout ? { timedOut: true } : null)
+    }, Math.max(1, timeoutMs))
+    timer.unref?.()
+
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
     const headers = payload ? { "content-type": "application/json", "content-length": String(payload.byteLength) } : {}
-    const req = http.request(url, { method, headers, timeout: timeoutMs }, (res) => {
-      const chunks = []
-      res.on("data", (c) => chunks.push(c))
-      res.on("end", () => {
-        let parsed = null
-        try {
-          parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-        } catch {}
-        resolve({ status: res.statusCode, body: parsed })
+    let req
+    try {
+      req = http.request(url, { method, headers, signal: controller.signal }, (res) => {
+        const chunks = []
+        res.on("data", (c) => chunks.push(c))
+        res.on("end", () => {
+          let parsed = null
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+          } catch {}
+          finish({ status: res.statusCode, body: parsed })
+        })
+        res.on("error", () => finish(null))
       })
-      res.on("error", () => resolve(null))
-    })
-    req.on("timeout", () => {
-      if (reportTimeout) resolve({ timedOut: true })
-      req.destroy()
-    })
-    req.on("error", () => resolve(null))
+    } catch {
+      finish(null)
+      return
+    }
+    req.on("error", () => finish(null))
     req.end(payload)
   })
 }
@@ -144,29 +158,32 @@ function packageNameOf(folder) {
  * (runtime/editor-ports.mjs). Read from this machine's state, as the start
  * screen reads it.
  */
-export function knownApps() {
+function knownApps() {
   const apps = listPrototypes().map((record) => ({ folder: realFolder(record.projectRoot), port: record.appPort, packageName: record.packageName }))
   for (const { folder, port } of rememberedApps()) if (folder) apps.push({ folder: realFolder(folder), port, packageName: null })
   return apps
 }
 
-// The start screen's last list of running apps, per start screen address.
-const appLists = new Map()
+// Fallback cache for direct callers without an explicit per-server cache map.
+const defaultAppLists = new Map()
+const MAX_APP_LISTS = 32
 
 /** The start screen's running apps, `{ folder, port, packageName }` each, or [] when it does not say. */
-async function runningApps(screenUrl, { timeoutMs, ttlMs }) {
-  const kept = appLists.get(screenUrl)
+async function runningApps(screenUrl, { timeoutMs, ttlMs, cache }) {
+  const kept = cache.get(screenUrl)
   if (kept && Date.now() - kept.at < ttlMs) return kept.rows
   const listed = await callJson(`${screenUrl}/api/apps`, { timeoutMs })
-  const apps = listed?.status === 200 && Array.isArray(listed.body?.apps) ? listed.body.apps : []
-  const rows = apps
+  if (listed?.status !== 200 || !Array.isArray(listed.body?.apps)) return []
+  const rows = listed.body.apps
     .filter((row) => row && Number.isInteger(row.port))
     .map((row) => ({
       folder: realFolder(row.projectRoot),
       port: row.port,
       packageName: typeof row.packageName === "string" && row.packageName ? row.packageName : null,
     }))
-  appLists.set(screenUrl, { at: Date.now(), rows })
+  cache.delete(screenUrl)
+  cache.set(screenUrl, { at: Date.now(), rows })
+  while (cache.size > MAX_APP_LISTS) cache.delete(cache.keys().next().value)
   return rows
 }
 
@@ -180,7 +197,10 @@ async function runningApps(screenUrl, { timeoutMs, ttlMs }) {
  * it answers "starting": most editors are up within a few seconds, and
  * answering at once would cost the window a poll or two of "Starting…".
  */
-export async function startEditor(body, { screenUrl, liveEditors = [], tabApps = [], known = knownApps, probe = loopbackHostFor, wait = {}, timeoutMs = 3000, appsTtlMs = 5000 } = {}) {
+export async function startEditor(
+  body,
+  { screenUrl, liveEditors = [], tabApps = [], known = knownApps, probe = loopbackHostFor, wait = {}, timeoutMs = 3000, appsTtlMs = 5000, appLists = defaultAppLists } = {}
+) {
   const ask = body && typeof body === "object" ? body : {}
   const app = parseApp(ask.app)
   if (app.error) return { status: 400, body: { error: app.error } }
@@ -189,28 +209,42 @@ export async function startEditor(body, { screenUrl, liveEditors = [], tabApps =
   const answer = (payload) => ({ status: 200, body: payload })
   const totalMs = wait.totalMs ?? 8000
   const stepMs = wait.stepMs ?? 250
+  // One shared total deadline across follow(oldId) -> start() -> follow(newId).
+  const totalDeadline = Date.now() + totalMs
 
   const folder = realFolder(app.folder)
   const isThisApp = (editing) =>
     Boolean(editing) && portOfOrigin(editing.appUrl) === app.port && realFolder(editing.projectRoot) === folder
 
   // Follows one editor by its start-screen id until it is up, it stopped, or
-  // the wait is over. The start screen's farewell sentence is not passed on:
-  // it speaks of "the terminal" and "below", which this window has neither.
-  // A stopped one stays failed, whoever it was: asking again there would
-  // start a crashing editor again on every poll. An id just handed out for
-  // this app that is up as another can only be a start screen gone wrong.
+  // the shared wait is over. Consecutive 5xx / transport failures return 503
+  // unavailable rather than lying with 200 `{ state: "starting" }`.
   async function follow(id, { justStarted }) {
-    const deadline = Date.now() + totalMs
+    let consecutiveErrors = 0
     for (;;) {
-      const status = await callJson(`${screenUrl}/api/status?id=${encodeURIComponent(id)}`, { timeoutMs })
-      const s = status?.status === 200 ? status.body : null
+      const remaining = Math.max(1, totalDeadline - Date.now())
+      const status = await callJson(`${screenUrl}/api/status?id=${encodeURIComponent(id)}`, { timeoutMs: Math.min(timeoutMs, remaining) })
+      if (status && status.status >= 500) {
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 2 || Date.now() + stepMs > totalDeadline) return unavailable
+        await sleep(stepMs)
+        continue
+      }
+      if (!status) {
+        consecutiveErrors += 1
+        if (!justStarted && (consecutiveErrors >= 2 || Date.now() + stepMs > totalDeadline)) return unavailable
+        if (Date.now() + stepMs > totalDeadline) return answer({ state: "starting", id })
+        await sleep(stepMs)
+        continue
+      }
+      consecutiveErrors = 0
+      const s = status.status === 200 ? status.body : null
       if (s?.ready === true && typeof s.url === "string") {
         if (isThisApp(s.editing)) return answer({ state: "ready", url: s.url })
         return justStarted ? answer({ state: "failed" }) : start()
       }
       if (s && typeof s.stopped === "string" && s.stopped) return answer({ state: "failed" })
-      if (Date.now() + stepMs > deadline) return answer({ state: "starting", id })
+      if (Date.now() + stepMs > totalDeadline) return answer({ state: "starting", id })
       await sleep(stepMs)
     }
   }
@@ -220,7 +254,7 @@ export async function startEditor(body, { screenUrl, liveEditors = [], tabApps =
   // has no package.json left to read. The list of running apps can be 5 s
   // old, so the port it names is probed before the tab is sent there.
   async function moved() {
-    const candidates = await runningApps(screenUrl, { timeoutMs, ttlMs: appsTtlMs })
+    const candidates = await runningApps(screenUrl, { timeoutMs, ttlMs: appsTtlMs, cache: appLists })
     if (candidates.length === 0) return null
     const records = typeof known === "function" ? known() : known
     const named = new Map(records.filter((r) => r && r.packageName).map((r) => [`${r.folder}|${r.port}`, r.packageName]))
