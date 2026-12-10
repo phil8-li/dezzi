@@ -18,7 +18,7 @@
  * eventually disagree about one session.
  */
 
-import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, writeStored } from "../core/app-scope"
+import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, resetScopedForTest, writeStored } from "../core/app-scope"
 import { canvasWidth } from "../shell/insets"
 import { isSketch, isStrokes } from "./sketch"
 import {
@@ -418,6 +418,26 @@ function readNotes(key: string): AnnotationRecord[] {
   }
 }
 
+let storageListening = false
+
+function watchStorage(): void {
+  if (storageListening || typeof window === "undefined") return
+  storageListening = true
+  window.addEventListener("storage", (event) => {
+    if (event.storageArea && event.storageArea !== window.localStorage) return
+    if (event.key === null || event.key === SETTINGS_KEY) {
+      settingsLoaded = false
+      loadSettings()
+      announceSettings()
+      if (event.key === SETTINGS_KEY) announce()
+    }
+    if (notesKey !== null && (event.key === null || event.key === notesKey)) {
+      notes = readNotes(notesKey)
+      announce()
+    }
+  })
+}
+
 /**
  * The read every function here starts with.
  *
@@ -427,6 +447,7 @@ function readNotes(key: string): AnnotationRecord[] {
  * matches, so the listeners' own reads change nothing and cannot loop.
  */
 function load(): void {
+  watchStorage()
   loadSettings()
   if (notesForPage()) queueMicrotask(announce)
 }
@@ -795,6 +816,7 @@ export function notePinsVisible(): boolean {
 
 /** Test seam: drop everything in memory without touching what is stored. */
 export function resetAnnotationsForTest(): void {
+  resetScopedForTest()
   notes = []
   settings = { ...DEFAULT_SETTINGS }
   settingsLoaded = false

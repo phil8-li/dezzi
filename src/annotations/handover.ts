@@ -610,7 +610,8 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
     toast(nothingToSend(items))
     return nothing
   }
-  const brief = buildAnnotationBrief(items)
+  const detail = annotationSettings().outputDetail
+  const brief = buildAnnotationBrief(items, detail === "compact" ? "standard" : detail)
   const itemIds = items.map(outboxId)
   const numbers = briefNumbers(items)
   // What each item said when the brief was built. An edit record is mutated

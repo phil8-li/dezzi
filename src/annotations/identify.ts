@@ -28,7 +28,10 @@ const CONTAINERS = new Set(["div", "section", "article", "nav", "header", "foote
  * Printed in the location because they are the most stable handle an element
  * has: a class is restyled, a `data-testid` is a contract.
  */
-const IDENTIFYING_ATTRIBUTES = ["data-testid", "data-test", "data-qa", "data-cy", "data-component"]
+const IDENTIFYING_ATTRIBUTES = ["data-testid", "data-test", "data-qa", "data-cy", "data-component", "data-avatar", "data-icon"]
+
+/** Landmarks that anchor an otherwise anonymous icon or container to a section of the page. */
+const LANDMARKS = new Set(["section", "article", "nav", "header", "footer", "aside", "main", "form", "dialog"])
 
 /** Levels in `**Location:**` — enough to find the element, short enough to read. */
 const LOCATION_DEPTH = 4
@@ -128,6 +131,116 @@ function containerName(element: Element, tag: string): string {
   return classWords(element) || (tag === "div" ? "container" : tag)
 }
 
+function labelledByText(element: Element): string {
+  const ref = element.getAttribute("aria-labelledby")?.trim().split(/\s+/)[0]
+  if (!ref) return ""
+  const target = element.ownerDocument?.getElementById(ref)
+  return target ? textOf(target) : ""
+}
+
+function landmarkHeading(element: Element): string {
+  const labelled = labelledByText(element)
+  if (labelled) return labelled
+  if (!LANDMARKS.has(element.tagName.toLowerCase())) return ""
+  const heading = element.querySelector("h1, h2, h3, h4, h5, h6")
+  return heading ? textOf(heading) : ""
+}
+
+function landmarkLabel(element: Element): string | null {
+  const tag = element.tagName.toLowerCase()
+  const id = element.getAttribute("id")
+  if (id) return `#${id}`
+  const aria = element.getAttribute("aria-label")?.trim()
+  if (aria) return `${tag} [${aria.slice(0, 25)}]`
+  const heading = landmarkHeading(element)
+  if (heading) return `${tag} "${heading.slice(0, 25)}"`
+  if (!LANDMARKS.has(tag)) return null
+  const cls = readableClass(element)
+  return cls ? `${tag}.${cls}` : tag
+}
+
+/** Nearest enclosing landmark or `#id` ancestor, so sibling icons in different sections read apart. */
+function landmarkContext(element: Element): string | null {
+  let firstId: string | null = null
+  let firstLandmark: string | null = null
+  let cur = parentOf(element)
+  while (cur) {
+    const tag = cur.tagName.toLowerCase()
+    if (tag === "html" || tag === "body") break
+    const id = cur.getAttribute("id")
+    const isLandmark = LANDMARKS.has(tag) || Boolean(cur.getAttribute("role"))
+    if (isLandmark) {
+      const label = landmarkLabel(cur)
+      if (id || cur.getAttribute("aria-label") || landmarkHeading(cur)) return label
+      if (!firstLandmark && label) firstLandmark = label
+    } else if (id && !firstId) {
+      firstId = `#${id}`
+    }
+    cur = parentOf(cur)
+  }
+  return firstId ?? firstLandmark
+}
+
+const GENERIC_HOST_WORDS = new Set(["wrap", "wrapper", "container", "inner", "box", "row", "col", "group"])
+
+function svgHostContext(host: Element): string | null {
+  const tag = host.tagName.toLowerCase()
+  if (tag === "a") {
+    const label = textOf(host) || host.getAttribute("aria-label")?.trim() || ""
+    if (label) return `${quoted(label, 25)} link`
+    const href = host.getAttribute("href")
+    return href ? `link to ${href.slice(0, 25)}` : "link"
+  }
+  const declared = host.getAttribute("data-element")?.trim()
+  if (declared) return declared
+  const aria = host.getAttribute("aria-label")?.trim()
+  if (aria) return `[${aria.slice(0, 30)}]`
+  const avatar = host.getAttribute("data-avatar")?.trim()
+  if (avatar) return `avatar [${avatar.slice(0, 25)}]`
+  const dataIcon = host.getAttribute("data-icon")?.trim()
+  if (dataIcon) return `icon [${dataIcon.slice(0, 25)}]`
+  const testId = host.getAttribute("data-testid")?.trim()
+  if (testId) return `[${testId.slice(0, 30)}]`
+  if (LANDMARKS.has(tag)) return null
+  const hostText = textOf(host)
+  if (hostText && hostText.length < 35) return quoted(hostText, 30)
+  const words = classWords(host)
+  return words && !GENERIC_HOST_WORDS.has(words) ? words : null
+}
+
+function svgOwnLabel(svg: Element): string {
+  const aria = svg.getAttribute("aria-label")?.trim()
+  if (aria) return aria
+  const dataAvatar = svg.getAttribute("data-avatar")?.trim()
+  if (dataAvatar) return dataAvatar
+  const dataIcon = svg.getAttribute("data-icon")?.trim()
+  if (dataIcon) return dataIcon
+  const title = svg.querySelector("title")
+  if (title && parentOf(title) === svg) {
+    const text = textOf(title)
+    if (text) return text
+  }
+  return ""
+}
+
+function svgName(svg: Element): string {
+  const parent = parentOf(svg)
+  if (parent?.tagName.toLowerCase() === "button") {
+    const label = textOf(parent)
+    if (label) return `icon in "${label}" button`
+    const aria = parent.getAttribute("aria-label")?.trim()
+    return aria ? `icon in [${aria.slice(0, 25)}] button` : "button icon"
+  }
+  const own = svgOwnLabel(svg)
+  const base = own ? `icon [${own.slice(0, 25)}]` : "icon"
+  const host = parent && parent.namespaceURI === XHTML ? svgHostContext(parent) : null
+  const landmark = landmarkContext(svg)
+  if (host && landmark && !host.includes(landmark)) return `${base} in ${host} (${landmark})`
+  if (host) return `${base} in ${host}`
+  if (landmark) return `${base} in ${landmark}`
+  return base
+}
+
 /**
  * What the element is, in a few words: `button "Save"`, `paragraph: "…"`,
  * `icon in "Delete" button`, `empty icon`.
@@ -144,18 +257,21 @@ export function elementName(element: Element): string {
   if (SVG_PARTS.has(tag)) {
     const svg = element.closest("svg")
     const host = svg ? parentOf(svg) : null
+    if (host && (host.tagName.toLowerCase() === "button" || host.tagName.toLowerCase() === "a")) {
+      return `graphic in ${elementName(host)}`
+    }
+    if (svg) {
+      const named = svgName(svg)
+      if (named !== "icon") return `graphic in ${named}`
+    }
     return host && host.namespaceURI === XHTML ? `graphic in ${elementName(host)}` : "graphic element"
   }
   if (CONTAINERS.has(tag)) return containerName(element, tag)
 
   const text = textOf(element)
   switch (tag) {
-    case "svg": {
-      const parent = parentOf(element)
-      if (parent?.tagName.toLowerCase() !== "button") return "icon"
-      const label = textOf(parent)
-      return label ? `icon in "${label}" button` : "button icon"
-    }
+    case "svg":
+      return svgName(element)
     case "button": {
       const label = element.getAttribute("aria-label")
       if (label) return `button [${label}]`
@@ -184,8 +300,15 @@ export function elementName(element: Element): string {
       if (!text) return "paragraph"
       return `paragraph: "${text.slice(0, 40)}${text.length > 40 ? "..." : ""}"`
     case "span":
-    case "label":
-      return text && text.length < 40 ? `"${text}"` : tag
+    case "label": {
+      if (text && text.length < 40) return `"${text}"`
+      const aria = element.getAttribute("aria-label")?.trim()
+      if (aria) return `${tag} [${aria.slice(0, 30)}]`
+      const avatar = element.getAttribute("data-avatar")?.trim()
+      if (avatar) return `avatar [${avatar.slice(0, 25)}]`
+      const words = classWords(element)
+      return words || tag
+    }
     case "li":
       return text && text.length < 40 ? `list item: ${quoted(text, 35)}` : "list item"
     case "code":
@@ -225,6 +348,33 @@ export function locationPath(element: Element): string {
     if (!node.parentElement && parent) part = `⟨shadow⟩ ${part}`
     parts.unshift(part)
     node = parent
+  }
+  const hasAnchor = parts.some((part) => part.startsWith("#") || part.startsWith("⟨shadow⟩ #"))
+  if (!hasAnchor && node) {
+    let anchor: string | null = null
+    let anchorDepth = 0
+    let depth = 0
+    let cur: Element | null = node
+    while (cur) {
+      const ctag = cur.tagName.toLowerCase()
+      if (ctag === "html" || ctag === "body") break
+      depth += 1
+      const id = cur.getAttribute("id")
+      if (id) {
+        anchor = `#${id}${identifyingAttributes(cur)}`
+        anchorDepth = depth
+        break
+      }
+      if (LANDMARKS.has(ctag) && !anchor) {
+        const label = landmarkLabel(cur)
+        if (label) {
+          anchor = label
+          anchorDepth = depth
+        }
+      }
+      cur = parentOf(cur)
+    }
+    if (anchor) parts.unshift(anchorDepth > 1 ? `${anchor} > …` : anchor)
   }
   return parts.join(" > ")
 }
