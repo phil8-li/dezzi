@@ -19,9 +19,9 @@
  * while the editor claimed to be out of the way.
  */
 
-import { isChrome } from "../core/dom"
+import { isChrome, listen } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
-import { selectionOwnsInput } from "../core/store"
+import { editorStandDownChanged, selectionOwnsInput, subscribe } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { LayerElement, Selection } from "../core/types"
 import type { Writer } from "../core/writer"
@@ -29,53 +29,13 @@ import type { Writer } from "../core/writer"
 /** How long after a double-click the engine's editor takes focus, at most. */
 const DOUBLE_CLICK_WINDOW_MS = 1000
 
-interface Session {
-  element: HTMLElement
-  before: { text: string; html: string }
-  watcher: MutationObserver
-}
+type TextEditState =
+  | { kind: "idle" }
+  | { kind: "armed"; at: number; root: Element; preEditable: boolean }
+  | { kind: "editing"; element: HTMLElement; before: { text: string; html: string }; watcher: MutationObserver }
 
-export function installTextEditNotes(context: EditorContext, writer: Writer): void {
-  /*
-   * Elements that were editable before the double-click are the app's own
-   * fields or rich-text editors: typing in them is using the app, not editing
-   * its copy. Window capture runs before the engine's document listener, so
-   * this sees the element as it was. The engine only ever starts on a
-   * double-click, so a focus long after one is not its editor either.
-   */
-  const editableBefore = new WeakSet<Element>()
-  let doubleClickAt = -Infinity
-  let session: Session | null = null
-
-  withDezziListeners(() => {
-    window.addEventListener(
-      "dblclick",
-      (event) => {
-        if (!selectionOwnsInput()) return
-        doubleClickAt = performance.now()
-        const target = event.target
-        if (!(target instanceof Element)) return
-        const host = target.closest("[contenteditable]")
-        if (host && host.getAttribute("contenteditable") !== "false") editableBefore.add(host)
-      },
-      true
-    )
-  })
-
-  const finish = (): void => {
-    const current = session
-    if (!current) return
-    session = null
-    current.watcher.disconnect()
-    const { element, before } = current
-    const after = { text: element.textContent ?? "", html: element.innerHTML }
-    if (after.text === before.text) return
-    const selection = selectionOf(element)
-    if (!selection) return
-    writer.recordText(selection, before, after)
-    // The Layers tree and the Design tab name a text layer by its words.
-    context.refresh()
-  }
+export function installTextEditNotes(context: EditorContext, writer: Writer): () => void {
+  let state: TextEditState = { kind: "idle" }
 
   const selectionOf = (element: HTMLElement): Selection | null => {
     const find = () => context.getState().selection.find((entry) => entry.element === element) ?? null
@@ -85,33 +45,80 @@ export function installTextEditNotes(context: EditorContext, writer: Writer): vo
     return find()
   }
 
-  withDezziListeners(() => {
-    window.addEventListener(
-      "focusin",
-      (event) => {
-        const element = event.target
-        if (!(element instanceof HTMLElement)) return
-        if (element.getAttribute("contenteditable") !== "true" || editableBefore.has(element)) return
-        if (isChrome(element) || session?.element === element) return
-        if (!selectionOwnsInput() || performance.now() - doubleClickAt > DOUBLE_CLICK_WINDOW_MS) return
-        finish()
-        // Read on focus, before the first keystroke: the engine focuses the
-        // element in the same task it makes it editable.
-        const watcher = new MutationObserver(() => {
-          if (element.getAttribute("contenteditable") !== "true") finish()
-        })
-        watcher.observe(element, { attributes: true, attributeFilter: ["contenteditable"] })
-        session = { element, before: { text: element.textContent ?? "", html: element.innerHTML }, watcher }
-      },
-      true
-    )
+  const finish = (): void => {
+    if (state.kind !== "editing") return
+    const { element, before, watcher } = state
+    state = { kind: "idle" }
+    watcher.disconnect()
+    if (!element.isConnected) return
+    const after = { text: element.textContent ?? "", html: element.innerHTML }
+    if (after.text === before.text) return
+    const selection = selectionOf(element)
+    if (!selection) return
+    writer.recordText(selection, before, after)
+    // The Layers tree and the Design tab name a text layer by its words.
+    context.refresh()
+  }
 
-    window.addEventListener(
-      "focusout",
-      (event) => {
-        if (session && event.target === session.element) finish()
-      },
-      true
-    )
-  })
+  const onDblClick = (event: MouseEvent): void => {
+    if (!selectionOwnsInput()) return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    // Double-clicking a word inside an active editing session selects that word
+    // and must never mark the element as host-owned `preEditable`.
+    if (state.kind === "editing" && state.element.contains(target)) return
+    const host = target.closest("[contenteditable]")
+    const preEditable = Boolean(host && host.getAttribute("contenteditable") !== "false")
+    if (state.kind === "editing") finish()
+    state = { kind: "armed", at: performance.now(), root: target, preEditable }
+  }
+
+  const onFocusIn = (event: FocusEvent): void => {
+    const element = event.target
+    if (!(element instanceof HTMLElement)) return
+    if (element.getAttribute("contenteditable") !== "true") return
+    if (isChrome(element)) return
+    if (state.kind === "editing" && state.element === element) return
+    if (!selectionOwnsInput()) return
+    if (state.kind !== "armed") return
+    if (state.preEditable || performance.now() - state.at > DOUBLE_CLICK_WINDOW_MS) {
+      state = { kind: "idle" }
+      return
+    }
+    const watcher = new MutationObserver(() => {
+      if (element.getAttribute("contenteditable") !== "true") finish()
+    })
+    watcher.observe(element, { attributes: true, attributeFilter: ["contenteditable"] })
+    state = {
+      kind: "editing",
+      element,
+      before: { text: element.textContent ?? "", html: element.innerHTML },
+      watcher,
+    }
+  }
+
+  const onFocusOut = (event: FocusEvent): void => {
+    if (state.kind === "editing" && event.target === state.element) finish()
+  }
+
+  const stops = [
+    subscribe((next, previous) => {
+      if (!editorStandDownChanged(next, previous)) return
+      if (!selectionOwnsInput()) {
+        if (state.kind === "editing") finish()
+        else state = { kind: "idle" }
+      }
+    }),
+    ...withDezziListeners(() => [
+      listen(window, "dblclick", onDblClick, true),
+      listen(window, "focusin", onFocusIn, true),
+      listen(window, "focusout", onFocusOut, true),
+    ]),
+  ]
+
+  return () => {
+    finish()
+    state = { kind: "idle" }
+    for (const stop of stops) stop()
+  }
 }

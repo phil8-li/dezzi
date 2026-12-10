@@ -21,6 +21,7 @@
  * less information, and one more place a designer has to look.
  */
 
+import { parseColor } from "../../core/color-math"
 import { el, round } from "../../core/dom"
 import { revealGroup } from "../../core/leave"
 import { icon } from "../../core/icons"
@@ -29,7 +30,7 @@ import { closeThen, emptyPaintSection, paintRow, withAlpha } from "./color"
 import { disclosure, miniButton, numberField, propRow, selectField, shiftDisclosures } from "./field"
 import { styledSection } from "../../options/panel"
 import { hasUtility, tokenRow } from "./token-row"
-import { isMulti, mixedPaintSection, sectionWriters, selectedOf, sharedValue } from "./multi"
+import { computedOf, isMulti, mixedPaintSection, sectionWriters, selectedOf, sharedValue } from "./multi"
 import { parkedPaints } from "./parked-paint"
 import type { InspectorSection } from "./index"
 
@@ -45,10 +46,16 @@ interface Shadow {
 const EXPANDER = "effects"
 const DEFAULT_SHADOW: Shadow = { inset: false, x: 0, y: 2, blur: 8, spread: 0, color: "#00000026" }
 
-/** Effect rows the eye parked, with the place each was switched off from — see `parked-paint.ts`. */
-const parked = parkedPaints<Array<{ index: number; shadow: Shadow }>>("effects")
+interface ParkedEffects {
+  /** Snapshot of the live visible shadows right after parking, to detect external/undo restores. */
+  liveSnapshot: string
+  entries: Array<{ index: number; shadow: Shadow }>
+}
 
-/** Splits on commas that are not inside `rgb()`/`hsl()`/`var()`. */
+/** Effect rows the eye parked, with the place each was switched off from — see `parked-paint.ts`. */
+const parked = parkedPaints<ParkedEffects>("effects")
+
+/** Splits on commas that are not inside `rgb()`/`hsl()`/`oklch()`/`color()`/`var()`. */
 function splitLayers(value: string): string[] {
   const parts: string[] = []
   let depth = 0
@@ -66,12 +73,24 @@ function splitLayers(value: string): string[] {
   return parts.map((part) => part.trim()).filter(Boolean)
 }
 
+const COLOR_FN = /(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\([^)]*\)|#[0-9a-f]{3,8}\b/i
+
 function parseShadow(raw: string): Shadow | null {
   const inset = /\binset\b/.test(raw)
   let rest = raw.replace(/\binset\b/, " ")
-  const colorMatch = rest.match(/(?:rgba?|hsla?)\([^)]*\)|#[0-9a-f]{3,8}\b/i)
-  const color = colorMatch ? colorMatch[0] : "#000000"
-  if (colorMatch) rest = rest.replace(colorMatch[0], " ")
+  let color = rest.match(COLOR_FN)?.[0] ?? null
+  if (color) {
+    rest = rest.replace(color, " ")
+  } else {
+    for (const word of rest.match(/\b[a-z][a-z0-9-]*\b/gi) ?? []) {
+      if (word.toLowerCase() === "px") continue
+      if (parseColor(word) || (typeof CSS !== "undefined" && CSS.supports?.("color", word))) {
+        color = word
+        rest = rest.replace(new RegExp(`\\b${word}\\b`), " ")
+        break
+      }
+    }
+  }
   const lengths = rest.match(/-?\d*\.?\d+px/g)
   if (!lengths || lengths.length < 2) return null
   const [x, y, blur = "0px", spread = "0px"] = lengths
@@ -81,7 +100,7 @@ function parseShadow(raw: string): Shadow | null {
     y: Number.parseFloat(y),
     blur: Number.parseFloat(blur),
     spread: Number.parseFloat(spread),
-    color,
+    color: color ?? "#000000",
   }
 }
 
@@ -90,34 +109,48 @@ function serialize(shadow: Shadow): string {
   return `${shadow.inset ? "inset " : ""}${lengths} ${shadow.color}`
 }
 
+const parseVisible = (boxShadow: string): Shadow[] =>
+  boxShadow === "none" ? [] : splitLayers(boxShadow).map(parseShadow).filter((s): s is Shadow => s !== null)
+
+const snapshotOf = (shadows: readonly Shadow[]): string => shadows.map(serialize).join(", ") || "none"
+
 export const effectsSection: InspectorSection = (context) => {
-  // Destructured here rather than in the parameter list: the token helpers below
-  // take the whole `SectionContext`, and a partial rebuilt from four of its
-  // fields is a second, silently divergent copy of the panel's own state.
   const { selection, computed, writer, invalidate } = context
   const disclosureStem = `${EXPANDER}.${selection.key}`
+  const layers = selectedOf(context)
 
-  const visible =
-    computed.boxShadow === "none" ? [] : splitLayers(computed.boxShadow).map(parseShadow).filter((s): s is Shadow => s !== null)
+  // Drop stale parked entries if DOM shadows changed externally (e.g. Cmd+Z restored a hidden shadow).
+  for (const layer of layers) {
+    const held = parked.get(layer)
+    if (!held) continue
+    const liveSnap = snapshotOf(parseVisible(computedOf(context, layer).boxShadow))
+    if (liveSnap !== held.liveSnapshot) parked.drop([layer])
+  }
+
+  const visible = parseVisible(computed.boxShadow)
 
   // Re-seat the parked rows at the positions they were switched off from, so
   // hiding the middle effect of three does not shuffle the other two.
   const rows: Array<{ shadow: Shadow; hidden: boolean }> = visible.map((shadow) => ({ shadow, hidden: false }))
-  for (const entry of parked.get(selection) ?? []) {
+  for (const entry of parked.get(selection)?.entries ?? []) {
     rows.splice(Math.min(entry.index, rows.length), 0, { shadow: entry.shadow, hidden: true })
   }
 
-  const layers = selectedOf(context)
   const { preview: previewAll } = sectionWriters(context)
   const commit = (next: Array<{ shadow: Shadow; hidden: boolean }>, summary: string) => {
     const held = next.map((row, index) => ({ index, shadow: row.shadow })).filter((_, index) => next[index].hidden)
-    // The layers share one shadow list here (a mixed set never reaches this),
-    // so each parks the same rows and a later single selection still finds them.
-    if (held.length) for (const layer of layers) parked.set(layer, held)
-    else parked.drop(layers)
-
     const painted = next.filter((row) => !row.hidden).map((row) => serialize(row.shadow))
-    writer.applyStyles(selection, [{ property: "box-shadow", value: painted.join(", ") || "none" }], summary)
+    const value = painted.join(", ") || "none"
+    writer.applyStyles(selection, [{ property: "box-shadow", value }], summary)
+    if (held.length) {
+      // Snapshot the post-write normalized DOM value so browser serialization matches on next render.
+      for (const layer of layers) {
+        const liveSnapshot = snapshotOf(parseVisible(getComputedStyle(layer.element).boxShadow))
+        parked.set(layer, { liveSnapshot, entries: held })
+      }
+    } else {
+      parked.drop(layers)
+    }
     invalidate()
   }
 
@@ -126,9 +159,14 @@ export const effectsSection: InspectorSection = (context) => {
     commit(next, summary)
   }
 
-  // Different shadows across the selection: Figma's hint, and `+` replaces
-  // every layer's effects with the one default shadow.
-  const mixed = isMulti(context) && sharedValue(context, (style) => style.boxShadow) === null
+  // Different shadows across the selection (including parked vs empty) read as Mixed.
+  const mixed =
+    isMulti(context) &&
+    sharedValue(context, (style, entry) => {
+      const held = parked.get(entry)
+      const parkedKey = held ? held.entries.map((e) => `${e.index}:${serialize(e.shadow)}`).join("|") : ""
+      return `${style.boxShadow}#${parkedKey}`
+    }) === null
 
   const add = miniButton({
     label: "Add effect",

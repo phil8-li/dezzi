@@ -9,7 +9,7 @@
 
 import { config } from "../core/config"
 import { shellCss } from "../core/css"
-import { CHROME_ATTR, el } from "../core/dom"
+import { CHROME_ATTR, el, listen } from "../core/dom"
 import {
   focusControl,
   installChromeFocusShield,
@@ -73,6 +73,9 @@ function restoreChromeFocus(): () => void {
    */
   const declaw = (event: Event) => {
     const target = event.target
+    // Events targeting `window` or `document` directly never reach
+    // `documentElement`, so `reclaw` would never restore their methods.
+    if (target === window || target === document) return
     const ours = target instanceof Element && target.closest(`[${CHROME_ATTR}]`) !== null
     /*
      * Interactive mode has to be honoured by the VENDOR too, not just by us.
@@ -89,7 +92,7 @@ function restoreChromeFocus(): () => void {
     event.stopPropagation = noop
     event.stopImmediatePropagation = noop
     event.preventDefault = noop
-    if (!ours) appEvents.add(event)
+    declawedEvents.add(event)
 
     // Focus is forced only for our own fields. Over the app the native default
     // action is enough, now that nothing is suppressing it.
@@ -117,29 +120,15 @@ function restoreChromeFocus(): () => void {
   }
 
   /*
-   * THE APP'S OWN CALLS ARE THE APP'S. An app event is declawed only for the
-   * vendor's guard, and gets its native methods back the moment the guard has
-   * run.
-   *
-   * Declawing for the whole path made the app's own `preventDefault()` and
-   * `stopPropagation()` no-ops too, for every click while the editor stood
-   * down: a router `<Link>` followed its `href` as a full page load (which
-   * reboots the editor), and a "click outside" listener fired through the
-   * app's own `stopPropagation`.
-   *
-   * This listener is on `<html>` in the capture phase: the first stop after
-   * `document`, where the vendor's guard listens. So every `document` capture
-   * listener, the guard included and whatever order it registered in, still
-   * meets the no-ops, and everything from `<html>` down — the app's React root,
-   * its own elements, every bubble listener — meets the native methods again.
-   * Deleting the own-property overrides uncovers the ones on the prototype.
-   * Chrome events keep theirs for the whole path: the guard is not the only
-   * thing that must not cancel our own gestures (see `focusControl` above).
+   * Both chrome and app events are declawed only for the vendor's `document`
+   * capture turn, and get their native methods back at `documentElement`
+   * capture so chrome controls (such as overlay scrollbar thumb drags) and the
+   * app's own handlers both have working `preventDefault`/`stopPropagation`.
    */
-  const appEvents = new WeakSet<Event>()
+  const declawedEvents = new WeakSet<Event>()
   const reclaw = (event: Event) => {
-    if (!appEvents.has(event)) return
-    appEvents.delete(event)
+    if (!declawedEvents.has(event)) return
+    declawedEvents.delete(event)
     const own = event as unknown as Record<string, unknown>
     delete own.stopPropagation
     delete own.stopImmediatePropagation
@@ -201,30 +190,21 @@ function holdTextInFields(): () => void {
     if (source.closest("input, textarea") === null) return
     event.preventDefault()
   }
-  window.addEventListener("dragstart", onDragStart, true)
-  return () => window.removeEventListener("dragstart", onDragStart, true)
+  return listen(window, "dragstart", onDragStart, true)
 }
 
-/**
- * Mark a chrome scroller while it scrolls, so its scrollbar can ink in.
- *
- * The other half of the auto-hiding scrollbar in `css/base.ts`
- * (MICRO-INTERACTIONS § 13, the kit's `js/scroll-autohide.js`): the thumb is
- * clear at rest and shows while `data-scrolling` is on, which is cleared 700ms
- * after the last scroll event. Capturing and passive, because a scroll does not
- * bubble and this never cancels one; and it ignores every scroller that is not
- * the chrome's, so the app being edited gets no attribute written into it.
- */
 const SCROLL_IDLE_MS = 700
 function markScrolling(): () => void {
   const ink = inkWhileScrolling(SCROLL_IDLE_MS)
-  const onScroll = (event: Event): void => {
-    const node = event.target
-    if (!(node instanceof Element) || !node.hasAttribute(CHROME_ATTR)) return
-    ink(node)
-  }
-  document.addEventListener("scroll", onScroll, { capture: true, passive: true })
-  return () => document.removeEventListener("scroll", onScroll, true)
+  return listen(
+    document,
+    "scroll",
+    (event: Event) => {
+      const node = event.target
+      if (node instanceof Element && node.hasAttribute(CHROME_ATTR)) ink(node)
+    },
+    { capture: true, passive: true }
+  )
 }
 
 /*
@@ -399,15 +379,25 @@ export function mountShell(): Shell {
   document.documentElement.classList.add("dezzi-active")
   // Above an app's modal or popover, which no z-index reaches; see `core/top-layer`.
   const releaseTopLayer = keepChromeOnTop()
-  requestAnimationFrame(() =>
-    setTimeout(() => {
+  let arriveFrame1 = 0
+  let arriveTimer: ReturnType<typeof setTimeout> | null = null
+  let arriveFrame2 = 0
+  let arriveFrame3 = 0
+  arriveFrame1 = requestAnimationFrame(() => {
+    arriveFrame1 = 0
+    arriveTimer = setTimeout(() => {
+      arriveTimer = null
       root.style.removeProperty("display")
       if (!root.getAttribute("style")) root.removeAttribute("style")
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => root.classList.remove("de-root--arriving"))
+      arriveFrame2 = requestAnimationFrame(() => {
+        arriveFrame2 = 0
+        arriveFrame3 = requestAnimationFrame(() => {
+          arriveFrame3 = 0
+          root.classList.remove("de-root--arriving")
+        })
       })
     })
-  )
+  })
   // Before the focus guard, not after: the guard forces focus from its own
   // window-capture listener, and it has to read a modality that is already this
   // gesture's rather than the last one's.
@@ -576,6 +566,10 @@ export function mountShell(): Shell {
     announcer,
     root,
     destroy() {
+      if (arriveFrame1) cancelAnimationFrame(arriveFrame1)
+      if (arriveTimer !== null) clearTimeout(arriveTimer)
+      if (arriveFrame2) cancelAnimationFrame(arriveFrame2)
+      if (arriveFrame3) cancelAnimationFrame(arriveFrame3)
       unsubscribe()
       releaseChromeFocus()
       releaseFieldText()
@@ -588,15 +582,11 @@ export function mountShell(): Shell {
       releaseTopLayer()
       cursor.destroy()
       root.remove()
-      document.documentElement.classList.remove("dezzi-active")
-      document.documentElement.classList.remove("dezzi-inspecting")
-      document.documentElement.classList.remove("dezzi-chrome-hidden")
-      document.documentElement.style.removeProperty("--de-left")
-      document.documentElement.style.removeProperty("--de-right")
-      document.documentElement.style.removeProperty("--de-top")
-      document.documentElement.style.removeProperty("--de-bar-left")
-      document.documentElement.style.removeProperty("--de-bar-right")
-      document.documentElement.style.removeProperty(config.chrome.dockedPanel.offsetVar)
+      const docEl = document.documentElement
+      docEl.classList.remove("dezzi-active", "dezzi-inspecting", "dezzi-chrome-hidden")
+      for (const prop of ["--de-left", "--de-right", "--de-top", "--de-bar-left", "--de-bar-right", config.chrome.dockedPanel.offsetVar]) {
+        docEl.style.removeProperty(prop)
+      }
       document.getElementById(STYLE_ID)?.remove()
     },
   }

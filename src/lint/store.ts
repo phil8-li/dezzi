@@ -111,30 +111,12 @@ interface LintSummary {
   errors: number
   warnings: number
   onPage: number
-  fixable: number
-  ignored: number
 }
 
 /** Where the last press of Audit got to. */
 type LintRunState = "idle" | "running" | "done" | "error"
 
-/**
- * One finding's fix, from the press to the server's answer.
- *
- *   idle    --press Fix-->          fixing{token}
- *   fixing  --listed in `fixed`-->  fixed{at}     (the row leaves the list)
- *   fixing  --listed in `failed`--> failed{at, reason}
- *   fixing  --request rejected-->   failed{at, reason}
- *   fixed | failed --next Audit lands--> idle
- *
- * `fixing` is what disables the row's Fix and takes the id out of Fix all, so
- * one finding is never in two requests. `fixed` means the server wrote it: the
- * route answers `fixed` only after the write landed. `token` drops an answer
- * that a reset overtook, and `at` is the same clock an audit run starts on,
- * which is how a run that started before a fix landed is kept from bringing
- * the fixed row back (see `runAudit`).
- */
-export type LintFixState =
+type LintFixState =
   | { kind: "idle" }
   | { kind: "fixing"; token: number }
   | { kind: "fixed"; at: number }
@@ -475,8 +457,6 @@ export function lintSummary(): LintSummary {
     // badge.
     onPage: lintResolution().filter((entry) => entry.elements.some((node) => node.isConnected))
       .length,
-    fixable: visible.filter((finding) => finding.fix !== null).length,
-    ignored: ignoredFindings().length,
   }
 }
 
@@ -501,16 +481,21 @@ export function setMarkersShown(next: boolean): void {
 
 /* ---------- the calls ---------- */
 
+const ignoreEpoch = new Map<string, number>()
+
 export function loadLintTools(apiBase: string): Promise<LintTool[]> {
   if (toolsLoaded) return Promise.resolve(tools)
+  const reset = resets
   toolsInFlight ??= send<{ tools?: LintTool[] }>(endpoint(apiBase, "/tools"))
     .then((payload) => {
+      if (reset !== resets) return tools
       tools = Array.isArray(payload.tools) ? payload.tools : []
       toolsLoaded = true
       notify()
       return tools
     })
     .catch((error: unknown) => {
+      if (reset !== resets) return []
       console.warn("[dezzi] could not load the design-system checkers", error)
       // Not cached, and `toolsLoaded` is left alone: the next surface to ask
       // gets a real request rather than the empty list this one settled for.
@@ -520,20 +505,6 @@ export function loadLintTools(apiBase: string): Promise<LintTool[]> {
   return toolsInFlight
 }
 
-/**
- * Runs the audit, and shares one run between every caller that asks during it.
- *
- * A run can take a minute on a large project, so the button is disabled while
- * one is in flight — but the shared promise is the thing that actually
- * guarantees it, because the panel is not the only surface that can ask.
- *
- * The run carries its start tick. A fix can land while it runs (Fix stays
- * live during an audit), and the server's checkers may have read the file
- * before that write: the run's late answer would then list the fixed row
- * again, and a second Fix on it says "no longer reported". So a finding whose
- * fix landed after this run started is left out of its answer. A reset in
- * between makes the whole answer stale.
- */
 export function runAudit(apiBase: string): Promise<LintFinding[]> {
   if (runInFlight) return runInFlight
   const startedAt = ++clock
@@ -555,17 +526,18 @@ export function runAudit(apiBase: string): Promise<LintFinding[]> {
       findings = answered.filter((finding) => !fixedSince(finding.id))
       // An answer older than this run is now part of its result.
       for (const [id, fix] of fixes) if (fix.kind !== "fixing" && fix.at < startedAt) fixes.delete(id)
-      // The run's own flags are folded in rather than replacing the set, so an
-      // ignore made in this session survives a server that has not persisted it
-      // yet, and one persisted before this page loaded is learned here.
-      for (const finding of findings) if (finding.ignored) ignoredIds.add(finding.id)
+      // Reconcile server-side ignore state while keeping any newer local toggle.
+      for (const finding of findings) {
+        if ((ignoreEpoch.get(finding.id) ?? 0) > startedAt) continue
+        if (finding.ignored === true) ignoredIds.add(finding.id)
+        else if (finding.ignored === false) ignoredIds.delete(finding.id)
+      }
       ranAt = typeof payload.ranAt === "string" ? payload.ranAt : new Date().toISOString()
       runState = "done"
       runInFlight = null
       invalidateResolution()
-      // The audit takes the canvas when it has something to point at, and only
-      // then. A clean run leaves note pins where they were.
-      if (findings.length) setMarkerLayer("audit")
+      // Only take over the canvas marker layer when there are non-ignored findings to paint.
+      if (lintFindings().length) setMarkerLayer("audit")
       notify()
       return findings
     })
@@ -587,24 +559,10 @@ export function lintFixState(id: string): LintFixState {
 
 const IDLE_FIX: LintFixState = { kind: "idle" }
 
-/**
- * Applies the fixes the server said it could make, and drops them from the list.
- *
- * Removal on the server's word rather than an automatic re-run: a re-audit
- * costs the same minute the first one did, and the server has just told us
- * exactly which ids it wrote. The ones it could NOT write stay in the list,
- * which is the point of returning `failed` — a finding whose snippet had moved
- * under us is reported, never force-written, and the row has to still be there
- * to say so.
- *
- * An id already `fixing` is left out of the request, so a second press, or
- * Fix all over a row that is still being fixed, never sends one finding twice.
- * The server queues every fix as well, so two requests in one file cannot lose
- * an edit; this half keeps the screen honest about what is in flight.
- */
 export function fixFindings(apiBase: string, ids: string[]): Promise<LintFixResult> {
   const sent = ids.filter((id) => fixes.get(id)?.kind !== "fixing")
   if (!sent.length) return Promise.resolve({ fixed: [], failed: [] })
+  const reset = resets
   const token = ++clock
   for (const id of sent) fixes.set(id, { kind: "fixing", token })
   notify()
@@ -619,6 +577,7 @@ export function fixFindings(apiBase: string, ids: string[]): Promise<LintFixResu
   }).then(
     (result) => {
       const answer = { fixed: result.fixed ?? [], failed: result.failed ?? [] }
+      if (reset !== resets) return answer
       const at = ++clock
       const written = new Set(answer.fixed.filter(owned))
       for (const id of written) fixes.set(id, { kind: "fixed", at })
@@ -637,6 +596,7 @@ export function fixFindings(apiBase: string, ids: string[]): Promise<LintFixResu
       return answer
     },
     (error: unknown) => {
+      if (reset !== resets) throw error
       const at = ++clock
       const reason = error instanceof Error ? error.message : String(error)
       for (const id of sent) if (owned(id)) fixes.set(id, { kind: "failed", at, reason })
@@ -647,23 +607,23 @@ export function fixFindings(apiBase: string, ids: string[]): Promise<LintFixResu
 }
 
 /**
- * Folds an ignore response into the local set so it is right under either
- * reading of the wire.
- *
- * `{ ignored: [...] }` could be the whole persisted set after the write or just
- * the ids this call touched, and the route contract does not say which. Union
- * for an ignore and difference for an unignore give the same answer whichever
- * it is, which is cheaper than being wrong in one direction.
+ * Folds an ignore/unignore response into the local set, ignoring any id whose
+ * per-id epoch is newer than `opAt` so concurrent out-of-order responses can
+ * never resurrect an id that a newer call unignored.
  */
 function foldIgnored(
   current: Set<string>,
   answered: string[],
   requested: string[],
-  add: boolean
+  add: boolean,
+  opAt: number
 ): Set<string> {
   const next = new Set(current)
-  for (const id of answered) next.add(id)
+  for (const id of answered) {
+    if ((ignoreEpoch.get(id) ?? 0) <= opAt) next.add(id)
+  }
   for (const id of requested) {
+    if ((ignoreEpoch.get(id) ?? 0) > opAt) continue
     if (add) next.add(id)
     else next.delete(id)
   }
@@ -671,11 +631,15 @@ function foldIgnored(
 }
 
 export function ignoreFindings(apiBase: string, ids: string[]): Promise<string[]> {
+  const reset = resets
+  const opAt = ++clock
+  for (const id of ids) ignoreEpoch.set(id, opAt)
   return send<{ ignored?: string[] }>(endpoint(apiBase, "/ignore"), {
     method: "POST",
     body: JSON.stringify({ ids }),
   }).then((payload) => {
-    ignoredIds = foldIgnored(ignoredIds, payload.ignored ?? [], ids, true)
+    if (reset !== resets) return [...ignoredIds]
+    ignoredIds = foldIgnored(ignoredIds, payload.ignored ?? [], ids, true, opAt)
     invalidateResolution()
     notify()
     return [...ignoredIds]
@@ -683,14 +647,16 @@ export function ignoreFindings(apiBase: string, ids: string[]): Promise<string[]
 }
 
 export function unignoreFindings(apiBase: string, ids: string[]): Promise<string[]> {
+  const reset = resets
+  const opAt = ++clock
+  for (const id of ids) ignoreEpoch.set(id, opAt)
   return send<{ ignored?: string[] }>(endpoint(apiBase, "/ignore"), {
     method: "DELETE",
     body: JSON.stringify({ ids }),
   }).then((payload) => {
-    ignoredIds = foldIgnored(ignoredIds, payload.ignored ?? [], ids, false)
-    const restored = new Set(ids)
-    // The flag the run payload carried has to go too: it is a snapshot of what
-    // the server thought at run time, and it has just changed its mind.
+    if (reset !== resets) return [...ignoredIds]
+    ignoredIds = foldIgnored(ignoredIds, payload.ignored ?? [], ids, false, opAt)
+    const restored = new Set(ids.filter((id) => (ignoreEpoch.get(id) ?? 0) <= opAt))
     findings = findings.map((finding) =>
       restored.has(finding.id) && finding.ignored ? { ...finding, ignored: false } : finding
     )
@@ -707,6 +673,7 @@ export function resetLintForTest(): void {
   toolsInFlight = null
   findings = []
   ignoredIds = new Set()
+  ignoreEpoch.clear()
   ranAt = null
   runState = "idle"
   runInFlight = null

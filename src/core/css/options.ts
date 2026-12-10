@@ -17,17 +17,14 @@
  */
 
 import { tokens as t, accentFillText, nest } from "../tokens"
-import { CONTROL_RADIUS } from "./panels"
+import { CONTROL_RADIUS, FOCUS_SHADOW as FOCUS_RING } from "./panels"
 
 /**
  * The keyboard focus ring, the kit's recipe (MICRO-INTERACTIONS § 3): the edge
  * takes the accent and a 3px halo of the accent at 30% sits outside it. Built
  * from the accent token; it resolves to the same colour as \`accentHalo\`.
  */
-const HALO = `color-mix(in srgb, ${t.color.accent} 30%, transparent)`
-const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${HALO}`
-/** The same ring drawn inside the box, for a band flush with the panel edge. */
-const FOCUS_RING_INSET = `inset 0 0 0 1px ${t.color.accent}, inset 0 0 0 4px ${HALO}`
+const FOCUS_RING_INSET = `inset 0 0 0 1px ${t.color.accent}, inset 0 0 0 4px ${t.color.accentHalo}`
 
 /*
  * The bar an outside agent's options sit on (`annotations/options.ts`). The
@@ -489,16 +486,11 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 .de-opt-folder-body {
   display: grid;
   grid-template-rows: minmax(0, 0fr);
+  padding: 0 0 ${t.space.sm}px ${t.space.lg}px;
   transition: grid-template-rows ${t.duration.reveal} ${t.easeReveal};
 }
 .de-opt-folder[open] > .de-opt-folder-body {
   grid-template-rows: minmax(0, 1fr);
-}
-/* No gap: the rows carry their own padding, which is what keeps the pitch even
-   (see \`.de-opt-row\`). The bottom padding is the air before the next heading. */
-.de-opt-folder-body {
-  padding: 0 0 ${t.space.sm}px ${t.space.lg}px;
-  display: flex; flex-direction: column; gap: 0;
 }
 /* The inner track is what actually clips while the row closes. */
 .de-opt-folder > .de-opt-folder-body > * { min-height: 0; }

@@ -48,17 +48,29 @@ export const fillSection: InspectorSection = (context) => {
 
   const background = computed.backgroundColor
   const painted = isPainted(background)
+  // Auto-drop stale parked fills when live DOM paint returns (e.g. after Cmd+Z).
+  for (const layer of layers) {
+    if (isPainted(computedOf(context, layer).backgroundColor) && parkedFill.get(layer) !== undefined) {
+      parkedFill.drop([layer])
+    }
+  }
   const storedFill = parkedFill.get(selection)
   const hasFill = painted || storedFill !== undefined
 
   /*
-   * Figma's mixed fill: when the selected layers paint differently, the body
-   * is one hint and `+` gives every layer the one default fill. The text row
-   * counts only when every layer has text of its own, the same gate that
-   * decides whether the row is drawn.
+   * Figma's mixed fill: include parked fills when comparing layers so a layer
+   * with a parked fill beside an empty layer reads as Mixed rather than
+   * letting Show copy the parked colour onto the empty layer.
    */
   const allText = selectedOf(context).every((entry) => directText(entry.element))
-  const backgroundMixed = isMulti(context) && sharedValue(context, (style) => paintOf(style.backgroundColor)) === null
+  const backgroundMixed =
+    isMulti(context) &&
+    sharedValue(context, (style, entry) => {
+      const live = paintOf(style.backgroundColor)
+      if (live !== "none") return live
+      const stored = parkedFill.get(entry)
+      return stored !== undefined ? `parked:${stored}` : "none"
+    }) === null
   const textMixed = isMulti(context) && allText && sharedValue(context, (style) => style.color) === null
   const mixed = backgroundMixed || textMixed
 

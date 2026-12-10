@@ -7,9 +7,10 @@
  * branch is walked only while expanded, and rows are diffed in place.
  */
 
+import { matchSiblingsReply } from "../core/arrange"
 import { LAYER_INDENT } from "../core/css/layers"
 import { el } from "../core/dom"
-import { focusControl } from "../core/focus"
+import { focusControl, withDezziListeners } from "../core/focus"
 import { tipAttrs } from "../core/tooltip"
 import { icon, type IconName, type IconSize } from "../core/icons"
 import { isDeepSelect } from "../core/keymap"
@@ -569,7 +570,7 @@ export function installLayersPanel(context: EditorContext): void {
     // never come back.
     setAttr(node, "class", `de-layer${row.meta.promoted ? " de-layer--component" : ""}` +
       `${isLocked ? " de-layer--locked" : ""}${isHidden ? " de-layer--hidden" : ""}` +
-      `${drag?.element === row.element ? " de-layer--dragging" : ""}${block}`)
+      `${draggedElement() === row.element ? " de-layer--dragging" : ""}${block}`)
     setAttr(node, "style", `padding-left:${INSET + row.depth * INDENT}px`)
     setAttr(node, "aria-expanded", openState)
     setAttr(node, "aria-selected", String(selected.has(row.element)))
@@ -1047,61 +1048,73 @@ export function installLayersPanel(context: EditorContext): void {
    * and "this is the row it is running on" one fact: `buildRow` restates the
    * class off it, so the two cannot disagree across a repaint.
    */
-  let drag: { ref: DragRef; element: LayerElement; parent: LayerElement | null
-    lines: Set<number>; to: number } | null = null
-  let stopSiblings: (() => void) | null = null
+  type DragState =
+    | { kind: "idle" }
+    | {
+        kind: "lifting"
+        epoch: number
+        ref: DragRef
+        element: LayerElement
+        parent: LayerElement | null
+        stop: () => void
+      }
+    | {
+        kind: "dragging"
+        epoch: number
+        ref: DragRef
+        element: LayerElement
+        parent: LayerElement | null
+        lines: Set<number>
+        to: number
+      }
+
+  let dragState: DragState = { kind: "idle" }
+  let dragEpoch = 0
+  const draggedElement = (): LayerElement | null => (dragState.kind === "idle" ? null : dragState.element)
 
   function startDrag(row: Row, ref: DragRef, source: EventTarget | null): void {
-    // A drag whose end was never heard still holds a siblings subscription.
     endDrag()
-    drag = { ref, element: row.element, parent: row.parent, lines: new Set(), to: 0 }
-    // Heard on the row node itself as well: see the `dragend` listener below.
-    source?.addEventListener("dragend", endDrag, { once: true })
-    stopSiblings = context.bridge.subscribe((message) => {
-      if (message.type !== "siblingsList") return
-      stopSiblings?.()
-      stopSiblings = null
-      for (const s of (message.siblings ?? []) as Array<{ lineNumber: number }>) drag?.lines.add(s.lineNumber)
+    const mine = ++dragEpoch
+    const stop = context.bridge.subscribe((message) => {
+      if (message.type !== "siblingsList" || dragState.kind !== "lifting" || dragState.epoch !== mine) return
+      const siblingLines = matchSiblingsReply(message, ref.parentPath, ref.parentLine, (line) => line === ref.fromLine)
+      if (siblingLines === null) return
+      dragState.stop()
+      dragState = {
+        kind: "dragging",
+        epoch: mine,
+        ref,
+        element: row.element,
+        parent: row.parent,
+        lines: new Set(siblingLines),
+        to: 0,
+      }
     })
+    dragState = { kind: "lifting", epoch: mine, ref, element: row.element, parent: row.parent, stop }
+    source?.addEventListener("dragend", endDrag, { once: true })
     context.bridge.send({ type: "getSiblings", filePath: ref.parentPath, parentLine: ref.parentLine })
   }
 
   function endDrag(): void {
-    stopSiblings?.()
-    stopSiblings = null
-    // Read before `drag` is dropped, and taken off the node directly: the row
-    // may not be rebuilt after this — a drag abandoned outside the tree ends
-    // here and nowhere else — so waiting for the next render would leave the
-    // tree with a faded row and no drag.
-    const lifted = drag && rowByElement.get(drag.element)
-    drag = null
-    lifted?.classList.remove("de-layer--dragging")
+    const prev = dragState
+    if (prev.kind === "idle") return
+    if (prev.kind === "lifting") prev.stop()
+    dragState = { kind: "idle" }
+    rowByElement.get(prev.element)?.classList.remove("de-layer--dragging")
     indicator.style.display = "none"
   }
 
   function dropLine(event: DragEvent): number {
+    if (dragState.kind !== "dragging") return 0
     const row = rowAt(event.target)
     const node = row && rowByElement.get(row.element)
-    if (!drag || !row || !node || row.parent !== drag.parent) return 0
+    if (!row || !node || row.parent !== dragState.parent) return 0
     const rect = node.getBoundingClientRect()
     const above = event.clientY <= rect.top + rect.height / 2
     const next = visible[visible.indexOf(row) + 1]
     const target = above ? row : next?.parent === row.parent ? next : null
     const line = target?.meta.drag?.fromLine ?? 0
-    if (!line || line === drag.ref.fromLine || !drag.lines.has(line)) return 0
-    /*
-     * Drawn on the HOVERED row's own edge, not the target's top, so above and
-     * below read as two gestures — `reorder` is handed one line either way.
-     *
-     * Moved with a transform rather than the `top` this used to write, which is
-     * what lets the stylesheet follow it between gaps instead of teleporting
-     * it. `top` is a layout property and this runs on every dragover; the note
-     * on the rule in `css/layers.ts` has the rest of the reasoning.
-     *
-     * The horizontal inset stays a real offset because it never moves during a
-     * drag: every candidate gap is a sibling of the dragged row, so every one
-     * of them is at this depth.
-     */
+    if (!line || line === dragState.ref.fromLine || !dragState.lines.has(line)) return 0
     indicator.style.transform = `translateY(${node.offsetTop + (above ? 0 : node.offsetHeight) - 1}px)`
     indicator.style.left = `${4 + row.depth * INDENT}px`
     return line
@@ -1200,26 +1213,23 @@ export function installLayersPanel(context: EditorContext): void {
      * abandoned drag cannot leave a faded row behind `endDrag`.
      */
     requestAnimationFrame(() => {
-      if (drag?.element === row.element) rowByElement.get(row.element)?.classList.add("de-layer--dragging")
+      if (draggedElement() === row.element) rowByElement.get(row.element)?.classList.add("de-layer--dragging")
     })
   })
   tree.addEventListener("dragover", (event) => {
-    if (!drag) return
-    drag.to = dropLine(event as DragEvent)
-    indicator.style.display = drag.to ? "block" : "none"
-    if (!drag.to) return
+    if (dragState.kind !== "dragging") return
+    dragState.to = dropLine(event as DragEvent)
+    indicator.style.display = dragState.to ? "block" : "none"
+    if (!dragState.to) return
     event.preventDefault()
     const transfer = (event as DragEvent).dataTransfer
     if (transfer) transfer.dropEffect = "move"
   })
   tree.addEventListener("drop", (event) => {
     event.preventDefault()
-    const pending = drag
+    const pending = dragState
     endDrag()
-    if (!pending?.to) return
-    // A note for the agent, not the engine's `reorder`: nothing moves on the
-    // page, and the source is the agent's to change. The drop line names the
-    // sibling the layer goes in front of.
+    if (pending.kind !== "dragging" || !pending.to) return
     const target = visible.find((row) => row.parent === pending.parent && row.meta.drag?.fromLine === pending.to)
     if (!target) return
     let name = target.element.tagName.toLowerCase()
@@ -1230,17 +1240,17 @@ export function installLayersPanel(context: EditorContext): void {
     }
     writer.noteReorder(describe(pending.element), `before:${name}`)
   })
-  /*
-   * A drag ends wherever its `dragend` is heard. Rows are virtualized, so a
-   * long drag that auto-scrolls can take the dragged row out of the tree, and
-   * its `dragend` then fires on a detached node that bubbles nowhere — the
-   * drag stayed set and a later drop over the tree filed a note for it. So
-   * `startDrag` listens on the row node itself, which hears it detached or
-   * not, and the document hears it in capture for any drag that row missed.
-   */
   document.addEventListener("dragend", () => {
-    if (drag) endDrag()
+    if (dragState.kind !== "idle") endDrag()
   }, true)
+  withDezziListeners(() => {
+    window.addEventListener("blur", () => {
+      if (dragState.kind !== "idle") endDrag()
+    })
+    window.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dragState.kind !== "idle") endDrag()
+    }, true)
+  })
   search.addEventListener("input", request)
 
   context.subscribe((state, previous) => {

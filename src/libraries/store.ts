@@ -288,7 +288,14 @@ export function libraryList(): Library[] {
  * the server actually wrote. A client that kept its own idea of `enabled` and
  * only asked the server to agree would drift the first time a write was refused.
  */
+const duringLoadAdded = new Map<string, Library>()
+const duringLoadRemoved = new Set<string>()
+
 function adopt(library: Library): Library {
+  if (listState.status === "loading") {
+    duringLoadRemoved.delete(library.id)
+    duringLoadAdded.set(library.id, library)
+  }
   const known = cache.some((entry) => entry.id === library.id)
   cache = known
     ? cache.map((entry) => (entry.id === library.id ? library : entry))
@@ -312,21 +319,38 @@ export function loadLibraries(apiBase: string): Promise<Library[]> {
   if (listState.status === "ready") return Promise.resolve(cache)
   if (listState.status === "loading" && inFlight) return inFlight
   const mine = (generation += 1)
+  duringLoadAdded.clear()
+  duringLoadRemoved.clear()
   const current = () => listState.status === "loading" && listState.generation === mine
   inFlight = send<{ libraries?: Library[] }>(endpoint(apiBase))
     .then((payload) => {
       if (!current()) return cache
       inFlight = null
-      cache = Array.isArray(payload.libraries) ? payload.libraries : []
+      const loaded = Array.isArray(payload.libraries) ? payload.libraries : []
+      // Merge mutations (add/enable/remove) that landed while GET was in flight.
+      const seen = new Set<string>()
+      const merged: Library[] = []
+      for (const lib of loaded) {
+        if (duringLoadRemoved.has(lib.id)) continue
+        const entry = duringLoadAdded.get(lib.id) ?? lib
+        merged.push(entry)
+        seen.add(entry.id)
+      }
+      for (const lib of duringLoadAdded.values()) {
+        if (!seen.has(lib.id) && !duringLoadRemoved.has(lib.id)) merged.push(lib)
+      }
+      duringLoadAdded.clear()
+      duringLoadRemoved.clear()
+      cache = merged
       setListState({ status: "ready" })
       return cache
     })
     .catch((error: unknown) => {
       if (!current()) return cache
       console.warn("[dezzi] could not load the added libraries", error)
-      // Not cached: `failed` is a state the next `loadLibraries` leaves, so the
-      // next surface to ask gets a real request rather than this empty answer.
       inFlight = null
+      duringLoadAdded.clear()
+      duringLoadRemoved.clear()
       setListState({ status: "failed", reason: error instanceof Error ? error.message : String(error) })
       return []
     })
@@ -401,6 +425,10 @@ export function removeLibrary(apiBase: string, id: string): Promise<void> {
   return send<{ ok?: boolean }>(endpoint(apiBase, `/${encodeURIComponent(id)}`), {
     method: "DELETE",
   }).then(() => {
+    if (listState.status === "loading") {
+      duringLoadAdded.delete(id)
+      duringLoadRemoved.add(id)
+    }
     cache = cache.filter((entry) => entry.id !== id)
     notify()
   })

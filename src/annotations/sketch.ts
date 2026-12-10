@@ -21,9 +21,8 @@
  * What a drawing marks, in words (`describeStrokes`), is Dezzi's own.
  */
 
+import { clamp } from "../core/dom"
 import type { AnnotationRect, SketchMark, SketchPoint } from "./types"
-
-export type { SketchPoint }
 
 /** Scootch's pen, as tuned on its own Draw page. */
 export const PEN = {
@@ -47,7 +46,7 @@ type Pen = typeof PEN
 export type Sample = number[]
 
 /** A point that carries the pen's width there: x, y, width, all in px. */
-export type InkPoint = [number, number, number]
+type InkPoint = [number, number, number]
 
 /** A drawing holds at most this many strokes; a 21st drag draws nothing. */
 export const MAX_STROKES = 20
@@ -55,7 +54,6 @@ export const MAX_STROKES = 20
 /** The JSON of one drawing's strokes stays under this many bytes. */
 export const SKETCH_BYTES = 8192
 
-const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v))
 const r1 = (n: number): number => Math.round(n * 10) / 10
 /** Round tips, not straight wedges. */
 const easeOut = (t: number): number => 1 - (1 - t) * (1 - t)

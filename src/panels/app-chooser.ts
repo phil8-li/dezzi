@@ -115,7 +115,7 @@ import { unsentEditCount } from "../annotations/journal"
 import { appDisplayName, onAppNameChange } from "../core/app-name"
 import { readStored, writeStored } from "../core/app-scope"
 import { config } from "../core/config"
-import { el } from "../core/dom"
+import { after, el, freeId, isRecord } from "../core/dom"
 import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
 import { playExit } from "../core/motion"
@@ -212,12 +212,8 @@ const GAP = 4
  * Asking the document is the only check that cannot be fooled by that, because
  * the document is the thing the id has to be unique in.
  */
-let sequence = 0
-
 function freeMenuId(): string {
-  let candidate = `de-app-menu-${++sequence}`
-  while (document.getElementById(candidate)) candidate = `de-app-menu-${++sequence}`
-  return candidate
+  return freeId("de-app-menu")
 }
 
 
@@ -233,11 +229,6 @@ function freeMenuId(): string {
 function folderName(path: string): string {
   const parts = path.split(/[/\\]+/).filter((part) => part.length > 0)
   return parts[parts.length - 1] ?? path
-}
-
-/** Enough of a check that a cache written by an older build cannot draw a broken menu. */
-function isRecordLike(value: unknown): value is AppsResponse {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 /**
@@ -1041,6 +1032,7 @@ export function installAppChooser(
     !destroyed && switchState.kind === kind && switchState.token === token
 
   const switchTo = async (app: RunningApp, label: string): Promise<void> => {
+    if (busy()) return
     const token = ++generation
     setSwitch({ kind: "requesting", token, appUrl: app.url, label })
     reporter.report()
@@ -1132,6 +1124,15 @@ export function installAppChooser(
    * and this frame stays as it is, so the control is put back to rest; in a
    * browser tab this document is replaced.
    */
+  let leaveFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  const clearLeaving = (): void => {
+    if (leaveFallbackTimer !== null) {
+      clearTimeout(leaveFallbackTimer)
+      leaveFallbackTimer = null
+    }
+    if (switchState.kind === "leaving") setSwitch({ kind: "idle" })
+  }
+
   const go = (url: string): void => {
     if (goInDesk(url)) {
       setSwitch({ kind: "idle" })
@@ -1140,6 +1141,10 @@ export function installAppChooser(
     }
     setSwitch({ kind: "leaving" })
     close()
+    // If `beforeunload` is cancelled ("Stay") or navigation fails to leave,
+    // recover back to `idle` so chooser rows do not stay deadlocked.
+    if (leaveFallbackTimer !== null) clearTimeout(leaveFallbackTimer)
+    leaveFallbackTimer = after(4000, clearLeaving)
     window.location.assign(url)
   }
 
@@ -1477,6 +1482,10 @@ export function installAppChooser(
             app.url,
             app.packageName,
             app.title,
+            app.givenName,
+            app.page,
+            app.kind,
+            app.port,
             app.projectRoot,
             app.target,
           ]),
@@ -1490,7 +1499,7 @@ export function installAppChooser(
     if (!raw) return null
     try {
       const parsed = JSON.parse(raw) as AppsResponse
-      return isRecordLike(parsed) ? parsed : null
+      return isRecord(parsed) ? (parsed as AppsResponse) : null
     } catch {
       return null
     }
@@ -1574,6 +1583,9 @@ export function installAppChooser(
      */
     if (payload === null && shownSignature !== null && shownSignature !== "unreachable") return
     if (signatureOf(payload) === shownSignature) return
+    // Do not replace DOM while a confirmation row is armed (e.g. `openReady()`),
+    // which would drop the armed state right under the user's cursor.
+    if (arm.target() !== null) return
     drawList(payload)
     position()
   }
@@ -1774,47 +1786,38 @@ export function installAppChooser(
   trigger.addEventListener("pointerenter", warm)
   trigger.addEventListener("focusin", warm)
 
+  const shieldedListeners: Array<[string, EventListener, boolean]> = [
+    ["pointerdown", onPointerDown, true],
+    ["keydown", onKeyDown as EventListener, true],
+    ["blur", onBlur, false],
+  ]
+  const plainListeners: Array<[string, EventListener, boolean]> = [
+    ["focus", clearLeaving, false],
+    ["pageshow", clearLeaving, false],
+    ["scroll", onScroll, true],
+    ["resize", onScroll, false],
+  ]
   withDezziListeners(() => {
-    window.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("keydown", onKeyDown, true)
-    window.addEventListener("blur", onBlur)
+    for (const [type, fn, cap] of shieldedListeners) window.addEventListener(type, fn, cap)
   })
-  window.addEventListener("scroll", onScroll, true)
-  window.addEventListener("resize", onScroll)
-  // Closed when the editor is hidden. The menu hangs off `document.body`, not
-  // off the panel, so nothing that hides carries it away: ⌘. left it open over
-  // the page, its rows still switching apps. Same call as the library sign-in.
+  for (const [type, fn, cap] of plainListeners) window.addEventListener(type, fn, cap)
   const stopWatchingChrome = context.subscribe((state, previous) => {
     if (state.chromeHidden && !previous.chromeHidden) close()
   })
 
   return {
     node: trigger,
-    /*
-     * Tears down everything that outlives the trigger, which is all of it.
-     *
-     * The menu is in `document.body` and its listeners are on `window`, so
-     * removing the button from the panel would leave both behind — a menu that
-     * can still be opened by a keystroke aimed at whatever replaced it. The
-     * start wait goes too, and it is the one that matters: it outlives the
-     * element by up to two minutes and ends by leaving the page.
-     */
     destroy() {
-      // First, so a start wait already in flight stops before anything else
-      // here runs. It is the one thing in this control that can outlive the
-      // element, and what it does at the end is leave the page.
       destroyed = true
       window.clearTimeout(warmTimer)
+      if (leaveFallbackTimer !== null) clearTimeout(leaveFallbackTimer)
+      leaveFallbackTimer = null
+      if (positionFrame) cancelAnimationFrame(positionFrame)
+      positionFrame = 0
       disarm()
-      // Bumped so an in-flight `GET /apps` cannot render into a menu that is
-      // already gone from the document.
       request += 1
       isOpen = false
-      window.removeEventListener("pointerdown", onPointerDown, true)
-      window.removeEventListener("keydown", onKeyDown, true)
-      window.removeEventListener("scroll", onScroll, true)
-      window.removeEventListener("resize", onScroll)
-      window.removeEventListener("blur", onBlur)
+      for (const [type, fn, cap] of [...shieldedListeners, ...plainListeners]) window.removeEventListener(type, fn, cap)
       ownPages?.destroy()
       stopWatchingChrome()
       stopFollowingName()

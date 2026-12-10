@@ -67,7 +67,7 @@ const MENU = nest({ of: ".de-app-menu", outer: t.radius["3xl"], inset: t.space.x
  * mix is stated here from the token; it resolves to the same colour as
  * `accentHalo`.
  */
-const HALO = `color-mix(in srgb, ${t.color.accent} 30%, transparent)`
+const HALO = t.color.accentHalo
 
 /**
  * The margin the card keeps off the viewport, and the same number twice.

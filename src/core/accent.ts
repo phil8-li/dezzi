@@ -40,6 +40,10 @@ interface StoredAppearance {
   avatarCursor: boolean
 }
 
+export type AppearanceSource = "default" | "storage" | "desk" | "user"
+
+let accentSource: AppearanceSource = "default"
+let cursorSource: AppearanceSource = "default"
 let applied: AccentId | null = null
 let appliedCursor: boolean | null = null
 const listeners = new Set<(accent: AccentId) => void>()
@@ -109,33 +113,31 @@ export function applyAccent(id: unknown): void {
 }
 
 /** Updates the live cursor mode and notifies listeners. Stores nothing. */
-export function applyAvatarCursor(enabled: boolean): void {
+function applyAvatarCursor(enabled: boolean): void {
   const next = enabled !== false
   const changed = appliedCursor !== next
   appliedCursor = next
   if (changed) for (const listener of [...cursorListeners]) listener(next)
 }
 
-function saveAccent(id: unknown, notifyDesk: boolean): void {
+function saveAccent(id: unknown, notifyDesk: boolean, source: AppearanceSource): void {
   const accent = normalize(id)
-  const cursor = avatarCursorEnabled()
   const stored = storedAppearance()
-  // Write before notifying listeners so callers reading `currentAccent()` see the new choice.
+  accentSource = source
   if (!stored || stored.accent !== accent) {
-    writeStored(APPEARANCE_KEY, serializeAppearance(accent, cursor))
+    writeStored(APPEARANCE_KEY, serializeAppearance(accent, avatarCursorEnabled()))
     if (notifyDesk) void flushScoped()
   }
   applyAccent(accent)
   if (notifyDesk) tellDeskAccent(accent)
 }
 
-function saveAvatarCursor(enabled: boolean, notifyDesk: boolean): void {
+function saveAvatarCursor(enabled: boolean, notifyDesk: boolean, source: AppearanceSource): void {
   const next = enabled !== false
-  const accent = currentAccent()
   const stored = storedAppearance()
-  // Write before notifying listeners so callers reading `avatarCursorEnabled()` see the new choice.
+  cursorSource = source
   if (!stored || stored.avatarCursor !== next) {
-    writeStored(APPEARANCE_KEY, serializeAppearance(accent, next))
+    writeStored(APPEARANCE_KEY, serializeAppearance(currentAccent(), next))
     if (notifyDesk) void flushScoped()
   }
   applyAvatarCursor(next)
@@ -144,12 +146,12 @@ function saveAvatarCursor(enabled: boolean, notifyDesk: boolean): void {
 
 /** Applies `id`, stores it in this origin and the machine copy, and tells the desk. */
 export function setAccent(id: unknown): void {
-  saveAccent(id, true)
+  saveAccent(id, true, "user")
 }
 
 /** Applies the cursor treatment, stores it in this origin and the machine copy, and tells the desk. */
 export function setAvatarCursor(enabled: boolean): void {
-  saveAvatarCursor(enabled, true)
+  saveAvatarCursor(enabled, true, "user")
 }
 
 export function onAccentChange(listener: (accent: AccentId) => void): () => void {
@@ -166,36 +168,45 @@ export function onAvatarCursorChange(listener: (enabled: boolean) => void): () =
 export function resetAppearanceForTest(): void {
   applied = null
   appliedCursor = null
+  accentSource = "default"
+  cursorSource = "default"
 }
 
 let stop: (() => void) | null = null
 
-/**
- * The boot: applies the stored appearance, takes what the desk has said (it can
- * speak before the chrome is drawn; `followDeskName` keeps it), and follows
- * the desk and other tabs from then on. Run it once the editor root exists,
- * and again once the machine copy is in (`hydrateScoped`); a second run only
- * re-applies. Returns the way to stop following, for tests.
- */
 export function installAccent(win: Window = window): () => void {
-  applyAccent(currentAccent())
-  applyAvatarCursor(avatarCursorEnabled())
+  const stored = storedAppearance()
+  const saidAccent = deskAccent()
+  if (saidAccent !== null && accentSource !== "user") {
+    saveAccent(saidAccent, false, "desk")
+  } else if (saidAccent === null) {
+    accentSource = stored ? "storage" : "default"
+    applyAccent(stored?.accent ?? applied ?? DEFAULT_ACCENT)
+  }
+
+  const saidCursor = deskAvatarCursor()
+  if (saidCursor !== null && cursorSource !== "user") {
+    saveAvatarCursor(saidCursor, false, "desk")
+  } else if (saidCursor === null) {
+    cursorSource = stored ? "storage" : "default"
+    applyAvatarCursor(stored?.avatarCursor ?? appliedCursor ?? true)
+  }
   if (stop) return stop
-  const fromDesk = () => {
+
+  const offDesk = onDeskAccentChange(() => {
     const said = deskAccent()
-    if (said !== null) saveAccent(said, false)
-  }
-  const fromDeskCursor = () => {
+    if (said !== null) saveAccent(said, false, "desk")
+  })
+  const offDeskCursor = onDeskCursorChange(() => {
     const said = deskAvatarCursor()
-    if (said !== null) saveAvatarCursor(said, false)
-  }
-  fromDesk()
-  fromDeskCursor()
-  const offDesk = onDeskAccentChange(fromDesk)
-  const offDeskCursor = onDeskCursorChange(fromDeskCursor)
-  // Another tab of this origin wrote the key; it is already stored, so this only applies it.
+    if (said !== null) saveAvatarCursor(said, false, "desk")
+  })
   const onStorage = (event: StorageEvent) => {
     if (event.key === APPEARANCE_KEY || event.key === null) {
+      if (storedAppearance()) {
+        accentSource = "storage"
+        cursorSource = "storage"
+      }
       applyAccent(currentAccent())
       applyAvatarCursor(avatarCursorEnabled())
     }

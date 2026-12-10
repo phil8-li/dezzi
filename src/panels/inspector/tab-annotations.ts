@@ -29,7 +29,7 @@
  */
 
 import { isProjectSourcePath } from "../../core/bridge"
-import { clear, el } from "../../core/dom"
+import { after, clear, el } from "../../core/dom"
 import { holdScroll } from "../../core/scroll"
 import { leaveRow } from "../../core/leave"
 import { swapMark } from "../../core/swap-mark"
@@ -281,7 +281,7 @@ const EMPTY_DETAIL = "Pin a note or make an edit."
 function whereOf(target: AnnotationTarget | null): string {
   if (!target) return "no element"
   const name = target.componentName || `<${target.tagName}>`
-  if (!target.filePath || !isProjectSourcePath(target.filePath)) return name
+  if (typeof target.filePath !== "string" || !target.filePath || !isProjectSourcePath(target.filePath)) return name
   const file = target.filePath.split("/").pop()
   return target.lineNumber ? `${name} · ${file}:${target.lineNumber}` : `${name} · ${file}`
 }
@@ -1027,7 +1027,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * Keeps setup in this same section rather than sending the designer back to
    * the start screen.
    */
-  let connectingAgentId: string | null = null
+  const connectingAgents = new Set<string>()
   const connectStatus = el("span", { class: "de-ann-setting-label" }, [
     el("span", { class: "de-ann-setting-name" }, ["Not connected"]),
   ])
@@ -1039,7 +1039,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       type: "button",
       onclick: () => {
         const agentId = targetAgent(sendTarget())
-        if (!agentId || connectingAgentId) return
+        if (!agentId || connectingAgents.has(agentId)) return
         void connectSelectedAgent(agentId)
       },
     },
@@ -1049,10 +1049,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   connectRow.hidden = true
 
   async function connectSelectedAgent(agentId: string): Promise<void> {
-    connectingAgentId = agentId
+    connectingAgents.add(agentId)
     syncSettings()
     const result = await setAgentConnected(editor.apiBase, agentId, true)
-    connectingAgentId = null
+    connectingAgents.delete(agentId)
     if (result.ok) {
       editor.toast(`Connected to ${result.agent.name}.`)
     } else {
@@ -1313,10 +1313,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   function showMcpCopied(): void {
     mcpMark.show(true)
     if (mcpCopiedTimer) clearTimeout(mcpCopiedTimer)
-    mcpCopiedTimer = setTimeout(() => {
+    mcpCopiedTimer = after(COPIED_FOR, () => {
       mcpCopiedTimer = 0
       mcpMark.show(false)
-    }, COPIED_FOR) as unknown as number
+    }) as unknown as number
   }
 
   function undoMcpCopied(): void {
@@ -1624,7 +1624,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     const needsConnect = Boolean(agentId && agentsListed() && !agentConnected(agentId))
     connectRow.hidden = !needsConnect
     if (needsConnect) {
-      const checking = connectingAgentId === agentId
+      const checking = Boolean(agentId && connectingAgents.has(agentId))
       connectStatusName.textContent = checking ? "Checking…" : "Not connected"
       connectButton.textContent = "Connect"
       if (checking) connectButton.setAttribute("aria-disabled", "true")
@@ -1876,10 +1876,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
          */
         onclick: (event: Event) => {
           const row = (event.currentTarget as HTMLElement).closest(".de-ann-item")
-          const closing = row instanceof HTMLElement ? leaveRow(row) : null
+          const outcome = row instanceof HTMLElement ? leaveRow(row) : ({ kind: "instant" } as const)
+          if (outcome.kind === "busy") return
           // Synchronous where the row cannot close — see `leaveRow`. A delete
           // does not become async because a panel happens to be paintable.
-          if (closing) void closing.then(erase)
+          if (outcome.kind === "leaving") void outcome.done.then(erase)
           else erase()
         },
       },
@@ -2110,10 +2111,18 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
 
     // Notes, and the edits that are finished: an open edit is a change, and
     // the clear control never withdraws one.
-    noteCount = items.reduce((total, item) => total + (item.type === "note" ? 1 : 0), 0)
-    finishedEdits = items.flatMap((item) => (item.type === "edit" && rowFinished(item) ? [item.edit] : []))
-    // An armed bin over a list whose last note just went would sit waiting to
-    // delete nothing. The arm goes with the notes it was counting.
+    const nextNoteCount = items.reduce((total, item) => total + (item.type === "note" ? 1 : 0), 0)
+    const nextFinishedEdits = items.flatMap((item) => (item.type === "edit" && rowFinished(item) ? [item.edit] : []))
+    // Disarm Clear all if the clearable set changed while armed so confirming
+    // never deletes newly arrived notes or finished edits the prompt did not describe.
+    if (
+      arm.target() === clearAll &&
+      (nextNoteCount !== noteCount || nextFinishedEdits.length !== finishedEdits.length)
+    ) {
+      arm.disarm()
+    }
+    noteCount = nextNoteCount
+    finishedEdits = nextFinishedEdits
     if (!noteCount && !finishedEdits.length) arm.disarm()
     paintClear()
 
@@ -2218,7 +2227,13 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   onAgentRunChange(repaint)
   void refreshAgents(editor.apiBase)
   withDezziListeners(() => {
-    window.addEventListener("focus", () => void refreshAgents(editor.apiBase))
+    window.addEventListener("focus", () => {
+      void refreshAgents(editor.apiBase)
+      const state = editor.getState()
+      if (state.inspectorOpen && !state.chromeHidden && state.inspectorTab === "annotations" && sendTarget() === "mcp") {
+        refreshMcpSoon()
+      }
+    })
   })
   startChangeStates({ apiBase: editor.apiBase, toast: (message, kind) => editor.toast(message, kind) })
   startLanding()

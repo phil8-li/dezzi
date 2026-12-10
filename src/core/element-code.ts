@@ -305,7 +305,7 @@ function emitAttributes(sink: CodeToken[], view: CodeView, element: Element): vo
       continue
     }
     emit(sink, "punctuation", "=")
-    emit(sink, "string", `"${attribute.value}"`)
+    emit(sink, "string", `"${escapeAttr(attribute.value)}"`)
   }
   emitStyle(sink, view, element)
 }
@@ -326,7 +326,7 @@ function emitStyle(sink: CodeToken[], view: CodeView, element: Element): void {
 
   if (view === "html") {
     emit(sink, "punctuation", "=")
-    emit(sink, "string", `"${style.cssText}"`)
+    emit(sink, "string", `"${escapeAttr(style.cssText)}"`)
     return
   }
 
@@ -336,11 +336,19 @@ function emitStyle(sink: CodeToken[], view: CodeView, element: Element): void {
     if (index > 0) emit(sink, "punctuation", ", ")
     // A custom property has no camelCase spelling, so React takes it as a
     // quoted key. Everything else is the ordinary kebab-to-camel rename.
-    emit(sink, "attribute", property.startsWith("--") ? `"${property}"` : camel(property))
+    emit(sink, "attribute", property.startsWith("--") ? `"${escapeJsString(property)}"` : camel(property))
     emit(sink, "punctuation", ": ")
-    emit(sink, "string", `"${style.getPropertyValue(property).trim()}"`)
+    emit(sink, "string", `"${escapeJsString(style.getPropertyValue(property).trim())}"`)
   }
   emit(sink, "punctuation", " }}")
+}
+
+function escapeAttr(value: string): string {
+  return value.replace(/"/g, "&quot;")
+}
+
+function escapeJsString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
 function camel(property: string): string {

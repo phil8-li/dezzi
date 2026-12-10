@@ -55,7 +55,7 @@ import {
   shrinkable,
   type Axis,
 } from "../core/sizing"
-import { selectionOwnsInput } from "../core/store"
+import { isLocked, selectionOwnsInput } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { LayerElement, Selection } from "../core/types"
 import type { StyleBatchEdit, StyleWrite, Writer } from "../core/writer"
@@ -153,6 +153,8 @@ interface DragGeometry {
 
 interface DragInfo {
   element: LayerElement
+  /** All elements participating in this drag, so snapping excludes every moving sibling. */
+  elements: readonly LayerElement[]
   mode: "move" | "resize"
   rect: DOMRect
 }
@@ -414,11 +416,29 @@ export function installTransform(context: EditorContext, writer: Writer): void {
   const valid = (): boolean => {
     if (state.kind === "pressed") {
       const { press } = state
-      if (press.mode === "resize") return press.element.isConnected && context.getState().selection[0]?.element === press.element
-      return press.at.isConnected && context.getState().selection.some((entry) => entry.element.contains(press.at))
+      if (press.mode === "resize") {
+        return (
+          press.element.isConnected &&
+          !isLocked(press.element) &&
+          context.getState().selection[0]?.element === press.element
+        )
+      }
+      // Accept both `entry.contains(press.at)` AND `press.at.contains(entry)`
+      // so Cmd+pointerdown deep-selecting a descendant inside the previously
+      // selected parent does not cancel the move gesture on press.
+      return (
+        press.at.isConnected &&
+        context.getState().selection.some(
+          (entry) =>
+            !isLocked(entry.element) &&
+            (entry.element.contains(press.at) || press.at.contains(entry.element))
+        )
+      )
     }
     if (state.kind === "dragging") {
-      return state.gesture.targets.every((target) => target.element.isConnected && selected(target.element))
+      return state.gesture.targets.every(
+        (target) => target.element.isConnected && !isLocked(target.element) && selected(target.element)
+      )
     }
     return true
   }
@@ -465,9 +485,10 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       startResize(gesture)
       return gesture
     }
-    // Dragging one member of a multi-selection carries the whole set, and the
+    // Dragging one member of a multi-selection carries the unlocked set, and the
     // primary stays the element the geometry and the guides are measured from.
-    return { mode: "move", targets: targetsFor(selection), startRect: selection[0].element.getBoundingClientRect() }
+    const movable = selection.filter((entry) => !isLocked(entry.element))
+    return { mode: "move", targets: targetsFor(movable), startRect: movable[0].element.getBoundingClientRect() }
   }
 
   const onPointerDown = (event: PointerEvent) => {
@@ -475,8 +496,6 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     const current = context.getState()
     if (current.tool !== "move") return
     if (event.button !== 0) return
-    // A press while another is held (a second button, a lost release) is not
-    // a new gesture; the old one ends first, and writes nothing.
     if (state.kind !== "idle") cancel()
 
     const target = event.target as HTMLElement | null
@@ -485,6 +504,7 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     const capture = event.target instanceof Element ? event.target : null
 
     if (handleId && primary) {
+      if (isLocked(primary.element)) return
       const press: Press = { mode: "resize", handle: handleId, element: primary.element }
       transition({ kind: "pressed", press, track: trackPointer(event, capture, handlers) })
       event.preventDefault()
@@ -492,18 +512,9 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       return
     }
 
-    // Shift+drag is the full-bleed marquee escape hatch. Reserve it before a
-    // selected descendant can turn the same press into a move gesture.
     if (event.shiftKey) return
     if (!target || isChrome(target)) return
-    /*
-     * The selected layer, not the node under the pointer, is what the press
-     * holds and captures on. The target is often a child (a label <span>, an
-     * <svg>) that an app replaces on press (an :active icon, a pointerdown
-     * re-render); holding it lost the capture and failed `valid()` for a
-     * layer that never left the page.
-     */
-    const layer = current.selection.find((entry) => entry.element.contains(target))?.element
+    const layer = current.selection.find((entry) => !isLocked(entry.element) && entry.element.contains(target))?.element
     if (!layer) return
     transition({ kind: "pressed", press: { mode: "move", at: layer }, track: trackPointer(event, layer, handlers) })
   }
@@ -550,7 +561,12 @@ export function installTransform(context: EditorContext, writer: Writer): void {
        */
       const gesture = begin(state.press)
       transition({ kind: "dragging", gesture, track })
-      const info: DragInfo = { element: gesture.targets[0].element, mode: gesture.mode, rect: gesture.startRect }
+      const info: DragInfo = {
+        element: gesture.targets[0].element,
+        elements: gesture.targets.map((target) => target.element),
+        mode: gesture.mode,
+        rect: gesture.startRect,
+      }
       for (const hook of startHooks) hook(info)
     }
     if (state.kind !== "dragging") return
@@ -575,12 +591,14 @@ export function installTransform(context: EditorContext, writer: Writer): void {
       if (handle.includes("e")) proposed.width = Math.max(1, startRect.width + dx)
       if (handle.includes("s")) proposed.height = Math.max(1, startRect.height + dy)
       if (handle.includes("w")) {
+        // Keep the stationary east edge fixed (`left + width === startRect.right`)
+        // even when dragged past the opposite edge.
         proposed.width = Math.max(1, startRect.width - dx)
-        proposed.left = startRect.left + dx
+        proposed.left = startRect.right - proposed.width
       }
       if (handle.includes("n")) {
         proposed.height = Math.max(1, startRect.height - dy)
-        proposed.top = startRect.top + dy
+        proposed.top = startRect.bottom - proposed.height
       }
     }
 

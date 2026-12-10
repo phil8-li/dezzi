@@ -41,7 +41,7 @@
 import { CHROME_ATTR } from "../core/dom"
 import { hashBase, normalizePath, normalizeRoute } from "./pages"
 
-type NavigateStrategy = "router" | "popstate" | "hash" | "assign"
+type NavigateStrategy = "router" | "popstate" | "hash" | "assign" | "aborted"
 
 export interface NavigateWindow {
   next?: { router?: { push?: (path: string) => unknown } }
@@ -52,7 +52,10 @@ export interface NavigateWindow {
     assign(url: string): void
     reload?(): void
   }
-  history?: { pushState(data: unknown, unused: string, url?: string): void }
+  history?: {
+    pushState(data: unknown, unused: string, url?: string): void
+    replaceState?(data: unknown, unused: string, url?: string): void
+  }
   document: Document
   scrollTo(x: number, y: number): void
   dispatchEvent?(event: Event): boolean
@@ -68,6 +71,17 @@ interface NavigateEnv {
   timeoutMs?: number
   /** How long a `popstate` may take to change the page. */
   popstateTimeoutMs?: number
+  /** Aborts polling and prevents fallback reloads once the board closes early. */
+  signal?: AbortSignal
+}
+
+interface ResolvedNavigateEnv {
+  window: NavigateWindow
+  frame: () => Promise<void>
+  now: () => number
+  timeoutMs: number
+  popstateTimeoutMs: number
+  signal?: AbortSignal
 }
 
 const NAVIGATE_TIMEOUT_MS = 2500
@@ -76,53 +90,50 @@ const POPSTATE_TIMEOUT_MS = 1200
 const nextFrame = (): Promise<void> =>
   new Promise((resolve) => requestAnimationFrame(() => resolve()))
 
-/**
- * What the app is showing, as text: every top-level node that is not ours.
- *
- * The test for "the router took the popstate". A route change nearly always
- * changes what the page says; a router that ignored the event leaves every word
- * where it was. Capped, because it is read once before and then once per frame.
- *
- * `textContent`, not `innerText`: this only has to notice a change, and
- * `innerText` lays out and serializes the whole app on every one of those
- * frames. Hidden text rides along, which a comparison does not mind.
- */
 export function appText(doc: Document): string {
   let text = ""
   for (const node of Array.from(doc.body?.children ?? [])) {
     if (node.matches(`[${CHROME_ATTR}], script, style, template, noscript, iframe`)) continue
     text += node.textContent ?? ""
-    if (text.length > 20000) break
+    if (text.length > 200000) break
   }
   return text
 }
 
-async function arrived(env: Required<NavigateEnv>, path: string): Promise<boolean> {
+function pageSignature(doc: Document): string {
+  const outlet = doc.querySelector("main, [role='main']")
+  const raw = outlet ? (outlet.textContent ?? "") : appText(doc)
+  const root = outlet ?? doc.body
+  const nodes = root ? root.querySelectorAll("*").length : 0
+  const headings = root ? Array.from(root.querySelectorAll("h1,h2,h3"), (n) => n.textContent?.trim()).join("|") : ""
+  return `${nodes}:${headings}:${raw.replace(/\d+/g, "#").replace(/\s+/g, " ").trim()}`
+}
+
+async function arrived(env: ResolvedNavigateEnv, path: string): Promise<boolean> {
   const want = normalizePath(path)
   const start = env.now()
   while (env.now() - start < env.timeoutMs) {
+    if (env.signal?.aborted) return false
     if (normalizePath(env.window.location.pathname) === want) return true
     await env.frame()
+    if (env.signal?.aborted) return false
   }
-  return normalizePath(env.window.location.pathname) === want
+  return !env.signal?.aborted && normalizePath(env.window.location.pathname) === want
 }
 
-async function pageChanged(env: Required<NavigateEnv>, before: string): Promise<boolean> {
+async function pageChanged(env: ResolvedNavigateEnv, before: string): Promise<boolean> {
   const start = env.now()
   while (env.now() - start < env.popstateTimeoutMs) {
+    if (env.signal?.aborted) return false
     await env.frame()
-    if (appText(env.window.document) !== before) return true
+    if (env.signal?.aborted) return false
+    if (pageSignature(env.window.document) !== before) return true
   }
   return false
 }
 
-/**
- * Takes the live document to `path`, and reports how. Resolves after the new
- * route has rendered for two frames, scrolled to the top — or right after
- * `location.assign`, when the document is about to go away anyway.
- */
 export async function navigateLive(path: string, input: NavigateEnv): Promise<NavigateStrategy> {
-  const env: Required<NavigateEnv> = {
+  const env: ResolvedNavigateEnv = {
     frame: nextFrame,
     now: () => performance.now(),
     timeoutMs: NAVIGATE_TIMEOUT_MS,
@@ -130,19 +141,21 @@ export async function navigateLive(path: string, input: NavigateEnv): Promise<Na
     ...input,
   }
   const win = env.window
+  if (env.signal?.aborted) return "aborted"
 
   const target = normalizeRoute(path)
   const cut = target.indexOf("#")
   const sameDocument = cut !== -1 && target.slice(0, cut) === `/${win.location.pathname}`.replace(/\/{2,}/g, "/")
   if (hashBase(target) && sameDocument && typeof win.location.hash === "string") {
     try {
-      const before = appText(win.document)
+      const before = pageSignature(win.document)
       win.location.hash = target.slice(cut)
       if (await pageChanged(env, before)) return settle(env, "hash")
+      if (env.signal?.aborted) return "aborted"
     } catch (error) {
       console.warn("[dezzi]", error)
     }
-    // The fragment moved and nothing routed it: load the document for real.
+    if (env.signal?.aborted) return "aborted"
     if (typeof win.location.reload === "function") win.location.reload()
     else win.location.assign(target)
     return "assign"
@@ -156,40 +169,49 @@ export async function navigateLive(path: string, input: NavigateEnv): Promise<Na
         ;(result as Promise<unknown>).catch((error) => console.warn("[dezzi]", error))
       }
       if (await arrived(env, path)) return settle(env, "router")
+      if (env.signal?.aborted) return "aborted"
     } catch (error) {
       console.warn("[dezzi]", error)
     }
-    // A router that did not arrive is not given a popstate on top: two routers'
-    // worth of navigation racing is worse than one reload.
+    if (env.signal?.aborted) return "aborted"
     win.location.assign(path)
     return "assign"
   }
 
   const Popstate = win.PopStateEvent ?? (typeof PopStateEvent === "function" ? PopStateEvent : undefined)
   if (win.history && typeof win.dispatchEvent === "function" && Popstate) {
+    const priorUrl = `${win.location.pathname}${win.location.hash ?? ""}`
     try {
-      const before = appText(win.document)
+      const before = pageSignature(win.document)
       win.history.pushState(null, "", path)
       win.dispatchEvent(new Popstate("popstate", { state: null }))
       if (await pageChanged(env, before)) return settle(env, "popstate")
+      // Restore URL on abort or failed popstate so no stale history entry remains.
+      try {
+        win.history.replaceState?.(null, "", priorUrl)
+      } catch {
+        // Ignore history restrictions.
+      }
+      if (env.signal?.aborted) return "aborted"
     } catch (error) {
       console.warn("[dezzi]", error)
     }
   }
 
-  // Nothing routed: the URL may already say `path` while the page does not, so
-  // load it for real.
+  if (env.signal?.aborted) return "aborted"
   win.location.assign(path)
   return "assign"
 }
 
-async function settle(env: Required<NavigateEnv>, strategy: NavigateStrategy): Promise<NavigateStrategy> {
+async function settle(env: ResolvedNavigateEnv, strategy: NavigateStrategy): Promise<NavigateStrategy> {
+  if (env.signal?.aborted) return "aborted"
   try {
     env.window.scrollTo(0, 0)
   } catch {
     // A page that forbids scrolling still navigated.
   }
   await env.frame()
+  if (env.signal?.aborted) return "aborted"
   await env.frame()
-  return strategy
+  return env.signal?.aborted ? "aborted" : strategy
 }

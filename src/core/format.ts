@@ -32,7 +32,7 @@ export function plural(count: number, one: string, many = `${one}s`): string {
 /** `Sep 25`, or `Sep 25, 2025` for a date more than a year before `now`. */
 export function formatDate(time: number | Date, now: number = Date.now()): string {
   const date = time instanceof Date ? time : new Date(time)
-  if (now - date.getTime() > YEAR_MS) {
+  if (Math.abs(now - date.getTime()) > YEAR_MS) {
     monthDayYear ??= new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" })
     return monthDayYear.format(date)
   }

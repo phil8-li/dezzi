@@ -16,6 +16,7 @@
  */
 
 import { config } from "../core/config"
+import { after } from "../core/dom"
 import { describeTarget } from "../core/element-target"
 import { reactFiberOf, reactOwnerFacts, reactStackFile } from "../core/react-owner"
 import type { AnnotationTarget } from "./types"
@@ -25,7 +26,7 @@ const LOCATE_TIMEOUT_MS = 4000
 const MAX_CANDIDATES = 3
 
 /** The server's answer, as `server/source-locate.mjs` documents it. */
-export interface SourceAnswer {
+interface SourceAnswer {
   confidence: "exact" | "likely" | "none"
   file: string | null
   line: number | null
@@ -79,6 +80,8 @@ export function applySourceAnswer(target: AnnotationTarget, answer: SourceAnswer
         file: candidate.file,
         line: typeof candidate.line === "number" ? candidate.line : null,
       }))
+    } else {
+      delete target.sourceCandidates
     }
   }
   const texts = (answer.textSources ?? []).filter((source) => typeof source.file === "string" && source.file)
@@ -109,7 +112,7 @@ function queryFor(element: Element, target: AnnotationTarget, text: string | nul
 
 async function ask(body: unknown): Promise<SourceAnswer | null> {
   const controller = typeof AbortController === "function" ? new AbortController() : null
-  const timer = setTimeout(() => controller?.abort(), LOCATE_TIMEOUT_MS)
+  const timer = after(LOCATE_TIMEOUT_MS, () => controller?.abort())
   try {
     const response = await fetch(`${config.apiBase}/source/locate`, {
       method: "POST",
@@ -121,28 +124,20 @@ async function ask(body: unknown): Promise<SourceAnswer | null> {
     const answer = (await response.json()) as SourceAnswer
     return answer && typeof answer.confidence === "string" ? answer : null
   } catch {
-    // An older server without the route, or a dev server restart: no answer.
     return null
   } finally {
     clearTimeout(timer)
   }
 }
 
-/**
- * Starts the lookup for one captured target and returns at once.
- *
- * The request leaves on a timer rather than in the caller's turn, so an edit's
- * write and a pointer gesture never pay for the query's DOM reads. `text` is
- * the element's text as it stood before the edit, for a text edit; `onDone`
- * runs after the answer is on the target.
- */
 export function locateSoon(
   element: Element | null | undefined,
   target: AnnotationTarget,
   options: { text?: string | null; wantText?: boolean; onDone?: () => void } = {}
 ): void {
   if (!locatable(element)) return
-  setTimeout(() => {
+  after(0, () => {
+    if (!element.isConnected) return
     let body: ReturnType<typeof queryFor>
     try {
       body = queryFor(element, target, options.text ?? null, options.wantText === true)
@@ -158,5 +153,5 @@ export function locateSoon(
         console.warn("[dezzi] source answer listener failed", error)
       }
     })
-  }, 0)
+  })
 }

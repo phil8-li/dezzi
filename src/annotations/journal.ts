@@ -37,10 +37,11 @@
  */
 
 import { isAngularHost, owningComponentName } from "../core/angular"
-import { nthOfType } from "../core/element-target"
+import { after, createEmitter, isRecord, listen } from "../core/dom"
 import type { LayerElement } from "../core/types"
 import { elementName, fullDomPath, locationPath } from "./identify"
 import { locateSoon, ownerFields } from "./locate"
+import { cssPath } from "./output"
 import type { AnnotationTarget, EditLanding, EditRecord, EditToken } from "./types"
 import { HISTORY_LIMIT } from "../core/history"
 import { editsLastKey, editsSessionKey, pageWidthNow, readSession, writeSession } from "./store"
@@ -48,28 +49,43 @@ import { editsLastKey, editsSessionKey, pageWidthNow, readSession, writeSession 
 /** Long enough to recognise the element, short enough not to be the row. */
 const MAX_TEXT = 120
 
-/** Ancestors in a selector before it stops helping anyone read it. */
-const SELECTOR_DEPTH = 4
+type Attachment =
+  | { kind: "live"; element: Element }
+  | { kind: "bare"; found: Element | null; foundAt: number }
+  | { kind: "detached" }
 
 interface JournalEntry {
   record: EditRecord
-  /**
-   * The live node, held so repeats collapse onto one row. Never serialized —
-   * nothing here is — and never read for anything the record already says.
-   * Null for a sent edit restored after a reload: the node it names holds no
-   * preview of ours, and every reader of this field takes it for the node
-   * that does (`core/withdraw.ts`, `landing.ts`).
-   */
-  element: Element | null
-  /**
-   * A sent edit restored after a reload: what the page shows is the code's,
-   * never a preview. Its node is found again by selector (`found`) for the pin
-   * and the selection, and never written on.
-   */
-  bare?: boolean
-  found?: Element | null
-  /** When `found` was last looked for, so a miss is retried at most twice a second. */
-  foundAt?: number
+  attachment: Attachment
+  /** Pathname where this edit was recorded or last sent, so landing probes detect early SPA navigation. */
+  originPath: string
+}
+
+const liveElement = (entry: JournalEntry): Element | null =>
+  entry.attachment.kind === "live" ? entry.attachment.element : null
+
+export function currentPath(): string {
+  return typeof window !== "undefined" && window.location ? window.location.pathname : ""
+}
+
+/** The pathname where edit `id` was originally recorded or last sent, or null. */
+export function editOriginPath(id: string): string | null {
+  return entries.find((entry) => entry.record.id === id)?.originPath ?? null
+}
+
+function attachmentFor(element: Element | null): Attachment {
+  return element ? { kind: "live", element } : { kind: "detached" }
+}
+
+/**
+ * The edit's current landing for its active `sentIn` change, or undefined when
+ * no landing exists, when a later resend replaced `sentIn`, or when a D8
+ * question superseded an early landing.
+ */
+export function landingFor(edit: EditRecord): EditRecord["landing"] {
+  const landing = edit.landing
+  if (!landing || landing.supersededByAsk) return undefined
+  return landing.changeId === undefined || landing.changeId === (edit.sentIn ?? null) ? landing : undefined
 }
 
 /**
@@ -109,20 +125,9 @@ function remember(mutation: Mutation): void {
   // Trimmed in a batch rather than one shift per push.
   if (mutations.length > MUTATION_LIMIT + 500) mutations.splice(0, mutations.length - MUTATION_LIMIT)
 }
-const listeners = new Set<() => void>()
-
+const emitter = createEmitter("edit journal")
 let sequence = 0
-
-function announce(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch (error) {
-      // One panel failing to repaint must not stop the next one repainting.
-      console.warn("[dezzi] edit journal listener failed", error)
-    }
-  }
-}
+const announce = emitter.emit
 
 /**
  * The component that authored the element, asked the cheap way.
@@ -144,43 +149,6 @@ function componentNameOf(element: Element): string | null {
   }
 }
 
-/** A path good enough to find the element again by hand, and no longer. */
-function selectorFor(element: Element): string {
-  const parts: string[] = []
-  let node: Element | null = element
-  while (node && parts.length < SELECTOR_DEPTH) {
-    const id = node.getAttribute("id")
-    if (id) {
-      parts.unshift(`#${id}`)
-      break
-    }
-    const classes = Array.from(node.classList).slice(0, 2)
-    const index = nthOfType(node)
-    parts.unshift(
-      [
-        node.tagName.toLowerCase(),
-        ...classes.map((name) => `.${name}`),
-        index ? `:nth-of-type(${index + 1})` : "",
-      ].join("")
-    )
-    node = node.parentElement
-  }
-  return parts.join(" > ")
-}
-
-/**
- * What the outbox knows about the element an edit happened to.
- *
- * Deliberately thinner than the capture on the annotation path, which reads
- * computed styles, the ancestry and the component stack. This runs INSIDE the
- * write: an arrow-key nudge reaches it on every keypress and an inspector
- * field on every commit, and `getComputedStyle` on each of those is a forced
- * style recalculation the user pays for as lag in the interaction that most
- * has to feel immediate. The trade is also asymmetric. A note is worth the
- * full snapshot because the surrounding context IS the note; an edit carries
- * its own meaning in the `from` and the `to`, and the element only has to be
- * findable. `output.ts` describes an element properly when a note needs it.
- */
 function describeEditTarget(element: Element): AnnotationTarget {
   const text = (element.textContent ?? "").trim()
   return {
@@ -188,14 +156,13 @@ function describeEditTarget(element: Element): AnnotationTarget {
     componentName: componentNameOf(element),
     className: element.getAttribute("class") ?? "",
     id: element.getAttribute("id"),
-    selector: selectorFor(element),
+    selector: cssPath(element),
     text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text,
     // Null here, never guessed: `recordEdit` runs inside the write, and where
     // the element is written is a round trip (`annotations/locate.ts`) that
     // `recordEdit` starts and that fills these in on the record when it lands.
     filePath: null,
     lineNumber: null,
-    ancestry: [],
     computed: {},
     components: [],
     // Who wrote it: a few pointer hops up the fiber, no style read.
@@ -241,13 +208,13 @@ function attempt(read: () => string): string {
 function collapseTarget(property: string, element: Element | null) {
   if (!element) return undefined
   /*
-   * Never onto a row whose landing was checked. Its `from` is the value the
-   * code gave before the agent's change, and the code has moved since: a new
+   * Never onto a row whose current landing was checked. Its `from` is the value
+   * the code gave before the agent's change, and the code has moved since: a new
    * edit of the same property is a new row, whose `from` is what the page
    * gives now. The landed row stays a receipt.
    */
   return entries.find(
-    (entry) => entry.record.property === property && entry.element === element && !entry.record.landing
+    (entry) => entry.record.property === property && liveElement(entry) === element && !landingFor(entry.record)
   )
 }
 
@@ -338,7 +305,8 @@ export function recordEdit(input: {
       ...pageWidthNow(),
       ...(input.fromInline === undefined ? {} : { fromInline: input.fromInline }),
     },
-    element: input.element,
+    attachment: attachmentFor(input.element),
+    originPath: currentPath(),
   }
   entries.push(entry)
   remember({ entry, index: entries.length - 1, previous: null, removed: false })
@@ -362,7 +330,7 @@ function placeFor(record: EditRecord): number {
 /** `recordEdit` for an edit put back after a reload: a recording undo can take back. */
 function recordRestored(saved: EditRecord, element: Element | null): EditRecord {
   const { sentAt: _at, sentIn: _in, sentAs: _as, landing: _landing, ...unsent } = saved
-  const entry: JournalEntry = { record: { ...unsent }, element }
+  const entry: JournalEntry = { record: { ...unsent }, attachment: attachmentFor(element), originPath: currentPath() }
   const index = placeFor(entry.record)
   entries.splice(index, 0, entry)
   remember({ entry, index, previous: null, removed: false })
@@ -379,19 +347,16 @@ function recordRestored(saved: EditRecord, element: Element | null): EditRecord 
  */
 export function restoreSentEdit(saved: EditRecord): void {
   if (!saved.sentAt || entries.some((entry) => entry.record.id === saved.id)) return
-  const entry: JournalEntry = { record: { ...saved }, element: null, bare: true, found: null, foundAt: -Infinity }
+  const entry: JournalEntry = {
+    record: { ...saved },
+    attachment: { kind: "bare", found: null, foundAt: -Infinity },
+    originPath: currentPath(),
+  }
   entries.splice(placeFor(entry.record), 0, entry)
   announce()
 }
 
-/**
- * Does `found` still show the text captured with it? A selector that counts
- * siblings (`:nth-of-type`) names the next item once the code drops one, and
- * the text is what tells the two apart. The capture is flattened and cut with
- * an ellipsis past its limit. Undefined is a record from before text was
- * captured: there is nothing to compare, so uniqueness alone decides.
- */
-export function sameCapturedText(found: Element, captured: string | undefined): boolean {
+function sameCapturedText(found: Element, captured: string | undefined): boolean {
   if (captured === undefined) return true
   const flat = (text: string) => text.replace(/\s+/g, " ").trim()
   const now = flat(found.textContent ?? "")
@@ -400,15 +365,7 @@ export function sameCapturedText(found: Element, captured: string | undefined): 
   return now === was
 }
 
-/**
- * THE one way a stored item finds its element again, for edits and notes
- * alike: every node the selector names that passes `accept`, and only when
- * exactly one does. The first match alone (`querySelector`) took a node with
- * the right text even while a second, identical one stood beside it, so a pin
- * or a landing check could sit on the wrong card. Null for none, several, or a
- * selector the page can no longer parse.
- */
-export function uniqueMatch(selector: string | null | undefined, accept: (node: Element) => boolean): Element | null {
+function uniqueMatch(selector: string | null | undefined, accept: (node: Element) => boolean): Element | null {
   if (!selector) return null
   let nodes: Element[]
   try {
@@ -486,14 +443,16 @@ const REFIND_MS = 500
 export function editShownOn(id: string): LayerElement | null {
   const entry = entries.find((candidate) => candidate.record.id === id)
   if (!entry) return null
-  if (entry.element) return entry.element.isConnected ? (entry.element as LayerElement) : null
-  if (!entry.bare || entry.record.property === "remove") return null
-  if (entry.found?.isConnected) return entry.found as LayerElement
+  if (entry.attachment.kind === "live") {
+    return entry.attachment.element.isConnected ? (entry.attachment.element as LayerElement) : null
+  }
+  if (entry.attachment.kind !== "bare" || entry.record.property === "remove") return null
+  if (entry.attachment.found?.isConnected) return entry.attachment.found as LayerElement
   const now = typeof performance !== "undefined" ? performance.now() : Date.now()
-  if (now - (entry.foundAt ?? -Infinity) < REFIND_MS) return null
-  entry.foundAt = now
-  entry.found = findEditElement(entry.record)
-  return (entry.found as LayerElement | null) ?? null
+  if (now - entry.attachment.foundAt < REFIND_MS) return null
+  entry.attachment.foundAt = now
+  entry.attachment.found = findEditElement(entry.record)
+  return (entry.attachment.found as LayerElement | null) ?? null
 }
 
 /**
@@ -525,10 +484,7 @@ export function unsentEditCount(): number {
   return unsent
 }
 
-export function onEditsChange(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
+export const onEditsChange = emitter.on
 
 /**
  * Drops one entry, so a row in the outbox can retract just itself.
@@ -545,7 +501,9 @@ export function removeEdit(id: string): void {
   const index = entries.findIndex((entry) => entry.record.id === id)
   if (index === -1) return
   const [removed] = entries.splice(index, 1)
-  if (removed.record.sentAt) retired.add(removed.record)
+  // Retire withdrawn records (both sent and unsent) so Cmd+Z/Shift+Cmd+Z skips
+  // replaying DOM writes for a change the user explicitly removed.
+  retired.add(removed.record)
   for (const mutation of mutations) {
     if (mutation.entry !== removed) continue
     mutation.previous = null
@@ -567,10 +525,12 @@ export function markEditsSent(
 ): void {
   const wanted = new Set(ids)
   let changed = false
+  const path = currentPath()
   for (const entry of entries) {
     if (!wanted.has(entry.record.id)) continue
     entry.record.sentAt = at
     entry.record.sentIn = changeId
+    entry.originPath = path
     const number = numbers?.get(entry.record.id)
     if (number) entry.record.sentAs = number
     else delete entry.record.sentAs
@@ -608,7 +568,7 @@ const retired = new WeakSet<EditRecord>()
  * would put the old value inline over whatever the code gives now.
  */
 export function editSettled(record: EditRecord): boolean {
-  return record.landing !== undefined || retired.has(record)
+  return landingFor(record) !== undefined || retired.has(record)
 }
 
 // Exported for test/annotation-cases.mjs, outbox-rows-cases and app-chooser-cases.
@@ -620,20 +580,6 @@ export function clearEdits(): void {
   announce()
 }
 
-/**
- * Takes the last recording back, for undo.
- *
- * An undone edit MUST leave the journal, and this is the single most important
- * line in the feature: the outbox is handed to an agent, and an entry the
- * designer explicitly reversed with Cmd+Z is an instruction to put back the
- * thing they just took out. Wrong in the one direction that destroys trust in
- * both halves of the panel at once.
- *
- * Not "delete the newest entry", though, for the reason `Mutation` gives: ten
- * nudges are one entry, and one undo is one nudge. The entry goes back to the
- * `to` it had before the last recording, and only disappears when that
- * recording is what created it.
- */
 export function dropLastEdit(): void {
   const mutation = mutations.pop()
   if (!mutation) return
@@ -647,6 +593,11 @@ export function dropLastEdit(): void {
       mutation.entry.record.sentAt = mutation.previous.sentAt
       mutation.entry.record.sentIn = mutation.previous.sentIn
       if (mutation.previous.sentAs) mutation.entry.record.sentAs = mutation.previous.sentAs
+      else delete mutation.entry.record.sentAs
+    } else {
+      delete mutation.entry.record.sentAt
+      delete mutation.entry.record.sentIn
+      delete mutation.entry.record.sentAs
     }
     if (mutation.previous.token) mutation.entry.record.token = mutation.previous.token
     else delete mutation.entry.record.token
@@ -701,11 +652,8 @@ export function editRecord(id: string): EditRecord | null {
  * screen to revert.
  */
 export function editElement(id: string): LayerElement | null {
-  // The entry stores it as a plain `Element` because that is all the collapse
-  // rule needs to compare by identity. Every element that reaches the journal
-  // came from a selection, so it is a `LayerElement`; the cast states that
-  // rather than widening the field and making every reader re-narrow it.
-  return (entries.find((entry) => entry.record.id === id)?.element as LayerElement) ?? null
+  const entry = entries.find((candidate) => candidate.record.id === id)
+  return (entry ? (liveElement(entry) as LayerElement | null) : null) ?? null
 }
 
 /* ---------- the tab-session copy (see the header) ---------- */
@@ -722,10 +670,7 @@ const SAVE_DELAY_MS = 150
 const waiting: EditRecord[] = []
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let persisting = false
-
-function portable(record: EditRecord): EditRecord {
-  return JSON.parse(JSON.stringify(record)) as EditRecord
-}
+let stopPersistWatch: (() => void) | null = null
 
 /** Write the copy now, under this page's key, and name this page as the last one. */
 export function saveJournal(): void {
@@ -734,36 +679,46 @@ export function saveJournal(): void {
   if (!persisting) return
   const records = [...entries.map((entry) => entry.record), ...waiting].slice(-SAVE_LIMIT)
   const key = editsSessionKey()
-  writeSession(key, records.length ? JSON.stringify({ v: 1, edits: records.map(portable) }) : null)
+  writeSession(key, records.length ? JSON.stringify({ v: 1, edits: records }) : null)
   writeSession(editsLastKey(), key)
 }
 
 function saveSoon(): void {
   if (!persisting || saveTimer) return
-  saveTimer = setTimeout(saveJournal, SAVE_DELAY_MS)
-  ;(saveTimer as { unref?: () => void }).unref?.()
+  saveTimer = after(SAVE_DELAY_MS, saveJournal)
 }
+
+const VALID_LANDING_KINDS = new Set(["exact", "adapted", "missing", "unchecked"])
 
 function isSavedEdit(value: unknown): value is EditRecord {
-  if (!value || typeof value !== "object") return false
-  const record = value as Record<string, unknown>
-  const target = record.target as Record<string, unknown> | null | undefined
-  return (
-    typeof record.id === "string" &&
-    typeof record.createdAt === "string" &&
-    typeof record.property === "string" &&
-    typeof record.from === "string" &&
-    typeof record.to === "string" &&
-    (target === null || (typeof target === "object" && target !== undefined && typeof target.selector === "string"))
-  )
+  if (!isRecord(value)) return false
+  const { id, createdAt, property, from, to, target, landing, token } = value
+  if ([id, createdAt, property, from, to].some((v) => typeof v !== "string")) return false
+  if (target !== null && (!isRecord(target) || typeof target.selector !== "string")) return false
+  if (landing !== undefined) {
+    if (
+      !isRecord(landing) ||
+      !VALID_LANDING_KINDS.has(landing.kind as string) ||
+      (landing.now !== undefined && typeof landing.now !== "string") ||
+      (landing.changeId !== undefined && landing.changeId !== null && typeof landing.changeId !== "string")
+    ) {
+      return false
+    }
+  }
+  if (token !== undefined) {
+    if (
+      !isRecord(token) ||
+      typeof token.name !== "string" ||
+      typeof token.value !== "string" ||
+      (token.cssVar !== null && typeof token.cssVar !== "string") ||
+      (token.utility !== null && typeof token.utility !== "string")
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
-/**
- * Start keeping the copy, and hand back what the last page left, but only
- * when the last page was this one (a reload). Anything else is a navigation,
- * and its copy is dropped: today's rule for leaving a page stands. Called
- * once per page, by `restoreAfterReload` in `actions.ts`.
- */
 export function startJournalCopy(): EditRecord[] {
   if (persisting) return []
   persisting = true
@@ -771,8 +726,12 @@ export function startJournalCopy(): EditRecord[] {
   const reloaded = readSession(editsLastKey()) === key && navigationWasReload()
   const raw = readSession(key)
   writeSession(key, null)
-  onEditsChange(saveSoon)
-  if (typeof window !== "undefined") window.addEventListener("pagehide", saveJournal)
+  const offEdits = onEditsChange(saveSoon)
+  const offHide = typeof window !== "undefined" ? listen(window, "pagehide", saveJournal) : () => {}
+  stopPersistWatch = () => {
+    offEdits()
+    offHide()
+  }
   if (!reloaded || !raw) return []
   try {
     const parsed = JSON.parse(raw) as { v?: number; edits?: unknown }
@@ -783,12 +742,6 @@ export function startJournalCopy(): EditRecord[] {
   }
 }
 
-/**
- * Did the browser load this document as a reload (`location.reload()`, the
- * dev server's full reload, the reload button)? A link or an address typed
- * to the same page is a navigation, and keeps today's rule. Where the
- * Navigation Timing entry is missing, the last-page key alone decides.
- */
 function navigationWasReload(): boolean {
   try {
     const entry = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined
@@ -811,4 +764,9 @@ export function resetJournalForTest(): void {
   mutations.length = 0
   waiting.length = 0
   sequence = 0
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+  persisting = false
+  stopPersistWatch?.()
+  stopPersistWatch = null
 }

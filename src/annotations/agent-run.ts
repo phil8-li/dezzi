@@ -28,6 +28,7 @@
  *   only finished runs -------------------------------------> the newest one
  */
 
+import { createEmitter } from "../core/dom"
 import {
   changeAsking,
   knownRuns,
@@ -39,14 +40,14 @@ import {
   type RunState,
 } from "./change-state"
 
-export interface AgentEntry {
+interface AgentEntry {
   id: string
   name: string
 }
 
-export type AgentConnectionState = "connected" | "off" | "adapter" | "missing"
+type AgentConnectionState = "connected" | "off" | "adapter" | "missing"
 
-export interface AgentConnectionEntry {
+interface AgentConnectionEntry {
   id: string
   name: string
   state: AgentConnectionState
@@ -55,7 +56,7 @@ export interface AgentConnectionEntry {
 }
 
 /** One workspace/project folder a local harness offers for new sessions (opaque id, no raw path). */
-export interface AgentProjectEntry {
+interface AgentProjectEntry {
   id: string
   name: string
   detail: string | null
@@ -97,26 +98,9 @@ const optionsProbed = new Set<string>()
 let agentsKnown = false
 let agentsAsked = 0
 let mcpSeen = false
-const listeners = new Set<() => void>()
-
-function announce(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.warn("[dezzi] agent run listener failed", error)
-    }
-  }
-}
-
-/**
- * The installed agents or the MCP latch changed. A run changing is a change
- * state (`onChangeStates`), which the tab already listens to.
- */
-export function onAgentRunChange(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
+const emitter = createEmitter("agent run")
+const announce = emitter.emit
+export const onAgentRunChange = emitter.on
 
 /* ---------- which agents are installed ---------- */
 
@@ -128,11 +112,6 @@ export function installedAgents(): readonly AgentEntry[] {
 /** Every installed local agent (connected or disconnected), in catalog order. */
 export function availableAgents(): readonly AgentConnectionEntry[] {
   return connections.filter((entry) => entry.state === "connected" || entry.state === "off")
-}
-
-/** Full catalog connection rows, when the server reported them. */
-export function agentConnections(): readonly AgentConnectionEntry[] {
-  return connections
 }
 
 /** One local agent's connection row, or null when unknown. */
@@ -307,7 +286,13 @@ export async function refreshAgents(apiBase: string): Promise<readonly AgentEntr
   const mine = agentsAsked
   const answer = await readJson(`${apiBase}/agent/agents`)
   if (mine !== agentsAsked) return agents
-  const body = answer?.body as { agents?: unknown; connections?: unknown; projects?: unknown; options?: unknown } | null
+  // Transient network/timeout failure: keep the previously known catalog
+  // rather than wiping connected agents back to empty.
+  if (answer === null) {
+    if (agentsKnown) return agents
+    return agents
+  }
+  const body = answer.body as { agents?: unknown; connections?: unknown; projects?: unknown; options?: unknown } | null
   const list = body?.agents
   const nextAgents = Array.isArray(list)
     ? list.flatMap((entry): AgentEntry[] => {
@@ -354,7 +339,12 @@ export async function loadAgentOptions(apiBase: string, id: string): Promise<rea
   }
   optionsProbed.add(id)
   const answer = await readJson(`${apiBase}/agent/agents?options=${encodeURIComponent(id)}`, {}, CONNECT_TIMEOUT_MS)
-  const body = answer?.body as { options?: unknown; projects?: unknown } | null
+  if (!answer || answer.status !== 200) {
+    // Allow retry after a transient failure or timeout.
+    optionsProbed.delete(id)
+    return optionsByAgent[id] ?? []
+  }
+  const body = answer.body as { options?: unknown; projects?: unknown } | null
   const parsed = parseOptionsMap(body?.options)
   const parsedProjects = parseProjectsMap(body?.projects)
   const nextOptions = Object.keys(parsed).length > 0 ? { ...optionsByAgent, ...parsed } : optionsByAgent
@@ -370,7 +360,7 @@ export async function loadAgentOptions(apiBase: string, id: string): Promise<rea
   return optionsByAgent[id] ?? []
 }
 
-export type ConnectResult =
+type ConnectResult =
   | { ok: true; agent: AgentConnectionEntry }
   | { ok: false; message: string; agent?: AgentConnectionEntry }
 
@@ -379,6 +369,9 @@ export type ConnectResult =
  * the editor panel, patching the in-memory list from the server's answer.
  */
 export async function setAgentConnected(apiBase: string, id: string, connected: boolean): Promise<ConnectResult> {
+  // Bump the catalog epoch so any earlier in-flight `refreshAgents()` cannot
+  // overwrite the result of this explicit connect/disconnect mutation.
+  agentsAsked += 1
   const answer = await readJson(
     `${apiBase}/agent/agents`,
     { method: "POST", body: JSON.stringify({ id, connected }) },
@@ -387,6 +380,8 @@ export async function setAgentConnected(apiBase: string, id: string, connected: 
   const body = (answer?.body ?? null) as Record<string, unknown> | null
   const row = parseConnection(body?.agent)
   if (row) {
+    agentsAsked += 1
+    if (row.state === "connected") optionsProbed.delete(row.id)
     const exists = connections.some((entry) => entry.id === row.id)
     connections = exists ? connections.map((entry) => (entry.id === row.id ? row : entry)) : [...connections, row]
     agents = connections.filter((entry) => entry.state === "connected").map((entry) => ({ id: entry.id, name: entry.name }))
@@ -425,7 +420,7 @@ export function mcpAgentSeen(): boolean {
 
 /* ---------- the run the card shows ---------- */
 
-export interface CardRun {
+interface CardRun {
   changeId: string
   run: RunInfo
 }
@@ -454,7 +449,7 @@ export const RUN_WORDS: Record<RunState | "undone", string> = {
 
 /* ---------- acting on a run ---------- */
 
-export type ActResult = { ok: true } | { ok: false; message: string }
+type ActResult = { ok: true } | { ok: false; message: string }
 
 function refusal(answer: { body: unknown } | null, fallback: string): string {
   const message = (answer?.body as { message?: unknown; error?: unknown } | null)?.message
@@ -463,13 +458,14 @@ function refusal(answer: { body: unknown } | null, fallback: string): string {
 
 /**
  * Asks the run to stop (3.5). Accepted, the run turns `stopped` by itself and
- * the poll reports it; the page remembers the press, so the settle says
- * nothing more than the stop's own receipt.
+ * the poll reports it; the page remembers the press only once POST succeeds.
  */
 export async function stopRun(apiBase: string, runId: string): Promise<ActResult> {
-  noteStopAsked(runId)
   const answer = await readJson(`${apiBase}/agent/run/stop`, { method: "POST", body: JSON.stringify({ id: runId }) }, ACT_TIMEOUT_MS)
-  if ((answer?.body as { ok?: unknown } | null)?.ok === true) return { ok: true }
+  if ((answer?.body as { ok?: unknown } | null)?.ok === true) {
+    noteStopAsked(runId)
+    return { ok: true }
+  }
   return { ok: false, message: refusal(answer, "The agent didn’t answer, so it may still be running. Press Stop again.") }
 }
 
@@ -503,7 +499,7 @@ export async function replyToRun(apiBase: string, changeId: string, run: Pick<Ru
   return { ok: false, message: refusal(answer, "The answer didn’t reach the agent. Send it again.") }
 }
 
-export type UndoResult =
+type UndoResult =
   | { ok: true; restored: string[]; skipped: string[]; message: string }
   | { ok: false; reason: string; message: string; conflicts: Array<{ path: string; why: string }> }
 
@@ -549,7 +545,7 @@ export function undoneCount(runId: string): number | null {
 
 /* ---------- the log ---------- */
 
-export interface RunStep {
+interface RunStep {
   id: string
   title: string
   kind: string | null

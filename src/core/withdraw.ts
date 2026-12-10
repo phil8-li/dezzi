@@ -27,6 +27,7 @@
  * a no-op — see the `mutations` design note in `annotations/journal.ts`.
  */
 
+import { landingFor } from "../annotations/change-state"
 import { editElement, editRecord, edits, removeEdit } from "../annotations/journal"
 import { previewIsWriters } from "../annotations/landing"
 import type { EditRecord } from "../annotations/types"
@@ -64,7 +65,8 @@ export function unhideDeleted(element: LayerElement): boolean {
   return true
 }
 
-function revertPreview(element: LayerElement, property: string, from: string): boolean {
+function revertPreview(element: LayerElement, record: EditRecord): boolean {
+  const { property, from, fromInline } = record
   if (property === "remove") return unhideDeleted(element)
   /*
    * An attribute row's `from` is the writer's `attributeWord`: "" for an
@@ -86,7 +88,8 @@ function revertPreview(element: LayerElement, property: string, from: string): b
   if (property === "class" || property === "icon" || property === "text" || property === "reorder") return false
 
   const style = element.style
-  if (from) style.setProperty(property, from)
+  if (fromInline === false) style.removeProperty(property)
+  else if (from) style.setProperty(property, from)
   else style.removeProperty(property)
   return true
 }
@@ -115,20 +118,20 @@ function takePreviewOff(element: LayerElement, record: EditRecord): void {
  * The preview reverts before the row leaves, so the element the journal holds
  * is still the one to write on.
  *
- * BEFORE A SEND it writes `from` back. Once a send carried the row, `from` is
+ * BEFORE A SEND it writes `from` back (or removes the inline override when the
+ * code did not declare it inline). Once a send carried the row, `from` is
  * a value the code may no longer give: the agent may have landed the change,
  * and writing the old value inline would hide what the source says behind a
- * stale preview. So a sent row with no landing has its preview taken off
- * (`takePreviewOff`), never `from` written; one whose landing was checked has
- * no preview left, and the page stays as it is. Without this a rejected row's
- * ✕ left the refused value on the page until a reload.
+ * stale preview. So a sent row with no current landing has its preview taken
+ * off (`takePreviewOff`), never `from` written; one whose current landing was
+ * checked has no preview left, and the page stays as it is.
  */
 export function withdrawEdit(id: string): boolean {
   const record = editRecord(id)
   if (!record) return false
   const element = editElement(id)
-  if (element && !record.sentAt) revertPreview(element, record.property, record.from)
-  else if (element && element.isConnected && !record.landing) takePreviewOff(element, record)
+  if (element && !record.sentAt) revertPreview(element, record)
+  else if (element && element.isConnected && !landingFor(record)) takePreviewOff(element, record)
   removeEdit(id)
   return true
 }

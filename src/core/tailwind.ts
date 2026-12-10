@@ -352,7 +352,10 @@ const SCALARS: Record<
    * explicit pattern and only replace a class of their own kind.
    */
   color: { prefix: "text", pattern: colorClass("text") },
-  "font-size": { prefix: "text", pattern: `^text-(\\[(?:[^\\]]*(?:px|rem|em|ch|%)|length:var\\(--[\\w-]+\\))\\]|${config.tailwind.fontSizes.join("|")})$` },
+  "font-size": {
+    prefix: "text",
+    pattern: `^text-(\\[(?:[^\\]]*(?:px|rem|em|ch|%)|length:var\\(--[\\w-]+\\))\\]|${escapedAlt(config.tailwind.fontSizes)})$`,
+  },
   "border-width": { prefix: "border", pattern: "^border(-\\[[^\\]]*px\\]|-\\d+)?$" },
   // Figma's individual strokes. Width-only patterns, so `border-t-red-500` survives.
   "border-top-width": { prefix: "border-t", pattern: "^border-t(-\\[[^\\]]*px\\]|-\\d+)?$" },
@@ -370,7 +373,7 @@ const SCALARS: Record<
   stroke: { prefix: "stroke", pattern: colorClass("stroke") },
   "font-family": {
     prefix: "font",
-    pattern: `^font-(${config.tailwind.fontFamilies.join("|")}|\\[(?!(?:(?:[1-9]\\d{0,2}|1000)\\]|number:))[^\\]]+\\])$`,
+    pattern: `^font-(${escapedAlt(config.tailwind.fontFamilies)}|\\[(?!(?:(?:[1-9]\\d{0,2}|1000)\\]|number:))[^\\]]+\\])$`,
   },
 }
 
@@ -381,15 +384,32 @@ const SCALARS: Record<
  */
 const SPACING_SCALE: Record<string, string> = config.tailwind.spacingScale
 
-const SPACED_STEMS = new RegExp(
-  config.tailwind.spacedStems ??
-    "^(p|pt|pr|pb|pl|px|py|m|mt|mr|mb|ml|mx|my|gap|gap-x|gap-y|w|h|min-w|min-h|max-w|max-h)$"
-)
+const DEFAULT_SPACED_STEMS =
+  /^(p|pt|pr|pb|pl|px|py|m|mt|mr|mb|ml|mx|my|gap|gap-x|gap-y|w|h|min-w|min-h|max-w|max-h)$/
+
+function compileSpacedStems(raw: string | null): RegExp {
+  if (!raw) return DEFAULT_SPACED_STEMS
+  try {
+    return new RegExp(raw)
+  } catch {
+    return DEFAULT_SPACED_STEMS
+  }
+}
+
+const SPACED_STEMS = compileSpacedStems(config.tailwind.spacedStems)
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function escapedAlt(values: readonly string[]): string {
+  return values.map(escapeRegex).join("|")
+}
 
 function colorWords(): string {
   // Tailwind palette stems plus the host's semantic tokens, so a themed class
   // like `text-muted-foreground` is replaced rather than duplicated.
-  return `(${config.tailwind.colorWords.join("|")})([-/].*)?`
+  return `(${escapedAlt(config.tailwind.colorWords)})([-/].*)?`
 }
 
 /**
@@ -466,6 +486,10 @@ function declaredBy(cls: string): Set<string> | null {
   if (!declaredIndex || sheets.length !== declaredSheets || now - declaredAt > 1000) {
     const index = new Map<string, Set<string>>()
     for (const sheet of Array.from(sheets)) {
+      const owner = sheet.ownerNode
+      if (owner instanceof Element && (owner.hasAttribute("data-dezzi") || owner.id.startsWith("dezzi-"))) {
+        continue
+      }
       try {
         collectRules(sheet.cssRules, index)
       } catch {

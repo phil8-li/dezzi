@@ -28,16 +28,21 @@
  * on screen.
  */
 
-import { CHROME_ATTR, el } from "./dom"
-import { isHoldingPopover, shieldChromeRoot, withDezziListeners } from "./focus"
+import { after, CHROME_ATTR, el } from "./dom"
+import { focusControl, isHoldingPopover, shieldChromeRoot, withDezziListeners } from "./focus"
 
 const OURS = `[${CHROME_ATTR}]`
+const PROBE_ATTR = "data-de-probe"
 
 /** A closed element's exit transition longer than this is not waited out. */
 const LEAVE_MS = 2000
 
-/** The box while the app's top layer is in use, or null while the roots are on `<body>`. */
-let box: HTMLElement | null = null
+export type TopLayerState = { kind: "onBody" } | { kind: "lifted"; box: HTMLElement }
+
+let state: TopLayerState = { kind: "onBody" }
+let activeKeeper: (() => void) | null = null
+
+const currentBox = (): HTMLElement | null => (state.kind === "lifted" ? state.box : null)
 
 /**
  * Where each scroller in the box was last scrolled to. An app that unmounts
@@ -59,7 +64,7 @@ const remember = (node: Element): void => {
  */
 export function mountChrome(...nodes: Node[]): void {
   for (const node of nodes) shieldChromeRoot(node)
-  ;(box ?? document.body).append(...nodes)
+  ;(currentBox() ?? document.body).append(...nodes)
 }
 
 type Movable = Element & { moveBefore?: (node: Node, child: Node | null) => void }
@@ -96,10 +101,15 @@ function leaving(node: Element): Animation[] {
   })
 }
 
-/** The chrome's roots on `<body>`. The editor's own dialogs are in the top layer already. */
+/** The chrome's roots on `<body>`. The editor's own dialogs and measurement probes are excluded. */
 function homeRoots(): Element[] {
+  const held = currentBox()
   return Array.from(document.body.children).filter(
-    (node) => node.hasAttribute(CHROME_ATTR) && node !== box && !/^(dialog|script|style|link|template)$/.test(node.localName)
+    (node) =>
+      node.hasAttribute(CHROME_ATTR) &&
+      !node.hasAttribute(PROBE_ATTR) &&
+      node !== held &&
+      !/^(dialog|script|style|link|template)$/.test(node.localName)
   )
 }
 
@@ -126,11 +136,13 @@ function move(parent: Element, node: Element): void {
     at.scrollTop = top
     at.scrollLeft = left
   }
-  refocus?.focus({ preventScroll: true })
+  focusControl(refocus, { preventScroll: true })
 }
 
-/** Installs the keeper. Returns the function that puts every root back on `<body>`. */
+/** Installs the keeper. Idempotent single-owner; returns the function that puts every root back on `<body>`. */
 export function keepChromeOnTop(): () => void {
+  if (activeKeeper) return activeKeeper
+
   /** The app's elements in the top layer, in the order they went in. */
   let opened: Element[] = []
   /** Elements that left the top layer and are still drawn while they transition out. */
@@ -138,25 +150,39 @@ export function keepChromeOnTop(): () => void {
   const closedAt = new WeakMap<Element, number>()
   /** The app put an element in the top layer since the box was last shown. */
   let behind = false
+  let waitTimer: ReturnType<typeof setTimeout> | null = null
   let waits = 0
+
+  const clearWait = (): void => {
+    waits += 1
+    if (waitTimer !== null) {
+      clearTimeout(waitTimer)
+      waitTimer = null
+    }
+  }
 
   const observing = typeof MutationObserver === "function"
   const tree = observing ? new MutationObserver(() => sync()) : null
   const onScroll = (event: Event): void => {
-    if (event.target instanceof Element && box?.contains(event.target)) remember(event.target)
+    const held = currentBox()
+    if (event.target instanceof Element && held?.contains(event.target)) remember(event.target)
   }
 
   const lift = (parent: Element): void => {
-    // Listed before the new box is on `<body>`, where it would count as a root.
-    const roots = box ? Array.from(box.children) : homeRoots()
+    const prevBox = currentBox()
+    // Merge existing lifted children AND any roots currently on `<body>` so a
+    // second modal opening never leaves a newly mounted body root stranded.
+    const roots = Array.from(
+      new Set<Element>([...(prevBox ? Array.from(prevBox.children) : []), ...homeRoots()])
+    )
     const next = el("div", { class: "de-top-layer", popover: "manual" })
     shieldChromeRoot(next)
     parent.append(next)
     if (typeof next.showPopover === "function") next.showPopover()
     for (const node of roots) move(next, node)
-    box?.remove()
-    box = next
+    prevBox?.remove()
     behind = false
+    state = { kind: "lifted", box: next }
     for (const node of Array.from(next.querySelectorAll("*"))) remember(node)
     document.addEventListener("scroll", onScroll, { capture: true, passive: true })
     // The box can be removed with the app's dialog, and surfaces can mount on
@@ -165,22 +191,31 @@ export function keepChromeOnTop(): () => void {
   }
 
   const settle = (): void => {
-    if (!box) return
+    clearWait()
+    const held = currentBox()
+    if (!held) return
     tree?.disconnect()
     document.removeEventListener("scroll", onScroll, true)
-    for (const node of Array.from(box.children)) move(document.body, node)
-    box.remove()
-    box = null
+    for (const node of Array.from(held.children)) move(document.body, node)
+    held.remove()
     behind = false
+    state = { kind: "onBody" }
   }
 
-  /** Syncs again once the closing elements' transitions end, or after `LEAVE_MS`. */
   const waitOut = (animations: Animation[]): void => {
-    const mine = ++waits
+    clearWait()
+    const mine = waits
     const ended = Promise.allSettled(animations.map((animation) => animation.finished))
-    const late = new Promise((resolve) => setTimeout(resolve, LEAVE_MS))
+    const late = new Promise<void>((resolve) => {
+      waitTimer = after(LEAVE_MS, () => {
+        waitTimer = null
+        resolve()
+      })
+    })
     void Promise.race([ended, late]).then(() => {
-      if (mine === waits) sync()
+      if (mine !== waits) return
+      clearWait()
+      sync()
     })
   }
 
@@ -197,7 +232,8 @@ export function keepChromeOnTop(): () => void {
     if (closing.length) waitOut(closing.flatMap(leaving))
     const modal = [...opened].reverse().find((node) => matches(node, ":modal"))
     const parent = modal ?? document.body
-    const placed = box !== null && box.isConnected && box.parentElement === parent
+    const held = currentBox()
+    const placed = held !== null && held.isConnected && held.parentElement === parent
     /*
      * The editor's own modal (the shortcuts sheet, the library sign-in) sits
      * over everything, the app's modal included, and a box shown after it
@@ -206,7 +242,7 @@ export function keepChromeOnTop(): () => void {
     const ownModal = (): boolean =>
       Array.from(document.querySelectorAll(`dialog${OURS}`)).some((node) => matches(node, ":modal"))
     if ((!placed || behind) && !ownModal()) return lift(parent)
-    if (box) for (const node of homeRoots()) move(box, node)
+    if (held) for (const node of homeRoots()) move(held, node)
   }
 
   const opening = (node: Element): void => {
@@ -253,13 +289,16 @@ export function keepChromeOnTop(): () => void {
   }
   if (opened.length) sync()
 
-  return () => {
+  const dispose = (): void => {
+    if (activeKeeper !== dispose) return
+    activeKeeper = null
     document.removeEventListener("beforetoggle", onBeforeToggle, true)
     document.removeEventListener("toggle", onToggle, true)
     dialogs?.disconnect()
-    waits += 1
     opened = []
     closing = []
     settle()
   }
+  activeKeeper = dispose
+  return dispose
 }

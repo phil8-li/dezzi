@@ -407,9 +407,17 @@ function readLoopbackUrl(value: unknown): string | null {
  *
  * Exported for the shell, which trusts a loopback page only.
  */
-export function readLoopbackOrigin(value: unknown): string | null {
+function readLoopbackOrigin(value: unknown): string | null {
   const checked = readLoopbackUrl(value)
   return checked === null ? null : new URL(checked).origin
+}
+
+/** Accepts a same-origin relative path (`/…`, never `//…`) or a loopback URL. */
+function readApiBase(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0) return FALLBACK.apiBase
+  if (value.startsWith("/") && !value.startsWith("//")) return value.replace(/\/+$/, "") || "/"
+  const checked = readLoopbackUrl(value)
+  return checked ? checked.replace(/\/+$/, "") : FALLBACK.apiBase
 }
 
 /**
@@ -501,7 +509,7 @@ function read(): DezziConfig {
   )
 
   return {
-    apiBase: str(raw.apiBase, FALLBACK.apiBase),
+    apiBase: readApiBase(raw.apiBase),
     chooserUrl: readLoopbackUrl(raw.chooserUrl),
     app: readApp(raw.app),
     chrome: {

@@ -81,8 +81,9 @@
 import { DELETED_ATTRIBUTE } from "../core/dom"
 import type { LayerElement } from "../core/types"
 import { unhideDeleted } from "../core/withdraw"
-import { askedLanding, changeAsking, changeInFlight, changeInfo, checksLanding, itemState, landingFor, onChangeStates } from "./change-state"
-import { editElement, edits, findEditElement, onEditsChange, setLanding } from "./journal"
+import { after } from "../core/dom"
+import { changeAsking, changeInFlight, changeInfo, checksLanding, itemState, landingFor, onChangeStates } from "./change-state"
+import { currentPath, editElement, editOriginPath, edits, findEditElement, onEditsChange, setLanding } from "./journal"
 import type { EditLanding, EditRecord } from "./types"
 
 const PROBE_MS = 500
@@ -153,7 +154,8 @@ function calibrate(): void {
     fromInline.set(edit, plain !== edit.from.trim())
   }
 }
-let timer: ReturnType<typeof setTimeout> | null = null
+type LandingTimer = { kind: "idle" } | { kind: "scheduled"; timer: ReturnType<typeof setTimeout>; delay: number }
+let timerState: LandingTimer = { kind: "idle" }
 let installed = false
 
 type Phase = "early" | "final"
@@ -175,7 +177,7 @@ function needsRelease(edit: EditRecord): boolean {
  */
 function release(edit: EditRecord): void {
   released.set(edit.id, edit.sentIn ?? null)
-  const reading = read(edit, { path: typeof location !== "undefined" ? location.pathname : "" }, "final")
+  const reading = read(edit, { path: currentPath() }, "final")
   reading?.drop()
   memory.delete(edit.id)
 }
@@ -186,7 +188,10 @@ function phaseOf(edit: EditRecord): Phase | null {
   if (changeAsking(edit.sentIn)) return null
   // The page already shows what the run that asked wrote: only the answer's
   // run's end says what the code gives now.
-  if (changeInFlight(edit.sentIn)) return edit.sentIn && edit.landing?.changeId === askedLanding(edit.sentIn) ? null : "early"
+  if (changeInFlight(edit.sentIn)) {
+    const asked = Boolean(edit.landing?.supersededByAsk && edit.landing.changeId === (edit.sentIn ?? null))
+    return asked ? null : "early"
+  }
   const info = changeInfo(edit.sentIn)
   if (!info || (info.state !== "done" && info.state !== "rejected")) return null
   // A done edit with no landing reads "working" until this answers; a rejected
@@ -198,22 +203,27 @@ function candidates(): EditRecord[] {
   return edits().filter((edit) => phaseOf(edit) !== null || needsRelease(edit))
 }
 
-function later(run: () => void, delay: number): ReturnType<typeof setTimeout> {
-  const handle = setTimeout(run, delay)
-  // See `change-state.ts`: a timer here must never hold a test process open.
-  ;(handle as { unref?: () => void }).unref?.()
-  return handle
+function cancelTimer(): void {
+  if (timerState.kind === "scheduled") {
+    clearTimeout(timerState.timer)
+    timerState = { kind: "idle" }
+  }
 }
 
 function schedule(delay = PROBE_MS): void {
-  if (timer) return
-  if (typeof document !== "undefined" && document.hidden) return
+  if (typeof document !== "undefined" && document.hidden) return cancelTimer()
   if (!candidates().length) return
-  timer = later(() => {
-    timer = null
+  if (timerState.kind === "scheduled") {
+    if (delay >= timerState.delay) return
+    clearTimeout(timerState.timer)
+  }
+  const handle = after(delay, () => {
+    if (timerState.kind === "scheduled" && timerState.timer === handle) timerState = { kind: "idle" }
+    if (typeof document !== "undefined" && document.hidden) return
     probeAll()
     schedule()
-  }, delay)
+  })
+  timerState = { kind: "scheduled", timer: handle, delay }
 }
 
 /** Start probing. Called once per editor, beside `startChangeStates`. */
@@ -231,23 +241,25 @@ export function startLanding(): void {
     })
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) schedule(0)
+        if (document.hidden) cancelTimer()
+        else schedule(0)
       })
     }
   }
   schedule()
 }
 
-/** One pass over every unsettled sent edit. Exported for the tests. */
 /*
  * A landing read while a run worked says nothing once that run asks (D8):
- * the answer's run may change the file again. It is kept, so the writer's
- * step stays inert, under a change id that is never current.
+ * the answer's run may change the file again. Marked `supersededByAsk` so
+ * `landingFor()` treats it as pending while `phaseOf` avoids re-probing early.
  */
 function setAsideAsked(): void {
   for (const edit of edits()) {
     const landing = landingFor(edit)
-    if (landing && edit.sentIn && changeAsking(edit.sentIn)) setLanding(edit.id, { ...landing, changeId: askedLanding(edit.sentIn) })
+    if (landing && edit.sentIn && changeAsking(edit.sentIn)) {
+      setLanding(edit.id, { ...landing, changeId: edit.sentIn, supersededByAsk: true })
+    }
   }
 }
 
@@ -442,10 +454,12 @@ function read(edit: EditRecord, mind: Memory, phase: Phase): Reading | null {
 }
 
 function probe(edit: EditRecord, phase: Phase, now: number): void {
-  const path = typeof location !== "undefined" ? location.pathname : ""
+  const path = currentPath()
   let mind = memory.get(edit.id)
   if (!mind) {
-    mind = { path }
+    // Use the pathname captured at recordEdit/markEditsSent so an early SPA
+    // navigation before the first probe still recognizes the route mismatch.
+    mind = { path: editOriginPath(edit.id) ?? path }
     memory.set(edit.id, mind)
   }
   if (phase === "final") mind.doneSince ??= now
@@ -479,6 +493,5 @@ function settle(edit: EditRecord, landing: EditLanding): void {
 export function resetLandingForTest(): void {
   memory.clear()
   released.clear()
-  if (timer) clearTimeout(timer)
-  timer = null
+  cancelTimer()
 }

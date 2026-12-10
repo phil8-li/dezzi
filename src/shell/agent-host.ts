@@ -59,9 +59,10 @@ import { briefItems } from "../annotations/handover"
 import { readProposal, showOptions, type ProposeCommand, type ProposalResult } from "../annotations/options"
 import { annotations, annotationSettings, onAnnotationsChange } from "../annotations/store"
 import type { SendMode } from "../annotations/types"
+import { utf8Bytes } from "../core/app-scope"
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
-import { isChrome } from "../core/dom"
+import { after, createEmitter, isChrome, isRecord, listen } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 import { toSelectable } from "../core/resolve"
 import { getState } from "../core/store"
@@ -89,11 +90,31 @@ interface HostCan {
   context: boolean
 }
 
-type HostBridge =
+interface PendingSend {
+  resolve: (result: ChatSend) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export type HostBridge =
   | { kind: "none" }
   | { kind: "checking" }
   | { kind: "attached"; host: string | null; can: HostCan; view: "panel" | "inline" }
   | { kind: "refused" }
+
+type BridgeState =
+  | { kind: "none" }
+  | { kind: "checking"; ticket: string }
+  | {
+      kind: "attached"
+      ticket: string
+      origin: string
+      host: string | null
+      can: HostCan
+      view: "panel" | "inline"
+      theme: ThemeName | null
+      sends: Map<string, PendingSend>
+    }
+  | { kind: "refused"; ticket: string }
 
 /** What became of one send through the chat. */
 export type ChatSend =
@@ -131,61 +152,51 @@ const POLL_RETRY_MS = 2_000
 /** Command ids already run, so one that arrives by both routes runs once. */
 const MAX_SEEN_COMMANDS = 100
 
-let bridge: HostBridge = { kind: "none" }
-const listeners = new Set<() => void>()
+let bridge: BridgeState = { kind: "none" }
+const bridgeEmitter = createEmitter("host bridge")
+const tellListeners = bridgeEmitter.emit
 
 /** The window that frames this page, once it has been heard from. */
 let frameWindow: Window | null = null
-/** Where messages for the panel are aimed: its origin, or "*" when it has none to name. */
-let panelOrigin = "*"
-/** The ticket the current state answers for, and the one being checked. */
-let judgedTicket: string | null = null
-let checkingTicket: string | null = null
 
 export function hostBridge(): HostBridge {
-  return bridge
+  if (bridge.kind === "attached") {
+    return { kind: "attached", host: bridge.host, can: bridge.can, view: bridge.view }
+  }
+  return { kind: bridge.kind }
 }
 
-export function onHostBridgeChange(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
-
-/** The theme the agent's window is in, as its panel last said it. */
-let offeredTheme: ThemeName | null = null
+export const onHostBridgeChange = bridgeEmitter.on
 
 /**
  * The agent's own theme, once its panel is admitted; null in a browser tab, in
  * a panel whose host did not say, and before the ticket checks out.
- *
- * The chrome follows it only while the designer has not chosen a theme
- * (`shell/toolbar.ts`): a light agent window around a dark inspector reads as
- * two products, and the host's theme is a fact about the window the editor
- * sits in, which the OS preference is not.
  */
 export function hostTheme(): ThemeName | null {
-  return bridge.kind === "attached" ? offeredTheme : null
+  return bridge.kind === "attached" ? bridge.theme : null
 }
 
 function readTheme(value: unknown): ThemeName | null {
   return value === "light" || value === "dark" ? value : null
 }
 
-function move(next: HostBridge): void {
+function failPendingSends(sends: Map<string, PendingSend>): void {
+  for (const entry of sends.values()) {
+    clearTimeout(entry.timer)
+    entry.resolve({ ok: false, reason: "unsupported" })
+  }
+  sends.clear()
+}
+
+function move(next: BridgeState): void {
+  const prev = bridge
   bridge = next
+  // Fail any pending chat sends immediately when leaving `attached` rather than
+  // making callers wait 75s for SEND_TIMEOUT_MS.
+  if (prev.kind === "attached" && prev !== next) failPendingSends(prev.sends)
   // A panel that just attached has heard nothing yet, whatever the last one heard.
   if (next.kind === "attached") lastContext = ""
   tellListeners()
-}
-
-function tellListeners(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.warn("[dezzi] host bridge listener failed", error)
-    }
-  }
 }
 
 /** The host agent's name, when the attached panel reported one. */
@@ -208,13 +219,10 @@ export function inAgentPanel(): boolean {
   return bridge.kind === "attached"
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null
-}
-
-function toPanel(message: Record<string, unknown>, origin = panelOrigin): void {
+function toPanel(message: Record<string, unknown>, origin?: string): void {
+  const target = origin ?? (bridge.kind === "attached" ? bridge.origin : "*")
   try {
-    frameWindow?.postMessage(message, origin)
+    frameWindow?.postMessage(message, target)
   } catch {
     // A panel that went away mid-message has nobody to tell.
   }
@@ -264,41 +272,44 @@ function answerHello(): void {
 async function onHello(origin: string, data: Record<string, unknown>): Promise<void> {
   const ticket = typeof data.ticket === "string" ? data.ticket : ""
   if (!ticket) return
-  // Every hello says the host's theme as it is now, and the panel says hello
-  // again when the host's theme changes, so a later one may carry a new one.
   const theme = readTheme(data.theme)
-  const themeMoved = theme !== offeredTheme
-  offeredTheme = theme
-  // The panel repeats its hello until it is answered, so most arrive after
-  // the first has already been judged.
-  if (ticket === judgedTicket) {
-    if (themeMoved && bridge.kind === "attached") tellListeners()
+  // Repeat hello for an already-judged ticket: only update theme once verified.
+  if (bridge.kind === "attached" && bridge.ticket === ticket) {
+    if (theme !== bridge.theme) {
+      bridge.theme = theme
+      tellListeners()
+    }
     answerHello()
     return
   }
-  if (ticket === checkingTicket) return
-  checkingTicket = ticket
-  move({ kind: "checking" })
+  if (bridge.kind === "refused" && bridge.ticket === ticket) {
+    answerHello()
+    return
+  }
+  if (bridge.kind === "checking" && bridge.ticket === ticket) return
+  move({ kind: "checking", ticket })
   const ours = await ticketIsOurs(ticket)
-  if (checkingTicket !== ticket) return
-  checkingTicket = null
+  if (bridge.kind !== "checking" || bridge.ticket !== ticket) return
   if (ours === null) {
     move({ kind: "none" })
     return
   }
-  judgedTicket = ticket
   if (!ours) {
-    move({ kind: "refused" })
+    move({ kind: "refused", ticket })
     answerHello()
     return
   }
   // An opaque origin reads "null", which names nobody; "*" is all there is.
-  panelOrigin = origin && origin !== "null" ? origin : "*"
+  const panelOrigin = origin && origin !== "null" ? origin : "*"
   move({
     kind: "attached",
+    ticket,
+    origin: panelOrigin,
     host: typeof data.host === "string" && data.host ? data.host.slice(0, 80) : null,
     can: readCan(data.can),
     view: data.view === "inline" ? "inline" : "panel",
+    theme,
+    sends: new Map(),
   })
   answerHello()
 }
@@ -306,30 +317,32 @@ async function onHello(origin: string, data: Record<string, unknown>): Promise<v
 /* ---------- sends ---------- */
 
 let sendCount = 0
-const sends = new Map<string, { resolve: (result: ChatSend) => void; timer: number }>()
 
 /**
  * Puts `text` in the agent's chat as the designer's message, in the chat the
  * agent is in or in a new one. Never rejects: the answer says what happened.
  */
 export function sendToChat(text: string, target: SendMode): Promise<ChatSend> {
-  if (!canSendToChat()) return Promise.resolve({ ok: false, reason: "unsupported" })
+  if (bridge.kind !== "attached" || !bridge.can.message) return Promise.resolve({ ok: false, reason: "unsupported" })
+  const sends = bridge.sends
   sendCount += 1
   const id = `send-${sendCount}`
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    const timer = after(SEND_TIMEOUT_MS, () => {
       sends.delete(id)
       resolve({ ok: false, reason: "timeout" })
-    }, SEND_TIMEOUT_MS) as unknown as number
+    })
     sends.set(id, { resolve, timer })
     toPanel({ type: HOST_SEND, id, text, target })
   })
 }
 
 function settleSend(data: Record<string, unknown>): void {
-  const entry = sends.get(String(data.id))
+  if (bridge.kind !== "attached") return
+  const key = String(data.id)
+  const entry = bridge.sends.get(key)
   if (!entry) return
-  sends.delete(String(data.id))
+  bridge.sends.delete(key)
   clearTimeout(entry.timer)
   if (data.ok === true) {
     entry.resolve({
@@ -386,7 +399,9 @@ function dispatch(command: HostCommand, answer: (result: CommandResult) => void 
     if (seenCommands.size > MAX_SEEN_COMMANDS) seenCommands.delete(seenCommands.values().next().value as string)
   }
   if (!runCommand) {
-    // The newest wins: an agent that asked twice before the boot meant the second.
+    // The newest wins: answer any displaced waiting command immediately so its
+    // caller does not hang until timeout.
+    if (waitingCommand) waitingCommand.answer({ found: false, page: here() })
     waitingCommand = { command, answer }
     return
   }
@@ -467,16 +482,21 @@ export function listenForAgentHost(): void {
 /** Whether this editor's server takes reports. An older one answers 404, once. */
 let reportsAccepted = true
 let lastReport = ""
-let inFlightBody: string | null = null
 let reportSeq = 0
 /** The selection the panel last heard, so it is told of a change and not of every report. */
 let lastContext = ""
 
+type StateReporter =
+  | { kind: "idle" }
+  | { kind: "scheduled"; timer: ReturnType<typeof setTimeout>; delay: number }
+  | { kind: "posting"; body: string; seq: number }
+  | { kind: "backoff"; attempt: number; timer: ReturnType<typeof setTimeout> }
+  | { kind: "disabled" }
+
 function postState(
   body: string,
   beacon = false,
-  onSuccess?: () => void,
-  onRetry?: () => void
+  callbacks: { onSuccess?: () => void; onRetry?: () => void; onDone?: () => void } = {}
 ): void {
   const url = `${config.apiBase}/host/state`
   if (beacon && typeof navigator.sendBeacon === "function") {
@@ -487,8 +507,7 @@ function postState(
     method: "POST",
     headers: { "content-type": "application/json" },
     body,
-    // Chromium rejects `keepalive: true` above 64 KiB outright.
-    keepalive: body.length <= MAX_KEEPALIVE,
+    keepalive: utf8Bytes(body) <= MAX_KEEPALIVE,
   })
     .then((response) => {
       if (response.status === 404) {
@@ -496,14 +515,19 @@ function postState(
         return
       }
       if (response.ok) {
-        onSuccess?.()
+        callbacks.onSuccess?.()
         return
       }
-      if (response.status >= 500 || response.status === 408 || response.status === 429) onRetry?.()
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        callbacks.onRetry?.()
+      }
     })
     .catch((error: unknown) => {
       if (error instanceof Error && error.message.startsWith("no route for ")) return
-      onRetry?.()
+      callbacks.onRetry?.()
+    })
+    .finally(() => {
+      callbacks.onDone?.()
     })
 }
 
@@ -514,19 +538,15 @@ function postState(
  * Returns its disposer, for the suites.
  */
 export function installAgentHost(context: EditorContext): () => void {
-  let timer = 0
-  let unsentTimer = 0
-  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let reporter: StateReporter = reportsAccepted ? { kind: "idle" } : { kind: "disabled" }
   let retryAttempt = 0
   let disposed = false
 
   const clearTimers = (): void => {
-    if (timer) clearTimeout(timer)
-    timer = 0
-    if (unsentTimer) clearTimeout(unsentTimer)
-    unsentTimer = 0
-    if (retryTimer !== null) clearTimeout(retryTimer)
-    retryTimer = null
+    if (reporter.kind === "scheduled" || reporter.kind === "backoff") {
+      clearTimeout(reporter.timer)
+      reporter = reportsAccepted ? { kind: "idle" } : { kind: "disabled" }
+    }
   }
 
   const report = (): void => {
@@ -545,7 +565,10 @@ export function installAgentHost(context: EditorContext): () => void {
       lastContext = selection
       toPanel({ type: HOST_CONTEXT, text: selection })
     }
-    if (!reportsAccepted) return
+    if (!reportsAccepted) {
+      reporter = { kind: "disabled" }
+      return
+    }
     let notesCount = 0
     let editsCount = 0
     try {
@@ -565,88 +588,99 @@ export function installAgentHost(context: EditorContext): () => void {
       host: bridge.kind === "attached" ? bridge.host : null,
       unsent: unsentNow(),
     })
-    if (body === lastReport || body === inFlightBody) return
-    inFlightBody = body
+    const inFlight = reporter.kind === "posting" ? reporter.body : null
+    if (body === lastReport || body === inFlight) return
     const seq = (reportSeq += 1)
-    postState(
-      body,
-      false,
-      () => {
+    reporter = { kind: "posting", body, seq }
+    let retried = false
+    postState(body, false, {
+      onSuccess: () => {
         if (seq !== reportSeq) return
         lastReport = body
-        inFlightBody = null
         retryAttempt = 0
+        if (reporter.kind === "posting" && reporter.seq === seq) reporter = { kind: "idle" }
       },
-      () => {
+      onRetry: () => {
         if (disposed || seq !== reportSeq) return
-        inFlightBody = null
-        if (retryAttempt >= STATE_MAX_RETRIES) return
+        retried = true
+        if (retryAttempt >= STATE_MAX_RETRIES) {
+          if (reporter.kind === "posting" && reporter.seq === seq) reporter = { kind: "idle" }
+          return
+        }
         const delay = Math.min(STATE_MAX_RETRY_MS, STATE_RETRY_BASE_MS * 2 ** retryAttempt)
         retryAttempt += 1
-        retryTimer = setTimeout(() => {
-          retryTimer = null
+        const attempt = retryAttempt
+        const timer = after(delay, () => {
+          if (reporter.kind === "backoff" && reporter.timer === timer) reporter = { kind: "idle" }
           if (!disposed) report()
-        }, delay)
-        ;(retryTimer as unknown as { unref?: () => void }).unref?.()
-      }
-    )
+        })
+        reporter = { kind: "backoff", attempt, timer }
+      },
+      onDone: () => {
+        // Clear in-flight state for EVERY non-2xx completion (e.g. 413/400/404)
+        // so future reports are never permanently suppressed.
+        if (seq !== reportSeq || retried) return
+        if (reporter.kind === "posting" && reporter.seq === seq) {
+          reporter = reportsAccepted ? { kind: "idle" } : { kind: "disabled" }
+        }
+      },
+    })
   }
 
-  const schedule = (): void => {
+  const scheduleAfter = (delay: number): void => {
+    if (disposed) return
     retryAttempt = 0
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer)
-      retryTimer = null
+    if (reporter.kind === "backoff") {
+      clearTimeout(reporter.timer)
+      reporter = { kind: "idle" }
     }
-    if (timer) return
-    timer = setTimeout(report, REPORT_DELAY_MS) as unknown as number
+    if (reporter.kind === "scheduled") {
+      if (reporter.delay <= delay) return
+      clearTimeout(reporter.timer)
+    }
+    const timer = after(delay, report)
+    reporter = { kind: "scheduled", timer, delay }
   }
+
+  const schedule = (): void => scheduleAfter(REPORT_DELAY_MS)
   // Its own, longer beat: a send stamps every row, and the brief is rebuilt once.
-  const scheduleUnsent = (): void => {
-    retryAttempt = 0
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer)
-      retryTimer = null
-    }
-    if (timer || unsentTimer) return
-    unsentTimer = setTimeout(report, UNSENT_DELAY_MS) as unknown as number
-  }
-  const stopUnsent = [onEditsChange(scheduleUnsent), onAnnotationsChange(scheduleUnsent), onChangeStates(scheduleUnsent)]
-
-  const unsubscribe = context.subscribe((state, previous) => {
-    // A source that resolved after the click changes what the report says.
-    if (state.selection !== previous.selection || state.sourceRevision !== previous.sourceRevision) schedule()
-  })
-  // A panel that attached after the selection was made has not heard it yet.
-  const stopFollowing = onHostBridgeChange(() => {
-    if (bridge.kind === "attached") schedule()
-  })
+  const scheduleUnsent = (): void => scheduleAfter(UNSENT_DELAY_MS)
   const onLeave = (): void => {
+    clearTimers()
     lastReport = ""
-    inFlightBody = null
     reportSeq += 1
+    reporter = reportsAccepted ? { kind: "idle" } : { kind: "disabled" }
     if (reportsAccepted) postState(JSON.stringify({ closed: true }), true)
   }
   const onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
     lastReport = ""
-    inFlightBody = null
+    if (reporter.kind === "posting") reporter = { kind: "idle" }
     schedule()
   }
   const onVisibility = (): void => {
     if (document.visibilityState === "hidden") {
-      if (timer || unsentTimer) report()
+      if (reporter.kind === "scheduled") report()
       return
     }
     if (document.visibilityState === "visible" && !lastReport && reportsAccepted) schedule()
   }
-  window.addEventListener("popstate", schedule)
-  window.addEventListener("hashchange", schedule)
-  window.addEventListener("pagehide", onLeave)
-  window.addEventListener("pageshow", onPageShow)
-  document.addEventListener("visibilitychange", onVisibility)
-  // The first report says a page is open here, selection or not: it is how
-  // the server knows which app the designer is in.
+  const stops = [
+    onEditsChange(scheduleUnsent),
+    onAnnotationsChange(scheduleUnsent),
+    onChangeStates(scheduleUnsent),
+    context.subscribe((state, previous) => {
+      if (state.selection !== previous.selection || state.sourceRevision !== previous.sourceRevision) schedule()
+    }),
+    onHostBridgeChange(() => {
+      if (bridge.kind === "attached") schedule()
+    }),
+    listen(window, "popstate", schedule),
+    listen(window, "hashchange", schedule),
+    listen(window, "pagehide", onLeave),
+    listen(window, "pageshow", onPageShow as EventListener),
+    listen(document, "visibilitychange", onVisibility),
+  ]
   schedule()
 
   runCommand = async (command) => {
@@ -693,19 +727,12 @@ export function installAgentHost(context: EditorContext): () => void {
     void runCommand(command).then(answer, () => answer({ found: false, page: here() }))
   }
   const stopChannel = openCommandChannel()
+  stops.push(stopChannel)
 
   return () => {
     disposed = true
-    unsubscribe()
-    stopFollowing()
-    for (const stop of stopUnsent) stop()
-    stopChannel()
+    for (const stop of stops) stop()
     clearTimers()
-    window.removeEventListener("popstate", schedule)
-    window.removeEventListener("hashchange", schedule)
-    window.removeEventListener("pagehide", onLeave)
-    window.removeEventListener("pageshow", onPageShow)
-    document.removeEventListener("visibilitychange", onVisibility)
     runCommand = null
   }
 }
@@ -736,15 +763,41 @@ function agentPresent(status: { agents?: unknown } | null): boolean {
   return runLive(cardRun()?.run)
 }
 
+type CommandChannelState =
+  | { kind: "off" }
+  | { kind: "idle" }
+  | {
+      kind: "polling"
+      generation: number
+      controller: AbortController | null
+      retryTimer: ReturnType<typeof setTimeout> | null
+    }
+
 /**
  * Asks `mcp/status` while the page is in view, and keeps one command poll
  * open while an agent is present. Returns its disposer.
  */
 function openCommandChannel(): () => void {
-  let stopped = false
-  let present = false
-  let polling: AbortController | null = null
-  let statusTimer = 0
+  let channel: CommandChannelState = channelAvailable ? { kind: "idle" } : { kind: "off" }
+  let generation = 0
+  let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearStatusTimer = (): void => {
+    if (statusTimer !== null) {
+      clearTimeout(statusTimer)
+      statusTimer = null
+    }
+  }
+
+  const stopPolling = (next: "idle" | "off"): void => {
+    generation += 1
+    if (channel.kind === "polling") {
+      if (channel.retryTimer !== null) clearTimeout(channel.retryTimer)
+      channel.controller?.abort()
+    }
+    channel = { kind: next }
+    if (next === "off") clearStatusTimer()
+  }
 
   const answer = (id: string, result: CommandResult): void => {
     void fetch(`${config.apiBase}/host/commands/answer`, {
@@ -755,46 +808,64 @@ function openCommandChannel(): () => void {
     }).catch(() => {})
   }
 
-  const loop = async (): Promise<void> => {
-    while (!stopped && present && channelAvailable) {
+  const activePoll = (mine: number): boolean =>
+    channel.kind === "polling" && channel.generation === mine && channelAvailable
+
+  const loop = async (mine: number): Promise<void> => {
+    while (activePoll(mine)) {
       const controller = new AbortController()
-      polling = controller
+      if (channel.kind === "polling") channel.controller = controller
       let commands: unknown[] = []
       try {
         const response = await fetch(`${config.apiBase}/host/commands?wait=${POLL_WAIT_MS}`, {
           headers: { accept: "application/json" },
           signal: controller.signal,
         })
+        if (!activePoll(mine)) break
         if (response.status === 404) {
           channelAvailable = false
+          stopPolling("off")
           break
         }
         if (!response.ok) throw new Error(String(response.status))
         const body = (await response.json()) as { commands?: unknown }
+        if (!activePoll(mine)) break
         commands = Array.isArray(body?.commands) ? body.commands : []
       } catch {
-        if (controller.signal.aborted || stopped) break
-        await new Promise((resolve) => setTimeout(resolve, POLL_RETRY_MS))
+        if (controller.signal.aborted || !activePoll(mine)) break
+        await new Promise<void>((resolve) => {
+          if (!activePoll(mine)) return resolve()
+          const timer = after(POLL_RETRY_MS, () => {
+            if (channel.kind === "polling" && channel.retryTimer === timer) channel.retryTimer = null
+            resolve()
+          })
+          if (channel.kind === "polling") channel.retryTimer = timer
+        })
         continue
       } finally {
-        if (polling === controller) polling = null
+        if (channel.kind === "polling" && channel.controller === controller) channel.controller = null
       }
       for (const raw of commands) {
         const command = readCommand(raw)
         const id = isRecord(raw) && typeof raw.id === "string" ? raw.id : null
         if (!id) continue
-        if (!command) {
-          answer(id, { found: false, page: here() })
-          continue
-        }
-        dispatch({ ...command, id }, (result) => answer(id, result))
+        if (!command) answer(id, { found: false, page: here() })
+        else dispatch({ ...command, id }, (result) => answer(id, result))
       }
     }
   }
 
+  const scheduleCheck = (): void => {
+    clearStatusTimer()
+    if (channel.kind === "off" || !channelAvailable || document.visibilityState === "hidden") return
+    statusTimer = after(STATUS_EVERY_MS, () => void check())
+  }
+
+  const readChannel = (): CommandChannelState => channel
+
   const check = async (): Promise<void> => {
-    statusTimer = 0
-    if (stopped) return
+    clearStatusTimer()
+    if (readChannel().kind === "off" || !channelAvailable) return
     let status: { agents?: unknown } | null = null
     if (document.visibilityState !== "hidden") {
       try {
@@ -804,52 +875,50 @@ function openCommandChannel(): () => void {
         status = null
       }
     }
-    if (stopped) return
+    const current = readChannel()
+    if (current.kind === "off" || !channelAvailable) return
     const now = agentPresent(status)
-    if (now && !present) {
-      present = true
-      void loop()
-    } else if (!now && present) {
-      present = false
-      polling?.abort()
+    if (now && current.kind === "idle") {
+      const mine = (generation += 1)
+      channel = { kind: "polling", generation: mine, controller: null, retryTimer: null }
+      void loop(mine)
+    } else if (!now && current.kind === "polling") {
+      stopPolling("idle")
     }
-    statusTimer = setTimeout(check, STATUS_EVERY_MS) as unknown as number
+    scheduleCheck()
   }
+
   const onVisible = (): void => {
-    if (document.visibilityState === "visible" && statusTimer) {
-      clearTimeout(statusTimer)
-      void check()
+    if (channel.kind === "off") return
+    if (document.visibilityState === "hidden") {
+      clearStatusTimer()
+      return
     }
+    void check()
   }
   document.addEventListener("visibilitychange", onVisible)
-  void check()
+  if (channel.kind !== "off") void check()
 
   return () => {
-    stopped = true
-    present = false
-    if (statusTimer) clearTimeout(statusTimer)
-    polling?.abort()
+    stopPolling("off")
     document.removeEventListener("visibilitychange", onVisible)
   }
 }
 
 /** Test seam: back to a page nothing frames and nothing has reported from. */
 export function resetAgentHostForTest(): void {
+  if (bridge.kind === "attached") failPendingSends(bridge.sends)
   bridge = { kind: "none" }
   frameWindow = null
-  panelOrigin = "*"
-  judgedTicket = null
-  checkingTicket = null
-  offeredTheme = null
-  for (const entry of sends.values()) clearTimeout(entry.timer)
-  sends.clear()
   runCommand = null
-  waitingCommand = null
+  if (waitingCommand) {
+    waitingCommand.answer({ found: false, page: here() })
+    waitingCommand = null
+  }
   seenCommands.clear()
   channelAvailable = true
   reportsAccepted = true
   lastReport = ""
-  inFlightBody = null
   reportSeq = 0
   lastContext = ""
   if (listening) {

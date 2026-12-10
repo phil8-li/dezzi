@@ -490,7 +490,10 @@ export function dsLintSection(editor: EditorContext): { node: HTMLElement; updat
         // row raises and the only row that raises it.
         title: finding.fix ? finding.message : `${finding.message}\n\n${NO_FIX}`,
         "data-de-lint": "select",
-        onclick: () => reveal(finding),
+        onclick: (event: Event) => {
+          event.stopPropagation()
+          reveal(finding)
+        },
       },
       [
         // Unmodified: the tone AND the corner both come down from the row's

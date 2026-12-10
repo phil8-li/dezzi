@@ -9,7 +9,7 @@
 import { el, isCanvasElement, isChrome } from "../core/dom"
 import { isDeepSelect } from "../core/keymap"
 import { getResolver } from "../core/resolve"
-import { activeScope, clearSelection } from "../core/store"
+import { activeScope, clearSelection, isLocked } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { LayerElement } from "../core/types"
 import { trackPointer, type PointerTrack } from "./gesture"
@@ -82,13 +82,14 @@ export function installMarquee(context: EditorContext): MarqueeController {
     // reads such a scope as none, so the sweep falls back to the live root.
     const within = activeScope() ?? resolver.scopeRoot()
 
-    if (!deep) return resolver.layerChildren(within).filter((node) => touched(node, l, t, r, b))
+    if (!deep) return resolver.layerChildren(within).filter((node) => !isLocked(node) && touched(node, l, t, r, b))
 
     const found: LayerElement[] = []
     // Each node's children are listed once and handed down, not listed again
     // by the visit they decide on.
     const visit = (children: LayerElement[]) => {
       for (const node of children) {
+        if (isLocked(node)) continue
         const grandchildren = resolver.layerChildren(node)
         if (grandchildren.length) visit(grandchildren)
         else if (touched(node, l, t, r, b)) found.push(node)
@@ -145,7 +146,7 @@ export function installMarquee(context: EditorContext): MarqueeController {
     const { sweep } = ending
     if (ending.kind === "pressed") {
       if (sweep.additive && sweep.toggleTarget) context.select(sweep.toggleTarget, { additive: true })
-      else if (!sweep.toggleTarget) clearSelection()
+      else if (!sweep.additive && !sweep.toggleTarget) clearSelection()
       return
     }
 
@@ -161,7 +162,7 @@ export function installMarquee(context: EditorContext): MarqueeController {
       context.selectMany(hits)
       return
     }
-    const toggled = new Set(sweep.baseline)
+    const toggled = new Set(sweep.baseline.filter((element) => element.isConnected))
     for (const hit of hits) {
       if (toggled.has(hit)) toggled.delete(hit)
       else toggled.add(hit)

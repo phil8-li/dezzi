@@ -82,6 +82,15 @@ function sourcePath(selection: Selection): string | null {
   return source ? `${source.filePath}:${source.lineNumber}` : null
 }
 
+const openHeaderMenus = new Set<{ header: HTMLElement; close: () => void }>()
+
+/** Closes any open layer-header menus inside `within`, removing their document listeners before DOM teardown. */
+export function closeLayerHeaderMenus(within: HTMLElement): void {
+  for (const entry of [...openHeaderMenus]) {
+    if (within.contains(entry.header) || entry.header === within) entry.close()
+  }
+}
+
 interface MenuItem {
   label: string
   shortcut?: string
@@ -142,10 +151,16 @@ function menuButton(header: HTMLElement, options: MenuButtonOptions, items: () =
     close(false)
   }
 
+  let menuEntry: { header: HTMLElement; close: () => void } | null = null
+
   function close(restore: boolean): void {
     if (!menu) return
     menu.remove()
     menu = null
+    if (menuEntry) {
+      openHeaderMenus.delete(menuEntry)
+      menuEntry = null
+    }
     trigger.setAttribute("aria-expanded", "false")
     document.removeEventListener("pointerdown", onOutside, true)
     if (restore && trigger.isConnected) focusControl(trigger)
@@ -205,6 +220,8 @@ function menuButton(header: HTMLElement, options: MenuButtonOptions, items: () =
     })
     header.append(node)
     menu = node
+    menuEntry = { header, close: () => close(false) }
+    openHeaderMenus.add(menuEntry)
     trigger.setAttribute("aria-expanded", "true")
     withDezziListeners(() => {
       document.addEventListener("pointerdown", onOutside, true)

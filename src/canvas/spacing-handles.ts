@@ -44,7 +44,8 @@
  * let go mid-drag re-answers the value at once, as Alt re-answers the sides.
  */
 
-import { el, isAutoMargin, isChrome } from "../core/dom"
+import { el, holdTransitions, isAutoMargin, isChrome, listen, saveInline } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { isLocked, selectionOwnsInput, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { Selection } from "../core/types"
@@ -60,7 +61,7 @@ import { createNodePool, placeBadge, placeNode } from "./selection"
 import { onDragEnd, onDragStart } from "./transform"
 
 export type Side = "top" | "right" | "bottom" | "left"
-export type Sides = Record<Side, number>
+type Sides = Record<Side, number>
 
 interface SpacingInput {
   /** The container's border box. */
@@ -125,7 +126,7 @@ function grow(band: Box, axis: Axis, anchor: "start" | "end" | "center"): Box {
     : { ...band, top: from, bottom: from + MIN_HIT }
 }
 
-export function spacingZones(input: SpacingInput): SpacingZone[] {
+export function spacingZones(input: SpacingInput, keepMarginSide?: Side): SpacingZone[] {
   const { box, border, padding } = input
   // The padding box: the border box less the border.
   const inner: Box = {
@@ -173,7 +174,7 @@ export function spacingZones(input: SpacingInput): SpacingZone[] {
     right: [{ ...box, left: box.right, right: box.right + margin.right }, "x", "start", Math.max(box.right + margin.right, box.right + EDGE_CLEAR), midY],
   }
   for (const side of SIDES) {
-    if (!(margin[side] > 0)) continue
+    if (!(margin[side] > 0) && side !== keepMarginSide) continue
     const [band, along, anchor, x, y] = outer[side]
     const zone: SpacingZone = { kind: "margin", side, band, hit: grow(band, along, anchor), handle: { x, y, axis: along }, value: margin[side] }
     if (input.autoMargin?.[side]) zone.auto = true
@@ -334,7 +335,7 @@ export function snapStep(value: number, steps: readonly SpacingStep[]): SpacingS
 }
 
 /** What a drag asks for: the CSS values by property, and the token they land on. */
-export interface DragAnswer {
+interface DragAnswer {
   values: Record<string, number>
   step: SpacingStep | null
 }
@@ -481,29 +482,48 @@ export function readSpacing(element: Element): SpacingInput | null {
   }
 }
 
+const SPACING_INLINE_PROPERTIES = [
+  ...["padding", "margin"].flatMap((k) => SIDES.map((s) => `${k}-${s}`)),
+  "gap",
+  "row-gap",
+  "column-gap",
+]
+const SPACING_PROP_SET = new Set<string>([...SPACING_INLINE_PROPERTIES, "padding", "margin"])
+
+function otherInlineKey(element: Element): string {
+  const style = (element as HTMLElement).style
+  const parts: string[] = []
+  for (let i = 0; i < style.length; i += 1) {
+    const p = style.item(i)
+    if (p !== "transition" && !SPACING_PROP_SET.has(p)) {
+      parts.push(`${p}:${style.getPropertyValue(p)}:${style.getPropertyPriority(p)}`)
+    }
+  }
+  return parts.sort().join(";")
+}
+
 interface Drag {
   selection: Selection
   zone: SpacingZone
   start: DragStart
   startX: number
   startY: number
-  /** The style attribute as the drag found it, restored before the write. */
-  inline: string | null
+  rawStyle: string | null
+  otherKey: string
+  restoreInline: () => void
+  releaseTransitions: () => void
   values: Record<string, number>
-  /** The tokens this drag can land on, read once at the press. */
   steps: SpacingStep[]
-  /** The token the values landed on, or null for whole pixels. */
   step: SpacingStep | null
 }
 
 type SpacingState =
   | { kind: "hidden" }
-  /** The zone the handle is drawn for, which is what a press on it drags. */
   | { kind: "hover"; zone: SpacingZone }
   | { kind: "drag"; drag: Drag; track: PointerTrack }
   | { kind: "suspended" }
 
-export function installSpacingHandles(context: EditorContext, writer: Writer): void {
+export function installSpacingHandles(context: EditorContext, writer: Writer): () => void {
   installModifiers()
   const layer = el("div", { class: "de-space-layer" })
   // First in the overlay, so the resize handles and outlines paint and
@@ -650,7 +670,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
       hideAll()
       return
     }
-    const zones = spacingZones(input)
+    const keepSide = state.kind === "drag" && state.drag.zone.kind === "margin" ? state.drag.zone.side : undefined
+    const zones = spacingZones(input, keepSide)
     if (state.kind === "drag") {
       const current = state.drag
       const key = (zone: SpacingZone) => (zone.kind === "gap" ? "gap" : `${zone.kind}-${zone.side}`)
@@ -658,8 +679,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
         if (key(zone) in current.values) paintBand(zone)
       }
       const live = relocate(zones, current.zone)
-      const value = current.values[key(current.zone)]
-      // A snapped drag names its token, the word the note will use.
+      const rawValue = current.values[key(current.zone)]
+      const value = typeof rawValue === "number" && Number.isFinite(rawValue) ? rawValue : current.zone.value
       if (live) placeHandle({ ...live, value }, current.step ? tokenDisplayName(current.step.token) : formatDistance(value))
       return
     }
@@ -720,10 +741,14 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     schedule()
   }
 
-  const restore = (current: Drag) => {
+  const restore = (current: Drag, final = false) => {
     const element = current.selection.element
-    if (current.inline === null) element.removeAttribute("style")
-    else element.setAttribute("style", current.inline)
+    if (final && otherInlineKey(element) === current.otherKey) {
+      if (current.rawStyle === null) element.removeAttribute("style")
+      else element.setAttribute("style", current.rawStyle)
+      return
+    }
+    current.restoreInline()
   }
 
   const onHandleDown = (event: PointerEvent) => {
@@ -731,7 +756,6 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     const selection = target()
     const input = selection ? readSpacing(selection.element) : null
     if (!selection || !input) return
-    // The zone the handle was drawn for, found again in the current layout.
     const shown = state.kind === "hover" ? relocate(spacingZones(input), state.zone) : null
     if (!shown || shown.auto) return
     event.preventDefault()
@@ -739,16 +763,21 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     pointerX = event.clientX
     pointerY = event.clientY
     const start: DragStart = { padding: input.padding, margin: input.margin, autoMargin: input.autoMargin, gap: input.gap }
+    const steps = stepsFor(shown)
+    const initial = dragValues(shown, start, { dx: 0, dy: 0 }, heldModifiers(), steps)
     const drag: Drag = {
       selection,
       zone: shown,
       start,
       startX: event.clientX,
       startY: event.clientY,
-      inline: selection.element.getAttribute("style"),
-      values: {},
-      steps: stepsFor(shown),
-      step: null,
+      rawStyle: selection.element.getAttribute("style"),
+      otherKey: otherInlineKey(selection.element),
+      restoreInline: saveInline(selection.element, SPACING_INLINE_PROPERTIES),
+      releaseTransitions: holdTransitions(selection.element),
+      values: initial.values,
+      steps,
+      step: initial.step,
     }
     const track = trackPointer(event, handle, {
       move: (move) => {
@@ -788,7 +817,8 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     state.track.end()
     transition({ kind: "hidden" })
     const writes = changedWrites(finished.start, finished.values, finished.step)
-    restore(finished)
+    finished.releaseTransitions()
+    restore(finished, true)
     if (commit && writes.length > 0) {
       const summary = { gap: "Gap", padding: "Padding", margin: "Margin" }[finished.zone.kind]
       // One call, so one drag is one undo step however many sides it moved.
@@ -798,39 +828,50 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): v
     schedule()
   }
 
-  // A modifier pressed with the pointer still re-answers which sides move,
-  // and ⌘ whether the value keeps to the scale.
-  onModifiersChange(() => {
-    if (state.kind === "drag") update(state.drag)
-  })
+  const stops: Array<() => void> = [
+    onModifiersChange(() => {
+      if (state.kind === "drag") update(state.drag)
+    }),
+    listen(handle, "pointerdown", onHandleDown as EventListener),
+    ...withDezziListeners(() => [
+      listen(window, "pointermove", onPointerMove as EventListener, true),
+      listen(document, "pointerout", ((event: PointerEvent) => {
+        if (event.relatedTarget || state.kind === "drag") return
+        pointerX = Number.NaN
+        pointerY = Number.NaN
+        schedule()
+      }) as EventListener),
+    ]),
+    listen(window, "scroll", schedule, { capture: true, passive: true }),
+    listen(window, "resize", schedule, { passive: true }),
+    context.onRefresh(schedule),
+    onDragStart(() => {
+      finish(false)
+      transition({ kind: "suspended" })
+      schedule()
+    }),
+    onDragEnd(() => {
+      if (state.kind === "suspended") transition({ kind: "hidden" })
+      schedule()
+    }),
+    context.subscribe((next, previous) => {
+      if (
+        next.selection !== previous.selection ||
+        next.tool !== previous.tool ||
+        next.spacingPeek !== previous.spacingPeek ||
+        next.locked !== previous.locked ||
+        editorStandDownChanged(next, previous)
+      ) {
+        schedule()
+      }
+    }),
+  ]
 
-  handle.addEventListener("pointerdown", onHandleDown)
-  window.addEventListener("pointermove", onPointerMove, true)
-  // The pointer left the page: nothing is hovered any more.
-  document.addEventListener("pointerout", (event) => {
-    if (event.relatedTarget || state.kind === "drag") return
-    pointerX = Number.NaN
-    pointerY = Number.NaN
-    schedule()
-  })
-  window.addEventListener("scroll", schedule, { capture: true, passive: true })
-  window.addEventListener("resize", schedule, { passive: true })
-  context.onRefresh(schedule)
-  onDragStart(() => {
+  return () => {
     finish(false)
-    transition({ kind: "suspended" })
-    schedule()
-  })
-  onDragEnd(() => {
-    if (state.kind === "suspended") transition({ kind: "hidden" })
-    schedule()
-  })
-  context.subscribe((next, previous) => {
-    if (
-      next.selection !== previous.selection ||
-      next.tool !== previous.tool ||
-      next.spacingPeek !== previous.spacingPeek ||
-      editorStandDownChanged(next, previous)
-    ) schedule()
-  })
+    if (frame) cancelAnimationFrame(frame)
+    frame = 0
+    for (const stop of stops) stop()
+    layer.remove()
+  }
 }

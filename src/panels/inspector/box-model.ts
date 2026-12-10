@@ -35,15 +35,14 @@
  * in the warning ink with a dotted underline, plain the number at full ink.
  */
 
-import { el, isAutoMargin, round } from "../../core/dom"
-import { withDezziListeners } from "../../core/focus"
+import { after, el, isAutoMargin, listen, round } from "../../core/dom"
 import { chordLabel, isMac } from "../../core/keymap"
 import { tokenDisplayName, tokensForProperty, type DesignTokenProperty } from "../../core/design-system"
 import { getState, setState } from "../../core/store"
 import { snapStep, spacingSteps, stepWrite, wholePixels, type Side, type SpacingStep } from "../../canvas/spacing-handles"
 import { heldModifiers, installModifiers, onModifiersChange } from "../../canvas/modifiers"
 import type { Selection, SpacingPeek } from "../../core/types"
-import { SCRUB_THRESHOLD, evaluateNumeric, previewLog, refused, trackScrub, untrackScrub, type Scrub } from "./field"
+import { SCRUB_THRESHOLD, bindScrub, evaluateNumeric, previewLog, refused, trackScrub, untrackScrub, type Scrub } from "./field"
 import { closeTokenPicker } from "./token-picker"
 import { SIDES, fieldToken } from "./token-row"
 import { MIXED, computedOf, sectionWriters, selectedOf, sharedValue, writeEach } from "./multi"
@@ -233,14 +232,17 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     // caret press. Focus counts as held only from the task after it arrived:
     // the guard's focus and the press it serves share one task.
     let held = false
-    let settling = 0
+    let settling: ReturnType<typeof setTimeout> | null = null
     input.addEventListener("focus", () => {
-      settling = window.setTimeout(() => (held = input === document.activeElement), 0)
+      if (settling !== null) clearTimeout(settling)
+      settling = after(0, () => {
+        settling = null
+        if (input.isConnected) held = input === document.activeElement
+      })
     })
-    // Not on a cell the rebuild removed: Chrome blurs a removed input, and the
-    // commit would run the last edit again (`numberField` says why).
     input.addEventListener("blur", () => {
-      window.clearTimeout(settling)
+      if (settling !== null) clearTimeout(settling)
+      settling = null
       held = false
       if (input.isConnected && input.value !== committed) commitText()
     })
@@ -248,7 +250,6 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
     input.addEventListener("pointerdown", (event) => {
       if (input.disabled || scrub || event.button !== 0 || (held && document.activeElement === input)) return
       event.preventDefault()
-      input.setPointerCapture?.(event.pointerId)
       const startX = event.clientX
       const startY = event.clientY
       // Auto, a bound token and Mixed all start from the primary's used pixels.
@@ -316,15 +317,11 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
         input.select()
         openList()
       }
-      const onKey = (key: KeyboardEvent) => {
-        if (key.key !== "Escape") return
-        key.preventDefault()
-        key.stopImmediatePropagation()
-        live.finish("cancel")
-      }
       const stopKeys = onModifiersChange(() => {
         if (moving) answer()
       })
+      const release = bindScrub(input, event, { onMove, onEnd, onCancel: () => live.finish("cancel") })
+      const stopSelect = listen(input, "selectionchange", unselect)
       const live: Scrub = {
         label: input,
         finish(exit) {
@@ -334,14 +331,10 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
           stopKeys()
           if (frame) cancelAnimationFrame(frame)
           input.classList.remove("de-field--scrubbing")
-          if (input.hasPointerCapture?.(event.pointerId)) input.releasePointerCapture(event.pointerId)
-          input.removeEventListener("pointermove", onMove)
-          input.removeEventListener("pointerup", onEnd)
-          input.removeEventListener("pointercancel", onEnd)
-          input.removeEventListener("lostpointercapture", onEnd)
-          window.removeEventListener("keydown", onKey, true)
-          input.removeEventListener("selectionchange", unselect)
+          release()
+          stopSelect()
           unselect()
+          if (exit !== "commit" || !pointerOn) publish(null)
           previews.rewind(() => {
             const { value, step, sides } = latest
             if (exit !== "commit" || !moving || (value === start && sides.length === 1)) {
@@ -355,14 +348,6 @@ export function boxModelRow(context: SectionContext): HTMLElement | null {
       }
       scrub = live
       trackScrub(live)
-      input.addEventListener("pointermove", onMove)
-      input.addEventListener("pointerup", onEnd)
-      input.addEventListener("pointercancel", onEnd)
-      input.addEventListener("lostpointercapture", onEnd)
-      withDezziListeners(() => {
-        window.addEventListener("keydown", onKey, true)
-      })
-      input.addEventListener("selectionchange", unselect)
     })
     return input
   }

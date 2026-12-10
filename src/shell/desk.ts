@@ -82,7 +82,7 @@ export function resetDeskThemeForTest(): void {
  * until `core/accent.ts` applies and stores it; the message can arrive before
  * the chrome is drawn. desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_ACCENT_MESSAGE = "dezzi-desk:accent"
+const DESK_ACCENT_MESSAGE = "dezzi-desk:accent"
 
 let deskAccentValue: string | null = null
 const deskAccentListeners = new Set<() => void>()
@@ -114,7 +114,7 @@ export function tellDeskAccent(accent: string, win: Window = window): void {
  * Avatar cursor setting: true for the branded avatar cursor, false for the
  * standard cursor. desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_CURSOR_MESSAGE = "dezzi-desk:cursor"
+const DESK_CURSOR_MESSAGE = "dezzi-desk:cursor"
 
 let deskCursorValue: boolean | null = null
 const deskCursorListeners = new Set<() => void>()
@@ -174,7 +174,7 @@ export function isDeskTabKey(event: KeyboardEvent): boolean {
  * frame knows what it shows; it says so on load and on every page change.
  * desktop/mac/shell-page.mjs spells the same string.
  */
-export const DESK_SHOWING_MESSAGE = "dezzi-desk:showing"
+const DESK_SHOWING_MESSAGE = "dezzi-desk:showing"
 
 /**
  * The `type` of the message this editor posts to ask the desk to show another
@@ -239,6 +239,9 @@ export function isDeskOrigin(origin: string): boolean {
  * the message is aimed at the prelude's desk origin, so the browser delivers it
  * to nothing else.
  */
+const observedDeskOrigins = new WeakMap<Window, string>()
+const deskFollowDisposers = new WeakMap<Window, () => void>()
+
 function deskOrigin(win: Window): string | null {
   if (win.parent === win) return null
   // Typed as always present; jsdom and Firefox have no such property.
@@ -247,7 +250,10 @@ function deskOrigin(win: Window): string | null {
     const parent = ancestors.length > 0 ? ancestors[0] : null
     return parent && deskOrigins().includes(parent) ? parent : null
   }
-  return win.name.startsWith(DESK_FRAME_PREFIX) ? config.deskUrl : null
+  if (!win.name.startsWith(DESK_FRAME_PREFIX)) return null
+  // Prefer a verified loopback origin already seen from the desk window so the
+  // alternate loopback spelling (`localhost` vs `127.0.0.1`) still matches.
+  return observedDeskOrigins.get(win) ?? config.deskUrl
 }
 
 export function tellDesk(name: string | null, page: string, win: Window = window): void {
@@ -259,13 +265,14 @@ export function tellDesk(name: string | null, page: string, win: Window = window
 /**
  * Takes the tab name (`DESK_NAME_MESSAGE`), the scheme
  * (`DESK_THEME_MESSAGE`) and the accent (`DESK_ACCENT_MESSAGE`) the desk
- * sends. Only from the window this one is
- * framed in, and only from the desk's origin: the same rule as the keys the
- * desk hands over (`shell/way-back.ts`).
+ * sends. Idempotent per window; returns its disposer.
  */
-export function followDeskName(win: Window = window): void {
-  win.addEventListener("message", (event: MessageEvent) => {
+export function followDeskName(win: Window = window): () => void {
+  const existing = deskFollowDisposers.get(win)
+  if (existing) return existing
+  const onMessage = (event: MessageEvent) => {
     if (win.parent === win || event.source !== win.parent || !isDeskOrigin(event.origin)) return
+    observedDeskOrigins.set(win, event.origin)
     const data: unknown = event.data
     if (typeof data !== "object" || data === null) return
     const message = data as Record<string, unknown>
@@ -290,7 +297,15 @@ export function followDeskName(win: Window = window): void {
     }
     if (message.type !== DESK_NAME_MESSAGE) return
     setGivenAppName(typeof message.name === "string" ? message.name.slice(0, 80) : null)
-  })
+  }
+  win.addEventListener("message", onMessage)
+  const dispose = (): void => {
+    if (deskFollowDisposers.get(win) !== dispose) return
+    deskFollowDisposers.delete(win)
+    win.removeEventListener("message", onMessage)
+  }
+  deskFollowDisposers.set(win, dispose)
+  return dispose
 }
 
 /**

@@ -61,11 +61,11 @@ import type { Selection } from "../../core/types"
 
 import { annotationsTab } from "./tab-annotations"
 import { designSystemTab } from "./tab-design-system"
-import { layerHeaderSection } from "./section-layer-header"
+import { closeLayerHeaderMenus, layerHeaderSection } from "./section-layer-header"
 import { iconSection } from "./section-icon"
 import { instanceSection } from "./section-instance"
-import { positionSection } from "./section-position"
-import { unifiedLayoutSection } from "./section-unified-layout"
+import { positionSection, resetRotationShown } from "./section-position"
+import { installAutoLayoutCommands, unifiedLayoutSection } from "./section-unified-layout"
 import { responsiveSection } from "./section-responsive"
 import { appearanceSection } from "./section-appearance"
 import { fillSection } from "./section-fill"
@@ -462,6 +462,7 @@ export function installInspector(editor: EditorContext): void {
    */
   function show(requested: string): void {
     const id = (tabs.find((definition) => definition.id === requested) ?? tabs[0]).id
+    if (id !== "design" && editor.getState().spacingPeek) editor.setState({ spacingPeek: null })
     for (const definition of tabs) {
       const selected = definition.id === id
       buttons.get(definition.id)?.setAttribute("aria-selected", String(selected))
@@ -469,8 +470,12 @@ export function installInspector(editor: EditorContext): void {
       if (panel) panel.hidden = !selected
     }
     pill.track(buttons.get(id))
+    // Do not rebuild hidden tabs when the inspector is closed or chrome is hidden.
+    if (offScreen()) {
+      stale = true
+      return
+    }
     tabs.find((definition) => definition.id === id)?.tab.update()
-    // That was the repaint any off-screen write was owed.
     stale = false
   }
 
@@ -582,6 +587,7 @@ export function installInspector(editor: EditorContext): void {
   function endGestures(leaving: HTMLElement): void {
     finishScrubs(leaving)
     closeTokenPicker(leaving)
+    closeLayerHeaderMenus(leaving)
     releaseSurfaces(leaving)
   }
 
@@ -636,6 +642,7 @@ export function installInspector(editor: EditorContext): void {
      * reader concludes there are two places.
      */
     if (!selection) {
+      resetRotationShown()
       follow.track([])
       host.append(
         el("div", { class: "de-empty" }, [
@@ -719,7 +726,12 @@ export function installInspector(editor: EditorContext): void {
    */
   function renderSourceSections(): void {
     const context = renderedContext
-    if (!context || context.selection !== editor.primarySelection()) return render()
+    const selections = editor.getState().selection
+    const primary = editor.primarySelection()
+    if (!context || !primary || context.selection.element !== primary.element) return render()
+    const fresh: SectionContext = { ...context, selection: primary, selections }
+    const shared: SectionContext = { ...fresh, writer: fanOutWriter(writer, selections) }
+    renderedContext = fresh
     const focus = captureFocus(host)
     const hold = holdScroll(host)
     for (const section of SOURCE_SECTIONS) {
@@ -727,7 +739,7 @@ export function installInspector(editor: EditorContext): void {
       if (old) endGestures(old)
       let node: HTMLElement | null = null
       try {
-        node = section(context)
+        node = section(PRIMARY_ONLY.has(section) ? fresh : shared)
       } catch (error) {
         console.warn("[dezzi] inspector section failed", error)
       }
@@ -750,14 +762,19 @@ export function installInspector(editor: EditorContext): void {
   // Rebuild only when what the inspector shows actually changed. `hovered` is
   // written on every pointermove; rebuilding on it would tear the focused
   // control out of the DOM mid-edit and drop a drag-scrub's pointer capture.
+  // Register Shift+A and Option+Shift+A once against live selection & fan-out writer.
+  installAutoLayoutCommands(
+    editor,
+    (selections) => fanOutWriter(writer, selections ?? []),
+    invalidate
+  )
+
   editor.subscribe((next, previous) => {
-    // Somebody else asked for a tab — today the bar's pending indicator, which
-    // is the only way to reach the Changes tab from outside this panel. Handled
-    // before the selection check below because a tab switch is not a selection
-    // change and would otherwise be dropped by it.
     if (next.inspectorTab !== previous.inspectorTab) show(next.inspectorTab)
-    // Back on screen: pay a repaint owed from while it was away, or let
-    // `follow` look once at boxes that moved while it was not reading them.
+    if ((next.inspectorOpen !== previous.inspectorOpen || next.chromeHidden !== previous.chromeHidden) && offScreen()) {
+      if (editor.getState().spacingPeek) editor.setState({ spacingPeek: null })
+      closeLayerHeaderMenus(host)
+    }
     if (
       (next.inspectorOpen !== previous.inspectorOpen || next.chromeHidden !== previous.chromeHidden) &&
       !offScreen()
@@ -770,6 +787,7 @@ export function installInspector(editor: EditorContext): void {
       follow.wake()
     }
     if (next.selection !== previous.selection || next.optionSets !== previous.optionSets) {
+      if (next.selection.length === 0) resetRotationShown()
       invalidate()
     } else if (next.sourceRevision !== previous.sourceRevision) {
       invalidateSource()

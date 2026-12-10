@@ -40,6 +40,7 @@
  *   any       --track([])-->         idle
  */
 
+import { after, listen, unref } from "../../core/dom"
 import { withDezziListeners } from "../../core/focus"
 
 /** A marquee over a page can pick hundreds; the panel shows the set as one "Mixed". */
@@ -54,11 +55,13 @@ const POLL_MS = 500
  */
 const MIN_INTERVAL_MS = 50
 
-export interface Follow {
+interface Follow {
   /** Aims the watch at what a render described, and records what it showed. */
   track(elements: readonly Element[]): void
   /** Checks once, for the panel coming back on screen after a suspension. */
   wake(): void
+  /** Releases all listeners, observers, and timers. */
+  destroy(): void
 }
 
 /**
@@ -125,9 +128,10 @@ export function followSelection(options: {
     return host.querySelector(".de-field--scrubbing, [aria-haspopup][aria-expanded='true']") !== null
   }
 
+  let destroyed = false
   const check = (): void => {
     frame = 0
-    if (tracked.length === 0 || document.hidden || !options.showing() || held()) return
+    if (destroyed || tracked.length === 0 || document.hidden || !options.showing() || held()) return
     // A primary the app has unmounted has nothing true left to show, so the
     // panel keeps describing it as it was rather than as an empty box.
     if (!tracked[0].isConnected) return
@@ -135,8 +139,8 @@ export function followSelection(options: {
     if (next === shown) return
     const wait = painted + MIN_INTERVAL_MS - performance.now()
     if (wait > 0) {
-      window.clearTimeout(trailing)
-      trailing = window.setTimeout(soon, wait)
+      clearTimeout(trailing)
+      trailing = after(wait, soon) as unknown as number
       return
     }
     shown = next
@@ -145,7 +149,7 @@ export function followSelection(options: {
   }
 
   const soon = (): void => {
-    if (frame || tracked.length === 0 || !options.showing()) return
+    if (destroyed || frame || tracked.length === 0 || !options.showing()) return
     frame = requestAnimationFrame(check)
   }
 
@@ -153,39 +157,48 @@ export function followSelection(options: {
   const resized = typeof ResizeObserver === "function" ? new ResizeObserver(soon) : null
   const mutated = typeof MutationObserver === "function" ? new MutationObserver(soon) : null
 
-  const release = (): void => {
+  const releasePointer = (): void => {
     if (!pressed) return
     pressed = false
     soon()
   }
-  window.addEventListener("resize", soon)
-  withDezziListeners(() => {
-    window.addEventListener(
-      "pointerdown",
-      (event) => {
-        const target = event.target as Node | null
-        const inside = target !== null && host.contains(target)
-        // A press on the page closes the list, and pays what it held off.
-        if (menu && !inside) soon()
-        pressed = inside
-        menu = inside && target instanceof HTMLSelectElement ? target : null
-      },
-      true
-    )
-    window.addEventListener("pointerup", release, true)
-    window.addEventListener("pointercancel", release, true)
-  })
-  host.addEventListener("change", () => (menu = null), true)
-  host.addEventListener("focusout", () => {
+  const clearHold = (): void => {
+    pressed = false
     menu = null
     soon()
-  })
+  }
+  const onBlur = (): void => {
+    if (pressed || menu) clearHold()
+  }
+  const onPointerDown = (event: Event): void => {
+    const target = event.target as Node | null
+    const inside = target !== null && host.contains(target)
+    if (menu && !inside) soon()
+    pressed = inside
+    menu = inside && target instanceof HTMLSelectElement ? target : null
+  }
+  const onVisibility = (): void => {
+    if (!document.hidden) soon()
+  }
+  const stops: Array<() => void> = [
+    listen(window, "resize", soon),
+    listen(document, "visibilitychange", onVisibility),
+    ...withDezziListeners(() => [
+      listen(window, "pointerdown", onPointerDown, true),
+      listen(window, "pointerup", releasePointer, true),
+      listen(window, "pointercancel", releasePointer, true),
+      listen(window, "blur", onBlur),
+    ]),
+    listen(host, "change", clearHold, true),
+    listen(host, "focusout", clearHold),
+  ]
 
   const same = (next: readonly Element[]): boolean =>
     next.length === tracked.length && next.every((element, index) => element === tracked[index])
 
   return {
     track(elements) {
+      if (destroyed) return
       const next = elements.filter((element) => element.isConnected).slice(0, MAX_TRACKED)
       if (!same(next)) {
         resized?.disconnect()
@@ -195,11 +208,35 @@ export function followSelection(options: {
           mutated?.observe(element, { attributes: true, attributeFilter: ["style", "class"] })
         }
         tracked = next
-        window.clearInterval(poll)
-        poll = next.length ? window.setInterval(soon, POLL_MS) : 0
+        clearInterval(poll)
+        poll = 0
+        if (next.length) {
+          poll = unref(setInterval(soon, POLL_MS)) as unknown as number
+        } else {
+          if (frame) cancelAnimationFrame(frame)
+          frame = 0
+          clearTimeout(trailing)
+          trailing = 0
+        }
       }
       shown = describeGeometry(tracked)
     },
     wake: soon,
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      tracked = []
+      pressed = false
+      menu = null
+      resized?.disconnect()
+      mutated?.disconnect()
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      clearInterval(poll)
+      poll = 0
+      clearTimeout(trailing)
+      trailing = 0
+      for (const stop of stops) stop()
+    },
   }
 }

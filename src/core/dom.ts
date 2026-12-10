@@ -90,7 +90,82 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 /** True when the node belongs to our chrome, the host's dev GUI, or the vendor. */
 export function isChrome(node: EventTarget | null): boolean {
   if (!(node instanceof Element)) return false
-  return Boolean(node.closest(CHROME_SELECTOR))
+  try {
+    return Boolean(node.closest(CHROME_SELECTOR))
+  } catch {
+    // Invalid host `chrome.trustedSelector` must never crash hit-testing.
+    return Boolean(node.closest(EDITOR_ROOT_SELECTOR))
+  }
+}
+
+let idCounter = 0
+
+/** Returns an unused DOM id with `prefix`, skipping any collision in the document. */
+export function freeId(prefix: string): string {
+  let id: string
+  do {
+    idCounter += 1
+    id = `${prefix}-${idCounter}`
+  } while (typeof document !== "undefined" && document.getElementById(id) !== null)
+  return id
+}
+
+/** CSS identifier escape with fallback when `CSS.escape` is absent (older jsdom). */
+export function cssEscape(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value)
+  return value.replace(/([^\w-])/g, (ch) =>
+    /[\r\n\f]/.test(ch) ? `\\${ch.codePointAt(0)!.toString(16)} ` : `\\${ch}`
+  )
+}
+
+/** Unrefs a Node timer handle so background UI/poll timers never hold test loops open. */
+export function unref<T>(timer: T): T {
+  ;(timer as { unref?: () => void } | null)?.unref?.()
+  return timer
+}
+
+/** Schedules `fn` after `ms` with `.unref?.()` applied. */
+export function after(ms: number, fn: () => void): ReturnType<typeof setTimeout> {
+  return unref(setTimeout(fn, ms))
+}
+
+/** True for a non-null plain object (excluding arrays). */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** Attaches an event listener and returns its remover. */
+export function listen<E extends Event = Event>(
+  target: EventTarget,
+  type: string,
+  fn: (event: E) => void,
+  options?: boolean | AddEventListenerOptions
+): () => void {
+  target.addEventListener(type, fn as EventListener, options)
+  return () => target.removeEventListener(type, fn as EventListener, options)
+}
+
+/** Isolating pub/sub emitter: one throwing listener never blocks the rest. */
+export function createEmitter(label: string): {
+  on(listener: () => void): () => void
+  emit(): void
+} {
+  const listeners = new Set<() => void>()
+  return {
+    on(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    emit() {
+      for (const listener of [...listeners]) {
+        try {
+          listener()
+        } catch (error) {
+          console.warn(`[dezzi] ${label} listener failed`, error)
+        }
+      }
+    },
+  }
 }
 
 /**
@@ -247,20 +322,34 @@ export function saveInline(element: HTMLElement | SVGElement, properties: readon
   }
 }
 
+const transitionHolds = new WeakMap<Element, { count: number; restore: () => void }>()
+
 /**
  * Turns the element's transitions off, and returns the function that turns
  * them back on once the browser has computed whatever changed in between.
  *
- * A transition starts whenever a style recalc finds a value different from the
- * last one, so restoring `transition` in the same breath as the change it hid
- * animates the change after all. The flush is what makes the change the last
- * value the browser saw.
+ * Ref-counted per element so nested or out-of-order releases never leave
+ * `transition: none` pinned.
  */
 export function holdTransitions(element: HTMLElement | SVGElement): () => void {
-  const restore = saveInline(element, ["transition"])
-  element.style.setProperty("transition", "none")
+  let entry = transitionHolds.get(element)
+  if (!entry) {
+    const restore = saveInline(element, ["transition"])
+    element.style.setProperty("transition", "none")
+    entry = { count: 0, restore }
+    transitionHolds.set(element, entry)
+  }
+  entry.count += 1
+  let released = false
   return () => {
+    if (released) return
+    released = true
+    const current = transitionHolds.get(element)
+    if (!current) return
+    current.count -= 1
+    if (current.count > 0) return
+    transitionHolds.delete(element)
     void element.getBoundingClientRect()
-    restore()
+    current.restore()
   }
 }

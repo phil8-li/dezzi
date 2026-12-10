@@ -126,9 +126,11 @@ const CANVAS_VH_BOX = "--de-vh-box"
  * four are "one percent of the width the app has", which is the thing this file
  * is redefining, so all four are rewritten.
  */
-const WIDTH_UNIT = /(?<![\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:w|i))\b/gi
+// Capture-group boundary (matching RANGE_AFTER) rather than lookbehind, because
+// Safari 16.0–16.3 throws a parse-time SyntaxError on lookbehind regex literals.
+const WIDTH_UNIT = /(^|[^\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:w|i))\b/gi
 /** The same four for the height, `vb` being the block axis's name for `vh`. */
-const HEIGHT_UNIT = /(?<![\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:h|b))\b/gi
+const HEIGHT_UNIT = /(^|[^\w.-])(-?\d*\.?\d+)(?:[dsl]?v(?:h|b))\b/gi
 
 type Axis = "width" | "height"
 const UNITS: Record<Axis | "box", readonly [RegExp, string, string]> = {
@@ -141,8 +143,8 @@ const UNITS: Record<Axis | "box", readonly [RegExp, string, string]> = {
  * The parts of a value that are not lengths: a `url(...)` and a quoted
  * string. `hero-2vw.png` in a path or "Version 2vi" in `content` are text,
  * and rewriting them broke the image or changed the words while the editor
- * was mounted. The lookbehind on `WIDTH_UNIT` keeps `hero-2vw` out of a bare
- * identifier too, so its `-` is never read as a minus sign.
+ * was mounted. The leading boundary group on `WIDTH_UNIT` keeps `hero-2vw`
+ * out of a bare identifier too, so its `-` is never read as a minus sign.
  */
 const NOT_A_LENGTH = /url\([^)]*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gi
 
@@ -153,7 +155,7 @@ export function rewriteViewportUnits(value: string, axes: readonly (Axis | "box"
   const rewrite = (part: string) =>
     axes.reduce((text, axis) => {
       const [unit, name, fallback] = UNITS[axis]
-      return text.replace(unit, (_, size: string) => `calc(var(${name}, ${fallback}) * ${size})`)
+      return text.replace(unit, (_, lead: string, size: string) => `${lead}calc(var(${name}, ${fallback}) * ${size})`)
     }, part)
   for (const skip of value.matchAll(NOT_A_LENGTH)) {
     out += rewrite(value.slice(last, skip.index)) + skip[0]
@@ -536,27 +538,40 @@ export function installAppViewport(): AppViewport {
    * rule is the object with a stable identity for as long as the sheet is not
    * reparsed.
    */
-  const seen = new WeakSet<CSSRule>()
-  /*
-   * How many top-level rules each sheet had when it was last walked.
-   *
-   * A pass used to walk every rule of every sheet whenever any `<style>` or
-   * `<link>` appeared — 10ms on a host with a few thousand rules, after every
-   * hot update and every CSS-in-JS insert. An HMR update or a reparse is a NEW
-   * sheet object, and an `insertRule` changes the count, so only sheets that
-   * are new or have grown or shrunk are walked again. A sheet that holds an
-   * `@import` is never recorded: the imported sheet can load after the walk
-   * without its parent's count moving.
-   */
-  const walked = new WeakMap<CSSStyleSheet, number>()
-  /*
-   * The vertical half, kept apart: `tall` turns on the first time the top
-   * inset is above zero and stays on, and `walkedTall` counts the sheets that
-   * have had the vertical pass, as `walked` does for the rest.
-   */
+  let seen = new WeakSet<CSSRule>()
+  let ruleIds = new WeakMap<CSSRule, number>()
+  let nextRuleId = 0
+  const idOfRule = (rule: CSSRule): number => {
+    let id = ruleIds.get(rule)
+    if (id === undefined) {
+      nextRuleId += 1
+      id = nextRuleId
+      ruleIds.set(rule, id)
+    }
+    return id
+  }
+  /** Folds rule object identities across top-level and nested blocks so same-length swaps and nested inserts trigger rescan. */
+  const sheetVersion = (rules: CSSRuleList): string => {
+    let count = 0
+    let hash = 0
+    const fold = (list: CSSRuleList): void => {
+      for (let i = 0; i < list.length; i += 1) {
+        const rule = list[i]
+        count += 1
+        hash = ((hash * 31) ^ idOfRule(rule)) | 0
+        const nested = (rule as CSSGroupingRule).cssRules
+        if (nested && nested.length) fold(nested)
+      }
+    }
+    fold(rules)
+    return `${count}:${hash}`
+  }
+
+  let walked = new WeakMap<CSSStyleSheet, string>()
   let tall = false
   let tallFixed = false
-  let walkedTall = new WeakMap<CSSStyleSheet, number>()
+  let walkedTall = new WeakMap<CSSStyleSheet, string>()
+  let destroyed = false
   /*
    * A shorthand whose sides a `var()` hides, as its author wrote it. The
    * horizontal pass writes `left` and `right` out of an `inset` like that, and
@@ -821,6 +836,7 @@ export function installAppViewport(): AppViewport {
   }
 
   const rescan = (): void => {
+    if (destroyed) return
     dropDetached()
     if (!tall && appInsets().top > 0) {
       tall = true
@@ -829,25 +845,17 @@ export function installAppViewport(): AppViewport {
     for (const next of Array.from(document.styleSheets)) {
       const rules = appRules(next)
       if (!rules) continue
-      const across = walked.get(next) !== rules.length
-      const down = tall && walkedTall.get(next) !== rules.length
+      const version = sheetVersion(rules)
+      const across = walked.get(next) !== version
+      const down = tall && walkedTall.get(next) !== version
       if (!across && !down) continue
       sheet = next
       importing = false
-      /*
-       * One sheet at a time, so one refusal cannot cost the others.
-       *
-       * A pass that throws halfway leaves every stylesheet after it unscanned,
-       * and because the throw escapes a scheduled task there is nothing on
-       * screen to say so. Which declaration an engine might refuse is not
-       * knowable from here; that the rest of the document should still be
-       * scanned is.
-       */
       try {
         walk(rules, across, down)
         if (!importing) {
-          walked.set(next, rules.length)
-          if (tall) walkedTall.set(next, rules.length)
+          walked.set(next, version)
+          if (tall) walkedTall.set(next, version)
         }
       } catch {
         continue
@@ -856,53 +864,17 @@ export function installAppViewport(): AppViewport {
       // body (`currentColor`, em, rem), so its memo is stale from here.
       forgetNormalizedCssValues()
     }
-    // Unconditionally, not only when the inset has moved: a sheet that arrived
-    // since the last pass is holding its author's thresholds, and this is the
-    // pass that puts them on the canvas. `shiftQueries` skips a query that
-    // already says the right thing, so the queries already shifted cost a
-    // string comparison each.
     shiftQueries(inset())
   }
 
-  /*
-   * A stylesheet can turn up long after boot: a route's chunk, a lazily
-   * inserted `<style>`, an HMR update that rewrites the text of one already
-   * there. Two observers rather than one broad one — `characterData` over the
-   * whole document would wake this on every text node an app renders, and the
-   * text that matters is inside `<head>`.
-   *
-   * Our own nodes are skipped: the chrome rebuilds whole panels, and the board
-   * inserts its view-transition `<style>` on every open and close — a pass
-   * landing inside that transition's snapshot is the last thing it needs.
-   *
-   * The pass runs in the observer's own callback, not in a task queued from
-   * it. A task does not run before the next paint: the browser may render
-   * between the microtask that reported the mutation and any task after it,
-   * and it does. Tailwind's Play CDN regenerates its whole `<style>` each time
-   * the app renders a class it has not seen, and with the pass queued as a
-   * `setTimeout` the regenerated sheet painted first — the app's `w-screen`
-   * shell drew at the window's width inside the canvas for one to three
-   * frames, 21 times in 40s of a prototype's scripted playback, which looked
-   * like the prototype's own motion jittering. An observer callback is a
-   * microtask, and microtasks drain before rendering. Nothing is lost: the
-   * observer already batches a task's records into one callback, it runs in a
-   * background tab too, and a pass over sheets it has already walked costs a
-   * length comparison each.
-   */
-  const onMutation = (records: MutationRecord[]): void => {
+  const onMutation = (skipHead: boolean) => (records: MutationRecord[]): void => {
+    if (destroyed) return
     for (const record of records) {
+      if (skipHead && document.head?.contains(record.target)) continue
       if (record.type === "characterData") {
         if (!isOurNode(record.target.parentNode)) return rescan()
         continue
       }
-      /*
-       * The TARGET, not only the added nodes, and this is the case that gets
-       * missed. Filling an empty `<style>` — which is how Angular's runtime and
-       * every `textContent =` do it — is a childList mutation whose added node
-       * is a TEXT node, and a text node is neither of the two elements below.
-       * Caught until now only by accident, when the element itself happened to
-       * be inserted in the same batch.
-       */
       if (record.target instanceof HTMLStyleElement) {
         if (!isOurNode(record.target)) return rescan()
         continue
@@ -918,51 +890,32 @@ export function installAppViewport(): AppViewport {
       }
     }
   }
-  const headObserver = new MutationObserver(onMutation)
+  const headObserver = new MutationObserver(onMutation(false))
   headObserver.observe(document.head, { childList: true, subtree: true, characterData: true })
-  const bodyObserver = new MutationObserver(onMutation)
+  const bodyObserver = new MutationObserver(onMutation(true))
   bodyObserver.observe(document.documentElement, { childList: true, subtree: true })
 
-  /*
-   * A `<link>` has no rules to read until it has loaded, and its `load` does
-   * not bubble — capture on the window is what sees it. Without this a
-   * stylesheet added by the app would be scanned by the observer above at the
-   * exact moment it is still empty, and never again.
-   */
   const onLoad = (event: Event): void => {
+    if (destroyed) return
     if (event.target instanceof HTMLLinkElement) rescan()
   }
   window.addEventListener("load", onLoad, true)
 
-  /*
-   * At most one rewrite per frame. Each one invalidates every rule set in the
-   * document, and a panel drag on a high-rate pointer reports several insets a
-   * frame. The first in a frame still lands at once — a panel animating from
-   * its own frame callback reports once per frame and must not trail a frame
-   * behind its padding — and the rest collapse into one more rewrite in the
-   * next frame callback, which runs before that frame paints.
-   */
   let shiftFrame = 0
   let shiftLate = false
   const stopInsets = onInsetsChange(() => {
+    if (destroyed) return
     if (shiftFrame) {
       shiftLate = true
       return
     }
-    /*
-     * The first time the top inset is above zero, the vertical half has not
-     * been written yet: one rescan writes it and shifts every query.
-     */
     if (!tall && appInsets().top > 0) rescan()
     const delta = inset()
     if (!same(delta, shifted)) shiftQueries(delta)
     shiftFrame = requestAnimationFrame(() => {
       shiftFrame = 0
-      if (!shiftLate) return
+      if (destroyed || !shiftLate) return
       shiftLate = false
-      // The late report can be the one that raised the top inset (the panels
-      // and the stored rulers choice arrive in one boot); nothing else would
-      // write the vertical half until a stylesheet changed.
       if (!tall && appInsets().top > 0) rescan()
       const late = inset()
       if (!same(late, shifted)) shiftQueries(late)
@@ -974,6 +927,8 @@ export function installAppViewport(): AppViewport {
   return {
     rescan,
     destroy() {
+      if (destroyed) return
+      destroyed = true
       stopInsets()
       window.removeEventListener("load", onLoad, true)
       headObserver.disconnect()
@@ -989,9 +944,6 @@ export function installAppViewport(): AppViewport {
         }
       }
       queries.length = 0
-      // Last written wins, so unwinding in reverse restores the earliest value
-      // for a declaration this rewrote more than once. A companion this added
-      // has an empty `value`, and an empty `setProperty` removes it.
       for (const patch of declarations.reverse()) {
         try {
           patch.style.setProperty(patch.property, patch.value, patch.priority)
@@ -1003,25 +955,16 @@ export function installAppViewport(): AppViewport {
       shifted = { dx: 0, dy: 0 }
       tall = false
       tallFixed = false
+      seen = new WeakSet()
+      ruleIds = new WeakMap()
+      walked = new WeakMap()
       walkedTall = new WeakMap()
     },
   }
 }
 
-/**
- * The same condition, asked of the canvas instead of the window.
- *
- * Every length compared against `width` moves the same way and by the same
- * amount, whichever side of the comparison it is on and whichever operator
- * joins them: the app wants to know about `canvas`, the browser can only answer
- * about `window`, and `canvas = window - inset`. So `canvas ≤ 1024` is asked as
- * `window ≤ 1024 + inset`, and a range with a bound on each side shifts both.
- *
- * Exported for the tests, which pin the rewrite as a string rather than through
- * a CSSOM that jsdom would have to be talked into evaluating.
- */
 export function shiftCondition(condition: string, delta: number, dy = 0): string {
-  const shifted = shiftFeatures(condition, delta, [WIDTH_FEATURE, RANGE_AFTER, RANGE_BEFORE])
+  const shifted = delta ? shiftFeatures(condition, delta, [WIDTH_FEATURE, RANGE_AFTER, RANGE_BEFORE]) : condition
   // Heights only when the top is held, so a condition with no top inset is the author's.
   return dy ? shiftFeatures(shifted, dy, [HEIGHT_FEATURE, HEIGHT_RANGE_AFTER, HEIGHT_RANGE_BEFORE]) : shifted
 }

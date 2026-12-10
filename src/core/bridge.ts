@@ -8,6 +8,7 @@
  */
 
 import { isAngularHost, owningComponentName, resolveAngularSource } from "./angular"
+import { after } from "./dom"
 import { config } from "./config"
 import { withDezziListeners } from "./focus"
 import { notify, type ToastAction, type ToastKind, type ToastMessage } from "./toast"
@@ -36,7 +37,7 @@ export interface RewriteElementInfo {
  * but nothing in the editor writes source through it, and the launcher refuses
  * every write verb on the socket, so none of it is typed here.
  */
-export interface RewriteStore {
+interface RewriteStore {
   setActiveTool(tool: string): void
 }
 
@@ -167,17 +168,31 @@ export function whenBridgeReady(): Promise<RewriteBridge> {
 
   return new Promise((resolve, reject) => {
     const started = Date.now()
+    let frame = 0
+    let timer = 0
+    let done = false
+    const clear = () => {
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      clearTimeout(timer)
+      timer = 0
+    }
     const poll = () => {
+      if (done) return
+      clear()
       const bridge = window.__DEZZI_BRIDGE__
       if (bridge) {
+        done = true
         resolve(withEditorToast(withAngularElementInfo(bridge)))
         return
       }
       if (Date.now() - started > BRIDGE_TIMEOUT_MS) {
+        done = true
         reject(new Error("Dezzi bridge never installed"))
         return
       }
-      requestAnimationFrame(poll)
+      frame = requestAnimationFrame(poll)
+      timer = after(50, poll) as unknown as number
     }
     poll()
   })

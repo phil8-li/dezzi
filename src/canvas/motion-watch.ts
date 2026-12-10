@@ -31,6 +31,7 @@
  * keeps it awake for as long as it can still move a box.
  */
 
+import { listen } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 
 /** Properties whose animation cannot move a border box, so cannot move an outline. */
@@ -121,25 +122,21 @@ export function moving(tracked: readonly Element[]): boolean {
   return false
 }
 
-/** Who hears a WAAPI start: the one installed painter's watch, or nobody. */
-let onAnimate: ((element: Element) => void) | null = null
+/** Every installed painter watch listening for WAAPI starts. */
+const animateWatchers = new Set<(element: Element) => void>()
 
-/**
- * Wraps `Element.prototype.animate` once per page, as transparently as a
- * wrapper can be: the same `this`, arguments and return value, and anything
- * thrown is the browser's own. The notification runs after the animation
- * exists and cannot throw into the app's call.
- */
 function wrapAnimate(): void {
   const proto = Element.prototype as Element & { animate?: Element["animate"] }
   const animate = proto.animate
   if (!animate || (animate as { dezzi?: true }).dezzi) return
   const wrapped = function (this: Element, ...args: Parameters<Element["animate"]>): Animation {
     const animation = animate.apply(this, args)
-    try {
-      onAnimate?.(this)
-    } catch {
-      // A watch that failed must not fail the app's animation.
+    for (const listener of [...animateWatchers]) {
+      try {
+        listener(this)
+      } catch {
+        // A watch that failed must not fail the app's animation.
+      }
     }
     return animation
   }
@@ -152,31 +149,51 @@ interface MotionWatch {
   arm(): void
   /** Stop; the loop is running and sees movement for itself. */
   disarm(): void
+  /** Tear down all listeners and observers owned by this watch. */
+  destroy(): void
 }
 
-/**
- * `wake` requests the next frame; `wakeNow` paints at once and then requests
- * it. Both are called only while armed, so a running loop pays nothing here
- * beyond one flag test per event.
- */
+const allOurs = (nodes: NodeList): boolean => {
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (!ours(nodes[i])) return false
+  }
+  return true
+}
+
+const isChromeChildList = (record: MutationRecord): boolean =>
+  record.type === "childList" &&
+  (record.addedNodes.length > 0 || record.removedNodes.length > 0) &&
+  allOurs(record.addedNodes) &&
+  allOurs(record.removedNodes)
+
+const WINDOW_CAPTURE_EVENTS = [
+  "scroll",
+  "pointerdown",
+  "pointermove",
+  "pointerup",
+  "wheel",
+  "keydown",
+  "keyup",
+  "focusin",
+  "load",
+  "transitionrun",
+  "animationstart",
+] as const
+
 export function watchForMotion(wake: () => void, wakeNow: () => void): MotionWatch {
   let armed = false
+  let destroyed = false
   const onEvent = (event: Event): void => {
-    if (!armed) return
-    // A panel scrolling, the pointer over our own panels and our own fades move
-    // nothing in the app. Keys are not filtered: Alt held with
-    // focus in a panel still turns the measurement on.
+    if (!armed || destroyed) return
     if (ELSEWHERE.has(event.type) && ours(event.target as Node | null)) return
     armed = false
     observer.disconnect()
     wake()
   }
-  // Off `window` because the suites' DOM puts only a handful of globals on
-  // `globalThis`, and this one is not among them.
   const observer = new window.MutationObserver((records) => {
-    if (!armed) return
+    if (!armed || destroyed) return
     for (const record of records) {
-      if (ours(record.target) || cannotMove(record)) continue
+      if (ours(record.target) || cannotMove(record) || isChromeChildList(record)) continue
       armed = false
       observer.disconnect()
       wakeNow()
@@ -184,40 +201,29 @@ export function watchForMotion(wake: () => void, wakeNow: () => void): MotionWat
     }
   })
 
-  onAnimate = (element) => {
-    if (!armed || ours(element)) return
+  const onAnimate = (element: Element): void => {
+    if (!armed || destroyed || ours(element)) return
     armed = false
     observer.disconnect()
     wake()
   }
+  animateWatchers.add(onAnimate)
   wrapAnimate()
 
   const capture = { capture: true, passive: true }
-  withDezziListeners(() => {
-    for (const type of [
-      "scroll",
-      "pointerdown",
-      "pointermove",
-      "pointerup",
-      "wheel",
-      "keydown",
-      "keyup",
-      "focusin",
-      "load",
-      "transitionrun",
-      "animationstart",
-    ]) {
-      window.addEventListener(type, onEvent, capture)
-    }
-    window.addEventListener("resize", onEvent)
-    window.addEventListener("blur", onEvent)
-  })
-  document.addEventListener("visibilitychange", onEvent)
-  document.fonts?.addEventListener("loadingdone", onEvent)
+  const stops: Array<() => void> = [
+    ...withDezziListeners(() => [
+      ...WINDOW_CAPTURE_EVENTS.map((type) => listen(window, type, onEvent, capture)),
+      listen(window, "resize", onEvent),
+      listen(window, "blur", onEvent),
+    ]),
+    listen(document, "visibilitychange", onEvent),
+    ...(document.fonts ? [listen(document.fonts, "loadingdone", onEvent)] : []),
+  ]
 
   return {
     arm() {
-      if (armed) return
+      if (armed || destroyed) return
       armed = true
       observer.observe(document.documentElement, {
         subtree: true,
@@ -230,6 +236,14 @@ export function watchForMotion(wake: () => void, wakeNow: () => void): MotionWat
       if (!armed) return
       armed = false
       observer.disconnect()
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      armed = false
+      observer.disconnect()
+      animateWatchers.delete(onAnimate)
+      for (const stop of stops) stop()
     },
   }
 }

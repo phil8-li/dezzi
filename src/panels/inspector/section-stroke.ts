@@ -20,6 +20,7 @@
  * stroke do not depend on whether the element has a border.
  */
 
+import { parseColor } from "../../core/color-math"
 import { el, round } from "../../core/dom"
 import { revealGroup } from "../../core/leave"
 import { icon } from "../../core/icons"
@@ -54,22 +55,44 @@ const parked = parkedPaints<number[]>("stroke")
 const widthsOf = (style: CSSStyleDeclaration) =>
   SIDES.map((side) => Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) || 0)
 
-/** What a layer's stroke paints: its colour while a border shows, else nothing. */
-const paintOf = (style: CSSStyleDeclaration): string =>
-  Math.max(...widthsOf(style)) > 0 && style.borderTopStyle !== "none" ? style.borderTopColor : "none"
+/** First side that actually paints a border (`width > 0` and style neither `none` nor `hidden`). */
+function paintedSideOf(style: CSSStyleDeclaration): (typeof SIDES)[number] | null {
+  for (const side of SIDES) {
+    const sideStyle = style.getPropertyValue(`border-${side}-style`)
+    const sideWidth = Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) || 0
+    if (sideWidth > 0 && sideStyle && sideStyle !== "none" && sideStyle !== "hidden") return side
+  }
+  return null
+}
+
+/** What a layer's stroke paints: its colour while any border side shows, else parked or none. */
+const strokeStateOf = (style: CSSStyleDeclaration, entry: { key: string; element?: Element }): string => {
+  const side = paintedSideOf(style)
+  if (side) return style.getPropertyValue(`border-${side}-color`)
+  const stored = parked.get(entry)
+  // Include parked state (by colour, not per-side width) so parked + empty reads
+  // as Mixed while two parked layers of matching colour still show together.
+  return stored ? `parked:${style.borderTopColor}` : "none"
+}
 
 export const strokeSection: InspectorSection = (context) => {
   const { selection, computed, invalidate } = context
   const element = selection.element
-  const widths = widthsOf(computed)
-  const width = Math.max(...widths)
-  const style = computed.borderTopStyle
-  const visible = width > 0 && style !== "none"
   const layers = selectedOf(context)
+  // Auto-drop stale parked strokes when live borders return (e.g. via Cmd+Z).
+  for (const layer of layers) {
+    if (paintedSideOf(computedOf(context, layer)) !== null && parked.get(layer) !== undefined) {
+      parked.drop([layer])
+    }
+  }
+  const widths = widthsOf(computed)
+  const paintedSide = paintedSideOf(computed)
+  const visible = paintedSide !== null
+  const style = paintedSide ? computed.getPropertyValue(`border-${paintedSide}-style`) : computed.borderTopStyle
+  const borderColor = paintedSide ? computed.getPropertyValue(`border-${paintedSide}-color`) : computed.borderTopColor
   const stored = parked.get(selection)
-  // Layers that paint different strokes get Figma's hint and a `+` that gives
-  // them all one; matching strokes get the normal rows, written to all.
-  const mixed = isMulti(context) && sharedValue(context, paintOf) === null
+  // Layers that paint different strokes (including parked vs empty) read as Mixed.
+  const mixed = isMulti(context) && sharedValue(context, (s, entry) => strokeStateOf(s, entry)) === null
 
   const { commit: applyStyles, preview } = sectionWriters(context)
 
@@ -78,10 +101,11 @@ export const strokeSection: InspectorSection = (context) => {
     glyph: icon("Plus", tokens.icon.marker),
     onClick: () => {
       parked.drop(layers)
+      const initialColor = parseColor(borderColor) ? borderColor : (toHex(borderColor) ?? DEFAULT_STROKE)
       applyStyles(
         [
           { property: "border-width", value: "1px" },
-          { property: "border-color", value: toHex(computed.borderTopColor) ?? DEFAULT_STROKE },
+          { property: "border-color", value: initialColor },
           // Without Tailwind's preflight a border's style is `none`, and a width
           // alone paints nothing.
           // Replacing mixed strokes writes it always: another layer may have none.
@@ -105,11 +129,6 @@ export const strokeSection: InspectorSection = (context) => {
   if (mixed) return mixedPaintSection(context, "stroke", "Stroke", add)
 
   if (!visible && !stored) {
-    /*
-     * `hasBorder` also counts a `border*` utility, so an element whose border
-     * comes from a class this page has not resolved still offers the token
-     * that would name its colour.
-     */
     return emptyPaintSection(context, "stroke", "Stroke", add, [
       hasBorder(element, computed) ? tokenRow(context, "stroke-color", "Stroke color") : null,
       ...edges,
@@ -117,7 +136,7 @@ export const strokeSection: InspectorSection = (context) => {
   }
 
   const shown = visible ? widths : (stored as number[])
-  const color = computed.borderTopColor
+  const color = borderColor
   // The eye zeroes the widths and leaves the colour, so the binding reads the
   // live value whether the stroke is shown or not.
   const evidence = { computedValue: color }
@@ -177,7 +196,10 @@ export const strokeSection: InspectorSection = (context) => {
     : shown.every((value) => value === shown[0])
       ? shown[0]
       : null
-  const sharedStyle = sharedValue(context, (entry) => entry.borderTopStyle)
+  const sharedStyle = sharedValue(context, (entry) => {
+    const side = paintedSideOf(entry)
+    return side ? entry.getPropertyValue(`border-${side}-style`) : entry.borderTopStyle
+  })
   const sideValues = SIDES.map((_, at) =>
     isMulti(context) ? sharedValue(context, (entry) => round(widthsOf(entry)[at])) : shown[at]
   )

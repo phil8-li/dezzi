@@ -94,6 +94,8 @@ export function scrollerFor(content: HTMLElement): HTMLElement | null {
  * `offsetHeight` read are each a forced layout, landing in the middle of every
  * panel's boot paint for nothing.
  */
+const scrollHolds = new WeakMap<HTMLElement, { count: number; pinned: boolean; previousMinHeight: string }>()
+
 export function holdScroll(
   content: HTMLElement | null | undefined,
   scroller?: HTMLElement | null
@@ -104,33 +106,36 @@ export function holdScroll(
 
   const top = pane.scrollTop
   const left = pane.scrollLeft
-  /*
-   * `offsetHeight` rather than `getBoundingClientRect().height`: the pin is
-   * written straight back out as a pixel `min-height`, and the border-box
-   * integer is the value that round-trips. A fractional rect height would leave
-   * the panel a sub-pixel taller or shorter for the length of the rebuild,
-   * which is a sub-pixel the scroller could still clamp against.
-   */
-  // A pane at its origin has nothing to lose: a clamp cannot take it below
-  // zero, and scroll anchoring stands down at the origin, so the rebuild leaves
-  // it where it is with no pin. Skipping the pin skips its `offsetHeight` read
-  // and the release's `scrollTop` read, a forced layout each, on every repaint
-  // of a panel nobody has scrolled — which is most repaints.
   if (top === 0 && left === 0) return RELEASED
   const height = content.offsetHeight
-  const pinned = height > 0
-  const previousMinHeight = content.style.minHeight
-  if (pinned) content.style.minHeight = `${height}px`
+  let entry = scrollHolds.get(content)
+  if (!entry) {
+    const pinned = height > 0
+    entry = { count: 0, pinned, previousMinHeight: content.style.minHeight }
+    if (pinned) content.style.minHeight = `${height}px`
+    scrollHolds.set(content, entry)
+  } else if (!entry.pinned && height > 0) {
+    entry.pinned = true
+    content.style.minHeight = `${height}px`
+  }
+  entry.count += 1
 
   let done = false
   return {
     release() {
       if (done) return
       done = true
-      // The pin comes off FIRST, so the restore below is measured against the
-      // rebuilt panel's real height and clamps to it rather than to the height
-      // of the panel that was there before.
-      if (pinned) content.style.minHeight = previousMinHeight
+      const current = scrollHolds.get(content)
+      if (current) {
+        current.count -= 1
+        if (current.count <= 0) {
+          scrollHolds.delete(content)
+          // The pin comes off FIRST, so the restore below is measured against the
+          // rebuilt panel's real height and clamps to it rather than to the height
+          // of the panel that was there before.
+          if (current.pinned) content.style.minHeight = current.previousMinHeight
+        }
+      }
       if (pane.scrollTop !== top) pane.scrollTop = top
       if (pane.scrollLeft !== left) pane.scrollLeft = left
     },

@@ -9,12 +9,12 @@
  * double the layout reads every frame costs.
  */
 
-import { el, isCanvasElement } from "../core/dom"
+import { after, el, isCanvasElement, listen } from "../core/dom"
 import { prefersReducedMotion } from "../core/motion"
 import { boxOf, formatDistance, measureSpacing, type Box, type Measurement } from "./measure"
 import { moving, watchForMotion } from "./motion-watch"
-import { installModifiers, isAltDown } from "./modifiers"
-import { editorStandDownChanged, selectionOwnsInput } from "../core/store"
+import { installModifiers, isAltDown, onModifiersChange } from "./modifiers"
+import { editorStandDownChanged, isLocked, selectionOwnsInput } from "../core/store"
 import { tokens } from "../core/tokens"
 import type { EditorContext } from "../core/context"
 
@@ -176,110 +176,61 @@ let wakePainter: (() => void) | null = null
 
 /** The class `css/canvas.ts` pins to zero opacity for the length of a dip. */
 const DIP_CLASS = "de-outline--dip"
-/** Read off the token rather than restated, the way `core/leave.ts` does it. */
-const DIP_MS = Number.parseFloat(tokens.duration.exit)
-let dipTimer = 0
-/** While true the painter leaves the hover outline where it is. See below. */
-let dipHeld = false
 
-/**
- * Let the hover outline MOVE while nobody can see it move.
- *
- * A modifier held or released with the pointer completely stationary changes
- * which element a click would land on, so the outline has to re-answer — and
- * with no pointer travel to carry the change, the box teleports from the
- * shallow element to the deep one between two frames, which reads as a glitch
- * rather than as an answer to the key.
- *
- * A fade rather than a crossfade between two nodes, and that is forced rather
- * than chosen: this file rewrites `transform`, `width` and `height` on every
- * overlay node EVERY animation frame, so the outline's GEOMETRY can never be
- * transitioned — an overlay that eased into place would trail the element it
- * outlines by the length of the ease, for the whole of every drag. `opacity` is
- * the one property the frame loop never writes, so it is the only one there is
- * to spend on this.
- *
- * WHAT IS DEFERRED IS THE PAINT, NOT THE STATE. The store's `hovered` still
- * changes on the key, synchronously, because it is the answer to "what would a
- * click take" and every other reader of it — the layers tree, the click path
- * itself — is entitled to that answer now. Only this one node holds still,
- * which is why the hold is a flag the painter reads rather than a delay in
- * front of `setHovered`: the outline is allowed to lag the truth for exactly as
- * long as it is invisible, and not one frame longer.
- */
+const DIP_MS = (() => {
+  const raw = tokens.duration.exit.trim()
+  const v = Number.parseFloat(raw)
+  return Number.isFinite(v) ? (raw.endsWith("ms") ? v : raw.endsWith("s") ? v * 1000 : v) : 0
+})()
+
+type DipState =
+  | { kind: "idle" }
+  | { kind: "hiding"; timer: ReturnType<typeof setTimeout> }
+  | { kind: "revealing"; raf: number }
+
+let dipState: DipState = { kind: "idle" }
+const isDipHeld = (): boolean => dipState.kind === "hiding"
+
 export function dipHoverOutline(): void {
   const node = hoverOutlineNode
-  /*
-   * Nothing to hide behind, in either case, so the move just happens. An
-   * outline that is not on screen fades in from `@starting-style` when the
-   * painter shows it; and a reader who asked for reduced motion has no fade at
-   * all, because the blanket in `css/base.ts` clamps this node's transitions to
-   * 0.01ms — dipping there would punch a hole in the overlay for the length of
-   * the timer and buy nothing for it.
-   */
   if (!node || node.style.display === "none" || prefersReducedMotion()) return
-  if (dipTimer) window.clearTimeout(dipTimer)
+  if (dipState.kind === "hiding") clearTimeout(dipState.timer)
+  else if (dipState.kind === "revealing") cancelAnimationFrame(dipState.raf)
   node.classList.add(DIP_CLASS)
-  dipHeld = true
-  dipTimer = window.setTimeout(() => {
-    dipTimer = 0
-    dipHeld = false
-    wakePainter?.()
-    /*
-     * The hold is dropped here and the class one frame later, in that order.
-     * The frame loop's own callback is queued ahead of this one — it requeues
-     * itself at the end of every draw, and the wake above queues it when the
-     * loop was resting — so it places the new geometry first and this clears the dip second, both
-     * inside one style recalculation. Clearing the class first would fade the
-     * outline back in around the box it is about to leave, which is the
-     * teleport again with an extra step in front of it.
-     *
-     * Guarded, because a second modifier press landing inside that one frame
-     * starts a fresh dip — and this callback, queued by the dip before it,
-     * would otherwise clear the class while the painter is still holding the
-     * outline still, showing the frozen box it exists to hide.
-     */
-    requestAnimationFrame(() => {
-      if (!dipTimer) node.classList.remove(DIP_CLASS)
+  const timer = after(DIP_MS, () => {
+    if (dipState.kind !== "hiding" || dipState.timer !== timer) return
+    const raf = requestAnimationFrame(() => {
+      if (dipState.kind === "revealing" && dipState.raf === raf) {
+        dipState = { kind: "idle" }
+        node.classList.remove(DIP_CLASS)
+      }
     })
-  }, DIP_MS)
+    dipState = { kind: "revealing", raf }
+    wakePainter?.()
+  })
+  dipState = { kind: "hiding", timer }
 }
 
-/**
- * End a dip now, wherever it had got to.
- *
- * For the pointer, which outranks the keyboard on this question: a move is a
- * fresh answer to "what is under the pointer", it carries its own change, and
- * the travel is the transition. Leaving the dip running would hold the outline
- * frozen and invisible while the pointer was visibly somewhere else.
- */
 export function releaseHoverDip(): void {
-  if (!dipTimer) return
-  window.clearTimeout(dipTimer)
-  dipTimer = 0
-  dipHeld = false
+  if (dipState.kind === "idle") return
+  if (dipState.kind === "hiding") clearTimeout(dipState.timer)
+  else cancelAnimationFrame(dipState.raf)
+  dipState = { kind: "idle" }
   hoverOutlineNode?.classList.remove(DIP_CLASS)
 }
 
-/**
- * What Alt measures the selection against, or null when there is nothing to
- * measure. Figma's rule: the hovered layer, and when the pointer is over the
- * selection itself, the layer that holds it — the distance a designer is
- * usually checking there is the inset inside the parent.
- */
 function measureTarget(selected: readonly Element[], hovered: Element | null): Element | null {
   if (!hovered || !hovered.isConnected) return null
   if (!selected.includes(hovered)) return hovered
-  for (let node = selected[0]?.parentElement ?? null; node; node = node.parentElement) {
-    // Widened to a plain boolean: the guard's false branch would narrow an
-    // Element to `never` and take the loop's step with it.
+  const origin = hovered.isConnected ? hovered : selected.find((el) => el.isConnected) ?? null
+  for (let node = origin?.parentElement ?? null; node; node = node.parentElement) {
     const canvas: boolean = isCanvasElement(node)
     if (canvas) return node
   }
   return null
 }
 
-export function installSelectionFrame(context: EditorContext): void {
+export function installSelectionFrame(context: EditorContext): () => void {
   // Alt's measurement readout reads the shared tracker; first installer wins.
   installModifiers()
   const layer = context.slots.overlay
@@ -434,16 +385,13 @@ export function installSelectionFrame(context: EditorContext): void {
     // already holds. The loop runs a few such passes before it
     // rests, after every selection and every drag, and each would re-parse a
     // couple of dozen identical style strings.
+    const dipHeld = isDipHeld()
     const inputs = `${state.tool} ${dipHeld}`
     if (!moved && inputs === drawnWith) return false
     drawnWith = inputs
 
     if (hoverRect) {
       setShown(hoverOutline, true)
-      // Frozen rather than tracked for the length of a dip, which is the whole
-      // mechanism: `hovered` has already moved to the element the modifier
-      // picked, and this node is at zero opacity, so holding its last box is
-      // how the jump between the two ends up happening off screen.
       if (!dipHeld) {
         placeNode(hoverOutline, hoverRect.left, hoverRect.top, hoverRect.width, hoverRect.height)
       }
@@ -496,11 +444,10 @@ export function installSelectionFrame(context: EditorContext): void {
     const width = right - left
     const height = bottom - top
     setShown(boundsOutline, true)
-    boundsOutline.style.borderStyle = "solid"
     placeNode(boundsOutline, left, top, width, height)
     publishBounds({ left, top, right, bottom })
 
-    const showHandles = count === 1 && state.tool === "move"
+    const showHandles = count === 1 && state.tool === "move" && !isLocked(state.selection[0].element)
     /*
      * AN AXIS TOO SHORT TO CARRY THREE TARGETS, AND THEN TOO SHORT TO CARRY TWO.
      *
@@ -548,106 +495,80 @@ export function installSelectionFrame(context: EditorContext): void {
     return moved
   }
 
-  let frame = 0
-  let destroyed = false
-  /** Consecutive frames in which no box moved, and the safety poll a rest runs. */
-  let stillFrames = 0
-  let restTimer = 0
-  // A handful of frames, not half a second: `watch` wakes the loop on the frame
-  // anything starts to move, and `moving` holds it awake through an animation
-  // in its delay, so the still frames only have to cover a change that lands
-  // a frame or two after the one that woke the loop. Half a second of them was
-  // thirty layout reads and compositor commits after every click and every
-  // hover change, for boxes that had stopped.
+  type LoopState =
+    | { kind: "stopped" }
+    | { kind: "running"; frame: number; still: number }
+    | { kind: "resting"; timer: ReturnType<typeof setTimeout> }
+    | { kind: "destroyed" }
+
+  let loop: LoopState = { kind: "stopped" }
   const STILL_FRAMES = 6
   const REST_POLL_MS = 250
 
-  /** What the loop follows. With none of it, it stops outright. */
+  /** What the loop follows. Detached nodes are excluded so rest polling stops cleanly. */
   const tracked = (): Element[] => {
     const state = context.getState()
     const elements: Element[] = state.selection.map((entry) => entry.element)
     if (state.hovered) elements.push(state.hovered)
-    return elements.concat(highlighted)
+    return elements.concat(highlighted).filter((element) => element.isConnected)
   }
 
-  const schedule = () => {
-    if (destroyed || frame !== 0) return
-    if (restTimer) {
-      clearTimeout(restTimer)
-      restTimer = 0
-    }
+  const schedule = (still = 0) => {
+    if (loop.kind === "destroyed" || loop.kind === "running") return
+    if (loop.kind === "resting") clearTimeout(loop.timer)
     watch.disarm()
-    frame = requestAnimationFrame(draw)
+    loop = { kind: "running", frame: requestAnimationFrame(draw), still }
   }
   /** Something may have moved: back to a frame per frame, from the next one. */
   const wake = () => {
-    stillFrames = 0
-    schedule()
+    if (loop.kind === "running") {
+      loop.still = 0
+      return
+    }
+    schedule(0)
   }
-  /** A same-task paint is queued (see `paintSoon`). */
+  const alive = (): boolean => {
+    if (loop.kind === "destroyed") return false
+    if (layer.isConnected) return true
+    teardown()
+    return false
+  }
   let paintQueued = false
-  /** The same, painting at once first — for a change the next frame would draw a frame late. */
   const wakeNow = () => {
-    if (destroyed || !layer.isConnected) return
-    // A paint already queued for this task (`paintSoon`) draws later in the
-    // same task, after whatever else the task writes; painting here as well
-    // only bought a second forced layout between the two.
+    if (!alive()) return
     if (!paintQueued) paintSelection()
     wake()
   }
   const watch = watchForMotion(wake, wakeNow)
   wakePainter = wake
 
-  /*
-   * Per frame while anything moves; at rest once every box has held still for
-   * a few frames, until `watch` sees something that can move one.
-   *
-   * A rest still polls four times a second, with a paint that writes nothing
-   * unless a box did move, for whatever moves an element with no mutation, no
-   * event and no new animation — a paused animation resumed from a timer, a
-   * layout change no listener reaches. It is the backstop, not the mechanism:
-   * everything `watch` lists is followed from the frame it starts.
-   */
   const rest = () => {
+    if (loop.kind === "destroyed") return
+    if (loop.kind === "resting") clearTimeout(loop.timer)
     watch.arm()
-    restTimer = setTimeout(() => {
-      restTimer = 0
-      if (destroyed) return
+    const timer = after(REST_POLL_MS, () => {
+      if (loop.kind !== "resting" || loop.timer !== timer) return
+      loop = { kind: "stopped" }
+      if (!alive()) return
       if (paintSelection() || moving(tracked())) wake()
-      else rest()
-    }, REST_POLL_MS) as unknown as number
+      else if (tracked().length > 0 && selectionOwnsInput()) rest()
+    })
+    loop = { kind: "resting", timer }
   }
 
   const draw = () => {
-    frame = 0
-    if (!layer.isConnected) {
-      destroyed = true
-      unsubscribe()
-      return
-    }
-    stillFrames = paintSelection() ? 0 : stillFrames + 1
-    // Selected or hovered app content may move under Motion, so track it. Once
-    // both are empty, stop entirely until the store wakes the painter again.
-    // Standing down stops it too — either reason: a selection survives the mode
-    // switch so the user gets it back on the way out, but tracking geometry
-    // nobody is drawing would cost a layout read per frame for a blank overlay.
+    if (loop.kind !== "running") return
+    const prevStill = loop.still
+    loop = { kind: "stopped" }
+    if (!alive()) return
+    const still = paintSelection() ? 0 : prevStill + 1
     if (!selectionOwnsInput()) return
     const elements = tracked()
     if (elements.length === 0) return
-    if (stillFrames < STILL_FRAMES || moving(elements)) schedule()
+    if (still < STILL_FRAMES || moving(elements)) schedule(still)
     else rest()
   }
 
-  /*
-   * A new selection, a tool switch or a stand-down is drawn in the task that
-   * made it, not in the next frame: a Tab walking the selection, a click
-   * selecting and Cmd+. hiding the chrome were each a frame of outline behind
-   * the rest of the editor. A microtask rather than a call, so the paint
-   * measures once, after every other subscriber and the rest of the handler
-   * have written what they are going to write in this task. Hover stays on the
-   * frame: a pointer reports several moves a frame, and the frame is where they
-   * collapse into one read.
-   */
   const paintSoon = () => {
     if (paintQueued) return
     paintQueued = true
@@ -657,21 +578,6 @@ export function installSelectionFrame(context: EditorContext): void {
     })
   }
 
-  const unsubscribe = context.subscribe((next, previous) => {
-    if (next.selection !== previous.selection) highlighted = []
-    // The gate as well as the data: leaving Notes or closing the board changes
-    // only the gate, and a painter that missed it stayed dark — outline and
-    // handles gone — until the pointer next crossed the app.
-    if (
-      next.selection !== previous.selection ||
-      next.tool !== previous.tool ||
-      editorStandDownChanged(next, previous)
-    ) {
-      paintSoon()
-    } else if (next.hovered !== previous.hovered) {
-      wake()
-    }
-  })
   const onHighlight = (event: Event) => {
     const detail = (event as CustomEvent<{ elements?: Element[] }>).detail
     highlighted = Array.isArray(detail?.elements)
@@ -679,14 +585,38 @@ export function installSelectionFrame(context: EditorContext): void {
       : []
     wake()
   }
-  window.addEventListener("dezzi:highlight-elements", onHighlight)
+
+  const teardown = (): void => {
+    if (loop.kind === "destroyed") return
+    if (loop.kind === "running") cancelAnimationFrame(loop.frame)
+    else if (loop.kind === "resting") clearTimeout(loop.timer)
+    loop = { kind: "destroyed" }
+    releaseHoverDip()
+    if (wakePainter === wake) wakePainter = null
+    if (hoverOutlineNode === hoverOutline) hoverOutlineNode = null
+    for (const stop of stops) stop()
+    watch.destroy()
+    publishBounds(null)
+  }
+
+  const stops = [
+    context.subscribe((next, previous) => {
+      if (next.selection !== previous.selection) highlighted = []
+      if (
+        next.selection !== previous.selection ||
+        next.tool !== previous.tool ||
+        next.locked !== previous.locked ||
+        editorStandDownChanged(next, previous)
+      ) {
+        paintSoon()
+      } else if (next.hovered !== previous.hovered) {
+        wake()
+      }
+    }),
+    onModifiersChange(wake),
+    listen(window, "dezzi:highlight-elements", onHighlight),
+    listen(window, "beforeunload", teardown),
+  ]
   schedule()
-  window.addEventListener("beforeunload", () => {
-    destroyed = true
-    unsubscribe()
-    watch.disarm()
-    window.removeEventListener("dezzi:highlight-elements", onHighlight)
-    if (frame) cancelAnimationFrame(frame)
-    if (restTimer) clearTimeout(restTimer)
-  })
+  return teardown
 }

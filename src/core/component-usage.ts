@@ -35,17 +35,16 @@ interface UsageAnswer {
   refused: string
 }
 
-/**
- * Three states, and the third is the one that matters.
- *
- * `null` means "not asked yet, or asked and the answer never came". A caller
- * must draw nothing for it — an absent warning reads as "this is not shared",
- * and saying that about a component nobody counted would be the same silence
- * this module exists to end, wearing a confident face.
- */
-const answers = new Map<string, UsageAnswer | null>()
-const inFlight = new Set<string>()
+const FAILURE_COOLDOWN_MS = 10_000
+
+type UsageEntry =
+  | { kind: "loading"; gen: number }
+  | { kind: "ready"; value: UsageAnswer }
+  | { kind: "failed"; at: number }
+
+const entries = new Map<string, UsageEntry>()
 const listeners = new Set<() => void>()
+let generation = 0
 
 function announce(): void {
   for (const listener of listeners) listener()
@@ -66,8 +65,11 @@ export function onComponentUsageChange(listener: () => void): () => void {
  */
 export function componentUsage(name: string): UsageAnswer | null {
   if (!name) return null
-  if (answers.has(name)) return answers.get(name) ?? null
-  if (!inFlight.has(name)) void request(name)
+  const entry = entries.get(name)
+  if (entry?.kind === "ready") return entry.value
+  if (entry?.kind === "loading") return null
+  if (entry?.kind === "failed" && Date.now() - entry.at < FAILURE_COOLDOWN_MS) return null
+  void request(name)
   return null
 }
 
@@ -79,29 +81,32 @@ export function componentUsage(name: string): UsageAnswer | null {
  * edit it shows, so by the time a designer sends, the answer is usually in.
  */
 export function knownComponentUsage(name: string): UsageAnswer | null {
-  return (name && answers.get(name)) || null
+  const entry = name ? entries.get(name) : undefined
+  return entry?.kind === "ready" ? entry.value : null
 }
 
 async function request(name: string): Promise<void> {
-  inFlight.add(name)
+  const gen = generation
+  entries.set(name, { kind: "loading", gen })
   try {
     const response = await fetch(
       `${config.apiBase}/component/usage?name=${encodeURIComponent(name)}`
     )
+    if (gen !== generation) return
     if (!response.ok) {
-      // Remembered as "asked, no answer" rather than retried. A route that
-      // refused once will refuse the same way on the next repaint, and a panel
-      // that re-asks on every paint turns one failure into a request storm.
-      answers.set(name, null)
+      // Bounded failure cooldown so a panel repaint does not storm a failing
+      // route while still recovering after the server comes back.
+      entries.set(name, { kind: "failed", at: Date.now() })
       return
     }
     const body = (await response.json()) as UsageAnswer
-    answers.set(name, body)
+    if (gen !== generation) return
+    entries.set(name, { kind: "ready", value: body })
   } catch {
-    answers.set(name, null)
+    if (gen !== generation) return
+    entries.set(name, { kind: "failed", at: Date.now() })
   } finally {
-    inFlight.delete(name)
-    announce()
+    if (gen === generation) announce()
   }
 }
 
@@ -144,6 +149,6 @@ export function sharedComponentPlaces(name: string): string {
 
 /** Test seam: the cache outlives a panel, so a suite has to be able to clear it. */
 export function resetComponentUsageForTest(): void {
-  answers.clear()
-  inFlight.clear()
+  generation += 1
+  entries.clear()
 }

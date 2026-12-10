@@ -24,8 +24,8 @@
  * error in the page.
  */
 
-import { CHROME_ATTR } from "../core/dom"
-import type { RouteInfo } from "./pages"
+import { rootFibers } from "../core/react-owner"
+import { DYNAMIC_SEGMENT, type RouteInfo } from "./pages"
 
 /** Guards on a hand-written tree, not product limits. */
 const MAX_FIBERS = 20000
@@ -93,8 +93,8 @@ const isRedirect = (element: unknown): boolean =>
   isElement(element) && /^Navigate$|Redirect/.test(typeName(element.type))
 
 /** `<Route>` elements, if `children` is what a `<Routes>` holds: one type, and some `path` or `index`. */
-function routeChildren(children: unknown): ElementLike[] | null {
-  const elements = flatten(children)
+function routeChildren(children: unknown, budget: { left: number }): ElementLike[] | null {
+  const elements = flatten(children, [], budget)
   if (!elements.length) return null
   const type = elements[0].type
   if (typeof type !== "function") return null
@@ -141,18 +141,13 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
   const add = (path: string) => {
     if (seen.has(path) || out.length >= MAX_ROUTES) return
     seen.add(path)
-    out.push({ path, dynamic: path.split("/").some((segment) => /^[:*]/.test(segment) || segment.endsWith("?")) })
+    out.push({ path, dynamic: path.split("/").some((segment) => DYNAMIC_SEGMENT.test(segment)) })
   }
-  /*
-   * URLs some route redirects. Another route can claim the same URL — a nested
-   * table's home under `/app/*` beside a `/app` that redirects — and React
-   * Router ranks the plain `/app` above the splat, so the redirect is what
-   * that URL shows. It is not a page, whichever route named it.
-   */
   const redirects = new Set<string>()
 
   const elementBudget = { left: MAX_ELEMENTS }
   const visitedElements = new Set<unknown>()
+  const visitedRouteObjects = new Set<object>()
   let routesType: unknown = null
 
   /** The `<Route>` elements of one `<Routes>`, whose paths are relative to `base`. */
@@ -166,23 +161,14 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
       if (typeof props.path === "string" || props.index === true) {
         const url = joinPath(basename, full)
         if (isRedirect(props.element)) redirects.add(url)
-        // `app/*` holding a table is where that table mounts, not a page: the
-        // table's own routes say what `/app` shows.
         else if (!(String(props.path).endsWith("*") && findRoutesIn(props.element, full, basename, false))) add(url)
       }
-      const nested = routeChildren(props.children)
+      const nested = routeChildren(props.children, elementBudget)
       if (nested) readRouteElements(nested, base, local, basename)
-      // A `<Routes>` inside the element is a descendant table: its paths, even
-      // the absolute ones, are relative to where this route matched.
       findRoutesIn(props.element, full, basename)
     }
   }
 
-  /**
-   * Every `<Routes>` in an element tree that has not rendered, e.g.
-   * `element={AppRoutes()}`, read — or with `read` off, only looked for.
-   * Reports whether there was one.
-   */
   const findRoutesIn = (value: unknown, base: string, basename: string, read = true): boolean => {
     let found = false
     const pending: unknown[] = [value]
@@ -196,7 +182,7 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
       if (!isElement(next) || visited.has(next)) continue
       visited.add(next)
       elementBudget.left -= 1
-      const routes = typeof next.type === "function" ? routeChildren(next.props.children) : null
+      const routes = typeof next.type === "function" ? routeChildren(next.props.children, elementBudget) : null
       if (routes && (routesType === null ? isRoutesType(next.type, routes) : next.type === routesType)) {
         found = true
         if (!read) return true
@@ -212,9 +198,12 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
   }
 
   const readRouteObjects = (routes: unknown, parent: string, basename: string) => {
-    if (!Array.isArray(routes)) return
+    if (!Array.isArray(routes) || visitedRouteObjects.has(routes)) return
+    visitedRouteObjects.add(routes)
     for (const route of routes as RouteObjectLike[]) {
-      if (typeof route !== "object" || route === null || elementBudget.left-- <= 0) continue
+      if (elementBudget.left-- <= 0) return
+      if (typeof route !== "object" || route === null || visitedRouteObjects.has(route)) continue
+      visitedRouteObjects.add(route)
       const local = route.index === true ? parent : localPath(parent, route.path)
       if (local === null) continue
       if (typeof route.path === "string" || route.index === true) {
@@ -245,7 +234,7 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
   }
 
   try {
-    for (const root of rootFibers(doc)) {
+    for (const root of rootFibers<FiberLike>(doc)) {
       const pending: FiberLike[] = [root]
       let fibers = 0
       while (pending.length && fibers++ < MAX_FIBERS) {
@@ -260,7 +249,7 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
           continue
         }
         if (typeof fiber.type !== "function" || (routesType !== null && fiber.type !== routesType)) continue
-        const routes = routeChildren(props.children)
+        const routes = routeChildren(props.children, elementBudget)
         if (!routes || (routesType === null && !isRoutesType(fiber.type, routes))) continue
         routesType ??= fiber.type
         const { base, basename } = contextOf(fiber)
@@ -271,37 +260,4 @@ export function readAppRoutes(doc: Document = document): RouteInfo[] {
     console.warn("[dezzi]", error)
   }
   return out.filter((route) => !redirects.has(route.path))
-}
-
-/**
- * The app's React roots: `createRoot` containers and legacy `render` ones.
- * Looked for near the top of <body>, where apps mount, and never inside the
- * editor's own chrome.
- */
-function rootFibers(doc: Document): FiberLike[] {
-  const body = doc.body
-  if (!body) return []
-  const candidates: Element[] = [body]
-  for (const child of Array.from(body.children)) {
-    candidates.push(child)
-    for (const grandchild of Array.from(child.children)) candidates.push(grandchild)
-  }
-  const roots: FiberLike[] = []
-  for (const element of candidates) {
-    if (element.closest(`[${CHROME_ATTR}]`)) continue
-    const record = element as unknown as Record<string, unknown>
-    for (const key of Object.keys(record)) {
-      let fiber: FiberLike | undefined
-      if (key.startsWith("__reactContainer$")) fiber = record[key] as FiberLike
-      else if (key === "_reactRootContainer") {
-        fiber = (record[key] as { _internalRoot?: { current?: FiberLike } } | undefined)?._internalRoot?.current
-      }
-      if (!fiber) continue
-      // The container keeps the host root it was created with, which after a
-      // commit may be the stale alternate; the root node knows the live one.
-      const live = (fiber.stateNode as { current?: FiberLike } | null)?.current
-      roots.push(live ?? fiber)
-    }
-  }
-  return roots
 }

@@ -38,7 +38,9 @@ export interface EditorSlots {
  * cannot be written by accident. Suites that need a raw write import the
  * store's own `setState`.
  */
-type LaneStatePatch = Partial<Omit<EditorState, "interactive" | "annotating" | "chromeHidden">>
+type LaneStatePatch = Partial<
+  Omit<EditorState, "interactive" | "annotating" | "chromeHidden" | "spaceHold" | "sourceRevision">
+>
 
 export interface EditorContext {
   bridge: RewriteBridge
@@ -134,10 +136,14 @@ export function createContext(bridge: RewriteBridge, slots: EditorSlots): Editor
       .then((source) => {
         if (!source) return
         const state = getState()
-        const entry = state.selection.find((candidate) => candidate.element === element)
+        const index = state.selection.findIndex((candidate) => candidate.element === element)
+        const entry = index === -1 ? undefined : state.selection[index]
         // Gone, or already answered by a later selection: leave it alone.
         if (!entry || entry.source) return
-        entry.source = source
+        // Replace the entry slot with a fresh Selection object so subscribers
+        // retaining an earlier `Selection` reference never see it mutated in
+        // place, while keeping the `selection` array identity intact.
+        state.selection[index] = { ...entry, source }
         setState({ sourceRevision: state.sourceRevision + 1 })
       })
       .catch(() => null)
@@ -225,9 +231,14 @@ export function createContext(bridge: RewriteBridge, slots: EditorSlots): Editor
      * would run twice for one user action.
      */
     chooseMode(mode) {
-      setMode(mode)
       const tab = mode === "annotating" ? "annotations" : mode === "inspecting" ? "design" : null
-      if (tab) setState({ inspectorOpen: true, inspectorTab: tab })
+      setState({
+        spaceHold: null,
+        interactive: mode === "interactive",
+        annotating: mode === "annotating",
+        ...(mode === "inspecting" ? {} : { hovered: null, spacingPeek: null }),
+        ...(tab ? { inspectorOpen: true, inspectorTab: tab } : {}),
+      })
     },
 
     setChromeHidden,

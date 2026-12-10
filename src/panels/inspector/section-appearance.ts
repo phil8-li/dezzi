@@ -68,7 +68,7 @@ function cornerGlyph(turn: number): HTMLElement {
 export const appearanceSection: InspectorSection = (context) => {
   // The token helpers take the whole context; a partial rebuilt from these
   // four fields would go stale the day one of them reads another.
-  const { computed, invalidate } = context
+  const { invalidate } = context
   const writers = sectionWriters(context)
   const apply = (property: string, value: string) => writers.apply([{ property, value }], `Set ${property}`)
   const preview = (property: string, value: string) => writers.preview([{ property, value }])
@@ -80,7 +80,8 @@ export const appearanceSection: InspectorSection = (context) => {
    * `display: none` would take the box away: nothing left to outline, measure
    * or pick on the canvas, and the layout around it jumps.
    */
-  const hidden = computed.visibility === "hidden"
+  const sharedHidden = sharedValue(context, (style) => style.visibility === "hidden")
+  const hidden = sharedHidden === true
   const visibility = miniButton({
     // ⇧⌘H and the menus' Hide write `display: none`; this one keeps the box.
     label: hidden ? "Show" : "Hide, keep its space",
@@ -91,27 +92,36 @@ export const appearanceSection: InspectorSection = (context) => {
     },
   })
 
-  // A native select laid over the glyph: the platform draws the menu under its
-  // trigger and supplies keyboard and screen-reader behavior.
-  const blend = computed.mixBlendMode || "normal"
-  const blendName = BLEND_MODES.find(([value]) => value === blend)?.[1] ?? blend
+  // A native select laid over the glyph: across a multi-selection with mixed
+  // blend modes, show Mixed until a value is chosen.
+  const sharedBlend = sharedValue(context, (style) => style.mixBlendMode || "normal")
+  const blend = sharedBlend ?? "normal"
+  const blendName = sharedBlend === null ? MIXED : (BLEND_MODES.find(([value]) => value === blend)?.[1] ?? blend)
+  const blendOptions: HTMLOptionElement[] = []
+  if (sharedBlend === null) {
+    const mixedOpt = el("option", { value: "", disabled: true, hidden: true }, [MIXED]) as HTMLOptionElement
+    mixedOpt.selected = true
+    blendOptions.push(mixedOpt)
+  }
+  for (const [value, label] of BLEND_MODES) {
+    const option = el("option", { value }, [label]) as HTMLOptionElement
+    if (sharedBlend !== null && value === blend) option.selected = true
+    blendOptions.push(option)
+  }
   const blendSelect = el(
     "select",
     { class: "de-app-blend-select", "aria-label": "Blend mode", "data-de-field": "appearance.blend" },
-    BLEND_MODES.map(([value, label]) => {
-      const option = el("option", { value }, [label]) as HTMLOptionElement
-      if (value === blend) option.selected = true
-      return option
-    })
+    blendOptions
   ) as HTMLSelectElement
   blendSelect.addEventListener("change", () => {
+    if (!blendSelect.value) return
     apply("mix-blend-mode", blendSelect.value)
     invalidate()
   })
   const blendMenu = el(
     "span",
     {
-      class: blend === "normal" ? "de-mini de-app-blend" : "de-mini de-app-blend de-app-blend--set",
+      class: sharedBlend === "normal" ? "de-mini de-app-blend" : "de-mini de-app-blend de-app-blend--set",
       title: `Blend mode: ${blendName}`,
     },
     [icon("BlendMode", tokens.icon.action), blendSelect]

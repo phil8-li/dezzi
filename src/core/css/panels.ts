@@ -59,7 +59,9 @@ export const CONTROL_RADIUS = t.radius.sm
 const HALO = t.color.accentHalo
 export const FOCUS_RING = `outline: none; border-color: ${t.color.accent}; box-shadow: 0 0 0 3px ${HALO};`
 export const FOCUS_OUTLINE = `outline: 1px solid ${t.color.accent}; outline-offset: -1px; box-shadow: 0 0 0 3px ${HALO};`
+export const FOCUS_OUTLINE_OUTER = `outline: 1px solid ${t.color.accent}; outline-offset: 0; box-shadow: 0 0 0 3px ${HALO};`
 export const FOCUS_INSET = `outline: none; box-shadow: inset 0 0 0 1px ${t.color.accent}, inset 0 0 0 4px ${HALO};`
+export const FOCUS_SHADOW = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${HALO}`
 /** The kit's press (MICRO-INTERACTIONS § 1): a 2% dip, never on a menu trigger. */
 export const PRESS = "transform: scale(0.98);"
 
@@ -1308,27 +1310,6 @@ html.dezzi-chrome-hidden .de-separator {
  * holds a real measurement. Unmeasured — JSDOM, or a panel that has not painted
  * — the segment keeps the tint it always drew and nothing is lost.
  */
-.de-segment-thumb {
-  position: absolute;
-  left: 0; top: 0; bottom: 0;
-  width: var(--de-thumb-w, 0px);
-  transform: translateX(var(--de-thumb-x, 0px));
-  border-radius: ${CONTROL_RADIUS};
-  background: ${t.color.segmentSelected};
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    transform ${t.duration.hover} ${t.ease},
-    width ${t.duration.hover} ${t.ease},
-    opacity ${t.duration.hover} ${t.ease};
-}
-.de-segmented[data-de-thumb] .de-segment-thumb { opacity: 1; }
-/* Once the chip is real it owns the surface and the segment stops drawing one:
-   two grounds at the same value, one of them travelling, reads as a smear. */
-.de-segmented[data-de-thumb] .de-segment[aria-pressed="true"] {
-  background: transparent;
-  border-color: transparent;
-}
 .de-segment {
   flex: 1; min-width: 0;
   /* Above the chip, which is an earlier sibling and would otherwise paint over

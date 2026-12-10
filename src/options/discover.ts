@@ -20,8 +20,7 @@
  * the page.
  */
 
-import { CHROME_ATTR } from "../core/dom"
-import { config } from "../core/config"
+import { rootFibers } from "../core/react-owner"
 
 /** Guards on a hand-written tree, not product limits. */
 const MAX_FIBERS = 20000
@@ -130,39 +129,6 @@ function sectionFor(fiber: FiberLike): string {
   return humanize(typeName(fiber.type)) ?? "Page options"
 }
 
-/** The app's React roots, never the editor's own chrome or a companion's. */
-function rootFibers(doc: Document): FiberLike[] {
-  const body = doc.body
-  if (!body) return []
-  const trusted = config.chrome?.trustedSelector || ""
-  const candidates: Element[] = [body]
-  for (const child of Array.from(body.children)) {
-    candidates.push(child)
-    for (const grandchild of Array.from(child.children)) candidates.push(grandchild)
-  }
-  const roots: FiberLike[] = []
-  for (const element of candidates) {
-    if (element.closest(`[${CHROME_ATTR}]`)) continue
-    try {
-      if (trusted && element !== body && element.matches(trusted)) continue
-    } catch {
-      // A malformed host selector excludes nothing.
-    }
-    const record = element as unknown as Record<string, unknown>
-    for (const key of Object.keys(record)) {
-      let fiber: FiberLike | undefined
-      if (key.startsWith("__reactContainer$")) fiber = record[key] as FiberLike
-      else if (key === "_reactRootContainer") {
-        fiber = (record[key] as { _internalRoot?: { current?: FiberLike } } | undefined)?._internalRoot?.current
-      }
-      if (!fiber) continue
-      const live = (fiber.stateNode as { current?: FiberLike } | null)?.current
-      roots.push(live ?? fiber)
-    }
-  }
-  return roots
-}
-
 /** Every option list in the tree, as flat rows with a section and a path. */
 export function scanOptions(doc: Document = document): Found[] {
   const found: Found[] = []
@@ -194,7 +160,7 @@ export function scanOptions(doc: Document = document): Found[] {
   }
 
   try {
-    for (const root of rootFibers(doc)) {
+    for (const root of rootFibers<FiberLike>(doc, true)) {
       const pending: FiberLike[] = [root]
       let fibers = 0
       while (pending.length && fibers++ < MAX_FIBERS) {

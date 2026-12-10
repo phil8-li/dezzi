@@ -65,6 +65,7 @@
  */
 
 import { config } from "./config"
+import { after } from "./dom"
 
 /**
  * The app half of a storage key. Stable for the life of a session, because
@@ -93,7 +94,7 @@ function urlScope(url: string | null): string | null {
  * page showed before, and the old ones no other folder is recorded on
  * (runtime/editor-ports.mjs `notePortsFor`).
  */
-export function formerScopes(): string[] {
+function formerScopes(): string[] {
   if (!config.app.project) return []
   const scopes = config.app.formerUrls.map(urlScope).filter((scope): scope is string => scope !== null)
   return [...new Set(scopes)].filter((scope) => scope !== config.app.project)
@@ -254,13 +255,67 @@ function stamp(): number {
   return lastStamp
 }
 
+export type SyncScheduler =
+  | { kind: "idle" }
+  | { kind: "debouncing"; timer: ReturnType<typeof setTimeout> }
+  | { kind: "flushing" }
+  | { kind: "backoff"; attempt: number; timer: ReturnType<typeof setTimeout> }
+
 const pending = new Map<string, StorageEntry>()
-let flushTimer: ReturnType<typeof setTimeout> | null = null
-let retryTimer: ReturnType<typeof setTimeout> | null = null
+let scheduler: SyncScheduler = { kind: "idle" }
 let retryAttempt = 0
 let flushOnHide = false
+let detachHideListeners: (() => void) | null = null
 // Whether this page has merged the machine copy of notes yet (`hydrateScoped`).
 let machineCopyRead = false
+
+const utf8Encoder = typeof TextEncoder === "function" ? new TextEncoder() : null
+const ENVELOPE_BYTES = 14 // `{"entries":[]}`
+
+export function utf8Bytes(text: string): number {
+  return utf8Encoder ? utf8Encoder.encode(text).byteLength : text.length * 3
+}
+
+function clearSchedulerTimer(): void {
+  if (scheduler.kind === "debouncing" || scheduler.kind === "backoff") {
+    clearTimeout(scheduler.timer)
+    scheduler = { kind: "idle" }
+  }
+}
+
+function ensureFlushOnHide(): void {
+  if (flushOnHide) return
+  flushOnHide = true
+  // A note written just before the tab closes or hides would otherwise wait
+  // for a timer that never fires.
+  const onPageHide = () => void flushScoped(true)
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden" && pending.size > 0) void flushScoped(true)
+  }
+  window.addEventListener("pagehide", onPageHide)
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
+  detachHideListeners = () => {
+    window.removeEventListener("pagehide", onPageHide)
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
+  }
+}
+
+function enqueue(entry: StorageEntry, resetBackoff: boolean): void {
+  pending.set(entry.key, entry)
+  if (resetBackoff) {
+    retryAttempt = 0
+    if (scheduler.kind === "backoff") clearSchedulerTimer()
+  }
+  ensureFlushOnHide()
+  if (scheduler.kind !== "debouncing") {
+    if (scheduler.kind === "backoff") clearSchedulerTimer()
+    const timer = after(FLUSH_DELAY, () => {
+      if (scheduler.kind === "debouncing" && scheduler.timer === timer) scheduler = { kind: "idle" }
+      void flushScoped()
+    })
+    scheduler = { kind: "debouncing", timer }
+  }
+}
 
 function record(key: string, value: string | null): void {
   if (!isSyncedKey(key)) return
@@ -271,37 +326,20 @@ function record(key: string, value: string | null): void {
   lastStamp = Math.max(lastStamp, updatedAt)
   meta[key] = updatedAt
   writeMeta(meta)
-  pending.set(key, { key, value, updatedAt, deleted: value === null })
-  retryAttempt = 0
-  if (retryTimer !== null) {
-    clearTimeout(retryTimer)
-    retryTimer = null
-  }
-  if (!flushOnHide) {
-    flushOnHide = true
-    // A note written just before the tab closes or hides would otherwise wait
-    // for a timer that never fires.
-    window.addEventListener("pagehide", () => void flushScoped(true))
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden" && pending.size > 0) void flushScoped(true)
-      })
-    }
-  }
-  if (flushTimer === null) {
-    flushTimer = setTimeout(() => void flushScoped(), FLUSH_DELAY)
-    ;(flushTimer as unknown as { unref?: () => void }).unref?.()
-  }
+  enqueue({ key, value, updatedAt, deleted: value === null }, true)
 }
 
-/** Test seam: drop pending uploads and retry timers between test cases. */
+/** Test seam: drop pending uploads, listeners, hydration state, and retry timers between test cases. */
 export function resetScopedForTest(): void {
   pending.clear()
-  if (flushTimer !== null) clearTimeout(flushTimer)
-  flushTimer = null
-  if (retryTimer !== null) clearTimeout(retryTimer)
-  retryTimer = null
+  clearSchedulerTimer()
+  scheduler = { kind: "idle" }
   retryAttempt = 0
+  machineCopyRead = false
+  inflight.clear()
+  detachHideListeners?.()
+  detachHideListeners = null
+  flushOnHide = false
 }
 
 // Sends not yet answered, so a flush resolves only once everything recorded
@@ -313,26 +351,30 @@ function requeue(entries: StorageEntry[]): void {
     const queued = pending.get(entry.key)
     if (!queued || queued.updatedAt < entry.updatedAt) pending.set(entry.key, entry)
   }
-  if (pending.size === 0 || retryAttempt >= MAX_RETRIES || retryTimer !== null) return
+  if (pending.size === 0 || retryAttempt >= MAX_RETRIES || scheduler.kind === "backoff" || scheduler.kind === "debouncing") {
+    return
+  }
   const delay = Math.min(MAX_RETRY_MS, RETRY_BASE_MS * 2 ** retryAttempt)
   retryAttempt += 1
-  retryTimer = setTimeout(() => {
-    retryTimer = null
+  const attempt = retryAttempt
+  const timer = after(delay, () => {
+    if (scheduler.kind === "backoff" && scheduler.timer === timer) scheduler = { kind: "idle" }
     void flushScoped()
-  }, delay)
-  ;(retryTimer as unknown as { unref?: () => void }).unref?.()
+  })
+  scheduler = { kind: "backoff", attempt, timer }
 }
 
 function post(entries: StorageEntry[]): Promise<unknown> {
   const url = `${config.apiBase}/storage`
   const body = JSON.stringify({ entries })
+  const bytes = utf8Bytes(body)
   let sent: Promise<unknown>
   try {
     sent = fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
-      keepalive: body.length <= MAX_KEEPALIVE,
+      keepalive: bytes <= MAX_KEEPALIVE,
     })
       .then((response) => {
         if (response.ok) {
@@ -352,7 +394,10 @@ function post(entries: StorageEntry[]): Promise<unknown> {
     return Promise.resolve()
   }
   inflight.add(sent)
-  void sent.finally(() => inflight.delete(sent))
+  void sent.finally(() => {
+    inflight.delete(sent)
+    if (inflight.size === 0 && scheduler.kind === "flushing") scheduler = { kind: "idle" }
+  })
   return sent
 }
 
@@ -362,27 +407,26 @@ function post(entries: StorageEntry[]): Promise<unknown> {
  * retry lands, the next boot's `hydrateScoped` uploads this origin's newer copy.
  */
 export function flushScoped(unloading = false): Promise<unknown> {
-  if (flushTimer !== null) clearTimeout(flushTimer)
-  flushTimer = null
-  if (retryTimer !== null) clearTimeout(retryTimer)
-  retryTimer = null
+  clearSchedulerTimer()
   const entries = [...pending.values()]
   pending.clear()
+  if (entries.length > 0) scheduler = { kind: "flushing" }
   const sends: Promise<unknown>[] = [...inflight]
   let batch: StorageEntry[] = []
-  let size = 0
+  let size = ENVELOPE_BYTES
   const batchLimit = unloading ? MAX_KEEPALIVE : MAX_BATCH
   for (const entry of entries) {
-    const length = entry.key.length + (entry.value?.length ?? 0) + 64
-    if (batch.length > 0 && size + length > batchLimit) {
+    const bytes = utf8Bytes(JSON.stringify(entry)) + (batch.length > 0 ? 1 : 0)
+    if (batch.length > 0 && size + bytes > batchLimit) {
       sends.push(post(batch))
       batch = []
-      size = 0
+      size = ENVELOPE_BYTES
     }
     batch.push(entry)
-    size += length
+    size += bytes
   }
   if (batch.length > 0) sends.push(post(batch))
+  if (inflight.size === 0 && scheduler.kind === "flushing") scheduler = { kind: "idle" }
   return Promise.all(sends)
 }
 
@@ -603,8 +647,7 @@ export function adoptFormerScopes(formerKeys: string[], key: string): void {
   const meta = readMeta()
   meta[key] = 1
   writeMeta(meta)
-  pending.set(key, { key, value, updatedAt: 1, deleted: false })
-  if (flushTimer === null) flushTimer = setTimeout(() => flushScoped(), FLUSH_DELAY)
+  enqueue({ key, value, updatedAt: 1, deleted: false }, false)
   writeAdopted({ ...adopted, [key]: 1 })
 }
 

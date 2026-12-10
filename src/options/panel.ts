@@ -60,7 +60,9 @@ function startRename(
     if (keep && value && value !== option.name) commit(value)
   }
 
-  input.addEventListener("blur", () => finish(true))
+  input.addEventListener("blur", () => {
+    if (input.isConnected) finish(true)
+  })
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault()
@@ -125,7 +127,10 @@ function styleRow(
       role: "radio",
       tabindex: "0",
       "aria-checked": String(active),
-      onclick: apply,
+      onclick: (event: Event) => {
+        if ((event as MouseEvent).detail > 1) return
+        apply()
+      },
       onkeydown: (event: Event) => {
         const key = (event as KeyboardEvent).key
         if (key !== "Enter" && key !== " ") return

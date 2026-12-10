@@ -58,7 +58,7 @@ const LAYER = 2147483646
  * Built from the accent token rather than written as a colour; it resolves to
  * the same colour as \`accentHalo\`.
  */
-const HALO = `color-mix(in srgb, ${t.color.accent} 30%, transparent)`
+const HALO = t.color.accentHalo
 const FOCUS_RING = `inset 0 0 0 1px ${t.color.accent}, 0 0 0 3px ${HALO}`
 
 /**
@@ -385,16 +385,9 @@ const overrides = `
   transition: background-color ${t.duration.hover} ${t.ease}, box-shadow ${t.duration.hover} ${t.ease},
     transform ${t.duration.hover} ${t.ease};
 }
-[data-sonner-toast][data-styled='true'] [data-cancel] {
-  background: ${t.color.field};
-  color: ${t.color.text};
-}
 @media (hover: hover) and (pointer: fine) {
   [data-sonner-toast][data-styled='true'] [data-button]:hover {
     background: ${t.color.bgRaisedHover};
-  }
-  [data-sonner-toast][data-styled='true'] [data-cancel]:hover {
-    background: ${t.color.fieldHover};
   }
 }
 [data-sonner-toast][data-styled='true'] [data-button]:active { transform: scale(0.98); }

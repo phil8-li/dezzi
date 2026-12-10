@@ -72,17 +72,10 @@ const clones = new Map<string, HTMLElement>()
  * there, which is a picture of the right component in the wrong state.
  */
 let nameIndex: Map<string, Element> | null = null
-let indexedCount = -1
+let indexedTotal = -1
+let indexedHref = ""
 
-/**
- * The elements a preview may be taken from: the app's, not ours, not gone.
- *
- * Chrome is excluded because this panel is full of clones and a clone of a
- * clone is a thumbnail of a thumbnail. A deleted element is excluded because
- * the editor draws a delete as `display: none` plus a mark (see
- * `DELETED_ATTRIBUTE`), so it is still in the DOM and would preview as nothing.
- */
-function candidates(): HTMLElement[] {
+function candidates(): { usable: HTMLElement[]; total: number } {
   const all = Array.from(document.body.querySelectorAll<HTMLElement>("*"))
   const usable: HTMLElement[] = []
   for (const node of all) {
@@ -90,7 +83,7 @@ function candidates(): HTMLElement[] {
     if (isChrome(node) || node.hasAttribute(DELETED_ATTRIBUTE)) continue
     usable.push(node)
   }
-  return usable
+  return { usable, total: all.length }
 }
 
 /** Zero-sized in a real browser means hidden; in jsdom it means unlaid-out. */
@@ -99,20 +92,13 @@ function painted(node: Element): boolean {
   return rect.width > 0 && rect.height > 0
 }
 
-/**
- * Component name -> the best instance of it on the page.
- *
- * "Best" is the first one with a painted box, falling back to the first one at
- * all: a component rendered inside a collapsed accordion is a legitimate
- * instance and a better preview than nothing, but a visible sibling is a better
- * preview than it.
- */
 function liveIndex(editor: EditorContext): Map<string, Element> {
-  const nodes = candidates()
-  if (nameIndex && indexedCount === nodes.length) return nameIndex
+  const href = typeof window !== "undefined" ? window.location.href : ""
+  const { usable, total } = candidates()
+  if (nameIndex && indexedTotal === total && indexedHref === href) return nameIndex
 
   const index = new Map<string, Element>()
-  for (const node of nodes) {
+  for (const node of usable) {
     const name = editor.bridge.elementInfo(node)?.componentName?.trim().toLowerCase()
     if (!name) continue
     const known = index.get(name)
@@ -120,7 +106,8 @@ function liveIndex(editor: EditorContext): Map<string, Element> {
     else if (!painted(known) && painted(node)) index.set(name, node)
   }
   nameIndex = index
-  indexedCount = nodes.length
+  indexedTotal = total
+  indexedHref = href
   return index
 }
 
@@ -187,23 +174,23 @@ function sanitize(root: HTMLElement): void {
 }
 
 /** The cached source clone for a component, built on first sight. */
-function cloneFor(editor: EditorContext, component: LibraryComponent): HTMLElement | null {
-  const cached = clones.get(component.id)
-  if (cached) return cached
+function cloneKey(component: LibraryComponent): string {
+  return `${component.id}|${component.file ?? ""}|${component.selector ?? ""}`
+}
 
+function cloneFor(editor: EditorContext, component: LibraryComponent): HTMLElement | null {
+  const key = cloneKey(component)
+  const cached = clones.get(key)
+  if (cached) return cached
   const instance = findInstance(editor, component)
   if (!(instance instanceof HTMLElement)) return null
 
   const clone = instance.cloneNode(true) as HTMLElement
   sanitize(clone)
-  // The measured size travels with the clone, because the clone is about to be
-  // taken out of the layout that gave it one. A flex child pulled out of its
-  // row has no width of its own, and a preview of a button that has collapsed
-  // to its text is a preview of a different button.
   const rect = instance.getBoundingClientRect()
   clone.dataset.width = String(Math.max(0, Math.round(rect.width)))
   clone.dataset.height = String(Math.max(0, Math.round(rect.height)))
-  clones.set(component.id, clone)
+  clones.set(key, clone)
   return clone
 }
 

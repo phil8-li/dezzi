@@ -109,8 +109,6 @@ export interface AnnotationTarget {
   nearbyElements?: string
   /** Role, ARIA attributes and focusability, for `**Accessibility:**`. */
   accessibility?: string
-  /** Closest-first ancestry, for an agent that has to locate this in source. */
-  ancestry: Array<{ tagName: string; className: string; componentName: string | null }>
   /** Computed styles worth reporting, already filtered to the interesting ones. */
   computed: Record<string, string>
   /**
@@ -308,6 +306,8 @@ export interface EditLanding {
    * on a landing read before this field existed, which counts as current.
    */
   changeId?: string | null
+  /** True when a run asked a D8 question after an early landing read; forces re-check after reply. */
+  supersededByAsk?: boolean
 }
 
 /**

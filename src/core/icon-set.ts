@@ -39,8 +39,12 @@ export interface IconVariant extends HostIconData {
   glyph?: boolean
 }
 
-let cache: IconVariant[] | null = null
-let inFlight: Promise<IconVariant[]> | null = null
+type IconSetState =
+  | { kind: "idle" }
+  | { kind: "loading"; promise: Promise<IconVariant[]> }
+  | { kind: "ready"; value: IconVariant[] }
+
+let state: IconSetState = { kind: "idle" }
 
 /** The attribute an icon names itself with, or "" when nothing declared one. */
 export function iconAttribute(): string {
@@ -69,22 +73,25 @@ function withLibraries(host: IconVariant[], library: IconVariant[]): IconVariant
 
 /** The host's own set, loaded once. Empty when it configured none, or on failure. */
 function hostIconSet(apiBase: string): Promise<IconVariant[]> {
-  if (cache) return Promise.resolve(cache)
+  if (state.kind === "ready") return Promise.resolve(state.value)
   if (!config.icons.available) return Promise.resolve([])
-  inFlight ??= fetch(`${apiBase}/icons`, { headers: { accept: "application/json" } })
+  if (state.kind === "loading") return state.promise
+  const promise = fetch(`${apiBase}/icons`, { headers: { accept: "application/json" } })
     .then(async (response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const payload = (await response.json()) as { icons?: IconVariant[] }
-      cache = Array.isArray(payload.icons) ? payload.icons : []
-      return cache
+      const value = Array.isArray(payload.icons) ? payload.icons : []
+      state = { kind: "ready", value }
+      return value
     })
     .catch((error) => {
       console.warn("[dezzi] could not load the icon set", error)
       // Not cached: a dev server that was still starting should be asked again.
-      inFlight = null
+      if (state.kind === "loading" && state.promise === promise) state = { kind: "idle" }
       return []
     })
-  return inFlight
+  state = { kind: "loading", promise }
+  return promise
 }
 
 /** The set a picker offers: the host's, plus every enabled library's. */
@@ -96,5 +103,5 @@ export function loadIconSet(apiBase: string): Promise<IconVariant[]> {
 
 /** What is already loaded, for a synchronous render that must not wait. */
 export function loadedIconSet(): IconVariant[] {
-  return withLibraries(cache ?? [], loadedLibraryIcons())
+  return withLibraries(state.kind === "ready" ? state.value : [], loadedLibraryIcons())
 }

@@ -15,7 +15,7 @@ import { styledSection } from "../../options/panel"
 import type { StyleScope } from "../../options/scopes"
 import type { EditorContext } from "../../core/context"
 import { tipAttrs } from "../../core/tooltip"
-import { colorText, formatColor, parseColor } from "../../core/color-math"
+import { colorText, formatColor, parseColor, parseTypedColor } from "../../core/color-math"
 import { emptySection, miniButton, numberField, propRow } from "./field"
 import { registerColorRow, wellPaint } from "./color-popover"
 import type { SectionContext } from "./index"
@@ -161,8 +161,9 @@ export function declineOpacity(editor: Pick<EditorContext, "toast">, value: stri
  */
 export function closeThen(event: Event, write: () => void, selector = ".de-prow"): void {
   const row = (event.currentTarget as HTMLElement).closest(selector)
-  const closing = row instanceof HTMLElement ? leaveRow(row) : null
-  if (closing) void closing.then(write)
+  const outcome = row instanceof HTMLElement ? leaveRow(row) : ({ kind: "instant" } as const)
+  if (outcome.kind === "busy") return
+  if (outcome.kind === "leaving") void outcome.done.then(write)
   else write()
 }
 
@@ -206,13 +207,7 @@ export function keepAlpha(next: string, alpha: number, hex: "rgba" | "digits" = 
 
 /** `FFF`, `ffffff` or `#abc` typed into a hex cell, as a CSS colour; else the text as typed. */
 function typedColor(raw: string): string | null {
-  const text = raw.trim()
-  if (!text) return null
-  const bare = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)
-  if (bare) return `#${bare[1].toLowerCase()}`
-  // A named colour or a function is kept as written, if the browser accepts it.
-  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") return text
-  return CSS.supports("color", text) ? text : null
+  return parseTypedColor(raw, true)
 }
 
 interface PaintRowOptions {

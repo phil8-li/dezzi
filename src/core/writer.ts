@@ -126,7 +126,7 @@ export interface Writer {
 }
 
 /** What `replayEdit` did: put it back, found another value, or cannot replay that kind. */
-export type ReplayResult = "replayed" | "differs" | "unsupported"
+type ReplayResult = "replayed" | "differs" | "unsupported"
 
 /**
  * What undo has to put back.
@@ -330,28 +330,47 @@ function journalStep(label: string, parts: StepPart[]): void {
     return entry !== null && editSettled(entry)
   }
   for (let index = 0; index < parts.length; index += 1) journal(index)
+  const runAll = (step: (index: number) => void, reverse: boolean): void => {
+    let firstError: unknown
+    let threw = false
+    for (let i = reverse ? parts.length - 1 : 0; reverse ? i >= 0 : i < parts.length; i += reverse ? -1 : 1) {
+      try {
+        step(i)
+      } catch (error) {
+        if (!threw) {
+          threw = true
+          firstError = error
+        }
+      }
+    }
+    if (threw) throw firstError
+  }
+
   record({
     label,
-    undo: () => {
-      // Newest recording first: the journal's stack is last in, first out.
-      for (let index = parts.length - 1; index >= 0; index -= 1) {
+    undo: () =>
+      runAll((index) => {
         if (settled(index)) {
           if (pushed[index]) forgetLastEdit()
           pushed[index] = false
-          continue
+          return
         }
-        parts[index].undo()
-        if (pushed[index]) dropLastEdit()
-        pushed[index] = false
-      }
-    },
-    redo: () => {
-      for (let index = 0; index < parts.length; index += 1) {
-        if (settled(index)) continue
-        parts[index].redo()
-        journal(index)
-      }
-    },
+        try {
+          parts[index].undo()
+        } finally {
+          if (pushed[index]) dropLastEdit()
+          pushed[index] = false
+        }
+      }, true),
+    redo: () =>
+      runAll((index) => {
+        if (settled(index)) return
+        try {
+          parts[index].redo()
+        } finally {
+          journal(index)
+        }
+      }, false),
   })
 }
 
@@ -366,6 +385,38 @@ export function createWriter(): Writer {
    */
   const writeStyles = (selection: Selection, writes: readonly StyleWrite[]): void => {
     for (const write of writes) selection.element.style.setProperty(write.property, write.value)
+  }
+
+  /** Deduplicates writes by CSS property, keeping the last write for each property. */
+  const dedupeWrites = (writes: readonly StyleWrite[]): StyleWrite[] => {
+    const byProperty = new Map<string, StyleWrite>()
+    for (const write of writes) {
+      byProperty.delete(write.property)
+      byProperty.set(write.property, write)
+    }
+    return [...byProperty.values()]
+  }
+
+  /** Captures computed + inline state for each write before DOM mutation. */
+  const readBefore = (element: LayerElement, writes: readonly StyleWrite[]) =>
+    writes.map((write) => {
+      const inlineValue = element.style.getPropertyValue(write.property)
+      return {
+        property: write.property,
+        value: currentValue(element, write.property),
+        inline: inlineValue !== "",
+        inlineValue,
+        inlinePriority: element.style.getPropertyPriority(write.property),
+      }
+    })
+
+  /** Restores a style property to its pre-edit inline state (removing it if it was not inline). */
+  const restoreStyle = (
+    selection: Selection,
+    entry: { property: string; inline: boolean; inlineValue: string; inlinePriority: string; value: string }
+  ): void => {
+    if (!entry.inline && entry.value !== "auto") selection.element.style.removeProperty(entry.property)
+    else selection.element.style.setProperty(entry.property, entry.inlineValue || entry.value, entry.inlinePriority)
   }
 
   const writeClasses = (selection: Selection, write: ClassWrite): void => {
@@ -449,38 +500,18 @@ export function createWriter(): Writer {
 
   return {
     applyStyles(selection, writes, summary) {
-      // Read before the write, or the "before" is the value we are about to set.
-      const before = writes.map((write) => ({
-        property: write.property,
-        value: currentValue(selection.element, write.property),
-        // Whether the code had this property inline before the preview. The
-        // landing check cannot tell the code's inline value from the writer's
-        // once both are on the element, so the writer says which it found.
-        inline: selection.element.style.getPropertyValue(write.property) !== "",
-      }))
-      writeStyles(selection, writes)
+      const deduped = dedupeWrites(writes)
+      const before = readBefore(selection.element, deduped)
+      writeStyles(selection, deduped)
 
-      // A write that changed nothing is not a step. A numeric field commits on
-      // both Enter and `change`, so one edit arrives here twice; recording the
-      // second would make the first Cmd+Z a no-op — measured as exactly that
-      // before this guard. Reading the "after" back through `currentValue`
-      // rather than comparing to `write.value` keeps the two sides in the same
-      // serialization: the browser rewrites `rgb(0,0,255)` as `rgb(0, 0, 255)`,
-      // and a string compare against the input would call that a change.
-      //
-      // Filtered to the writes that moved for the same reason: a field
-      // re-committing the value it was showing is not an edit, and the outbox
-      // is read by an agent that would act on it.
       const moved = before.filter(
         (entry) => currentValue(selection.element, entry.property) !== entry.value
       )
       if (!moved.length) return
-      // Silent: the edit is on screen, and direct manipulation does not
-      // narrate itself (see "WHEN TO TOAST" in `core/toast.ts`).
       journalStep(
         summary,
         moved.map((entry) => {
-          const write = writes.find((candidate) => candidate.property === entry.property)
+          const write = deduped.find((candidate) => candidate.property === entry.property)
           return {
             property: entry.property,
             from: entry.value,
@@ -488,7 +519,7 @@ export function createWriter(): Writer {
             to: currentValue(selection.element, entry.property),
             element: selection.element,
             token: write?.token,
-            undo: () => writeStyles(selection, [entry]),
+            undo: () => restoreStyle(selection, entry),
             redo: () => writeStyles(selection, write ? [write] : []),
           }
         })
@@ -497,12 +528,18 @@ export function createWriter(): Writer {
 
     applyClasses(selection, write, summary) {
       const before = selection.element.getAttribute("class") ?? ""
+      const beforeSet = new Set(selection.element.classList)
       writeClasses(selection, write)
       // Same rule as `applyStyles`: re-picking the radius already applied is
       // not a step, and the class list is the honest reading of whether the
       // add/remove pair moved anything.
       const after = selection.element.getAttribute("class") ?? ""
       if (after === before) return
+      const afterSet = new Set(selection.element.classList)
+      // Undo/redo only the exact class diff so pre-existing classes in `add`
+      // are never removed and absent classes in `remove` are never added.
+      const added = [...afterSet].filter((name) => !beforeSet.has(name))
+      const removed = [...beforeSet].filter((name) => !afterSet.has(name))
       // One entry for the whole write: what an agent needs is the class
       // attribute to end up with, and a variant swap is half a dozen tokens
       // moving together.
@@ -512,8 +549,8 @@ export function createWriter(): Writer {
           from: before,
           to: after,
           element: selection.element,
-          undo: () => writeClasses(selection, { remove: write.add, add: write.remove }),
-          redo: () => writeClasses(selection, write),
+          undo: () => writeClasses(selection, { remove: added, add: removed }),
+          redo: () => writeClasses(selection, { remove: removed, add: added }),
         },
       ])
     },
@@ -714,15 +751,10 @@ export function createWriter(): Writer {
        * so an element read after its neighbour has already moved would record
        * a "before" that was never on screen — and undo would put THAT back.
        */
-      const planned = edits.map((edit) => ({
-        selection: edit.selection,
-        writes: edit.writes,
-        before: edit.writes.map((write) => ({
-          property: write.property,
-          value: currentValue(edit.selection.element, write.property),
-          inline: edit.selection.element.style.getPropertyValue(write.property) !== "",
-        })),
-      }))
+      const planned = edits.map((edit) => {
+        const writes = dedupeWrites(edit.writes)
+        return { selection: edit.selection, writes, before: readBefore(edit.selection.element, writes) }
+      })
 
       for (const edit of planned) writeStyles(edit.selection, edit.writes)
 

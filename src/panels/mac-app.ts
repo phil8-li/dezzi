@@ -25,40 +25,27 @@
  */
 
 import { config } from "../core/config"
-import { el } from "../core/dom"
+import { el, freeId } from "../core/dom"
 import { icon } from "../core/icons"
 import { tokens } from "../core/tokens"
 import type { EditorContext } from "../core/context"
 import { isInDesk, openInDesk } from "../shell/desk"
 
-/**
- * An id the document does not already hold, asked of the document itself for
- * the reason `freeMenuId` in `app-chooser.ts` gives: two graphs of this module
- * each counting from zero would both claim the first id.
- */
-let sequence = 0
-function freeNoteId(): string {
-  let candidate = `de-mac-banner-note-${++sequence}`
-  while (document.getElementById(candidate)) candidate = `de-mac-banner-note-${++sequence}`
-  return candidate
-}
-
 /** The banner, or null where there is no app to move into. */
 export function macAppBanner(context: EditorContext): HTMLElement | null {
   if (!config.deskUrl || isInDesk()) return null
-  const noteId = freeNoteId()
+  const noteId = freeId("de-mac-banner-note")
 
   let moving = false
+  let button: HTMLButtonElement
   const move = async (): Promise<void> => {
-    // A second press while the first is in flight would hand the same page
-    // over twice, and the app would load it twice.
     if (moving) return
     moving = true
+    button.disabled = true
+    button.setAttribute("aria-busy", "true")
     try {
       const answer = await openInDesk(window.location.href)
       if (answer.ok) {
-        // Nothing to undo and nothing left to do here: the app's frame takes
-        // the editor's one socket, and this tab says so on its own.
         context.toast(
           answer.delivered > 0
             ? "Opened in the Mac app. You can close this tab."
@@ -70,8 +57,6 @@ export function macAppBanner(context: EditorContext): HTMLElement | null {
           "error"
         )
       } else {
-        // The page never learns where the checkout is (the prelude carries no
-        // paths), so the command is written relative to it.
         context.toast(
           "Could not reach the Mac app. Run node desktop/mac/install.mjs --start in the Dezzi folder, then try again.",
           "error"
@@ -79,17 +64,17 @@ export function macAppBanner(context: EditorContext): HTMLElement | null {
       }
     } finally {
       moving = false
+      button.disabled = false
+      button.removeAttribute("aria-busy")
     }
   }
 
-  return el(
+  button = el(
     "button",
     {
       class: "de-mac-banner",
       type: "button",
       "data-de-control": "mac-app",
-      // The name is the action; the line under it is its description, so a
-      // screen reader says the verb first and the explanation after it.
       "aria-label": "Open in Mac app",
       "aria-describedby": noteId,
       onclick: () => void move(),
@@ -101,5 +86,6 @@ export function macAppBanner(context: EditorContext): HTMLElement | null {
       ]),
       icon("ExternalLink", tokens.icon.action),
     ]
-  )
+  ) as HTMLButtonElement
+  return button
 }

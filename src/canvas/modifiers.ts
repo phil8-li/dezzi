@@ -33,7 +33,6 @@ export interface Modifiers {
 const NONE: Modifiers = { alt: false, shift: false, mod: false }
 let current: Modifiers = NONE
 let installed = false
-let mac = false
 const listeners = new Set<(next: Modifiers) => void>()
 
 function read(next: Modifiers): void {
@@ -48,7 +47,7 @@ type KeyEvent = { altKey: boolean; shiftKey: boolean; metaKey: boolean; ctrlKey:
 export const modKey = (event: Pick<KeyEvent, "metaKey" | "ctrlKey">, onMac: boolean) =>
   onMac ? event.metaKey : event.ctrlKey
 
-const fromEvent = (event: KeyEvent) => read({ alt: event.altKey, shift: event.shiftKey, mod: modKey(event, mac) })
+const fromEvent = (event: KeyEvent) => read({ alt: event.altKey, shift: event.shiftKey, mod: modKey(event, isMac()) })
 
 /** Whether Alt (Option on a Mac) is held. */
 export function isAltDown(): boolean {
@@ -66,16 +65,9 @@ export function onModifiersChange(listener: (next: Modifiers) => void): () => vo
   return () => listeners.delete(listener)
 }
 
-/**
- * Starts tracking. Idempotent, so every installer that reads a modifier can
- * call it and the first one wins: on `window` capture, ahead of any gesture
- * listener added later, so a gesture reading a modifier inside its own
- * `pointermove` always sees this event's keys.
- */
 export function installModifiers(): void {
   if (installed) return
   installed = true
-  mac = isMac()
   withDezziListeners(() => {
     window.addEventListener("pointermove", fromEvent, true)
     window.addEventListener("pointerdown", fromEvent, true)
@@ -83,4 +75,9 @@ export function installModifiers(): void {
     window.addEventListener("keyup", fromEvent, true)
     window.addEventListener("blur", () => read(NONE))
   })
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") read(NONE)
+    })
+  }
 }

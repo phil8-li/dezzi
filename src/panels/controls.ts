@@ -40,7 +40,7 @@
  * styles are a different thing and are never called options here.
  */
 
-import { clear, el } from "../core/dom"
+import { clear, cssEscape, el } from "../core/dom"
 import { icon } from "../core/icons"
 import type { EditorContext } from "../core/context"
 import {
@@ -76,7 +76,7 @@ import {
 import type { DefaultStatus, KnownDefault } from "../options/control-defaults"
 
 /** A list this short is read at a glance; a filter over it is a field to skip. */
-export const FILTER_FROM = 8
+const FILTER_FROM = 8
 
 /** A list this long or shorter opens every section; a longer one starts folded. */
 const OPEN_UP_TO = 24
@@ -326,8 +326,7 @@ function colorControl(control: LevaControl, editor: EditorContext): HTMLElement 
     const alpha = parsed.a
     const own = (next: string) => keepAlpha(next, alpha, "digits")
     registerColorRow(field, {
-      // The pane rebuilds on every store change, a drag's previews included.
-      find: `.de-opt-row[data-path="${control.path.replace(/["\\]/g, "\\$&")}"] .de-opt-color-field`,
+      find: `.de-opt-row[data-path="${cssEscape(control.path)}"] .de-opt-color-field`,
       scope: control.path,
       title: control.label,
       value,
@@ -920,24 +919,22 @@ export function controlsTab(editor: EditorContext, onScreen?: () => boolean): Le
       update()
     })
   }
-  // `showing` gates the tree walk that finds undeclared options: it runs only
-  // while this list is on screen. The page-following and the published stores
-  // are watched either way, so switching to the tab never shows a stale list.
-  subscribeToLeva(schedule, showing)
+  const stopLeva = subscribeToLeva(schedule, showing)
 
-  /*
-   * The scope is written from two places — the chips here, and the right
-   * panel's "N app controls affect this element" button, which sets it in the
-   * same `setState` that opens this tab. So the pane cannot own the value as a
-   * local: it has to read the store, and it has to hear about a write it did
-   * not make. Rendered directly rather than through `schedule`, because a scope
-   * change is a deliberate press and a frame of the old list is a frame of the
-   * wrong answer.
-   */
-  editor.subscribe((next, previous) => {
+  const stopStore = editor.subscribe((next, previous) => {
     if (next.controlsScope === previous.controlsScope) return
     if (showing()) update()
   })
+
+  const destroy = () => {
+    if (scheduled) {
+      cancelAnimationFrame(scheduled)
+      scheduled = 0
+    }
+    stopLeva()
+    stopStore()
+  }
+  if (typeof window !== "undefined") window.addEventListener("beforeunload", destroy, { once: true })
 
   return { node, update }
 }

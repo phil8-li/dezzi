@@ -11,6 +11,8 @@
  * `dist/tokens.mjs` and `dist/avatar.mjs`, which run in Node.
  */
 
+import { linearSrgbToOklab, oklabToLinearSrgb, toGamma, toLinear } from "./color-math"
+
 export const ACCENT_COLORS = [
   { id: "indigo", name: "Indigo", hex: "#4a5df9" },
   { id: "red", name: "Red", hex: "#ff4d3d" },
@@ -54,32 +56,14 @@ export type AvatarRamp = Record<AvatarTone, string>
  * the one the app icon was approved in.
  */
 export function accentRamp(hex: string): AvatarRamp {
-  const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
-  const toSrgb = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)
   const digits = hex.replace("#", "")
   const r = toLinear(parseInt(digits.slice(0, 2), 16) / 255)
   const g = toLinear(parseInt(digits.slice(2, 4), 16) / 255)
   const b = toLinear(parseInt(digits.slice(4, 6), 16) / 255)
-  const l_ = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-  const m_ = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-  const s_ = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-  const L = 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_
-  const A = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_
-  const B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_
+  const [L, A, B] = linearSrgbToOklab([r, g, b])
   const C = Math.hypot(A, B)
   const H = Math.atan2(B, A)
-  const linear = (l: number, c: number) => {
-    const a = c * Math.cos(H)
-    const bb = c * Math.sin(H)
-    const x = (l + 0.3963377774 * a + 0.2158037573 * bb) ** 3
-    const y = (l - 0.1055613458 * a - 0.0638541728 * bb) ** 3
-    const z = (l - 0.0894841775 * a - 1.291485548 * bb) ** 3
-    return [
-      4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z,
-      -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z,
-      -0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z,
-    ]
-  }
+  const linear = (l: number, c: number) => oklabToLinearSrgb(l, c * Math.cos(H), c * Math.sin(H))
   // Out of gamut: give up chroma, keep the lightness and the hue.
   const tone = (l: number, c: number) => {
     l = Math.min(0.985, Math.max(0.08, l))
@@ -88,7 +72,7 @@ export function accentRamp(hex: string): AvatarRamp {
       c *= 0.94
       rgb = linear(l, c)
     }
-    return "#" + rgb.map((n) => Math.round(255 * toSrgb(Math.min(1, Math.max(0, n)))).toString(16).padStart(2, "0")).join("")
+    return "#" + rgb.map((n) => Math.round(255 * toGamma(Math.min(1, Math.max(0, n)))).toString(16).padStart(2, "0")).join("")
   }
   return {
     k50: tone(0.972, C * 0.16),

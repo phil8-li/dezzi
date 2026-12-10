@@ -64,7 +64,7 @@ import {
   boardExitTo,
   boardTrustedVtCss,
 } from "../core/css/board"
-import { el } from "../core/dom"
+import { after, el, unref } from "../core/dom"
 import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
 import { tokens } from "../core/tokens"
@@ -358,29 +358,35 @@ export function installBoard(context: EditorContext): Board {
   let routesPromise: Promise<readonly RouteInfo[]> | null = null
   let routesAt = 0
 
+  const titleTimers = new Set<ReturnType<typeof setTimeout>>()
+  let navController: AbortController | null = null
+
   const pool = createFramePool({
     // The host's dev chrome and the companions' UI are "not the product" by the
     // same declaration the canvas lane already honours, so frames hide them too.
     hideSelector: config.chrome.trustedSelector,
     onLoad(view) {
       refreshLabel(view.path)
-      if (view.path !== currentPath) return
-      // The current page's frame shows what the user was just looking at, so
-      // the zoom back into it lands on the same scroll position.
-      try {
-        view.iframe.contentWindow?.scrollTo(liveScroll.x, liveScroll.y)
-      } catch {
-        // Cross-origin or not ready: the frame simply starts at the top.
+      if (view.path === currentPath) {
+        // The current page's frame shows what the user was just looking at, so
+        // the zoom back into it lands on the same scroll position.
+        try {
+          view.iframe.contentWindow?.scrollTo(liveScroll.x, liveScroll.y)
+        } catch {
+          // Cross-origin or not ready: the frame simply starts at the top.
+        }
       }
-      // SPAs often set the title after load.
-      setTimeout(() => {
+      const timer = after(1000, () => {
+        titleTimers.delete(timer)
+        if (view.status !== "loaded") return
         try {
           view.title = view.iframe.contentDocument?.title?.trim() || view.title
           refreshLabel(view.path)
         } catch {
           // Nothing to read.
         }
-      }, 1000)
+      })
+      titleTimers.add(timer)
     },
   })
 
@@ -809,11 +815,10 @@ export function installBoard(context: EditorContext): Board {
   const hideBoard = (keepVeil = false) => {
     if (!keepVeil) unveilHost()
     stopTween()
+    resetInput()
     setHover(null)
     clearTimeout(enteringTimer)
     root.removeAttribute("data-entering")
-    root.removeAttribute("data-space")
-    root.removeAttribute("data-panning")
     root.dataset.state = "closed"
     root.style.opacity = ""
     for (const animation of root.getAnimations?.() ?? []) animation.cancel()
@@ -929,6 +934,8 @@ export function installBoard(context: EditorContext): Board {
   const closeInstant = () => {
     epoch += 1
     queued = null
+    navController?.abort()
+    navController = null
     try {
       transition?.skipTransition()
     } catch {
@@ -1106,8 +1113,15 @@ export function installBoard(context: EditorContext): Board {
     const rect = rects.get(path)
     if (rect) await tweenCamera(focusCamera(rect), BOARD_FLY_MS)
     if (mine !== epoch) return
-    const strategy = await navigateLive(path, { window: window as unknown as NavigateWindow })
-    if (mine !== epoch) return
+    navController?.abort()
+    const controller = typeof AbortController === "function" ? new AbortController() : null
+    navController = controller
+    const strategy = await navigateLive(path, {
+      window: window as unknown as NavigateWindow,
+      signal: controller?.signal,
+    })
+    if (navController === controller) navController = null
+    if (mine !== epoch || strategy === "aborted") return
     // A full navigation is under way: the frame holds the screen until the new
     // document paints, and this document is about to be gone. If it is still
     // here after a while the navigation did not happen, and the board gives the
@@ -1195,6 +1209,35 @@ export function installBoard(context: EditorContext): Board {
 
   let spaceHeld = false
   let drag: { id: number; x: number; y: number } | null = null
+
+  /** Resets all in-flight pan/zoom/space input state on board exit, blur, or lost capture. */
+  function resetInput(): void {
+    if (drag) {
+      try {
+        root.releasePointerCapture?.(drag.id)
+      } catch {
+        // Capture already released.
+      }
+      drag = null
+    }
+    root.removeAttribute("data-panning")
+    spaceHeld = false
+    root.removeAttribute("data-space")
+    if (wheelFrame) {
+      cancelAnimationFrame(wheelFrame)
+      wheelFrame = 0
+    }
+    pendingZoom = 1
+    pendingPan = { x: 0, y: 0 }
+  }
+
+  const onLostCapture = (event: PointerEvent) => {
+    if (drag && event.pointerId === drag.id) {
+      drag = null
+      root.removeAttribute("data-panning")
+    }
+  }
+  root.addEventListener("lostpointercapture", onLostCapture)
 
   const onPointerDown = (event: PointerEvent) => {
     if (phase.kind !== "open" || !inBoard(event.target)) return
@@ -1352,10 +1395,17 @@ export function installBoard(context: EditorContext): Board {
     if (event.key === " " || event.code === "Space") releaseSpace()
   }
 
-  // Every page the live document shows joins the board, for apps whose pages
-  // neither a link nor the server's route table names (see `mergePages`).
-  const onRouteChange = () => rememberVisit(liveRoute())
-  onRouteChange()
+  // Every page the live document shows joins the board, including SPA `pushState`
+  // navigations that do not fire `popstate` or `hashchange`.
+  let lastVisitedRoute = liveRoute()
+  rememberVisit(lastVisitedRoute)
+  const onRouteChange = () => {
+    const next = liveRoute()
+    if (next === lastVisitedRoute) return
+    lastVisitedRoute = next
+    rememberVisit(next)
+  }
+  const visitPoll = unref(setInterval(onRouteChange, 250))
 
   const listeners: Array<[string, EventListener, AddEventListenerOptions]> = [
     ["wheel", onWheel as EventListener, { capture: true, passive: false }],
@@ -1367,7 +1417,7 @@ export function installBoard(context: EditorContext): Board {
     ["dblclick", onDoubleClick as EventListener, { capture: true }],
     ["keydown", onKeyDown as EventListener, { capture: true }],
     ["keyup", onKeyUp as EventListener, { capture: true }],
-    ["blur", releaseSpace as EventListener, { capture: false }],
+    ["blur", resetInput as EventListener, { capture: false }],
     ["hashchange", onRouteChange as EventListener, { capture: false }],
     ["popstate", onRouteChange as EventListener, { capture: false }],
   ]
@@ -1471,12 +1521,21 @@ export function installBoard(context: EditorContext): Board {
       guardBox?.disconnect()
       disposers.forEach((dispose) => dispose())
       for (const [type, fn, options] of listeners) window.removeEventListener(type, fn, options)
+      root.removeEventListener("lostpointercapture", onLostCapture)
       unsubscribe()
       unsubscribeInsets()
       window.removeEventListener("resize", onResize)
+      clearInterval(visitPoll)
+      for (const timer of titleTimers) clearTimeout(timer)
+      titleTimers.clear()
+      if (idleAskHandle !== null) {
+        if (idleAskIsCallback) window.cancelIdleCallback?.(idleAskHandle)
+        else clearTimeout(idleAskHandle)
+        idleAskHandle = null
+      }
       clearTimeout(relayoutTimer)
       clearTimeout(settleTimer)
-      if (wheelFrame) cancelAnimationFrame(wheelFrame)
+      resetInput()
       pool.destroy()
       unveilHost()
       root.remove()
@@ -1493,17 +1552,18 @@ export function installBoard(context: EditorContext): Board {
     registerCommand("view.canvas.prewarm", () => board.prewarm()),
   ]
 
-  /*
-   * The server's route table, asked for once the page is idle after boot, so
-   * the first open builds its list from an answer in hand instead of holding
-   * the transition on the server's source scan. Only the list: a frame is a
-   * running copy of the app, too heavy to start for an open that may not come.
-   */
+  let idleAskHandle: number | null = null
+  let idleAskIsCallback = false
   const askAtIdle = (): void => {
+    idleAskHandle = null
     if (!routesPromise) void fetchServerRoutes()
   }
-  if (typeof requestIdleCallback === "function") requestIdleCallback(askAtIdle, { timeout: 3000 })
-  else setTimeout(askAtIdle, 1000)
+  if (typeof requestIdleCallback === "function") {
+    idleAskIsCallback = true
+    idleAskHandle = requestIdleCallback(askAtIdle, { timeout: 3000 })
+  } else {
+    idleAskHandle = after(1000, askAtIdle) as unknown as number
+  }
 
   return board
 }
