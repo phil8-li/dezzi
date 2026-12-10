@@ -239,6 +239,7 @@ globalThis.fetch = (input, init = {}) => {
     return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))))
   }
   if (fetchMode === "down") return Promise.reject(new Error("connection refused"))
+  if (fetchMode === "500") return Promise.resolve({ ok: false, status: 500, json: async () => ({ ok: false }) })
   // The page's own origin would answer a relative URL; here the one server does.
   const { cache: _cache, ...rest } = init
   return realFetch(`${base}${input}`, rest)
@@ -376,6 +377,37 @@ await check("a server that is down costs nothing but the copy", async () => {
   } finally {
     fetchMode = "server"
   }
+})
+
+await check("a failed storage post re-queues and retries on recovery, including a clear to []", async () => {
+  clearStore()
+  use(newOrigin)
+  const key = "dezzi.annotations.app:/retry"
+  scope.writeStored(key, '[{"id":"n1"}]')
+  await scope.flushScoped()
+  assert.equal(serverValue(key)?.value, '[{"id":"n1"}]')
+
+  fetchMode = "500"
+  scope.writeStored(key, "[]")
+  await scope.flushScoped()
+  assert.equal(serverValue(key)?.value, '[{"id":"n1"}]', "the 500 should not have updated the server")
+  fetchMode = "server"
+  await new Promise((resolve) => setTimeout(resolve, 650))
+  assert.equal(serverValue(key)?.value, "[]", "the retried clear did not reach the machine store")
+})
+
+await check("a write strictly outranks an existing future or equal stamp on the key", async () => {
+  clearStore()
+  use(newOrigin)
+  const key = "dezzi.annotations.app:/clock"
+  const future = Date.now() + 60_000
+  storage.mergeEntries([{ key, value: '[{"id":"old"}]', updatedAt: future }])
+  await scope.hydrateScoped()
+  assert.equal(meta(newOrigin)[key], future)
+  scope.writeStored(key, "[]")
+  await scope.flushScoped()
+  assert.equal(serverValue(key)?.value, "[]", "the clear lost to the server's future stamp")
+  assert.ok(serverValue(key).updatedAt > future)
 })
 
 await check("the editor hydrates before it creates the context", () => {

@@ -1241,6 +1241,70 @@ check("elements are named and located the way Agentation names them", () => {
       assert.match(editor.describeElement(host.querySelector("a")).path, /^.*\.Nav_bar > a$/)
     }
   )
+  withFixture(
+    `<section id="start">
+      <h2 id="start-title">Get started <span class="avatar" data-avatar="start"><svg><path d="M0 0"/></svg></span></h2>
+    </section>
+    <section id="canvas">
+      <div class="track"><div class="stage"><div class="wrap"><div class="frame"><div class="frame-view">
+        <span class="avatar" data-avatar="canvas"><svg></svg></span>
+      </div></div></div></div></div>
+    </section>
+    <footer id="footer">
+      <span class="avatar footer-giant" data-avatar="footer"><svg><title>Footer mascot</title></svg></span>
+      <a aria-label="GitHub" href="https://github.com"><svg></svg></a>
+    </footer>`,
+    (host) => {
+      const startSvg = editor.describeElement(host.querySelector("#start svg"))
+      assert.equal(startSvg.name, "icon in avatar [start] (#start)")
+      assert.equal(editor.describeElement(host.querySelector("#start path")).name, "graphic in icon in avatar [start] (#start)")
+
+      const canvasSvg = editor.describeElement(host.querySelector("#canvas svg"))
+      assert.equal(canvasSvg.name, "icon in avatar [canvas] (#canvas)")
+      assert.match(canvasSvg.path, /^#canvas > … > \.frame > \.frame-view > \.avatar\[data-avatar="canvas"\] > svg$/)
+      assert.match(canvasSvg.selector, /^#canvas /)
+
+      const footerSvg = editor.describeElement(host.querySelector("#footer span svg"))
+      assert.equal(footerSvg.name, "icon [Footer mascot] in avatar [footer] (#footer)")
+
+      const ghSvg = editor.describeElement(host.querySelector("#footer a svg"))
+      assert.equal(ghSvg.name, 'icon in "GitHub" link (#footer)')
+    }
+  )
+})
+
+check("compact includes DOM location when source is absent, and explicit detail overrides outputDetail", () => {
+  reset()
+  editor.updateSettings({ outputDetail: "compact" })
+  withFixture(
+    `<section id="start"><span class="avatar" data-avatar="start"><svg></svg></span></section>
+     <footer id="footer"><span class="avatar" data-avatar="footer"><svg></svg></span></footer>`,
+    (host) => {
+      note(host.querySelector("#start svg"), "Remove this avatar")
+      tick()
+      note(host.querySelector("#footer svg"), "Resize this avatar")
+      const compact = editor.buildAnnotationBrief()
+      assert.match(
+        compact,
+        /^1\. \*\*icon in avatar \[start\] \(#start\)\*\* \(.*#start > \.avatar\[data-avatar="start"\] > svg\): Remove this avatar$/m
+      )
+      assert.match(
+        compact,
+        /^2\. \*\*icon in avatar \[footer\] \(#footer\)\*\* \(.*#footer > \.avatar\[data-avatar="footer"\] > svg\): Resize this avatar$/m
+      )
+      const forced = editor.buildAnnotationBrief(editor.outboxItems(), "standard")
+      assert.match(forced, /^### 1\. icon in avatar \[start\] \(#start\)\n\*\*Location:\*\* .*#start > \.avatar\[data-avatar="start"\] > svg/m)
+    }
+  )
+})
+
+check("a storage event from another tab on the same origin refreshes notes in memory", () => {
+  reset()
+  note(saveButton, "Initial")
+  assert.equal(editor.annotations().length, 1)
+  window.localStorage.setItem(STORAGE_KEY, "[]")
+  window.dispatchEvent(new window.StorageEvent("storage", { key: STORAGE_KEY }))
+  assert.equal(editor.annotations().length, 0)
 })
 
 check("a text note quotes its selection, in both forms Agentation does", () => {

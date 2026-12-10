@@ -201,6 +201,9 @@ const MAX_BATCH = 512 * 1024
 // The browser refuses a keepalive body over 64 KB outright.
 const MAX_KEEPALIVE = 60 * 1024
 const FLUSH_DELAY = 250
+const RETRY_BASE_MS = 500
+const MAX_RETRY_MS = 8_000
+const MAX_RETRIES = 6
 const HYDRATE_WAIT = 400
 
 interface StorageEntry {
@@ -253,41 +256,99 @@ function stamp(): number {
 
 const pending = new Map<string, StorageEntry>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryAttempt = 0
 let flushOnHide = false
 // Whether this page has merged the machine copy of notes yet (`hydrateScoped`).
 let machineCopyRead = false
 
 function record(key: string, value: string | null): void {
   if (!isSyncedKey(key)) return
-  const updatedAt = stamp()
   const meta = readMeta()
+  // Always beat any stamp this origin already holds for this key, even when
+  // `Date.now()` collides with or lags behind an earlier stamp.
+  const updatedAt = Math.max(stamp(), (meta[key] ?? 0) + 1)
+  lastStamp = Math.max(lastStamp, updatedAt)
   meta[key] = updatedAt
   writeMeta(meta)
   pending.set(key, { key, value, updatedAt, deleted: value === null })
+  retryAttempt = 0
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
   if (!flushOnHide) {
     flushOnHide = true
-    // A note written just before the tab closes would otherwise wait for a
-    // timer that never fires.
-    window.addEventListener("pagehide", () => flushScoped())
+    // A note written just before the tab closes or hides would otherwise wait
+    // for a timer that never fires.
+    window.addEventListener("pagehide", () => void flushScoped(true))
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden" && pending.size > 0) void flushScoped(true)
+      })
+    }
   }
-  if (flushTimer === null) flushTimer = setTimeout(() => flushScoped(), FLUSH_DELAY)
+  if (flushTimer === null) {
+    flushTimer = setTimeout(() => void flushScoped(), FLUSH_DELAY)
+    ;(flushTimer as unknown as { unref?: () => void }).unref?.()
+  }
+}
+
+/** Test seam: drop pending uploads and retry timers between test cases. */
+export function resetScopedForTest(): void {
+  pending.clear()
+  if (flushTimer !== null) clearTimeout(flushTimer)
+  flushTimer = null
+  if (retryTimer !== null) clearTimeout(retryTimer)
+  retryTimer = null
+  retryAttempt = 0
 }
 
 // Sends not yet answered, so a flush resolves only once everything recorded
 // before it has been answered, including what an earlier flush sent.
 const inflight = new Set<Promise<unknown>>()
 
+function requeue(entries: StorageEntry[]): void {
+  for (const entry of entries) {
+    const queued = pending.get(entry.key)
+    if (!queued || queued.updatedAt < entry.updatedAt) pending.set(entry.key, entry)
+  }
+  if (pending.size === 0 || retryAttempt >= MAX_RETRIES || retryTimer !== null) return
+  const delay = Math.min(MAX_RETRY_MS, RETRY_BASE_MS * 2 ** retryAttempt)
+  retryAttempt += 1
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    void flushScoped()
+  }, delay)
+  ;(retryTimer as unknown as { unref?: () => void }).unref?.()
+}
+
 function post(entries: StorageEntry[]): Promise<unknown> {
+  const url = `${config.apiBase}/storage`
   const body = JSON.stringify({ entries })
   let sent: Promise<unknown>
   try {
-    sent = fetch(`${config.apiBase}/storage`, {
+    sent = fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       keepalive: body.length <= MAX_KEEPALIVE,
-    }).catch(() => undefined)
+    })
+      .then((response) => {
+        if (response.ok) {
+          retryAttempt = 0
+          return
+        }
+        if (response.status >= 500 || response.status === 408 || response.status === 429) {
+          requeue(entries)
+        }
+      })
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.message.startsWith("no route for ")) return
+        requeue(entries)
+      })
   } catch {
+    requeue(entries)
     return Promise.resolve()
   }
   inflight.add(sent)
@@ -296,21 +357,24 @@ function post(entries: StorageEntry[]): Promise<unknown> {
 }
 
 /**
- * Sends every recorded change now. A send that fails is not retried: this
- * origin's copy is still newer than the server's, so the next boot's
- * `hydrateScoped` sends it again.
+ * Sends every recorded change now. Transient network or server errors re-queue
+ * entries and retry with bounded backoff; if the tab still closes before the
+ * retry lands, the next boot's `hydrateScoped` uploads this origin's newer copy.
  */
-export function flushScoped(): Promise<unknown> {
+export function flushScoped(unloading = false): Promise<unknown> {
   if (flushTimer !== null) clearTimeout(flushTimer)
   flushTimer = null
+  if (retryTimer !== null) clearTimeout(retryTimer)
+  retryTimer = null
   const entries = [...pending.values()]
   pending.clear()
   const sends: Promise<unknown>[] = [...inflight]
   let batch: StorageEntry[] = []
   let size = 0
+  const batchLimit = unloading ? MAX_KEEPALIVE : MAX_BATCH
   for (const entry of entries) {
     const length = entry.key.length + (entry.value?.length ?? 0) + 64
-    if (batch.length > 0 && size + length > MAX_BATCH) {
+    if (batch.length > 0 && size + length > batchLimit) {
       sends.push(post(batch))
       batch = []
       size = 0
@@ -444,6 +508,7 @@ export async function hydrateScoped(wait = HYDRATE_WAIT): Promise<void> {
   }
 
   for (const entry of serverEntries) {
+    lastStamp = Math.max(lastStamp, entry.updatedAt)
     const at = meta[entry.key] ?? 0
     if (entry.updatedAt <= at) continue
     if (entry.deleted) removeLocal(entry.key)

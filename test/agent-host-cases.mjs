@@ -137,13 +137,16 @@ const answers = []
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input)
   const body = typeof init.body === "string" ? JSON.parse(init.body) : null
-  requests.push({ url, method: init.method ?? "GET", body })
+  requests.push({ url, method: init.method ?? "GET", body, keepalive: init.keepalive })
   const reply = (status, payload) => ({ ok: status >= 200 && status < 300, status, json: async () => payload })
   if (url.endsWith("/host/attach")) {
     if (attach === "down") throw new Error("connection refused")
     return reply(attach, attach === 200 ? { ok: true } : { ok: false, message: "refused" })
   }
-  if (url.endsWith("/host/state")) return reply(stateStatus, { ok: stateStatus === 200 })
+  if (url.endsWith("/host/state")) {
+    if (stateStatus === "down") throw new Error("connection refused")
+    return reply(stateStatus, { ok: stateStatus === 200 })
+  }
   if (url.endsWith("/agent")) return reply(200, body?.via === "chat" ? await chatReply : agentReply)
   if (url.includes("/changes?ids=")) return reply(404, { ok: false })
   if (url.endsWith("/mcp/status")) return reply(200, mcpStatus)
@@ -950,8 +953,51 @@ await check("the report says what is unsent, as the next brief, after a burst of
   const reports = requests.filter((request) => request.url.endsWith("/host/state"))
   assert.equal(reports.length, 1, `${reports.length} reports for one burst`)
   assert.equal(reports[0].body.unsent.count, 2)
+  assert.equal(reports[0].body.notes, 2)
+  assert.equal(reports[0].body.edits, 0)
   assert.match(reports[0].body.unsent.brief, /### 2\./)
   assert.match(reports[0].body.unsent.brief, /Tighten the button/)
+})
+
+await check("list_unsent and handOver keep standard locations even when outputDetail is compact", async () => {
+  reset({ framed: false })
+  ui.updateSettings({ outputDetail: "compact" })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  requests.length = 0
+  note("Check the icon position")
+  await settle(340)
+  const report = requests.filter((request) => request.url.endsWith("/host/state")).at(-1)
+  assert.equal(report.body.unsent.count, 1)
+  assert.match(report.body.unsent.brief, /^### 1\. /m, "list_unsent was stripped to compact")
+  assert.match(report.body.unsent.brief, /^\*\*Location:\*\* /m, "list_unsent omitted **Location:**")
+  await ui.handOver({ apiBase: "/__dezzi", toast: () => {} })
+  const sent = requests.filter((request) => request.url.endsWith("/agent")).at(-1)
+  assert.match(sent.body.brief, /^### 1\. /m, "handOver was stripped to compact")
+  assert.match(sent.body.brief, /^\*\*Location:\*\* /m, "handOver omitted **Location:**")
+})
+
+await check("a failed host/state post retries on recovery and clears keepalive past 60 KB", async () => {
+  reset({ framed: false })
+  stopLane = ui.host.installAgentHost(context)
+  await settle(260)
+  requests.length = 0
+  stateStatus = 500
+  note("Transient server failure")
+  await settle(340)
+  const failedAttempt = requests.filter((request) => request.url.endsWith("/host/state"))
+  assert.equal(failedAttempt.length, 1)
+  stateStatus = 200
+  await settle(600)
+  const retried = requests.filter((request) => request.url.endsWith("/host/state"))
+  assert.ok(retried.length >= 2, "failed host/state report did not retry")
+  assert.equal(retried.at(-1).body.unsent.count, 1)
+  // An oversized brief drops keepalive so Chromium does not reject the fetch at 64 KiB.
+  requests.length = 0
+  note("x".repeat(62 * 1024))
+  await settle(340)
+  const large = requests.filter((request) => request.url.endsWith("/host/state")).at(-1)
+  assert.equal(large.keepalive, false)
 })
 
 // ----------------------------------------------------------- the Changes tab

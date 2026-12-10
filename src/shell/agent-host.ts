@@ -52,12 +52,12 @@
 
 import { appDisplayName } from "../core/app-name"
 import { buildAnnotationBrief, buildSelectionBrief, pageAddress } from "../annotations/output"
-import { onEditsChange, unsentEditCount } from "../annotations/journal"
+import { editCount, onEditsChange, unsentEditCount } from "../annotations/journal"
 import { cardRun } from "../annotations/agent-run"
 import { onChangeStates, runLive } from "../annotations/change-state"
 import { briefItems } from "../annotations/handover"
 import { readProposal, showOptions, type ProposeCommand, type ProposalResult } from "../annotations/options"
-import { onAnnotationsChange } from "../annotations/store"
+import { annotations, annotationSettings, onAnnotationsChange } from "../annotations/store"
 import type { SendMode } from "../annotations/types"
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
@@ -118,6 +118,11 @@ const REPORT_DELAY_MS = 200
 const UNSENT_DELAY_MS = 300
 /** The unsent brief, cut before it is posted; the server cuts it again in bytes. */
 const MAX_UNSENT_BRIEF = 64 * 1024
+/** The browser refuses a keepalive body over 64 KB outright. */
+const MAX_KEEPALIVE = 60 * 1024
+const STATE_RETRY_BASE_MS = 500
+const STATE_MAX_RETRY_MS = 8_000
+const STATE_MAX_RETRIES = 6
 /** How often the page asks whether an agent is attached, while it is in view. */
 const STATUS_EVERY_MS = 4_000
 /** How long one command poll is held open by the server. */
@@ -462,20 +467,44 @@ export function listenForAgentHost(): void {
 /** Whether this editor's server takes reports. An older one answers 404, once. */
 let reportsAccepted = true
 let lastReport = ""
+let inFlightBody: string | null = null
+let reportSeq = 0
 /** The selection the panel last heard, so it is told of a change and not of every report. */
 let lastContext = ""
 
-function postState(body: string, beacon = false): void {
+function postState(
+  body: string,
+  beacon = false,
+  onSuccess?: () => void,
+  onRetry?: () => void
+): void {
   const url = `${config.apiBase}/host/state`
   if (beacon && typeof navigator.sendBeacon === "function") {
     navigator.sendBeacon(url, new Blob([body], { type: "application/json" }))
     return
   }
-  void fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true })
+  void fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    // Chromium rejects `keepalive: true` above 64 KiB outright.
+    keepalive: body.length <= MAX_KEEPALIVE,
+  })
     .then((response) => {
-      if (response.status === 404) reportsAccepted = false
+      if (response.status === 404) {
+        reportsAccepted = false
+        return
+      }
+      if (response.ok) {
+        onSuccess?.()
+        return
+      }
+      if (response.status >= 500 || response.status === 408 || response.status === 429) onRetry?.()
     })
-    .catch(() => {})
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith("no route for ")) return
+      onRetry?.()
+    })
 }
 
 /**
@@ -486,13 +515,29 @@ function postState(body: string, beacon = false): void {
  */
 export function installAgentHost(context: EditorContext): () => void {
   let timer = 0
+  let unsentTimer = 0
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryAttempt = 0
+  let disposed = false
 
-  const report = (): void => {
+  const clearTimers = (): void => {
+    if (timer) clearTimeout(timer)
     timer = 0
     if (unsentTimer) clearTimeout(unsentTimer)
     unsentTimer = 0
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    retryTimer = null
+  }
+
+  const report = (): void => {
+    clearTimers()
     const elements = getState().selection.map((entry) => entry.element).filter((element) => element.isConnected)
-    const selection = buildSelectionBrief(elements)
+    let selection = ""
+    try {
+      selection = buildSelectionBrief(elements)
+    } catch {
+      selection = ""
+    }
     // The panel hears every change, the empty one included: it clears the
     // context the designer's next message would otherwise still carry. A page
     // that opens with nothing selected has nothing to attach or to clear.
@@ -501,27 +546,68 @@ export function installAgentHost(context: EditorContext): () => void {
       toPanel({ type: HOST_CONTEXT, text: selection })
     }
     if (!reportsAccepted) return
+    let notesCount = 0
+    let editsCount = 0
+    try {
+      notesCount = annotations().length
+      editsCount = editCount()
+    } catch {
+      // Never let a store read error block the report.
+    }
     const body = JSON.stringify({
       url: pageAddress(),
       path: `${window.location.pathname}${window.location.search}`,
       title: document.title,
       selected: elements.length,
       selection,
+      notes: notesCount,
+      edits: editsCount,
       host: bridge.kind === "attached" ? bridge.host : null,
       unsent: unsentNow(),
     })
-    if (body === lastReport) return
-    lastReport = body
-    postState(body)
+    if (body === lastReport || body === inFlightBody) return
+    inFlightBody = body
+    const seq = (reportSeq += 1)
+    postState(
+      body,
+      false,
+      () => {
+        if (seq !== reportSeq) return
+        lastReport = body
+        inFlightBody = null
+        retryAttempt = 0
+      },
+      () => {
+        if (disposed || seq !== reportSeq) return
+        inFlightBody = null
+        if (retryAttempt >= STATE_MAX_RETRIES) return
+        const delay = Math.min(STATE_MAX_RETRY_MS, STATE_RETRY_BASE_MS * 2 ** retryAttempt)
+        retryAttempt += 1
+        retryTimer = setTimeout(() => {
+          retryTimer = null
+          if (!disposed) report()
+        }, delay)
+        ;(retryTimer as unknown as { unref?: () => void }).unref?.()
+      }
+    )
   }
 
   const schedule = (): void => {
+    retryAttempt = 0
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
     if (timer) return
     timer = setTimeout(report, REPORT_DELAY_MS) as unknown as number
   }
   // Its own, longer beat: a send stamps every row, and the brief is rebuilt once.
-  let unsentTimer = 0
   const scheduleUnsent = (): void => {
+    retryAttempt = 0
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
     if (timer || unsentTimer) return
     unsentTimer = setTimeout(report, UNSENT_DELAY_MS) as unknown as number
   }
@@ -536,11 +622,29 @@ export function installAgentHost(context: EditorContext): () => void {
     if (bridge.kind === "attached") schedule()
   })
   const onLeave = (): void => {
+    lastReport = ""
+    inFlightBody = null
+    reportSeq += 1
     if (reportsAccepted) postState(JSON.stringify({ closed: true }), true)
+  }
+  const onPageShow = (event: PageTransitionEvent): void => {
+    if (!event.persisted) return
+    lastReport = ""
+    inFlightBody = null
+    schedule()
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState === "hidden") {
+      if (timer || unsentTimer) report()
+      return
+    }
+    if (document.visibilityState === "visible" && !lastReport && reportsAccepted) schedule()
   }
   window.addEventListener("popstate", schedule)
   window.addEventListener("hashchange", schedule)
   window.addEventListener("pagehide", onLeave)
+  window.addEventListener("pageshow", onPageShow)
+  document.addEventListener("visibilitychange", onVisibility)
   // The first report says a page is open here, selection or not: it is how
   // the server knows which app the designer is in.
   schedule()
@@ -591,15 +695,17 @@ export function installAgentHost(context: EditorContext): () => void {
   const stopChannel = openCommandChannel()
 
   return () => {
+    disposed = true
     unsubscribe()
     stopFollowing()
     for (const stop of stopUnsent) stop()
     stopChannel()
-    if (timer) clearTimeout(timer)
-    if (unsentTimer) clearTimeout(unsentTimer)
+    clearTimers()
     window.removeEventListener("popstate", schedule)
     window.removeEventListener("hashchange", schedule)
     window.removeEventListener("pagehide", onLeave)
+    window.removeEventListener("pageshow", onPageShow)
+    document.removeEventListener("visibilitychange", onVisibility)
     runCommand = null
   }
 }
@@ -608,7 +714,12 @@ export function installAgentHost(context: EditorContext): () => void {
 function unsentNow(): { count: number; brief: string } | null {
   try {
     const items = briefItems()
-    return { count: items.length, brief: items.length ? buildAnnotationBrief(items).slice(0, MAX_UNSENT_BRIEF) : "" }
+    if (!items.length) return { count: 0, brief: "" }
+    const detail = annotationSettings().outputDetail
+    return {
+      count: items.length,
+      brief: buildAnnotationBrief(items, detail === "compact" ? "standard" : detail).slice(0, MAX_UNSENT_BRIEF),
+    }
   } catch {
     return null
   }
@@ -738,6 +849,8 @@ export function resetAgentHostForTest(): void {
   channelAvailable = true
   reportsAccepted = true
   lastReport = ""
+  inFlightBody = null
+  reportSeq = 0
   lastContext = ""
   if (listening) {
     window.removeEventListener("message", onMessage)

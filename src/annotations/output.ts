@@ -501,21 +501,35 @@ function segmentFor(element: Element): string {
  */
 export function cssPath(element: Element): string {
   const segments: string[] = []
+  let node: Element | null = element
+  let anchored = false
   for (
-    let node: Element | null = element;
+    ;
     node && segments.length < MAX_PATH_DEPTH;
     node = node.parentElement
   ) {
     const anchor = uniqueIdSelector(node)
     if (anchor) {
       segments.unshift(anchor)
+      anchored = true
       break
     }
     if (node === document.body || node === document.documentElement) {
       segments.unshift(node.tagName.toLowerCase())
+      anchored = true
       break
     }
     segments.unshift(segmentFor(node))
+  }
+  if (!anchored && node) {
+    for (
+      let cur: Element | null = node;
+      cur && cur !== document.body && cur !== document.documentElement;
+      cur = cur.parentElement
+    ) {
+      const anchor = uniqueIdSelector(cur)
+      if (anchor) return `${anchor} ${segments.join(" > ")}`
+    }
   }
   return segments.join(" > ")
 }
@@ -1025,7 +1039,21 @@ function renderItem(index: number, item: BriefItem, detail: OutputDetail): strin
       : ""
     const exact = item.phrase ? ` — ${item.phrase}` : ""
     const sent = item.sent ? ` (sent before${item.sent.changeId ? ` in ${item.sent.changeId}` : ""})` : ""
-    const where = source ? ` (${source}${sourceChecked(item.target) ? "" : ", not checked"})` : ""
+    // Without a resolved source file (static HTML or unmapped DOM), fall back
+    // to the element's DOM location so compact lines never strip where it sits.
+    const fallback =
+      item.sketch.length === 0
+        ? item.location && item.location !== "unknown"
+          ? item.location
+          : rect
+            ? `at ${Math.round(rect.x)}, ${Math.round(rect.y)}`
+            : ""
+        : ""
+    const where = source
+      ? ` (${source}${sourceChecked(item.target) ? "" : ", not checked"})`
+      : fallback
+        ? ` (${fallback})`
+        : ""
     const width = item.width?.phrase ?? ""
     const marks = item.sketch.length ? ` (${item.sketch.map((mark) => mark.words).join("; ")})` : ""
     return [`${index}. **${item.name}**${where}: ${item.body}${marks}${quote}${exact}${width}${sent}`]
@@ -1187,8 +1215,10 @@ export function pageAddress(): string {
  * sentence under the header tells the agent that none of them is in the source
  * yet, because the editor previews edits and leaves the code to the agent.
  */
-export function buildAnnotationBrief(items: OutboxItem[] = outboxItems()): string {
-  const detail = annotationSettings().outputDetail
+export function buildAnnotationBrief(
+  items: OutboxItem[] = outboxItems(),
+  detail: OutputDetail = annotationSettings().outputDetail
+): string {
 
   // Every note goes. There is no resolved state to filter out any more — the
   // only way to take a note off this list is to delete it, which removes it
