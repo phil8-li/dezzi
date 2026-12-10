@@ -27,11 +27,12 @@
  */
 
 import { AVATAR_ONE_SHOT, mountAvatar, type AvatarHandle } from "../core/avatar"
+import { after } from "../core/dom"
 import { prefersReducedMotion } from "../core/motion"
 import { tokens } from "../core/tokens"
 
 /** The avatar's size on the card, in CSS px. */
-export const COMPOSER_AVATAR_SIZE = 36
+const COMPOSER_AVATAR_SIZE = 36
 const HALF = COMPOSER_AVATAR_SIZE / 2
 const EXIT_MS = Number.parseFloat(tokens.duration.exit)
 
@@ -47,7 +48,7 @@ export function clearComposerAfterImages(): void {
 }
 
 /** What the note is about, in viewport px: the side the avatar keeps away from, and a box it never meets. */
-export interface ComposerAnchor {
+interface ComposerAnchor {
   left: number
   top: number
   width: number
@@ -311,12 +312,22 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     if (heard && chosen) glance()
   }
 
+  type SeatPhase = "unseated" | "seated" | "closing" | "closed"
+  let phase: SeatPhase = "unseated"
+
   return {
-    seat,
+    seat(anchor) {
+      if (phase === "closing" || phase === "closed") return
+      seat(anchor)
+      phase = "seated"
+    },
     follow(cardBox) {
+      if (phase !== "seated") return
       apply(cardBox ?? card.getBoundingClientRect(), lastRoom ?? edges())
     },
     close(saved, exit, layer) {
+      if (phase === "closing" || phase === "closed") return
+      phase = "closing"
       const box = node.getBoundingClientRect()
       // No seat had room, or the chrome, the target or the new pin is under
       // it now: the save is answered by the pin, as under reduced motion.
@@ -332,10 +343,12 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
         const ghost = card.nextElementSibling
         if (ghost instanceof HTMLElement && ghost.hasAttribute("data-de-leaving")) ghost.append(node)
         else face.destroy()
+        phase = "closed"
         return
       }
       if (prefersReducedMotion() || !box.width || hidden) {
         face.destroy()
+        phase = "closed"
         return
       }
       // Where it was, on the overlay layer (fixed at the window's origin).
@@ -345,6 +358,8 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
       let fade: ReturnType<typeof setTimeout> | undefined
       let done: ReturnType<typeof setTimeout> | undefined
       const stop = (): void => {
+        if (phase === "closed") return
+        phase = "closed"
         clearTimeout(hop)
         clearTimeout(fade)
         clearTimeout(done)
@@ -354,21 +369,17 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
         face.destroy()
       }
       playing.add(stop)
-      // It answers this save where the card was; once the page moves under
-      // it, it would hop over content it has nothing to do with.
       window.addEventListener("scroll", stop, { capture: true, passive: true })
       window.addEventListener("resize", stop)
-      // After the card's exit, so the hop reads as an answer to the save; it
-      // leaves in the exit timing, by the end of the one-shot, not in a blink.
       const held = AVATAR_ONE_SHOT.happy ?? 900
-      hop = setTimeout(() => {
+      hop = after(EXIT_MS, () => {
         face.set("happy")
-        fade = setTimeout(() => {
+        fade = after(held - EXIT_MS, () => {
           node.style.transition = `opacity ${tokens.duration.exit} ${tokens.easeExit}`
           node.style.opacity = "0"
-        }, held - EXIT_MS)
-        done = setTimeout(stop, held)
-      }, EXIT_MS)
+        })
+        done = after(held, stop)
+      })
     },
   }
 }

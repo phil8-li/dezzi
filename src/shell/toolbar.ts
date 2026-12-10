@@ -94,10 +94,11 @@ import { TOOLBAR_INSET } from "../core/css/toolbar"
 import { editorMode, modeChanged } from "../core/store"
 import { avatarCursorEnabled, onAvatarCursorChange } from "../core/accent"
 import { avatarGlyph, type AvatarGlyph } from "../core/avatar"
-import { el } from "../core/dom"
+import { after, el } from "../core/dom"
 import { focusControl } from "../core/focus"
 import { canRedo, canUndo, onHistoryChange, redo, undo } from "../core/history"
 import { icon, type IconName, type IconWeight } from "../core/icons"
+import { prefersReducedMotion } from "../core/motion"
 import { swapMark, type SwapMark } from "../core/swap-mark"
 import { chordLabel, SHORTCUTS } from "../core/keymap"
 import { registerCommand, runCommand } from "../core/commands"
@@ -339,8 +340,9 @@ function applyTheme(theme: ThemeName): void {
   document.querySelector(".de-root")?.setAttribute("data-de-theme", theme)
 }
 
-export function installToolbar(context: EditorContext): void {
+export function installToolbar(context: EditorContext): () => void {
   const { slots, bridge } = context
+  const cleanups: Array<() => void> = []
 
   /*
    * One tool, mirrored once.
@@ -790,8 +792,19 @@ export function installToolbar(context: EditorContext): void {
     applyTheme(next)
     paintTheme()
   }
-  onHostBridgeChange(follow)
-  onDeskThemeChange(follow)
+  cleanups.push(onHostBridgeChange(follow), onDeskThemeChange(follow))
+  // Sync theme changes across same-origin tabs via `storage`.
+  const onThemeStorage = (event: StorageEvent): void => {
+    const key = themeKey(themeSurface())
+    if (event.key !== key && event.key !== null) return
+    const next = resolveTheme()
+    if (next === theme) return
+    theme = next
+    applyTheme(next)
+    paintTheme()
+  }
+  window.addEventListener("storage", onThemeStorage)
+  cleanups.push(() => window.removeEventListener("storage", onThemeStorage))
 
   // Restore before anything paints. `installToolbar` runs inside the same task
   // as `mountShell`, so the attribute is on `<html>` before the first frame and
@@ -945,16 +958,25 @@ export function installToolbar(context: EditorContext): void {
    * element is measured directly only until the first report arrives.
    */
   let size: { width: number; height: number } | null = null
+  let sizeObserver: ResizeObserver | null = null
   if (typeof ResizeObserver === "function") {
-    new ResizeObserver(([entry]) => {
+    sizeObserver = new ResizeObserver(([entry]) => {
       const box = entry.borderBoxSize?.[0]
       size = box ? { width: box.inlineSize, height: box.blockSize } : null
-    }).observe(slots.toolbar)
+    })
+    sizeObserver.observe(slots.toolbar)
+    cleanups.push(() => sizeObserver?.disconnect())
   }
   const measure = () => {
     if (size) return size
     const rect = slots.toolbar.getBoundingClientRect()
     return { width: rect.width, height: rect.height }
+  }
+
+  const resetAllHoverStories = (): void => {
+    for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
+      hoverResetters.get(button)?.()
+    }
   }
 
   const drag = installDrag({
@@ -967,6 +989,7 @@ export function installToolbar(context: EditorContext): void {
     grabbable: (event) =>
       !(event.target instanceof Element) || event.target.closest(CONTROLS) === null,
     paint(box) {
+      if (slots.toolbar.classList.contains("de-toolbar--dragging")) resetAllHoverStories()
       /*
        * `left` is the pill's CENTRE, not its left edge.
        *
@@ -1023,7 +1046,8 @@ export function installToolbar(context: EditorContext): void {
    * published inset actually moved, so it is one clamp per changed pixel-width
    * and not one per pointermove.
    */
-  onInsetsChange(() => drag.place())
+  cleanups.push(() => drag.destroy())
+  cleanups.push(onInsetsChange(() => drag.place()))
 
   const syncPressed = () => {
     paintMode()
@@ -1036,56 +1060,30 @@ export function installToolbar(context: EditorContext): void {
     redoButton.toggleAttribute("disabled", !canRedo())
   }
 
-  // What `syncPressed` reads, and who announces it: the mode, the two panel
-  // flags and the canvas view come from our store (below); Undo and Redo from
-  // the history, which notifies on every change to either stack. Anything
-  // broader would repaint the bar on every pointermove.
-  //
-  // The mode has to be in this list, not just in `syncPressed`. The toggle
-  // writes it and paints nothing itself, so a key missing from here is a
-  // button that shows the wrong state until something unrelated happens to
-  // repaint the bar — and the state it shows wrong is which mode a click is in.
-  context.subscribe((next, previous) => {
-    /*
-     * The app area changed shape, so a dragged bar may now be under a panel.
-     *
-     * Three flags move those edges and all three are here. The two panel
-     * toggles move one edge each; "Hide editor" moves both at once and then
-     * moves them back, and it is the one that has to be listened for in BOTH
-     * directions — the bar has to be back inside the work area by the time it
-     * fades in, not a frame afterwards.
-     *
-     * The shell's own subscriber is registered first (it mounts before any
-     * lane installs), so `--de-bar-left` and `--de-bar-right` already hold
-     * their new values by the time this runs. That ordering is why the clamp
-     * can read them synchronously instead of waiting a frame.
-     *
-     * Not animated, and that is the same decision `syncInsets` makes about the
-     * app's padding: the correction lands in one step, in the frame the panel
-     * appears. Animating it would mean transitioning `left`, which relayouts
-     * the app under a moving bar for the length of the slide.
-     */
-    if (
-      next.layersOpen !== previous.layersOpen ||
-      next.inspectorOpen !== previous.inspectorOpen ||
-      next.chromeHidden !== previous.chromeHidden
-    ) {
-      drag.place()
-    }
-    if (
-      !modeChanged(next, previous) &&
-      next.layersOpen === previous.layersOpen &&
-      next.inspectorOpen === previous.inspectorOpen &&
-      next.canvasView === previous.canvasView &&
-      next.rulers === previous.rulers
-    ) {
-      return
-    }
-    syncPressed()
-  })
-  context.onRefresh(syncPressed)
-  onHistoryChange(syncPressed)
-  onAvatarCursorChange(paintMode)
+  cleanups.push(
+    context.subscribe((next, previous) => {
+      if (
+        next.layersOpen !== previous.layersOpen ||
+        next.inspectorOpen !== previous.inspectorOpen ||
+        next.chromeHidden !== previous.chromeHidden
+      ) {
+        drag.place()
+      }
+      if (
+        !modeChanged(next, previous) &&
+        next.layersOpen === previous.layersOpen &&
+        next.inspectorOpen === previous.inspectorOpen &&
+        next.canvasView === previous.canvasView &&
+        next.rulers === previous.rulers
+      ) {
+        return
+      }
+      syncPressed()
+    })
+  )
+  cleanups.push(context.onRefresh(syncPressed))
+  cleanups.push(onHistoryChange(syncPressed))
+  cleanups.push(onAvatarCursorChange(paintMode))
 
   /*
    * This bar has no keyboard listener. It publishes what its controls DO, and
@@ -1147,7 +1145,13 @@ export function installToolbar(context: EditorContext): void {
   syncPressed()
 
   for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
-    attachHoverStory(button, slots.toolbar)
+    cleanups.push(attachHoverStory(button, slots.toolbar))
+  }
+
+  return () => {
+    resetAllHoverStories()
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) cleanups[i]()
+    slots.toolbar.replaceChildren()
   }
 }
 
@@ -1169,9 +1173,12 @@ interface HoverRun {
   token: number
 }
 
-function reducedMotion(): boolean {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false
-}
+type StoryState =
+  | { kind: "idle" }
+  | { kind: "waiting"; timer: ReturnType<typeof setTimeout> }
+  | { kind: "playing"; run: HoverRun; token: number }
+  | { kind: "holding"; run: HoverRun; token: number }
+  | { kind: "reversing"; run: HoverRun; token: number }
 
 function svgNode<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -1653,73 +1660,84 @@ function runStory(svg: SVGSVGElement): HoverRun | null {
   return null
 }
 
-function attachHoverStory(button: HTMLButtonElement, toolbar: HTMLElement): void {
-  let intentTimer: number | null = null
-  let active: HoverRun | null = null
+function attachHoverStory(button: HTMLButtonElement, toolbar: HTMLElement): () => void {
+  let state: StoryState = { kind: "idle" }
   let seq = 0
 
-  const clearIntent = (): void => {
-    if (intentTimer === null) return
-    window.clearTimeout(intentTimer)
-    intentTimer = null
-  }
-
   const stop = (): void => {
-    clearIntent()
-    if (!active) return
-    const run = active
-    active = null
+    if (state.kind === "waiting") {
+      clearTimeout(state.timer)
+      state = { kind: "idle" }
+      return
+    }
+    if (state.kind === "idle") return
+    const run = state.run
+    state = { kind: "idle" }
     run.cleanup()
   }
 
   hoverResetters.set(button, stop)
 
-  const finishOn = (run: HoverRun): void => {
-    const token = run.token
+  const watchFinish = (run: HoverRun, token: number): void => {
     void Promise.all(run.anims.map((anim) => anim.finished.catch(() => undefined))).then(() => {
-      if (active !== run || run.token !== token) return
-      if (!run.holds || run.leaving) {
-        active = null
+      if (state.kind === "idle" || state.kind === "waiting") return
+      if (state.run !== run || state.token !== token) return
+      if (state.kind === "playing" || state.kind === "reversing") {
+        state = { kind: "idle" }
         run.cleanup()
       }
     })
   }
 
-  button.addEventListener("pointerenter", (event: PointerEvent) => {
+  const onEnter = (event: PointerEvent): void => {
     if (event.pointerType === "touch") return
-    if (button.disabled || toolbar.classList.contains("de-toolbar--dragging") || reducedMotion()) return
+    if (button.disabled || toolbar.classList.contains("de-toolbar--dragging") || prefersReducedMotion()) return
     // Re-entering a held story while it is still reversing resumes smoothly forward.
-    if (active && active.holds && active.leaving) {
-      active.leaving = false
-      active.token = ++seq
-      for (const anim of active.anims) {
+    if (state.kind === "reversing") {
+      const token = ++seq
+      const run = state.run
+      run.leaving = false
+      run.token = token
+      state = { kind: "holding", run, token }
+      for (const anim of run.anims) {
         anim.playbackRate = 1
         anim.play()
       }
       return
     }
-    if (active) return
-    clearIntent()
-    intentTimer = window.setTimeout(() => {
-      intentTimer = null
-      if (button.disabled || toolbar.classList.contains("de-toolbar--dragging") || reducedMotion()) return
-      if (active) return
+    if (state.kind === "playing" || state.kind === "holding") return
+    if (state.kind === "waiting") clearTimeout(state.timer)
+    const timer = after(HOVER_INTENT_MS, () => {
+      if (state.kind !== "waiting" || state.timer !== timer) return
+      state = { kind: "idle" }
       const svg = shownSvg(button)
       if (!svg) return
       const run = runStory(svg)
       if (!run) return
-      run.token = ++seq
-      active = run
-      if (!run.holds) finishOn(run)
-    }, HOVER_INTENT_MS)
-  })
+      const token = ++seq
+      run.token = token
+      if (run.holds) {
+        state = { kind: "holding", run, token }
+      } else {
+        state = { kind: "playing", run, token }
+        watchFinish(run, token)
+      }
+    })
+    state = { kind: "waiting", timer }
+  }
 
   const leave = (): void => {
-    clearIntent()
-    if (!active || !active.holds || active.leaving) return
-    const run = active
+    if (state.kind === "waiting") {
+      clearTimeout(state.timer)
+      state = { kind: "idle" }
+      return
+    }
+    if (state.kind !== "holding") return
+    const run = state.run
+    const token = ++seq
     run.leaving = true
-    run.token = ++seq
+    run.token = token
+    state = { kind: "reversing", run, token }
     for (const anim of run.anims) {
       if (anim.playState === "idle") continue
       const end = Number(anim.effect?.getComputedTiming().endTime ?? 0)
@@ -1728,10 +1746,20 @@ function attachHoverStory(button: HTMLButtonElement, toolbar: HTMLElement): void
       anim.playbackRate = LEAVE_RATE
       anim.play()
     }
-    finishOn(run)
+    watchFinish(run, token)
   }
 
+  button.addEventListener("pointerenter", onEnter)
   button.addEventListener("pointerleave", leave)
   button.addEventListener("pointercancel", leave)
   button.addEventListener("pointerdown", stop)
+
+  return () => {
+    stop()
+    hoverResetters.delete(button)
+    button.removeEventListener("pointerenter", onEnter)
+    button.removeEventListener("pointerleave", leave)
+    button.removeEventListener("pointercancel", leave)
+    button.removeEventListener("pointerdown", stop)
+  }
 }

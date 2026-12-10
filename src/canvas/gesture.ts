@@ -41,7 +41,7 @@ import { selectionOwnsInput, subscribe } from "../core/store"
  * How far a press travels before it is a drag. Below it a press is a click, so
  * a hand that trembles on a click does not move the element or start a sweep.
  */
-export const DRAG_THRESHOLD = 3
+const DRAG_THRESHOLD = 3
 
 type CancelReason =
   | "escape"
@@ -100,9 +100,13 @@ export function gestureLive(): boolean {
  * release still arrive when the pointer leaves it or the window; null holds
  * none (a synthetic pointer, or an element that refuses).
  */
+type TrackState =
+  | { kind: "active"; pointerId: number; buttonMask: number; captureTarget: Element | null; captured: Element | null }
+  | { kind: "ended" }
+
 export function trackPointer(press: PointerEvent, capture: Element | null, handlers: TrackHandlers): PointerTrack {
   const pointerId = press.pointerId
-  let ended = false
+  const buttonMask = press.buttons > 0 ? press.buttons : 1 << Math.max(0, press.button)
   let captured: Element | null = null
 
   if (capture && "setPointerCapture" in capture) {
@@ -114,29 +118,28 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
     }
   }
 
+  let state: TrackState = { kind: "active", pointerId, buttonMask, captureTarget: capture, captured }
+
+  let winListeners: Array<[string, EventListener, boolean]> = []
+
   const end = () => {
-    if (ended) return
-    ended = true
+    if (state.kind === "ended") return
+    const prev = state
+    state = { kind: "ended" }
     live.delete(entry)
-    window.removeEventListener("pointermove", onMove, true)
-    window.removeEventListener("pointerup", onUp, true)
-    window.removeEventListener("pointercancel", onPointerCancel, true)
-    window.removeEventListener("lostpointercapture", onLostCapture, true)
-    window.removeEventListener("keydown", onKey, true)
-    window.removeEventListener("blur", onBlur)
+    for (const [t, fn, cap] of winListeners) window.removeEventListener(t, fn, cap)
     unsubscribe()
-    if (captured && "releasePointerCapture" in captured) {
+    if (prev.captured && "releasePointerCapture" in prev.captured) {
       try {
-        ;(captured as Element & { releasePointerCapture(id: number): void }).releasePointerCapture(pointerId)
+        ;(prev.captured as Element & { releasePointerCapture(id: number): void }).releasePointerCapture(prev.pointerId)
       } catch {
         // A removed element has already released capture.
       }
     }
-    captured = null
   }
 
   const cancel = (reason: CancelReason) => {
-    if (ended) return
+    if (state.kind === "ended") return
     end()
     handlers.cancel(reason)
   }
@@ -145,31 +148,39 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
   const refused = (): boolean => {
     if (!selectionOwnsInput()) cancel("stand-down")
     else if (handlers.valid && !handlers.valid()) cancel("invalid")
-    return ended
+    return state.kind === "ended"
   }
 
   const onMove = (event: PointerEvent) => {
-    if (event.pointerId !== pointerId) return
-    // The button is up, so the release went somewhere this window never heard:
-    // outside it, or after capture was lost to an element the app re-rendered.
-    if (event.buttons === 0) return cancel("lost-release")
+    if (state.kind !== "active" || event.pointerId !== state.pointerId) return
+    // The pressed button is no longer held, so the release went somewhere this
+    // window never heard (outside it, or after capture was lost).
+    if (event.buttons === 0 || (event.buttons & state.buttonMask) === 0) return cancel("lost-release")
     if (refused()) return
     handlers.move(event)
   }
 
   const onUp = (event: PointerEvent) => {
-    if (event.pointerId !== pointerId) return
+    if (state.kind !== "active" || event.pointerId !== state.pointerId) return
     if (refused()) return
     end()
     handlers.release(event)
   }
 
   const onPointerCancel = (event: PointerEvent) => {
-    if (event.pointerId === pointerId) cancel("pointercancel")
+    if (state.kind === "active" && event.pointerId === state.pointerId) cancel("pointercancel")
   }
 
   const onLostCapture = (event: PointerEvent) => {
-    if (event.pointerId === pointerId) cancel("lost-capture")
+    // Only react to lost capture on the element THIS track owns (never when uncaptured).
+    if (
+      state.kind === "active" &&
+      state.captureTarget !== null &&
+      event.target === state.captureTarget &&
+      event.pointerId === state.pointerId
+    ) {
+      cancel("lost-capture")
+    }
   }
 
   const onKey = (event: KeyboardEvent) => {
@@ -181,6 +192,15 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
 
   const onBlur = () => cancel("blur")
 
+  winListeners = [
+    ["pointermove", onMove as EventListener, true],
+    ["pointerup", onUp as EventListener, true],
+    ["pointercancel", onPointerCancel as EventListener, true],
+    ["lostpointercapture", onLostCapture as EventListener, true],
+    ["keydown", onKey as EventListener, true],
+    ["blur", onBlur, false],
+  ]
+
   const unsubscribe = subscribe(() => {
     refused()
   })
@@ -188,12 +208,7 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
   const entry = { cancel }
   live.add(entry)
   withDezziListeners(() => {
-    window.addEventListener("pointermove", onMove, true)
-    window.addEventListener("pointerup", onUp, true)
-    window.addEventListener("pointercancel", onPointerCancel, true)
-    window.addEventListener("lostpointercapture", onLostCapture, true)
-    window.addEventListener("keydown", onKey, true)
-    window.addEventListener("blur", onBlur)
+    for (const [t, fn, cap] of winListeners) window.addEventListener(t, fn, cap)
   })
 
   return {

@@ -171,20 +171,13 @@ export function hasUtility(element: Element, stem: string): boolean {
   return Array.from(element.classList).some((name) => new RegExp(`^${stem}(?:-|$)`).test(name))
 }
 
-/** Only a flex or grid box has a gap to bind; on anything else the row would be inert. */
-export function laysOutChildren(computed: CSSStyleDeclaration): boolean {
-  return /^(inline-)?(flex|grid)$/.test(computed.display)
-}
-
 /**
  * An icon-only host edits its `<svg>`: `fill` and `stroke` paint nothing on the
  * `<button>` around a glyph. Selecting the icon directly is the other way in,
  * and both arrive at the same target because both are a `LayerElement`.
  */
-export function iconTarget(context: SectionContext): Selection | null {
-  const { selection } = context
-  const element = selection.element
-  if (element.tagName === "IMG" || element.getAttribute("role") === "img") return selection
+function iconTarget(context: SectionContext): Selection | null {
+  const element = context.selection.element
   const children = Array.from(element.children)
   const svg = children.length === 1 && children[0] instanceof SVGSVGElement ? children[0] : null
   return svg && !directText(element) ? selectionFor(context.editor, svg) : null
@@ -321,8 +314,21 @@ function matchedToken(spec: RowSpec, found?: DesignSystemMatch[]): DesignSystemT
  * every token field: for Selection colors, so its row and the Fill row cannot
  * disagree about one colour.
  */
-export function matchedTokenOf(target: Selection, property: DesignTokenProperty): DesignSystemToken | null {
-  return matchedToken(specFor(property, "", target, getComputedStyle(target.element)))
+export function matchedTokenOf(
+  target: Selection,
+  property: DesignTokenProperty,
+  cssProperty?: string
+): DesignSystemToken | null {
+  const style = getComputedStyle(target.element)
+  if (!cssProperty) return matchedToken(specFor(property, "", target, style))
+  return matchedToken({
+    property,
+    label: "",
+    target,
+    inlineValue: target.element.style.getPropertyValue(cssProperty),
+    computedValue: style.getPropertyValue(cssProperty).trim(),
+    style,
+  })
 }
 
 /** One token every selected layer matches on every axis, else null (multi-select is all or nothing). */
@@ -456,7 +462,24 @@ function build(context: SectionContext, spec: RowSpec, paint = false): BuiltRow 
   // scope is not, and neither are two candidates, so the field falls back to the
   // element's own value rather than naming a token it cannot vouch for. A
   // computed match whose raw form is unknown still reads as before.
-  const bound = !match && matches.length === 1 && !matches[0].ambiguous ? matches[0].token.id : ""
+  const primaryBound = !match && matches.length === 1 && !matches[0].ambiguous ? matches[0].token.id : ""
+  // Across a multi-selection, show a bound token only when every selected layer binds the same token.
+  let bound = primaryBound
+  if (bound && spec.target === context.selection && selectedOf(context).length > 1) {
+    for (const entry of selectedOf(context)) {
+      if (entry === context.selection) continue
+      const otherSpec = resolveSpec(context, spec.property, spec.label, {
+        target: entry,
+        computed: computedOf(context, entry),
+      })
+      const otherMatches = matchFor(otherSpec)
+      const otherId = otherMatches.length === 1 && !otherMatches[0].ambiguous ? otherMatches[0].token.id : ""
+      if (otherId !== bound) {
+        bound = ""
+        break
+      }
+    }
+  }
   const field = tokenField({
     id: `design-system.${spec.property}`,
     title: spec.label,

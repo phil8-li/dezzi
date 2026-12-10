@@ -41,7 +41,12 @@
  */
 
 import type { EditorContext } from "./context"
-import { editorMode, setMode, type EditorMode } from "./store"
+import { editorMode, getState, modeChanged, setCompanionClaimed, setMode, type EditorMode } from "./store"
+
+export type CompanionState =
+  | { kind: "unclaimed" }
+  | { kind: "holding"; claims: Set<string>; restoreTo: EditorMode }
+  | { kind: "overridden"; claims: Set<string> }
 
 interface CompanionApi {
   /** Bumped when an existing member changes shape. Companions may check it. */
@@ -72,43 +77,55 @@ declare global {
   }
 }
 
-export function installCompanionApi(context: EditorContext): void {
-  const claims = new Set<string>()
-  // The mode in force when the FIRST claim was taken. Null whenever nothing is
-  // claimed, and null after a restore, so a second claim cannot restore twice.
-  let restoreTo: EditorMode | null = null
+let disposeCurrent: (() => void) | null = null
 
-  const release = (name: string): void => {
-    if (!claims.delete(name)) return
-    if (claims.size > 0) return
-    const previous = restoreTo
-    restoreTo = null
-    // Still interactive means nobody overrode the claim while it was held, so
-    // the mode on screen is this editor's own doing and putting it back is a
-    // correction rather than a surprise.
-    if (previous && previous !== "interactive" && editorMode() === "interactive") {
-      setMode(previous)
+export function installCompanionApi(context: EditorContext): () => void {
+  disposeCurrent?.()
+
+  let companion: CompanionState = { kind: "unclaimed" }
+  let internalWrite = false
+  const writeMode = (mode: EditorMode) => {
+    internalWrite = true
+    try {
+      setMode(mode)
+    } finally {
+      internalWrite = false
     }
   }
 
-  window.__DEZZI__ = {
+  const unsubscribe = context.subscribe((next, previous) => {
+    if (internalWrite || companion.kind !== "holding" || !modeChanged(next, previous)) return
+    companion = { kind: "overridden", claims: companion.claims }
+    setCompanionClaimed(false)
+  })
+
+  const release = (name: string): void => {
+    if (companion.kind === "unclaimed" || !companion.claims.delete(name) || companion.claims.size > 0) return
+    const ending = companion
+    companion = { kind: "unclaimed" }
+    setCompanionClaimed(false)
+    if (ending.kind === "holding" && ending.restoreTo !== "interactive" && editorMode() === "interactive") {
+      writeMode(ending.restoreTo)
+    }
+  }
+
+  const api: CompanionApi = {
     version: 1,
     mode: () => editorMode(),
     setMode,
     claimPointer(name) {
-      if (!claims.has(name)) {
-        if (claims.size === 0) restoreTo = editorMode()
+      if (companion.kind === "holding") {
+        companion.claims.add(name)
+      } else {
+        const claims = companion.kind === "overridden" ? companion.claims : new Set<string>()
         claims.add(name)
+        companion = { kind: "holding", claims, restoreTo: getState().spaceHold ?? editorMode() }
       }
-      if (editorMode() !== "interactive") setMode("interactive")
+      setCompanionClaimed(true)
+      if (editorMode() !== "interactive" || getState().spaceHold !== null) writeMode("interactive")
       return () => release(name)
     },
     onModeChange(listener) {
-      // Derived from the store rather than exposed as raw state: `interactive`
-      // and `annotating` are two booleans and a companion has no business
-      // learning that. It is also debounced on the mode itself — the store
-      // publishes on every selection and every hover, and a companion woken by
-      // a hover would be a companion polling.
       let last = editorMode()
       return context.subscribe(() => {
         const next = editorMode()
@@ -118,4 +135,14 @@ export function installCompanionApi(context: EditorContext): void {
       })
     },
   }
+
+  window.__DEZZI__ = api
+  const dispose = (): void => {
+    unsubscribe()
+    companion = { kind: "unclaimed" }
+    setCompanionClaimed(false)
+    if (window.__DEZZI__ === api) delete window.__DEZZI__
+    if (disposeCurrent === dispose) disposeCurrent = null
+  }
+  return (disposeCurrent = dispose)
 }

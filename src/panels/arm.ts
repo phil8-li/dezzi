@@ -17,7 +17,9 @@
  * through here too, on the same six-second window.
  */
 
-export const ARMED_MS = 6000
+import { unref } from "../core/dom"
+
+const ARMED_MS = 6000
 
 interface Arm {
   /** The target waiting for its second press, or null. */
@@ -53,7 +55,7 @@ export function createArm(windowMs = ARMED_MS): Arm {
       disarm()
       armed = target
       restore = undo
-      timer = window.setTimeout(disarm, windowMs)
+      timer = unref(window.setTimeout(disarm, windowMs)) as unknown as number
     },
     disarm,
   }

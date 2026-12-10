@@ -12,7 +12,7 @@
  * is a property of the type rather than something to re-remember per call site.
  */
 
-import { clamp, clear, el } from "../../core/dom"
+import { clamp, clear, el, listen } from "../../core/dom"
 import { playExit, smoothScroll } from "../../core/motion"
 import { focusControl, withDezziListeners } from "../../core/focus"
 import { subscribe } from "../../core/store"
@@ -300,7 +300,7 @@ export function tokenListOf(field: HTMLElement): TokenListOptions | null {
  * the search and the hooks that let the card outlive the repaint its own
  * commit causes.
  */
-export interface ColorPart {
+interface ColorPart {
   block: HTMLElement
   /** Where focus lands: the area from the well, or null for Search. */
   land: HTMLElement | null
@@ -463,22 +463,18 @@ export function openPicker(
     return best
   }
 
-  let stopWatchingChrome = (): void => {}
+  let stops: Array<() => void> = []
   let orphanWatch: MutationObserver | null = null
   const close = (restoreFocus: boolean) => {
     if (open?.generation !== mine) return
-    // A scroll, a resize or a hide mid-drag keeps what was previewed, as a scrub does.
-    color?.finish(true)
     open = null
-    stopWatchingChrome()
+    color?.finish(true)
+    for (const stop of stops) stop()
+    stops = []
     orphanWatch?.disconnect()
-    window.removeEventListener("pointerdown", onPointerDown, true)
-    window.removeEventListener("keydown", onKeyDown, true)
-    window.removeEventListener("scroll", onScroll, true)
-    window.removeEventListener("resize", onResize)
     field.removeEventListener("blur", onBlur)
     field.removeAttribute("aria-activedescendant")
-    // Closed now; the kit's 150ms dismissal plays on an inert copy.
+    if (options.keepFocus) field.removeAttribute("aria-controls")
     playExit(popover)
     popover.remove()
     field.setAttribute("aria-expanded", "false")
@@ -659,8 +655,13 @@ export function openPicker(
     }
     // The area, the hue and the value field answer their own arrows and Enter.
     else if (color && event.target !== search) return
-    else if (active < 0 && event.key.startsWith("Arrow")) setActive(0, true)
-    else if (grid && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+    else if (active < 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) setActive(0, true)
+    else if (
+      grid &&
+      active >= 0 &&
+      (event.key === "ArrowRight" || event.key === "ArrowLeft") &&
+      (document.activeElement !== search || search.value === "")
+    ) {
       setActive(active + (event.key === "ArrowRight" ? 1 : -1), true)
     } else if (event.key === "ArrowDown") setActive(grid ? vertical(1) : active + 1, true)
     else if (event.key === "ArrowUp") setActive(grid ? vertical(-1) : active - 1, true)
@@ -724,19 +725,17 @@ export function openPicker(
   field.setAttribute("aria-expanded", "true")
   render("")
   open = { generation: mine, field, close, survives: Boolean(color) }
-  withDezziListeners(() => {
-    window.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("keydown", onKeyDown, true)
-  })
-  window.addEventListener("scroll", onScroll, true)
-  window.addEventListener("resize", onResize)
-  /*
-   * Closed when its field leaves the document: a panel rebuild (a refresh, an
-   * icon set or a variant declaration landing, a selection by keyboard) puts a
-   * new field in its place, and the list was built for the old one. Child
-   * lists only, so the app's own style and class churn costs nothing. A colour
-   * popover looks for its row first, because its own commit is what rebuilt it.
-   */
+  stops = [
+    ...withDezziListeners(() => [
+      listen(window, "pointerdown", onPointerDown as EventListener, true),
+      listen(window, "keydown", onKeyDown as EventListener, true),
+    ]),
+    listen(window, "scroll", onScroll, true),
+    listen(window, "resize", onResize),
+    subscribe((state, previous) => {
+      if (state.chromeHidden && !previous.chromeHidden) close(false)
+    }),
+  ]
   if (typeof MutationObserver === "function") {
     orphanWatch = new MutationObserver(() => {
       if (field.isConnected || open?.generation !== mine) return
@@ -744,14 +743,9 @@ export function openPicker(
       if (found) retarget(found)
       else close(false)
     })
-    orphanWatch.observe(document.documentElement, { childList: true, subtree: true })
+    const scope = field.closest(".de-tabpanel") ?? document.body ?? document.documentElement
+    orphanWatch.observe(scope, { childList: true, subtree: true })
   }
-  // Closed when the editor is hidden. The popover hangs off `document.body`,
-  // not off the inspector, and ⌘. is not one of the keys it listens for, so it
-  // stayed open over the page with its rows still writing tokens.
-  stopWatchingChrome = subscribe((state, previous) => {
-    if (state.chromeHidden && !previous.chromeHidden) close(false)
-  })
   // A Spacing box cell keeps focus (`keepFocus`); otherwise the colour popover
   // lands where its row says, and a plain list in Search.
   if (options.keepFocus) {

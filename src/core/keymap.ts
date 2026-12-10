@@ -393,7 +393,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   {
     command: "select.none",
     chord: { key: "escape" },
-    label: "Deselect (press again to collapse)",
+    label: "Deselect",
     figma: "Select none (Esc)",
     group: "Selection",
     owner: "canvas",

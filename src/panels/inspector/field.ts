@@ -5,8 +5,8 @@
  * behaviour lands everywhere at once instead of drifting section by section.
  */
 
-import { el, holdTransitions, isChrome, round } from "../../core/dom"
-import { focusControl } from "../../core/focus"
+import { el, holdTransitions, isChrome, listen, round } from "../../core/dom"
+import { focusControl, withDezziListeners } from "../../core/focus"
 import { icon } from "../../core/icons"
 import { prefersReducedMotion } from "../../core/motion"
 import {
@@ -76,7 +76,13 @@ export function isExpanded(key: string): boolean {
 }
 
 /** Opens or shuts a disclosure, the one writer behind `disclosure().toggle()`. Test seam. */
+export const MAX_DISCLOSURES = 200
+
 export function setExpanded(key: string, open: boolean): void {
+  if (!disclosures.has(key) && disclosures.size >= MAX_DISCLOSURES) {
+    const oldest = disclosures.keys().next().value
+    if (oldest !== undefined) disclosures.delete(oldest)
+  }
   disclosures.set(key, open)
   if (open) justOpened = key
   else if (justOpened === key) justOpened = null
@@ -135,11 +141,15 @@ interface Cursor {
   at: number
   /** The px in one `em`, for a field whose number is a length that opted in. */
   emBase?: () => number
+  /** The field's unit suffix (e.g. `"%"`, `"°"`), or undefined for plain px length fields. */
+  suffix?: string
 }
 
 function skipSpace(cursor: Cursor): void {
   while (cursor.at < cursor.text.length && /\s/.test(cursor.text[cursor.at])) cursor.at += 1
 }
+
+const FOREIGN_PX_UNITS = new Set(["%", "rem", "em", "ch", "vh", "vw"])
 
 function readPrimary(cursor: Cursor): number | null {
   skipSpace(cursor)
@@ -155,16 +165,19 @@ function readPrimary(cursor: Cursor): number | null {
   if (!match) return null
   cursor.at += match[0].length
   const value = Number.parseFloat(match[0])
-  // The field's glyph already says what the number means, so a typed unit is
-  // not an error. A length field that passes `emBase` turns `rem` and `em`
-  // into px, because stripping them wrote "1.5rem" as 1.5px; every other unit,
-  // and every field that did not opt in, is stripped as before.
   const unit = /^(px|%|rem|em|ch|vh|vw|deg|pt)/i.exec(cursor.text.slice(cursor.at))
   if (!unit) return value
   cursor.at += unit[0].length
   const name = unit[0].toLowerCase()
-  if (!cursor.emBase || (name !== "rem" && name !== "em")) return value
-  return value * (name === "rem" ? rootFontSize() : cursor.emBase())
+  if (cursor.emBase) {
+    if (name === "rem") return value * rootFontSize()
+    if (name === "em") return value * cursor.emBase()
+    return value
+  }
+  // Plain px fields (no `suffix` and no `emBase`) reject foreign CSS units rather
+  // than silently stripping `"50%"` or `"2rem"` into `"50px"` / `"2px"`.
+  if (!cursor.suffix && FOREIGN_PX_UNITS.has(name)) return null
+  return value
 }
 
 /** The px in one `rem`: the app's root font size, 16 where it reads as nothing. */
@@ -219,8 +232,8 @@ function readSum(cursor: Cursor): number | null {
  * app's own document, and a field that executes arbitrary text is a script
  * injection point one paste away.
  */
-export function evaluateNumeric(raw: string, emBase?: () => number): number | null {
-  const cursor: Cursor = { text: raw.trim(), at: 0, emBase }
+export function evaluateNumeric(raw: string, emBase?: () => number, suffix?: string): number | null {
+  const cursor: Cursor = { text: raw.trim(), at: 0, emBase, suffix }
   if (!cursor.text) return null
   const value = readSum(cursor)
   skipSpace(cursor)
@@ -287,6 +300,11 @@ interface NumberFieldOptions {
    * drag is visible without filing a note per frame; the scrub rewinds what it
    * drew and commits once when it ends.
    */
+  /**
+   * Optional: allow Enter to commit even when `input.value === committed` (for
+   * fields whose displayed measurement can switch mode, e.g. Hug/Fill -> Fixed).
+   */
+  commitUnchanged?: boolean
   onPreview?(value: number): void
   onCommit(value: number): void
 }
@@ -407,6 +425,40 @@ export interface Scrub {
   finish(exit: FieldExit): void
 }
 
+/** Captures a scrub pointer on `target`, wires pointer/Escape listeners, and returns their disposer. */
+export function bindScrub(
+  target: HTMLElement,
+  press: PointerEvent,
+  handlers: { onMove(event: PointerEvent): void; onEnd(event: Event): void; onCancel(): void }
+): () => void {
+  try {
+    target.setPointerCapture?.(press.pointerId)
+  } catch {
+    // Synthetic or detached elements may reject capture.
+  }
+  const onKey = (key: KeyboardEvent) => {
+    if (key.key !== "Escape") return
+    key.preventDefault()
+    key.stopImmediatePropagation()
+    handlers.onCancel()
+  }
+  const stops = [
+    listen(target, "pointermove", handlers.onMove),
+    listen(target, "pointerup", handlers.onEnd),
+    listen(target, "pointercancel", handlers.onEnd),
+    listen(target, "lostpointercapture", handlers.onEnd),
+    withDezziListeners(() => listen(window, "keydown", onKey, true)),
+  ]
+  return () => {
+    for (const stop of stops) stop()
+    try {
+      if (target.hasPointerCapture?.(press.pointerId)) target.releasePointerCapture(press.pointerId)
+    } catch {
+      // Capture already released.
+    }
+  }
+}
+
 /**
  * Every live scrub, so a rebuild can end the ones on the nodes it removes.
  *
@@ -493,7 +545,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     "data-de-field": options.id,
   }) as HTMLInputElement
 
-  const evaluate = (raw: string) => evaluateNumeric(raw, options.emBase)
+  const evaluate = (raw: string) => evaluateNumeric(raw, options.emBase, options.suffix)
   const clampValue = (value: number) =>
     Math.min(options.max ?? Number.POSITIVE_INFINITY, Math.max(options.min ?? Number.NEGATIVE_INFINITY, value))
 
@@ -524,6 +576,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault()
+      if (!options.commitUnchanged && input.value === committed) return
       finishTyping("commit")
       return
     }
@@ -569,9 +622,8 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
   // A press released inside that zone is a click, and a click on the label
   // puts the caret in the field, which is what people expect of a label.
   label.addEventListener("pointerdown", (event) => {
-    if (options.disabled || scrub) return
+    if (options.disabled || scrub || event.button !== 0) return
     event.preventDefault()
-    label.setPointerCapture(event.pointerId)
     const startX = event.clientX
     const startValue = evaluate(input.value) ?? 0
     let latest = startValue
@@ -580,35 +632,28 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     const previews = previewLog()
 
     const onMove = (move: PointerEvent) => {
-      // A label the panel took away mid-drag cannot hear its own pointerup.
       if (!label.isConnected) return live.finish("commit")
       if (!moving) {
         if (Math.abs(move.clientX - startX) < SCRUB_THRESHOLD) return
         moving = true
-        // Say that the gesture is what is driving the number. The lit label is
-        // the pressed-control appearance from `css/panels.ts`; the field's own
-        // accent border is the one it already wears for focus, which is the
-        // other way this control gets driven. `finish` clears both.
         label.classList.add("de-field-label--scrubbing")
         label.closest(".de-field")?.classList.add("de-field--scrubbing")
       }
-      // Measured from the press, not from the threshold, so a 30px drag is
-      // still 30 steps: the rate is Figma's, and only the start waits.
       latest = clampValue(startValue + (move.clientX - startX) * (options.step ?? 1) * modifierScale(move))
       input.value = String(round(latest))
       if (!options.onPreview || frame) return
-      // One preview per frame: the value changes faster than the app can paint.
       frame = requestAnimationFrame(() => {
         frame = 0
         previews.record(() => options.onPreview?.(latest))
       })
     }
     const onEnd = (end: Event) => {
-      live.finish("commit")
+      live.finish(end.type === "pointerup" ? "commit" : "cancel")
       if (moving || end.type !== "pointerup" || !input.isConnected) return
       input.focus()
       input.select()
     }
+    const release = bindScrub(label, event, { onMove, onEnd, onCancel: () => live.finish("cancel") })
     const live: Scrub = {
       label,
       finish(exit) {
@@ -618,12 +663,7 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
         if (frame) cancelAnimationFrame(frame)
         label.classList.remove("de-field-label--scrubbing")
         label.closest(".de-field")?.classList.remove("de-field--scrubbing")
-        // A cancelled or removed capture is already gone; releasing twice throws.
-        if (label.hasPointerCapture(event.pointerId)) label.releasePointerCapture(event.pointerId)
-        label.removeEventListener("pointermove", onMove)
-        label.removeEventListener("pointerup", onEnd)
-        label.removeEventListener("pointercancel", onEnd)
-        label.removeEventListener("lostpointercapture", onEnd)
+        release()
         previews.rewind(() => {
           if (exit === "commit" && latest !== startValue) write(latest)
           else input.value = committed
@@ -632,10 +672,6 @@ export function numberField(options: NumberFieldOptions): HTMLElement {
     }
     scrub = live
     liveScrubs.add(live)
-    label.addEventListener("pointermove", onMove)
-    label.addEventListener("pointerup", onEnd)
-    label.addEventListener("pointercancel", onEnd)
-    label.addEventListener("lostpointercapture", onEnd)
   })
 
   // `--numeric` rather than styling every `.de-field input`: tabular figures
@@ -818,7 +854,6 @@ interface IconChoice {
   value: string
   label: string
   glyph: Node
-  disabled?: boolean
 }
 
 /**
@@ -844,7 +879,6 @@ export function iconSegmented(options: {
         options.onCommit(choice.value)
       },
     })
-    if (choice.disabled) (button as HTMLButtonElement).disabled = true
     return button
   })
   const node = el("div", { class: "de-iseg", role: "group", "aria-label": options.label }, buttons)
@@ -873,7 +907,7 @@ export function iconSegmented(options: {
     const index = options.options.findIndex((choice) => choice.value === value)
     return index < 0 ? null : buttons[index]
   }
-  placeThumb(thumb, at, was, options.value, pressed)
+  placeThumb(node, thumb, at, was, options.value, pressed)
   return node
 }
 
@@ -1058,7 +1092,7 @@ export function textField(options: TextFieldOptions): HTMLElement {
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault()
-      commit()
+      if (input.value !== committed) commit()
       input.blur()
     } else if (event.key === "Escape") {
       event.preventDefault()
@@ -1177,6 +1211,7 @@ let justSegmented: string | null = null
  * the chip performs the move its replaced predecessor never got to.
  */
 function placeThumb(
+  node: HTMLElement,
   thumb: TravellingSurface,
   at: (value: string) => HTMLElement | null,
   was: string | undefined,
@@ -1185,12 +1220,17 @@ function placeThumb(
 ): void {
   const travels = pressed && was !== undefined && was !== value
   if (!travels) {
-    queueMicrotask(() => thumb.track(at(value)))
+    queueMicrotask(() => {
+      if (liveThumbs.has(node)) thumb.track(at(value))
+    })
     return
   }
   requestAnimationFrame(() => {
+    if (!liveThumbs.has(node)) return
     thumb.track(at(was))
-    requestAnimationFrame(() => thumb.track(at(value)))
+    requestAnimationFrame(() => {
+      if (liveThumbs.has(node)) thumb.track(at(value))
+    })
   })
 }
 
@@ -1209,7 +1249,7 @@ interface IconButtonOptions {
   onClick(): void
 }
 
-export function iconButton(options: IconButtonOptions): HTMLElement {
+function iconButton(options: IconButtonOptions): HTMLElement {
   return el(
     "button",
     {
@@ -1385,9 +1425,9 @@ export function section(
  * No fold: there is no body to fold, and a chevron on an empty header would
  * promise content that is not there.
  */
-export function emptySection(title: string, actions: HTMLElement, hint?: string): HTMLElement {
+export function emptySection(title: string, actions: HTMLElement): HTMLElement {
   const header = el("div", { class: "de-section-header de-section-header--empty" }, [
-    sectionHeading(title, hint),
+    sectionHeading(title),
     el("span", { class: "de-section-actions" }, [actions]),
   ])
   return el("div", { class: "de-section de-section--empty", "data-de-empty": "true" }, [header])

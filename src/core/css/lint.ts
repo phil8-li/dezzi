@@ -44,6 +44,7 @@
  */
 
 import { tokens as t, accentFillText, nest } from "../tokens"
+import { FOCUS_OUTLINE_OUTER as FOCUS_RING } from "./panels"
 
 /**
  * The restored-finding row, and the button parked in its right-hand corner.
@@ -79,7 +80,7 @@ const DOT = 8
  * borderless controls in this sheet get one too; every call site is
  * `:focus-visible`, so pointer focus paints nothing.
  */
-const FOCUS_RING = `outline: 1px solid ${t.color.accent}; outline-offset: 0; box-shadow: 0 0 0 3px color-mix(in srgb, ${t.color.accent} 30%, transparent);`
+/* Focus ring imported from `panels.ts` (`FOCUS_OUTLINE_OUTER`). */
 
 /** Hover paint only on a real pointer (kit interaction rule 1). */
 const HOVER = "@media (hover: hover) and (pointer: fine)"

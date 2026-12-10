@@ -14,7 +14,7 @@
  * names; an option is tied to elements only by an explicit config binding.
  */
 
-import { round } from "../core/dom"
+import { after, round, unref } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 import { discoveredStore } from "./discover"
 
@@ -581,7 +581,11 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
   let signature = ""
   const where = () => (typeof window === "undefined" ? "" : window.location.href)
   let href = where()
-  const later: Array<ReturnType<typeof setTimeout>> = []
+  const later = new Set<ReturnType<typeof setTimeout>>()
+  const clearLater = () => {
+    for (const timer of later) clearTimeout(timer)
+    later.clear()
+  }
 
   const attach = (): boolean => {
     const stores = publishedStores()
@@ -623,18 +627,22 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
     const now = where()
     if (now === href) return
     href = now
+    clearLater()
     look(true)
-    for (const delay of AFTER_ROUTE_MS) later.push(setTimeout(() => look(), delay))
+    for (const delay of AFTER_ROUTE_MS) {
+      const timer = after(delay, () => {
+        later.delete(timer)
+        look()
+      })
+      later.add(timer)
+    }
   }
   const onReturn = () => {
     if (visible()) look(true)
   }
 
   attach()
-  const timers = [setInterval(() => look(), STORE_POLL_MS), setInterval(followPage, ROUTE_POLL_MS)]
-  // Under Node (the test runner) an interval keeps the process alive; a
-  // browser timer has no `unref` and needs none.
-  for (const timer of timers) (timer as unknown as { unref?: () => void }).unref?.()
+  const timers = [unref(setInterval(() => look(), STORE_POLL_MS)), unref(setInterval(followPage, ROUTE_POLL_MS))]
   const win = typeof window === "undefined" ? null : window
   win?.addEventListener("popstate", followPage)
   win?.addEventListener("hashchange", followPage)
@@ -645,7 +653,7 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
 
   return () => {
     for (const timer of timers) clearInterval(timer)
-    for (const timer of later) clearTimeout(timer)
+    clearLater()
     win?.removeEventListener("popstate", followPage)
     win?.removeEventListener("hashchange", followPage)
     win?.removeEventListener("focus", onReturn)
@@ -714,45 +722,13 @@ function matches(control: LevaControl, query: string): boolean {
   return Boolean(control.variants?.some((name) => name.toLowerCase().includes(query)))
 }
 
-/**
- * Prunes the tree to folders that still have a hit. A folder whose own name
- * matches keeps all of its contents, so searching "Hover" shows what is in it
- * rather than an empty heading.
- */
-export function filterTree(sections: readonly LevaFolder[], rawQuery: string): LevaFolder[] {
-  const query = rawQuery.trim().toLowerCase()
-  if (!query) return sections as LevaFolder[]
-
-  const prune = (folder: LevaFolder): LevaFolder | null => {
-    if (folder.path.toLowerCase().includes(query)) return folder
-    const controls = folder.controls.filter((control) => matches(control, query))
-    const folders = folder.folders.map(prune).filter((child): child is LevaFolder => child !== null)
-    if (controls.length === 0 && folders.length === 0) return null
-    const pruned: LevaFolder = { ...folder, controls, folders }
-    rollUp(pruned)
-    return pruned
-  }
-
-  return sections.map(prune).filter((section): section is LevaFolder => section !== null)
-}
-
-/**
- * Prunes to the controls a predicate keeps, dropping the folders left empty.
- *
- * `filterTree` cannot do this job: it keeps a whole folder whose NAME matches,
- * which is right for a text query — searching "Hover" should show what is in
- * Hover — and wrong for a scope, where a folder's name says nothing about
- * whether its controls touch the selected element. Two prunes with two rules,
- * composed by the caller: scope first, then the query over what survived.
- *
- * Counts are rolled up again on the way out, so a folder's "12 controls" is a
- * promise about the rows under it rather than about the tree it came from.
- */
-export function filterControls(
+function pruneFolders(
   sections: readonly LevaFolder[],
-  keep: (control: LevaControl) => boolean
+  keep: (control: LevaControl) => boolean,
+  keepWholeFolder?: (folder: LevaFolder) => boolean
 ): LevaFolder[] {
   const prune = (folder: LevaFolder): LevaFolder | null => {
+    if (keepWholeFolder?.(folder)) return folder
     const controls = folder.controls.filter(keep)
     const folders = folder.folders.map(prune).filter((child): child is LevaFolder => child !== null)
     if (controls.length === 0 && folders.length === 0) return null
@@ -760,6 +736,22 @@ export function filterControls(
     rollUp(pruned)
     return pruned
   }
-
   return sections.map(prune).filter((section): section is LevaFolder => section !== null)
+}
+
+export function filterTree(sections: readonly LevaFolder[], rawQuery: string): LevaFolder[] {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return sections as LevaFolder[]
+  return pruneFolders(
+    sections,
+    (control) => matches(control, query),
+    (folder) => folder.path.toLowerCase().includes(query)
+  )
+}
+
+export function filterControls(
+  sections: readonly LevaFolder[],
+  keep: (control: LevaControl) => boolean
+): LevaFolder[] {
+  return pruneFolders(sections, keep)
 }

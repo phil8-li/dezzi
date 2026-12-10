@@ -24,7 +24,7 @@ import {
   trailingToggle,
 } from "./field"
 import { fieldMenu } from "./section-layout"
-import { MIXED, isMulti, mixedNumber, sectionWriters, selectedOf, sharedValue, computedOf } from "./multi"
+import { MIXED, isMulti, mixedNumber, sectionWriters, selectedOf, sharedValue, computedOf, writeEach } from "./multi"
 import { fieldToken } from "./token-row"
 import type { SectionContext } from "./index"
 
@@ -95,29 +95,26 @@ export function layoutTitle(context: SectionContext): string {
  * leaves `inline-block`, so the box does not jump onto a line of its own.
  */
 export function setFlow(context: SectionContext, next: Flow): void {
-  const inline = context.computed.display.startsWith("inline")
-  const writes =
-    next === "none"
+  const summary = next === "none" ? "Remove auto layout" : "Set auto layout"
+  writeEach(context, summary, (layer) => {
+    const inline = computedOf(context, layer).display.startsWith("inline")
+    return next === "none"
       ? [{ property: "display", value: inline ? "inline-block" : "block" }]
       : next === "grid"
         ? [{ property: "display", value: inline ? "inline-grid" : "grid" }]
         : [
             { property: "display", value: inline ? "inline-flex" : "flex" },
             { property: "flex-direction", value: next === "vertical" ? "column" : "row" },
-            // Wrap only means something on a row, so a column drops it.
             ...(next === "vertical" ? [{ property: "flex-wrap", value: "nowrap" }] : []),
           ]
-  context.writer.applyStyles(context.selection, writes, next === "none" ? "Remove auto layout" : "Set auto layout")
+  })
   context.invalidate()
 }
 
-/**
- * The section header's `Add auto layout` / `Remove auto layout` toggle.
- * Null for a leaf, which has nothing to lay out.
- */
 export function autoLayoutToggle(context: SectionContext): HTMLElement | null {
-  if (context.selection.element.childElementCount === 0) return null
-  const on = flowOf(context.computed) !== "none"
+  if (!selectedOf(context).some((entry) => entry.element.childElementCount > 0)) return null
+  const sharedFlow = sharedValue(context, flowOf)
+  const on = sharedFlow !== null ? sharedFlow !== "none" : flowOf(context.computed) !== "none"
   return miniButton({
     label: on ? "Remove auto layout" : "Add auto layout",
     glyph: icon("AutoLayout", tokens.icon.action),
@@ -126,30 +123,28 @@ export function autoLayoutToggle(context: SectionContext): HTMLElement | null {
   })
 }
 
-/** The `Flow` row: the four-way rail across columns 1-2 and Wrap in column 3. */
 export function flowRow(context: SectionContext): HTMLElement | null {
   const { selection, computed, writer, invalidate } = context
-  if (selection.element.childElementCount === 0) return null
+  if (!selectedOf(context).some((entry) => entry.element.childElementCount > 0)) return null
   const flow = flowOf(computed)
   const wraps = wrapsOf(computed)
   const sharedFlow = sharedValue(context, flowOf)
   const sharedWraps = sharedValue(context, wrapsOf)
+  const effectiveFlow = sharedFlow ?? flow
 
-  // Figma draws Wrap beside either stack and leaves column 3 empty with no auto
-  // layout and for grid. CSS can wrap a column, but the result is rarely wanted, so the
-  // toggle there only stays live to turn an existing wrap off.
   let wrap: HTMLElement | null = null
-  if (flow === "horizontal" || flow === "vertical") {
+  if (effectiveFlow === "horizontal" || effectiveFlow === "vertical") {
+    const nextWrap = sharedWraps === true ? "nowrap" : "wrap"
     wrap = trailingToggle({
       label: "Wrap",
       glyph: icon("WrapText", tokens.icon.action),
       pressed: sharedWraps === true,
       onClick: () => {
-        writer.applyStyles(selection, [{ property: "flex-wrap", value: wraps ? "nowrap" : "wrap" }], "Set wrap")
+        writer.applyStyles(selection, [{ property: "flex-wrap", value: nextWrap }], "Set wrap")
         invalidate()
       },
     })
-    if (flow === "vertical" && !wraps) (wrap as HTMLButtonElement).disabled = true
+    if (effectiveFlow === "vertical" && sharedWraps !== true && !wraps) (wrap as HTMLButtonElement).disabled = true
   }
 
   return propRow({
@@ -246,7 +241,7 @@ function trackCount(value: string): number | null {
  * what titles the section `Auto layout`. Padding is the Spacing box's, on
  * every element with a box.
  */
-export function drawsSpacingControls(context: SectionContext): boolean {
+function drawsSpacingControls(context: SectionContext): boolean {
   // Every selected layer, so a gap typed into a multi-selection never lands on
   // a box that does not lay anything out.
   return selectedOf(context).every(
@@ -434,16 +429,19 @@ function gridRow(context: SectionContext): HTMLElement {
 
 /** `Clip content`: Figma's last row, for any element with children. */
 export function clipContentRow(context: SectionContext): HTMLElement | null {
-  const { selection, computed, writer, invalidate } = context
-  if (selection.element.childElementCount === 0) return null
-  const overflow = computed.overflowX || computed.overflow
-  const clipped = overflow === "hidden" || overflow === "clip"
+  const { selection, writer, invalidate } = context
+  if (!selectedOf(context).some((entry) => entry.element.childElementCount > 0)) return null
+  const sharedClipped = sharedValue(context, (style) => {
+    const overflow = style.overflowX || style.overflow
+    return overflow === "hidden" || overflow === "clip"
+  })
   const input = el("input", {
     type: "checkbox",
     class: "de-lay-check-input",
     "data-de-field": "autolayout.clip",
   }) as HTMLInputElement
-  input.checked = clipped
+  input.checked = sharedClipped === true
+  input.indeterminate = sharedClipped === null
   input.addEventListener("change", () => {
     writer.applyStyles(
       selection,

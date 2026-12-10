@@ -173,6 +173,10 @@ export function createLauncher(onActivate: () => void): Launcher {
     landed(box) {
       saved = box
       writeJsonPref(STORAGE_KEY, box)
+      // Restore avatar pose immediately when drag ends rather than waiting for
+      // a synthetic click that touch drags suppress.
+      pressed = false
+      pose()
     },
   })
 

@@ -70,9 +70,9 @@ import {
   type ShortcutGroup,
 } from "../core/keymap"
 import { hasCommand, registerCommand, runCommand } from "../core/commands"
-import { arrange, arrangeRef, siblingLines } from "../core/arrange"
-import { el, isChrome } from "../core/dom"
-import { usingKeyboard, withDezziListeners } from "../core/focus"
+import { arrange, arrangeRef, siblingLines, type ArrangeMove } from "../core/arrange"
+import { el, isChrome, listen } from "../core/dom"
+import { focusControl, usingKeyboard, withDezziListeners } from "../core/focus"
 import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
@@ -101,16 +101,19 @@ const restoreDisplay = new WeakMap<Element, string>()
 /** Another surface asking for a send (no detail): a toast's **Send**, a menu. */
 const SEND_REQUEST_EVENT = "dezzi:send-request"
 
-export function installShortcuts(context: EditorContext): void {
+export function installShortcuts(context: EditorContext): () => void {
   const resolver = getResolver(context.bridge)
   const writer = createWriter()
   const panel = shortcutsPanel()
+  const cleanups: Array<() => void> = []
   // Closed when the editor is hidden. The sheet is a modal on `document.body`,
   // which nothing that hides carries away, and it lists keys a hidden editor
   // no longer takes. Same call as the library sign-in.
-  context.subscribe((state, previous) => {
-    if (state.chromeHidden && !previous.chromeHidden && panel.isOpen()) panel.close()
-  })
+  cleanups.push(
+    context.subscribe((state, previous) => {
+      if (state.chromeHidden && !previous.chromeHidden && panel.isOpen()) panel.close()
+    })
+  )
 
   /* ── Tools ──────────────────────────────────────────────────────────────── */
 
@@ -260,15 +263,27 @@ export function installShortcuts(context: EditorContext): void {
    * The callback is not a retry loop. One round trip or nothing: a key that
    * kept asking would queue a move per press while the answer was in flight.
    */
-  const move = (direction: "front" | "forward" | "backward" | "back") => () => {
+  let pendingArrange: { element: Element; direction: ArrangeMove } | null = null
+  const move = (direction: ArrangeMove) => () => {
     const primary = context.primarySelection()
     if (!primary) return
     const ref = arrangeRef(context.bridge, primary.element)
     if (!ref) return
     const lines = siblingLines(context.bridge, ref, () => {
-      arrange(writer, primary, ref, siblingLines(context.bridge, ref, () => {}), direction)
+      if (pendingArrange?.element !== primary.element) return
+      const nextDir = pendingArrange.direction
+      pendingArrange = null
+      const live = context.primarySelection()
+      if (!live || live.element !== primary.element || !live.element.isConnected) return
+      const fresh = siblingLines(context.bridge, ref, () => {})
+      if (fresh) arrange(writer, live, ref, fresh, nextDir)
     })
-    if (lines) arrange(writer, primary, ref, lines, direction)
+    if (lines) {
+      pendingArrange = null
+      arrange(writer, primary, ref, lines, direction)
+    } else {
+      pendingArrange = { element: primary.element, direction }
+    }
   }
   registerCommand("arrange.front", move("front"))
   registerCommand("arrange.forward", move("forward"))
@@ -281,7 +296,7 @@ export function installShortcuts(context: EditorContext): void {
    * ⌘↵ does what Send to agent does, from anywhere a key reaches this
    * listener, through the same owner (`requestSend` in annotations/handover).
    * Another surface asks for the same send with `dezzi:send-request` on
-   * `window` (a toast's **Send**), so it carries the same refusals and words;
+   * `window` (a toast's **Send**, a menu), so it carries the same refusals and words;
    * the event is dispatched inside that click, which keeps the clipboard's
    * activation for a send to the queue.
    */
@@ -290,6 +305,7 @@ export function installShortcuts(context: EditorContext): void {
   }
   registerCommand("notes.send", send)
   window.addEventListener(SEND_REQUEST_EVENT, send)
+  cleanups.push(() => window.removeEventListener(SEND_REQUEST_EVENT, send))
 
   /* ── Help ───────────────────────────────────────────────────────────────── */
 
@@ -301,33 +317,38 @@ export function installShortcuts(context: EditorContext): void {
    * The chrome control that took focus from the keyboard, or null when the
    * last focus came from the pointer. Read at focus time, because the Space
    * press itself flips the modality to keyboard before this listener asks.
+   * Cleared on every pointerdown so clicking an already-focused chrome button
+   * never leaves `keyFocus` stuck blocking Hold-Space.
    */
   let keyFocus: EventTarget | null = null
-  withDezziListeners(() => {
-    document.addEventListener("focusin", (event) => {
-      keyFocus = usingKeyboard() ? event.target : null
-    }, true)
-  })
+  const onFocusIn = (event: FocusEvent): void => {
+    keyFocus = usingKeyboard() ? event.target : null
+  }
 
-  /** This listener took the Space press, so its repeats and its keyup are ours too. */
-  let spaceTaken = false
+  /**
+   * True between a Space keydown that started a hold and its matching keyup,
+   * unless a surface/window break (blur, hidden tab, chromeHidden, canvasView)
+   * cancelled the physical hold. Never checked on `keydown` — `keydown` derives
+   * hold ownership directly from `store.getState().spaceHold !== null`.
+   */
+  let pendingSpaceUp = false
 
   /*
-   * A primary button held down anywhere: a toolbar drag, a field scrub, a
-   * Notes press. `gestureLive` knows only the canvas's own gestures, and a
-   * hold that flipped the mode mid-drag would end the drag in another mode.
+   * A primary button held down anywhere: tracked by primary `pointerId` and
+   * cleared on `dragstart` / `blur` so secondary buttons or HTML5 drags never
+   * leave `pressed` wedged.
    */
-  let pressed = false
-  const lift = (): void => {
-    pressed = false
+  let pressedPointerId: number | null = null
+  const liftAll = (): void => {
+    pressedPointerId = null
   }
-  withDezziListeners(() => {
-    window.addEventListener("pointerdown", (event) => {
-      if (event.button === 0) pressed = true
-    }, true)
-    window.addEventListener("pointerup", lift, true)
-    window.addEventListener("pointercancel", lift, true)
-  })
+  const onPointerDown = (event: PointerEvent): void => {
+    keyFocus = null
+    if (event.button === 0 && pressedPointerId === null) pressedPointerId = event.pointerId
+  }
+  const onPointerEnd = (event: PointerEvent): void => {
+    if (pressedPointerId === null || event.pointerId === pressedPointerId) pressedPointerId = null
+  }
 
   /** The mode a Space press may lend to the app, or null when Space keeps its own meaning. */
   const holdable = (event: KeyboardEvent): "inspecting" | "annotating" | null => {
@@ -341,95 +362,97 @@ export function installShortcuts(context: EditorContext): void {
     // A chrome menu, a token list and the color popover put focus inside by
     // script: Space keeps the meaning that card gives it.
     if (active instanceof Element && isChrome(active) && active.closest('[role="menu"], .de-token-popover')) return null
-    if (pressed || notesBusy() || gestureLive() || panel.isOpen()) return null
+    if (pressedPointerId !== null || notesBusy() || gestureLive() || panel.isOpen()) return null
     return mode
   }
 
   const letGo = (): void => {
-    spaceTaken = false
+    pendingSpaceUp = false
     endSpaceHold(true)
   }
 
-  // A focused app button activates on the keyup, so that is taken as well.
-  withDezziListeners(() => {
-    window.addEventListener(
-      "keyup",
-      (event) => {
-        if (event.code !== "Space" || !spaceTaken) return
-        event.preventDefault()
-        event.stopPropagation()
-        letGo()
-      },
-      true
-    )
-    window.addEventListener("blur", () => {
-      lift()
-      letGo()
-    })
-  })
-  document.addEventListener("visibilitychange", () => {
+  const onKeyUp = (event: KeyboardEvent): void => {
+    if (event.code !== "Space") return
+    if (!pendingSpaceUp && context.getState().spaceHold === null) return
+    event.preventDefault()
+    event.stopPropagation()
+    letGo()
+  }
+  const onBlur = (): void => {
+    liftAll()
+    letGo()
+  }
+  const onVisibility = (): void => {
     if (document.visibilityState === "hidden") letGo()
-  })
-  context.subscribe((state, previous) => {
-    if (!state.spaceHold) return
-    if (state.chromeHidden !== previous.chromeHidden || state.canvasView !== previous.canvasView) {
-      endSpaceHold(true)
-    } else if (!state.interactive) {
-      // A mode chosen during the hold (a toolbar button) is where it ends.
-      endSpaceHold(false)
-    }
-  })
+  }
+
+  cleanups.push(
+    context.subscribe((state, previous) => {
+      if (state.chromeHidden !== previous.chromeHidden || state.canvasView !== previous.canvasView) {
+        pendingSpaceUp = false
+      }
+    })
+  )
 
   /* ── The listener ───────────────────────────────────────────────────────── */
 
-  withDezziListeners(() => {
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.code === "Space") {
-          if (!event.repeat) {
-            const mode = holdable(event)
-            if (mode) {
-              spaceTaken = true
-              startSpaceHold(mode)
-            }
-          }
-          // No page scroll and no button press for the hold's whole length.
-          if (spaceTaken) {
-            event.preventDefault()
-            event.stopPropagation()
-            return
-          }
-          // The color popover's area and hue give Space no meaning; the page scroll it fell to closed the card.
-          if (document.activeElement?.matches('.de-token-popover [role="slider"]')) event.preventDefault()
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.code === "Space") {
+      if (!event.repeat) {
+        const mode = holdable(event)
+        if (mode) {
+          startSpaceHold(mode)
+          if (context.getState().spaceHold !== null) pendingSpaceUp = true
         }
-        /*
-         * Escape closes the sheet before anything else looks at it.
-         *
-         * Ahead of `shortcutFor` because Escape is the canvas's deselect and this
-         * is a modal over it: a sheet that stayed open while the key it swallowed
-         * cleared the selection behind it would be two things happening for one
-         * press. Nothing else in the editor can be reached while it is up.
-         */
-        if (panel.isOpen() && event.key === "Escape") {
-          event.preventDefault()
-          event.stopPropagation()
-          panel.close()
-          return
-        }
-        const shortcut = shortcutFor(event, context.getState().chromeHidden)
-        if (!shortcut) return
-        // Only once something answered. See the header: an unregistered command
-        // means the lane is not mounted, and the page should get its key back.
-        if (!runCommand(shortcut.command)) return
+      }
+      // No page scroll and no button press while the store actually holds Space.
+      if (context.getState().spaceHold !== null) {
         event.preventDefault()
         event.stopPropagation()
-        // The key chose where to be; the release must not undo it.
-        endSpaceHold(false)
-      },
-      true
-    )
-  })
+        return
+      }
+      // The color popover's area and hue give Space no meaning; the page scroll it fell to closed the card.
+      if (document.activeElement?.matches('.de-token-popover [role="slider"]')) event.preventDefault()
+    }
+    /*
+     * Escape closes the sheet before anything else looks at it.
+     */
+    if (panel.isOpen() && event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      panel.close()
+      return
+    }
+    const shortcut = shortcutFor(event, context.getState().chromeHidden)
+    if (!shortcut) return
+    // Only once something answered. See the header: an unregistered command
+    // means the lane is not mounted, and the page should get its key back.
+    if (!runCommand(shortcut.command)) return
+    event.preventDefault()
+    event.stopPropagation()
+    // The key chose where to be; the release must not undo it.
+    endSpaceHold(false)
+  }
+
+  cleanups.push(
+    ...withDezziListeners(() => [
+      listen(document, "focusin", onFocusIn, true),
+      listen(window, "pointerdown", onPointerDown as EventListener, true),
+      listen(window, "pointerup", onPointerEnd as EventListener, true),
+      listen(window, "pointercancel", onPointerEnd as EventListener, true),
+      listen(window, "dragstart", liftAll, true),
+      listen(window, "keyup", onKeyUp as EventListener, true),
+      listen(window, "blur", onBlur),
+      listen(window, "keydown", onKeyDown as EventListener, true),
+    ]),
+    listen(document, "visibilitychange", onVisibility)
+  )
+
+  return () => {
+    for (const stop of cleanups) stop()
+    panel.close()
+    letGo()
+  }
 }
 
 /* ═════════════════════════════ the sheet ══════════════════════════════════ */
@@ -577,7 +600,7 @@ function shortcutsPanel(): ShortcutsPanel {
           el("p", { class: "de-shortcut-note" }, [
             // The whole contract in one sentence, where the person who is about
             // to press a key will read it.
-            `Figma’s keys. When the editor is collapsed, keys go to your page, except ${isMac() ? "⌘." : "Ctrl+."}, which brings it back. Esc closes, then deselects, then collapses.`,
+            `Figma’s keys. When the editor is collapsed, keys go to your page, except ${isMac() ? "⌘." : "Ctrl+."}, which brings it back. Esc closes, then deselects.`,
           ]),
           close,
         ]),
@@ -620,6 +643,7 @@ function shortcutsPanel(): ShortcutsPanel {
       event.preventDefault()
       hide()
     })
+    card.addEventListener("close", () => hide())
     return card
   }
 
@@ -667,9 +691,8 @@ function shortcutsPanel(): ShortcutsPanel {
     if (typeof root.close === "function" && root.open) root.close()
     root.remove()
     root = null
-    // Back where it came from, which is the only way a key-driven dialog can be
-    // opened twice from the keyboard without a mouse in between.
-    if (returnFocus instanceof HTMLElement) returnFocus.focus()
+    // Back where it came from, guarded on connection and routed through modality-aware focusControl.
+    if (returnFocus instanceof HTMLElement && returnFocus.isConnected) focusControl(returnFocus)
     returnFocus = null
   }
 

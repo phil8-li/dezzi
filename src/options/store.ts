@@ -27,6 +27,7 @@
  * saved-style counts read the same `optionSets`.
  */
 
+import { after } from "../core/dom"
 import { getState, setState } from "../core/store"
 import type { EditorContext } from "../core/context"
 import type { StyleWrite, Writer } from "../core/writer"
@@ -204,9 +205,13 @@ function withBaselineEntry(set: ElementOptionSet, snapshot: OptionSnapshot): Ele
  * An entry that is not a set is dropped rather than drawn: every reader walks
  * `options`, and one malformed entry would throw in the tree's render.
  */
+function emptySets(): Record<string, ElementOptionSet> {
+  return Object.create(null) as Record<string, ElementOptionSet>
+}
+
 function setsIn(value: unknown): Record<string, ElementOptionSet> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null
-  const sets: Record<string, ElementOptionSet> = {}
+  const sets = emptySets()
   for (const [key, set] of Object.entries(value)) {
     if (typeof set === "object" && set !== null && Array.isArray((set as ElementOptionSet).options)) {
       sets[key] = set as ElementOptionSet
@@ -215,11 +220,18 @@ function setsIn(value: unknown): Record<string, ElementOptionSet> | null {
   return sets
 }
 
+const MAX_LOAD_RETRIES = 5
+const MAX_RETRY_DELAY_MS = 60_000
+
 function createStore(editor: EditorContext): OptionsStore {
   let load: OptionsLoad = { kind: "idle" }
   /** Edits made before the load landed, per key, oldest first. */
   const queued = new Map<string, Edit[]>()
+  const persistTail = new Map<string, Promise<void>>()
+  const persistSeq = new Map<string, number>()
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryAttempt = 0
+  let outageToasted = false
 
   const url = (key?: string) =>
     key === undefined
@@ -227,40 +239,55 @@ function createStore(editor: EditorContext): OptionsStore {
       : `${editor.apiBase}/options/${encodeURIComponent(key)}`
 
   const setLocal = (key: string, set: ElementOptionSet | null) => {
-    const sets = { ...getState().optionSets }
+    const sets = Object.assign(emptySets(), getState().optionSets)
     if (set) sets[key] = set
     else delete sets[key]
     setState({ optionSets: sets })
   }
 
-  /** The durable copy of one key: a PUT for a set, a DELETE for none. */
-  const persist = (key: string, set: ElementOptionSet | null) => {
-    const request = set
-      ? fetch(url(key), {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(set),
+  /**
+   * The durable copy of one key: serialized per key so rapid PUT/DELETE calls
+   * never overtake each other, firing synchronously when idle on that key and
+   * rolling back on failure when no newer write has superseded it.
+   */
+  const persist = (key: string, set: ElementOptionSet | null, rollbackTo: ElementOptionSet | null = null) => {
+    const seq = (persistSeq.get(key) ?? 0) + 1
+    persistSeq.set(key, seq)
+    const run = (): Promise<void> => {
+      const request = set
+        ? fetch(url(key), {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(set),
+          })
+        : fetch(url(key), { method: "DELETE" })
+      return request
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
         })
-      : fetch(url(key), { method: "DELETE" })
-    void request
-      .then((response) => {
-        // Without the status check a rejected DELETE — an invalid key, a
-        // read-only state dir — resolves normally, so the row leaves the UI,
-        // the file keeps the set, and it silently returns on next reload.
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      })
-      // The element on screen already wears the style; only the durable copy
-      // failed. "Try again" is the whole recovery, and without it the reader is
-      // told a write failed with no idea whether to redo the styling as well.
-      .catch(() =>
-        editor.toast(set ? "Could not save this style. Try again." : "Could not delete these styles. Try again.", "error")
-      )
+        .catch(() => {
+          if (persistSeq.get(key) === seq) setLocal(key, rollbackTo)
+          editor.toast(
+            set ? "Could not save this style. Try again." : "Could not delete these styles. Try again.",
+            "error"
+          )
+        })
+    }
+    const prior = persistTail.get(key)
+    const next = (prior ? prior.then(run) : run()).finally(() => {
+      if (persistTail.get(key) === next) persistTail.delete(key)
+    })
+    persistTail.set(key, next)
   }
 
   const landed = (loaded: Record<string, ElementOptionSet>) => {
-    const sets = { ...loaded }
+    retryAttempt = 0
+    outageToasted = false
+    const sets = Object.assign(emptySets(), loaded)
     const touched = Array.from(queued.keys())
+    const priorValues = new Map<string, ElementOptionSet | null>()
     for (const key of touched) {
+      priorValues.set(key, sets[key] ?? null)
       let set: ElementOptionSet | null = sets[key] ?? null
       for (const edit of queued.get(key) ?? []) set = edit(set)
       if (set) sets[key] = set
@@ -269,19 +296,22 @@ function createStore(editor: EditorContext): OptionsStore {
     queued.clear()
     load = { kind: "ready" }
     setState({ optionSets: sets })
-    for (const key of touched) persist(key, sets[key] ?? null)
+    for (const key of touched) persist(key, sets[key] ?? null, priorValues.get(key) ?? null)
   }
 
   const failedWith = (error: unknown) => {
     const reason = error instanceof Error ? error.message : String(error)
     console.warn("[dezzi] could not load saved styles", error)
     load = { kind: "failed", reason }
-    // An edit is waiting on this load, so the reader believes it saved. Said
-    // once per failure, in the words a failed PUT uses; the retry still runs.
-    if (queued.size > 0) editor.toast("Could not save this style. Try again.", "error")
-    retryTimer = setTimeout(begin, RETRY_MS)
-    // A retry must not hold a test runner or a closing page open.
-    ;(retryTimer as { unref?: () => void }).unref?.()
+    // Report once per outage instead of spamming a toast on every retry tick.
+    if (queued.size > 0 && !outageToasted) {
+      outageToasted = true
+      editor.toast("Could not save this style. Try again.", "error")
+    }
+    if (retryAttempt >= MAX_LOAD_RETRIES) return
+    const delay = Math.min(MAX_RETRY_DELAY_MS, RETRY_MS * 2 ** retryAttempt)
+    retryAttempt += 1
+    retryTimer = after(delay, begin)
   }
 
   function begin(): void {
@@ -305,20 +335,23 @@ function createStore(editor: EditorContext): OptionsStore {
     load = { kind: "loading", promise }
   }
 
-  /**
-   * The one path a style change takes. Shown at once; sent now when the
-   * persisted sets are known, queued for the load otherwise.
-   */
+  const ownSet = (key: string): ElementOptionSet | null => {
+    const current = getState().optionSets
+    return Object.prototype.hasOwnProperty.call(current, key) ? current[key] : null
+  }
+
   const change = (key: string, edit: Edit) => {
-    const before = getState().optionSets[key] ?? null
+    const before = ownSet(key)
     const after = edit(before)
     if (after === before) return
     setLocal(key, after)
     if (load.kind === "ready") {
-      persist(key, after)
+      persist(key, after, before)
       return
     }
     queued.set(key, [...(queued.get(key) ?? []), edit])
+    retryAttempt = 0
+    outageToasted = false
     begin()
   }
 
@@ -341,7 +374,7 @@ function createStore(editor: EditorContext): OptionsStore {
    * read as the style that element is wearing.
    */
   const stylesFor = (key: string, scope: StyleScope): ElementOption[] =>
-    visibleOptions(getState().optionSets[key] ?? null)
+    visibleOptions(ownSet(key))
       .filter((option) =>
         option.scope === undefined ? !sliceIsEmpty(sliceSnapshot(snapshotOf(option), scope)) : option.scope === scope
       )
@@ -360,7 +393,7 @@ function createStore(editor: EditorContext): OptionsStore {
 
     saveScoped(selection, _writer, scope) {
       const baseline = baselineFor(selection)
-      const shown = getState().optionSets[selection.key] ?? null
+      const shown = ownSet(selection.key)
       const count = visibleOptions(shown).filter((option) => option.scope === scope).length
       const slice = sliceSnapshot(captureSnapshot(selection.element), scope)
       const option: ElementOption = {
@@ -387,7 +420,7 @@ function createStore(editor: EditorContext): OptionsStore {
     },
 
     updateScoped(selection, id, scope) {
-      const shown = getState().optionSets[selection.key]
+      const shown = ownSet(selection.key)
       if (id === BASELINE_OPTION_ID || !shown?.options.some((option) => option.id === id)) return
       const slice = sliceSnapshot(captureSnapshot(selection.element), scope)
       change(selection.key, (set) =>
@@ -405,7 +438,7 @@ function createStore(editor: EditorContext): OptionsStore {
     },
 
     revertScoped(selection, writer, scope) {
-      const baseline = baselineOf(getState().optionSets[selection.key] ?? null, selection.key)
+      const baseline = baselineOf(ownSet(selection.key), selection.key)
       if (!baseline) return false
       applySlice(selection, writer, baseline, scope, `Revert ${scopeNoun(scope)}`)
       return true
@@ -413,7 +446,7 @@ function createStore(editor: EditorContext): OptionsStore {
 
     removeStyle(selection, id) {
       if (id === BASELINE_OPTION_ID) return
-      const shown = getState().optionSets[selection.key]
+      const shown = ownSet(selection.key)
       if (!shown || !shown.options.some((option) => option.id === id)) return
       change(selection.key, (set) => {
         if (!set) return set
@@ -421,11 +454,11 @@ function createStore(editor: EditorContext): OptionsStore {
         // The last visible style takes its baseline and the whole set with it.
         return visibleOptions({ ...set, options }).length === 0 ? null : { ...set, options }
       })
-      if (!getState().optionSets[selection.key]) baselines.delete(selection.key)
+      if (!ownSet(selection.key)) baselines.delete(selection.key)
     },
 
     rename(key, id, name) {
-      if (id === BASELINE_OPTION_ID || !getState().optionSets[key]) return
+      if (id === BASELINE_OPTION_ID || !ownSet(key)) return
       change(key, (set) =>
         set ? { ...set, options: set.options.map((option) => (option.id === id ? { ...option, name } : option)) } : set
       )
@@ -439,11 +472,11 @@ function createStore(editor: EditorContext): OptionsStore {
     loadState: () => load,
 
     get(key) {
-      return getState().optionSets[key] ?? null
+      return ownSet(key)
     },
 
     hasBaseline(key) {
-      return baselineOf(getState().optionSets[key] ?? null, key) !== null
+      return baselineOf(ownSet(key), key) !== null
     },
   }
 }

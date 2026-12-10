@@ -16,14 +16,14 @@
  */
 
 import { registerCommand, type CommandId } from "../core/commands"
-import { isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
+import { isCanvasElement, isChrome, listen, releaseChromeFocus } from "../core/dom"
 import { installChromeFocusShield, setSelectionCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { canvasAction, isDeepSelect, NUDGE, ownsCanvasKeys, type CanvasAction } from "../core/keymap"
 import { getResolver, isLayerCandidate, toSelectable } from "../core/resolve"
 import { activeScope, clearSelection, isLocked, selectionOwnsInput, setScope } from "../core/store"
 import { createWriter } from "../core/writer"
 import type { EditorContext } from "../core/context"
-import type { LayerElement } from "../core/types"
+import type { LayerElement, Selection } from "../core/types"
 import { cancelGestures } from "./gesture"
 import { installModifiers } from "./modifiers"
 import { dipHoverOutline, installSelectionFrame, releaseHoverDip } from "./selection"
@@ -48,44 +48,35 @@ const CANVAS_COMMANDS: Record<Exclude<CanvasAction, "nudge">, CommandId> = {
   delete: "element.delete",
 }
 
-export function installCanvas(context: EditorContext): void {
+export function installCanvas(context: EditorContext): () => void {
   installChromeFocusShield()
   setSelectionCanvasBlockGate(() => true)
   const writer = createWriter()
   const resolver = getResolver(context.bridge)
+  const cleanups: Array<() => void> = []
 
   // First, so every gesture listener added after it reads this event's keys.
   installModifiers()
-  installSelectionFrame(context)
+  cleanups.push(installSelectionFrame(context))
   installTransform(context, writer)
   installSnapping(context)
-  installSpacingHandles(context, writer)
+  cleanups.push(installSpacingHandles(context, writer))
   installLayerMenu(context)
-  installTextEditNotes(context, writer)
+  cleanups.push(installTextEditNotes(context, writer))
 
-  // `select()` early-returns when the element is already the whole selection,
-  // so a re-click can never refresh a source ref that a code edit has moved.
-  // `selectMany` carries no such guard and a one-element set is the same write.
-  const selectOne = (element: LayerElement) => context.selectMany([element])
+  type HoverProbe =
+    | { kind: "unknown" }
+    | { kind: "stale"; x: number; y: number }
+    | { kind: "chrome"; x: number; y: number }
+    | { kind: "canvas"; x: number; y: number; hit: Element | null }
 
-  // The last pointer position, so a modifier press can re-answer the question
-  // with the pointer standing still. `pointerHit` is undefined when the last
-  // move was not hit-tested (the selection lane was standing down) and null
-  // over chrome, where a modifier has nothing to preview.
-  let pointerX = 0
-  let pointerY = 0
-  let pointerHit: Element | null | undefined = undefined
+  let probe: HoverProbe = { kind: "unknown" }
 
   const hitFor = (event: { target: EventTarget | null; clientX: number; clientY: number }) => {
     if (isCanvasElement(event.target)) return event.target
     return resolver.hitStack(event.clientX, event.clientY)[0] ?? null
   }
 
-  /*
-   * The topmost layer under a point, for a modifier pressed before any move
-   * was hit-tested. `hitStack` sorts parent first, so its head is the app root
-   * — which is what a Cmd press over the toolbar used to outline.
-   */
   const topHit = (x: number, y: number): Element | null => {
     for (const raw of document.elementsFromPoint(x, y)) {
       if (isChrome(raw)) return null
@@ -94,22 +85,18 @@ export function installCanvas(context: EditorContext): void {
     return null
   }
 
-  /*
-   * The last answer, reused while the pointer stays on the same leaf.
-   *
-   * `visualLayer` climbs with a rect and a sibling filter per step, and a
-   * pointer crossing one word fires a dozen moves that all ask the same
-   * question. The answer depends on geometry as well as the arguments, so
-   * anything that moves boxes without moving the pointer — a scroll, a resize,
-   * a refresh after a write — drops it.
-   */
   let memo: { hit: Element; deep: boolean; scope: Element | null; found: LayerElement | null } | null = null
   const forget = () => {
     memo = null
+    // Drop any cached DOM hit so a modifier press after scroll/resize/refresh
+    // re-queries what is actually under the pointer now.
+    if (probe.kind === "canvas") probe = { kind: "stale", x: probe.x, y: probe.y }
   }
-  context.onRefresh(forget)
-  window.addEventListener("scroll", forget, { capture: true, passive: true })
-  window.addEventListener("resize", forget, { passive: true })
+  cleanups.push(
+    context.onRefresh(forget),
+    listen(window, "scroll", forget, { capture: true, passive: true }),
+    listen(window, "resize", forget, { passive: true })
+  )
 
   /** The one answer both the outline and the click use. */
   const targetFor = (hit: Element | null, deep: boolean): LayerElement | null => {
@@ -121,8 +108,6 @@ export function installCanvas(context: EditorContext): void {
       found = resolver.resolve(hit, held, deep)
       memo = { hit, deep, scope: held, found }
     }
-    // A locked layer is invisible to the pointer, hover included. The tree does
-    // not ask this question, which is the only way back out of the lock.
     return isLocked(found) ? null : found
   }
 
@@ -132,25 +117,18 @@ export function installCanvas(context: EditorContext): void {
     if (context.getState().hovered !== hovered) context.setState({ hovered })
   }
 
-  /**
-   * Meta/Control changes what a click would select, so the outline follows the
-   * key even with the pointer standing still — and because there is no pointer
-   * travel to carry the change, it is dipped rather than cut. `dipHoverOutline`
-   * argues the mechanism; what belongs here is when it is worth spending.
-   *
-   * Only a swap between two live boxes is. Arriving from nothing and leaving to
-   * nothing are already fades — the outline's own `display` transition carries
-   * both — so dipping either of those would only spend `snap` in front of a
-   * fade that was about to happen anyway. A press that resolves to the element
-   * already outlined, which is most of them on a leaf, moves nothing and gets
-   * nothing: a modifier that blinked the outline whether or not it had changed
-   * the answer would be worse than the teleport this is fixing.
-   */
   const previewDeepSelect = (event: KeyboardEvent) => {
-    if (pointerHit === undefined) pointerHit = topHit(pointerX, pointerY)
-    // Over the toolbar, a pin or a handle there is nothing to preview.
-    if (pointerHit === null) return
-    const target = targetFor(pointerHit, isDeepSelect(event))
+    if (probe.kind === "unknown" || probe.kind === "chrome") return
+    let hit: Element | null
+    if (probe.kind === "stale") {
+      hit = topHit(probe.x, probe.y)
+      probe = { kind: "canvas", x: probe.x, y: probe.y, hit }
+    } else {
+      hit = probe.hit && probe.hit.isConnected ? probe.hit : topHit(probe.x, probe.y)
+      probe = { kind: "canvas", x: probe.x, y: probe.y, hit }
+    }
+    if (hit === null) return
+    const target = targetFor(hit, isDeepSelect(event))
     const current = context.getState().hovered
     if (target === current) return
     if (target && current) dipHoverOutline()
@@ -158,79 +136,61 @@ export function installCanvas(context: EditorContext): void {
   }
 
   const onPointerMove = (event: PointerEvent) => {
-    pointerX = event.clientX
-    pointerY = event.clientY
-    // Gates first: in interactive mode, Notes or canvas view the editor costs
-    // the host's own pointer traffic nothing, and over chrome nothing is
-    // hit-tested at all — `elementsFromPoint` there forced a layout on every
-    // move across a panel that had just rebuilt.
     if (!selectionOwnsInput()) {
-      pointerHit = undefined
+      probe = { kind: "stale", x: event.clientX, y: event.clientY }
       return
     }
     if (isChrome(event.target)) {
-      pointerHit = null
+      probe = { kind: "chrome", x: event.clientX, y: event.clientY }
       return
     }
-    pointerHit = hitFor(event)
-    // The pointer outranks the keyboard on this question: it has just answered
-    // it against a position a dip in flight was frozen before, and the travel
-    // is its own transition. A no-op unless a dip is actually running.
+    const hit = hitFor(event)
+    probe = { kind: "canvas", x: event.clientX, y: event.clientY, hit }
     releaseHoverDip()
-    setHovered(targetFor(pointerHit, isDeepSelect(event)))
+    setHovered(targetFor(hit, isDeepSelect(event)))
   }
 
   /** What a press selects, and where it leaves the scope. */
   const pick = (target: LayerElement, hit: Element | null, deep: boolean, additive: boolean) => {
-    // Shift is a toggle, not an append: clicking a selected element again with
-    // shift held takes it back out of the set.
     if (additive) context.select(target, { additive: true })
-    else selectOne(target)
-    // Deep select is a one-shot bypass of the scope rule, so it re-points the
-    // scope at the layer it landed in — otherwise the next plain click undoes it.
+    else context.select(target)
     if (deep) {
       setScope(resolver.layerParent(target))
     } else {
       const held = activeScope()
-      // A stored scope the app has since unmounted is replaced as well.
       if (context.getState().scope && (!held || !hit || !held.contains(hit))) {
         setScope(resolver.layerParent(target))
       }
     }
   }
 
-  /*
-   * A plain press on one member of a multi-selection keeps the set until the
-   * release, as in Figma: the press may be the start of a drag that carries
-   * every member (`transform.ts`), and collapsing the selection on the way
-   * down left the drag moving elements that were no longer selected. A
-   * release with no drag in between is a click, and selects just that member.
+  /**
+   * Deferred multi-selection click bound to the initiating pointerId and
+   * selection snapshot, cleared on blur, drag start, stand-down, or selection change.
    */
-  let heldClick: { target: LayerElement; hit: Element | null } | null = null
+  let heldClick: {
+    pointerId: number
+    target: LayerElement
+    hit: Element | null
+    selection: readonly Selection[]
+  } | null = null
 
-  onDragStart(() => {
-    heldClick = null
-  })
+  cleanups.push(
+    onDragStart(() => {
+      heldClick = null
+    })
+  )
+  cleanups.push(
+    context.subscribe((next, previous) => {
+      if (next.selection !== previous.selection || !selectionOwnsInput()) heldClick = null
+    })
+  )
 
   const onPointerDown = (event: PointerEvent) => {
     heldClick = null
     if (isChrome(event.target)) return
     if (!selectionOwnsInput()) return
-    /*
-     * A press on the canvas takes the keyboard back from the chrome.
-     *
-     * While the editor owns input, the vendor's guard cancels every `mousedown`
-     * aimed at the app, and moving focus is that event's default action. So
-     * after a click on the Design tab, a toolbar button or a field, focus stayed
-     * there through the canvas click that followed, and Delete, the arrows and
-     * Escape went to that control: `ownsCanvasKeys` reads them as pressed inside
-     * the chrome and leaves them alone. Blurring does what the cancelled default
-     * would have done, and a field's blur commits what was typed in it, as
-     * clicking away from any field does. Only chrome focus is let go: the app's
-     * own field or the page's text editor keeps the caret it has.
-     */
     releaseChromeFocus()
-    // Right-click belongs to the layer-stack menu, which selects for itself.
     if (event.button !== 0) return
 
     const deep = isDeepSelect(event)
@@ -243,16 +203,24 @@ export function installCanvas(context: EditorContext): void {
     }
     const { selection } = context.getState()
     if (!event.shiftKey && !deep && selection.length > 1 && selection.some((entry) => entry.element === target)) {
-      heldClick = { target, hit }
+      heldClick = { pointerId: event.pointerId, target, hit, selection }
       return
     }
     pick(target, hit, deep, event.shiftKey)
   }
 
-  const onPointerUp = () => {
+  const onPointerUp = (event: PointerEvent) => {
     const click = heldClick
+    if (!click || event.pointerId !== click.pointerId) return
     heldClick = null
-    if (click && selectionOwnsInput()) pick(click.target, click.hit, false, false)
+    if (
+      event.button === 0 &&
+      selectionOwnsInput() &&
+      click.target.isConnected &&
+      context.getState().selection === click.selection
+    ) {
+      pick(click.target, click.hit, false, false)
+    }
   }
 
   /** Double-click descends exactly one level and takes the scope with it. */
@@ -267,11 +235,9 @@ export function installCanvas(context: EditorContext): void {
     const base = primary && primary.contains(hit) ? primary : resolver.resolve(hit, activeScope())
     if (!base) return
     const target = resolver.resolve(hit, base)
-    // Drilling into the layer you are already on is not a drill: without this
-    // the scope would advance on a press that changed nothing.
-    if (!target || target === base) return
+    if (!target || target === base || isLocked(target)) return
     setScope(base)
-    selectOne(target)
+    context.select(target)
     event.preventDefault()
     event.stopPropagation()
   }
@@ -280,13 +246,12 @@ export function installCanvas(context: EditorContext): void {
     const state = context.getState()
     const delta = NUDGE[event.key]
     if (!delta || state.selection.length === 0) return
+    const unlocked = state.selection.filter((entry) => !isLocked(entry.element))
+    if (!unlocked.length) return
     event.preventDefault()
     const step = event.shiftKey ? 10 : 1
-    // One batch, so nudging five cards is one undo step, as dragging them is,
-    // and each moves as a drag would move it: by its offsets when it is
-    // absolutely positioned, by its translate otherwise.
     writer.applyStylesBatch(
-      state.selection.map((entry) => ({
+      unlocked.map((entry) => ({
         selection: entry,
         writes: moveWrites(entry.element, delta[0] * step, delta[1] * step),
       })),
@@ -295,12 +260,6 @@ export function installCanvas(context: EditorContext): void {
     scheduleRefresh()
   }
 
-  /*
-   * One refresh per frame for a held arrow. Auto-repeat fires about thirty
-   * keydowns a second, and every refresh re-flattens the layers tree and
-   * rebuilds the inspector for a transform that cannot change either; the
-   * panels only need the last one before the next paint.
-   */
   let refreshFrame = 0
   const scheduleRefresh = () => {
     if (refreshFrame) return
@@ -313,36 +272,25 @@ export function installCanvas(context: EditorContext): void {
   const selectAt = (element: Element | null, next: Element | null) => {
     const target = toSelectable(element)
     if (!target) return
-    selectOne(target)
+    context.select(target)
     setScope(next)
   }
 
-  /**
-   * Delete, and then have nothing selected.
-   *
-   * Figma leaves the selection empty rather than guessing at a neighbour, and
-   * so does this — but the clear is not a UX choice here, it is a correctness
-   * one. A `Selection` holds the element, the overlay's frame is drawn from its
-   * box, and the layers tree walks it; leaving a detached node in the store
-   * would keep every one of those describing something that is no longer on the
-   * page. The scope goes with it for the same reason, when it was inside what
-   * just went away.
-   */
   const deleteSelection = () => {
     const state = context.getState()
     if (!state.selection.length) return
+    const unlocked = state.selection.filter((entry) => !isLocked(entry.element))
+    if (!unlocked.length) return
     const held = activeScope()
-    writer.applyDelete(state.selection)
+    writer.applyDelete(unlocked)
     context.select(null)
-    if (held && !activeScope()) setScope(null)
+    if (held && (!activeScope() || unlocked.some((entry) => entry.element.contains(held)))) setScope(null)
     context.bridge.refreshGeometry()
     context.refresh()
   }
 
-  // Escape clears. It does not select the parent — that is Shift+Enter.
   const deselect = () => clearSelection()
 
-  /** The navigation keys, each against the primary; false when nothing is selected. */
   const navigate = (action: "select-child" | "select-parent" | "next-sibling" | "prev-sibling"): boolean => {
     const state = context.getState()
     const primary = state.selection[0]?.element ?? null
@@ -364,9 +312,6 @@ export function installCanvas(context: EditorContext): void {
     return true
   }
 
-  // The keys stay answered below (the rows are `owner: "canvas"`); the commands
-  // are for callers with no key event to hand over: the context menu, the
-  // layer header's menu, a companion.
   registerCommand(CANVAS_COMMANDS.delete, deleteSelection)
   registerCommand(CANVAS_COMMANDS.deselect, deselect)
   for (const action of ["select-child", "select-parent", "next-sibling", "prev-sibling"] as const) {
@@ -377,6 +322,7 @@ export function installCanvas(context: EditorContext): void {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (!selectionOwnsInput()) return
+    if (!ownsCanvasKeys(event)) return
     // A held modifier changes what a click would select, so the outline has to
     // follow it even while the pointer is stationary.
     if (event.key === "Meta" || event.key === "Control") {
@@ -384,7 +330,6 @@ export function installCanvas(context: EditorContext): void {
       previewDeepSelect(event)
       return
     }
-    if (!ownsCanvasKeys(event)) return
 
     const action = canvasAction(event)
     if (!action) return
@@ -393,23 +338,13 @@ export function installCanvas(context: EditorContext): void {
       return
     }
     if (action === "delete") {
-      // Unconditionally, even with nothing selected: Backspace is the browser's
-      // back-navigation key, and a canvas that let it through on an empty
-      // selection would throw away the whole session.
       event.preventDefault()
       deleteSelection()
       return
     }
 
     if (action === "deselect") {
-      // Cancelled even though keydown has no default to cancel: the press is
-      // spent, so no other Escape handler (a close, an overlay) also acts on
-      // it after the deselect.
-      //
-      // A held drag, sweep or spacing drag takes Escape first: it is put back
-      // and the selection stays, as in Figma.
       if (cancelGestures("escape")) {
-        // The press was abandoned, so its release is not a click either.
         heldClick = null
         event.preventDefault()
         return
@@ -421,26 +356,19 @@ export function installCanvas(context: EditorContext): void {
       return
     }
 
-    // Tab only belongs to the canvas while something is selected; otherwise it
-    // is still the browser's focus traversal and the panels' way in.
     if (!context.getState().selection.length) return
     event.preventDefault()
     navigate(action)
   }
 
-  /*
-   * The modifiers whose press this lane saw, so only those releases preview.
-   *
-   * A release whose press went elsewhere is not a modifier the designer changed
-   * over the canvas: it is the tail of Cmd+. bringing the editor back, or of
-   * Cmd+Tab returning to the window. Answering it outlined whatever the stale
-   * pointer position resolved to — the very outline `setChromeHidden` clears on
-   * the way back, painted again a keystroke later.
-   */
   const pressedHere = new Set<string>()
-  withDezziListeners(() => {
-    window.addEventListener("blur", () => pressedHere.clear())
-  })
+  const onBlur = () => {
+    pressedHere.clear()
+    heldClick = null
+  }
+  const onPointerCancel = () => {
+    heldClick = null
+  }
 
   const onKeyUp = (event: KeyboardEvent) => {
     if (!pressedHere.delete(event.key)) return
@@ -448,13 +376,6 @@ export function installCanvas(context: EditorContext): void {
     previewDeepSelect(event)
   }
 
-  // Swallow app activation while the editor owns the page: clicking a button to
-  // select it must not also navigate. Capture on `window` runs before the
-  // vendor overlay's own document-level guards, so ours wins the gesture.
-  //
-  // Interactive mode is exactly the absence of this line, which is why it is
-  // the mode's whole point rather than a convenience: nothing else in the
-  // editor stops the app from responding to a click.
   const onClick = (event: MouseEvent) => {
     if (!selectionOwnsInput()) return
     if (isChrome(event.target) || !isCanvasElement(event.target)) return
@@ -462,16 +383,24 @@ export function installCanvas(context: EditorContext): void {
     event.stopPropagation()
   }
 
-  withDezziListeners(() => {
-    window.addEventListener("pointermove", onPointerMove, true)
-    window.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("pointerup", onPointerUp, true)
-    window.addEventListener("pointercancel", () => {
-      heldClick = null
-    }, true)
-    window.addEventListener("dblclick", onDoubleClick, true)
-    window.addEventListener("click", onClick, true)
-    window.addEventListener("keydown", onKeyDown, true)
-    window.addEventListener("keyup", onKeyUp, true)
-  })
+  cleanups.push(
+    ...withDezziListeners(() => [
+      listen(window, "blur", onBlur),
+      listen(window, "pointermove", onPointerMove as EventListener, true),
+      listen(window, "pointerdown", onPointerDown as EventListener, true),
+      listen(window, "pointerup", onPointerUp as EventListener, true),
+      listen(window, "pointercancel", onPointerCancel, true),
+      listen(window, "dblclick", onDoubleClick as EventListener, true),
+      listen(window, "click", onClick as EventListener, true),
+      listen(window, "keydown", onKeyDown as EventListener, true),
+      listen(window, "keyup", onKeyUp as EventListener, true),
+    ])
+  )
+
+  return () => {
+    if (refreshFrame) cancelAnimationFrame(refreshFrame)
+    refreshFrame = 0
+    setSelectionCanvasBlockGate(() => false)
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) cleanups[i]()
+  }
 }

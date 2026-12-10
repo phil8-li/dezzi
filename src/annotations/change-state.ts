@@ -53,21 +53,24 @@
  */
 
 import { DESIGN_TOKEN_PROPERTIES, computedTokenMatches, tokenCssProperty } from "../core/design-system"
+import { after, createEmitter } from "../core/dom"
 import { plural } from "../core/format"
 import { activeDesignSystem } from "../libraries/store"
 import type { ToastKind, ToastMessage } from "../core/toast"
 import { quote, translateWords, valueWords } from "./edit-words"
-import { edits, onEditsChange } from "./journal"
+import { edits, landingFor, onEditsChange } from "./journal"
 import { outboxSummary } from "./output"
 import { annotations, onAnnotationsChange } from "./store"
 import type { EditRecord, OutboxItem } from "./types"
 import { pendingOptions } from "./options"
 
+export { landingFor }
+
 /** The server's vocabulary for a change (roadmap spec, section 2). */
-export type ChangeState = "sent" | "working" | "done" | "rejected" | "unknown"
+type ChangeState = "sent" | "working" | "done" | "rejected" | "unknown"
 
 /** What an agent said about one numbered item of a change. */
-export interface ItemResult {
+interface ItemResult {
   item: number
   resolution: "applied" | "rejected"
   note: string | null
@@ -76,20 +79,20 @@ export interface ItemResult {
 /** The run registry's states (roadmap phase 2, 3.3); the last four are final. */
 export type RunState = "queued" | "starting" | "working" | "permission" | "done" | "failed" | "stopped" | "needs-sign-in"
 
-export interface RunOption {
+interface RunOption {
   id: string
   name: string
   kind: "allow_once" | "reject_once"
 }
 
-export interface RunPermission {
+interface RunPermission {
   requestId: string
   title: string
   kind: string | null
   options: RunOption[]
 }
 
-export type RunUndo = "none" | "saving" | "ready" | "unavailable" | "done"
+type RunUndo = "none" | "saving" | "ready" | "unavailable" | "done"
 
 /** Where a run worked: the repository's folder, its branch, and the lines changed once known. */
 export interface RunWhere {
@@ -138,7 +141,7 @@ export interface RunInfo {
   sessionUrl: string | null
 }
 
-export interface ChangeInfo {
+interface ChangeInfo {
   id: string
   state: ChangeState
   summary: string | null
@@ -153,14 +156,14 @@ export interface ChangeInfo {
   outside: OutsideActivity | null
 }
 
-export interface OutsideActivity {
+interface OutsideActivity {
   activity: string | null
   files: string[]
   at: string
 }
 
 /** One item's state: what the row is, before an edit's landing refines `done`. */
-export type ItemState = "unsent" | "sent" | "working" | "done" | "rejected" | "stopped" | "undone"
+type ItemState = "unsent" | "sent" | "working" | "done" | "rejected" | "stopped" | "undone"
 
 /**
  * What a row shows: `itemState`, with a checked edit's landing folded in, and
@@ -189,32 +192,26 @@ const replaced = new Set<string>()
 const sentHere = new Set<string>()
 /** Runs whose Stop the person pressed: their settling says nothing more. */
 const stopsAsked = new Set<string>()
-const listeners = new Set<() => void>()
+
+type PollerState =
+  | { kind: "off" }
+  | { kind: "idle" }
+  | { kind: "waiting"; timer: ReturnType<typeof setTimeout>; delay: number }
+  | { kind: "asking"; seq: number; controller: AbortController | null }
 
 let apiBase: string | null = null
 let toast: Toast | null = null
-/** An older server answered 404: it cannot tell, so the page stops asking. */
-let off = false
-let timer: ReturnType<typeof setTimeout> | null = null
+let poller: PollerState = { kind: "idle" }
 let failures = 0
 let asked = 0
 let answered = 0
 let installed = false
 
-function announce(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.warn("[dezzi] change state listener failed", error)
-    }
-  }
-}
+const isOff = (): boolean => poller.kind === "off"
 
-export function onChangeStates(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
+const emitter = createEmitter("change state")
+const announce = emitter.emit
+export const onChangeStates = emitter.on
 
 /*
  * NOTES WHOSE ELEMENT IS NOT ON THE PAGE. A page fact, not a send state: the
@@ -276,8 +273,8 @@ export function changeInfo(id: string | null | undefined): ChangeInfo | null {
 }
 
 /** Can this server say what became of a send? False after a 404, until reload. */
-export function changeStatesAvailable(): boolean {
-  return !off
+function changeStatesAvailable(): boolean {
+  return !isOff()
 }
 
 function settled(state: ChangeState | undefined): boolean {
@@ -286,7 +283,7 @@ function settled(state: ChangeState | undefined): boolean {
 
 /** Is this change one the page is still waiting to hear about? */
 export function changeInFlight(id: string | null | undefined): boolean {
-  if (!id || off || !CHANGE_ID.test(id)) return false
+  if (!id || isOff() || !CHANGE_ID.test(id)) return false
   const state = known.get(id)?.state
   return state === undefined || state === "sent" || state === "working"
 }
@@ -312,13 +309,12 @@ export function changeAsking(id: string | null | undefined): boolean {
 }
 
 /**
- * Is there anything left to hear about this change? Its state, or for a run,
- * a run still going or files still being saved for Undo: the card under the
- * list changes after the row has settled.
+ * Is there anything left to hear about this change? Every id is validated
+ * against `CHANGE_ID` before joining `/changes?ids=...`.
  */
 function worthAsking(id: string): boolean {
+  if (!CHANGE_ID.test(id) || isOff()) return false
   if (changeInFlight(id)) return true
-  if (off) return false
   const run = known.get(id)?.run
   return runLive(run) || run?.undo === "saving"
 }
@@ -328,9 +324,8 @@ function sentRecords(): Array<{ sentIn?: string | null }> {
 }
 
 /**
- * The ids worth asking about now, in the order the items were sent, then any
- * run this page started whose rows have left the list (Clear on copy or send
- * takes them at once): its card still says what the agent is doing.
+ * The ids worth asking about now: current page rows, any change sent during
+ * this page load (surviving SPA route changes), and any run this page knows.
  */
 function pendingIds(): string[] {
   const ids: string[] = []
@@ -338,30 +333,41 @@ function pendingIds(): string[] {
     const id = record.sentIn
     if (id && !ids.includes(id) && worthAsking(id)) ids.push(id)
   }
+  for (const id of sentHere) {
+    if (!ids.includes(id) && worthAsking(id)) ids.push(id)
+  }
   for (const [id, info] of known) {
     if (info.run && !ids.includes(id) && worthAsking(id)) ids.push(id)
   }
   return ids.slice(0, MAX_IDS)
 }
 
-/**
- * Timers here never hold a process open. The browser has no such idea, and
- * a test that leaves one change in flight would otherwise never exit.
- */
-function later(run: () => void, delay: number): ReturnType<typeof setTimeout> {
-  const handle = setTimeout(run, delay)
-  ;(handle as { unref?: () => void }).unref?.()
-  return handle
+function cancelWaiting(): void {
+  if (poller.kind === "waiting") {
+    clearTimeout(poller.timer)
+    poller = { kind: "idle" }
+  }
+}
+
+function abortInFlight(): void {
+  if (poller.kind !== "asking") return
+  poller.controller?.abort()
+  poller = { kind: "idle" }
 }
 
 function schedule(delay = POLL_MS): void {
-  if (timer || off || !apiBase) return
-  if (typeof document !== "undefined" && document.hidden) return
+  if (poller.kind === "off" || !apiBase) return
+  if (typeof document !== "undefined" && document.hidden) return cancelWaiting()
   if (!pendingIds().length) return
-  timer = later(() => {
-    timer = null
+  if (poller.kind === "waiting") {
+    if (delay >= poller.delay) return
+    clearTimeout(poller.timer)
+  }
+  const timer = after(delay, () => {
+    if (poller.kind === "waiting" && poller.timer === timer) poller = { kind: "idle" }
     void ask()
-  }, delay)
+  })
+  poller = { kind: "waiting", timer, delay }
 }
 
 function isInfo(value: unknown): value is ChangeInfo {
@@ -404,7 +410,7 @@ function time(value: unknown): number | null {
  * An outside agent's own words about a change, capped as the server caps them
  * (one short line, a few paths), so a long answer cannot stretch a row.
  */
-export function cleanOutside(value: unknown): OutsideActivity | null {
+function cleanOutside(value: unknown): OutsideActivity | null {
   if (!value || typeof value !== "object") return null
   const raw = value as { activity?: unknown; files?: unknown; at?: unknown }
   const activity = typeof raw.activity === "string" && raw.activity.trim() ? raw.activity.trim().slice(0, 120) : null
@@ -444,21 +450,16 @@ function cleanProof(value: unknown): RunProof | null {
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
-const BLOCKED_LINK_SCHEMES = new Set([
-  "javascript:",
-  "data:",
-  "vbscript:",
-  "file:",
-  "blob:",
-  "about:",
-  "chrome:",
-  "chrome-extension:",
-  "view-source:",
-  "smb:",
-  "afp:",
-  "nfs:",
-  "ssh:",
-  "ftp:",
+/** Strict allowlist of harness/IDE URI schemes permitted in session links. */
+const SAFE_APP_SCHEMES = new Set([
+  "codex:",
+  "claude:",
+  "claude-cli:",
+  "cursor:",
+  "opencode:",
+  "vscode:",
+  "zed:",
+  "antigravity:",
 ])
 
 /** Validates a chat session link before binding it to an anchor `href`. */
@@ -473,10 +474,9 @@ export function cleanSessionUrl(value: unknown): string | null {
     return null
   }
   const protocol = parsed.protocol.toLowerCase()
-  if (BLOCKED_LINK_SCHEMES.has(protocol)) return null
   if (protocol === "https:") return parsed.hostname ? parsed.href : null
   if (protocol === "http:") return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ? parsed.href : null
-  if (/^[a-z][a-z0-9+.-]*:$/.test(protocol)) {
+  if (SAFE_APP_SCHEMES.has(protocol)) {
     return parsed.hostname || parsed.pathname.replace(/^\/+/, "") ? parsed.href : null
   }
   return null
@@ -524,25 +524,31 @@ export function cleanRun(value: unknown): RunInfo | null {
 
 async function ask(): Promise<void> {
   const ids = pendingIds()
-  if (!ids.length || off || !apiBase) return
+  if (!ids.length || isOff() || !apiBase) return
   if (typeof document !== "undefined" && document.hidden) return
-  asked += 1
-  const mine = asked
+  cancelWaiting()
+  abortInFlight()
+  const controller = typeof AbortController === "function" ? new AbortController() : null
+  const mine = (asked += 1)
+  poller = { kind: "asking", seq: mine, controller }
   let payload: { changes?: unknown } | null = null
   try {
-    const response = await fetch(`${apiBase}/changes?ids=${ids.join(",")}`, {
+    const query = ids.map((id) => encodeURIComponent(id)).join(",")
+    const response = await fetch(`${apiBase}/changes?ids=${query}`, {
       headers: { accept: "application/json" },
+      signal: controller?.signal,
     })
+    if (poller.kind === "asking" && poller.seq === mine) poller = { kind: "idle" }
     if (response.status === 404) {
-      // An older server. Rows keep saying Sent, and nothing asks again.
-      off = true
+      poller = { kind: "off" }
       announce()
       return
     }
     if (!response.ok) throw new Error(`changes ${response.status}`)
     payload = (await response.json()) as { changes?: unknown }
   } catch {
-    if (mine < answered) return
+    if (poller.kind === "asking" && poller.seq === mine) poller = { kind: "idle" }
+    if (controller?.signal.aborted || mine < answered) return
     failures += 1
     schedule(Math.min(BACKOFF_CAP_MS, POLL_MS * 2 ** failures))
     return
@@ -643,9 +649,9 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
  * asked is ignored. A poll that already brought the new run wins.
  */
 export function seedFollowUp(changeId: string, previousRunId: string, run: { id: string; agentId: string; agentName: string }): void {
-  replaced.add(previousRunId)
   const info = known.get(changeId)
   if (!info || info.run?.id !== previousRunId) return
+  replaced.add(previousRunId)
   known.set(changeId, {
     ...info,
     state: "working",
@@ -665,7 +671,7 @@ export function noteStopAsked(runId: string): void {
 }
 
 /** Did the person press Stop on this run? */
-export function stopWasAsked(runId: string): boolean {
+function stopWasAsked(runId: string): boolean {
   return stopsAsked.has(runId)
 }
 
@@ -696,16 +702,37 @@ export function knownRuns(): Array<{ changeId: string; run: RunInfo }> {
  * Begin tracking. Called once per editor, by the Changes tab, which is what
  * holds the toast and the api base. Safe to call again with new options.
  */
+function pruneMissingNotes(): void {
+  if (!notesMissing.size) return
+  const liveIds = new Set(annotations().map((note) => note.id))
+  let removed = false
+  for (const id of [...notesMissing.keys()]) {
+    if (!liveIds.has(id)) {
+      notesMissing.delete(id)
+      removed = true
+    }
+  }
+  if (removed) announce()
+}
+
 export function startChangeStates(options: { apiBase: string; toast: Toast }): void {
   apiBase = options.apiBase
   toast = options.toast
   if (!installed) {
     installed = true
-    onAnnotationsChange(() => schedule())
+    onAnnotationsChange(() => {
+      pruneMissingNotes()
+      schedule()
+    })
     onEditsChange(() => schedule())
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) schedule(0)
+        if (document.hidden) {
+          cancelWaiting()
+          abortInFlight()
+        } else {
+          schedule(0)
+        }
       })
     }
   }
@@ -773,26 +800,8 @@ export function itemState(item: OutboxItem): ItemState {
 }
 
 /** Did the run end the change rather than the agent: a failure, a sign-in, a Stop? */
-export function runStopped(run: RunInfo | null | undefined): boolean {
+function runStopped(run: RunInfo | null | undefined): boolean {
   return run?.state === "failed" || run?.state === "stopped" || run?.state === "needs-sign-in"
-}
-
-/**
- * The edit's landing, when it was read for the change the edit is in now. A
- * row sent again after its run stopped or was undone is a new request, and
- * the old reading says nothing about it.
- */
-export function landingFor(edit: EditRecord): EditRecord["landing"] {
-  // A landing read before its run asked is kept under `askedLanding` (D8):
-  // set, so the writer's step stays inert, and never current.
-  const landing = edit.landing
-  if (!landing) return undefined
-  return landing.changeId === undefined || landing.changeId === (edit.sentIn ?? null) ? landing : undefined
-}
-
-/** The `changeId` a landing gets once its change's run asks (D8): read again after the answer. */
-export function askedLanding(changeId: string): string {
-  return `${changeId}#asked`
 }
 
 /**
@@ -1137,12 +1146,12 @@ export function resetChangeStatesForTest(): void {
   notesMissing.clear()
   sentHere.clear()
   stopsAsked.clear()
-  off = false
+  cancelWaiting()
+  abortInFlight()
+  poller = { kind: "idle" }
   failures = 0
   asked = 0
   answered = 0
-  if (timer) clearTimeout(timer)
-  timer = null
   apiBase = null
   toast = null
 }

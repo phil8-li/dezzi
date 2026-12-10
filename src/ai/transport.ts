@@ -5,6 +5,7 @@
  * non-JSON reply has to read the same way as a refusal from the agent itself.
  */
 
+import { after } from "../core/dom"
 import type { AgentOutcome, AgentRequest, AgentResponse } from "../core/types"
 
 /**
@@ -22,59 +23,69 @@ const OUTCOMES: readonly AgentOutcome[] = ["delivered", "queued", "undelivered",
  * server answers from memory; past this the message goes into the chat
  * without a change id rather than keep the designer waiting.
  */
-export const CHAT_RECORD_TIMEOUT_MS = 1500
+const CHAT_RECORD_TIMEOUT_MS = 1500
 
 /** What the server registered for a chat send, when it could. */
-export interface ChatRecord {
+interface ChatRecord {
   changeId: string | null
   /** The sentence the chat message ends with, so the agent there can resolve the change. */
   resolveNote: string | null
 }
 
-/**
- * Files the brief of a send the agent's panel puts in the chat, and registers
- * it as a change so its result can come back to the row.
- *
- * The chat has the work; this keeps the same durable copy every other send
- * leaves under the project's requests folder. Never an error to the designer:
- * a slow, failed or older server answers `{ changeId: null }` and the message
- * goes into the chat either way.
- */
-export async function recordChatSend(apiBase: string, request: AgentRequest): Promise<ChatRecord> {
-  const none: ChatRecord = { changeId: null, resolveNote: null }
-  const call = fetch(`${apiBase}/agent`, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ ...request, via: "chat" }),
-    keepalive: true,
-  })
-    .then(async (response): Promise<ChatRecord> => {
-      const payload = (await response.json().catch(() => null)) as { changeId?: unknown; resolveNote?: unknown } | null
-      if (!response.ok || !payload) return none
-      const changeId = typeof payload.changeId === "string" && payload.changeId ? payload.changeId : null
-      const resolveNote = typeof payload.resolveNote === "string" && payload.resolveNote.trim() ? payload.resolveNote.trim() : null
-      return { changeId, resolveNote: changeId ? resolveNote : null }
-    })
-    .catch(() => none)
+/** Fetch with a universal AbortController + race timeout so timed-out requests always abort and resolve promptly. */
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = typeof AbortController === "function" ? new AbortController() : null
   let timer: ReturnType<typeof setTimeout> | null = null
-  const timeout = new Promise<ChatRecord>((resolve) => {
-    timer = setTimeout(() => resolve(none), CHAT_RECORD_TIMEOUT_MS)
+  const timeout = new Promise<never>((_, reject) => {
+    timer = after(timeoutMs, () => {
+      controller?.abort()
+      reject(new Error("Request timed out"))
+    })
   })
+  const call = fetch(url, { ...init, signal: controller?.signal })
+  // Suppress unhandled rejection if `fetch` rejects after `timeout` already won the race.
+  void call.catch(() => {})
   try {
     return await Promise.race([call, timeout])
   } finally {
-    if (timer) clearTimeout(timer)
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+export async function recordChatSend(apiBase: string, request: AgentRequest): Promise<ChatRecord> {
+  const none: ChatRecord = { changeId: null, resolveNote: null }
+  try {
+    const response = await fetchWithTimeout(
+      `${apiBase}/agent`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ ...request, via: "chat" }),
+        keepalive: true,
+      },
+      CHAT_RECORD_TIMEOUT_MS
+    )
+    const payload = (await response.json().catch(() => null)) as { changeId?: unknown; resolveNote?: unknown } | null
+    if (!response.ok || !payload) return none
+    const changeId = typeof payload.changeId === "string" && payload.changeId ? payload.changeId : null
+    const resolveNote = typeof payload.resolveNote === "string" && payload.resolveNote.trim() ? payload.resolveNote.trim() : null
+    return { changeId, resolveNote: changeId ? resolveNote : null }
+  } catch {
+    return none
   }
 }
 
 export async function requestAgent(apiBase: string, request: AgentRequest): Promise<AgentResponse> {
   try {
-    const response = await fetch(`${apiBase}/agent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify(request),
-      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(AGENT_TIMEOUT_MS) : undefined,
-    })
+    const response = await fetchWithTimeout(
+      `${apiBase}/agent`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(request),
+      },
+      AGENT_TIMEOUT_MS
+    )
 
     const payload = (await response.json().catch(() => null)) as Partial<AgentResponse> | null
     if (!payload || typeof payload.message !== "string") {

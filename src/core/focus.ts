@@ -27,7 +27,7 @@
  * key and it returns on whatever still holds focus.
  */
 
-import { CHROME_ATTR, EDITOR_ROOT_SELECTOR, isChrome } from "./dom"
+import { after, CHROME_ATTR, EDITOR_ROOT_SELECTOR, isChrome, listen } from "./dom"
 import { editorOwnsInput, getState } from "./store"
 
 /** `lib.dom` has no `focusVisible` yet; the engines that matter do. */
@@ -59,34 +59,13 @@ let selectionBlocksPage: () => boolean = () => false
 let notesBlocksPage: () => boolean = () => false
 let chromeTextDrag = false
 
-const SHIELDED_POINTER_EVENTS = new Set([
-  "pointerdown",
-  "pointerup",
-  "pointercancel",
-  "mousedown",
-  "mouseup",
-  "click",
-  "dblclick",
-  "auxclick",
-  "contextmenu",
-  "touchstart",
-  "touchend",
-  "touchcancel",
-])
-
-const SHIELDED_FOCUS_EVENTS = new Set(["focusin", "focusout", "focus", "blur"])
-const SHIELDED_KEY_EVENTS = new Set(["keydown", "keyup", "keypress"])
-const SHIELDED_TOGGLE_EVENTS = new Set(["beforetoggle", "toggle"])
-const SHIELDED_CHROME_EVENTS = new Set([
-  "selectstart",
-  "input",
-  "beforeinput",
-  "change",
-  "compositionstart",
-  "compositionupdate",
-  "compositionend",
-])
-const SHIELDED_MOVE_EVENTS = new Set(["mousemove", "pointermove"])
+const words = (text: string) => new Set(text.split(" "))
+const SHIELDED_POINTER_EVENTS = words("pointerdown pointerup pointercancel mousedown mouseup click dblclick auxclick contextmenu touchstart touchend touchcancel")
+const SHIELDED_FOCUS_EVENTS = words("focusin focusout focus blur")
+const SHIELDED_KEY_EVENTS = words("keydown keyup keypress")
+const SHIELDED_TOGGLE_EVENTS = words("beforetoggle toggle")
+const SHIELDED_CHROME_EVENTS = words("selectstart input beforeinput change compositionstart compositionupdate compositionend")
+const SHIELDED_MOVE_EVENTS = words("mousemove pointermove")
 
 const SHIELDED_EVENTS = new Set([
   ...SHIELDED_POINTER_EVENTS,
@@ -105,18 +84,7 @@ const BUBBLE_STOP_EVENTS = [
   "focusout",
 ]
 
-const NON_TEXT_INPUTS = new Set([
-  "button",
-  "checkbox",
-  "color",
-  "file",
-  "hidden",
-  "image",
-  "radio",
-  "range",
-  "reset",
-  "submit",
-])
+const NON_TEXT_INPUTS = words("button checkbox color file hidden image radio range reset submit")
 
 function isTextField(node: EventTarget | null): boolean {
   if (!(node instanceof HTMLElement)) return false
@@ -189,21 +157,27 @@ function isAutoPopover(node: EventTarget | null): node is HTMLElement {
   return value === "" || value === "auto"
 }
 
-const dismissedPopovers = new Set<HTMLElement>()
-const suppressedToggleTargets = new WeakSet<EventTarget>()
-let shieldedPress = false
-let shieldResetTimer: ReturnType<typeof setTimeout> | null = null
+export type PressShieldState =
+  | { kind: "idle" }
+  | { kind: "holding"; pointerId: number | null; generation: number; dismissed: Set<HTMLElement> }
+  | { kind: "restoring"; generation: number; targets: Set<HTMLElement>; timer: ReturnType<typeof setTimeout> }
+
+let pressShield: PressShieldState = { kind: "idle" }
+let toggleGeneration = 0
+const suppressedToggleTargets = new Map<EventTarget, number>()
 let restoringPopover = false
 
 /** True while a native `popover="auto"` light-dismissed during a shielded press awaits restore. */
 export function isHoldingPopover(node: Element): boolean {
-  return dismissedPopovers.has(node as HTMLElement)
+  if (pressShield.kind === "holding") return pressShield.dismissed.has(node as HTMLElement)
+  if (pressShield.kind === "restoring") return pressShield.targets.has(node as HTMLElement)
+  return false
 }
 
 function isSuppressedPopoverToggle(event: Event): boolean {
   if (restoringPopover) return true
   if (
-    shieldedPress &&
+    pressShield.kind === "holding" &&
     event.type === "beforetoggle" &&
     (event as Event & { newState?: string }).newState === "closed" &&
     isAutoPopover(event.target)
@@ -439,85 +413,97 @@ export function installChromeFocusShield(): void {
     }
   }
 
-  const restoreDismissedPopovers = (): void => {
-    if (dismissedPopovers.size === 0) return
-    const toRestore = [...dismissedPopovers]
-    dismissedPopovers.clear()
+  const restoreTargets = (targets: Set<HTMLElement>, generation: number): void => {
+    if (!targets.size) return
+    const list = [...targets]
+    targets.clear()
     restoringPopover = true
     try {
-      for (const pop of toRestore) {
-        if (pop.isConnected && !matchesPopoverOpen(pop) && typeof pop.showPopover === "function") {
-          pop.showPopover()
-        }
+      for (const pop of list) {
+        if (pop.isConnected && !matchesPopoverOpen(pop) && typeof pop.showPopover === "function") pop.showPopover()
       }
     } catch {
-      // A popover whose host removed or invalidated it is left alone.
+      // Popover already removed or invalidated by host.
     } finally {
       restoringPopover = false
     }
-    setTimeout(() => {
-      for (const pop of toRestore) suppressedToggleTargets.delete(pop)
-    }, 0)
+    after(0, () => {
+      for (const pop of list) if (suppressedToggleTargets.get(pop) === generation) suppressedToggleTargets.delete(pop)
+    })
+  }
+
+  const flushPressShield = (): void => {
+    const prev = pressShield
+    if (prev.kind === "idle") return
+    pressShield = { kind: "idle" }
+    if (prev.kind === "restoring") {
+      clearTimeout(prev.timer)
+      restoreTargets(prev.targets, prev.generation)
+    } else {
+      restoreTargets(prev.dismissed, prev.generation)
+    }
   }
 
   const onFocusLeave = (event: FocusEvent): void => {
-    if (isDezziTarget(event)) return
-    if (!isDezziNode(event.relatedTarget)) return
-    // Stop before `document`, React roots and the blurred element (which
-    // dismiss popovers on blur/focusout), while letting `window`-capture
-    // listeners such as `canvas/text-edit.ts` close an inline text session.
-    Event.prototype.stopPropagation.call(event)
+    if (!isDezziTarget(event) && isDezziNode(event.relatedTarget)) Event.prototype.stopPropagation.call(event)
   }
 
   const onShieldPointerDown = (event: Event): void => {
-    if (shieldResetTimer !== null) {
-      clearTimeout(shieldResetTimer)
-      shieldResetTimer = null
+    flushPressShield()
+    if (!shouldHideFromHost(event)) return
+    pressShield = {
+      kind: "holding",
+      pointerId: "pointerId" in event ? (event as PointerEvent).pointerId : null,
+      generation: ++toggleGeneration,
+      dismissed: new Set(),
     }
-    if (!shouldHideFromHost(event)) {
-      shieldedPress = false
-      dismissedPopovers.clear()
-      return
-    }
-    shieldedPress = true
-    dismissedPopovers.clear()
   }
 
   const onShieldBeforeToggle = (event: Event): void => {
-    if (!shieldedPress || (event as Event & { newState?: string }).newState !== "closed") return
-    if (!isAutoPopover(event.target)) return
-    dismissedPopovers.add(event.target)
-    suppressedToggleTargets.add(event.target)
-  }
-
-  const onShieldPointerUp = (): void => {
-    if (!shieldedPress) return
-    if (shieldResetTimer !== null) clearTimeout(shieldResetTimer)
-    // Restore after `mouseup`/`click` finish in this release task so
-    // `top-layer.ts` does not reparent `.de-root` mid-click.
-    shieldResetTimer = setTimeout(() => {
-      shieldResetTimer = null
-      restoreDismissedPopovers()
-      shieldedPress = false
-    }, 0)
-    ;(shieldResetTimer as unknown as { unref?: () => void }).unref?.()
-  }
-
-  const onShieldPointerCancel = (): void => {
-    if (shieldResetTimer !== null) {
-      clearTimeout(shieldResetTimer)
-      shieldResetTimer = null
+    if (
+      pressShield.kind !== "holding" ||
+      (event as Event & { newState?: string }).newState !== "closed" ||
+      !isAutoPopover(event.target)
+    ) {
+      return
     }
-    restoreDismissedPopovers()
-    shieldedPress = false
+    pressShield.dismissed.add(event.target)
+    suppressedToggleTargets.set(event.target, pressShield.generation)
+  }
+
+  const scheduleRestore = (): void => {
+    if (pressShield.kind !== "holding") return
+    const { dismissed, generation } = pressShield
+    if (!dismissed.size) {
+      pressShield = { kind: "idle" }
+      return
+    }
+    const timer = after(0, () => {
+      if (pressShield.kind === "restoring" && pressShield.generation === generation) pressShield = { kind: "idle" }
+      restoreTargets(dismissed, generation)
+    })
+    pressShield = { kind: "restoring", generation, targets: dismissed, timer }
+  }
+
+  const onShieldPointerUp = (event: Event): void => {
+    if (pressShield.kind !== "holding") return
+    if (pressShield.pointerId !== null && "pointerId" in event && (event as PointerEvent).pointerId !== pressShield.pointerId) return
+    scheduleRestore()
   }
 
   withDezziListeners(() => {
-    window.addEventListener("focusout", onFocusLeave, true)
-    window.addEventListener("blur", onFocusLeave, true)
-    window.addEventListener("pointerdown", onShieldPointerDown, true)
-    window.addEventListener("pointerup", onShieldPointerUp, true)
-    window.addEventListener("pointercancel", onShieldPointerCancel, true)
+    for (const [t, fn, cap] of [
+      ["focusout", onFocusLeave, true],
+      ["blur", onFocusLeave, true],
+      ["blur", flushPressShield, false],
+      ["pointerdown", onShieldPointerDown, true],
+      ["pointerup", onShieldPointerUp, true],
+      ["pointercancel", flushPressShield, true],
+      ["contextmenu", scheduleRestore, true],
+      ["dragend", flushPressShield, true],
+    ] as Array<[string, EventListener, boolean]>) {
+      window.addEventListener(t, fn, cap)
+    }
     document.addEventListener("beforetoggle", onShieldBeforeToggle, true)
   })
 }
@@ -595,6 +581,9 @@ function setModality(next: boolean): void {
   document.documentElement.setAttribute(MODALITY_ATTR, next ? "keyboard" : "pointer")
 }
 
+const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift"])
+let disposeFocusModality: (() => void) | null = null
+
 /**
  * Starts watching what the user is driving with.
  *
@@ -604,25 +593,42 @@ function setModality(next: boolean): void {
  * previous gesture's.
  */
 export function installFocusModality(): () => void {
-  const onKey = () => setModality(true)
+  // Single owner: tear down any prior install before wiring fresh listeners.
+  disposeFocusModality?.()
+
+  let focusedEl: Element | null = null
+  const onKey = (event: KeyboardEvent) => {
+    if (MODIFIER_KEYS.has(event.key)) return
+    setModality(true)
+  }
   const onPointer = () => setModality(false)
-  // Only chrome is marked, which is all the rule above ever applied to. A
-  // focus inside a shadow root reaches here retargeted to its host, which is
-  // the element `:focus-visible` can match from this document.
+  const clearMarked = () => {
+    if (focusedEl) {
+      focusedEl.removeAttribute(FOCUS_ATTR)
+      focusedEl = null
+    }
+  }
+  // Only one chrome control carries `data-de-focus` at a time so hidden or
+  // disabled elements that skipped `focusout` never leave stale marks behind.
   const mark = (target: EventTarget | null) => {
-    if (target instanceof Element && target.hasAttribute(CHROME_ATTR)) target.setAttribute(FOCUS_ATTR, "")
+    if (focusedEl && focusedEl !== target) clearMarked()
+    if (target instanceof Element && target.hasAttribute(CHROME_ATTR)) {
+      target.setAttribute(FOCUS_ATTR, "")
+      focusedEl = target
+    }
   }
   const onFocusIn = (event: FocusEvent) => mark(event.target)
   const onFocusOut = (event: FocusEvent) => {
     if (event.target instanceof Element) event.target.removeAttribute(FOCUS_ATTR)
+    if (event.target === focusedEl) focusedEl = null
   }
 
-  withDezziListeners(() => {
-    window.addEventListener("keydown", onKey, true)
-    window.addEventListener("pointerdown", onPointer, true)
-    document.addEventListener("focusin", onFocusIn, true)
-    document.addEventListener("focusout", onFocusOut, true)
-  })
+  const stops = withDezziListeners(() => [
+    listen(window, "keydown", onKey as EventListener, true),
+    listen(window, "pointerdown", onPointer, true),
+    listen(document, "focusin", onFocusIn as EventListener, true),
+    listen(document, "focusout", onFocusOut as EventListener, true),
+  ])
   mark(document.activeElement)
 
   // Pointer first: nobody has touched anything yet, and a ring on whatever the
@@ -630,16 +636,22 @@ export function installFocusModality(): () => void {
   document.documentElement.setAttribute(MODALITY_ATTR, "pointer")
   installModalityRule()
 
-  return () => {
-    window.removeEventListener("keydown", onKey, true)
-    window.removeEventListener("pointerdown", onPointer, true)
-    document.removeEventListener("focusin", onFocusIn, true)
-    document.removeEventListener("focusout", onFocusOut, true)
-    document.querySelector(`[${FOCUS_ATTR}]`)?.removeAttribute(FOCUS_ATTR)
+  let active = true
+  const dispose = (): void => {
+    if (!active) return
+    active = false
+    if (disposeFocusModality === dispose) disposeFocusModality = null
+    for (const stop of stops) stop()
+    clearMarked()
+    for (const marked of Array.from(document.querySelectorAll(`[${FOCUS_ATTR}]`))) {
+      marked.removeAttribute(FOCUS_ATTR)
+    }
     document.documentElement.removeAttribute(MODALITY_ATTR)
     document.getElementById(MODALITY_STYLE_ID)?.remove()
     // Back to the state an install starts in, so a re-install's first keydown
     // is not a no-op against a stale `keyboard`.
     keyboard = false
   }
+  disposeFocusModality = dispose
+  return dispose
 }

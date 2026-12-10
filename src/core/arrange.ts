@@ -21,6 +21,7 @@
  * from one that has somewhere.
  */
 
+import { after } from "./dom"
 import { getResolver, type LayerBridge } from "./resolve"
 import type { Selection } from "./types"
 import type { Writer } from "./writer"
@@ -31,7 +32,7 @@ interface ArrangeBridge extends LayerBridge {
 }
 
 /** Everything the vendor server needs to move a node among its JSX siblings. */
-export interface ArrangeRef {
+interface ArrangeRef {
   filePath: string
   fromLine: number
   parentPath: string
@@ -124,15 +125,23 @@ interface SiblingsRequest {
   message: { type: "getSiblings"; filePath: string; parentLine: number }
 }
 
-interface Wire {
-  queue: SiblingsRequest[]
-  current: SiblingsRequest | null
-  timer: ReturnType<typeof setTimeout> | null
-  stop: (() => void) | null
+export type WireState =
+  | { kind: "idle" }
+  | {
+      kind: "busy"
+      current: SiblingsRequest
+      timer: ReturnType<typeof setTimeout>
+      stop: () => void
+      queue: SiblingsRequest[]
+    }
+
+interface WireBox {
+  state: WireState
 }
 
 const siblingsByParent = new Map<string, SiblingsEntry>()
-const wires = new Map<ArrangeBridge, Wire>()
+const wires = new WeakMap<ArrangeBridge, WireBox>()
+const activeWires = new Set<WireBox>()
 let nextRequestId = 0
 
 function parentKey(ref: ArrangeRef): string {
@@ -148,75 +157,114 @@ function ask(bridge: ArrangeBridge, ref: ArrangeRef, waiter: () => void): void {
     nextRequestId += 1
     entry = { state: "asking", id: nextRequestId, askers: new Set(), waiters: new Set() }
     siblingsByParent.set(key, entry)
-    const wire = wireFor(bridge)
-    wire.queue.push({
+    const request: SiblingsRequest = {
       key,
       id: entry.id,
       message: { type: "getSiblings", filePath: ref.parentPath, parentLine: ref.parentLine },
-    })
+    }
     entry.askers.add(ref.fromLine)
     entry.waiters.add(waiter)
-    pump(bridge, wire)
+    const box = wireFor(bridge)
+    if (box.state.kind === "busy") {
+      box.state.queue.push(request)
+    } else {
+      startRequest(bridge, box, request, [])
+    }
     return
   }
   entry.askers.add(ref.fromLine)
   entry.waiters.add(waiter)
 }
 
-function wireFor(bridge: ArrangeBridge): Wire {
-  let wire = wires.get(bridge)
-  if (!wire) {
-    wire = { queue: [], current: null, timer: null, stop: null }
-    wires.set(bridge, wire)
+function wireFor(bridge: ArrangeBridge): WireBox {
+  let box = wires.get(bridge)
+  if (!box) {
+    box = { state: { kind: "idle" } }
+    wires.set(bridge, box)
   }
-  return wire
+  return box
 }
 
-/** Sends the next queued request when nothing of ours is on the wire. */
-function pump(bridge: ArrangeBridge, wire: Wire): void {
-  if (wire.current) return
-  const next = wire.queue.shift()
+function startRequest(
+  bridge: ArrangeBridge,
+  box: WireBox,
+  request: SiblingsRequest,
+  queue: SiblingsRequest[],
+  existingStop?: () => void
+): void {
+  const stop =
+    existingStop ??
+    bridge.subscribe((message) => {
+      if (message.type === "siblingsList") answer(bridge, box, message)
+    })
+  const timer = after(SIBLINGS_TIMEOUT_MS, () => expire(bridge, box, request.id))
+  box.state = { kind: "busy", current: request, timer, stop, queue }
+  activeWires.add(box)
+  bridge.send(request.message)
+}
+
+/** Advances the wire to the next queued request, or returns it to idle. */
+function advance(bridge: ArrangeBridge, box: WireBox): void {
+  if (box.state.kind !== "busy") return
+  clearTimeout(box.state.timer)
+  const { stop, queue } = box.state
+  const next = queue.shift()
   if (!next) {
-    // Idle: stop listening, so a bridge with nothing asked carries no listener.
-    wire.stop?.()
-    wire.stop = null
+    // Idle: stop listening so a bridge with nothing asked carries no listener
+    // and can be garbage-collected from the WeakMap.
+    stop()
+    box.state = { kind: "idle" }
+    activeWires.delete(box)
     return
   }
-  wire.current = next
-  wire.stop ??= bridge.subscribe((message) => {
-    if (message.type === "siblingsList") answer(bridge, wire, message)
-  })
-  wire.timer = setTimeout(() => expire(bridge, wire, next.id), SIBLINGS_TIMEOUT_MS)
-  bridge.send(next.message)
+  startRequest(bridge, box, next, queue, stop)
 }
 
-function answer(bridge: ArrangeBridge, wire: Wire, message: Record<string, unknown>): void {
-  const request = wire.current
-  if (!request) return
+/** Correlates a `siblingsList` reply to a parent request, returning valid line numbers or null if unrelated. */
+export function matchSiblingsReply(
+  message: Record<string, unknown>,
+  parentPath: string,
+  parentLine: number,
+  matchesAsker: (line: number) => boolean
+): number[] | null {
+  if (
+    (typeof message.filePath === "string" && message.filePath !== parentPath) ||
+    (typeof message.parentLine === "number" && message.parentLine !== parentLine)
+  ) {
+    return null
+  }
+  const lines = ((message.siblings ?? []) as Array<{ lineNumber: number }>)
+    .map((sibling) => sibling.lineNumber)
+    .filter((line) => line > 0)
+  if (lines.length === 0) {
+    return message.filePath === parentPath && message.parentLine === parentLine ? lines : null
+  }
+  return lines.some(matchesAsker) ? lines : null
+}
+
+function answer(bridge: ArrangeBridge, box: WireBox, message: Record<string, unknown>): void {
+  if (box.state.kind !== "busy") return
+  const request = box.state.current
   const entry = siblingsByParent.get(request.key)
   if (entry?.state !== "asking" || entry.id !== request.id) return
-  const siblings = (message.siblings ?? []) as Array<{ lineNumber: number }>
-  const lines = siblings.map((sibling) => sibling.lineNumber).filter((line) => line > 0)
-  if (lines.length > 0 && !lines.some((line) => entry.askers.has(line))) return
+  const lines = matchSiblingsReply(
+    message,
+    request.message.filePath,
+    request.message.parentLine,
+    (line) => entry.askers.has(line)
+  )
+  if (lines === null) return
 
   siblingsByParent.set(request.key, { state: "known", lines })
-  settle(wire)
-  pump(bridge, wire)
+  advance(bridge, box)
   for (const waiter of entry.waiters) waiter()
 }
 
-function expire(bridge: ArrangeBridge, wire: Wire, id: number): void {
-  if (wire.current?.id !== id) return
-  const entry = siblingsByParent.get(wire.current.key)
-  if (entry?.state === "asking" && entry.id === id) siblingsByParent.delete(wire.current.key)
-  settle(wire)
-  pump(bridge, wire)
-}
-
-function settle(wire: Wire): void {
-  if (wire.timer) clearTimeout(wire.timer)
-  wire.timer = null
-  wire.current = null
+function expire(bridge: ArrangeBridge, box: WireBox, id: number): void {
+  if (box.state.kind !== "busy" || box.state.current.id !== id) return
+  const entry = siblingsByParent.get(box.state.current.key)
+  if (entry?.state === "asking" && entry.id === id) siblingsByParent.delete(box.state.current.key)
+  advance(bridge, box)
 }
 
 /**
@@ -283,10 +331,13 @@ export function arrange(
  * which move the same parent repeatedly.
  */
 export function forgetSiblings(): void {
-  for (const wire of wires.values()) {
-    if (wire.timer) clearTimeout(wire.timer)
-    wire.stop?.()
+  for (const box of activeWires) {
+    if (box.state.kind === "busy") {
+      clearTimeout(box.state.timer)
+      box.state.stop()
+      box.state = { kind: "idle" }
+    }
   }
-  wires.clear()
+  activeWires.clear()
   siblingsByParent.clear()
 }

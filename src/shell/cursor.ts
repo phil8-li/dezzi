@@ -36,30 +36,30 @@
  * boot must not pay twice.
  */
 
-import { avatarCursorEnabled, onAvatarCursorChange } from "../core/accent"
+import { avatarCursorEnabled, currentAccent, onAccentChange, onAvatarCursorChange } from "../core/accent"
+import { accentHex } from "../core/accent-colors"
 import { avatarCursor, type AvatarForm } from "../core/avatar"
 import { config } from "../core/config"
 import { EDITOR_ROOT_SELECTOR, isChrome } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 
 /** On `<html>` while a pointer is down on the page: the pressed frame. */
-export const POINTER_DOWN_ATTR = "data-de-pointer-down"
+const POINTER_DOWN_ATTR = "data-de-pointer-down"
 /** On `<html>` in Notes mode while the editor owns input, beside `dezzi-inspecting`. */
-export const ANNOTATING_CLASS = "dezzi-annotating"
+const ANNOTATING_CLASS = "dezzi-annotating"
 
 const STYLE_ID = "dezzi-cursor"
 /** The accent's own tone; the color lane writes it on `<html>`. Without it, the default accent. */
 const TONE = "--de-av-k400"
-const DEFAULT_HEX = "#4a5df9"
 
-export interface CursorHandle {
+interface CursorHandle {
   /** The shell's mode changed: draw the form it needs, if not drawn yet. */
   sync(owns: boolean, annotating: boolean): void
   destroy(): void
 }
 
 /** Draws an image `px` wide and high and answers with it as a PNG data URL. */
-export type CursorRaster = (image: string, px: number) => Promise<string>
+type CursorRaster = (image: string, px: number) => Promise<string>
 
 /** A cursor is 32 CSS pixels: `avatarCursor` draws it for that size. */
 const SIZE = 32
@@ -102,7 +102,7 @@ interface Frame {
 
 export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle {
   const html = document.documentElement
-  const drawn = new Set<AvatarForm>()
+  const formStatus = new Map<AvatarForm, "loading" | "ready">()
   // The frames in the sheet, by form and pressed state.
   const frames = new Map<string, Frame>()
   // Moves on with the accent, cursor toggle, and at teardown: a drawing that ends late,
@@ -121,7 +121,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
 
   const readHex = (): string => {
     const value = getComputedStyle(html).getPropertyValue(TONE).trim()
-    return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_HEX
+    return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : accentHex(currentAccent())
   }
 
   const frameKey = (form: AvatarForm, pressed: boolean) => `${form}|${pressed ? "pressed" : "open"}`
@@ -157,13 +157,14 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
 
   const write = (): void => {
     if (!enabled || !frames.size) return
-    if (!style) {
-      style = document.createElement("style")
+    if (!style || !style.isConnected) {
+      const existing = document.getElementById(STYLE_ID)
+      style = existing?.tagName === "STYLE" ? (existing as HTMLStyleElement) : document.createElement("style")
       style.id = STYLE_ID
-      document.head.append(style)
+      if (!style.isConnected) document.head.append(style)
     }
     const text =
-      [...drawn].map(block).join("") +
+      [...formStatus.keys()].map(block).join("") +
       // Later and as strong, so it wins over the block above for the one
       // element being typed into.
       `html.dezzi-inspecting [contenteditable="true"]:focus, html.dezzi-inspecting [contenteditable="true"]:focus * { cursor: text !important; }\n` +
@@ -181,6 +182,9 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
   // so a change of accent never shows the page's own cursor in between.
   const draw = (form: AvatarForm): void => {
     const mine = generation
+    let doneCount = 0
+    let failedCount = 0
+    formStatus.set(form, "loading")
     for (const pressed of [false, true]) {
       const one = avatarCursor(form, pressed, hex, 1)
       const two = avatarCursor(form, pressed, hex, 2)
@@ -188,46 +192,39 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
         ([small, large]) => {
           if (mine !== generation) return
           frames.set(frameKey(form, pressed), { one: small, two: large, x: one.x, y: one.y })
+          doneCount += 1
+          if (doneCount === 2) formStatus.set(form, "ready")
           write()
         },
         () => {
-          // No canvas, or the page's policy refuses the image: the page keeps
-          // its own cursors, as it did before the editor had one.
-        },
+          if (mine !== generation) return
+          failedCount += 1
+          // Clear status on failure so a subsequent sync can retry if canvas recovers.
+          if (failedCount === 2 && !frames.has(frameKey(form, false)) && !frames.has(frameKey(form, true))) {
+            formStatus.delete(form)
+          }
+        }
       )
     }
   }
 
   const need = (form: AvatarForm): void => {
-    if (drawn.has(form)) return
+    if (formStatus.has(form)) return
     if (!hex) hex = readHex()
-    drawn.add(form)
     draw(form)
   }
 
-  // The accent moves by one attribute and the tone properties on `<html>`.
-  // The shell writes other properties on the same `style` (the insets) on
-  // every panel drag, so only a change of the tone or the attribute reads
-  // the computed value again.
-  let key = ""
-  const keyOf = () => `${html.getAttribute("data-de-accent") ?? ""}|${html.style.getPropertyValue(TONE)}`
-  key = keyOf()
-  // Guarded as `core/top-layer.ts` guards its own: a harness without the
-  // observer still gets a cursor, in the accent it booted in.
-  const watcher = typeof MutationObserver !== "function" ? null : new MutationObserver(() => {
-    const next = keyOf()
-    if (next === key) return
-    key = next
-    if (!drawn.size) return
-    const read = readHex()
-    if (read === hex) return
-    hex = read
+  const offAccent = onAccentChange((accent) => {
+    if (!formStatus.size) return
+    const nextHex = accentHex(accent).toLowerCase()
+    if (nextHex === hex) return
+    hex = nextHex
     generation += 1
-    for (const form of drawn) draw(form)
+    for (const form of [...formStatus.keys()]) draw(form)
   })
-  watcher?.observe(html, { attributes: true, attributeFilter: ["data-de-accent", "style"] })
 
   const down = (event: PointerEvent): void => {
+    if (event.button !== 0 || event.pointerType === "touch") return
     if (!enabled || !html.classList.contains("dezzi-inspecting") || isChrome(event.target)) return
     if (!html.hasAttribute(POINTER_DOWN_ATTR)) html.setAttribute(POINTER_DOWN_ATTR, "")
   }
@@ -248,7 +245,7 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
     if (!enabled) {
       generation += 1
       hex = ""
-      drawn.clear()
+      formStatus.clear()
       frames.clear()
       up()
       style?.remove()
@@ -257,12 +254,16 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
     }
     if (lastOwns) need(lastAnnotating ? "talk" : "point")
   })
+  const winListeners: Array<[string, EventListener, boolean | AddEventListenerOptions]> = [
+    ["pointerdown", down as EventListener, true],
+    ["pointerup", up, true],
+    ["pointercancel", up, true],
+    ["contextmenu", up, true],
+    ["pointermove", move as EventListener, { capture: true, passive: true }],
+    ["blur", up, false],
+  ]
   withDezziListeners(() => {
-    window.addEventListener("pointerdown", down, true)
-    window.addEventListener("pointerup", up, true)
-    window.addEventListener("pointercancel", up, true)
-    window.addEventListener("pointermove", move, { capture: true, passive: true })
-    window.addEventListener("blur", up)
+    for (const [type, fn, opt] of winListeners) window.addEventListener(type, fn, opt)
     document.addEventListener("visibilitychange", hidden)
   })
 
@@ -279,14 +280,11 @@ export function installCursor(raster: CursorRaster = canvasRaster): CursorHandle
     },
     destroy() {
       generation += 1
+      formStatus.clear()
       frames.clear()
       offCursor()
-      watcher?.disconnect()
-      window.removeEventListener("pointerdown", down, true)
-      window.removeEventListener("pointerup", up, true)
-      window.removeEventListener("pointercancel", up, true)
-      window.removeEventListener("pointermove", move, true)
-      window.removeEventListener("blur", up)
+      offAccent()
+      for (const [type, fn, opt] of winListeners) window.removeEventListener(type, fn, typeof opt === "boolean" ? opt : true)
       document.removeEventListener("visibilitychange", hidden)
       up()
       html.classList.remove(ANNOTATING_CLASS)

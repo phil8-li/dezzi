@@ -26,7 +26,7 @@ import {
 } from "../../core/sizing"
 import { tokens } from "../../core/tokens"
 import { numberField, panelFlag, propRow, trailingToggle } from "./field"
-import { mixedNumber, sectionWriters, sharedValue } from "./multi"
+import { mixedNumber, sectionWriters, sharedValue, writeEach } from "./multi"
 import type { SectionContext } from "./index"
 import type { LayerElement } from "../../core/types"
 import type { StyleWrite } from "../../core/writer"
@@ -211,11 +211,7 @@ export function sizeControls(context: SectionContext): HTMLElement {
   const rect = element.getBoundingClientRect()
   const lock = panelFlag(ASPECT_LOCK)
   const locked = lock.on
-  // Measured at render, so a commit scales the other axis by the box as it was
-  // drawn rather than by a ratio a previous locked edit already rounded.
-  const ratio = rect.width > 0 && rect.height > 0 ? rect.height / rect.width : null
-
-  const { commit: write, preview } = sectionWriters(context)
+  const { preview } = sectionWriters(context)
 
   /**
    * The writes for a size typed or scrubbed into one axis, plus the other axis
@@ -224,38 +220,44 @@ export function sizeControls(context: SectionContext): HTMLElement {
    * goes through `core/sizing.ts`, so a flex item really takes it. A preview
    * skips the measuring that decides `shrink-0`, which the commit does once.
    */
-  const lengths = (axis: Axis, value: number, preview = false) => {
+  const lengthsFor = (target: LayerElement, axis: Axis, value: number, previewMode = false) => {
+    const targetRect = target === element ? rect : target.getBoundingClientRect()
+    const targetRatio = targetRect.width > 0 && targetRect.height > 0 ? targetRect.height / targetRect.width : 0
     const one = (on: Axis, border: number) => {
-      const own = toOwnLength(element, on, border)
-      return preview ? previewLengthWrites(element, on, own) : lengthWrites(element, on, own)
+      const own = toOwnLength(target, on, border)
+      return previewMode ? previewLengthWrites(target, on, own) : lengthWrites(target, on, own)
     }
     const writes = [one(axis, value)]
-    if (locked && ratio) {
+    if (locked && targetRatio) {
       const other: Axis = axis === "width" ? "height" : "width"
-      writes.push(one(other, axis === "width" ? value * ratio : value / ratio))
+      writes.push(one(other, axis === "width" ? value * targetRatio : value / targetRatio))
     }
     return mergeWrites(...writes)
   }
 
-  const axisField = (axis: Axis, label: string, measured: number) => {
+  const axisField = (axis: Axis, label: string, _measured: number) => {
     const title = axis === "width" ? "Horizontal resizing" : "Vertical resizing"
     const mode = modeOf(element, axis)
-    // Across a multi-selection: one shared size or "Mixed", and the mode word
-    // only when every layer has that mode.
     const size = sharedValue(context, (_, entry) => Math.round(entry.element.getBoundingClientRect()[axis]))
     const sharedMode = sharedValue(context, (_, entry) => modeOf(entry.element, axis))
 
     const trailing = fieldMenu({
       label: `${title}: ${MODE_ITEM[axis][mode]}`,
-      // The word only where it carries something. `Fixed` beside a number is the
-      // number said twice, so that case draws the chevron Figma draws.
       face: mode === "fixed" || sharedMode === null ? icon("ChevronDown", tokens.icon.marker) : MODE_WORD[mode],
       value: mode,
       items: (["fixed", "hug", "fill"] as Mode[]).map((value) => ({ value, label: MODE_ITEM[axis][value] })),
       onPick: (next) => {
-        if (next === "hug") write(modeWrites(element, axis, "hug"), `Hug ${axis}`)
-        else if (next === "fill") write(modeWrites(element, axis, "fill"), `Fill ${axis}`)
-        else write(lengthWrites(element, axis, toOwnLength(element, axis, measured)), `Fixed ${axis}`)
+        // Compute mode writes per target element so flex vs non-flex siblings each get valid declarations.
+        if (next === "hug") {
+          writeEach(context, `Hug ${axis}`, (layer) => modeWrites(layer.element, axis, "hug"))
+        } else if (next === "fill") {
+          writeEach(context, `Fill ${axis}`, (layer) => modeWrites(layer.element, axis, "fill"))
+        } else {
+          writeEach(context, `Fixed ${axis}`, (layer) =>
+            lengthWrites(layer.element, axis, toOwnLength(layer.element, axis, layer.element.getBoundingClientRect()[axis]))
+          )
+        }
+        context.invalidate()
       },
     })
 
@@ -265,10 +267,12 @@ export function sizeControls(context: SectionContext): HTMLElement {
       title,
       ...mixedNumber(size),
       min: 0,
-      // Every selected layer, with the primary's writes: the commit hands the
-      // same writes to every layer through `fanOutWriter`.
-      onPreview: (value) => preview(lengths(axis, value, true)),
-      onCommit: (value) => write(lengths(axis, value), `Set ${axis}`),
+      commitUnchanged: mode !== "fixed",
+      onPreview: (value) => preview(lengthsFor(element, axis, value, true)),
+      onCommit: (value) => {
+        writeEach(context, `Set ${axis}`, (layer) => lengthsFor(layer.element, axis, value, false))
+        context.invalidate()
+      },
       trailing,
     })
   }

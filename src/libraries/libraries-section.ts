@@ -50,7 +50,7 @@
  * the parsing at either end.
  */
 
-import { clear, el } from "../core/dom"
+import { clear, el, freeId } from "../core/dom"
 import { holdScroll } from "../core/scroll"
 import { focusControl } from "../core/focus"
 import { playExit } from "../core/motion"
@@ -742,33 +742,17 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
    * which is precisely the help a person who opened the fold is looking for and
    * precisely the noise that made this dialog unreadable when it led.
    */
-  const wallTitle = el("h2", { class: "de-lib-signin-title", id: "de-lib-signin-title" })
-  /*
-   * `role="status"`, on the node that is ALSO the dialog's description, and the
-   * double duty is the point rather than an accident.
-   *
-   * This sentence is the only thing on the surface that reports what the flow is
-   * doing: it swaps to the waiting note when a window opens, swaps again when
-   * the wait has gone on, and swaps back when it ends. None of those were
-   * announced to anybody. An accessible-name change on a button that was
-   * disabled — and therefore had just lost focus — announces nothing, and a
-   * change to an `aria-describedby` target is read when the dialog opens and
-   * never again. So a screen-reader user pressed Sign in and heard silence for
-   * up to six minutes, and then heard silence again when it failed.
-   *
-   * A live region is the mechanism that fits, and this node is the right one to
-   * make live: it already holds exactly the text that changes, so there is no
-   * second copy to keep in step and no visually-hidden twin saying the same
-   * thing to half the audience. `status` rather than `alert` because a phase of
-   * a wait is polite news; the refusal below it is the rude kind and is an
-   * `alert`.
-   *
-   * It is not announced twice on open: the dialog is `display: none` until
-   * `showModal`, and a live region that is not rendered does not fire.
-   */
+  const uniqueId = (base: string): string =>
+    typeof document !== "undefined" && document.getElementById(base) === null ? base : freeId(base)
+  const signInTitleId = uniqueId("de-lib-signin-title")
+  const signInHintId = uniqueId("de-lib-signin-hint")
+  const signInPanelId = uniqueId("de-lib-signin-panel")
+  const localPanelId = uniqueId("de-lib-local")
+
+  const wallTitle = el("h2", { class: "de-lib-signin-title", id: signInTitleId })
   const wallHint = el("p", {
     class: "de-lib-hint de-lib-signin-hint",
-    id: "de-lib-signin-hint",
+    id: signInHintId,
     role: "status",
   })
   const signInHint = el("p", { class: "de-lib-hint", "data-de-lib": "signin-hint" })
@@ -1090,23 +1074,17 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
    */
   const signInPanel = el(
     "div",
-    { class: "de-lib-signin-panel", id: "de-lib-signin-panel", "data-de-lib": "signin-panel" },
+    { class: "de-lib-signin-panel", id: signInPanelId, "data-de-lib": "signin-panel" },
     [
-      // The server's own words, which are the instruction for the person who
-      // opened this — and which said nothing to the person who did not.
       signInHint,
       ...facts.map((entry) => entry.row),
       schemeRow,
       el("div", { class: "de-lib-signin-row" }, [credentialField, reveal]),
-      // No error line in here any more: it is a child of the dialog now, where
-      // it is visible with the fold shut. The long version is where it is built.
       el("div", { class: "de-lib-signin-panel-actions" }, [signInSubmit]),
     ]
   )
   signInPanel.hidden = true
 
-  // The same clip the local-file fold uses, and for the same reason: a grid row
-  // animating to nothing has to be clipped by something while it is short.
   const signInDrawer = el("div", { class: "de-lib-drawer" }, [signInPanel])
 
   const signInMore = el(
@@ -1115,7 +1093,7 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
       class: "de-lib-expand",
       type: "button",
       "aria-expanded": "false",
-      "aria-controls": "de-lib-signin-panel",
+      "aria-controls": signInPanelId,
       "data-de-lib": "signin-more",
       onclick: () => setSignInMore(signInMore.getAttribute("aria-expanded") !== "true"),
     },
@@ -1127,32 +1105,13 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     ]
   )
 
-  /*
-   * Named by its own heading and described by the plain sentence under it,
-   * rather than by an `aria-label` this code keeps in step by hand. Both strings
-   * are repainted from the challenge on every open and `aria-labelledby` follows
-   * them for free — an `aria-label` would be a third copy of the title to
-   * forget. The description is the PLAIN line, not the server's hint: the hint
-   * is folded away and may never be shown at all.
-   */
   const signInDialog = el(
     "dialog",
     {
       class: "de-lib-signin",
-      /*
-       * `tabindex="-1"` so the CARD can be focused programmatically.
-       *
-       * `showModal()` does not focus the dialog when it has a focusable
-       * descendant — it picks the first one in tree order, which here is the
-       * "Use an access token" toggle. That is the wrong landing: a screen
-       * reader would announce a collapsed disclosure before it had said which
-       * site this is about. So `openSignIn` focuses the card itself, and a
-       * `<dialog>` is not focusable on its own for an explicit `focus()` call.
-       * Out of the tab order at -1, so it is a target and never a stop.
-       */
       tabindex: "-1",
-      "aria-labelledby": "de-lib-signin-title",
-      "aria-describedby": "de-lib-signin-hint",
+      "aria-labelledby": signInTitleId,
+      "aria-describedby": signInHintId,
       "data-de-lib": "signin",
     },
     [
@@ -1264,7 +1223,7 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     void addManual()
   })
 
-  const addPanel = el("div", { class: "de-lib-panel", id: "de-lib-local" }, [
+  const addPanel = el("div", { class: "de-lib-panel", id: localPanelId }, [
     status,
     candidateList,
     el("div", { class: "de-lib-manual" }, [
@@ -1274,40 +1233,15 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
   ])
   addPanel.hidden = true
 
-  /*
-   * A wrapper whose only job is to be the box the drawer closes into.
-   *
-   * The fold opens by animating a grid row from `0fr` to `1fr` — see
-   * `.de-lib-drawer` in `css/libraries.ts` for why that shape and not
-   * `revealGroup` — and the row has to be clipped by something while it is
-   * short. It cannot be the panel itself: the panel carries the well's padding,
-   * and a padded box with `box-sizing: border-box` squeezed to zero still
-   * paints its padding, so the shut fold would leave eight pixels of sunken
-   * background under the toggle. It cannot be `.de-lib-local` either, because
-   * that also contains the toggle, and clipping it would cut the two pixels the
-   * toggle's focus ring is offset by — a keyboard user would lose the ring on
-   * the one control that opens this thing.
-   *
-   * So the clip gets an element of its own, holding nothing but the panel.
-   */
   const drawer = el("div", { class: "de-lib-drawer" }, [addPanel])
 
-  /*
-   * Folded shut by default, and quiet on purpose.
-   *
-   * Adding a library at all is a once-a-project act and adding one from a local
-   * FILE is the rarer half of it, so the control that opens it takes the same
-   * treatment the options browser gives its "why can't I…" folds rather than
-   * the filled accent above it. The twisty is the part that says these words are
-   * a fold and not a link out of the panel.
-   */
   const addToggle = el(
     "button",
     {
       class: "de-lib-expand",
       type: "button",
       "aria-expanded": "false",
-      "aria-controls": "de-lib-local",
+      "aria-controls": localPanelId,
       "data-de-lib": "add-toggle",
       onclick: () => setAddOpen(addToggle.getAttribute("aria-expanded") !== "true"),
     },
@@ -1387,6 +1321,11 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
    * A second call for the same link or path while the first is out answers
    * false and sends nothing; see `adding`.
    */
+  const hasUrlAddInFlight = (): boolean => {
+    for (const key of adding) if (key.startsWith("url:")) return true
+    return false
+  }
+
   async function addFrom(
     input: AddLibraryInput,
     button: HTMLButtonElement,
@@ -1397,42 +1336,18 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     adding.add(key)
     button.disabled = true
     try {
-      // The store's notification repaints the list — the new row, and a
-      // candidate's "Added", which `installedNow` reads off that list — so
-      // nothing here renders again.
       const library = await addLibrary(editor.apiBase, input)
       editor.toast(`Added ${library.name}`)
-      // The Design tab is built from the merged catalog, and it does not
-      // subscribe to this store — `refresh()` is how the tokens this library
-      // just contributed reach the fill picker without a reselection.
       editor.refresh()
       return true
     } catch (error) {
-      button.disabled = false
-      /*
-       * A wall is the one refusal that is not a mistake, so it does not go out
-       * as a toast.
-       *
-       * Every other error here is about what the designer typed and is fixed by
-       * typing something else, which is what a toast over the box is for. This
-       * one is about who the SERVER is signed in as, the sentence alone cannot
-       * be acted on, and the way out is four controls long — so it opens the
-       * sign-in dialog instead, which stays up while the designer goes and
-       * fetches a token.
-       */
+      if (button !== urlAdd || ![...adding].some((k) => k !== key && k.startsWith("url:"))) {
+        button.disabled = false
+      }
       if (error instanceof LibraryAuthError) {
-        // The button is handed over as the place to put the keyboard back,
-        // because by now `document.activeElement` cannot answer that: this
-        // function disabled the button while the request was in flight, and a
-        // disabled control drops its focus to `<body>`. See `openSignIn`.
         openSignIn(error.auth, input, button)
         return false
       }
-      // The server's own sentence, which `failure()` in `store.ts` has already
-      // unwrapped out of the response body: every error this route produces is
-      // about the thing the user just typed — the link does not resolve, it is
-      // not a design system, there are already twenty — and those sentences are
-      // the entire help available at the moment of the mistake.
       editor.toast(messageOf(error, fallback), "error")
       return false
     } finally {
@@ -1440,24 +1355,13 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     }
   }
 
-  /** The add a sign-in was for, replayed into the URL box's own path. */
   async function replayAdd(replay: AddLibraryInput): Promise<void> {
     if (await addFrom(replay, urlAdd, LINK_FALLBACK)) clearUrlField(replay)
   }
 
-  /**
-   * The box is cleared only if it still holds the link that just landed.
-   *
-   * Unconditional before, and it could be: the value was read one statement
-   * earlier. It cannot be now — a refused add opens the sign-in dialog, the
-   * designer spends a minute in a terminal, and the add is replayed for them
-   * afterwards. Anything they typed into the URL box in between is theirs, and
-   * blanking it because an older add finally succeeded would be the field
-   * eating a paste by a slower route than a rebuild.
-   */
   function clearUrlField(input: AddLibraryInput): void {
     if (input.url && urlField.value.trim() === input.url) urlField.value = ""
-    urlAdd.disabled = false
+    urlAdd.disabled = hasUrlAddInFlight()
   }
 
   async function addUrl(): Promise<void> {
@@ -2059,31 +1963,16 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
         (error: unknown) => ({ ok: false as const, error })
       )
     release(run)
-    if (settled.ok) signInBudgetMs = budgetOf(settled.answer.budgetMs) || signInBudgetMs
-    // Whether this response still owns the surface. A stale one may report what
-    // it won and may not touch what is on screen.
     const mine = run.run === signInRun
 
-    if (!settled.ok) {
-      /*
-       * An abort is not a fault and must not be reported as one: the platform's
-       * `AbortError` says "The operation was aborted", which is true, unhelpful
-       * and alarming. The run knows why it was aborted, so the sentence comes
-       * from the run and the error is only consulted for failures nobody asked
-       * for.
-       */
+    // Check cancelled/expired BEFORE inspecting `settled.ok` so a cancellation
+    // or expiry on the same tick as resolution never adopts or replays the add.
+    if (run.phase === "cancelled" || run.phase === "expired" || !settled.ok) {
       const said = run.phase === "cancelled"
         ? CANCELLED_NOTE
         : run.phase === "expired"
           ? DEADLINE_NOTE
-          : messageOf(settled.error, "Could not open the sign-in")
-      /*
-       * The stale-server sentence is news about the PROCESS, not about this
-       * dialog: the page has outrun the server it is talking to and the fix is
-       * a restart in a terminal. It is toasted as well as printed so it
-       * survives the dialog being closed, which is what a designer does next
-       * when a button appears to do nothing.
-       */
+          : messageOf(!settled.ok ? settled.error : null, "Could not open the sign-in")
       if (isStaleServerNotice(said)) editor.toast(said, "error")
       if (mine) {
         signInProblem = said
@@ -2093,13 +1982,10 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
         }
         return
       }
-      // The dialog it belonged to is gone. Cancelled runs are silent — the
-      // designer asked for this and was told at the time — and anything else
-      // goes to a toast, because a failure with nowhere to print is still a
-      // failure somebody is waiting on.
       if (run.phase !== "cancelled" && !isStaleServerNotice(said)) editor.toast(said, "error")
       return
     }
+    signInBudgetMs = budgetOf(settled.answer.budgetMs) || signInBudgetMs
 
     const answer = settled.answer
     if (!answer.ok) {
@@ -2323,45 +2209,30 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     }
   }
 
+  const forgettingOrigins = new Set<string>()
+
   function signedRow(entry: LibrarySignIn): HTMLElement {
-    // Two sentences, the way the library row's Remove is: "Forget" alone does
-    // not say what stops working, and what stops working is every library on
-    // that origin, silently, on the next refresh. `paintSignedLabels` writes
-    // the final wording once the row is in the list.
     const said = `Forget the credential for ${entry.origin}.`
     const forget = el(
       "button",
       {
         class: "de-mini de-mini--danger",
         type: "button",
+        disabled: forgettingOrigins.has(entry.origin),
         title: said,
         "aria-label": said,
         "data-de-lib": "forget",
         "data-de-lib-id": entry.origin,
       },
-      // Same size as the library row's remove X.
       [icon("XSmall", tokens.icon.marker)]
     ) as HTMLButtonElement
     forget.addEventListener("click", () => {
+      if (forgettingOrigins.has(entry.origin)) return
+      forgettingOrigins.add(entry.origin)
       forget.disabled = true
       void forgetLibrarySignIn(editor.apiBase, entry.origin)
         .then(async (forgotten) => {
-          /*
-           * THE SERVER'S ANSWER IS A BOOLEAN AND IT USED TO BE THROWN AWAY.
-           *
-           * `DELETE /libraries/auth` resolves with `{forgotten}` — false when
-           * there was nothing of that origin to drop — and the old `.then`
-           * ignored it, removed the row and toasted "Forgot the sign-in for X"
-           * either way. That is a claim about the server's state made from the
-           * client's, and the one time it is wrong is the one time it matters:
-           * the two have disagreed, and the interface has just said the thing
-           * that stops the designer investigating.
-           *
-           * So a `false` re-reads the list instead of asserting anything. The
-           * row may come back — in which case the credential is still there and
-           * the surface says so — or it may not, because something else dropped
-           * it first. Either is the truth, and neither is this side's guess.
-           */
+          forgettingOrigins.delete(entry.origin)
           if (!forgotten) {
             signIns = await librarySignIns(editor.apiBase).catch(() => signIns)
             renderSignIns()
@@ -2373,7 +2244,9 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
           renderSignIns()
         })
         .catch((error: unknown) => {
+          forgettingOrigins.delete(entry.origin)
           forget.disabled = false
+          renderSignIns()
           editor.toast(messageOf(error, `Could not forget ${entry.origin}. Try again.`), "error")
         })
     })
@@ -2548,7 +2421,7 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
     const toggle = el("button", {
       class: "de-lib-switch",
       type: "button",
-      disabled: held?.kind === "toggling",
+      disabled: pending.has(library.id),
       "aria-pressed": String(held?.kind === "toggling" ? held.next : library.enabled),
       "aria-label": `Enable ${library.name}`,
       title: library.enabled ? `Turn ${library.name} off` : `Turn ${library.name} on`,
@@ -2560,11 +2433,10 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
       const next = toggle.getAttribute("aria-pressed") !== "true"
       const mine: RowPending = { kind: "toggling", next }
       pending.set(library.id, mine)
-      // Painted before the round trip, and corrected if it fails. A switch that
-      // waits for a loopback response reads as a dead control on the one gesture
-      // this section exists for.
       toggle.setAttribute("aria-pressed", String(next))
       toggle.disabled = true
+      const siblingRemove = toggle.closest(".de-lib-row")?.querySelector<HTMLButtonElement>('[data-de-lib="remove"]')
+      if (siblingRemove) siblingRemove.disabled = true
       void setLibraryEnabled(editor.apiBase, library.id, next)
         .then(() => {
           // The store's notification has already repainted the row and settled
@@ -2611,10 +2483,8 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
         "aria-label": `Remove ${library.name} (the file stays on disk)`,
         "data-de-lib": "remove",
         "data-de-lib-id": library.id,
-        disabled: pending.get(library.id)?.kind === "removing",
+        disabled: pending.has(library.id),
       },
-      // `icon.marker`, like the annotation row's X: a 16px X fills the 18px
-      // box edge to edge and reads louder than the name beside it.
       [icon("XSmall", tokens.icon.marker)]
     ) as HTMLButtonElement
     remove.addEventListener("click", () => {
@@ -2622,6 +2492,8 @@ export function librariesSection(editor: EditorContext): { node: HTMLElement; up
       const mine: RowPending = { kind: "removing" }
       pending.set(library.id, mine)
       remove.disabled = true
+      const siblingToggle = remove.closest(".de-lib-row")?.querySelector<HTMLButtonElement>('[data-de-lib="enable"]')
+      if (siblingToggle) siblingToggle.disabled = true
       /*
        * The card leaves with the store's notification, which rebuilds the list
        * without it — and a scanned file for the same path reads as addable

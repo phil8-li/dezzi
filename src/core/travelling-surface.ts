@@ -89,6 +89,7 @@ function installTravellingSurface(
    */
   let placed = false
   let tracked: HTMLElement | null = null
+  let transitionFrame = 0
   // What was last published, so a re-measure that finds the same box writes
   // nothing. The resize observer re-delivers on every `observe`, and each
   // redundant write re-serialized the style attribute a frame after the render.
@@ -97,6 +98,7 @@ function installTravellingSurface(
 
   /** Reads the tracked box, and returns the writes that publish it — or none. */
   const read = (): (() => void) | null => {
+    if (destroyed) return null
     if (!tracked) return () => container.removeAttribute(options.flag)
     const width = tracked.offsetWidth
     // Zero means the strip is not laid out — a closed panel, JSDOM — so there
@@ -107,10 +109,13 @@ function installTravellingSurface(
     const left = `${tracked.offsetLeft}px`
     const size = `${width}px`
     return () => {
+      if (destroyed) return
       if (!placed) {
         surface.style.transition = "none"
-        requestAnimationFrame(() => {
-          surface.style.transition = ""
+        if (transitionFrame) cancelAnimationFrame(transitionFrame)
+        transitionFrame = requestAnimationFrame(() => {
+          transitionFrame = 0
+          if (!destroyed) surface.style.transition = ""
         })
         placed = true
       }
@@ -158,6 +163,10 @@ function installTravellingSurface(
     },
     destroy() {
       destroyed = true
+      if (transitionFrame) {
+        cancelAnimationFrame(transitionFrame)
+        transitionFrame = 0
+      }
       observer?.disconnect()
       queuedReads.delete(read)
     },
@@ -184,7 +193,22 @@ function placeSoon(read: () => (() => void) | null): void {
 function placeQueued(): void {
   const reads = [...queuedReads]
   queuedReads.clear()
-  for (const write of reads.map((read) => read())) write?.()
+  const writes: Array<() => void> = []
+  for (const read of reads) {
+    try {
+      const write = read()
+      if (write) writes.push(write)
+    } catch {
+      // Isolate per-surface read failures so remaining controls still place.
+    }
+  }
+  for (const write of writes) {
+    try {
+      write()
+    } catch {
+      // Isolate per-surface write failures.
+    }
+  }
 }
 
 /** The tab strip's pill. `snap`, because it crosses a label's width. */

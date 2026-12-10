@@ -23,6 +23,7 @@
 
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
+import { isChrome, listen, unref } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 import { tellDesk } from "../shell/desk"
 
@@ -49,10 +50,15 @@ function rememberedPage(): string {
 
 export function installPageReporter(context: EditorContext): PageReporter {
   let used = false
+  let stopUse: Array<() => void> = []
+  const removeUseListeners = (): void => {
+    for (const stop of stopUse) stop()
+    stopUse = []
+  }
   const onUse = (event: Event): void => {
-    const target = event.target instanceof Element ? event.target : null
-    if (target?.closest("[data-dezzi], [class^='de-'], [class*=' de-']")) return
+    if (isChrome(event.target)) return
     used = true
+    removeUseListeners()
   }
   let reported = ""
   const reportPage = (beacon = false): void => {
@@ -78,30 +84,32 @@ export function installPageReporter(context: EditorContext): PageReporter {
     told = page
     tellDesk(config.app.name ?? null, page)
   }
-  const onPageHide = (): void => reportPage(true)
+  const onPageHide = (): void => {
+    reportPage(true)
+    tellDeskPage()
+  }
   const onRouteChange = (): void => {
     reportPage()
     tellDeskPage()
   }
-  const pageTimer = window.setInterval(onRouteChange, 2000)
+  const pageTimer = unref(setInterval(onRouteChange, 2000))
   tellDeskPage()
-  withDezziListeners(() => {
-    window.addEventListener("pointerdown", onUse, true)
-    window.addEventListener("keydown", onUse, true)
-  })
-  window.addEventListener("pagehide", onPageHide)
-  window.addEventListener("hashchange", onRouteChange)
-  window.addEventListener("popstate", onRouteChange)
+  stopUse = withDezziListeners(() => [
+    listen(window, "pointerdown", onUse, true),
+    listen(window, "keydown", onUse, true),
+  ])
+  const stops = [
+    listen(window, "pagehide", onPageHide),
+    listen(window, "hashchange", onRouteChange),
+    listen(window, "popstate", onRouteChange),
+  ]
 
   return {
     report: () => reportPage(),
     destroy() {
-      window.removeEventListener("pagehide", onPageHide)
-      window.removeEventListener("pointerdown", onUse, true)
-      window.removeEventListener("keydown", onUse, true)
-      window.removeEventListener("hashchange", onRouteChange)
-      window.removeEventListener("popstate", onRouteChange)
-      window.clearInterval(pageTimer)
+      removeUseListeners()
+      for (const stop of stops) stop()
+      clearInterval(pageTimer)
     },
   }
 }

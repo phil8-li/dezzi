@@ -24,6 +24,7 @@ import {
   formatColor,
   hsvToRgb,
   parseColor,
+  parseTypedColor,
   rgbToHsv,
   type ColorFormat,
   type ColorSpace,
@@ -32,7 +33,7 @@ import {
 import { previewLog, refused } from "./field"
 import { openPicker, tokenListOf, type PickerHandle, type TokenListOptions } from "./token-picker"
 
-export interface ColorRow {
+interface ColorRow {
   /** Finds the row again after a rebuild: the first match with the same `scope`. */
   find: string
   /** Whose color it is (a selection key, a control path), so a re-find never retargets another's row. */
@@ -82,7 +83,12 @@ export function wellPaint(value: string): string {
 
 const sameColor = (a: string, b: string): boolean => {
   const [x, y] = [parseColor(a), parseColor(b)]
-  return Boolean(x && y) && formatColor(x!.rgb, x!.space, 1, "hex") === formatColor(y!.rgb, y!.space, 1, "hex")
+  if (!x || !y || x.space !== y.space) return false
+  return (
+    Math.abs(x.rgb[0] - y.rgb[0]) < 1e-4 &&
+    Math.abs(x.rgb[1] - y.rgb[1]) < 1e-4 &&
+    Math.abs(x.rgb[2] - y.rgb[2]) < 1e-4
+  )
 }
 
 const listOf = (field: HTMLElement | null | undefined): TokenListOptions | null => {
@@ -304,17 +310,10 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
     return next === undefined ? null : () => (h = clamp(next, 0, 360))
   })
 
-  /** Hex with or without `#`, any color the math reads, or what the browser accepts, kept as written. */
-  const typed = (text: string): string | null => {
-    const bare = /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)
-    if (bare) return `#${bare[1].toLowerCase()}`
-    if (parseColor(text)) return text
-    return typeof CSS !== "undefined" && CSS.supports?.("color", text) ? text : null
-  }
   const commitTyped = () => {
     const text = input.value.trim()
     if (text === shown) return
-    const next = typed(text)
+    const next = parseTypedColor(text)
     if (!next) {
       refused(box)
       input.value = shown
@@ -322,7 +321,9 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
     }
     // The repaint reads the row again: the typed value may be in another space.
     lastOut = null
-    if (parseColor(next)) read(next)
+    const wasSupported = Boolean(parsed)
+    read(next)
+    if (wasSupported !== Boolean(parsed)) layout()
     paint()
     input.value = colorText(next)
     shown = input.value
@@ -346,12 +347,10 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
       current.handle?.retrigger(trigger, landing())
     },
   }
-  session = current
-
   layout()
   paint()
   show(colorText(entry.value))
-  current.handle = openPicker(
+  const handle = openPicker(
     opener,
     listOf(entry.field) ?? { title: entry.title, choices: [], selectedId: "", onCommit() {} },
     anchorOf(row),
@@ -373,9 +372,13 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
       },
       finish,
       refind() {
-        const next = [...document.querySelectorAll<HTMLElement>(entry.find)].find(
-          (node) => rows.get(node)?.scope === entry.scope
-        )
+        let candidates: HTMLElement[]
+        try {
+          candidates = [...document.querySelectorAll<HTMLElement>(entry.find)]
+        } catch {
+          return null
+        }
+        const next = candidates.find((node) => rows.get(node)?.scope === entry.scope)
         if (!next) return null
         entry = rows.get(next) as ColorRow
         current.row = next
@@ -396,4 +399,6 @@ function openColorPopover(row: HTMLElement, opener: HTMLElement): void {
       },
     }
   )
+  current.handle = handle
+  session = current
 }

@@ -100,8 +100,6 @@ import { installAppChooser } from "./app-chooser"
 import { installPageReporter } from "./page-reporter"
 import { installLayersPanel } from "./layers"
 import { leftPaneOnScreen, leftPanelShown } from "./pane"
-
-export { leftPaneOnScreen }
 import { macAppBanner } from "./mac-app"
 import type { EditorContext } from "../core/context"
 
@@ -329,6 +327,11 @@ export function installLeftPanel(context: EditorContext): void {
     // holds. Nothing here is async — the scroll is synchronous and `nearest`
     // usually does nothing at all — so this is still one frame.
     pill.track(buttons.get(id))
+    // Defer tab work while the left panel is closed or chrome is hidden.
+    if (offScreen()) {
+      owedOnShow = true
+      return
+    }
     chosen().update()
   }
 

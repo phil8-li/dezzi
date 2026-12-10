@@ -101,29 +101,30 @@ export function revealGroup(node: HTMLElement): void {
   })
 }
 
+export type LeaveOutcome =
+  | { kind: "leaving"; done: Promise<void> }
+  | { kind: "instant" }
+  | { kind: "busy" }
+
 /**
- * Collapses `row` to nothing, then resolves. `null` when there is nothing to
- * play, so the caller can finish the job in the SAME TASK.
+ * Collapses `row` to nothing, then resolves.
  *
- * The null is the important half of this signature. A delete that always
- * returned a promise would push the store write into a microtask even where no
- * animation was possible, which turns a synchronous action asynchronous for
- * every caller, every test and every keyboard user — a behaviour change smuggled
- * in by a fade that is not running. Where the row can close, the caller waits;
- * where it cannot, nothing about the delete changes.
- *
- * Safe to call on a row that is already leaving — the class guard makes a
- * double-click on Delete one departure rather than two overlapping ones.
+ * Returns a discriminated outcome:
+ * - `"busy"` when the row is already leaving (so a second activation does not
+ *   run the caller's delete synchronously and again on completion);
+ * - `"instant"` when there is no layout height to collapse from, so the caller
+ *   can finish synchronously in the same task;
+ * - `"leaving"` with a promise that resolves once the collapse finishes.
  */
-export function leaveRow(row: HTMLElement): Promise<void> | null {
-  if (row.classList.contains("de-leaving")) return null
+export function leaveRow(row: HTMLElement): LeaveOutcome {
+  if (row.classList.contains("de-leaving")) return { kind: "busy" }
   /*
    * `offsetHeight` is zero wherever there is no layout — JSDOM, and a row in a
    * panel that has never been painted. There is no height to collapse from, so
    * there is nothing to wait for.
    */
   const height = row.offsetHeight
-  if (height === 0) return null
+  if (height === 0) return { kind: "instant" }
 
   /*
    * One gap disappears with the row, and the row cannot zero it — a flex `gap`
@@ -139,17 +140,20 @@ export function leaveRow(row: HTMLElement): Promise<void> | null {
   row.style.setProperty("--de-leave-gap", gap === "normal" ? "0px" : gap)
   row.style.height = `${height}px`
   row.classList.add("de-leaving")
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => {
-      row.style.height = "0px"
-      /*
-       * A timer rather than `transitionend`, because `transitionend` does not
-       * fire for a transition that never starts — a reduced-motion clamp, a row
-       * already at zero, a panel hidden mid-gesture — and a list that silently
-       * stops removing rows is a worse failure than one that removes them a
-       * frame early.
-       */
-      setTimeout(resolve, settleMs())
-    })
-  })
+  return {
+    kind: "leaving",
+    done: new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        row.style.height = "0px"
+        /*
+         * A timer rather than `transitionend`, because `transitionend` does not
+         * fire for a transition that never starts — a reduced-motion clamp, a row
+         * already at zero, a panel hidden mid-gesture — and a list that silently
+         * stops removing rows is a worse failure than one that removes them a
+         * frame early.
+         */
+        setTimeout(resolve, settleMs())
+      })
+    }),
+  }
 }

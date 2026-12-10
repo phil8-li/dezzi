@@ -231,7 +231,9 @@ function switchField(options: {
      * does, a control with motion worth keeping has to say so itself.
      */
     onclick: () => {
-      const next = !options.on
+      // Read live `aria-checked` rather than closing over `options.on` so rapid
+      // double-clicks toggle instead of committing the same value twice.
+      const next = node.getAttribute("aria-checked") !== "true"
       node.setAttribute("aria-checked", String(next))
       options.onCommit(next)
     },

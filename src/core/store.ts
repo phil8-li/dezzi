@@ -32,6 +32,7 @@
  * never announced. Now a throw drops the queued patches unapplied.
  */
 
+import { DELETED_ATTRIBUTE } from "./dom"
 import type { ElementOptionSet, LayerElement, Selection, SpacingPeek, ToolId } from "./types"
 
 export interface EditorState {
@@ -244,7 +245,7 @@ const state: EditorState = {
   canvasView: false,
   rulers: false,
   spaceHold: null,
-  optionSets: {},
+  optionSets: Object.create(null) as Record<string, ElementOptionSet>,
   spacingPeek: null,
 }
 
@@ -265,12 +266,56 @@ export function subscribe(listener: Listener): () => void {
  */
 const pending: Array<Partial<EditorState>> = []
 let notifying = false
+let companionClaimed = false
+
+export function setCompanionClaimed(claimed: boolean): void {
+  companionClaimed = claimed
+}
+
+function normalizePatch(patch: Partial<EditorState>): Partial<EditorState> {
+  const next: Partial<EditorState> = { ...patch }
+  const modeSpecified = "interactive" in patch || "annotating" in patch
+  if (next.annotating === true) next.interactive = false
+  else if (next.interactive === true) next.annotating = false
+
+  const nextHidden = next.chromeHidden ?? state.chromeHidden
+  const nextBoard = next.canvasView ?? state.canvasView
+  const enteringOverlay = (!state.chromeHidden && nextHidden) || (!state.canvasView && nextBoard)
+
+  if (state.spaceHold !== null && !("spaceHold" in patch) && (enteringOverlay || modeSpecified)) {
+    next.spaceHold = null
+    if (enteringOverlay && !modeSpecified) {
+      next.interactive = false
+      next.annotating = state.spaceHold === "annotating"
+    }
+  }
+  if (next.spaceHold) {
+    if (nextHidden || nextBoard || companionClaimed) next.spaceHold = null
+    else Object.assign(next, { interactive: true, annotating: false, hovered: null, spacingPeek: null })
+  }
+
+  const nextMode: EditorMode = (next.annotating ?? state.annotating)
+    ? "annotating"
+    : (next.interactive ?? state.interactive)
+      ? "interactive"
+      : "inspecting"
+
+  if (enteringOverlay || (nextMode !== editorMode() && nextMode !== "inspecting")) {
+    next.hovered = null
+    next.spacingPeek = null
+  }
+  if ("selection" in patch && next.selection !== state.selection && !("spacingPeek" in patch)) {
+    next.spacingPeek = null
+  }
+  return next
+}
 
 /** Lands a patch; the state from just before it, or null when nothing changed. */
 function apply(patch: Partial<EditorState>): EditorState | null {
   const previous = { ...state }
+  const normalized = normalizePatch(patch)
   let changed = false
-  for (const [key, value] of Object.entries(patch)) {
+  for (const [key, value] of Object.entries(normalized)) {
     if (state[key as keyof EditorState] === value) continue
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(state as any)[key] = value
@@ -291,7 +336,21 @@ export function setState(patch: Partial<EditorState>): void {
     while (previous) {
       // A snapshot, so a listener that keeps `next` holds this round's state.
       const next = { ...state }
-      for (const listener of listeners) listener(next, previous)
+      // Isolate per-listener throws so every subscriber receives the landed
+      // state; rethrow the first error after the round and drop queued writes.
+      let firstError: unknown
+      let threw = false
+      for (const listener of listeners) {
+        try {
+          listener(next, previous)
+        } catch (error) {
+          if (!threw) {
+            threw = true
+            firstError = error
+          }
+        }
+      }
+      if (threw) throw firstError
       // Compared when it lands, not when it was written: a later patch can
       // undo an earlier one, and then it is a change again.
       previous = null
@@ -416,10 +475,10 @@ export function editorMode(): EditorMode {
  */
 export function setMode(mode: EditorMode): void {
   setState({
+    spaceHold: null,
     interactive: mode === "interactive",
     annotating: mode === "annotating",
-    ...(mode === "inspecting" ? {} : { hovered: null }),
-    ...(mode === "interactive" ? { spacingPeek: null } : {}),
+    ...(mode === "inspecting" ? {} : { hovered: null, spacingPeek: null }),
   })
 }
 
@@ -428,9 +487,11 @@ export function setMode(mode: EditorMode): void {
  *
  * One write for the mode and the memory, so no follower sees Interactive
  * without the hold or the hold without Interactive. Pure like `setMode`: no
- * tab opens.
+ * tab opens. Suppressed while a companion holds the pointer or the editor is
+ * hidden / in canvas view.
  */
 export function startSpaceHold(mode: "inspecting" | "annotating"): void {
+  if (companionClaimed || state.chromeHidden || state.canvasView) return
   setState({ spaceHold: mode, interactive: true, annotating: false, hovered: null, spacingPeek: null })
 }
 
@@ -442,7 +503,7 @@ export function startSpaceHold(mode: "inspecting" | "annotating"): void {
 export function endSpaceHold(restore: boolean): void {
   const held = state.spaceHold
   if (!held) return
-  if (restore && editorMode() === "interactive") {
+  if (restore && !companionClaimed && editorMode() === "interactive") {
     setState({ spaceHold: null, interactive: false, annotating: held === "annotating" })
   } else {
     setState({ spaceHold: null })
@@ -455,12 +516,12 @@ export function endSpaceHold(restore: boolean): void {
  * `scope` and `selection` are two fields of this store, and they used to be
  * cleared together by hand in three places and written in nine, each reader
  * patching a scope the app had since unmounted on its own. `activeScope` is
- * the reader: a detached scope reads as none. `setScope` is the writer, and
- * `clearSelection` the one way to empty both, in one write.
+ * the reader: a detached or deleted scope reads as none. `setScope` is the
+ * writer, and `clearSelection` the one way to empty both, in one write.
  */
 export function activeScope(): Element | null {
   const held = state.scope
-  return held?.isConnected ? held : null
+  return held?.isConnected && !held.hasAttribute(DELETED_ATTRIBUTE) ? held : null
 }
 
 export function setScope(scope: Element | null): void {

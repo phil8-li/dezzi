@@ -14,7 +14,10 @@
 
 import { el } from "../../core/dom"
 import { registerCommand } from "../../core/commands"
+import type { EditorContext } from "../../core/context"
+import type { Writer } from "../../core/writer"
 import { styledSection } from "../../options/panel"
+import { fanOutWriter } from "./multi"
 import { sizeControls } from "./section-layout"
 import { boxModelRow } from "./box-model"
 import {
@@ -29,30 +32,51 @@ import {
 import type { InspectorSection, SectionContext } from "./index"
 
 /**
- * Shift+A and Option+Shift+A, Figma's add and remove auto layout.
- *
- * Registered on every render so the command acts on the panel's current
- * context, and guarded so a key pressed after the selection moved on does not
- * write to an element the panel no longer shows.
+ * Registers Shift+A and Option+Shift+A against live selection and computed
+ * styles at invocation time so the commands work on any tab, with the inspector
+ * closed, and across multi-selections.
  */
-function registerAutoLayoutCommands(context: SectionContext): void {
-  const current = () => {
-    const head = context.editor.getState().selection[0]
-    return head?.element === context.selection.element && context.selection.element.isConnected
+export function installAutoLayoutCommands(
+  editor: EditorContext,
+  makeWriter: (selections: SectionContext["selections"]) => Writer,
+  invalidate: () => void
+): () => void {
+  const liveContext = (): SectionContext | null => {
+    const selections = editor.getState().selection.filter((entry) => entry.element.isConnected)
+    const primary = selections[0]
+    if (!primary) return null
+    return {
+      editor,
+      writer: makeWriter(selections),
+      selection: primary,
+      selections,
+      computed: getComputedStyle(primary.element),
+      invalidate,
+    }
   }
-  registerCommand("layout.auto.add", () => {
-    if (!current() || context.selection.element.childElementCount === 0) return
+  const offAdd = registerCommand("layout.auto.add", () => {
+    const context = liveContext()
+    if (!context || context.selection.element.childElementCount === 0) return
     if (flowOf(context.computed) === "none") setFlow(context, "horizontal")
   })
-  registerCommand("layout.auto.remove", () => {
-    if (!current()) return
+  const offRemove = registerCommand("layout.auto.remove", () => {
+    const context = liveContext()
+    if (!context) return
     if (flowOf(context.computed) !== "none") setFlow(context, "none")
   })
+  return () => {
+    offAdd()
+    offRemove()
+  }
 }
 
 export const unifiedLayoutSection: InspectorSection = (context: SectionContext) => {
-  registerAutoLayoutCommands(context)
-
+  // Ensure standalone section renders also wire the live-reading commands.
+  installAutoLayoutCommands(
+    context.editor,
+    (selections) => fanOutWriter(context.writer, selections ?? [context.selection]),
+    context.invalidate
+  )
   const rows = autoLayoutRows(context)
 
   return styledSection(

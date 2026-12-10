@@ -18,7 +18,7 @@
  */
 
 import { config } from "./config"
-import { EDITOR_ROOT_SELECTOR } from "./dom"
+import { after, EDITOR_ROOT_SELECTOR } from "./dom"
 
 const REACT_HOST_PREFIXES = ["__reactFiber$", "__reactProps$"]
 const MAX_ELEMENTS_TO_SCAN = 128
@@ -53,33 +53,58 @@ function markerFor(framework: string): (element: Element) => boolean {
   return framework === "angular" ? hasAngularHostMarker : hasReactHostMarker
 }
 
+const NOT_MARKUP = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE", "STYLE", "LINK"])
+const SVG_NS = "http://www.w3.org/2000/svg"
+
+function skipSubtree(element: Element, root: Document): boolean {
+  // `<head>`, inline `<svg>` sprites, and non-markup tags never host a
+  // framework mount root; skipping their internals keeps the scan budget for
+  // real app containers.
+  return element === root.head || element.namespaceURI === SVG_NS || NOT_MARKUP.has(element.tagName)
+}
+
 /**
  * The first host-owned element, breadth-first from `<html>`, or null while
  * nothing has been hydrated or client-rendered yet.
+ *
+ * Direct children of `<body>` are scanned first and then walked round-robin so
+ * a large static header or inline `<svg>` sprite ahead of `<div id="root">`
+ * cannot spend the whole scan budget before the app container is reached.
  */
 export function findHostClaim(
   root: Document = document,
   framework: string = config.host.framework
 ): Element | null {
   const claimed = markerFor(framework)
-  const queue: Element[] = [root.documentElement]
-
-  for (let index = 0; index < queue.length && index < MAX_ELEMENTS_TO_SCAN; index += 1) {
-    const element = queue[index]
-    if (isEditorTree(element)) continue
-    if (claimed(element)) return element
-    // `<head>` itself is checked (App Router claims it with `<html>`), but not
-    // its children: no framework mounts into them, and Vite or Emotion in dev
-    // can put a hundred `<style>`s there — enough to spend the whole budget
-    // before the scan reaches the app's container, which then stalled boot
-    // for the full ten-second timeout.
-    if (element !== root.head) queue.push(...element.children)
+  let scanned = 0
+  const visit = (el: Element): boolean => {
+    scanned += 1
+    return claimed(el)
   }
-
+  for (const top of [root.documentElement, root.head, root.body]) {
+    if (top && !isEditorTree(top) && visit(top)) return top
+  }
+  const queues: Element[][] = []
+  for (const child of Array.from(root.body?.children ?? [])) {
+    if (isEditorTree(child)) continue
+    if (visit(child)) return child
+    if (!skipSubtree(child, root) && child.children.length) queues.push(Array.from(child.children))
+  }
+  const budget = Math.max(MAX_ELEMENTS_TO_SCAN, queues.length * 4)
+  while (queues.length && scanned < budget) {
+    for (let i = 0; i < queues.length && scanned < budget; ) {
+      const q = queues[i]
+      const el = q.shift()!
+      if (!isEditorTree(el)) {
+        if (visit(el)) return el
+        if (!skipSubtree(el, root) && el.children.length) q.push(...el.children)
+      }
+      if (!q.length) queues.splice(i, 1)
+      else i += 1
+    }
+  }
   return null
 }
-
-const NOT_MARKUP = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE", "STYLE", "LINK"])
 
 /**
  * True when the page arrived with markup in `<body>` for a framework to take
@@ -114,78 +139,92 @@ function reactContainerKey(node: object): string | undefined {
  */
 function mayBeHydrating(claim: Element, root: Document = document): boolean {
   if (reactContainerKey(root)) return true
-  for (let node: Element | null = claim; node; node = node.parentElement) {
+  let node: Element | null = claim
+  while (node) {
     const key = reactContainerKey(node)
-    if (!key) continue
-    const fiber = (node as unknown as Record<string, any>)[key]
-    return fiber?.stateNode?.current?.memoizedState?.isDehydrated !== false
+    if (key) {
+      const fiber = (node as unknown as Record<string, any>)[key]
+      return fiber?.stateNode?.current?.memoizedState?.isDehydrated !== false
+    }
+    node = node.parentElement
   }
   return true
 }
 
-function afterTwoPaints(resolve: () => void): void {
-  requestAnimationFrame(() => requestAnimationFrame(resolve))
+const BACKGROUND_POLL_MS = 100
+
+function afterTwoPaints(resolve: () => void, deadlineMs: number): void {
+  let done = false
+  let frame = 0
+  const finish = () => {
+    if (done) return
+    done = true
+    if (frame) cancelAnimationFrame(frame)
+    clearTimeout(fallback)
+    resolve()
+  }
+  const waitMs = document.hidden ? Math.min(deadlineMs, BACKGROUND_POLL_MS) : deadlineMs
+  const fallback = after(Math.max(0, waitMs), finish)
+  frame = requestAnimationFrame(() => {
+    if (!done) frame = requestAnimationFrame(finish)
+  })
 }
 
-/**
- * Resolves once the host framework has claimed its markup and it is safe to
- * write on `<html>` and `<body>`.
- *
- * A server-rendered page waits two more paint turns after the claim: React can
- * hydrate it in parts, and an attribute written on `<html>` or chrome appended
- * to `<body>` while a part is still dehydrated is a mismatch React answers by
- * discarding the tree. Its claim also arrives without a DOM mutation — hydration
- * adopts nodes rather than inserting them — so it is found by checking once a
- * frame, as it always was. Angular keeps the same path.
- *
- * A client-rendered React root has nothing to hydrate. Its claim IS a mutation,
- * the commit inserting the app, so an observer hears it at the end of the very
- * task that committed — before the browser has styled, laid out or painted the
- * app — and the editor mounts right there. The app is then laid out once,
- * already inset, instead of full width first and again around the panels; and
- * nothing polls through the page's load, where a pending frame callback alone
- * made Chrome style and lay out the half-loaded document.
- *
- * The bounded fallback keeps the editor available if a framework changes its
- * private marker; by then the document has long since finished loading.
- *
- * A plain HTML page has no framework to wait for: asked React's question, it
- * waited out the whole timeout on every load. Its markup is the page, so the
- * editor mounts once the document is parsed and the page's deferred scripts
- * have run.
- */
 export function whenHostHydrated(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<void> {
   const framework = config.host.framework
   if (framework === "html") {
+    if (document.readyState !== "loading") return Promise.resolve()
     return new Promise((resolve) => {
-      if (document.readyState !== "loading") resolve()
-      else document.addEventListener("DOMContentLoaded", () => resolve(), { once: true })
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        document.removeEventListener("DOMContentLoaded", finish)
+        resolve()
+      }
+      const timer = after(timeoutMs, finish)
+      document.addEventListener("DOMContentLoaded", finish, { once: true })
     })
   }
   const slow = framework === "angular" || hasServerMarkup()
+  const started = performance.now()
   return new Promise((resolve) => {
     let observer: MutationObserver | null = null
-    let timer = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let pollFrame = 0
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
     let settled = false
     const settle = (claim: Element | null) => {
       if (settled) return
       settled = true
       observer?.disconnect()
-      clearTimeout(timer)
+      if (timer !== null) clearTimeout(timer)
+      if (pollTimer !== null) clearTimeout(pollTimer)
+      if (pollFrame) cancelAnimationFrame(pollFrame)
       if (claim && !slow && !mayBeHydrating(claim)) resolve()
-      else afterTwoPaints(resolve)
+      else afterTwoPaints(resolve, Math.max(0, timeoutMs - (performance.now() - started)))
     }
     const claim = findHostClaim(document, framework)
     if (claim) return settle(claim)
 
     if (slow) {
-      const started = performance.now()
-      const poll = () => {
-        const found = findHostClaim(document, framework)
-        if (found || performance.now() - started >= timeoutMs) settle(found)
-        else requestAnimationFrame(poll)
+      const arm = () => {
+        pollFrame = requestAnimationFrame(poll)
+        if (document.hidden) pollTimer = after(BACKGROUND_POLL_MS, poll)
       }
-      requestAnimationFrame(poll)
+      const poll = () => {
+        if (settled) return
+        if (pollFrame) cancelAnimationFrame(pollFrame)
+        pollFrame = 0
+        if (pollTimer !== null) clearTimeout(pollTimer)
+        pollTimer = null
+        const found = findHostClaim(document, framework)
+        if (found || performance.now() - started >= timeoutMs) return settle(found)
+        arm()
+      }
+      timer = after(timeoutMs, () => settle(findHostClaim(document, framework)))
+      arm()
       return
     }
     observer = new MutationObserver(() => {
@@ -193,6 +232,6 @@ export function whenHostHydrated(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<void> 
       if (found) settle(found)
     })
     observer.observe(document, { childList: true, subtree: true })
-    timer = setTimeout(() => settle(null), timeoutMs) as unknown as number
+    timer = after(timeoutMs, () => settle(null))
   })
 }

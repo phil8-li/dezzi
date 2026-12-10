@@ -86,7 +86,7 @@
  */
 
 import { TIP_CLOSE_MS, TIP_TRAVEL_MS, TIP_WRAP_WIDTH } from "./css/tooltip"
-import { el } from "./dom"
+import { after, el, listen } from "./dom"
 import { withDezziListeners } from "./focus"
 import { prefersReducedMotion } from "./motion"
 import { mountChrome } from "./top-layer"
@@ -318,46 +318,40 @@ interface Card {
   ruler: HTMLElement
 }
 
-type Phase = "closed" | "open" | "closing"
+export type TipOwner = "pointer" | "focus" | "script"
+
+interface BorrowedTitle {
+  node: HTMLElement
+  value: string
+  watch: MutationObserver | null
+}
+
+export type TipState =
+  | { kind: "closed"; warmUntil: number; lastRect: TipRect | null }
+  | {
+      kind: "open"
+      anchor: HTMLElement
+      owner: TipOwner
+      measured: TipSize
+      rect: TipRect
+      borrowed: BorrowedTitle | null
+      leaveTimer: ReturnType<typeof setTimeout> | null
+      followFrame: number
+    }
+  | {
+      kind: "closing"
+      anchor: HTMLElement
+      rect: TipRect
+      borrowed: BorrowedTitle | null
+      closeTimer: ReturnType<typeof setTimeout>
+    }
 
 let card: Card | null = null
-let phase: Phase = "closed"
-/** The control the card is showing for. */
-let anchored: HTMLElement | null = null
-/** The control the pointer (or keyboard focus) is on. */
-let hovered: HTMLElement | null = null
-/**
- * What put `hovered` there. A focus change elsewhere answers only a tip that
- * focus opened; one the pointer rests on stays until the pointer leaves.
- */
-let hoveredBy: "pointer" | "focus" | null = null
-/** The last measured card size, kept so scrolling can re-place without it. */
-let measured: TipSize = { width: 0, height: 0 }
-/** Where the card was last put, so a warm successor can travel from it. */
-let shown: TipRect | null = null
-
-let leaveTimer: ReturnType<typeof setTimeout> | null = null
-let closeTimer: ReturnType<typeof setTimeout> | null = null
-/** When the warm window shuts. See `WARM`. */
-let warmUntil = 0
-
+let tipState: TipState = { kind: "closed", warmUntil: 0, lastRect: null }
 let release: (() => void) | null = null
 
-/**
- * A `title` taken off its control for as long as its tip is up.
- *
- * While the markup keeps a `title`, the browser paints ITS tooltip over ours
- * about a second later, in operating-system chrome, saying the same thing
- * twice. The attribute cannot be styled or suppressed, only removed — so it is
- * removed while our card is up and put back when it goes.
- *
- * The observer is what makes that survive a card that FOLLOWS a scroll.
- * `annotations/canvas.ts` and `lint/markers.ts` both reposition pooled markers
- * every scroll frame and write `title` back if it does not match, which it
- * never does while this has taken it; so the borrow watches its own attribute,
- * takes it away again and keeps the latest text to hand back.
- */
-let borrowed: { node: HTMLElement; value: string; watch: MutationObserver | null } | null = null
+const currentBorrowed = (): BorrowedTitle | null => (tipState.kind === "closed" ? null : tipState.borrowed)
+const currentShownRect = (): TipRect | null => (tipState.kind === "closed" ? tipState.lastRect : tipState.rect)
 
 // ---- placing the card ----------------------------------------------------
 
@@ -376,7 +370,8 @@ function place(rect: TipRect, travel: boolean): void {
   style.transform = `translate(${rect.left}px, ${rect.top}px)`
   style.width = `${rect.width}px`
   style.height = `${rect.height}px`
-  shown = rect
+  if (tipState.kind === "open" || tipState.kind === "closing") tipState.rect = rect
+  else tipState.lastRect = rect
 }
 
 /**
@@ -385,6 +380,7 @@ function place(rect: TipRect, travel: boolean): void {
  * twice the smaller height. An unrelated control elsewhere opens in place.
  */
 function nearby(next: TipRect): boolean {
+  const shown = currentShownRect()
   if (!shown) return false
   if (shown.left === next.left && shown.top === next.top) return false
   const gapX = Math.max(0, shown.left - (next.left + next.width), next.left - (shown.left + shown.width))
@@ -454,24 +450,21 @@ function relabel(text: string, wrap: boolean): void {
 
 // ---- reading the call site -----------------------------------------------
 
-const restoreTitle = (): void => {
-  if (!borrowed) return
+function releaseBorrowed(held: BorrowedTitle | null): void {
+  if (!held) return
   /* Before the write, or handing the attribute back would look like the call
      site putting it back and the observer would take it away again. */
-  borrowed.watch?.disconnect()
-  if (borrowed.node.isConnected) borrowed.node.setAttribute("title", borrowed.value)
-  borrowed = null
+  held.watch?.disconnect()
+  if (held.node.isConnected) held.node.setAttribute("title", held.value)
 }
 
-/** Take the `title` off `node` and keep it off. See `borrowed`. */
-function borrowTitle(node: HTMLElement, value: string): void {
-  restoreTitle()
+/** Take the `title` off `node` and keep it off. */
+function createBorrow(node: HTMLElement, value: string): BorrowedTitle {
   node.removeAttribute("title")
-  let watch: MutationObserver | null = null
+  const entry: BorrowedTitle = { node, value, watch: null }
   if (typeof MutationObserver === "function") {
-    watch = new MutationObserver(() => {
-      const held = borrowed
-      if (!held || held.node !== node) return
+    const watch = new MutationObserver(() => {
+      if (currentBorrowed() !== entry) return
       // The control went away under the pointer — a button hiding itself once
       // its work is done. No pointer event says so until the pointer
       // next moves, so the card stood over nothing until the grace timer ran
@@ -482,12 +475,13 @@ function borrowTitle(node: HTMLElement, value: string): void {
       }
       const written = node.getAttribute("title")
       if (written === null) return
-      held.value = written
+      entry.value = written
       node.removeAttribute("title")
     })
     watch.observe(node, { attributes: true, attributeFilter: ["title", "hidden"] })
+    entry.watch = watch
   }
-  borrowed = { node, value, watch }
+  return entry
 }
 
 /**
@@ -502,28 +496,36 @@ function labelOf(node: HTMLElement): { text: string; fromTitle: boolean } | null
   if (tip) return { text: tip, fromTitle: false }
   const title = node.getAttribute("title")
   if (title) return { text: title, fromTitle: true }
+  const held = currentBorrowed()
+  if (held && held.node === node && held.value) return { text: held.value, fromTitle: true }
   return null
 }
 
-/** The tipped control at or above `target`, if any. */
+/** The tipped control at or above `target`, if any — including the active borrowed-title host and its descendants. */
 function anchorFor(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element)) return null
-  const node = target.closest<HTMLElement>(`[${TIP_ATTR}], [title]`)
-  if (!node || !labelOf(node)) return null
-  return node
+  const held = currentBorrowed()
+  const closest = target.closest<HTMLElement>(`[${TIP_ATTR}], [title]`)
+  const validClosest = closest && labelOf(closest) ? closest : null
+  if (held && (target === held.node || held.node.contains(target))) {
+    // A descendant with its own tip still wins; an ancestor outside `held.node` does not.
+    if (validClosest && held.node.contains(validClosest) && validClosest !== held.node) return validClosest
+    return held.node
+  }
+  return validClosest
 }
 
 // ---- the state machine ---------------------------------------------------
 
 const clearLeaveTimer = (): void => {
-  if (leaveTimer === null) return
-  clearTimeout(leaveTimer)
-  leaveTimer = null
+  if (tipState.kind !== "open" || tipState.leaveTimer === null) return
+  clearTimeout(tipState.leaveTimer)
+  tipState.leaveTimer = null
 }
+
 const clearCloseTimer = (): void => {
-  if (closeTimer === null) return
-  clearTimeout(closeTimer)
-  closeTimer = null
+  if (tipState.kind !== "closing") return
+  clearTimeout(tipState.closeTimer)
 }
 
 /**
@@ -534,19 +536,35 @@ const clearCloseTimer = (): void => {
  *                     if the two are neighbours; otherwise appear in place.
  *   closing           caught on the way out: back to open at once, no fade in.
  */
-function show(node: HTMLElement): void {
+function show(node: HTMLElement, owner: TipOwner): void {
   // A hidden control still gets the `pointerover` the press that hid it left
   // behind, and a card opened for it stood over nothing until the pointer moved.
   if (!node.isConnected || node.closest("[hidden]")) return
   const label = labelOf(node)
   if (!label) return
 
-  if (label.fromTitle) borrowTitle(node, label.text)
-  else restoreTitle()
+  const prevBorrowed = currentBorrowed()
+  let nextBorrowed: BorrowedTitle | null = null
+  if (label.fromTitle) {
+    if (prevBorrowed && prevBorrowed.node === node) {
+      prevBorrowed.value = label.text
+      nextBorrowed = prevBorrowed
+    } else {
+      releaseBorrowed(prevBorrowed)
+      nextBorrowed = createBorrow(node, label.text)
+    }
+  } else {
+    releaseBorrowed(prevBorrowed)
+  }
 
   const c = ensureCard()
-  const warm = phase !== "closed" || now() < warmUntil
+  const warm = tipState.kind !== "closed" || now() < tipState.warmUntil
+  clearLeaveTimer()
   clearCloseTimer()
+  if (tipState.kind === "open" && tipState.followFrame) {
+    cancelAnimationFrame(tipState.followFrame)
+    tipState.followFrame = 0
+  }
 
   /*
    * Wrap, then measure, then wrap again if the answer was too wide — against
@@ -563,28 +581,42 @@ function show(node: HTMLElement): void {
   }
 
   const placement = placeTip({ anchor: node.getBoundingClientRect(), tip: size, viewport })
+  const nextRect = { left: placement.left, top: placement.top, width: size.width, height: size.height }
+  const shouldTravel = warm && !prefersReducedMotion() && nearby(nextRect)
 
-  anchored = node
-  measured = size
   applySide(placement.side)
   relabel(label.text, wrap)
-
-  const next = { left: placement.left, top: placement.top, width: size.width, height: size.height }
-  place(next, warm && !prefersReducedMotion() && nearby(next))
+  tipState = {
+    kind: "open",
+    anchor: node,
+    owner,
+    measured: size,
+    rect: nextRect,
+    borrowed: nextBorrowed,
+    leaveTimer: null,
+    followFrame: 0,
+  }
+  place(nextRect, shouldTravel)
 
   pop(0)
   c.root.setAttribute(OPEN_ATTR, "")
-  phase = "open"
   /* Idempotent, and unconditional so the listeners cannot be left off. */
   attachFollow()
 }
 
-function finishClose(): void {
-  clearCloseTimer()
+function finishClose(warmUntilValue?: number): void {
+  const prev = tipState
+  if (prev.kind === "open") {
+    if (prev.leaveTimer !== null) clearTimeout(prev.leaveTimer)
+    if (prev.followFrame) cancelAnimationFrame(prev.followFrame)
+  } else if (prev.kind === "closing") {
+    clearTimeout(prev.closeTimer)
+  }
   detachFollow()
-  restoreTitle()
-  phase = "closed"
-  anchored = null
+  if (prev.kind !== "closed") releaseBorrowed(prev.borrowed)
+  const lastRect = prev.kind === "closed" ? prev.lastRect : prev.rect
+  const warmUntil = warmUntilValue ?? (prev.kind === "closed" ? prev.warmUntil : now() + WARM)
+  tipState = { kind: "closed", warmUntil, lastRect }
   card?.root.removeAttribute(OPEN_ATTR)
 }
 
@@ -596,54 +628,52 @@ function finishClose(): void {
  * reader's decision to leave, not from the end of an animation.
  */
 function beginClose(instant: boolean): void {
-  if (phase !== "open") return
-  phase = "closing"
-  warmUntil = now() + WARM
+  if (tipState.kind !== "open") return
+  const prev = tipState
+  if (prev.leaveTimer !== null) clearTimeout(prev.leaveTimer)
+  if (prev.followFrame) cancelAnimationFrame(prev.followFrame)
+  const warmUntil = now() + WARM
   if (instant || prefersReducedMotion() || !card) {
     pop(0)
-    finishClose()
+    finishClose(warmUntil)
     return
   }
   pop(TIP_CLOSE_MS)
   card.root.removeAttribute(OPEN_ATTR)
-  closeTimer = setTimeout(finishClose, TIP_CLOSE_MS)
+  const closeTimer = after(TIP_CLOSE_MS, () => finishClose(warmUntil))
+  tipState = {
+    kind: "closing",
+    anchor: prev.anchor,
+    rect: prev.rect,
+    borrowed: prev.borrowed,
+    closeTimer,
+  }
 }
 
-/**
- * Arrive on a control: the card is there at once.
- *
- * Deduplicated on `hovered` because this is delegated from the document and
- * `pointerover` bubbles — crossing from a button's icon to the button itself is
- * a second event about the same control. The pointer arriving on a control
- * focus already opened takes the tip over; focus arriving under the pointer
- * does not, so the tip stays the pointer's.
- */
 function schedule(node: HTMLElement, by: "pointer" | "focus"): void {
-  if (node === hovered) {
-    if (by === "pointer") hoveredBy = by
+  if (tipState.kind === "open" && tipState.anchor === node && tipState.leaveTimer === null) {
+    if (by === "pointer") tipState.owner = "pointer"
     return
   }
-  hovered = node
-  hoveredBy = by
-  clearLeaveTimer()
-  show(node)
+  show(node, by)
 }
 
 /** Leave a control: nothing for `GRACE`, then close. */
 function leave(): void {
-  hovered = null
-  hoveredBy = null
-  if (phase === "closed") return
-  clearLeaveTimer()
-  leaveTimer = setTimeout(() => {
-    leaveTimer = null
-    beginClose(false)
-  }, GRACE)
+  if (tipState.kind !== "open" || tipState.leaveTimer !== null) return
+  const timer = after(GRACE, () => {
+    if (tipState.kind === "open" && tipState.leaveTimer === timer) {
+      tipState.leaveTimer = null
+      beginClose(false)
+    }
+  })
+  tipState.leaveTimer = timer
 }
 
 /** The card for a node the keyboard reached without focusing it: a swatch the grid's arrows land on. */
 export function showTip(node: HTMLElement): void {
-  show(node)
+  clearLeaveTimer()
+  show(node, "script")
 }
 
 /**
@@ -654,51 +684,42 @@ export function showTip(node: HTMLElement): void {
  * may legitimately need — a menu opening under the pointer, say.
  */
 export function hideTip(): void {
-  hovered = null
-  hoveredBy = null
   clearLeaveTimer()
-  if (phase === "open") beginClose(true)
-  else if (phase === "closing") finishClose()
+  if (tipState.kind === "open") beginClose(true)
+  else if (tipState.kind === "closing") finishClose()
 }
 
 // ---- following the control ------------------------------------------------
 
-let followFrame = 0
 let following = false
 
 /**
  * The control moved under the card. Put the card back on it.
  *
- * The version this replaces HID on scroll, and that was right for a card that
- * could only appear and disappear: re-placing it every frame would have been a
- * card pinned to something the reader is moving away from. It is wrong for one
- * that travels — the card is an object now, and an object does not evaporate
- * because the page moved two pixels. Upstream follows, and so does this.
- *
  * Coalesced into one frame, so a scroll that fires forty events does four
  * measurements, and only attached while a card is up.
  */
 function reposition(): void {
-  followFrame = 0
-  if (phase === "closed" || !anchored || !card) return
-  if (!anchored.isConnected) {
+  if (tipState.kind !== "open" || !card) return
+  tipState.followFrame = 0
+  if (!tipState.anchor.isConnected) {
     hideTip()
     return
   }
   const placement = placeTip({
-    anchor: anchored.getBoundingClientRect(),
-    tip: measured,
+    anchor: tipState.anchor.getBoundingClientRect(),
+    tip: tipState.measured,
     viewport: { width: window.innerWidth, height: window.innerHeight },
   })
   applySide(placement.side)
   /* A jump: the card is keeping up with a control the reader is scrolling
      past, and easing after it would lag by exactly the easing. */
-  place({ left: placement.left, top: placement.top, width: measured.width, height: measured.height }, false)
+  place({ left: placement.left, top: placement.top, width: tipState.measured.width, height: tipState.measured.height }, false)
 }
 
 const onFollow = (): void => {
-  if (followFrame || !framed()) return
-  followFrame = requestAnimationFrame(reposition)
+  if (tipState.kind !== "open" || tipState.followFrame || !framed()) return
+  tipState.followFrame = requestAnimationFrame(reposition)
 }
 const onHidden = (): void => {
   if (document.visibilityState === "hidden") hideTip()
@@ -724,9 +745,9 @@ function attachFollow(): void {
 function detachFollow(): void {
   if (!following) return
   following = false
-  if (followFrame) {
-    cancelAnimationFrame(followFrame)
-    followFrame = 0
+  if (tipState.kind === "open" && tipState.followFrame) {
+    cancelAnimationFrame(tipState.followFrame)
+    tipState.followFrame = 0
   }
   window.removeEventListener("scroll", onFollow, true)
   window.removeEventListener("resize", onFollow)
@@ -755,22 +776,6 @@ function focusIsVisible(node: HTMLElement): boolean {
 
 /**
  * Mount the one tooltip. Idempotent; returns the teardown.
- *
- * Delegated from `document` rather than from the editor root, and that is the
- * reason ~40 call sites need no change: every one of them already writes
- * `data-de-tip` or `title`, and four separate chrome roots are mounted on
- * `<body>` (the editor, the options window, the token popover, the inspector's
- * probe). One listener set at the document covers all of them and covers
- * anything mounted later, which a per-surface install cannot — and it is also
- * what lets this be a port of a component whose whole model is ONE card shared
- * by every trigger, without the per-trigger wrapper element upstream needs.
- *
- * `pointerover` rather than `mouseenter`: it bubbles, so one listener sees
- * every control, and it reports its `pointerType`, so a touch — which has no
- * hover and cannot dismiss a card — is ignored outright. Upstream offers a
- * long-press path for touch; it is not taken here, because the delegated
- * listener would have to claim a press anywhere in the document to implement
- * it, and this chrome's canvas is nothing but presses.
  */
 export function installTooltips(): () => void {
   if (release) return release
@@ -799,26 +804,27 @@ export function installTooltips(): () => void {
   const onFocusIn = (event: FocusEvent): void => {
     const node = anchorFor(event.target)
     if (node && focusIsVisible(node)) schedule(node, "focus")
-    else if (hoveredBy === "focus") leave()
+    else if (tipState.kind === "open" && tipState.owner === "focus") leave()
   }
   /*
-   * Only the control the card is FOR. A `focusout` anywhere else in the
-   * document — a field the reader left, a panel that took focus as it opened —
-   * says nothing about a tip the pointer is still resting on, and hiding on it
-   * unconditionally made a hover tip vanish for a reason on the other side of
-   * the screen.
+   * Only a focus-owned tip closes on `focusout`, and only for the control the
+   * card is for. Because `anchorFor` matches borrowed-title hosts too, leaving
+   * a title-only control still closes its tip cleanly.
    */
   const onFocusOut = (event: FocusEvent): void => {
-    if (anchorFor(event.target) === anchored) hideTip()
+    if (tipState.kind === "open" && tipState.owner === "focus" && anchorFor(event.target) === tipState.anchor) {
+      hideTip()
+    }
   }
   /*
    * An Escape that closes an open card is spent, and is marked so, so no
    * other Escape handler (a deselect, a close) also acts on the same press:
-   * close, then deselect, one step per press. Escape never hides the editor.
+   * close, then deselect, one step per press. Registered on `window` capture
+   * so it runs ahead of canvas/board/shortcuts handlers.
    */
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return
-    if (phase === "open") event.preventDefault()
+    if (tipState.kind === "open") event.preventDefault()
     hideTip()
   }
   /*
@@ -828,31 +834,24 @@ export function installTooltips(): () => void {
    */
   const onPointerDown = (): void => hideTip()
 
-  withDezziListeners(() => {
-    document.addEventListener("pointerover", onPointerOver, true)
-    document.addEventListener("pointerout", onPointerOut, true)
-    document.addEventListener("focusin", onFocusIn, true)
-    document.addEventListener("focusout", onFocusOut, true)
-    document.addEventListener("keydown", onKeyDown, true)
-    document.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("blur", hideTip)
-  })
+  const stops = withDezziListeners(() => [
+    listen(document, "pointerover", onPointerOver as EventListener, true),
+    listen(document, "pointerout", onPointerOut as EventListener, true),
+    listen(document, "focusin", onFocusIn as EventListener, true),
+    listen(document, "focusout", onFocusOut as EventListener, true),
+    listen(document, "pointerdown", onPointerDown, true),
+    listen(window, "keydown", onKeyDown as EventListener, true),
+    listen(window, "blur", hideTip),
+  ])
 
   release = () => {
-    document.removeEventListener("pointerover", onPointerOver, true)
-    document.removeEventListener("pointerout", onPointerOut, true)
-    document.removeEventListener("focusin", onFocusIn, true)
-    document.removeEventListener("focusout", onFocusOut, true)
-    document.removeEventListener("keydown", onKeyDown, true)
-    document.removeEventListener("pointerdown", onPointerDown, true)
-    window.removeEventListener("blur", hideTip)
+    for (const stop of stops) stop()
     hideTip()
     detachFollow()
     card?.root.remove()
     card?.ruler.remove()
     card = null
-    shown = null
-    warmUntil = 0
+    tipState = { kind: "closed", warmUntil: 0, lastRect: null }
     release = null
   }
   return release

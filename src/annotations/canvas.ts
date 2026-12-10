@@ -16,7 +16,7 @@
  * it does take it, it takes all of it.
  */
 
-import { CHROME_ATTR, clamp, el, isCanvasElement, isChrome, releaseChromeFocus } from "../core/dom"
+import { after, CHROME_ATTR, clamp, el, isCanvasElement, isChrome, listen, releaseChromeFocus, unref } from "../core/dom"
 import { installChromeFocusShield, setChromeDragShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
@@ -29,6 +29,7 @@ import {
   annotations,
   followPage,
   notePinsVisible,
+  notesPageKey,
   onAnnotationsChange,
   onMarkerLayerChange,
   onSettingsChange,
@@ -397,7 +398,7 @@ function paintsEdge(style: CSSStyleDeclaration): boolean {
  * element before it in a line sits to its right: the walk reads every box
  * mirrored (x negated), so the same rules measure the gutter on the right.
  */
-export function pinRoom(element: Element, box: { left: number; top: number; height: number; right?: number }): PinRoom {
+function pinRoom(element: Element, box: { left: number; top: number; height: number; right?: number }): PinRoom {
   const style = getComputedStyle(element)
   const rtl = style.direction === "rtl"
   type Edges = { left: number; right: number; top: number; bottom: number; width: number; height: number }
@@ -521,7 +522,7 @@ export function notesBusy(): boolean {
   return busy()
 }
 
-export function installAnnotations(context: EditorContext): void {
+export function installAnnotations(context: EditorContext): () => void {
   installChromeFocusShield()
   setNotesCanvasBlockGate(
     () => annotationSettings().scope === "app" && annotationSettings().blockPageInteractions
@@ -537,11 +538,28 @@ export function installAnnotations(context: EditorContext): void {
   let dismiss: () => void = () => {}
   /** True while dragging a text selection that started in the composer textarea. */
   let selectingComposerText = false
+  let textDragGen = 0
   let releaseComposerHold: (() => void) | null = null
+  const startComposerTextDrag = (): void => {
+    textDragGen += 1
+    selectingComposerText = true
+    setChromeDragShield(true)
+  }
   const endComposerTextDrag = (): void => {
+    textDragGen += 1
     if (!selectingComposerText) return
     selectingComposerText = false
     setChromeDragShield(false)
+  }
+  // Runs in `window` capture so releases inside the composer card (where
+  // `shieldChromeRoot` stops bubble propagation) still clear drag state on the
+  // next microtask after `swallow()` has inspected `selectingComposerText`.
+  const scheduleEndComposerTextDrag = (): void => {
+    if (!selectingComposerText) return
+    const mine = textDragGen
+    queueMicrotask(() => {
+      if (textDragGen === mine) endComposerTextDrag()
+    })
   }
 
   /**
@@ -598,43 +616,48 @@ export function installAnnotations(context: EditorContext): void {
     window.dispatchEvent(new CustomEvent(MARKER_HOVER_EVENT, { detail: { id } }))
   }
 
-  let originX = 0
-  let originY = 0
-  let pending = false
-  let dragging = false
-  let started: Gesture | null = null
-  /** The pointer whose press is being followed. A second finger or pen is not a second gesture. */
-  let pointer: number | null = null
+  type GestureState =
+    | { kind: "idle" }
+    | { kind: "pressed"; pointerId: number; originX: number; originY: number; strokeAt: number; started: Gesture | null }
+    | { kind: "drawing"; pointerId: number; originX: number; originY: number; strokeAt: number; stroke: Sample[] }
+    | { kind: "suppressed-drag"; pointerId: number; started: Gesture | null }
+    | { kind: "escaped-drag"; pointerId: number }
 
-  /**
-   * The drawing being made, from its first stroke's release until Save or
-   * Cancel: its strokes in page px with time and pressure (packed only at
-   * Save), the field's text as each stroke landed (what ⌘Z compares against),
-   * and the anchor as of the last stroke. The anchor is described when it
-   * changes rather than at Save, for the reason `capture` gives: the page may
-   * hot-reload while the designer types.
-   */
+  let gesture: GestureState = { kind: "idle" }
+  const setGesture = (next: GestureState): void => {
+    const hadStroke = gesture.kind === "drawing"
+    gesture = next
+    setDrawing(next.kind === "drawing")
+    if (hadStroke && next.kind !== "drawing") inkDirty = true
+  }
+  const activeStroke = (): Sample[] | null => (gesture.kind === "drawing" ? gesture.stroke : null)
+
   interface Draft {
     strokes: Sample[][]
     typed: string[]
+    probes: Map<string, Element[]>
+    startElement: Element | null
     anchor: Element
     rect: AnnotationRect
     target: AnnotationTarget | null
     move: (box: Box) => void
   }
   let draft: Draft | null = null
-  /** The stroke under the pointer, and the press time its samples count from. */
-  let stroke: Sample[] | null = null
-  let strokeAt = 0
-  /** Escape dropped the stroke in hand: its release files nothing. */
-  let escaped = false
   /** The click a browser sends after a stroke's release: never the app's, whatever blocking says. */
   let swallowClick = false
+  let swallowClickTimer: ReturnType<typeof setTimeout> | null = null
+  const clearSwallowClick = (): void => {
+    if (swallowClickTimer !== null) {
+      clearTimeout(swallowClickTimer)
+      swallowClickTimer = null
+    }
+    swallowClick = false
+  }
   /** The saved drawing whose composer is open: its ink shows at full strength meanwhile. */
   let editing: string | null = null
   /** The ink needs writing this frame although no anchor moved: a sample landed, a stroke went. */
   let inkDirty = false
-  busy = () => pending || composer !== null
+  busy = () => gesture.kind !== "idle" || composer !== null
 
   const annotating = (): boolean => context.getState().annotating
 
@@ -1016,8 +1039,7 @@ export function installAnnotations(context: EditorContext): void {
       window.removeEventListener("keydown", onKey, true)
       // Gone now, faded on an inert copy (`playExit` in core/motion).
       const leaving = composer
-      if (leaving && face) face.close(saved, () => playExit(leaving), layer)
-      else if (leaving) playExit(leaving)
+      if (leaving) face.close(saved, () => playExit(leaving), layer)
       composer?.remove()
       composer = null
       dismiss = () => {}
@@ -1174,7 +1196,7 @@ export function installAnnotations(context: EditorContext): void {
     composer = card
     // Before the field takes focus: the avatar hears it, and glances at it
     // once it is seated on the card, inside the edges the card is held in.
-    const face: ComposerAvatar | null = mountComposerAvatar(card, text, () => ({ ...composerRoom(), pins: options.pins?.() ?? [] }))
+    const face: ComposerAvatar = mountComposerAvatar(card, text, () => ({ ...composerRoom(), pins: options.pins?.() ?? [] }))
     // Mounted via `mountChrome` rather than inside `layer` (`.de-overlay-layer`):
     // clears `.de-toolbar` and `.de-rail`, escapes `inert` an app modal puts on
     // `.de-root`, and still lands inside `.de-top-layer` when a native `<dialog>`
@@ -1230,18 +1252,15 @@ export function installAnnotations(context: EditorContext): void {
       queueMicrotask(reclaimFocus)
       releaseHold()
     }
-    const holdTimer = setTimeout(releaseHold, 120)
-    ;(holdTimer as unknown as { unref?: () => void }).unref?.()
-    withDezziListeners(() => {
-      window.addEventListener("click", onTrailingClick, true)
-      window.addEventListener("pointerdown", releaseHold, true)
-      window.addEventListener("keydown", releaseHold, true)
-    })
+    const holdTimer = after(120, releaseHold)
+    const stopHold = withDezziListeners(() => [
+      listen(window, "click", onTrailingClick, true),
+      listen(window, "pointerdown", releaseHold, true),
+      listen(window, "keydown", releaseHold, true),
+    ])
     holdOpen = () => {
       clearTimeout(holdTimer)
-      window.removeEventListener("click", onTrailingClick, true)
-      window.removeEventListener("pointerdown", releaseHold, true)
-      window.removeEventListener("keydown", releaseHold, true)
+      for (const stop of stopHold) stop()
     }
     releaseComposerHold = releaseHold
     return (box: Box) => {
@@ -1263,6 +1282,7 @@ export function installAnnotations(context: EditorContext): void {
   const capture = (gesture: Gesture): void => {
     const target = gesture.element ? describeElement(gesture.element) : null
     const rect = toPageRect(gesture.box)
+    const pageKey = notesPageKey()
     // `pinNote`, not the store's `addAnnotation`: pinning is a step on the one
     // undo timeline, so Cmd+Z after a note takes the note back rather than the
     // padding change made before it.
@@ -1270,15 +1290,18 @@ export function installAnnotations(context: EditorContext): void {
       gesture.box,
       "",
       (comment) => {
-        pinNote({
-          kind: gesture.kind,
-          comment,
-          url: window.location.href,
-          rect,
-          target,
-          selectedText: gesture.selectedText,
-          element: gesture.element,
-        })
+        pinNote(
+          {
+            kind: gesture.kind,
+            comment,
+            url: window.location.href,
+            rect,
+            target,
+            selectedText: gesture.selectedText,
+            element: gesture.element,
+          },
+          pageKey
+        )
       },
       { pins: () => pinDiscs(gesture.element, true) }
     )
@@ -1330,7 +1353,8 @@ export function installAnnotations(context: EditorContext): void {
       inkDirty = true
       wake()
     }
-    openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment), {
+    const pageKey = notesPageKey()
+    openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment, pageKey), {
       pins: () => (drawing ? inkDiscs(anchor) : pinDiscs(live, false)),
       onClose: drawing
         ? () => {
@@ -1381,29 +1405,58 @@ export function installAnnotations(context: EditorContext): void {
 
   /** The stroke in hand is dropped, say by a cancelled pointer or the mode going. */
   const dropStroke = (): void => {
-    if (stroke) inkDirty = true
-    stroke = null
-    setDrawing(false)
+    if (gesture.kind === "drawing") setGesture({ kind: "idle" })
+    else setDrawing(false)
   }
 
-  /**
-   * The anchor for the draft as it stands: the element under its first point,
-   * climbed until its box holds every stroke. Described again only when it
-   * changes.
-   */
-  const reanchor = (current: { strokes: Sample[][]; anchor?: Element; target?: AnnotationTarget | null }): {
-    anchor: Element
-    rect: AnnotationRect
-    target: AnnotationTarget | null
-  } => {
+  const cacheProbes = (drawn: Sample[], cache: Map<string, Element[]>): void => {
+    const add = (x: number, y: number): void => {
+      const key = `${Math.round(x)},${Math.round(y)}`
+      if (cache.has(key)) return
+      const els = document.elementsFromPoint(x - window.scrollX, y - window.scrollY).filter(targetable)
+      if (els.length) cache.set(key, els)
+    }
+    for (const [x, y] of drawn) {
+      add(x, y)
+      add(x, y - 4)
+    }
+    const b = strokesBox([drawn])
+    for (const f of [0.25, 0.5, 0.75]) {
+      const px = b.x + b.width * f
+      for (const py of [b.y + b.height / 2, b.y + b.height]) {
+        add(px, py)
+        add(px, py - 4)
+      }
+    }
+  }
+
+  const cachedUnder = (cache: Map<string, Element[]>) => (x: number, y: number): Element[] => {
+    const vx = x - window.scrollX
+    const vy = y - window.scrollY
+    if (vx >= 0 && vy >= 0 && vx <= window.innerWidth && vy <= window.innerHeight) {
+      const live = document.elementsFromPoint(vx, vy).filter(targetable)
+      if (live.length) return live
+    }
+    return (cache.get(`${Math.round(x)},${Math.round(y)}`) ?? []).filter((n) => n.isConnected && targetable(n))
+  }
+
+  const reanchor = (current: {
+    strokes: Sample[][]
+    startElement?: Element | null
+    anchor?: Element
+    target?: AnnotationTarget | null
+  }): { startElement: Element | null; anchor: Element; rect: AnnotationRect; target: AnnotationTarget | null } => {
     const [x, y] = current.strokes[0][0]
-    const start = elementAt(x - window.scrollX, y - window.scrollY)
+    const start = elementAt(x - window.scrollX, y - window.scrollY) ?? (current.startElement?.isConnected ? current.startElement : null)
     const anchor = anchorFor(start, strokesBox(current.strokes))
-    const target = anchor === current.anchor ? (current.target ?? null) : describeElement(anchor)
-    return { anchor, rect: pageRect(anchor), target }
+    return {
+      startElement: start,
+      anchor,
+      rect: pageRect(anchor),
+      target: anchor === current.anchor ? (current.target ?? null) : describeElement(anchor),
+    }
   }
 
-  /** ⌘Z in a drawing's composer: the last stroke back, while the field holds nothing typed since it. */
   const undoStroke = (field: HTMLTextAreaElement): boolean => {
     if (!draft) return false
     const typed = draft.typed[draft.typed.length - 1]
@@ -1412,7 +1465,6 @@ export function installAnnotations(context: EditorContext): void {
     draft.typed.pop()
     inkDirty = true
     wake()
-    // Taking back the only stroke is taking back the drawing: as Cancel.
     if (!draft.strokes.length) {
       dismiss()
       return true
@@ -1422,16 +1474,16 @@ export function installAnnotations(context: EditorContext): void {
     return true
   }
 
-  /** A stroke let go: a slipped click, the first stroke of a drawing, or one more in its composer. */
-  const finishStroke = (drawn: Sample[]): void => {
+  const finishStroke = (drawn: Sample[], startX: number, startY: number): void => {
     inkDirty = true
     wake()
     if (!draft && strokeLength(drawn) < SLIP) {
-      const element = elementAt(originX, originY)
+      const element = elementAt(startX, startY)
       if (element) capture({ kind: "element", box: boxOf(element.getBoundingClientRect()), element, selectedText: null })
       return
     }
     if (draft) {
+      cacheProbes(drawn, draft.probes)
       draft.strokes.push(drawn)
       draft.typed.push(composer?.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")?.value ?? "")
       Object.assign(draft, reanchor(draft))
@@ -1439,30 +1491,28 @@ export function installAnnotations(context: EditorContext): void {
       return
     }
     const strokes = [drawn]
-    const made: Draft = { strokes, typed: [""], ...reanchor({ strokes }), move: () => {} }
-    // `draft` is set once the card is up: opening it closes any older one first.
-    const move = openComposer(
+    const pageKey = notesPageKey()
+    const probes = new Map<string, Element[]>()
+    cacheProbes(drawn, probes)
+    const made: Draft = { strokes, typed: [""], probes, ...reanchor({ strokes }), move: () => {} }
+    made.move = openComposer(
       draftBox(strokes),
       "",
       (comment) => {
-        pinNote({
-          kind: "drawing",
-          comment,
-          url: window.location.href,
-          rect: strokesBox(made.strokes),
-          target: made.target,
-          selectedText: null,
-          element: made.anchor,
-          strokes: packStrokes(made.strokes, made.rect),
-          // Read from the page as it is at Save, then kept: the words outlive the elements.
-          sketch: describeStrokes(
-            made.strokes,
-            made.anchor,
-            (x, y) => document.elementsFromPoint(x - window.scrollX, y - window.scrollY).filter(targetable),
-            elementName,
-            cssPath
-          ),
-        })
+        pinNote(
+          {
+            kind: "drawing",
+            comment,
+            url: window.location.href,
+            rect: strokesBox(made.strokes),
+            target: made.target,
+            selectedText: null,
+            element: made.anchor,
+            strokes: packStrokes(made.strokes, made.rect),
+            sketch: describeStrokes(made.strokes, made.anchor, cachedUnder(made.probes), elementName, cssPath),
+          },
+          pageKey
+        )
       },
       {
         pins: () => inkDiscs(draftBox(made.strokes)),
@@ -1475,7 +1525,6 @@ export function installAnnotations(context: EditorContext): void {
         },
       }
     )
-    made.move = move
     draft = made
   }
 
@@ -1609,30 +1658,17 @@ export function installAnnotations(context: EditorContext): void {
     if (note.kind === "drawing" && target.tagName === "body") {
       lastMatches.set(note.id, 1)
       note.element = document.body
+      firstMiss.delete(note.id)
+      setNoteMissing(note.id, null)
       return note.element
     }
-    /*
-     * The edits' rule (`uniqueMatch`) with the notes' allowance
-     * (`findNoteElement`): one node the selector names that still shows the
-     * captured text, never the first of several; or the only node a selector
-     * that counts no siblings names, when the words on it changed. A pin on the
-     * wrong one of two identical cards claims a note about something nobody
-     * pointed at; a missing mark says what is true.
-     */
     const { element: found, matches } = findNoteElement(target.selector, target.text, targetable)
     lastMatches.set(note.id, matches)
-    // Re-attach only to something the CURRENT scope would let you annotate.
-    //
-    // The rule used to be "never the editor's own chrome", on the grounds that
-    // a marker anchored to a panel would follow the panel around and annotate
-    // the annotator. That is still exactly right in app scope, and `targetable`
-    // still says so — it also keeps rejecting this lane's own layer, which is
-    // the half of that reasoning that must never lapse.
-    //
-    // In editor scope a panel is the legitimate subject, so a note about one
-    // re-finds it after a reload instead of falling back to its captured box
-    // and drifting the moment the panel is resized.
     note.element = found
+    if (found) {
+      firstMiss.delete(note.id)
+      setNoteMissing(note.id, null)
+    }
     return note.element
   }
   /** How many nodes showed each note's text at its last try (see `findNoteElement`). */
@@ -1693,8 +1729,7 @@ export function installAnnotations(context: EditorContext): void {
     pageMovedAt = performance.now()
     firstMiss.clear()
     pageObserver?.observe(document.documentElement, { childList: true, subtree: true })
-    judgeTimer = setInterval(judgeNotes, JUDGE_MS)
-    ;(judgeTimer as unknown as { unref?: () => void }).unref?.()
+    judgeTimer = unref(setInterval(judgeNotes, JUDGE_MS))
   }
   const disarmJudge = (): void => {
     if (!judgeTimer) return
@@ -1909,11 +1944,9 @@ export function installAnnotations(context: EditorContext): void {
     const pins: Pin[] = []
     const inks: Ink[] = []
     const now = performance.now()
-    // Read once per frame, before any write: the canvas's left edge moves when
-    // a panel opens or the editor hides.
-    const edges = items.length ? { ...bounds(), top: 0 } : null
+    if (!items.length) return { pins, inks }
+    const edges = { ...bounds(), top: 0 }
     for (const item of items) {
-      if (!edges) continue
       const anchor: (Anchor & { ink?: Box }) | null = item.type === "note" ? noteAnchor(item.note, now, edges) : editAnchor(item.edit)
       if (!anchor) continue
       // Ink is drawn when its pin is: never for a note whose element is
@@ -2048,13 +2081,14 @@ export function installAnnotations(context: EditorContext): void {
     }
     if (!draftInk) draftInk = svg("g", "de-ann-ink-live")
     const group = draftInk
+    const liveStroke = activeStroke()
     if (dirty || group.parentNode !== sheet) {
       const strokes = draft ? [...draft.strokes] : []
-      if (stroke) strokes.push(stroke)
+      if (liveStroke) strokes.push(liveStroke)
       while (group.children.length > strokes.length) group.lastElementChild?.remove()
       while (group.children.length < strokes.length) group.append(svg("path"))
       strokes.forEach((samples, i) => {
-        const d = samples === stroke ? penOutline(penWidths(samples)) : outlineOf(samples)
+        const d = samples === liveStroke ? penOutline(penWidths(samples)) : outlineOf(samples)
         const path = group.children[i]
         if (path.getAttribute("d") !== d) path.setAttribute("d", d)
       })
@@ -2068,19 +2102,11 @@ export function installAnnotations(context: EditorContext): void {
   }
 
   const paint = (): boolean => {
-    // Stood-down chrome answers the same way `hideUntilRestart` does: an editor
-    // that has handed the page back must not leave its own marks over it. And
-    // the audit layer answers alongside it: `notePinsVisible` is the hide
-    // setting AND this being the layer in charge, because the two badges would
-    // otherwise land on the same corner. See `MarkerLayer` in `./store`.
     const shown = notePinsVisible() && editorMarksShown()
 
     const { pins, inks } = shown ? layout() : { pins: [], inks: [] }
-    // `showing` and not `annotating()`, for the same reason `shown` above is not
-    // just the hide setting: a mode whose surfaces have stood down must not have
-    // one of them painted back in by the next frame of a scroll.
     const hoverRect = showing && hovered?.isConnected ? hovered.getBoundingClientRect() : null
-    const drafting = showing && (draft !== null || stroke !== null)
+    const drafting = showing && (draft !== null || activeStroke() !== null)
     const next: number[] = [pins.length]
     for (const pin of pins) next.push(pin.left, pin.top)
     if (hoverRect) next.push(hoverRect.left, hoverRect.top, hoverRect.width, hoverRect.height)
@@ -2124,7 +2150,7 @@ export function installAnnotations(context: EditorContext): void {
         announced.add(pin.id)
         marker.classList.add(MARKER_ARRIVING)
         const arriving = marker
-        setTimeout(() => arriving.classList.remove(MARKER_ARRIVING), ARRIVE_MS())
+        after(ARRIVE_MS(), () => arriving.classList.remove(MARKER_ARRIVING))
       }
       marker.style.display = "block"
       marker.style.left = `${pin.left}px`
@@ -2197,21 +2223,38 @@ export function installAnnotations(context: EditorContext): void {
     return moved
   }
 
-  let frame = 0
-  let destroyed = false
-  /** The slow poll a still page drops to, and how many still frames earned it. */
-  let idleTimer = 0
+  type PaintScheduler =
+    | { kind: "stopped" }
+    | { kind: "raf"; frame: number }
+    | { kind: "idle-poll"; timer: ReturnType<typeof setTimeout> }
+    | { kind: "destroyed" }
+
+  let scheduler: PaintScheduler = { kind: "stopped" }
   let stillFrames = 0
   const STILL_FRAMES = 30
   const IDLE_POLL_MS = 250
 
-  const schedule = (): void => {
-    if (destroyed || frame !== 0) return
-    if (idleTimer) {
-      clearTimeout(idleTimer)
-      idleTimer = 0
+  const cancelScheduled = (): void => {
+    if (scheduler.kind === "raf") {
+      cancelAnimationFrame(scheduler.frame)
+      scheduler = { kind: "stopped" }
+    } else if (scheduler.kind === "idle-poll") {
+      clearTimeout(scheduler.timer)
+      scheduler = { kind: "stopped" }
     }
-    frame = requestAnimationFrame(draw)
+  }
+
+  const checkConnected = (): boolean => {
+    if (scheduler.kind === "destroyed") return false
+    if (layer.isConnected) return true
+    teardown()
+    return false
+  }
+
+  const schedule = (): void => {
+    if (scheduler.kind === "destroyed" || scheduler.kind === "raf") return
+    if (scheduler.kind === "idle-poll") clearTimeout(scheduler.timer)
+    scheduler = { kind: "raf", frame: requestAnimationFrame(draw) }
   }
   /** Every event that may move something wakes the loop at once and resets the count. */
   const wake = (): void => {
@@ -2219,67 +2262,39 @@ export function installAnnotations(context: EditorContext): void {
     schedule()
   }
   const paintNow = (): void => {
-    if (destroyed || !layer.isConnected) return
+    if (!checkConnected()) return
     paint()
     wake()
   }
 
-  /**
-   * Whether anything on screen can move without telling us.
-   *
-   * A note pinned to a live element follows a sticky header or an accordion,
-   * and neither fires an event worth waking on. A note pinned to page
-   * coordinates moves only when the page scrolls, and that wakes the loop by
-   * itself — so a reloaded page of notes, whose records lost their elements,
-   * costs no frames at all until the user touches it.
-   */
   const tracking = (): boolean => {
     if (!editorMarksShown()) return false
     if (annotating() && hovered) return true
-    // The same pair `paint` asks, and it has to be the same pair: a loop that
-    // kept running for a layer the audit has taken over would read a rect per
-    // note per frame to draw nothing at all.
     if (!notePinsVisible()) return false
     if (annotations().some((note) => Boolean(note.element?.isConnected))) return true
-    // An edit's pin only ever sits on a live element, so every painted edit pin
-    // is one that can move without telling us.
     for (const element of cached().elements.values()) if (element?.isConnected) return true
     return false
   }
 
-  /*
-   * Per frame while anything moves, four times a second once it has held still
-   * for half a second. A page at rest used to cost a rect per pin per frame
-   * forever. An animation that starts with no input at all (a timer, an
-   * autoplaying Motion) is followed within one poll and per frame from then
-   * on; scroll, resize, pointer and key events and every store change wake the
-   * loop at once.
-   */
   function draw(): void {
-    frame = 0
-    if (!layer.isConnected) {
-      destroyed = true
-      teardown()
-      return
-    }
+    if (scheduler.kind === "raf") scheduler = { kind: "stopped" }
+    if (!checkConnected()) return
     stillFrames = paint() ? 0 : stillFrames + 1
     if (!tracking()) return
     if (stillFrames < STILL_FRAMES) schedule()
     else poll()
   }
 
-  /*
-   * The poll paints from its own timer rather than requesting a frame for it:
-   * a pass over a still page writes nothing, and a frame requested only to
-   * find that out cost a frame callback and a compositor commit each time.
-   */
   function poll(): void {
-    idleTimer = setTimeout(() => {
-      idleTimer = 0
-      if (destroyed) return
+    if (scheduler.kind === "destroyed") return
+    cancelScheduled()
+    const timer = after(IDLE_POLL_MS, () => {
+      if (scheduler.kind === "idle-poll" && scheduler.timer === timer) scheduler = { kind: "stopped" }
+      if (!checkConnected()) return
       if (paint()) wake()
       else if (tracking()) poll()
-    }, IDLE_POLL_MS) as unknown as number
+    })
+    scheduler = { kind: "idle-poll", timer }
   }
 
   // ---------- mode surfaces ----------
@@ -2292,47 +2307,18 @@ export function installAnnotations(context: EditorContext): void {
     }
   }
 
-  /**
-   * Leaving the mode takes every transient surface with it and leaves the pins.
-   *
-   * The distinction is the feature: the notes are the output and stay readable
-   * with the mode off, while the hover outline, a stroke in hand, a drawing's
-   * draft and a half-typed composer are all statements that the next click will annotate something —
-   * and once it will not, each of them is a lie on the screen.
-   *
-   * The hovered element is cleared with them, and it has to be: it is the state
-   * the outline is drawn FROM, so a stand-down that dropped the node and kept
-   * the element would repaint the frame the moment the editor came back, around
-   * whatever the pointer had been over a minute ago rather than where it is now.
-   */
   const leave = (): void => {
     showing = false
     dismiss()
-    // A save's after-image is the mode answering a note; with the mode gone
-    // it would be one more statement that a click will annotate.
     clearComposerAfterImages()
     outline?.remove()
     outline = null
     hovered = null
-    pending = false
-    dragging = false
-    started = null
-    pointer = null
-    escaped = false
+    clearSwallowClick()
+    setGesture({ kind: "idle" })
     dropStroke()
   }
 
-  /**
-   * Put the mode's surfaces where the CURRENT state says they belong.
-   *
-   * The two inputs are the mode and whether the editor is standing over the page
-   * at all, and they are separate facts: `editorOwnsInput()` goes false when the
-   * chrome is collapsed or handed to the app, while `annotating` stays exactly
-   * as the designer left it. Reconciling both here — rather than off the
-   * `annotating` flip alone, which is all this used to watch — is what makes
-   * collapsing the editor take the hover outline with it, and
-   * what puts them back, still in the mode, when it is opened again.
-   */
   const syncSurfaces = (): void => {
     if (!editorOwnsInput()) dismiss()
     const wanted = annotating() && editorOwnsInput()
@@ -2348,76 +2334,67 @@ export function installAnnotations(context: EditorContext): void {
     if (event.button !== 0) return
     if (!targetable(event.target)) return
     // One gesture at a time: a second finger or a pen beside the mouse is ignored.
-    if (pending && pointer !== null && event.pointerId !== pointer) return
-    // An open composer keeps its caret: a press on empty page leaves it open.
-    // As the Inspect canvas does: the vendor cancels the press and its focus
-    // move, so after a click on the Notes button Space still pressed it.
+    if (gesture.kind !== "idle" && event.pointerId !== gesture.pointerId) return
     if (!composer && !isChrome(event.target)) releaseChromeFocus()
 
-    originX = event.clientX
-    originY = event.clientY
-    pending = true
-    dragging = false
-    pointer = event.pointerId
-    swallowClick = false
-    escaped = false
-    strokeAt = event.timeStamp
-    // Read at the START of the gesture, not the end. With blocking off the
-    // press itself collapses the selection, and by pointerup the words the
-    // note is about are gone.
-    started = textGesture()
+    clearSwallowClick()
+    setGesture({
+      kind: "pressed",
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      originY: event.clientY,
+      strokeAt: event.timeStamp,
+      // Read at the START of the gesture, not the end.
+      started: textGesture(),
+    })
     swallow(event)
   }
 
-  /**
-   * One pointer sample for the stroke in hand: page px, ms since the press,
-   * and a pen's pressure. Kept only past `SAMPLE_GAP` from the last one.
-   */
   const sample = (event: PointerEvent): void => {
-    if (!stroke) return
-    const last = stroke[stroke.length - 1]
+    if (gesture.kind !== "drawing") return
+    const current = gesture.stroke
+    const last = current[current.length - 1]
     const x = event.clientX + window.scrollX
     const y = event.clientY + window.scrollY
     if (last && Math.hypot(x - last[0], y - last[1]) < SAMPLE_GAP) return
-    const point = [x, y, Math.max(0, Math.round(event.timeStamp - strokeAt))]
+    const point = [x, y, Math.max(0, Math.round(event.timeStamp - gesture.strokeAt))]
     if (event.pointerType === "pen") point.push(Math.round(event.pressure * 100) / 100)
-    stroke.push(point)
+    current.push(point)
     inkDirty = true
   }
 
   const onPointerMove = (event: PointerEvent): void => {
     if (!annotating() || !editorOwnsInput()) return
 
-    if (pending) {
-      if (pointer !== null && event.pointerId !== pointer) return
-      const dx = event.clientX - originX
-      const dy = event.clientY - originY
-      if (!dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-      if (!dragging) {
-        // Past the threshold this is a drag, not a click — the same test the
-        // marquee makes, because the two gestures start identically and only
-        // the distance travelled tells them apart.
-        dragging = true
+    if (gesture.kind !== "idle") {
+      if (event.pointerId !== gesture.pointerId) return
+      if (gesture.kind === "pressed") {
+        const dx = event.clientX - gesture.originX
+        const dy = event.clientY - gesture.originY
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return
         if (hovered) {
-          // An element outline under a stroke reads as a second selection.
           hovered = null
           wake()
         }
-        // Words selected before the press keep today's path, a note on those
-        // words, and never draw; a full drawing takes no 21st stroke.
-        if (started || (draft && draft.strokes.length >= MAX_STROKES)) return
-        // A new gesture discards an open element or text composer, as a click
-        // elsewhere does; a drawing's own composer takes the stroke instead.
+        if (gesture.started || (draft && draft.strokes.length >= MAX_STROKES)) {
+          setGesture({ kind: "suppressed-drag", pointerId: gesture.pointerId, started: gesture.started })
+          return
+        }
         if (composer && !draft) dismiss()
         window.getSelection()?.removeAllRanges()
-        setDrawing(true)
-        stroke = [[originX + window.scrollX, originY + window.scrollY, 0]]
-        if (event.pointerType === "pen") stroke[0].push(Math.round(event.pressure * 100) / 100)
+        const firstPoint: Sample = [gesture.originX + window.scrollX, gesture.originY + window.scrollY, 0]
+        if (event.pointerType === "pen") firstPoint.push(Math.round(event.pressure * 100) / 100)
+        setGesture({
+          kind: "drawing",
+          pointerId: gesture.pointerId,
+          originX: gesture.originX,
+          originY: gesture.originY,
+          strokeAt: gesture.strokeAt,
+          stroke: [firstPoint],
+        })
       }
-      if (!stroke) return
+      if (gesture.kind !== "drawing") return
       event.preventDefault()
-      // Every sample the pointer gave since the last event, not just the
-      // latest, so a fast stroke keeps its shape.
       const coalesced = typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : []
       for (const each of coalesced.length ? coalesced : [event]) sample(each)
       if (inkDirty) wake()
@@ -2425,8 +2402,6 @@ export function installAnnotations(context: EditorContext): void {
     }
 
     if (selectingComposerText) return
-    // With a drawing's composer open a click does nothing, so nothing is
-    // outlined as if it would pin.
     const next = !draft && targetable(event.target) ? elementAt(event.clientX, event.clientY) : null
     if (next === hovered) return
     hovered = next
@@ -2434,42 +2409,29 @@ export function installAnnotations(context: EditorContext): void {
   }
 
   const onPointerUp = (event: PointerEvent): void => {
-    if (!pending) return
-    if (pointer !== null && event.pointerId !== pointer) return
-    pending = false
-    pointer = null
-    setDrawing(false)
+    if (gesture.kind === "idle" || event.pointerId !== gesture.pointerId) return
+    const ending = gesture
+    setGesture({ kind: "idle" })
     swallow(event)
 
-    const snapshot = started
-    started = null
-    const drawn = stroke
-    stroke = null
-    dragging = false
-
-    if (drawn || escaped) {
-      escaped = false
-      // The browser sends that click in the same task as this release, if at
-      // all; a click later is someone's next one.
+    if (ending.kind === "drawing" || ending.kind === "escaped-drag") {
+      clearSwallowClick()
       swallowClick = true
-      setTimeout(() => {
+      swallowClickTimer = after(0, () => {
+        swallowClickTimer = null
         swallowClick = false
-      }, 0)
-      if (drawn) finishStroke(drawn)
+      })
+      if (ending.kind === "drawing") finishStroke(ending.stroke, ending.originX, ending.originY)
       return
     }
-    // A drawing's composer is open: a click, a selection's release and a drag
-    // past the stroke cap all do nothing, so a slip never throws it away.
     if (draft) return
-
-    if (snapshot) {
-      capture(snapshot)
+    if ((ending.kind === "pressed" || ending.kind === "suppressed-drag") && ending.started) {
+      capture(ending.started)
       return
     }
+    if (ending.kind === "suppressed-drag") return
 
     const element = elementAt(event.clientX, event.clientY)
-    // A click on nothing is not a note. Empty space is marked by drawing
-    // round it, which is the gesture that can say how much of it.
     if (!element) return
     capture({
       kind: "element",
@@ -2479,13 +2441,6 @@ export function installAnnotations(context: EditorContext): void {
     })
   }
 
-  /**
-   * A live text selection, as a gesture, or `null` when there is none.
-   *
-   * The range's own box is the subject rather than the element's: a note on one
-   * sentence of a paragraph should pin to that sentence, and an element rect
-   * would put the marker at the top of a block the user never pointed at.
-   */
   const textGesture = (): Gesture | null => {
     if (!selectionMayExist) return null
     const selection = window.getSelection()
@@ -2499,8 +2454,6 @@ export function installAnnotations(context: EditorContext): void {
     const range = selection.getRangeAt(0)
     const node = range.commonAncestorContainer
     const element = node instanceof Element ? node : node.parentElement
-    // A selection inside our own panels is someone copying a class name out of
-    // the inspector, not a note about the page.
     if (!element || !targetable(element)) return null
 
     const rect = range.getBoundingClientRect()
@@ -2508,73 +2461,37 @@ export function installAnnotations(context: EditorContext): void {
     return {
       kind: "text",
       box: boxOf(rect),
-      element: targetable(element) ? element : null,
+      element,
       selectedText,
     }
   }
 
-  /*
-   * Whether the page's selection may have changed since a press last found it
-   * collapsed. Every getter on a Selection flushes style and layout, and a
-   * press always arrives with style dirty from its own `:active`, so asking on
-   * every press paid a forced recalc that the release then paid again. A
-   * selection only changes with a `selectionchange` to say so, and that event
-   * is queued ahead of any later press.
-   */
   let selectionMayExist = true
   const onSelectionChange = (): void => {
     selectionMayExist = true
   }
-  document.addEventListener("selectionchange", onSelectionChange)
 
   const onPointerCancel = (event: PointerEvent): void => {
-    if (pointer !== null && event.pointerId !== pointer) return
-    pending = false
-    dragging = false
-    started = null
-    pointer = null
-    escaped = false
-    dropStroke()
+    if (gesture.kind !== "idle" && event.pointerId !== gesture.pointerId) return
+    setGesture({ kind: "idle" })
     wake()
   }
 
-  /*
-   * Escape with a stroke in hand drops that stroke, and its release files
-   * nothing: the hand's work goes, as Escape takes a draft's. Before, the
-   * release still filed the half stroke, as a fresh drawing when the same
-   * Escape had closed the draft's card. That card's own Escape listener comes
-   * later on `window` and still runs; with no card open the key is the
-   * stroke's alone, so the keymap does not also answer it.
-   */
   const onStrokeKey = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || !stroke) return
-    escaped = true
-    dropStroke()
+    if (event.key !== "Escape" || gesture.kind !== "drawing") return
+    setGesture({ kind: "escaped-drag", pointerId: gesture.pointerId })
     wake()
     if (composer) return
     Event.prototype.preventDefault.call(event)
     Event.prototype.stopPropagation.call(event)
   }
 
-  /*
-   * With blocking off a press is not cancelled, and a drag over a link or an
-   * image would start the browser's own drag and cancel the stroke.
-   */
   const onDragStart = (event: DragEvent): void => {
-    if (pending && annotating() && editorOwnsInput()) event.preventDefault()
+    if (gesture.kind !== "idle" && annotating() && editorOwnsInput()) event.preventDefault()
   }
 
   // ---------- wiring ----------
 
-  /**
-   * Keeps presses inside the open composer out of app outside-click listeners
-   * on `window` or `document` (which dismiss the popover being annotated and
-   * return focus to its trigger), and steers clicks on the card's padding or
-   * actions strip back into the note field instead of blurring it to `<body>`.
-   *
-   * Uses `Event.prototype` directly because `shell.ts`'s `declaw` neutralizes
-   * the instance methods on chrome events.
-   */
   const shieldComposerPointer = (event: Event): void => {
     if (!composer) return
     const target = event.target
@@ -2584,8 +2501,7 @@ export function installAnnotations(context: EditorContext): void {
     const field = composer.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")
     const onButton = target instanceof Element && target.closest("button") !== null
     if (field && target === field && (event as MouseEvent).button === 0) {
-      selectingComposerText = true
-      setChromeDragShield(true)
+      startComposerTextDrag()
     }
     if (field && target !== field && !onButton) {
       if (event.type === "mousedown") Event.prototype.preventDefault.call(event)
@@ -2597,51 +2513,40 @@ export function installAnnotations(context: EditorContext): void {
     if (!composer) return
     const target = event.target
     if (!(target instanceof Node) || !composer.contains(target)) return
-    // Keep vendor (`react-rewrite-cli`'s `al`) and host double-click handlers
-    // off the open composer while letting the browser's native textarea
-    // word-selection (handled on mousedown) run untouched.
     Event.prototype.stopImmediatePropagation.call(event)
   }
-  const finishComposerTextDrag = (): void => {
-    endComposerTextDrag()
-  }
+
+  // Use `window.AbortController` so `signal` belongs to `window`'s realm (jsdom + iframes).
+  const Controller = typeof window.AbortController === "function" ? window.AbortController : AbortController
+  const listenerController = new Controller()
+  const { signal } = listenerController
+
+  const captureOpts = { capture: true, signal }
+  document.addEventListener("selectionchange", onSelectionChange, { signal })
   withDezziListeners(() => {
-    window.addEventListener("pointerdown", shieldComposerPointer, true)
-    window.addEventListener("mousedown", shieldComposerPointer, true)
-    window.addEventListener("dblclick", shieldComposerDblClick, true)
-    window.addEventListener("pointerup", finishComposerTextDrag, false)
-    window.addEventListener("mouseup", finishComposerTextDrag, false)
-    window.addEventListener("pointercancel", finishComposerTextDrag, false)
-    window.addEventListener("blur", finishComposerTextDrag)
-
-    window.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("pointermove", onPointerMove, true)
-    window.addEventListener("pointerup", onPointerUp, true)
-    window.addEventListener("pointercancel", onPointerCancel, true)
-    window.addEventListener("dragstart", onDragStart, true)
-    window.addEventListener("keydown", onStrokeKey, true)
-
-    // Blocking `click` alone is not enough, which is what the selection lane gets
-    // away with: a dropdown written against the native pattern closes on
-    // `mousedown`, so by the time a click could be swallowed the item the user
-    // was annotating has gone.
-    for (const type of ["mousedown", "mouseup", "click", "dblclick"]) {
-      window.addEventListener(type, swallow, true)
+    for (const [type, fn] of [
+      ["pointerdown", shieldComposerPointer],
+      ["mousedown", shieldComposerPointer],
+      ["dblclick", shieldComposerDblClick],
+      ["pointerup", scheduleEndComposerTextDrag],
+      ["mouseup", scheduleEndComposerTextDrag],
+      ["pointercancel", scheduleEndComposerTextDrag],
+      ["pointerdown", onPointerDown],
+      ["pointermove", onPointerMove],
+      ["pointerup", onPointerUp],
+      ["pointercancel", onPointerCancel],
+      ["dragstart", onDragStart],
+      ["keydown", onStrokeKey],
+      ["mousedown", swallow],
+      ["mouseup", swallow],
+      ["click", swallow],
+      ["dblclick", swallow],
+    ] as Array<[string, EventListener]>) {
+      window.addEventListener(type, fn, captureOpts)
     }
+    window.addEventListener("blur", endComposerTextDrag, { signal })
   })
 
-  /**
-   * The panel's half of the correspondence.
-   *
-   * Bound once here, beside every other listener this module owns, rather than
-   * per marker: the pins are pooled and rebuilt, and a listener added where
-   * they are would be added again on every note that outgrows the pool.
-   *
-   * Nothing is looked up or written on the DOM in either handler — one records
-   * an id and asks for a frame, the other opens the composer. The highlight is
-   * `paint`'s job, which is the only place that knows which pin is currently
-   * showing which note.
-   */
   const onPanelHover = (event: Event): void => {
     const detail = (event as CustomEvent<{ id?: string | null }>).detail
     const next = typeof detail?.id === "string" ? detail.id : null
@@ -2653,60 +2558,41 @@ export function installAnnotations(context: EditorContext): void {
   const onPanelEdit = (event: Event): void => {
     const id = (event as CustomEvent<{ id?: string | null }>).detail?.id
     if (typeof id !== "string") return
-    // Every note, not just the open ones: a resolved note is still a note you
-    // can be asked to rewrite, and it has no pin of its own to reopen from.
     const note = annotations().find((entry) => entry.id === id)
     if (note) reopen(note)
   }
 
-  /**
-   * A new note on an element another surface names (`COMPOSE_EVENT`). The
-   * same `capture` a click in Notes mode makes, so the target is described
-   * now and the note is saved through `pinNote`; nothing about the mode
-   * changes. A menu item sends this from inside its own click, and the menu
-   * then closes and may hand focus back to its trigger, so the field takes
-   * focus again once that click is over.
-   */
   const onCompose = (event: Event): void => {
     const element = (event as CustomEvent<{ element?: unknown }>).detail?.element
     if (!(element instanceof Element) || !element.isConnected || !editorOwnsInput()) return
     capture({ kind: "element", box: boxOf(element.getBoundingClientRect()), element, selectedText: null })
     const card = composer
-    setTimeout(() => {
+    after(0, () => {
       if (!card || composer !== card || card.contains(document.activeElement)) return
       card.querySelector<HTMLTextAreaElement>(".de-ann-composer-text")?.focus({ preventScroll: true })
-    }, 0)
+    })
   }
 
-  window.addEventListener(HOVER_EVENT, onPanelHover)
-  window.addEventListener(EDIT_EVENT, onPanelEdit)
-  window.addEventListener(COMPOSE_EVENT, onCompose)
+  window.addEventListener(HOVER_EVENT, onPanelHover, { signal })
+  window.addEventListener(EDIT_EVENT, onPanelEdit, { signal })
+  window.addEventListener(COMPOSE_EVENT, onCompose, { signal })
 
-  // Capture, because `scroll` does not bubble: a note pinned inside a scrolling
-  // panel would otherwise only be repositioned when the window itself moved.
-  window.addEventListener("scroll", wake, { capture: true, passive: true })
-  window.addEventListener("resize", wake)
+  window.addEventListener("scroll", wake, { capture: true, passive: true, signal })
+  window.addEventListener("resize", wake, { signal })
   const wakeOnPageInput = (event: Event): void => {
-    // Keys or clicks inside Dezzi's own chrome (e.g. typing in the note
-    // composer) never move host page elements; waking the 60fps pin loop on
-    // every keystroke added 30 layout passes per character typed.
     if (isChrome(event.target)) return
     wake()
   }
   withDezziListeners(() => {
-    window.addEventListener("pointerdown", wakeOnPageInput, { capture: true, passive: true })
-    window.addEventListener("keydown", wakeOnPageInput, { capture: true, passive: true })
+    window.addEventListener("pointerdown", wakeOnPageInput, { capture: true, passive: true, signal })
+    window.addEventListener("keydown", wakeOnPageInput, { capture: true, passive: true, signal })
   })
-  /*
-   * A route change can bring an unattached note's element back, and it moves
-   * the notes themselves: they are filed per page, so the store re-reads them
-   * for the new pathname (`followPage`) and the pins and the Changes tab follow.
-   * A router's `pushState` fires no event, so the pathname is also polled, at
-   * the quarter second `options/inventory.ts` follows the page at.
-   */
+
   let pagePath = window.location.pathname
   const onRoute = (): void => {
     pagePath = window.location.pathname
+    // Dismiss any open composer so a note opened on route A cannot save into route B.
+    dismiss()
     clearComposerAfterImages()
     followPage()
     attempted.clear()
@@ -2715,14 +2601,14 @@ export function installAnnotations(context: EditorContext): void {
     armJudge()
     wake()
   }
-  window.addEventListener("popstate", onRoute)
-  window.addEventListener("hashchange", onRoute)
-  const routeTimer = setInterval(() => {
-    if (window.location.pathname !== pagePath) onRoute()
-    else armJudge()
-  }, 250)
-  // Under Node (the test runner) an interval keeps the process alive.
-  ;(routeTimer as unknown as { unref?: () => void }).unref?.()
+  window.addEventListener("popstate", onRoute, { signal })
+  window.addEventListener("hashchange", onRoute, { signal })
+  const routeTimer = unref(
+    setInterval(() => {
+      if (window.location.pathname !== pagePath) onRoute()
+      else armJudge()
+    }, 250)
+  )
 
   const onNotes = (): void => {
     outbox = null
@@ -2731,104 +2617,48 @@ export function installAnnotations(context: EditorContext): void {
     wake()
   }
   const stopNotes = onAnnotationsChange(onNotes)
-  // Edits are pins too, and the journal is a separate store with its own
-  // listeners: a change made, or taken back by Cmd+Z, renumbers every pin after it.
   const stopEdits = onEditsChange(() => {
     outbox = null
     wake()
   })
   const stopSettings = onSettingsChange(wake)
-  // A pin's look follows its row's state, which moves with the poller.
   const stopStates = onChangeStates(wake)
   const stopLayer = onMarkerLayerChange(wake)
   const unsubscribe = context.subscribe((next, previous) => {
-    // Every input of the stand-down gate, `canvasView` included: the board
-    // opening has to take the pins and the hover outline off the page under it,
-    // and closing it has to put them back.
     if (!editorStandDownChanged(next, previous)) return
     if (next.annotating && !previous.annotating) {
-      /*
-       * Entering the mode claims the marker layer back for the notes.
-       *
-       * Not tidiness — it is the only thing that makes the mode honest while
-       * an audit is on screen. The gesture that follows pins a note, the note
-       * is drawn as a pin, and the pin is on the layer the audit badges are
-       * currently occupying: without this the user clicks, types, saves, and
-       * nothing appears on the page. They have written a note they cannot
-       * see, and every reasonable reading of that is "the editor lost it".
-       *
-       * Done here rather than in `addAnnotation` because the decision belongs
-       * to the MODE, not to the record: the hover outline already promises
-       * that the next click will leave a mark, and the promise is made on
-       * entry, not on save.
-       *
-       * Keyed to the MODE being switched on and not to `syncSurfaces` below,
-       * which also runs when the editor is merely opened again: coming back
-       * from a collapse is not a moment to take the layer off an audit that
-       * claimed it in the meantime.
-       */
       setMarkerLayer("notes")
-      /*
-       * And it lifts "Show pins: off", for the same promise. The layer claim
-       * alone left a person who had hidden the pins clicking, typing, saving,
-       * and seeing nothing — the note was on the right layer and the layer was
-       * hidden. Asking to annotate is asking to see what you annotate; hiding
-       * the pins again is one click on the same switch.
-       */
       if (annotationSettings().hideUntilRestart) updateSettings({ hideUntilRestart: false })
     }
     syncSurfaces()
-    // Painted in this task rather than the next frame, as `canvas/selection`
-    // does for the same switch: pins left over an app the editor has just
-    // handed back were the last thing Cmd+. changed, a frame after all the rest.
     queueMicrotask(paintNow)
   })
 
   function teardown(): void {
+    if (scheduler.kind === "destroyed") return
+    cancelScheduled()
+    scheduler = { kind: "destroyed" }
     disarmJudge()
-    dismiss()
-    clearComposerAfterImages()
+    leave()
+    endComposerTextDrag()
+    busy = () => false
+    setNotesCanvasBlockGate(() => false)
+    listenerController.abort()
     unsubscribe()
     stopNotes()
     stopEdits()
     stopSettings()
     stopStates()
     stopLayer()
-    window.removeEventListener("pointerdown", shieldComposerPointer, true)
-    window.removeEventListener("mousedown", shieldComposerPointer, true)
-    window.removeEventListener("dblclick", shieldComposerDblClick, true)
-    window.removeEventListener("pointerup", finishComposerTextDrag, false)
-    window.removeEventListener("mouseup", finishComposerTextDrag, false)
-    window.removeEventListener("pointercancel", finishComposerTextDrag, false)
-    window.removeEventListener("blur", finishComposerTextDrag)
-    window.removeEventListener(HOVER_EVENT, onPanelHover)
-    window.removeEventListener(EDIT_EVENT, onPanelEdit)
-    window.removeEventListener(COMPOSE_EVENT, onCompose)
-    window.removeEventListener("scroll", wake, true)
-    window.removeEventListener("resize", wake)
-    window.removeEventListener("pointerdown", wakeOnPageInput, true)
-    window.removeEventListener("keydown", wakeOnPageInput, true)
-    document.removeEventListener("selectionchange", onSelectionChange)
-    window.removeEventListener("popstate", onRoute)
-    window.removeEventListener("hashchange", onRoute)
     clearInterval(routeTimer)
-    if (idleTimer) clearTimeout(idleTimer)
-    // A layer torn down mid-hover would otherwise leave the panel lighting a
-    // row whose pin no longer exists to un-light it.
     reportMarkerHover(null)
+    layer.remove()
   }
 
-  /*
-   * A full reload of this same page (an agent's change can cause one) brings
-   * the journal back: sent edits as rows, unsent ones where the page still
-   * gives what they were made against. `actions.ts` owns the rule.
-   */
   restoreAfterReload({ toast: (message, kind) => context.toast(message, kind) })
-
+  syncSurfaces()
   schedule()
-  window.addEventListener("beforeunload", () => {
-    destroyed = true
-    teardown()
-    if (frame) cancelAnimationFrame(frame)
-  })
+  window.addEventListener("beforeunload", teardown, { signal })
+
+  return teardown
 }

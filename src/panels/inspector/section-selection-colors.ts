@@ -220,7 +220,7 @@ function boundToken(group: ColorGroup): string {
 function matchedTokenFor(context: SectionContext, group: ColorGroup): string {
   let found = ""
   for (const member of group.members) {
-    const token = matchedTokenOf(describe(context, member.element), axisOf(member.property))
+    const token = matchedTokenOf(describe(context, member.element), axisOf(member.property), member.property)
     if (!token || (found && found !== token.id)) return ""
     found = token.id
   }

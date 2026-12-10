@@ -61,7 +61,7 @@
  * ("src/App.jsx:14  p-4 → p-6"), then how many more.
  */
 
-import { el } from "../../core/dom"
+import { after, el } from "../../core/dom"
 import { plural } from "../../core/format"
 import { icon } from "../../core/icons"
 import { retract, type ToastAction, type ToastKind, type ToastMessage } from "../../core/toast"
@@ -92,7 +92,7 @@ interface RunCardOptions {
   showTab(): void
 }
 
-export interface RunCard {
+interface RunCard {
   node: HTMLElement
   /** Patch the card from the run state; true when there is a card to show. */
   update(): boolean
@@ -189,7 +189,7 @@ export function proofParts(proof: RunProofLine): [string, string] {
  * each shown whole wherever it fits a line, because the pair is the evidence.
  * A line added or removed, or a file created or deleted, is one part.
  */
-export function proofValue(proof: RunProofLine): { old: string | null; now: string } {
+function proofValue(proof: RunProofLine): { old: string | null; now: string } {
   if (!("change" in proof) && proof.old !== null && proof.new !== null) return { old: proof.old, now: `→ ${proof.new}` }
   return { old: null, now: proofParts(proof)[1] }
 }
@@ -247,13 +247,6 @@ export function withoutQuestion(text: string): string {
   // The server's own pattern: a list mark and emphasis around the word allowed.
   if (!/^\s*(?:[-*+]\s+)?(?:\*\*|__)?Question:/i.test(lines[lines.length - 1] ?? "")) return text
   return lines.slice(0, -1).join("\n").replace(/\s+$/, "")
-}
-
-/** Repeated runs of a timer that never hold a test process open. */
-function later(run: () => void, delay: number): ReturnType<typeof setTimeout> {
-  const handle = setTimeout(run, delay)
-  ;(handle as { unref?: () => void }).unref?.()
-  return handle
 }
 
 export function runCard(options: RunCardOptions): RunCard {
@@ -348,13 +341,17 @@ export function runCard(options: RunCardOptions): RunCard {
 
   /* ---------- the card's own state ---------- */
 
+  type CardAction =
+    | { kind: "idle" }
+    | { kind: "stopping"; runId: string }
+    | { kind: "answering"; runId: string; requestId: string }
+    | { kind: "replying"; runId: string }
+    | { kind: "undoing"; runId: string; partial: boolean }
+    | { kind: "undo-conflict"; runId: string; count: number }
+
   let shown: { changeId: string; run: RunInfo } | null = null
   let open = false
-  let stopping: string | null = null
-  let answering: string | null = null
-  let undoing = false
-  let replying = false
-  let conflict: { runId: string; count: number } | null = null
+  let action: CardAction = { kind: "idle" }
   const arm = createArm()
   const activity = new Map<string, string>()
 
@@ -367,16 +364,32 @@ export function runCard(options: RunCardOptions): RunCard {
   let logMoved = ""
   let tick: ReturnType<typeof setTimeout> | null = null
 
+  const cardVisible = (): boolean =>
+    options.inView() && !(typeof document !== "undefined" && document.hidden)
+
+  const clearTimers = (): void => {
+    if (logTimer) {
+      clearTimeout(logTimer)
+      logTimer = null
+    }
+    if (tick) {
+      clearTimeout(tick)
+      tick = null
+    }
+  }
+
   /* ---------- actions ---------- */
 
   async function pressStop(): Promise<void> {
-    if (!shown || stopping === shown.run.id || !runLive(shown.run)) return
+    if (!shown || !runLive(shown.run)) return
+    if (action.kind === "stopping" && action.runId === shown.run.id) return
     const runId = shown.run.id
-    stopping = runId
+    action = { kind: "stopping", runId }
     paint()
     const result = await stopRun(apiBase, runId)
+    if (action.kind !== "stopping" || action.runId !== runId || shown?.run.id !== runId) return
     if (!result.ok) {
-      stopping = null
+      action = { kind: "idle" }
       toast(result.message, "error")
       paint()
     }
@@ -386,12 +399,17 @@ export function runCard(options: RunCardOptions): RunCard {
     const run = shown?.run
     const request = run?.permissions[0]
     const option = request?.options.find((candidate) => candidate.kind === kind)
-    if (!run || !request || !option || answering) return
-    answering = request.requestId
+    if (!run || !request || !option || action.kind === "answering") return
+    const runId = run.id
+    const requestId = request.requestId
+    action = { kind: "answering", runId, requestId }
     paint()
-    const result = await answerPermission(apiBase, run.id, request.requestId, option.id)
+    const result = await answerPermission(apiBase, runId, requestId, option.id)
+    if (action.kind !== "answering" || action.runId !== runId || action.requestId !== requestId || shown?.run.id !== runId) {
+      return
+    }
     if (!result.ok) {
-      answering = null
+      action = { kind: "idle" }
       toast(result.message, "error")
       paint()
     }
@@ -400,21 +418,23 @@ export function runCard(options: RunCardOptions): RunCard {
   async function sendReply(): Promise<void> {
     const run = shown?.run
     const text = replyInput.value.trim()
-    if (!shown || !run || !runAsking(run) || !text || replying) return
-    // The field stays focusable while it sends (read-only, not disabled): a
-    // disabled field drops focus to the page, where Backspace deletes the
-    // selected layer and letters switch tools.
+    if (!shown || !run || !runAsking(run) || !text || action.kind === "replying") return
     const hadFocus = reply.contains(document.activeElement)
-    replying = true
+    const runId = run.id
+    const changeId = shown.changeId
+    action = { kind: "replying", runId }
     paint()
-    const result = await replyToRun(apiBase, shown.changeId, run, text)
-    replying = false
-    if (result.ok) replyInput.value = ""
-    else toast(result.message, "error")
+    const result = await replyToRun(apiBase, changeId, run, text)
+    if (action.kind === "replying" && action.runId === runId) action = { kind: "idle" }
+    if (result.ok) {
+      if (shown?.run.id === runId || shown?.changeId === changeId) replyInput.value = ""
+    } else if (shown?.run.id === runId) {
+      toast(result.message, "error")
+    }
     paint()
     if (!hadFocus) return
     if (result.ok) toggle.focus()
-    else replyInput.focus()
+    else if (shown?.run.id === runId) replyInput.focus()
   }
 
   function onReplyKey(event: KeyboardEvent): void {
@@ -423,9 +443,6 @@ export function runCard(options: RunCardOptions): RunCard {
       event.preventDefault()
       void sendReply()
     } else if (event.key === "Escape") {
-      // The field's own Escape, as in the panel's other fields: the first
-      // clears it, the next leaves it. The canvas keymap stands down in a
-      // text field, and the panel's must not take this one either.
       event.preventDefault()
       event.stopPropagation()
       if (!replyInput.value) {
@@ -438,7 +455,7 @@ export function runCard(options: RunCardOptions): RunCard {
   }
 
   async function pressUndo(event: Event): Promise<void> {
-    if (!shown || undoing || shown.run.undo !== "ready") return
+    if (!shown || action.kind === "undoing" || shown.run.undo !== "ready") return
     if (arm.target() === undo) {
       if (arm.repeats(undo, event)) return
       arm.disarm()
@@ -450,14 +467,15 @@ export function runCard(options: RunCardOptions): RunCard {
   }
 
   async function doUndo(partial: boolean): Promise<void> {
-    if (!shown || undoing) return
+    if (!shown || action.kind === "undoing") return
     const { changeId, run } = shown
-    undoing = true
-    conflict = null
+    const runId = run.id
+    action = { kind: "undoing", runId, partial }
     paint()
-    const result = await undoRun(apiBase, changeId, run.id, partial)
-    undoing = false
+    const result = await undoRun(apiBase, changeId, runId, partial)
+    if (action.kind !== "undoing" || action.runId !== runId) return
     if (result.ok) {
+      action = { kind: "idle" }
       const count = result.restored.length
       toast({
         title: `Put ${plural(count, "file")} back`,
@@ -466,17 +484,21 @@ export function runCard(options: RunCardOptions): RunCard {
           : "The notes stay on the list, so you can send them again.",
       })
     } else if (result.reason === "changed-since" && !partial && result.conflicts.length < run.files.length) {
-      // Some files are still as the run left them: those can go back.
-      conflict = { runId: run.id, count: result.conflicts.length || 1 }
+      action = { kind: "undo-conflict", runId, count: result.conflicts.length || 1 }
     } else {
+      action = { kind: "idle" }
       toast(result.message, "error")
     }
+    if (shown?.run.id !== runId) {
+      if (action.kind === "undo-conflict" && action.runId === runId) action = { kind: "idle" }
+      return
+    }
     paint()
-    if (conflict) rest.focus()
+    if (action.kind === "undo-conflict") rest.focus()
   }
 
   function endConflict(): void {
-    conflict = null
+    if (action.kind === "undo-conflict") action = { kind: "idle" }
     paint()
     if (!undo.hidden) undo.focus()
   }
@@ -497,16 +519,18 @@ export function runCard(options: RunCardOptions): RunCard {
       logTimer = null
     }
     const run = shown?.run
-    if (!open || !run) return
+    if (!open || !run || !cardVisible()) return
     const live = runLive(run)
     if (!live && logFinalRead === run.id && logOf?.id === run.id) return
     const ask = ++logRead
     const read = await readRunLog(apiBase, run.id)
     if (shown?.run.id !== run.id || ask !== logRead) return
-    if (read) logOf = read
-    if (!live) logFinalRead = run.id
+    if (read !== null) {
+      logOf = read
+      if (!live) logFinalRead = run.id
+    }
     paintLog()
-    if (open && runLive(shown?.run)) logTimer = later(() => void pollLog(), LOG_POLL_MS)
+    if (open && cardVisible() && runLive(shown?.run)) logTimer = after(LOG_POLL_MS, () => void pollLog())
   }
 
   /* ---------- painting ---------- */
@@ -679,13 +703,29 @@ export function runCard(options: RunCardOptions): RunCard {
   }
 
   function scheduleTick(): void {
-    if (tick) return
-    tick = later(() => {
+    if (tick || !cardVisible()) return
+    tick = after(TICK_MS, () => {
       tick = null
-      if (!shown || !runLive(shown.run) || node.hidden || !node.isConnected) return
+      if (!shown || !runLive(shown.run) || node.hidden || !node.isConnected || !cardVisible()) return
       paintClock()
       scheduleTick()
-    }, TICK_MS)
+    })
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearTimers()
+        return
+      }
+      if (shown && cardVisible()) {
+        if (runLive(shown.run)) {
+          paintClock()
+          scheduleTick()
+        }
+        if (open) void pollLog()
+      }
+    })
   }
 
   function paintClock(): void {
@@ -719,16 +759,18 @@ export function runCard(options: RunCardOptions): RunCard {
     paintClock()
     if (live) scheduleTick()
 
-    // The one control slot: Stop while the run goes, Undo once it is over.
+    const isFor = (kind: Exclude<CardAction["kind"], "idle">) => action.kind === kind && action.runId === run.id
     stop.hidden = !live
-    const isStopping = stopping === run.id
+    const isStopping = isFor("stopping")
     stop.disabled = isStopping
     setText(stop, isStopping ? "Stopping…" : "Stop")
     stop.toggleAttribute("data-de-busy", isStopping)
     stop.setAttribute("aria-label", isStopping ? `Stopping ${run.agentName}` : `Stop ${run.agentName}`)
-    // What a stop leaves behind, said before the press rather than after.
     stop.title = stopTitle(run)
 
+    const conflict = action.kind === "undo-conflict" && action.runId === run.id ? action : null
+    const undoing = isFor("undoing")
+    const replying = isFor("replying")
     const undoShown = !live && run.undo !== "none" && run.undo !== "done" && !conflict
     undo.hidden = !undoShown
     const armed = arm.target() === undo
@@ -741,9 +783,6 @@ export function runCard(options: RunCardOptions): RunCard {
     // so a screen reader hears what the checkpoint restores, not a guess.
     if (armed) undo.setAttribute("aria-label", `Press again to put back ${plural(count, "file")}`)
     else undo.removeAttribute("aria-label")
-    // The checkpoint is the tree before the run against the tree after it, so
-    // it also holds the designer's own saves during the run and the files the
-    // run created (runtime/run-checkpoint.mjs); the title says both.
     undo.title =
       run.undo === "saving"
         ? "Saving the files so they can be put back…"
@@ -753,11 +792,7 @@ export function runCard(options: RunCardOptions): RunCard {
             ? UNDO_TITLE
             : ""
 
-    // The second line: the conflict's sentence while one is open. A run that
-    // asks has none: the question follows the head at once ("Asking", then
-    // what it asks), and what it changed is in the log's proof rows. A
-    // "Changed no files" between the two read as the answer to the question.
-    const second = conflict && conflict.runId === run.id
+    const second = conflict
       ? { text: `${plural(conflict.count, "file")} changed after this run.`, danger: false }
       : asking
         ? { text: "", danger: false }
@@ -795,13 +830,13 @@ export function runCard(options: RunCardOptions): RunCard {
       const denyOption = request.options.find((option) => option.kind === "reject_once")
       allow.hidden = !allowOption
       deny.hidden = !denyOption
-      const busy = answering === request.requestId
+      const busy = action.kind === "answering" && action.runId === run.id && action.requestId === request.requestId
       allow.disabled = busy
       deny.disabled = busy
       allow.setAttribute("aria-label", `Allow: ${request.title}`)
       deny.setAttribute("aria-label", `Deny: ${request.title}`)
     }
-    conflictFoot.hidden = !(conflict && conflict.runId === run.id)
+    conflictFoot.hidden = !conflict
     rest.disabled = undoing
 
     const href = run.sessionUrl
@@ -838,7 +873,7 @@ export function runCard(options: RunCardOptions): RunCard {
     if (key === askedAbout) return
     if (askedAbout) retract(ASK_TOAST)
     askedAbout = key
-    answering = null
+    if (action.kind === "answering") action = { kind: "idle" }
     if (!key || !waiting || !description || options.inView()) return
     toast(
       { title: `${waiting.run.agentName} is asking`, description, id: ASK_TOAST, sticky: true },
@@ -855,22 +890,19 @@ export function runCard(options: RunCardOptions): RunCard {
     if (next?.run.id !== shown?.run.id) {
       // Another run: the presses and the log belonged to the last one.
       arm.disarm()
-      conflict = null
+      action = { kind: "idle" }
       logOf = null
       logFinalRead = null
-      // An answer typed for one run is not sent to another.
       replyInput.value = ""
-      if (stopping && stopping !== next?.run.id) stopping = null
     }
     const wasLive = runLive(shown?.run)
     shown = next
-    if (shown && stopping === shown.run.id && !runLive(shown.run)) stopping = null
+    if (shown && action.kind === "stopping" && action.runId === shown.run.id && !runLive(shown.run)) {
+      action = { kind: "idle" }
+    }
     paint()
     // The run just ended with the log open: read it once more, for the last words.
     if (open && shown && (wasLive || !logOf) && !runLive(shown.run)) void pollLog()
-    // The store says the run moved (a new activity, another file) while the
-    // log is open: read now rather than at the next second, so the steps
-    // catch up with the line above them.
     const moved = shown ? `${shown.run.id}\n${shown.run.activity ?? ""}\n${shown.run.files.length}` : ""
     if (moved !== logMoved) {
       logMoved = moved

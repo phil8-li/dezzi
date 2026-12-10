@@ -47,6 +47,19 @@ import { installLeftPanel } from "./panels/left"
 import { installInspector } from "./panels/inspector"
 
 /*
+ * Inside one of canvas view's frames the editor does not exist.
+ *
+ * A frame is a copy of the page for the board to show, and the launcher keeps
+ * this whole bundle out of it (runtime/board-frame.mjs). This is the second
+ * line, for an editor process started before that guard: it serves this bundle
+ * fresh from dist/ inside its old wrapper, and a frame that booted it would
+ * draw a second set of panels into the picture of the page. Computed first so
+ * vendor chrome suppression below does not mirror toasts (and mount React /
+ * `#dezzi-toaster`) inside a board iframe.
+ */
+const IN_BOARD_FRAME = isBoardFrame()
+
+/*
  * Before anything is awaited, and deliberately outside `boot`.
  *
  * Suppression owned by the shell was always one flash late: the vendor painted
@@ -59,19 +72,7 @@ import { installInspector } from "./panels/inspector"
  * that the editor is LOADED, not that its panels are currently mounted: hiding
  * the editor with ⌘. must not hand the page back wearing the vendor's UI.
  */
-installVendorChromeSuppression({ onRoot: mirrorVendorToasts })
-
-/*
- * Inside one of canvas view's frames the editor does not exist.
- *
- * A frame is a copy of the page for the board to show, and the launcher keeps
- * this whole bundle out of it (runtime/board-frame.mjs). This is the second
- * line, for an editor process started before that guard: it serves this bundle
- * fresh from dist/ inside its old wrapper, and a frame that booted it would
- * draw a second set of panels into the picture of the page. The suppression
- * above still runs, so the vendor's own toolbar stays hidden there too.
- */
-const IN_BOARD_FRAME = isBoardFrame()
+installVendorChromeSuppression(IN_BOARD_FRAME ? {} : { onRoot: mirrorVendorToasts })
 
 /*
  * ⌘. is heard from here on: before `boot` awaits anything, and before the
@@ -117,6 +118,14 @@ const BOOT_WAIT = "boot-wait"
 
 type BootPhase = "waiting" | "slow" | "attached" | "failed"
 
+type BootState =
+  | { kind: "idle" }
+  | { kind: "hydrating"; slowTimer: number; slowed: boolean }
+  | { kind: "bridging"; slowTimer: number; slowed: boolean }
+  | { kind: "attaching"; cleanups: Array<() => void> }
+  | { kind: "attached"; cleanups: Array<() => void> }
+  | { kind: "failed" }
+
 declare global {
   interface Window {
     /** Read-only facts for tools and agents probing the page. */
@@ -130,6 +139,8 @@ declare global {
  * what `core/host-readiness.ts` forbids (a hydration mismatch in the app).
  */
 let phase: BootPhase | null = null
+let bootState: BootState = { kind: "idle" }
+
 function setPhase(next: BootPhase): void {
   if (phase === next || phase === "attached" || phase === "failed") return
   phase = next
@@ -137,8 +148,29 @@ function setPhase(next: BootPhase): void {
   window.dispatchEvent(new CustomEvent("dezzi:boot", { detail: next }))
 }
 
+function showSlowNotice(): void {
+  notify({ title: "Waiting for the app…", id: BOOT_WAIT, sticky: true })
+}
+
+function rollback(cleanups: Array<() => void>): void {
+  for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+    try {
+      cleanups[i]()
+    } catch {
+      // Best-effort rollback: never mask the original attach error.
+    }
+  }
+  cleanups.length = 0
+}
+
 /** The one failure message, for a gate that gave up or a lane that threw. */
 function failBoot(error: unknown): void {
+  if (bootState.kind === "hydrating" || bootState.kind === "bridging") {
+    clearTimeout(bootState.slowTimer)
+  } else if (bootState.kind === "attaching") {
+    rollback(bootState.cleanups)
+  }
+  bootState = { kind: "failed" }
   retract(BOOT_WAIT)
   console.warn("[dezzi]", error)
   setPhase("failed")
@@ -148,6 +180,7 @@ function failBoot(error: unknown): void {
 }
 
 async function boot(): Promise<void> {
+  if (bootState.kind !== "idle") return
   setPhase("waiting")
   /*
    * Started first and awaited just before the stores exist, so the wait for the
@@ -166,43 +199,52 @@ async function boot(): Promise<void> {
    * builds the toaster on its first message, so it can speak during a boot
    * that has not happened yet.
    *
-   * The notice is on a timer rather than immediate, so a fast host never sees
-   * it. It is sticky — the wait can run twenty seconds (ten for the host, ten
-   * for the bridge), and a notice that expired after four left the rest of the
-   * wait silent — and it is taken back on every path, because a "waiting"
-   * toast outliving the thing it described would be worse than never having
-   * said anything — hence the id.
+   * While `whenHostHydrated()` is still running we only publish the `"slow"`
+   * phase on `window.__dezzi.boot` and defer mounting the toaster DOM until
+   * hydration finishes, so appending `#dezzi-toaster` to `document.body` cannot
+   * trigger a React SSR hydration mismatch.
    */
-  const slow = setTimeout(() => {
+  const slowTimer = setTimeout(() => {
     setPhase("slow")
-    notify({ title: "Waiting for the app…", id: BOOT_WAIT, sticky: true })
+    if (bootState.kind === "hydrating") {
+      bootState.slowed = true
+    } else if (bootState.kind === "bridging") {
+      bootState.slowed = true
+      showSlowNotice()
+    }
   }, SLOW_BOOT) as unknown as number
+  bootState = { kind: "hydrating", slowTimer, slowed: false }
   try {
     // In this order: the bridge boots the vendor, and the vendor's boot is
     // work the app's first paint should not wait for. On a client-rendered
     // app both resolve inside the task that committed it, so the editor is
     // mounted before that first paint (see `core/host-readiness.ts`).
     await whenHostHydrated()
+    const alreadySlow = bootState.kind === "hydrating" && bootState.slowed
+    bootState = { kind: "bridging", slowTimer, slowed: alreadySlow }
+    if (alreadySlow) showSlowNotice()
     bridge = await whenBridgeReady()
   } catch (error) {
-    clearTimeout(slow)
     failBoot(error)
     return
   }
-  clearTimeout(slow)
+  clearTimeout(slowTimer)
   retract(BOOT_WAIT)
 
   /*
    * A lane that throws while installing fails the boot the same way a gate
-   * does. Unhandled, it left a half-mounted editor (some panels, no keyboard)
-   * and no message.
+   * does. Cleanups collected so far run in reverse so no half-mounted shell,
+   * insets, or rewritten CSSOM rules are stranded on the page.
    */
+  const cleanups: Array<() => void> = []
+  bootState = { kind: "attaching", cleanups }
   try {
-    await attach(bridge, hydrated)
+    await attach(bridge, hydrated, cleanups)
   } catch (error) {
     failBoot(error)
     return
   }
+  bootState = { kind: "attached", cleanups }
   setPhase("attached")
   // Kept for the tools that still wait for it; new tools read the phase.
   console.info("[dezzi] Figma-style overlay ready")
@@ -210,146 +252,50 @@ async function boot(): Promise<void> {
 
 async function attach(
   bridge: Awaited<ReturnType<typeof whenBridgeReady>>,
-  hydrated: Promise<unknown>
+  hydrated: Promise<unknown>,
+  cleanups: Array<() => void>
 ): Promise<void> {
+  const track = (disposer: unknown): void => {
+    if (typeof disposer === "function") cleanups.push(disposer as () => void)
+  }
   const shell = withDezziListeners(() => {
     const mounted = mountShell()
-    /*
-     * Straight after the shell, because it is the other half of the inset.
-     *
-     * `mountShell` narrows the app's containing block; this teaches the app's own
-     * stylesheet that the narrowed strip is what `vw` and its width breakpoints
-     * are about. Before it, an app sized in viewport units ignored the inspector
-     * entirely and ran on underneath it — see `shell/app-viewport.ts` for why the
-     * left panel looked fine while it did.
-     */
-    installAppViewport()
-    // The accent before the chrome paints: this origin's copy now, the machine
-    // copy once it is in. Here, after the host hydrated, because it writes on
-    // `<html>`; the desk's word waits in `shell/desk.ts` until then.
-    installAccent()
+    const viewport = installAppViewport()
+    cleanups.push(() => mounted.destroy(), () => viewport.destroy())
+    track(installAccent())
     return mounted
   })
   await hydrated
   withDezziListeners(() => {
     installAccent()
     const context = createContext(bridge, shell.slots)
-
-    installToolbar(context)
-    // The left panel is a tab host now, not the layer tree directly: it mounts
-    // the tree into one pane and the assets browser into the other. Everything
-    // that used to reach `installLayersPanel` from here goes through it.
-    installLeftPanel(context)
-    installInspector(context)
-    installCanvas(context)
-    // The rulers read the selection painter's box, so after the canvas; before
-    // the keyboard, so their command exists when a key is read.
-    installRulers(context)
-    /*
-     * Straight after the canvas, because the canvas is what it arbitrates: a
-     * companion claims the pointer precisely to stop the lane installed on the
-     * line above from swallowing the clicks its own tool is waiting for.
-     *
-     * Companion bundles are concatenated AFTER this one and this boot is awaited,
-     * so the API cannot be published before they evaluate. That is why it is a
-     * window global a caller looks up at claim time rather than something handed
-     * to a companion at load: by the time a person arms one, the editor is up.
-     */
-    installCompanionApi(context)
-
-    /*
-     * SAY WHAT IS SELECTED. The chrome had no live region and announced nothing.
-     *
-     * Selecting is the commonest act in this editor and it was silent: the
-     * outline moves, the inspector repaints with that element's whole property
-     * stack, and a screen-reader user was told none of it. Walking siblings with
-     * Tab was the same, only several times a second.
-     *
-     * Built here rather than inside the canvas because a selection can be made
-     * from three places — the canvas, the layers tree and the code view — and all
-     * three land in the same store. One subscriber at the top covers them all;
-     * three announcers would race and say it three times.
-     *
-     * The sentence names the component first because that is what the user
-     * recognises, falls back to the tag, and counts a multi-selection rather than
-     * listing it: "4 elements selected" is the useful fact, and reading four
-     * names is the thing polite queuing would then have to get through.
-     */
-    context.subscribe((state, previous) => {
-      if (state.selection === previous.selection) return
-      const { selection } = state
-      if (selection.length === 0) {
-        // Deliberately silent. Deselecting is usually Escape — the user knows
-        // they did it, and announcing every clear turns the region into noise.
-        shell.announcer.textContent = ""
-        return
-      }
-      shell.announcer.textContent =
-        selection.length > 1
-          ? `${selection.length} elements selected`
-          : `${selection[0].componentName || selection[0].tagName} selected`
-    })
-    // Order here is cosmetic, and deliberately so. Both lanes listen at window
-    // capture, where registration order decides who runs first — but the
-    // selection lane asks `selectionOwnsInput()`, which is false the moment
-    // annotation mode is on, so it declines whether it ran first or not.
-    // Leaning on the order instead would have been a trap: `stopPropagation`
-    // does not stop other listeners on the SAME target, so a swallow here can
-    // never be what protects the lane next door. The gate is.
-    installAnnotations(context)
-    // Straight after the note pins, because the two are one decision rather than
-    // two features: both pin a badge to an element's top-left corner, so the
-    // state they share lets exactly one of them paint at a time. Mounted eagerly
-    // and cheaply — the layer draws nothing until an audit has actually run.
-    installLintMarkers(context)
-    // The agent's side of the editor: what is selected, said to an agent that
-    // asks, and the agent's own requests carried out. After the annotation lane,
-    // whose journal it reads before it lets an agent move the page.
-    installAgentHost(context)
-    /*
-     * The board of every page, after the lanes it stands down and before the
-     * keyboard.
-     *
-     * After, because opening it flips `canvasView`, and every painter above reads
-     * that through `editorOwnsInput()` — they have to exist to hear it. Before
-     * the shortcuts, because the board answers Escape, `=`, `-`, ⇧0 and the
-     * arrows itself while it is open, and its window-capture listener has to be
-     * registered ahead of the one that dispatches the keymap.
-     */
-    installBoard(context)
-    /*
-     * LAST, and that is the whole of its ordering requirement.
-     *
-     * It is the editor's keyboard listener for the keymap, ⌘. aside (that one is
-     * `installWayBack`, above), and it dispatches through the command registry,
-     * so what it can actually do is whatever the lanes above have registered by
-     * now. Mounting it earlier would still work — a name is resolved at the
-     * moment a key is pressed, not at install — but a lane that reads every other
-     * lane's output belongs after them in the list, or the next reader has to
-     * prove the indirection to themselves before believing it.
-     */
-    installShortcuts(context)
-
-    /*
-     * One tooltip for the whole chrome, installed last because it listens to the
-     * document rather than to any one surface.
-     *
-     * Delegated: nothing above has to register a tip, and nothing has to be
-     * rebuilt when a panel repaints. Every control that already writes
-     * `data-de-tip` — the toolbar's tools, the note-row actions, the settings
-     * help dots — is picked up as-is, and so is every `title` the chrome sets,
-     * which is what finally takes the operating system's own one-second tip out
-     * of a surface that has its own visual language.
-     *
-     * The three hand-rolled CSS tips it replaces could not do the one thing that
-     * matters here: a `::after` cannot measure the viewport, so a tip on a
-     * control near the right edge ran off it. This one flips and shifts.
-     */
-    installTooltips()
-    // The toaster's React half, loaded at idle once someone starts working, so
-    // the first card does not wait for it (see `core/toast.ts`).
-    prepareToasterOnFirstInput()
-
+    const lanes = [
+      installTooltips,
+      () => installToolbar(context),
+      () => installLeftPanel(context),
+      () => installInspector(context),
+      () => installCanvas(context),
+      () => installRulers(context),
+      () => installCompanionApi(context),
+      () =>
+        context.subscribe((state, previous) => {
+          if (state.selection === previous.selection) return
+          const { selection } = state
+          shell.announcer.textContent =
+            selection.length === 0
+              ? ""
+              : selection.length > 1
+                ? `${selection.length} elements selected`
+                : `${selection[0].componentName || selection[0].tagName} selected`
+        }),
+      () => installAnnotations(context),
+      () => installLintMarkers(context),
+      () => installAgentHost(context),
+      () => installBoard(context),
+      () => installShortcuts(context),
+      prepareToasterOnFirstInput,
+    ]
+    for (const start of lanes) track(start())
     context.refresh()
   })
 }

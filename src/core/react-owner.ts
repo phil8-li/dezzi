@@ -30,12 +30,14 @@
  */
 
 import { isProjectSourcePath, normalizeSourcePath } from "./bridge"
+import { config } from "./config"
+import { CHROME_ATTR } from "./dom"
 
 /** Deep enough to step past a few library wrappers to the app's own component. */
 const MAX_OWNERS = 8
 
 /** What the page can say about who wrote an element, without waiting. */
-export interface ReactOwnerFacts {
+interface ReactOwnerFacts {
   /** The owner chain, innermost first. "" stands for an anonymous component. */
   owners: string[]
   /** React 18 and older: the element's own position in the source. */
@@ -166,4 +168,42 @@ export function reactStackFile(element: Element): string | null {
     // Formatting a stack can throw under a hostile `prepareStackTrace`.
     return null
   }
+}
+
+/**
+ * The app's React roots (`createRoot` containers and legacy `render` ones)
+ * near the top of `<body>`, excluding editor chrome and optionally trusted host tools.
+ */
+export function rootFibers<T extends { stateNode?: unknown }>(doc: Document, skipTrusted = false): T[] {
+  const body = doc.body
+  if (!body) return []
+  const trusted = skipTrusted ? config.chrome?.trustedSelector || "" : ""
+  const candidates: Element[] = [body]
+  for (const child of Array.from(body.children)) {
+    candidates.push(child)
+    for (const grandchild of Array.from(child.children)) candidates.push(grandchild)
+  }
+  const roots: T[] = []
+  for (const element of candidates) {
+    if (element.closest(`[${CHROME_ATTR}]`)) continue
+    if (trusted && element !== body) {
+      try {
+        if (element.matches(trusted)) continue
+      } catch {
+        // A malformed host selector excludes nothing.
+      }
+    }
+    const record = element as unknown as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+      let fiber: T | undefined
+      if (key.startsWith("__reactContainer$")) fiber = record[key] as T
+      else if (key === "_reactRootContainer") {
+        fiber = (record[key] as { _internalRoot?: { current?: T } } | undefined)?._internalRoot?.current
+      }
+      if (!fiber) continue
+      const live = (fiber.stateNode as { current?: T } | null)?.current
+      roots.push(live ?? fiber)
+    }
+  }
+  return roots
 }

@@ -171,16 +171,6 @@ export interface Library {
   counts: LibraryCounts
   catalog: LibraryCatalog
   /**
-   * One line summarising what was found, e.g. "38 components · 210 variants".
-   *
-   * Only a `url` library carries it, because only a `url` library has something
-   * to say that the counts do not: a local file's numbers are the whole story,
-   * while a remote catalog is a guess about a site's shape. The server sends
-   * it; the Libraries section does not draw it today (a row shows its name and
-   * its link), so it reaches a designer only through the API.
-   */
-  detail?: string
-  /**
    * Present and non-empty ONLY when the source could not be read or parsed on
    * this pass. The row survives the failure on purpose: losing it would take
    * with it the only control that can remove the thing that is failing. A URL

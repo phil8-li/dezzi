@@ -484,7 +484,7 @@ export function widthStep(made: WidthMade): { width: number; label: string; px: 
 }
 
 /** What a note or an edit carries that says the width it was made at. */
-export interface WidthMade {
+interface WidthMade {
   pageWidth?: number
   target: AnnotationTarget | null
 }

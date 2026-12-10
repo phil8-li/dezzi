@@ -23,28 +23,45 @@
 
 import type { Selection } from "../../core/types"
 
-type PaintKind = "fill" | "text" | "stroke" | "effects"
+type PaintKind = "fill" | "stroke" | "effects"
+type LayerRef = Pick<Selection, "key"> & { element?: Element }
 
-const parked = new Map<string, unknown>()
-
+/** Weakly keyed by live Element so unmounted nodes never leak parked paint entries. */
+const byElement = new WeakMap<Element, Map<PaintKind, unknown>>()
+const byKey = new Map<string, unknown>()
 const slot = (kind: PaintKind, layer: string): string => `${kind}\u0000${layer}`
 
 interface ParkedPaints<T> {
-  get(layer: Pick<Selection, "key">): T | undefined
-  set(layer: Pick<Selection, "key">, value: T): void
+  get(layer: LayerRef): T | undefined
+  set(layer: LayerRef, value: T): void
   /** Drops the entry for every layer given: a paint written to all of them is live on all of them. */
-  drop(layers: ReadonlyArray<Pick<Selection, "key">>): void
+  drop(layers: ReadonlyArray<LayerRef>): void
 }
 
 /** The parked values of one paint kind. The type is the section's: a colour, four widths, effect rows. */
 export function parkedPaints<T>(kind: PaintKind): ParkedPaints<T> {
   return {
-    get: (layer) => parked.get(slot(kind, layer.key)) as T | undefined,
+    get: (layer) => {
+      if (layer.element) return byElement.get(layer.element)?.get(kind) as T | undefined
+      return byKey.get(slot(kind, layer.key)) as T | undefined
+    },
     set: (layer, value) => {
-      parked.set(slot(kind, layer.key), value)
+      if (layer.element) {
+        let map = byElement.get(layer.element)
+        if (!map) {
+          map = new Map()
+          byElement.set(layer.element, map)
+        }
+        map.set(kind, value)
+        return
+      }
+      byKey.set(slot(kind, layer.key), value)
     },
     drop: (layers) => {
-      for (const layer of layers) parked.delete(slot(kind, layer.key))
+      for (const layer of layers) {
+        if (layer.element) byElement.get(layer.element)?.delete(kind)
+        byKey.delete(slot(kind, layer.key))
+      }
     },
   }
 }

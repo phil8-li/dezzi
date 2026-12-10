@@ -29,8 +29,10 @@ const clamp01 = (n: number) => Math.min(1, Math.max(0, n))
 const round = (n: number, d = 3) => Number(n.toFixed(d))
 
 /* ---- transfer + matrices (D65) ---- */
-const toLinear = (c: number) => (Math.abs(c) <= 0.04045 ? c / 12.92 : Math.sign(c) * ((Math.abs(c) + 0.055) / 1.055) ** 2.4)
-const toGamma = (c: number) => (Math.abs(c) <= 0.0031308 ? 12.92 * c : Math.sign(c) * (1.055 * Math.abs(c) ** (1 / 2.4) - 0.055))
+export const toLinear = (c: number) =>
+  Math.abs(c) <= 0.04045 ? c / 12.92 : Math.sign(c) * ((Math.abs(c) + 0.055) / 1.055) ** 2.4
+export const toGamma = (c: number) =>
+  Math.abs(c) <= 0.0031308 ? 12.92 * c : Math.sign(c) * (1.055 * Math.abs(c) ** (1 / 2.4) - 0.055)
 const mul = (m: number[][], v: number[]) => m.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) as RGB
 
 const SRGB_TO_XYZ = [
@@ -61,7 +63,7 @@ export function convert(rgb: RGB, from: ColorSpace, to: ColorSpace): RGB {
 }
 
 /* ---- OKLab / OKLCH (via linear sRGB, which is fine outside 0–1) ---- */
-function linearSrgbToOklab([r, g, b]: RGB): RGB {
+export function linearSrgbToOklab([r, g, b]: RGB): RGB {
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
@@ -80,7 +82,7 @@ function linearSrgbToOklch(rgb: RGB) {
   return { l: L, c: C, h: C < 1e-4 ? 0 : H }
 }
 
-function oklabToLinearSrgb(L: number, A: number, B: number): RGB {
+export function oklabToLinearSrgb(L: number, A: number, B: number): RGB {
   const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3
   const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3
   const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3
@@ -144,7 +146,9 @@ export function parseColor(value: string): ParsedColor | null {
   const [body, slash] = fn[2].split("/").map((x) => x.trim())
   const parts = body.split(/[\s,]+/).filter(Boolean)
   const alpha = slash ?? (name.startsWith("rgb") ? parts[3] : undefined)
-  const a = alpha === undefined ? 1 : clamp01(number(alpha))
+  const rawAlpha = alpha === undefined ? 1 : number(alpha)
+  if (!Number.isFinite(rawAlpha)) return null
+  const a = clamp01(rawAlpha)
   if (name.startsWith("rgb")) {
     const rgb = parts.slice(0, 3).map((part) => number(part, 255) / 255) as RGB
     return rgb.length === 3 && rgb.every(Number.isFinite) ? { rgb: rgb.map(clamp01) as RGB, space: "srgb", a, format: "hex" } : null
@@ -162,7 +166,7 @@ export function parseColor(value: string): ParsedColor | null {
   if (rgb.length !== 3 || !rgb.every(Number.isFinite)) return null
   return space === "srgb"
     ? { rgb: rgb.map(clamp01) as RGB, space: "srgb", a, format: "hex" }
-    : { rgb, space: "p3", a, format: "p3" }
+    : { rgb: rgb.map(clamp01) as RGB, space: "p3", a, format: "p3" }
 }
 
 export function formatColor(rgb: RGB, space: ColorSpace, a: number, to: ColorFormat): string {
@@ -197,4 +201,20 @@ export function colorText(value: string): string {
   if (!parsed) return value.trim()
   if (parsed.format === "hex") return formatColor(parsed.rgb, parsed.space, 1, "hex").slice(1).toUpperCase()
   return value.trim().replace(/\s*\/[^)]*\)$/, ")")
+}
+
+/**
+ * Parses a user-typed color string (bare hex, CSS function, or named color)
+ * into a canonical CSS color string, or null if invalid.
+ */
+export function parseTypedColor(raw: string, fallbackWithoutCssSupports = false): string | null {
+  const text = raw.trim()
+  if (!text) return null
+  const bare = /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)
+  if (bare) return `#${bare[1].toLowerCase()}`
+  if (parseColor(text)) return text
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") {
+    return fallbackWithoutCssSupports ? text : null
+  }
+  return CSS.supports("color", text) ? text : null
 }

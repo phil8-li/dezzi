@@ -41,7 +41,7 @@ export type DefaultStatus =
 type DefaultOutcome = "done" | "failed" | "stale" | "refused"
 
 const statuses = new Map<string, DefaultStatus>()
-const watchers = new Map<string, Set<(status: DefaultStatus) => boolean>>()
+const watchers = new Map<string, (status: DefaultStatus) => boolean>()
 let generation = 0
 
 export function defaultStatus(url: string): DefaultStatus {
@@ -60,18 +60,14 @@ export function writing(status: DefaultStatus): boolean {
 
 function move(url: string, next: DefaultStatus): void {
   statuses.set(url, next)
-  const listening = watchers.get(url)
-  if (!listening) return
-  for (const paint of Array.from(listening)) {
-    if (!paint(next)) listening.delete(paint)
-  }
+  const paint = watchers.get(url)
+  if (!paint) return
+  if (!paint(next) && watchers.get(url) === paint) watchers.delete(url)
 }
 
-/** Calls `paint` on every change for `url` until it returns false (its row left the document). */
+/** Registers the single live watcher for `url`, replacing any prior detached row's closure. */
 export function watchDefault(url: string, paint: (status: DefaultStatus) => boolean): void {
-  let listening = watchers.get(url)
-  if (!listening) watchers.set(url, (listening = new Set()))
-  listening.add(paint)
+  watchers.set(url, paint)
 }
 
 const current = (url: string, token: number): boolean => {

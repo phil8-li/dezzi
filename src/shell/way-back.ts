@@ -129,6 +129,17 @@ const RELAY_REFUSED = new Set(["notes.send"])
  * the designer's name, so it comes only from a key typed in the editor, never
  * from a message, and on the desk page ⌘↵ is the desk's.
  */
+function hasOpenModalDialog(): boolean {
+  for (const dialog of Array.from(document.querySelectorAll("dialog[open]"))) {
+    try {
+      if (dialog.matches(":modal")) return true
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
 function onMessage(event: MessageEvent): void {
   if (window.parent === window || event.source !== window.parent) return
   if (!isDeskOrigin(event.origin)) return
@@ -144,7 +155,14 @@ function onMessage(event: MessageEvent): void {
     shiftKey: key.shiftKey === true,
     altKey: key.altKey === true,
   })
-  const shortcut = everywhereShortcut(press) ?? shortcutFor(press, getState().chromeHidden)
+  const everywhere = everywhereShortcut(press)
+  if (everywhere) {
+    if (!RELAY_REFUSED.has(everywhere.command)) runCommand(everywhere.command)
+    return
+  }
+  const state = getState()
+  if (state.canvasView || hasOpenModalDialog()) return
+  const shortcut = shortcutFor(press, state.chromeHidden)
   if (shortcut && !RELAY_REFUSED.has(shortcut.command)) runCommand(shortcut.command)
 }
 

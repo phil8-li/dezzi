@@ -48,7 +48,10 @@ interface SpacingSnap {
 }
 
 /** Every line a move or resize of `element` may snap to. Exported for the rulers' suite. */
-export function collect(element: LayerElement): Candidates {
+export function collect(
+  element: LayerElement,
+  excluded: ReadonlySet<Element> = new Set<Element>([element])
+): Candidates {
   const x: Guide[] = []
   const y: Guide[] = []
   const siblings: Box[] = []
@@ -70,7 +73,7 @@ export function collect(element: LayerElement): Candidates {
   if (parent && isCanvasElement(parent)) addBox(boxOf(parent.getBoundingClientRect()))
 
   for (const child of parent ? Array.from(parent.children) : []) {
-    if (child === element || !isCanvasElement(child)) continue
+    if (excluded.has(child) || !isCanvasElement(child)) continue
     const box = boxOf(child.getBoundingClientRect())
     if (box.right <= box.left || box.bottom <= box.top) continue
     siblings.push(box)
@@ -143,8 +146,11 @@ export function installSnapping(context: EditorContext): void {
   const lines = createNodePool(layer, "de-guide")
   const badges = createNodePool(layer, "de-badge de-badge--measure")
 
-  let candidates: Candidates | null = null
-  let mode: "move" | "resize" = "move"
+  type SnapState =
+    | { kind: "idle" }
+    | { kind: "active"; mode: "move" | "resize"; candidates: Candidates }
+
+  let snapState: SnapState = { kind: "idle" }
 
   const clearGuides = () => {
     lines.flush()
@@ -200,22 +206,23 @@ export function installSnapping(context: EditorContext): void {
   }
 
   onDragStart((info) => {
-    candidates = collect(info.element)
-    mode = info.mode
+    const excluded = new Set<Element>(info.elements.length ? info.elements : [info.element])
+    snapState = { kind: "active", mode: info.mode, candidates: collect(info.element, excluded) }
   })
 
   onDragEnd(() => {
-    candidates = null
+    snapState = { kind: "idle" }
     clearGuides()
   })
 
   onDragUpdate(({ rect, proposed }) => {
     // Alt is the escape hatch: sometimes the right answer is 3px off the grid.
-    if (!candidates || isAltDown()) {
+    if (snapState.kind !== "active" || isAltDown()) {
       clearGuides()
       return proposed
     }
 
+    const { candidates, mode } = snapState
     const moving = mode === "move"
     const right = proposed.left + proposed.width
     const bottom = proposed.top + proposed.height

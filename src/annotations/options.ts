@@ -40,7 +40,8 @@
 
 import type { EditorContext } from "../core/context"
 import { selectionFor } from "../core/context"
-import { el, isChrome } from "../core/dom"
+import { after, el, isChrome, isRecord, listen } from "../core/dom"
+import { withDezziListeners } from "../core/focus"
 import { playExit } from "../core/motion"
 import { toSelectable } from "../core/resolve"
 import { mountChrome } from "../core/top-layer"
@@ -48,7 +49,7 @@ import { createWriter } from "../core/writer"
 import type { LayerElement } from "../core/types"
 
 /** How long the options wait for a pick before they withdraw themselves. */
-export const PROPOSAL_MS = 120_000
+const PROPOSAL_MS = 120_000
 /** Fired on `window` when a bar shows or closes: `detail` is `{ changeId, count }`. */
 export const OPTIONS_EVENT = "dezzi:agent-options"
 const MAX_OPTIONS = 3
@@ -57,7 +58,7 @@ const MAX_PROPS = 8
 /** Off the element's edge, and off the viewport's. */
 const GAP = 8
 
-export interface AgentOption {
+interface AgentOption {
   name: string
   styles: Record<string, string>
 }
@@ -70,7 +71,7 @@ export interface ProposeCommand {
   options: AgentOption[]
 }
 
-export interface ProposalEdit {
+interface ProposalEdit {
   property: string
   from: string
   to: string
@@ -83,7 +84,7 @@ export interface ProposalResult {
 }
 
 const CSS_PROPERTY = /^(--[A-Za-z0-9_-]{1,80}|-?[a-z][a-z0-9-]{0,60})$/
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+const UNSAFE_CSS_VALUE = /(?:[;{}]|url\s*\(|@import|expression\s*\()/i
 
 /** A proposal in a shape this page will act on, or null. The server checked it; the page checks again. */
 export function readProposal(value: unknown): ProposeCommand | null {
@@ -97,7 +98,9 @@ export function readProposal(value: unknown): ProposeCommand | null {
     const entries = Object.entries(raw.styles)
     if (entries.length === 0 || entries.length > MAX_PROPS) return null
     for (const [property, css] of entries) {
-      if (!CSS_PROPERTY.test(property) || typeof css !== "string" || !css || css.length > 200 || /[;{}]/.test(css)) return null
+      if (!CSS_PROPERTY.test(property) || typeof css !== "string" || !css || css.length > 200 || UNSAFE_CSS_VALUE.test(css)) {
+        return null
+      }
       styles[property] = css
     }
     options.push({ name: raw.name.trim().slice(0, MAX_NAME), styles })
@@ -161,33 +164,49 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
 
   return new Promise((resolve) => {
     const { options } = command
-    /* ---------- the preview ---------- */
-    const properties = [...new Set(options.flatMap((option) => Object.keys(option.styles)))]
-    const saved = properties.map((property) => ({
-      property,
-      value: element.style.getPropertyValue(property),
-      priority: element.style.getPropertyPriority(property),
-    }))
-    let previewed: number | null = null
+    type BarState =
+      | { kind: "open"; preview: { source: "pointer" | "keyboard"; index: number } | null; visibility: "visible" | "hidden" }
+      | { kind: "closed" }
+    let barState: BarState = { kind: "open", preview: null, visibility: "visible" }
+    let hoveredButton: number | null = null
+
+    /* ---------- the preview (lazy inline snapshot so manual edits survive) ---------- */
+    let saved: Array<{ property: string; value: string; priority: string }> | null = null
     const rewind = (): void => {
-      for (const entry of saved) {
-        if (entry.value) element.style.setProperty(entry.property, entry.value, entry.priority)
-        else element.style.removeProperty(entry.property)
+      if (saved) {
+        if (element.isConnected) {
+          for (const entry of saved) {
+            if (entry.value) element.style.setProperty(entry.property, entry.value, entry.priority)
+            else element.style.removeProperty(entry.property)
+          }
+        }
+        saved = null
       }
-      previewed = null
+      if (barState.kind === "open") barState.preview = null
       paint()
     }
-    const preview = (index: number | null): void => {
-      if (index === previewed) return
+    const preview = (index: number | null, source: "pointer" | "keyboard" = "pointer"): void => {
+      if (barState.kind !== "open") return
+      if (!element.isConnected) {
+        finish({ picked: null, edit: null, reason: "not-found" })
+        return
+      }
+      if (barState.preview?.index === index && (index === null || barState.preview?.source === source)) return
       rewind()
-      if (index === null || hidden) return
-      for (const [property, value] of Object.entries(options[index].styles)) {
+      if (index === null || barState.visibility === "hidden") return
+      const entries = Object.entries(options[index].styles)
+      saved = entries.map(([property]) => ({
+        property,
+        value: element.style.getPropertyValue(property),
+        priority: element.style.getPropertyPriority(property),
+      }))
+      for (const [property, value] of entries) {
         // Off first: a declaration the page wrote `!important` inline is not
         // replaced by a plain set in every engine.
         element.style.removeProperty(property)
         element.style.setProperty(property, value)
       }
-      previewed = index
+      barState.preview = { source, index }
       paint()
     }
 
@@ -200,10 +219,17 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
           class: "de-agent-option",
           "data-de-option": String(index),
           tabindex: index === 0 ? "0" : "-1",
-          onpointerenter: () => preview(index),
-          onpointerleave: () => preview(keyboardIndex()),
+          onpointerenter: () => {
+            hoveredButton = index
+            preview(index, "pointer")
+          },
+          onpointerleave: () => {
+            if (hoveredButton === index) hoveredButton = null
+            const kb = keyboardIndex()
+            preview(kb, "keyboard")
+          },
           onfocus: () => {
-            if (viaKeys) preview(index)
+            if (viaKeys) preview(index, "keyboard")
           },
           onclick: () => pick(index),
         },
@@ -227,7 +253,7 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
         onfocusout: (event: Event) => {
           if (!node.contains((event as FocusEvent).relatedTarget as Node | null)) {
             viaKeys = false
-            if (!node.matches(":hover")) preview(null)
+            if (hoveredButton === null) preview(null, "keyboard")
           }
         },
       },
@@ -235,7 +261,8 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
     )
 
     function paint(): void {
-      buttons.forEach((button, index) => button.toggleAttribute("data-de-previewing", index === previewed))
+      const activeIndex = barState.kind === "open" ? (barState.preview?.index ?? null) : null
+      buttons.forEach((button, index) => button.toggleAttribute("data-de-previewing", index === activeIndex))
     }
 
     /* ---------- the keyboard ---------- */
@@ -251,7 +278,7 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
       viaKeys = true
       target.focus()
       // None previews nothing: focusing it takes the preview off.
-      if (target === none) preview(null)
+      if (target === none) preview(null, "keyboard")
     }
     function onKey(event: KeyboardEvent): void {
       const at = all.indexOf(document.activeElement as HTMLButtonElement)
@@ -267,12 +294,23 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
       event.preventDefault()
       event.stopPropagation()
     }
+    const onWindowEscape = (event: KeyboardEvent): void => {
+      if (barState.kind !== "open" || barState.visibility === "hidden" || event.key !== "Escape") return
+      if (event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      finish({ picked: null, edit: null, reason: "dismissed" })
+    }
 
     /* ---------- where it sits ---------- */
     let frame = 0
     function place(): void {
       frame = 0
-      if (!node.isConnected || hidden) return
+      if (barState.kind !== "open" || !node.isConnected || barState.visibility === "hidden") return
+      if (!element.isConnected) {
+        finish({ picked: null, edit: null, reason: "not-found" })
+        return
+      }
       const box = element.getBoundingClientRect()
       const width = node.offsetWidth
       const height = node.offsetHeight
@@ -290,25 +328,28 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
     }
 
     /* ---------- hidden with the editor ---------- */
-    let hidden = false
     const sync = (): void => {
+      if (barState.kind !== "open") return
       const state = context.getState()
-      const hide = state.chromeHidden || state.canvasView
-      if (hide === hidden) return
-      hidden = hide
-      node.hidden = hide
-      if (hide) preview(null)
+      const nextVis = state.chromeHidden || state.canvasView ? "hidden" : "visible"
+      if (nextVis === barState.visibility) return
+      barState.visibility = nextVis
+      node.hidden = nextVis === "hidden"
+      if (nextVis === "hidden") preview(null, "pointer")
       else schedule()
     }
-    const unsubscribe = context.subscribe(sync)
+    const stops: Array<() => void> = [context.subscribe(sync)]
 
     /* ---------- the ends ---------- */
     const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    let done = false
-    const timer = window.setTimeout(() => finish({ picked: null, edit: null, reason: "timeout" }), PROPOSAL_MS)
+    const timer = after(PROPOSAL_MS, () => finish({ picked: null, edit: null, reason: "timeout" }))
 
     function pick(index: number): void {
-      if (done) return
+      if (barState.kind !== "open") return
+      if (!element.isConnected) {
+        finish({ picked: null, edit: null, reason: "not-found" })
+        return
+      }
       rewind()
       const option = options[index]
       const writes = Object.entries(option.styles).map(([property, value]) => ({ property, value }))
@@ -321,14 +362,12 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
     }
 
     function finish(result: ProposalResult): void {
-      if (done) return
-      done = true
+      if (barState.kind === "closed") return
       if (result.picked === null) rewind()
-      window.clearTimeout(timer)
+      barState = { kind: "closed" }
+      clearTimeout(timer)
       if (frame) window.cancelAnimationFrame(frame)
-      window.removeEventListener("scroll", schedule, true)
-      window.removeEventListener("resize", schedule)
-      unsubscribe()
+      for (const stop of stops) stop()
       const hadFocus = node.contains(document.activeElement)
       playExit(node)
       node.remove()
@@ -347,8 +386,11 @@ export function showOptions(context: EditorContext, command: ProposeCommand): Pr
     element.scrollIntoView({ block: "center", inline: "nearest" })
 
     mountChrome(node)
-    window.addEventListener("scroll", schedule, true)
-    window.addEventListener("resize", schedule)
+    stops.push(
+      withDezziListeners(() => listen(window, "keydown", onWindowEscape as EventListener, true)),
+      listen(window, "scroll", schedule, true),
+      listen(window, "resize", schedule)
+    )
     sync()
     place()
     // The bar is reachable at once from the keyboard, but never takes focus

@@ -25,6 +25,7 @@
  */
 
 import { isAngularHost, owningComponentName } from "../core/angular"
+import { cssEscape } from "../core/dom"
 import {
   isProjectSourcePath,
   normalizeSourcePath,
@@ -64,7 +65,6 @@ import type {
 const MAX_TEXT = 120
 /** Deep enough to name the feature, short enough that a note is not a stack trace. */
 const MAX_COMPONENTS = 5
-const MAX_ANCESTRY = 5
 const MAX_PATH_DEPTH = 5
 /**
  * A Tailwind element carries twenty utilities. A selector spelling all of them
@@ -332,23 +332,6 @@ function visibleText(element: Element): string {
   return truncate((element.textContent ?? "").replace(/\s+/g, " ").trim())
 }
 
-function ancestryOf(element: Element): AnnotationTarget["ancestry"] {
-  const ancestry: AnnotationTarget["ancestry"] = []
-  for (
-    let node = element.parentElement;
-    node && ancestry.length < MAX_ANCESTRY;
-    node = node.parentElement
-  ) {
-    if (node === document.body || node === document.documentElement) break
-    ancestry.push({
-      tagName: node.tagName.toLowerCase(),
-      className: classAttribute(node),
-      componentName: componentNameOf(node),
-    })
-  }
-  return ancestry
-}
-
 /**
  * Everything worth remembering about the element a note points at.
  *
@@ -379,7 +362,6 @@ export function describeElement(element: Element): AnnotationTarget {
     filePath,
     lineNumber,
     columnNumber,
-    ancestry: ancestryOf(element),
     computed: computedStyles(element),
     components: componentStack(element),
     name: attempt(() => elementName(element)) || tagName,
@@ -413,23 +395,10 @@ function ownerOf(element: Element): Pick<AnnotationTarget, "owner" | "owners"> {
  * has three characters that end a selector early. The fallback exists because
  * this module is also loaded in unit tests, where `CSS` is not defined.
  */
-function escapeIdent(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value)
-  return value.replace(/([^\w-])/g, "\\$1")
-}
-
-/**
- * `#id` only when it resolves to THIS element.
- *
- * `getElementById` returns the first node with the id, which is exactly what
- * devtools does with `#id` — so agreeing with it is the test. An id that is
- * duplicated later in the document still anchors the path for the first one
- * and correctly refuses to for the rest.
- */
 function uniqueIdSelector(element: Element): string | null {
   const id = element.getAttribute("id")
   if (!id) return null
-  return element.ownerDocument?.getElementById(id) === element ? `#${escapeIdent(id)}` : null
+  return element.ownerDocument?.getElementById(id) === element ? `#${cssEscape(id)}` : null
 }
 
 /**
@@ -477,7 +446,7 @@ function segmentFor(element: Element): string {
   const classes = Array.from(element.classList)
     .filter(isStableClass)
     .slice(0, MAX_PATH_CLASSES)
-    .map((name) => `.${escapeIdent(name)}`)
+    .map((name) => `.${cssEscape(name)}`)
     .join("")
   const candidate = `${tag}${classes}`
   if (!ambiguousAmongSiblings(element, candidate)) return candidate
@@ -1141,7 +1110,6 @@ function selectionTarget(element: Element): AnnotationTarget {
     filePath,
     lineNumber,
     columnNumber,
-    ancestry: [],
     computed: {},
     components: componentStack(element),
     name: attempt(() => elementName(element)) || tagName,
@@ -1185,8 +1153,6 @@ export function buildSelectionBrief(elements: Element[]): string {
     lines.push(`### ${index + 1}. ${targetName(target)}`, `**Location:** ${stringFact(target.path) || cssPath(element)}`)
     const sourced = sourceLine(target)
     if (sourced) lines.push(sourced)
-    const probable = probableSourceLine(target)
-    if (probable) lines.push(probable)
     const components = componentsLine(target)
     if (components) lines.push(components)
     const classes = target.className ? classSummary(target.className) : ""

@@ -96,7 +96,7 @@ type PanelSide = "left" | "right"
 
 const SIDES: readonly PanelSide[] = ["left", "right"]
 
-export interface PanelResize {
+interface PanelResize {
   /** The flex row holding both panels and the canvas gap between them. */
   rail: HTMLElement
   /**
@@ -493,36 +493,28 @@ export function mountPanelResize(options: PanelResizeOptions): PanelResize {
   window.addEventListener("resize", onWindowResize)
   teardown.push(() => window.removeEventListener("resize", onWindowResize))
 
+  // Re-sync controller transition options if `prefers-reduced-motion` flips mid-session.
+  const reducedQuery =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null
+  if (reducedQuery) {
+    const onMotionChange = () => {
+      for (const side of SIDES) entries[side].controller.sync(optionsFor(entries[side]))
+    }
+    if (typeof reducedQuery.addEventListener === "function") {
+      reducedQuery.addEventListener("change", onMotionChange)
+      teardown.push(() => reducedQuery.removeEventListener("change", onMotionChange))
+    }
+  }
+
+  let booted = false
+
   return {
     rail,
-    /*
-     * Everything the library measures, it measures with `getComputedStyle` —
-     * how much room is left for a drag, and therefore what the separator
-     * publishes as `aria-valuemin` and `aria-valuemax`. An element that is not
-     * in the document yet has no computed width to read, so a bound taken
-     * before the shell appends the rail is `NaN`, and it STAYS NaN: the
-     * separator only recomputes when something tells it to.
-     *
-     * So this is the shell saying the rail is on screen. `layout()` fits the
-     * stored widths to the window that actually turned up, and `notify()` walks
-     * both seams over their own bounds again now that there is something to
-     * measure.
-     */
     ready() {
-      /*
-       * Fitted against the window's width for now, and against the rail's
-       * once the first frame has laid the page out.
-       *
-       * The shell mounts in the task that committed the app, before the app
-       * has ever been laid out, so `railWidth()` here would lay out the whole
-       * app on the spot — and the inset written straight after it would make
-       * the frame lay it out again. `innerWidth` costs no layout and is the
-       * rail's width wherever scrollbars overlay the page; a classic scrollbar
-       * makes it the wider of the two, and the second fit corrects for that
-       * before the chrome is first drawn. It only moves a width the window is
-       * too narrow to hold anyway, and the app's inset with it, by a
-       * scrollbar's width, a frame after the app's first paint.
-       */
+      if (booted) return
+      booted = true
       measured = window.innerWidth
       layout(true, measured)
       // After the frame rather than in it: the bounds are only
@@ -553,6 +545,8 @@ export function mountPanelResize(options: PanelResizeOptions): PanelResize {
       entry.separator.hidden = !open
       if (entry.open === open) return
       entry.open = open
+      // Clear any pending drag-collapse whenever open state changes externally.
+      entry.collapse = "none"
       // The other panel's ceiling just moved: a closed neighbour is slack.
       layout()
       for (const other of SIDES) publish(entries[other])

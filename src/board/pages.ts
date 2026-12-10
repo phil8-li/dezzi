@@ -44,8 +44,8 @@ export const MAX_PAGES = 16
 const FILE_EXTENSION =
   /\.(pdf|png|jpe?g|gif|webp|avif|svg|ico|zip|gz|tgz|rar|7z|dmg|exe|mp3|mp4|mov|webm|wav|csv|xlsx?|docx?|pptx?|txt|json|xml|woff2?|ttf|js|css|map)$/i
 
-/** `[id]`, `[...slug]`, `:id`, `$id` — Next, React Router / Angular, Remix / TanStack. */
-const DYNAMIC_SEGMENT = /^(\[.+\]|:.+|\$.*)$/
+/** `[id]`, `[...slug]`, `:id`, `$id`, `*`, `segment?` — shared with `app-routes.ts`. */
+export const DYNAMIC_SEGMENT = /^(\[.+\]|:.+|\$.*|\*.*|.*\?)$/
 
 /** Drops hash and query, and a trailing slash anywhere but the root. */
 export function normalizePath(pathname: string): string {
@@ -102,7 +102,7 @@ function patternMatcher(pattern: string): RegExp {
   const parts = normalizeRoute(pattern)
     .split("/")
     .map((segment) => {
-      if (/^\[\[?\.\.\..+\]?\]$/.test(segment)) return ".+"
+      if (/^\[\[?\.\.\..+\]?\]$/.test(segment) || segment.startsWith("*")) return ".+"
       if (DYNAMIC_SEGMENT.test(segment)) return "[^/]+"
       return segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     })
@@ -325,7 +325,11 @@ export function buildPages(options: PageSources & { routes: readonly RouteInfo[]
   let routes = [...readAppRoutes(doc), ...options.routes]
   let visited = options.visited ?? []
   if (base) {
-    routes = routes.map((route) => ({ ...route, path: `${base}${normalizePath(route.path)}` }))
+    // Preserve routes that already carry a hash prefix (e.g. `/#/billing`).
+    routes = routes.map((route) => ({
+      ...route,
+      path: hashBase(route.path) ? normalizeRoute(route.path) : `${base}${normalizePath(route.path)}`,
+    }))
     // The bare document of a hash-routed app is only its default-route
     // redirect: as a frame it would show that redirect again. A link to it (a
     // logo's `href="/"`) or a visit from the moment before the redirect ran is

@@ -26,6 +26,7 @@
  * note into /settings' list.
  */
 
+import { after } from "../core/dom"
 import { record, undoStep, type HistoryStep } from "../core/history"
 import {
   addAnnotation,
@@ -44,10 +45,11 @@ import { editNoteText } from "./edit-words"
 import { findEditElement, restoreSentEdit, setWaitingEdits, startJournalCopy } from "./journal"
 
 /** Pin a new note. Undo takes it off the page; redo puts back the SAME note. */
-export function pinNote(input: Parameters<typeof addAnnotation>[0]): AnnotationRecord {
-  const note = addAnnotation(input)
-  const page = notesPageKey()
+export function pinNote(input: Parameters<typeof addAnnotation>[0], pageKey?: string): AnnotationRecord {
+  const page = pageKey ?? notesPageKey()
+  const note = addAnnotation(input, page)
   let index = annotations().findIndex((entry) => entry.id === note.id)
+  if (index === -1) index = 0
   record({
     label: "Pin note",
     undo: () => {
@@ -65,12 +67,12 @@ export function pinNote(input: Parameters<typeof addAnnotation>[0]): AnnotationR
  * New words are a new request, so a rewrite takes the note's "sent" stamp off,
  * and undo puts it back with the old words.
  */
-export function rewriteNote(id: string, comment: string): void {
+export function rewriteNote(id: string, comment: string, pageKey?: string): void {
+  const page = pageKey ?? notesPageKey()
   const before = annotations().find((note) => note.id === id)
   if (!before || before.comment === comment) return
   const previous = { comment: before.comment, sentAt: before.sentAt, sentIn: before.sentIn, sentAs: before.sentAs }
   const next = { comment, sentAt: undefined, sentIn: undefined, sentAs: undefined }
-  const page = notesPageKey()
   updateAnnotation(id, next, page)
   record({
     label: "Edit note",
@@ -184,10 +186,16 @@ export function restoreAfterReload(options: {
   let waiting = saved.filter((edit) => !edit.sentAt)
   if (!waiting.length) return
   const writer = options.writer ?? createWriter()
+  const originPath = window.location.pathname
   const deadline = Date.now() + (options.waitMs ?? RESTORE_WINDOW_MS)
   let dropped = 0
 
   const attempt = (): void => {
+    // Abort reload restoration cleanly if SPA routing moved to another page.
+    if (window.location.pathname !== originPath) {
+      waiting = []
+      return
+    }
     const still: EditRecord[] = []
     for (const edit of waiting) {
       const element = findEditElement(edit)
@@ -198,8 +206,7 @@ export function restoreAfterReload(options: {
     waiting = still
     if (waiting.length && Date.now() < deadline) {
       setWaitingEdits(waiting)
-      const timer = setTimeout(attempt, RESTORE_TRY_MS)
-      ;(timer as { unref?: () => void }).unref?.()
+      after(RESTORE_TRY_MS, attempt)
       return
     }
     dropped += waiting.length

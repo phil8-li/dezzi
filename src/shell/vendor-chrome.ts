@@ -132,17 +132,19 @@ export function installVendorChromeSuppression(options: VendorChromeOptions = {}
    */
   const proto = Element.prototype
   const original = proto.attachShadow
+  let disposed = false
   const patched: ShadowFactory = function attachShadow(
     this: Element,
     init: ShadowRootInit
   ): ShadowRoot {
     const root = original.call(this, init)
-    if (isVendorHost(this)) adopt(root)
+    if (!disposed && isVendorHost(this)) adopt(root)
     return root
   }
   proto.attachShadow = patched
 
   active = () => {
+    disposed = true
     active = null
     repair.disconnect()
     releaseRoot?.()

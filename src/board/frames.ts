@@ -27,7 +27,7 @@
  * loaded frames alive between one opening of the board and the next.
  */
 
-import { el } from "../core/dom"
+import { after, el } from "../core/dom"
 import type { PageEntry } from "./pages"
 
 /*
@@ -141,7 +141,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
   const max = Math.max(1, options.max ?? MAX_LOADED_FRAMES)
   const views = new Map<
     string,
-    FrameView & { statusLine: HTMLElement; timer: number; startedAt: number; before: Document | null }
+    FrameView & { statusLine: HTMLElement; timer: number; startedAt: number; before: Document | null; pendingBlank: boolean }
   >()
   let loading: string | null = null
   let desired: string[] = []
@@ -190,19 +190,14 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     view.startedAt = performance.now()
     view.before = view.iframe.contentDocument
     view.iframe.setAttribute("src", path)
-    view.timer = setTimeout(() => fail(path), loadTimeout) as unknown as number
+    view.timer = after(loadTimeout, () => fail(path)) as unknown as number
   }
 
-  /*
-   * A page that never fired `load`. It used to be marked loaded, which hid the
-   * placeholder over an empty frame and spent one of the eight documents on
-   * it. Blanked instead, so whatever it was doing stops, and its placeholder
-   * says it did not load.
-   */
   const fail = (path: string) => {
     const view = views.get(path)
     if (!view || view.status !== "loading") return
     if (loading === path) loading = null
+    view.pendingBlank = true
     view.iframe.setAttribute("src", "about:blank")
     view.title = ""
     setStatus(view, "failed")
@@ -214,6 +209,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     if (!view) return
     clearTimeout(view.timer)
     if (loading === path) loading = null
+    view.pendingBlank = true
     view.iframe.setAttribute("src", "about:blank")
     view.title = ""
     setStatus(view, "evicted")
@@ -284,6 +280,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
         timer: 0,
         startedAt: 0,
         before: null as Document | null,
+        pendingBlank: false,
         setCurrent(current: boolean) {
           if (current) element.setAttribute("data-current", "true")
           else element.removeAttribute("data-current")
@@ -293,10 +290,31 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
         },
       }
       view.setFile(page.file)
-      iframe.addEventListener("load", () => {
-        // The initial about:blank and an eviction's about:blank both fire
-        // `load` too; only the page this frame was asked for counts.
-        if (iframe.getAttribute("src") !== page.path) return
+      iframe.addEventListener("load", (event) => {
+        if (iframe.getAttribute("src") !== page.path) {
+          view.pendingBlank = false
+          return
+        }
+        // Reject queued `about:blank` loads (e.g. after `holdFresh` + reschedule)
+        // and any trusted load that is still `about:blank` or the prior document.
+        const win = iframe.contentWindow
+        if (win) {
+          try {
+            const isBlankOrPrior =
+              win.location.href === "about:blank" ||
+              (view.status === "loading" && view.before !== null && iframe.contentDocument === view.before)
+            if (isBlankOrPrior && (event.isTrusted || view.pendingBlank)) {
+              view.pendingBlank = false
+              return
+            }
+          } catch {
+            // Cross-origin frame: proceed on matching src attribute.
+          }
+        } else if (view.pendingBlank) {
+          view.pendingBlank = false
+          return
+        }
+        view.pendingBlank = false
         // A frame that reloads on its own (a full hot reload) is a new document
         // with none of the clean-up in it.
         if (view.status === "loaded") cleanFrameDocument(iframe, options.hideSelector)
@@ -333,36 +351,34 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
       if (view.iframe.contentDocument !== view.before) return
       clearTimeout(view.timer)
       loading = null
+      view.pendingBlank = true
       view.iframe.setAttribute("src", "about:blank")
       setStatus(view, "idle")
     },
 
-    /*
-     * A closed board's frames are still running apps behind
-     * `content-visibility: hidden`: each one keeps its timers and fetches, and
-     * re-runs every hot update the editor's own writes trigger. Kept for a
-     * while so a quick reopen is instant, then dropped. Back to "idle", not
-     * "evicted", so a reopen shows the same "Loading…" placeholders a first
-     * opening does.
-     *
-     * The queue stops at once, though: the load in flight finishes, and nothing
-     * new starts. Clearing it only when the grace ended let every `load` start
-     * the next frame, so a closed board booted more copies of the app for 30
-     * seconds and then blanked them all.
-     */
     release(ms) {
       clearTimeout(idleTimer)
       desired = []
-      idleTimer = setTimeout(() => {
+      idleTimer = after(ms, () => {
         loading = null
         for (const view of views.values()) {
-          if (view.status !== "loaded" && view.status !== "loading" && view.status !== "failed") continue
+          if (
+            view.status !== "loaded" &&
+            view.status !== "loading" &&
+            view.status !== "failed" &&
+            view.status !== "evicted"
+          ) {
+            continue
+          }
           clearTimeout(view.timer)
-          view.iframe.setAttribute("src", "about:blank")
+          if (view.status !== "evicted") {
+            view.pendingBlank = true
+            view.iframe.setAttribute("src", "about:blank")
+          }
           view.title = ""
           setStatus(view, "idle")
         }
-      }, ms) as unknown as number
+      }) as unknown as number
     },
 
     destroy() {

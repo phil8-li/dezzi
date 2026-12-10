@@ -6,7 +6,7 @@
  */
 
 import { COPY_REFUSED, copyText } from "../../core/clipboard"
-import { el } from "../../core/dom"
+import { after, el } from "../../core/dom"
 import { icon } from "../../core/icons"
 import { prefersReducedMotion } from "../../core/motion"
 import { tokens } from "../../core/tokens"
@@ -90,10 +90,11 @@ export const classesSection: InspectorSection = (context) => {
           onclick: (event: Event) => {
             const chip = (event.currentTarget as HTMLElement).closest(".de-class-chip")
             if (!(chip instanceof HTMLElement) || chip.offsetWidth === 0) return remove(name)
+            if (chip.classList.contains("de-chip--leaving")) return
             chip.style.maxWidth = `${chip.offsetWidth}px`
-            requestAnimationFrame(() => {
-              chip.classList.add("de-chip--leaving")
-              setTimeout(() => remove(name), CHIP_LEAVE_MS())
+            chip.classList.add("de-chip--leaving")
+            after(CHIP_LEAVE_MS(), () => {
+              if (selection.element.isConnected) remove(name)
             })
           },
         },

@@ -63,7 +63,7 @@
  * gesture stayed `dragging` and every later press was ignored.
  */
 
-import { clamp } from "../core/dom"
+import { clamp, listen } from "../core/dom"
 import { readInset } from "./insets"
 
 /**
@@ -433,6 +433,9 @@ export function installDrag(options: DragOptions): Drag {
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0) return
+    // One contact: reject a second pointer BEFORE touching `suppressClick`,
+    // or a multi-touch tap during an active drag clears the drag's click guard.
+    if (gesture.kind !== "idle") return
     /*
      * Cleared before the ground check, not after.
      *
@@ -443,8 +446,6 @@ export function installDrag(options: DragOptions): Drag {
      * no reason the user could see.
      */
     suppressClick = false
-    // One contact: see the header.
-    if (gesture.kind !== "idle") return
     if (options.grabbable && !options.grabbable(event)) return
     setGesture({
       kind: "pressed",
@@ -493,9 +494,10 @@ export function installDrag(options: DragOptions): Drag {
     // would swallow the next keyboard press of the disc.
     if (event.type !== "pointerup") suppressClick = false
     // Clamped again rather than trusted: every frame of the drag already
-    // settled, but the bounds can have moved under it.
+    // settled, but the bounds can have moved under it. Paint synchronously so
+    // the final resting position is never deferred past drag end.
     const landed = settle(shown() ?? pickUp(), bounds())
-    setPosition({ kind: "placed", box: landed }, false)
+    setPosition({ kind: "placed", box: landed }, true)
     options.landed?.(landed)
   }
 
@@ -509,10 +511,12 @@ export function installDrag(options: DragOptions): Drag {
   const onResize = () => place()
 
   const ends = ["pointerup", "pointercancel", "lostpointercapture"] as const
-  element.addEventListener("pointerdown", onPointerDown)
-  element.addEventListener("pointermove", onPointerMove)
-  for (const type of ends) element.addEventListener(type, endGesture)
-  window.addEventListener("resize", onResize)
+  const stops = [
+    listen(element, "pointerdown", onPointerDown as EventListener),
+    listen(element, "pointermove", onPointerMove as EventListener),
+    ...ends.map((type) => listen(element, type, endGesture as EventListener)),
+    listen(window, "resize", onResize),
+  ]
   /*
    * The first placement of a RESTING surface waits for the first layout.
    *
@@ -552,12 +556,14 @@ export function installDrag(options: DragOptions): Drag {
       return true
     },
     destroy() {
+      if (gesture.kind !== "idle") {
+        const pointer = gesture.pointer
+        setGesture({ kind: "idle" })
+        release(pointer)
+      }
       layout?.disconnect()
       layout = null
-      window.removeEventListener("resize", onResize)
-      element.removeEventListener("pointerdown", onPointerDown)
-      element.removeEventListener("pointermove", onPointerMove)
-      for (const type of ends) element.removeEventListener(type, endGesture)
+      for (const stop of stops) stop()
       if (frame) window.cancelAnimationFrame(frame)
     },
   }

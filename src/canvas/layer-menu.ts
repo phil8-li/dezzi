@@ -70,8 +70,6 @@ function hasAutoLayout(element: Element): boolean {
   return display === "flex" || display === "inline-flex" || display === "grid" || display === "inline-grid"
 }
 
-type MenuState = "closed" | "open" | "submenu"
-
 export function installLayerMenu(context: EditorContext): void {
   const resolver = getResolver(context.bridge)
   const submenu = el("div", {
@@ -101,53 +99,56 @@ export function installLayerMenu(context: EditorContext): void {
   const submenus: HTMLElement[] = [submenu, askMenu]
   context.slots.overlay.append(menu)
 
-  let state: MenuState = "closed"
+  type MenuState =
+    | { kind: "closed"; epoch: number }
+    | { kind: "open"; epoch: number }
+    | { kind: "submenu"; epoch: number; card: HTMLElement }
+
+  let menuState: MenuState = { kind: "closed", epoch: 0 }
   let returnFocus: HTMLElement | null = null
   let trigger: HTMLButtonElement | null = null
   let askTrigger: HTMLButtonElement | null = null
-  /** Which submenu card is showing, while the state is "submenu". */
-  let openSub: HTMLElement | null = null
   let stack: LayerElement[] = []
 
+  const openSubCard = (): HTMLElement | null => (menuState.kind === "submenu" ? menuState.card : null)
   const triggerOf = (card: HTMLElement | null) => (card === submenu ? trigger : card === askMenu ? askTrigger : null)
 
   /**
    * The one writer. The cards' `display` follows the state rather than being
    * read back as it, and each edge does its own housekeeping here.
    */
-  const setMenu = (next: MenuState, card: HTMLElement | null = null) => {
-    const previous = state
-    const previousCard = openSub
-    if (next === previous && (next !== "submenu" || card === previousCard)) return
-    state = next
-    if (next === "closed") {
-      /*
-       * Gone at the instant it is dismissed: this card is `pointer-events: auto`
-       * and on the Escape stack, so a card still in the document could take a
-       * click and absorb the next dismissal. The kit's 150ms fade plays on an
-       * inert copy instead (`playExit` in core/motion), taken before the
-       * submenu below empties so the copy fades what was on screen.
-       */
+  const setMenu = (nextKind: "closed" | "open" | "submenu", card: HTMLElement | null = null) => {
+    const previous = menuState
+    if (nextKind === previous.kind && (nextKind !== "submenu" || card === (previous.kind === "submenu" ? previous.card : null))) {
+      return
+    }
+    const epoch = previous.kind === "closed" && nextKind !== "closed" ? previous.epoch + 1 : previous.epoch
+    menuState =
+      nextKind === "submenu" && card
+        ? { kind: "submenu", epoch, card }
+        : nextKind === "open"
+          ? { kind: "open", epoch }
+          : { kind: "closed", epoch }
+
+    if (nextKind === "closed") {
       playExit(menu)
       menu.style.display = "none"
     }
-    if (previous === "submenu" && previousCard) {
-      previousCard.style.display = "none"
-      while (previousCard.firstChild) previousCard.removeChild(previousCard.firstChild)
-      triggerOf(previousCard)?.setAttribute("aria-expanded", "false")
-      openSub = null
+    if (previous.kind === "submenu") {
+      previous.card.style.display = "none"
+      while (previous.card.firstChild) previous.card.removeChild(previous.card.firstChild)
+      triggerOf(previous.card)?.setAttribute("aria-expanded", "false")
       context.setState({ hovered: null })
     }
-    if (next === "submenu" && card) {
+    if (nextKind === "submenu" && card) {
       card.style.display = "block"
       triggerOf(card)?.setAttribute("aria-expanded", "true")
-      openSub = card
     }
-    if (previous === "closed") menu.style.display = "block"
+    if (previous.kind === "closed" && nextKind !== "closed") menu.style.display = "block"
   }
 
   const closeSubmenu = () => {
-    if (state === "submenu") setMenu("open")
+    if (menuState.kind === "submenu") setMenu("open")
   }
 
   const clearItems = () => {
@@ -155,15 +156,12 @@ export function installLayerMenu(context: EditorContext): void {
   }
 
   const close = (restoreFocus = false) => {
-    if (state === "closed") return
+    if (menuState.kind === "closed") return
     setMenu("closed")
     clearItems()
     trigger = null
     askTrigger = null
     stack = []
-    // Row hover writes `hovered`, and the pointer can leave via the menu
-    // closing rather than via a `pointermove` over the canvas. Without this the
-    // preview outline sticks to the last row until the pointer moves again.
     context.setState({ hovered: null })
     if (restoreFocus && returnFocus?.isConnected) focusControl(returnFocus)
     returnFocus = null
@@ -171,6 +169,8 @@ export function installLayerMenu(context: EditorContext): void {
 
   const stackRow = (element: Element) => {
     const meta = resolver.meta(element)
+    const selectable = toSelectable(element)
+    const locked = Boolean(selectable && isLocked(selectable))
     const node = el(
       "button",
       {
@@ -178,35 +178,26 @@ export function installLayerMenu(context: EditorContext): void {
         type: "button",
         role: "menuitem",
         tabindex: "-1",
-        /*
-         * The row ellipsises inside a capped card, and this menu exists for
-         * exactly the case where the tails are the answer: you right-click an
-         * overlapping stack to tell `ProjectCardGridItem` from
-         * `ProjectCardGridItemMedia`, and both cut to the same visible string.
-         */
-        // The tag rides along as it does on a Layers row, so a row named by
-        // its text or id still says what element it is.
+        ...(locked ? { "aria-disabled": "true" } : {}),
         title: meta.name === meta.tag ? meta.name : `${meta.name} · ${meta.tag}`,
       },
       [meta.name]
     )
-    // Preview what the click will actually select, not the raw stack entry, so
-    // an SVG row outlines the `<svg>` the click will pick and not its `<rect>`.
-    node.addEventListener("pointerenter", () => {
-      context.setState({ hovered: toSelectable(element) })
-      focusControl(node)
-    })
-    node.addEventListener("click", () => {
-      const target = toSelectable(element)
-      close(true)
-      if (!target) return
-      // `selectMany` rather than `select`: the latter early-returns on an
-      // unchanged selection, and re-picking the same row must still take.
-      context.selectMany([target])
-      // Picking out of the stack is an explicit depth choice, so the scope
-      // follows it and the next plain click stays at that level.
-      setScope(resolver.layerParent(target))
-    })
+    if (!locked) {
+      node.addEventListener("pointerenter", () => {
+        context.setState({ hovered: selectable })
+        focusControl(node)
+      })
+      node.addEventListener("click", () => {
+        const target = toSelectable(element)
+        close(true)
+        if (!target || isLocked(target)) return
+        context.select(target)
+        // Picking out of the stack is an explicit depth choice, so the scope
+        // follows it and the next plain click stays at that level.
+        setScope(resolver.layerParent(target))
+      })
+    }
     return node
   }
 
@@ -228,7 +219,7 @@ export function installLayerMenu(context: EditorContext): void {
     }
     // Hovering a sibling closes the open submenu, as a native submenu does.
     node.addEventListener("pointerenter", () => {
-      if (node !== triggerOf(openSub)) closeSubmenu()
+      if (node !== triggerOf(openSubCard())) closeSubmenu()
       if (enabled) focusControl(node)
     })
     return node
@@ -270,7 +261,7 @@ export function installLayerMenu(context: EditorContext): void {
     const node = item(label, { enabled })
     node.classList.add("de-ctx-item--submenu")
     node.setAttribute("aria-haspopup", "menu")
-    node.setAttribute("aria-expanded", String(state === "submenu" && openSub === card))
+    node.setAttribute("aria-expanded", String(menuState.kind === "submenu" && menuState.card === card))
     node.append(
       el("span", { class: "de-ctx-chevron", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)])
     )
@@ -415,12 +406,12 @@ export function installLayerMenu(context: EditorContext): void {
       menu.insertBefore(askTrigger, submenu)
     }
 
-    // One repaint per build: the reply fills the memo, so the build it causes
-    // reads the lines and arms no new callback. The menu may have closed while
-    // the server answered.
+    // One repaint per build, gated on the open epoch so a stale reply from an
+    // earlier menu cannot rebuild a newly opened one.
+    const openedEpoch = menuState.epoch
     let repainted = false
     const onArrangeReady = () => {
-      if (state === "closed" || repainted) return
+      if (menuState.kind === "closed" || menuState.epoch !== openedEpoch || repainted) return
       repainted = true
       build()
     }
@@ -434,8 +425,8 @@ export function installLayerMenu(context: EditorContext): void {
 
   const openSubmenu = (card: HTMLElement, focusFirst: boolean) => {
     const opener = triggerOf(card)
-    if (state === "closed" || !opener || opener.getAttribute("aria-disabled") === "true") return
-    if (openSub !== card) {
+    if (menuState.kind === "closed" || !opener || opener.getAttribute("aria-disabled") === "true") return
+    if (openSubCard() !== card) {
       if (card === submenu) for (const element of stack) submenu.append(stackRow(element))
       else fillAsk()
       setMenu("submenu", card)
@@ -456,14 +447,9 @@ export function installLayerMenu(context: EditorContext): void {
 
   const onContextMenu = (event: MouseEvent) => {
     close()
-    // Its own window listener, so it needs its own mode gate: interactive mode
-    // is a promise that every gesture reaches the app, and a right-click that
-    // opened this menu instead would break it as surely as a left one.
     if (!selectionOwnsInput()) return
     const { tool } = context.getState()
     if (tool !== "move") return
-    // A selection handle is chrome, but it sits on the canvas and Figma opens
-    // the menu there too. The corners are where a right-click often lands.
     const onHandle = event.target instanceof Element && event.target.closest("[data-handle]") !== null
     if (isChrome(event.target) && !onHandle) return
     stack = resolver.hitStack(event.clientX, event.clientY).slice(0, MAX_ROWS)
@@ -473,42 +459,28 @@ export function installLayerMenu(context: EditorContext): void {
     event.stopPropagation()
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
-    /*
-     * Figma selects what you right-clicked, so the actions apply to the thing
-     * under the pointer. A press over anything already selected keeps the
-     * selection: a deep-selected child is not swapped for its parent, and a
-     * multi-selection survives. The target is what a plain click there would
-     * select, through the same scope rule.
-     */
     const hit = isCanvasElement(event.target) ? event.target : stack[stack.length - 1]
     const overSelection =
       onHandle ||
       context.getState().selection.some((entry) => entry.element === hit || entry.element.contains(hit))
     const target = overSelection ? null : resolver.resolve(hit, activeScope())
     const selecting = Boolean(target && !isLocked(target))
-    if (target && selecting) context.selectMany([target])
+    if (target && selecting) context.select(target)
 
     setMenu("open")
+    const openedEpoch = menuState.epoch
     build()
-    // The inspector registers the layout commands for the selection it renders,
-    // on a microtask queued by the select above. Asked again once it has run,
-    // so a fresh selection does not open with auto layout greyed out.
-    if (selecting) queueMicrotask(() => state !== "closed" && build())
-    // Measured after mount: the item count decides the height, and a menu that
-    // opens past the viewport edge is a menu with unreachable entries.
+    if (selecting) {
+      queueMicrotask(() => {
+        if (menuState.kind !== "closed" && menuState.epoch === openedEpoch) build()
+      })
+    }
     menu.style.left = "0px"
     menu.style.top = "0px"
     const rect = menu.getBoundingClientRect()
     const limits = bounds()
     menu.style.left = `${place(event.clientX, rect.width, limits.left, limits.right)}px`
     menu.style.top = `${place(event.clientY, rect.height, limits.top, limits.bottom)}px`
-    /*
-     * No entrance animation, unlike the chrome's other popovers. An entrance
-     * answers "where did this come from", and a card that opens AT THE POINTER
-     * is already where you clicked, so all it would add is 180ms in front of
-     * the most frequently opened surface in the product. Cards anchored to a
-     * control elsewhere keep theirs (`arriveFrom` in `core/motion.ts`).
-     */
     focusRow(menuItems(), 0)
   }
 
@@ -519,7 +491,11 @@ export function installLayerMenu(context: EditorContext): void {
     )
 
   const submenuRows = (card: HTMLElement | null): HTMLButtonElement[] =>
-    card ? Array.from(card.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) : []
+    card
+      ? Array.from(card.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).filter(
+          (node) => node.getAttribute("aria-disabled") !== "true"
+        )
+      : []
 
   const focusRow = (rows: HTMLButtonElement[], index: number) => {
     if (!rows.length) return
@@ -533,24 +509,27 @@ export function installLayerMenu(context: EditorContext): void {
     window.addEventListener(
       "pointerdown",
       (event) => {
-        if (state !== "closed" && !menu.contains(event.target as Node)) close()
+        if (menuState.kind !== "closed" && !menu.contains(event.target as Node)) close()
       },
       true
     )
     window.addEventListener(
       "keydown",
       (event) => {
-        if (state === "closed") return
-        const inSubmenu = Boolean(openSub?.contains(document.activeElement))
-        const rows = inSubmenu ? submenuRows(openSub) : menuItems()
-        const index = rows.indexOf(document.activeElement as HTMLButtonElement)
-        if (event.key === "Escape" && !inSubmenu) close(true)
-        else if ((event.key === "Escape" || event.key === "ArrowLeft") && inSubmenu) {
-          const opener = triggerOf(openSub)
+        if (menuState.kind === "closed") return
+        const sub = openSubCard()
+        // Route Escape/ArrowLeft/ArrowDown/ArrowUp via the explicit submenu state
+        // even when hover opened the submenu while focus remained on its trigger.
+        const rows = sub ? submenuRows(sub) : menuItems()
+        const active = document.activeElement as HTMLButtonElement | null
+        const index = active ? rows.indexOf(active) : -1
+        if (event.key === "Escape" && !sub) close(true)
+        else if ((event.key === "Escape" || event.key === "ArrowLeft") && sub) {
+          const opener = triggerOf(sub)
           closeSubmenu()
           focusControl(opener)
-        } else if (event.key === "ArrowDown") focusRow(rows, index + 1)
-        else if (event.key === "ArrowUp") focusRow(rows, index < 0 ? -1 : index - 1)
+        } else if (event.key === "ArrowDown") focusRow(rows, index < 0 ? 0 : index + 1)
+        else if (event.key === "ArrowUp") focusRow(rows, index < 0 ? rows.length - 1 : index - 1)
         else if (event.key === "Home") focusRow(rows, 0)
         else if (event.key === "End") focusRow(rows, rows.length - 1)
         else if (event.key === "ArrowRight" && document.activeElement === trigger) openSubmenu(submenu, true)

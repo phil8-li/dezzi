@@ -40,7 +40,7 @@
  * drawn over an app somebody is still trying to use.
  */
 
-import { el, isChrome } from "../core/dom"
+import { after, el, isChrome } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 import { editorMarksShown, editorStandDownChanged } from "../core/store"
 import type { EditorContext } from "../core/context"
@@ -284,12 +284,12 @@ export function installLintMarkers(context: EditorContext): void {
    */
   const placement = (mark: Mark): Placement | null => {
     if (!mark.element.isConnected) {
-      // The page replaced it (a hot reload, a re-render): re-read the page so
-      // the element that took its place gets the badge.
       scheduleRefresh()
       return null
     }
+    if (getComputedStyle(mark.element).display === "none") return null
     const rect = mark.element.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) return null
     if (rect.left < -BLEED || rect.top < -BLEED) return null
     if (rect.left > window.innerWidth + BLEED || rect.top > window.innerHeight + BLEED) return null
     return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
@@ -318,6 +318,13 @@ export function installLintMarkers(context: EditorContext): void {
   let geometry: Array<Placement | null> = []
 
   const paint = (): boolean => {
+    if (!layer.isConnected) {
+      if (!destroyed) {
+        destroyed = true
+        teardown()
+      }
+      return false
+    }
     const points = shown() ? marks.map(placement) : []
     const same = (a: Placement | null, b: Placement | null) =>
       a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height)
@@ -468,12 +475,17 @@ export function installLintMarkers(context: EditorContext): void {
    * find that out cost a frame callback and a compositor commit each time.
    */
   function poll(): void {
-    idleTimer = setTimeout(() => {
+    idleTimer = after(IDLE_POLL_MS, () => {
       idleTimer = 0
       if (destroyed) return
+      if (!layer.isConnected) {
+        destroyed = true
+        teardown()
+        return
+      }
       if (paint()) wake()
       else if (tracking()) poll()
-    }, IDLE_POLL_MS) as unknown as number
+    }) as unknown as number
   }
 
   /* ---------- wiring ---------- */
@@ -535,23 +547,20 @@ export function installLintMarkers(context: EditorContext): void {
     }
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
-  window.addEventListener("popstate", scheduleRefresh)
-  window.addEventListener("hashchange", scheduleRefresh)
-
-  window.addEventListener(HOVER_EVENT, onPanelHover)
-  // Capture, because `scroll` does not bubble: a finding inside a scrolling
-  // panel would otherwise only be repositioned when the window itself moved.
-  window.addEventListener("scroll", wake, { capture: true, passive: true })
-  window.addEventListener("resize", wake)
+  const plainWin: Array<[string, EventListener, boolean | AddEventListenerOptions]> = [
+    ["popstate", scheduleRefresh, false],
+    ["hashchange", scheduleRefresh, false],
+    [HOVER_EVENT, onPanelHover, false],
+    ["scroll", wake, { capture: true, passive: true }],
+    ["resize", wake, false],
+  ]
+  for (const [t, fn, opt] of plainWin) window.addEventListener(t, fn, opt)
   withDezziListeners(() => {
     window.addEventListener("pointerdown", wake, { capture: true, passive: true })
     window.addEventListener("keydown", wake, { capture: true, passive: true })
   })
 
   const stopLint = subscribeToLint(onLintChange)
-  // Every input of the stand-down gate, `canvasView` included: badges hidden
-  // for the board used to stay hidden after it closed, until something scrolled.
-  // Painted in this task, not the next frame: see the note pins' twin of this.
   const unsubscribe = context.subscribe((next, previous) => {
     if (editorStandDownChanged(next, previous)) queueMicrotask(paintNow)
   })
@@ -560,17 +569,16 @@ export function installLintMarkers(context: EditorContext): void {
     unsubscribe()
     stopLint()
     observer.disconnect()
-    window.removeEventListener("popstate", scheduleRefresh)
-    window.removeEventListener("hashchange", scheduleRefresh)
-    if (refreshTimer) clearTimeout(refreshTimer)
-    window.removeEventListener(HOVER_EVENT, onPanelHover)
-    window.removeEventListener("scroll", wake, true)
-    window.removeEventListener("resize", wake)
+    for (const [t, fn, opt] of plainWin) window.removeEventListener(t, fn, typeof opt === "boolean" ? opt : true)
     window.removeEventListener("pointerdown", wake, true)
     window.removeEventListener("keydown", wake, true)
+    if (refreshTimer) clearTimeout(refreshTimer)
+    if (frame) {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
     if (idleTimer) clearTimeout(idleTimer)
-    // A layer torn down mid-hover would otherwise leave the panel lighting a
-    // row whose badge no longer exists to un-light it.
+    drawn.length = 0
     reportMarkerHover(null)
   }
 

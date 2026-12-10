@@ -227,7 +227,7 @@ export function agentOptionValue(agentId: string, option: AgentConfigOption): st
 }
 
 /** Active ACP config overrides to send for `agentId`, filtered to valid advertised options. */
-export function agentConfigValues(agentId: string): Record<string, string | boolean> {
+function agentConfigValues(agentId: string): Record<string, string | boolean> {
   const list = agentOptions(agentId)
   const stored = annotationSettings().agentConfig[agentId]
   if (!list.length || !stored) return {}
@@ -481,6 +481,9 @@ export function requestSend(options: { apiBase: string; toast: Toast; fromCompos
   const sending = sendNow(options)
   if (sending) return sending
   if (send.kind === "sending") return null
+  if (sendReachable()) {
+    toldNoAgent = false
+  }
   if (!sendReachable()) {
     if (options.fromComposer && toldNoAgent) return null
     if (options.fromComposer) toldNoAgent = true
@@ -626,143 +629,130 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   const token = tokens
   moveSend({ kind: "sending", token, itemIds })
 
-  const request: AgentRequest = {
-    // The outbox IS the request; this line is the subject, not the ask.
-    prompt: `${outboxSummary(items)} from Dezzi`,
-    brief,
-    origin: "prompts",
-    files: filesInOutbox(items),
-    selection: null,
-    ancestry: [],
-    url: window.location.href,
-    app: appDisplayName(),
-  }
   const superseded = (): boolean => {
     const now = sendState()
     return now.kind !== "sending" || now.token !== token
   }
 
-  const agentId = targetAgent(target)
-  if (agentId) {
-    /*
-     * Dezzi starts the agent. No clipboard: the agent reads the brief
-     * from the request, and there is no chat to paste into. The server's own
-     * sentence is the receipt, whatever it is.
-     */
-    const project = agentProject(agentId)
-    const agentConfig = agentConfigValues(agentId)
-    const response = await requestAgent(apiBase, {
-      ...request,
-      via: "run",
-      agentId,
-      policy: agentPolicy(),
-      session: mode,
-      ...(project && project !== "current" ? { project } : {}),
-      ...(Object.keys(agentConfig).length ? { agentConfig } : {}),
-    })
-    const started = response.ok && response.outcome === "started"
-    const changeId = started ? (response.changeId ?? null) : null
-    const result: HandoverResult = {
-      sent: true,
-      ok: started,
-      outcome: started ? "started" : null,
-      changeId,
-      itemIds,
-      stale: false,
+  // Transition the send FSM before firing any toast so a throwing toast UI can
+  // never wedge `send` in `"sending"`, trigger a second toast, or clobber the result.
+  let notice: [ToastMessage] | [ToastMessage, "info" | "error"] | null = null
+  let finalResult: HandoverResult
+  try {
+    const request: AgentRequest = {
+      // The outbox IS the request; this line is the subject, not the ask.
+      prompt: `${outboxSummary(items)} from Dezzi`,
+      brief,
+      origin: "prompts",
+      files: filesInOutbox(items),
+      selection: null,
+      ancestry: [],
+      url: window.location.href,
+      app: appDisplayName(),
     }
-    if (superseded()) return { ...result, stale: true }
-    if (!started) {
-      // An answer that is ok but not a start came from a server that does
-      // not know `via: "run"`: it queued the brief, and no agent was started.
-      const reason = response.ok
-        ? "This editor can’t start an agent yet. The brief is saved to the handoff file. Update Dezzi, then send again."
-        : response.message
-      toast(reason, "error")
+
+    const agentId = targetAgent(target)
+    if (agentId) {
+      const project = agentProject(agentId)
+      const agentConfig = agentConfigValues(agentId)
+      const response = await requestAgent(apiBase, {
+        ...request,
+        via: "run",
+        agentId,
+        policy: agentPolicy(),
+        session: mode,
+        ...(project && project !== "current" ? { project } : {}),
+        ...(Object.keys(agentConfig).length ? { agentConfig } : {}),
+      })
+      const started = response.ok && response.outcome === "started"
+      const changeId = started ? (response.changeId ?? null) : null
+      const result: HandoverResult = {
+        sent: true,
+        ok: started,
+        outcome: started ? "started" : null,
+        changeId,
+        itemIds,
+        stale: false,
+      }
+      if (superseded()) return { ...result, stale: true }
+      if (!started) {
+        const reason = response.ok
+          ? "This editor can’t start an agent yet. The brief is saved to the handoff file. Update Dezzi, then send again."
+          : response.message
+        moveSend({ kind: "failed", reason })
+        notice = [reason, "error"]
+        finalResult = result
+      } else {
+        const at = new Date().toISOString()
+        if (changeId && response.runId) {
+          seedRun(changeId, { id: response.runId, agentId, agentName: agentName(agentId) ?? "Your agent" })
+        }
+        stampSent(words, numbers, page, at, changeId)
+        moveSend({ kind: "sent", at, outcome: "started", changeId })
+        notice = [response.message]
+        finalResult = result
+      }
+    } else if (throughChat) {
+      const record = await recordChatSend(apiBase, request)
+      if (superseded()) return { ...nothing, sent: false, stale: true }
+      const sent = await sendToChat(chatPrompt(brief, record.resolveNote), mode)
+      const changeId = sent.ok ? record.changeId : null
+      const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId, itemIds, stale: false }
+      if (superseded()) return { ...result, stale: true }
+      if (!sent.ok) {
+        const reason = chatRefusal(sent, mode)
+        moveSend({ kind: "failed", reason })
+        notice = [reason, "error"]
+        finalResult = result
+      } else {
+        const at = new Date().toISOString()
+        stampSent(words, numbers, page, at, changeId)
+        moveSend({ kind: "sent", at, outcome: "delivered", changeId })
+        notice = [chatReceipt(mode, sent.target)]
+        finalResult = result
+      }
+    } else {
+      const newSession = mode === "new"
+      const unposted = target === "panel" && inAgentPanel()
+      const copy = copyText(unposted ? chatPrompt(brief) : newSession ? sessionPrompt(brief) : brief)
+
+      const response = await requestAgent(apiBase, newSession ? { ...request, sessionPrompt: sessionPrompt(brief) } : request)
+      const copied = await copy
+      const outcome = response.ok ? (response.outcome ?? "queued") : null
+      const changeId = response.changeId ?? null
+      const result: HandoverResult = { sent: true, ok: response.ok, outcome, changeId, itemIds, stale: false }
+      if (superseded()) return { ...result, stale: true }
+
+      const message =
+        unposted && outcome === "queued"
+          ? unpostedReceipt(copied)
+          : copied
+            ? `${response.message.replace(/\.?\s*$/, ".")} Also copied to the clipboard.`
+            : response.message
+      if (!outcome) {
+        moveSend({ kind: "failed", reason: response.message })
+        notice = [message, "error"]
+        finalResult = result
+      } else {
+        const at = new Date().toISOString()
+        if (outcome !== "undelivered") stampSent(words, numbers, page, at, changeId)
+        moveSend({ kind: "sent", at, outcome, changeId })
+        notice = [message, "info"]
+        finalResult = result
+      }
+    }
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? error.message : "Could not send notes to the agent."
+    const stale = superseded()
+    if (!stale) {
       moveSend({ kind: "failed", reason })
-      return result
+      notice = [reason, "error"]
     }
-    toast(response.message)
-    const at = new Date().toISOString()
-    if (changeId && response.runId) {
-      seedRun(changeId, { id: response.runId, agentId, agentName: agentName(agentId) ?? "Your agent" })
-    }
-    stampSent(words, numbers, page, at, changeId)
-    moveSend({ kind: "sent", at, outcome: "started", changeId })
-    return result
+    finalResult = { sent: false, ok: false, outcome: null, changeId: null, itemIds, stale }
   }
-
-  if (throughChat) {
-    /*
-     * The record first, because it names the change the chat message has to
-     * carry for the loop to close. It is a loopback call and gets 1.5 s; past
-     * that, or from a server too old to register one, the message goes
-     * without an id and the rows say Sent and nothing more.
-     */
-    const record = await recordChatSend(apiBase, request)
-    if (superseded()) return { ...nothing, sent: false, stale: true }
-    const sent = await sendToChat(chatPrompt(brief, record.resolveNote), mode)
-    const changeId = sent.ok ? record.changeId : null
-    const result: HandoverResult = { sent: true, ok: sent.ok, outcome: sent.ok ? "delivered" : null, changeId, itemIds, stale: false }
-    if (superseded()) return { ...result, stale: true }
-    if (!sent.ok) {
-      const reason = chatRefusal(sent, mode)
-      toast(reason, "error")
-      moveSend({ kind: "failed", reason })
-      return result
-    }
-    toast(chatReceipt(mode, sent.target))
-    const at = new Date().toISOString()
-    stampSent(words, numbers, page, at, changeId)
-    moveSend({ kind: "sent", at, outcome: "delivered", changeId })
-    return result
+  if (notice) {
+    if (notice.length === 2) toast(notice[0], notice[1])
+    else toast(notice[0])
   }
-
-  /*
-   * A send to the queue also puts the prompt on the clipboard, so the designer
-   * can paste it into a chat in any agent when the queue has nobody reading it.
-   * The copy runs HERE, before the first await, because both clipboard routes
-   * need the click's transient activation.
-   *
-   * A new session opens with the session prompt, so that is what is copied
-   * and what the waiting agent forwards. A send for the same chat carries
-   * no session prompt at all: that absence is how the queue says "do it here".
-   *
-   * In an agent's panel that cannot post, the paste goes into the chat beside
-   * it, so what is copied is what the panel would have posted there.
-   */
-  const newSession = mode === "new"
-  const unposted = target === "panel" && inAgentPanel()
-  const copy = copyText(unposted ? chatPrompt(brief) : newSession ? sessionPrompt(brief) : brief)
-
-  const response = await requestAgent(apiBase, newSession ? { ...request, sessionPrompt: sessionPrompt(brief) } : request)
-  const copied = await copy
-  const outcome = response.ok ? (response.outcome ?? "queued") : null
-  const changeId = response.changeId ?? null
-  const result: HandoverResult = { sent: true, ok: response.ok, outcome, changeId, itemIds, stale: false }
-  if (superseded()) return { ...result, stale: true }
-
-  // The server's own words, whatever they are. A manufactured "Sent!" over a
-  // route that answered with a refusal is the one thing this must never do.
-  // The clipboard line is ours, and is only said when the copy landed.
-  //
-  // One outcome is said in the panel's words: queued, with the chat beside
-  // the canvas and nobody waiting on the queue. See `unpostedReceipt`.
-  toast(
-    unposted && outcome === "queued"
-      ? unpostedReceipt(copied)
-      : copied
-        ? `${response.message.replace(/\.?\s*$/, ".")} Also copied to the clipboard.`
-        : response.message,
-    response.ok ? "info" : "error"
-  )
-  if (!outcome) {
-    moveSend({ kind: "failed", reason: response.message })
-    return result
-  }
-  const at = new Date().toISOString()
-  // Undelivered reached nobody: nothing is stamped "sent" and nothing is
-  // cleared, so the list is still there to send once an agent attaches.
-  if (outcome !== "undelivered") stampSent(words, numbers, page, at, changeId)
-  moveSend({ kind: "sent", at, outcome, changeId })
-  return result
+  return finalResult
 }

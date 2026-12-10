@@ -89,7 +89,7 @@
  */
 
 import { TOAST_FALLBACK_ATTR, TOAST_FALLBACK_CARD_ATTR, toasterCss } from "./css/toast"
-import { CHROME_ATTR } from "./dom"
+import { after, CHROME_ATTR } from "./dom"
 import { withDezziListeners } from "./focus"
 import { mountChrome } from "./top-layer"
 
@@ -255,6 +255,8 @@ type Toaster =
       queue: Toast[]
       /** The React half, once loaded and rendered. Its Toaster may still be subscribing. */
       rendered: { view: View; unmount: () => void } | null
+      /** Pending retry timer, cancelled on destroy or transition out of `loading`. */
+      retryTimer: ReturnType<typeof setTimeout> | null
     }
   | { phase: "ready"; mount: Mount; view: View; unmount: () => void }
   | { phase: "failed"; mount: Mount; attempts: number; error: unknown; list: HTMLElement }
@@ -346,7 +348,10 @@ function transition(event: ToasterEvent): void {
     if (current.phase === "idle") return
     toaster = { phase: "idle" }
     if (current.phase === "ready") current.unmount()
-    if (current.phase === "loading") current.rendered?.unmount()
+    if (current.phase === "loading") {
+      if (current.retryTimer !== null) clearTimeout(current.retryTimer)
+      current.rendered?.unmount()
+    }
     current.mount.host.remove()
     return
   }
@@ -354,7 +359,14 @@ function transition(event: ToasterEvent): void {
   if (event.type === "install") {
     if (current.phase !== "idle") return
     installs += 1
-    toaster = { phase: "loading", mount: createMount(installs), attempts: 0, queue: [], rendered: null }
+    toaster = {
+      phase: "loading",
+      mount: createMount(installs),
+      attempts: 0,
+      queue: [],
+      rendered: null,
+      retryTimer: null,
+    }
     startImport(installs, 0)
     return
   }
@@ -364,20 +376,33 @@ function transition(event: ToasterEvent): void {
   if (current.phase !== "loading" || current.mount.generation !== event.generation) return
   const { generation } = current.mount
 
+  const failLoading = (error: unknown): void => {
+    if (toaster.phase !== "loading" || toaster.mount.generation !== generation) return
+    if (toaster.retryTimer !== null) clearTimeout(toaster.retryTimer)
+    const list = createFallbackList(toaster.mount)
+    const queued = toaster.queue
+    toaster = { phase: "failed", mount: toaster.mount, attempts: toaster.attempts + 1, error, list }
+    for (const toast of queued) showFallback(list, toast)
+  }
+
   switch (event.type) {
     case "imported": {
       if (current.rendered) return
-      // In the state before `mountToaster` runs, so a ReadyGate that fired
-      // synchronously would still find it; `unmount` is filled in after.
       const rendered = { view: event.view, unmount: () => {} }
       toaster = { ...current, rendered }
-      rendered.unmount = event.view.mountToaster(current.mount.mountPoint, () =>
-        transition({ type: "subscribed", generation })
-      )
+      try {
+        rendered.unmount = event.view.mountToaster(current.mount.mountPoint, () =>
+          transition({ type: "subscribed", generation })
+        )
+      } catch (error) {
+        console.warn("[dezzi] toaster mount failed", error)
+        failLoading(error)
+      }
       return
     }
     case "subscribed": {
       if (!current.rendered) return
+      if (current.retryTimer !== null) clearTimeout(current.retryTimer)
       const { view, unmount } = current.rendered
       toaster = { phase: "ready", mount: current.mount, view, unmount }
       for (const toast of current.queue) emit(view.sonner, toast)
@@ -386,17 +411,19 @@ function transition(event: ToasterEvent): void {
     case "importFailed": {
       const attempts = current.attempts + 1
       console.warn(`[dezzi] toaster failed to load (attempt ${attempts})`, event.error)
+      if (current.retryTimer !== null) clearTimeout(current.retryTimer)
       const delay = RETRY_DELAY_MS[attempts - 1]
       if (delay !== undefined) {
-        toaster = { ...current, attempts }
-        window.setTimeout(() => {
-          if (toaster.phase === "loading" && toaster.mount.generation === generation) startImport(generation, attempts)
-        }, delay)
+        const retryTimer = after(delay, () => {
+          if (toaster.phase === "loading" && toaster.mount.generation === generation) {
+            toaster = { ...toaster, retryTimer: null }
+            startImport(generation, attempts)
+          }
+        })
+        toaster = { ...current, attempts, retryTimer }
         return
       }
-      const list = createFallbackList(current.mount)
-      toaster = { phase: "failed", mount: current.mount, attempts, error: event.error, list }
-      for (const toast of current.queue) showFallback(list, toast)
+      failLoading(event.error)
       return
     }
   }
@@ -540,34 +567,57 @@ export function installToaster(): () => void {
  */
 const PREPARE_PAUSE_MS = 300
 
-export function prepareToasterOnFirstInput(): void {
+export function prepareToasterOnFirstInput(): () => void {
   const first = ["pointerdown", "keydown"] as const
   const activity = ["pointerdown", "pointermove", "keydown", "wheel"] as const
   const options = { capture: true, passive: true }
-  let pause = 0
-  const run = () => {
+  let pause: ReturnType<typeof setTimeout> | null = null
+  let idleHandle: number | null = null
+  let done = false
+
+  const clearScheduled = () => {
+    if (pause !== null) clearTimeout(pause)
+    pause = null
+    if (idleHandle !== null) window.cancelIdleCallback?.(idleHandle)
+    idleHandle = null
+  }
+  const cleanup = () => {
+    done = true
+    clearScheduled()
+    for (const type of first) window.removeEventListener(type, start, true)
     for (const type of activity) window.removeEventListener(type, rearm, true)
-    installToaster()
+  }
+  const run = () => {
+    if (done) return
+    cleanup()
+    if (toaster.phase === "idle") installToaster()
   }
   const idle = () => {
-    // Safari has no idle callback; the pause is the promise there.
-    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1000 })
+    pause = null
+    if (done || toaster.phase !== "idle") return cleanup()
+    if (window.requestIdleCallback) idleHandle = window.requestIdleCallback(run, { timeout: 1000 })
     else run()
   }
   const rearm = () => {
-    window.clearTimeout(pause)
-    pause = window.setTimeout(idle, PREPARE_PAUSE_MS)
+    if (done || toaster.phase !== "idle") return cleanup()
+    clearScheduled()
+    pause = after(PREPARE_PAUSE_MS, idle)
   }
   const start = () => {
+    if (done) return
     for (const type of first) window.removeEventListener(type, start, true)
+    if (toaster.phase !== "idle") return cleanup()
     withDezziListeners(() => {
       for (const type of activity) window.addEventListener(type, rearm, options)
     })
     rearm()
   }
-  withDezziListeners(() => {
-    for (const type of first) window.addEventListener(type, start, options)
-  })
+  if (toaster.phase === "idle") {
+    withDezziListeners(() => {
+      for (const type of first) window.addEventListener(type, start, options)
+    })
+  }
+  return cleanup
 }
 
 function destroy(): void {
@@ -671,7 +721,10 @@ export function mirrorVendorToasts(root: ShadowRoot): () => void {
 
   const read = (): void => {
     const node = root.querySelector(VENDOR_TOAST)
-    if (!node) return
+    if (!node) {
+      lastVisible = false
+      return
+    }
     const text = (node.textContent ?? "").trim()
     const visible = node.classList.contains(VENDOR_VISIBLE)
     if (visible && text && (text !== lastText || !lastVisible)) {

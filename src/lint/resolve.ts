@@ -67,6 +67,13 @@ const STRUCTURAL_PSEUDOS: ReadonlySet<string> = new Set([
  * Depth is tracked across both bracket kinds and quotes are honoured, which is
  * the scan every function below needs, so it is written once here.
  */
+/** Length of a CSS backslash escape sequence starting at `text[index] === "\\"`. */
+function escapeSpan(text: string, index: number): number {
+  const hex = /^\\([0-9a-f]{1,6})[ \t\r\n\f]?/i.exec(text.slice(index))
+  if (hex) return hex[0].length
+  return index + 1 < text.length ? 2 : 1
+}
+
 function splitSelectorList(selector: string): string[] {
   const parts: string[] = []
   let depth = 0
@@ -77,6 +84,10 @@ function splitSelectorList(selector: string): string[] {
     if (quote) {
       if (char === "\\") index += 1
       else if (char === quote) quote = ""
+      continue
+    }
+    if (char === "\\") {
+      index += escapeSpan(selector, index) - 1
       continue
     }
     if (char === '"' || char === "'") {
@@ -94,16 +105,6 @@ function splitSelectorList(selector: string): string[] {
   return parts.map((part) => part.trim()).filter((part) => part.length > 0)
 }
 
-/**
- * One complex selector, taken apart into its compounds and the combinators
- * between them.
- *
- * Splitting into compounds first is what lets a gutted compound be REPLACED
- * rather than deleted. `.card > :hover` with the pseudo simply removed is
- * `.card > `, a dangling combinator that does not parse; with the compound
- * replaced by `*` it is `.card > *`, which is the true statement — the rule
- * styles a child of `.card`, and nothing survives to say which child.
- */
 function splitCompounds(part: string): { compounds: string[]; combinators: string[] } {
   const compounds: string[] = []
   const combinators: string[] = []
@@ -122,6 +123,20 @@ function splitCompounds(part: string): { compounds: string[]; combinators: strin
       } else if (char === quote) quote = ""
       continue
     }
+    if (char === "\\") {
+      if (pending) {
+        if (current.length > 0) {
+          compounds.push(current)
+          combinators.push(pending)
+          current = ""
+        }
+        pending = ""
+      }
+      const len = escapeSpan(part, index)
+      current += part.slice(index, index + len)
+      index += len - 1
+      continue
+    }
     if (char === '"' || char === "'") {
       quote = char
       current += char
@@ -130,10 +145,6 @@ function splitCompounds(part: string): { compounds: string[]; combinators: strin
     if (char === "(" || char === "[") depth += 1
     if (char === ")" || char === "]") depth = Math.max(0, depth - 1)
     if (depth === 0 && (char === " " || char === "\t" || char === "\n")) {
-      // Whitespace is the descendant combinator only when it is not merely the
-      // air around an explicit one: `.a > .b` must yield ONE combinator, not
-      // three. So it is remembered and committed only if no explicit
-      // combinator and no further compound overrides it first.
       if (current.length > 0 && !pending) pending = " "
       continue
     }
@@ -166,6 +177,10 @@ function closingIndex(text: string, from: number, open: string, close: string): 
       else if (char === quote) quote = ""
       continue
     }
+    if (char === "\\") {
+      index += escapeSpan(text, index) - 1
+      continue
+    }
     if (char === '"' || char === "'") {
       quote = char
       continue
@@ -179,30 +194,20 @@ function closingIndex(text: string, from: number, open: string, close: string): 
   return text.length - 1
 }
 
-/**
- * One compound with its state pseudos and its framework scoping attributes
- * removed, and a note of whether either was there.
- *
- * The scoping attributes are the half that is easy to forget and fatal to leave
- * in. A component framework with emulated style encapsulation rewrites every
- * rule it compiles to carry a per-build attribute — `[_ngcontent-abc-c31]` and
- * its relatives — and the compiler invents that attribute at build time. The
- * browser will happily match it, right up until the next build renames it, so a
- * marker layer keyed on a build id is a marker layer that works this afternoon.
- * Dropping it widens the selector back to what the author wrote, which is what
- * the finding is about.
- *
- * Recognised by the leading underscore rather than by name, which is HARD RULE
- * 1's reasoning one level out: a generated attribute is a SHAPE, and every
- * framework that generates one has landed on the same shape to keep it out of
- * the author's namespace.
- */
-function stripCompound(compound: string): { text: string; dropped: boolean } {
+function stripCompound(compound: string, keepStructural = true): { text: string; dropped: boolean } {
   let out = ""
   let dropped = false
   let index = 0
   while (index < compound.length) {
     const char = compound[index]
+
+    // Preserve CSS backslash escapes (e.g. Tailwind's `.hover\:bg-red-500`) verbatim.
+    if (char === "\\") {
+      const len = escapeSpan(compound, index)
+      out += compound.slice(index, index + len)
+      index += len
+      continue
+    }
 
     if (char === "[") {
       const end = closingIndex(compound, index, "[", "]")
@@ -227,10 +232,7 @@ function stripCompound(compound: string): { text: string; dropped: boolean } {
         argument = compound.slice(cursor, end + 1)
         cursor = end + 1
       }
-      // A pseudo-ELEMENT never survives: there is no node in the tree to mark,
-      // and the element that owns it is already what the rest of the compound
-      // names. A pseudo-class survives only if it says which element.
-      if (!isElement && STRUCTURAL_PSEUDOS.has(name.toLowerCase())) out += `:${name}${argument}`
+      if (keepStructural && !isElement && STRUCTURAL_PSEUDOS.has(name.toLowerCase())) out += `:${name}${argument}`
       else dropped = true
       index = cursor
       continue
@@ -261,15 +263,9 @@ function cleanPart(
   let out = ""
   let dropped = false
   for (let index = 0; index < compounds.length; index += 1) {
-    const stripped = stripCompound(compounds[index])
-    // The second pass throws the structural pseudos away too. Anything left
-    // after `:` on a compound goes, which is blunt on purpose — this only runs
-    // when the careful version failed to parse, and the alternative is nothing.
-    const text = keepStructural ? stripped.text : stripped.text.replace(/:.*$/, "")
-    if (stripped.dropped || text !== stripped.text) dropped = true
-    // An emptied compound becomes the universal selector rather than vanishing:
-    // see `splitCompounds` for why deleting it is what breaks the combinator.
-    const compound = text.trim().length > 0 ? text.trim() : "*"
+    const stripped = stripCompound(compounds[index], keepStructural)
+    if (stripped.dropped) dropped = true
+    const compound = stripped.text.trim().length > 0 ? stripped.text.trim() : "*"
     if (index > 0) {
       const combinator = combinators[index - 1]
       out += combinator === " " ? " " : ` ${combinator} `

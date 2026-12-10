@@ -20,6 +20,7 @@
  */
 
 import { accentOnPaper, tokens as t, nest } from "../tokens"
+import { FOCUS_SHADOW as FOCUS_RING } from "./panels"
 
 /**
  * The pin, in px, and the disc that stands for it in a panel row.
@@ -128,8 +129,6 @@ const ACTIVE_SCALE = 1.12
  */
 const GUTTER = t.space.md
 const SECTION_GAP = t.space.lg
-/** Hairline to section title: the header's own 10 plus the section's 6. */
-const SECTION_LEAD = t.space.lg
 
 /**
  * The floor for anything you have to hit.
@@ -154,7 +153,7 @@ const KNOB = 12
  * takes the accent and a 3px halo of the accent at 30% (`accentHalo`) sits
  * outside it.
  */
-const FOCUS_RING = `0 0 0 1px ${t.color.accent}, 0 0 0 4px ${t.color.accentHalo}`
+/* Focus ring comes from `panels.ts` (`FOCUS_SHADOW`), shared across chrome sheets. */
 
 /**
  * The overlay's rung, and the composer's own rung above `.de-root`.
@@ -605,12 +604,12 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 /*
  * THE TAB'S RHYTHM: closer to your own content than to the section above.
  *
- *   hairline → ${SECTION_LEAD}px → title → ${t.space.sm}px → content → ${SECTION_GAP}px → hairline
+ *   hairline → ${SECTION_GAP}px → title → ${t.space.sm}px → content → ${SECTION_GAP}px → hairline
  *
  * The 32px header centres its title, so it already puts ${t.space.sm}px above and
  * below the words. The body drops its top padding, so the title sits ${t.space.sm}px
  * from what it heads, and the section adds ${t.space["2xs"]}px above the header, so the
- * title sits ${SECTION_LEAD}px from the hairline over it. The ${SECTION_GAP}px under the content
+ * title sits ${SECTION_GAP}px from the hairline over it. The ${SECTION_GAP}px under the content
  * is the largest step in the tab, so where one section ends reads before
  * anything inside it does.
  */
@@ -1950,6 +1949,5 @@ html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
    * clamped by the blanket rule, and the tip is \`css/tooltip.ts\`'s card, which
    * opens instantly and restates its own reduced-motion rule.
    */
-}
 }
 `

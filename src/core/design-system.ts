@@ -764,23 +764,38 @@ function rawTokenValues(
  * and a stylesheet rescan should too.
  */
 const normalizedCache = new Map<string, string>()
+let normalizedContext = ""
 let probe: HTMLElement | null = null
 const PLAIN_PX = /^(?:0|[1-9]\d{0,3})(?:\.\d?[1-9])?px$/
 
 export function forgetNormalizedCssValues(): void {
   normalizedCache.clear()
+  normalizedContext = ""
+}
+
+function cssContextKey(): string {
+  const root = document.documentElement
+  return `${root?.getAttribute("data-de-theme") ?? ""}|${root?.className ?? ""}|${document.styleSheets?.length ?? 0}`
 }
 
 export function normalizedCssValue(property: DesignTokenProperty, raw: string): string {
   const css = tokenCssProperty(property)
   const category = PROPERTY_CATEGORY[property]
   if ((category === "spacing" || category === "radii") && PLAIN_PX.test(raw)) return raw
+  const contextKey = cssContextKey()
+  if (contextKey !== normalizedContext) {
+    normalizedCache.clear()
+    normalizedContext = contextKey
+  }
   const key = `${css}|${raw}`
   const cached = normalizedCache.get(key)
   if (cached !== undefined) return cached
   if (!probe) {
     probe = document.createElement("span")
     probe.setAttribute("data-dezzi", "")
+    // Excluded from `top-layer.ts` `homeRoots()` so a transient probe never
+    // triggers top-layer reparenting.
+    probe.setAttribute("data-de-probe", "")
     probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none"
   }
   if (!probe.isConnected) {

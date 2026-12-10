@@ -164,7 +164,8 @@ function createResolver(bridge: LayerBridge): Resolver {
     const outer = parent && isLayerCandidate(parent) ? fiber(parent).info : null
     const isRoot = Boolean(info?.componentName && ownerPath(info) !== ownerPath(outer))
     const value = { info, isRoot }
-    fiberCache.set(element, value)
+    // Do not memoize null info so transient pre-hydration/HMR lookups retry.
+    if (info) fiberCache.set(element, value)
     return value
   }
 
@@ -183,9 +184,8 @@ function createResolver(bridge: LayerBridge): Resolver {
   const layerParent = (element: Element): LayerElement | null => {
     let node = element.parentElement
     while (node) {
-      const parent = node.parentElement
-      if (isLayerCandidate(node)) return node
-      node = parent
+      if (isLayerCandidate(node) && toSelectable(node) === node) return node as LayerElement
+      node = node.parentElement
     }
     return null
   }

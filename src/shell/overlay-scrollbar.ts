@@ -18,7 +18,7 @@
  * panel's width, and a thumb there would only advertise a stray pixel.
  */
 
-import { el } from "../core/dom"
+import { after, el, listen } from "../core/dom"
 
 const MIN_THUMB = 24
 /** The thumb's box across its bar: a 6px bar inside a 3px clear border. */
@@ -64,7 +64,6 @@ export function mountOverlayScrollbar(panel: HTMLElement, idleMs: number): () =>
   /** Each thumb's length along its bar, and the length of the track it runs in. */
   const sizes: Record<Axis, number> = { x: 0, y: 0 }
   const tracks: Record<Axis, number> = { x: 0, y: 0 }
-  const inkNode = inkWhileScrolling(idleMs)
   /** Each pane's offsets at its last scroll, to tell which axis an event moved. */
   const seen = new WeakMap<HTMLElement, { top: number; left: number }>()
 
@@ -108,7 +107,20 @@ export function mountOverlayScrollbar(panel: HTMLElement, idleMs: number): () =>
     placeX()
   }
 
-  const ink = (axis: Axis) => inkNode(thumbs[axis])
+  const inkTimers = new Map<Axis, ReturnType<typeof setTimeout>>()
+  const ink = (axis: Axis) => {
+    const node = thumbs[axis]
+    node.setAttribute("data-scrolling", "")
+    const prev = inkTimers.get(axis)
+    if (prev !== undefined) clearTimeout(prev)
+    inkTimers.set(
+      axis,
+      after(idleMs, () => {
+        inkTimers.delete(axis)
+        node.removeAttribute("data-scrolling")
+      })
+    )
+  }
 
   const onScroll = (event: Event) => {
     const target = event.target
@@ -124,9 +136,12 @@ export function mountOverlayScrollbar(panel: HTMLElement, idleMs: number): () =>
     if (movedX && panes.x === target) ink("x")
   }
 
+  let drag: { axis: Axis; pointerId: number; stop: () => void } | null = null
+
   const startDrag = (axis: Axis) => (event: PointerEvent) => {
     const target = panes[axis]
     if (event.button !== 0 || !target) return
+    drag?.stop()
     event.preventDefault()
     const thumb = thumbs[axis]
     const across = axis === "x"
@@ -134,40 +149,54 @@ export function mountOverlayScrollbar(panel: HTMLElement, idleMs: number): () =>
     const startScroll = across ? target.scrollLeft : target.scrollTop
     const range = across ? target.scrollWidth - target.clientWidth : target.scrollHeight - target.clientHeight
     const ratio = range / Math.max(1, tracks[axis] - sizes[axis])
-    thumb.setPointerCapture(event.pointerId)
+    try {
+      thumb.setPointerCapture(event.pointerId)
+    } catch {
+      // Synthetic events or detached thumbs may refuse capture.
+    }
     thumb.setAttribute("data-dragging", "")
     const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== event.pointerId) return
       const next = startScroll + ((across ? move.clientX : move.clientY) - from) * ratio
       if (across) target.scrollLeft = next
       else target.scrollTop = next
     }
-    // A capture lost without a pointerup (the thumb hidden mid-drag, an OS
-    // interruption) ends the drag too, or `data-dragging` and the move
-    // listener would outlive it.
     const ends = ["pointerup", "pointercancel", "lostpointercapture"] as const
-    const onUp = () => {
+    const stop = () => {
+      if (drag?.stop === stop) drag = null
       thumb.removeAttribute("data-dragging")
       thumb.removeEventListener("pointermove", onMove)
-      for (const type of ends) thumb.removeEventListener(type, onUp)
+      for (const type of ends) thumb.removeEventListener(type, onEnd)
+      try {
+        if (thumb.hasPointerCapture?.(event.pointerId)) thumb.releasePointerCapture(event.pointerId)
+      } catch {
+        // Capture already released.
+      }
     }
+    const onEnd = (end: PointerEvent) => {
+      if (end.pointerId !== event.pointerId) return
+      stop()
+    }
+    drag = { axis, pointerId: event.pointerId, stop }
     thumb.addEventListener("pointermove", onMove)
-    for (const type of ends) thumb.addEventListener(type, onUp)
+    for (const type of ends) thumb.addEventListener(type, onEnd)
   }
 
-  // The content can grow, shrink or switch tabs without a scroll; re-measure
-  // when the pointer comes into the panel and when the panel changes size, so
-  // a clear thumb is never left to catch the pointer where the bar is not.
   const resized = new ResizeObserver(place)
   resized.observe(panel)
-  panel.addEventListener("scroll", onScroll, { capture: true, passive: true })
-  panel.addEventListener("pointerenter", place)
-  thumbs.y.addEventListener("pointerdown", startDrag("y"))
-  thumbs.x.addEventListener("pointerdown", startDrag("x"))
+  const stops = [
+    listen(panel, "scroll", onScroll, { capture: true, passive: true }),
+    listen(panel, "pointerenter", place),
+    listen(thumbs.y, "pointerdown", startDrag("y") as EventListener),
+    listen(thumbs.x, "pointerdown", startDrag("x") as EventListener),
+  ]
 
   return () => {
+    drag?.stop()
+    for (const timer of inkTimers.values()) clearTimeout(timer)
+    inkTimers.clear()
     resized.disconnect()
-    panel.removeEventListener("scroll", onScroll, true)
-    panel.removeEventListener("pointerenter", place)
+    for (const stop of stops) stop()
     thumbs.y.remove()
     thumbs.x.remove()
   }

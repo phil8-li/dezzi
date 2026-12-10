@@ -17,6 +17,7 @@
  * in the one place that cannot check it.
  */
 
+import { memoizeNonNull } from "./bridge"
 import { config } from "./config"
 import { describeTarget } from "./element-target"
 import type { SourceRef } from "./types"
@@ -24,7 +25,6 @@ import type { SourceRef } from "./types"
 /** The subset of Angular's dev-mode global this module relies on. */
 interface AngularGlobal {
   getOwningComponent?(element: unknown): object | null
-  getComponent?(element: unknown): object | null
 }
 
 declare global {
@@ -95,12 +95,5 @@ async function fetchSource(element: Element): Promise<SourceRef | null> {
  * as it stays mounted.
  */
 export function resolveAngularSource(element: Element): Promise<SourceRef | null> {
-  const cached = sourceByElement.get(element)
-  if (cached) return cached
-  const pending = fetchSource(element).then((source) => {
-    if (!source) sourceByElement.delete(element)
-    return source
-  })
-  sourceByElement.set(element, pending)
-  return pending
+  return memoizeNonNull(sourceByElement, element, () => fetchSource(element))
 }

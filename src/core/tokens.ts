@@ -453,7 +453,7 @@ export const themeProperties = (): string[] =>
  * (focus rings, selected glyphs, strokes), a FILL with the ink ON it, a TEXT
  * ink, and in light a TINT for the selected container.
  */
-export interface AccentSet {
+interface AccentSet {
   ring: string
   fill: string
   on: string
@@ -999,7 +999,7 @@ export const accentOnPaper = `var(${PRIMITIVE.mark}, ${tokens.color.accentSurfac
  * odd padding that lands the child between two steps of a scale the rest of
  * the chrome is drawn on.
  */
-export interface Nest {
+interface Nest {
   /** The container this describes, quoted back in errors and by the guard. */
   readonly of: string
   /** The container's own radius. Always a step on the ramp. */

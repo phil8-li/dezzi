@@ -312,6 +312,11 @@ const serializeScale = ([x, y]: [number, number]): string => (x === 1 && y === 1
  */
 let rotationShownFor = ""
 
+/** Clears remembered Rotation row visibility when selection becomes empty. */
+export function resetRotationShown(): void {
+  rotationShownFor = ""
+}
+
 function rotationRow(context: SectionContext, picked: Selection[]): HTMLElement | null {
   const { computed, writer, invalidate } = context
   const styleOf = (entry: Selection) =>

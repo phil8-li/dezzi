@@ -30,11 +30,12 @@
  * pointer through, so the press stays with the mode.
  */
 
+import { onAccentChange } from "../core/accent"
 import { dropScoped } from "../core/app-scope"
 import { registerCommand } from "../core/commands"
 import type { EditorContext } from "../core/context"
-import { el } from "../core/dom"
-import { readJsonPref, readPref, writeJsonPref, writePref } from "../core/prefs"
+import { el, listen } from "../core/dom"
+import { readJsonPref, writeJsonPref, writePref } from "../core/prefs"
 import { editorStandDownChanged, selectionOwnsInput } from "../core/store"
 import { tip } from "../core/tooltip"
 import { tokens } from "../core/tokens"
@@ -92,8 +93,7 @@ export function guideLines(): { x: number[]; y: number[] } {
   return shownGuides()
 }
 
-export function installRulers(context: EditorContext): void {
-  if (readPref(PREF) === "on") context.setState({ rulers: true })
+export function installRulers(context: EditorContext): () => void {
   registerCommand("view.rulers", () => context.setState({ rulers: !context.getState().rulers }))
 
   const top = el("canvas", { class: "de-ruler", "aria-hidden": "true" })
@@ -141,26 +141,34 @@ export function installRulers(context: EditorContext): void {
   let route = ""
   let guides: Guide[] = []
   const lines: HTMLElement[] = []
-  /** The guide in hand, while a drag lives. */
-  let held: { guide: Guide; removing: boolean } | null = null
+  /** The guide in hand, with the route it belongs to and its cancel handle. */
+  let held: { guide: Guide; route: string; removing: boolean; cancel: () => void } | null = null
   const key = () => `dezzi:guides:${route}`
   // An emptied list leaves no key: it is the host app's storage, one key per page that ever had a guide.
   const save = () => (guides.length ? writeJsonPref(key(), guides) : dropScoped(key()))
   /** Only when the list empties or fills: a paint runs on every scroll frame. */
   let cornerAny: boolean | null = null
+  const cancelDrag = () => {
+    const active = held
+    if (!active) return
+    active.cancel()
+  }
   /**
    * Each page keeps its own list. A router's `pushState` fires no event, so
    * the route is read again wherever the guides are read, and at the notes'
-   * page poll (`followPage` announces the move); a change repaints.
+   * page poll (`followPage` announces the move); a change cancels any active
+   * guide drag before swapping `guides[]` so releasing never saves into the
+   * wrong route.
    */
   const follow = () => {
     const now = routeOf(window.location)
     if (now === route) return
+    cancelDrag()
     route = now
     guides = readJsonPref(key(), parseGuides) ?? []
     schedule()
   }
-  onAnnotationsChange(follow)
+  const offAnnotations = onAnnotationsChange(follow)
 
   shownGuides = () => {
     const lines = { x: [] as number[], y: [] as number[] }
@@ -249,16 +257,25 @@ export function installRulers(context: EditorContext): void {
    */
   const grab = (press: PointerEvent, guide: Guide, fresh: boolean) => {
     if (!selectionOwnsInput()) return
+    cancelDrag()
+    const dragRoute = route
     const from = guide.at
-    held = { guide, removing: fresh }
-    paintGuides()
     let moved = false
+    let activeTrack: ReturnType<typeof trackPointer> | null = null
     const settle = (keep: boolean) => {
       held = null
       badge.hidden = true
       if (!keep) guides = guides.filter((entry) => entry !== guide)
       paintGuides()
     }
+    const abort = () => {
+      activeTrack?.end()
+      activeTrack = null
+      guide.at = from
+      settle(!fresh)
+    }
+    held = { guide, route: dragRoute, removing: fresh, cancel: abort }
+    paintGuides()
     const track = trackPointer(press, lines[guides.indexOf(guide)] ?? null, {
       move(event) {
         if (!moved && !track.crossed(event)) return
@@ -271,7 +288,7 @@ export function installRulers(context: EditorContext): void {
           (guide.axis === "y" ? event.clientY < THICK : event.clientX < left) ||
           event.clientX > end ||
           event.clientY > window.innerHeight
-        held = { guide, removing }
+        held = { guide, route: dragRoute, removing, cancel: abort }
         badge.textContent = removing ? "Remove" : `${guide.axis === "y" ? "Y" : "X"} ${guide.at}`
         badge.hidden = false
         // Above-right of the pointer for a horizontal line, below-right for a vertical one.
@@ -288,13 +305,14 @@ export function installRulers(context: EditorContext): void {
         // Two guides on one line look like one, and removing one would seem to fail.
         if (keep) guides = guides.filter((entry) => entry === guide || entry.axis !== guide.axis || entry.at !== guide.at)
         settle(keep)
-        if (moved) save()
+        if (moved && route === dragRoute) save()
       },
       cancel() {
         guide.at = from
         settle(!fresh)
       },
     })
+    activeTrack = track
   }
 
   const fromRuler = (axis: "x" | "y") => (event: PointerEvent) => {
@@ -305,10 +323,17 @@ export function installRulers(context: EditorContext): void {
     guides = [...guides, guide]
     grab(event, guide, true)
   }
-  top.addEventListener("pointerdown", fromRuler("y"))
-  side.addEventListener("pointerdown", fromRuler("x"))
-  window.addEventListener("popstate", () => schedule())
-  window.addEventListener("hashchange", () => schedule())
+  const onNav = () => {
+    follow()
+    schedule()
+  }
+  const stops: Array<() => void> = [
+    offAnnotations,
+    listen(top, "pointerdown", fromRuler("y") as EventListener),
+    listen(side, "pointerdown", fromRuler("x") as EventListener),
+    listen(window, "popstate", onNav),
+    listen(window, "hashchange", onNav),
+  ]
 
   const shown = (): boolean => {
     const { rulers, chromeHidden, canvasView } = context.getState()
@@ -441,33 +466,61 @@ export function installRulers(context: EditorContext): void {
     if (!frame && shown()) frame = requestAnimationFrame(paint)
   }
 
-  window.addEventListener("scroll", schedule, { capture: true, passive: true })
-  window.addEventListener("resize", schedule, { passive: true })
-  onInsetsChange(schedule)
-  onSelectionBounds((bounds) => {
-    band = bounds
-    schedule()
+  const themeObserver =
+    typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          fadeUntil = performance.now() + Number.parseFloat(t.duration.reveal) + 2 * 16
+          colors = null
+          schedule()
+        })
+      : null
+  themeObserver?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-de-theme", "data-de-accent"],
   })
-  new MutationObserver(() => {
-    // Two frames past the fade, so the last read is of settled colors.
-    fadeUntil = performance.now() + Number.parseFloat(t.duration.reveal) + 2 * 16
-    schedule()
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-de-theme"] })
 
-  context.subscribe((next, previous) => {
-    if (next.rulers !== previous.rulers) writePref(PREF, next.rulers ? "on" : "off")
-    if (editorStandDownChanged(next, previous)) setLive()
-    if (
-      next.rulers === previous.rulers &&
-      next.chromeHidden === previous.chromeHidden &&
-      next.canvasView === previous.canvasView
-    ) {
-      return
-    }
-    // Hidden at once, the same frame as the panels; drawn on the next frame.
-    setShown(shown())
-    schedule()
-  })
+  stops.push(
+    listen(window, "scroll", schedule, { capture: true, passive: true }),
+    listen(window, "resize", schedule, { passive: true }),
+    onInsetsChange(schedule),
+    onSelectionBounds((bounds) => {
+      band = bounds
+      schedule()
+    }),
+    onAccentChange(() => {
+      colors = null
+      schedule()
+    }),
+    () => themeObserver?.disconnect(),
+    context.subscribe((next, previous) => {
+      if (next.rulers !== previous.rulers) writePref(PREF, next.rulers ? "on" : "off")
+      if (editorStandDownChanged(next, previous)) {
+        if (!selectionOwnsInput()) cancelDrag()
+        setLive()
+      }
+      if (
+        next.rulers === previous.rulers &&
+        next.chromeHidden === previous.chromeHidden &&
+        next.canvasView === previous.canvasView
+      ) {
+        return
+      }
+      const visible = shown()
+      if (!visible) cancelDrag()
+      setShown(visible)
+      schedule()
+    })
+  )
   setShown(shown())
   schedule()
+
+  return () => {
+    cancelDrag()
+    if (frame) cancelAnimationFrame(frame)
+    frame = 0
+    for (const stop of stops) stop()
+    shownGuides = () => ({ x: [], y: [] })
+    guideRoot.remove()
+    root.remove()
+  }
 }

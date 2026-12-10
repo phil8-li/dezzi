@@ -19,6 +19,7 @@
  */
 
 import { adoptFormerScopes, adoptUnscoped, appScopedKey, formerScopedKeys, readStored, resetScopedForTest, writeStored } from "../core/app-scope"
+import { createEmitter, isRecord } from "../core/dom"
 import { canvasWidth } from "../shell/insets"
 import { isSketch, isStrokes } from "./sketch"
 import {
@@ -26,6 +27,7 @@ import {
   type AnnotationRecord,
   type AnnotationRect,
   type AnnotationSettings,
+  type AnnotationTarget,
 } from "./types"
 
 /**
@@ -88,29 +90,10 @@ let settingsLoaded = false
  */
 let notesKey: string | null = null
 
-const listeners = new Set<() => void>()
-const settingsListeners = new Set<() => void>()
-
-function announce(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch (error) {
-      // One panel failing to repaint must not stop the canvas repainting.
-      console.warn("[dezzi] annotation listener failed", error)
-    }
-  }
-}
-
-function announceSettings(): void {
-  for (const listener of [...settingsListeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.warn("[dezzi] annotation settings listener failed", error)
-    }
-  }
-}
+const notesEmitter = createEmitter("annotation")
+const settingsEmitter = createEmitter("annotation settings")
+const announce = notesEmitter.emit
+const announceSettings = settingsEmitter.emit
 
 /**
  * The key for this app's copy of this page's notes.
@@ -154,10 +137,10 @@ export function editsSessionKey(): string {
  * to the project's key, once per page, so that reload still brings its edits
  * back. The old copy stays, like the notes' (`adoptFormerScopes`).
  */
-let sessionAdopted = false
+const sessionAdopted = new Set<string>()
 function adoptFormerSession(key: string): void {
-  if (sessionAdopted) return
-  sessionAdopted = true
+  if (sessionAdopted.has(key)) return
+  sessionAdopted.add(key)
   const last = readSession(EDITS_LAST_KEY)
   if (last === null || last === key || !formerScopedKeys(EDITS_SESSION_PREFIX).includes(last)) return
   const value = readSession(last)
@@ -243,13 +226,21 @@ function isRect(value: unknown): value is AnnotationRect {
  * the costume of a right one; the note is unanchored and unrecoverable, and the
  * honest outcome is that it is gone.
  */
+const VALID_OUTPUT_DETAILS = new Set(["compact", "standard", "detailed", "forensic"])
+const VALID_AGENT_POLICIES = new Set(["ask", "auto"])
+const isStrOrNull = (v: unknown): boolean => v === undefined || v === null || typeof v === "string"
+
 function isStoredNote(value: unknown): value is AnnotationRecord {
-  if (!value || typeof value !== "object") return false
-  const note = value as Record<string, unknown>
-  if (typeof note.id !== "string" || !note.id) return false
-  if (typeof note.comment !== "string") return false
-  if (typeof note.createdAt !== "string") return false
-  return isRect(note.rect)
+  if (!isRecord(value)) return false
+  const { id, comment, createdAt, selectedText, target, rect } = value
+  if (typeof id !== "string" || !id || typeof comment !== "string" || typeof createdAt !== "string") return false
+  if (!isStrOrNull(selectedText)) return false
+  if (target !== undefined && target !== null) {
+    if (!isRecord(target) || typeof target.tagName !== "string" || typeof target.selector !== "string" || !isStrOrNull(target.filePath)) {
+      return false
+    }
+  }
+  return isRect(rect)
 }
 
 /**
@@ -272,9 +263,13 @@ function loadSettings(): void {
   if (rawSettings) {
     try {
       const parsed = JSON.parse(rawSettings) as Record<string, unknown>
-      // Merged over the defaults rather than replacing them, so a settings blob
-      // written by an older build is missing keys rather than breaking the panel.
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("bad settings")
       settings = { ...DEFAULT_SETTINGS, ...(parsed as Partial<AnnotationSettings>) }
+      if (!VALID_OUTPUT_DETAILS.has(settings.outputDetail)) settings.outputDetail = DEFAULT_SETTINGS.outputDetail
+      if (!VALID_AGENT_POLICIES.has(settings.agentPolicy)) settings.agentPolicy = DEFAULT_SETTINGS.agentPolicy
+      for (const k of ["clearOnCopy", "blockPageInteractions", "sendOnSave"] as const) {
+        if (typeof settings[k] !== "boolean") settings[k] = DEFAULT_SETTINGS[k]
+      }
       /*
        * Migrate the old mixed `sendTarget` ("current" / "new") into `sendMode`
        * so an existing user who picked "New chat" or "Current chat" keeps that
@@ -426,13 +421,23 @@ function watchStorage(): void {
   window.addEventListener("storage", (event) => {
     if (event.storageArea && event.storageArea !== window.localStorage) return
     if (event.key === null || event.key === SETTINGS_KEY) {
+      // Preserve this tab's ephemeral `hideUntilRestart` across cross-tab setting writes.
+      const prevHide = settings.hideUntilRestart
       settingsLoaded = false
       loadSettings()
+      settings.hideUntilRestart = prevHide
       announceSettings()
       if (event.key === SETTINGS_KEY) announce()
     }
     if (notesKey !== null && (event.key === null || event.key === notesKey)) {
-      notes = readNotes(notesKey)
+      const liveById = new Map<string, Element | null>()
+      for (const existing of notes) {
+        if (existing.element?.isConnected) liveById.set(existing.id, existing.element)
+      }
+      notes = readNotes(notesKey).map((note) => ({
+        ...note,
+        element: liveById.get(note.id) ?? null,
+      }))
       announce()
     }
   })
@@ -522,15 +527,8 @@ export function annotationsAt(key: string): AnnotationRecord[] {
   return bucket(key).list
 }
 
-export function onAnnotationsChange(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
-
-export function onSettingsChange(listener: () => void): () => void {
-  settingsListeners.add(listener)
-  return () => settingsListeners.delete(listener)
-}
+export const onAnnotationsChange = notesEmitter.on
+export const onSettingsChange = settingsEmitter.on
 
 /**
  * A counter, not a timestamp.
@@ -554,10 +552,15 @@ export function pageWidthNow(): { pageWidth?: number } {
   }
 }
 
+const targetOwner = new WeakMap<AnnotationTarget, { id: string; pageKey: string }>()
+
 export function addAnnotation(
-  input: Omit<AnnotationRecord, "id" | "createdAt">
+  input: Omit<AnnotationRecord, "id" | "createdAt">,
+  pageKey?: string
 ): AnnotationRecord {
-  load()
+  const key = typeof pageKey === "string" ? pageKey : undefined
+  const { list, save } = bucket(key)
+  const resolvedKey = key ?? notesKey ?? storageKey()
   sequence += 1
   const note: AnnotationRecord = {
     ...pageWidthNow(),
@@ -565,9 +568,8 @@ export function addAnnotation(
     id: `ann-${sequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: new Date().toISOString(),
   }
-  notes = [...notes, note]
-  persist()
-  announce()
+  if (note.target) targetOwner.set(note.target, { id: note.id, pageKey: resolvedKey })
+  save([...list, note])
   return note
 }
 
@@ -580,14 +582,30 @@ export function updateAnnotation(id: string, patch: Partial<AnnotationRecord>, k
 
 /**
  * A target's source answer landed (`annotations/locate.ts` writes it onto the
- * target object in place). Saved and announced when a note on this page holds
- * that target; a target whose composer is still open needs nothing, because
- * the note will be made with the answer already on it.
+ * target object in place). Resolves the owning `(noteId, pageKey)` so a slow
+ * `/source/locate` reply still persists onto the originating page after SPA navigation.
  */
-export function noteTargetResolved(target: AnnotationRecord["target"]): void {
+export function noteTargetResolved(
+  target: AnnotationRecord["target"],
+  noteId?: string,
+  pageKey?: string
+): void {
   if (!target) return
   load()
-  if (!notes.some((note) => note.target === target)) return
+  const owned = targetOwner.get(target)
+  const resolvedId = noteId ?? owned?.id
+  const resolvedKey = pageKey ?? owned?.pageKey
+  if (resolvedKey !== undefined && resolvedKey !== notesKey && resolvedId) {
+    const { list, save } = bucket(resolvedKey)
+    if (!list.some((note) => note.id === resolvedId)) return
+    save(list.map((note) => (note.id === resolvedId ? { ...note, target } : note)))
+    return
+  }
+  const match = resolvedId ? notes.some((note) => note.id === resolvedId) : notes.some((note) => note.target === target)
+  if (!match) return
+  if (resolvedId) {
+    notes = notes.map((note) => (note.id === resolvedId ? { ...note, target } : note))
+  }
   persist()
   announce()
 }
@@ -762,7 +780,7 @@ export function markersVisible(): boolean {
  * be a state two settings could disagree about, which is the whole thing this
  * type exists to prevent.
  */
-export type MarkerLayer = "notes" | "audit"
+type MarkerLayer = "notes" | "audit"
 
 /**
  * Notes by default, because notes are what exists before an audit is run.
@@ -773,7 +791,7 @@ export type MarkerLayer = "notes" | "audit"
  */
 let activeLayer: MarkerLayer = "notes"
 
-const layerListeners = new Set<() => void>()
+const layerEmitter = createEmitter("marker layer")
 
 export function markerLayer(): MarkerLayer {
   return activeLayer
@@ -782,24 +800,12 @@ export function markerLayer(): MarkerLayer {
 export function setMarkerLayer(next: MarkerLayer): void {
   if (activeLayer === next) return
   activeLayer = next
-  for (const listener of [...layerListeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.warn("[dezzi] marker layer listener failed", error)
-    }
-  }
-  // The note pins listen on the settings channel and know nothing about this
-  // module's third listener set, so the change is announced there too. Both,
-  // not one: the panel footers read the layer, and the canvas reads visibility.
+  layerEmitter.emit()
   announceSettings()
   announce()
 }
 
-export function onMarkerLayerChange(listener: () => void): () => void {
-  layerListeners.add(listener)
-  return () => layerListeners.delete(listener)
-}
+export const onMarkerLayerChange = layerEmitter.on
 
 /**
  * Whether the NOTE pins specifically should be painted.
@@ -817,6 +823,7 @@ export function notePinsVisible(): boolean {
 /** Test seam: drop everything in memory without touching what is stored. */
 export function resetAnnotationsForTest(): void {
   resetScopedForTest()
+  sessionAdopted.clear()
   notes = []
   settings = { ...DEFAULT_SETTINGS }
   settingsLoaded = false
