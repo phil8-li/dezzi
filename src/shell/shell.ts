@@ -85,7 +85,7 @@ function restoreChromeFocus(): () => void {
      * the one that actually makes the claim true. Hidden chrome and canvas
      * view stand the editor down the same way, so they declaw the same way.
      */
-    if (!ours && editorOwnsInput()) return
+    if (!ours && (event.type === "selectstart" || editorOwnsInput())) return
     event.stopPropagation = noop
     event.stopImmediatePropagation = noop
     event.preventDefault = noop
@@ -96,8 +96,16 @@ function restoreChromeFocus(): () => void {
     if (event.type !== "pointerdown" || !ours) return
     // Belt and braces for focus, which is the one default action that has to
     // survive even if a guard we have not seen yet calls the native methods
-    // off a retained reference.
+    // off a retained reference. Skip an already-focused text field so repeated
+    // presses (double-click, drag-select) never re-run focus() mid-gesture.
     const focusable = target.closest<HTMLElement>("input, textarea, select, button, [tabindex]")
+    if (
+      focusable &&
+      focusable === document.activeElement &&
+      (focusable.tagName === "TEXTAREA" || focusable.tagName === "INPUT")
+    ) {
+      return
+    }
     // `preventScroll`: the panel is a scroll container, and letting the browser
     // scroll a just-focused field into view would jump the list under the cursor.
     //
@@ -138,7 +146,7 @@ function restoreChromeFocus(): () => void {
     delete own.preventDefault
   }
 
-  const types = ["pointerdown", "mousedown", "click", "pointerup", "mouseup", "dblclick"]
+  const types = ["pointerdown", "mousedown", "click", "pointerup", "mouseup", "dblclick", "selectstart"]
   withDezziListeners(() => {
     for (const type of types) {
       window.addEventListener(type, declaw, true)

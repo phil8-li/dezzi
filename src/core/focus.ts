@@ -57,6 +57,7 @@ let shieldInstalled = false
 let dezziListenerDepth = 0
 let selectionBlocksPage: () => boolean = () => false
 let notesBlocksPage: () => boolean = () => false
+let chromeTextDrag = false
 
 const SHIELDED_POINTER_EVENTS = new Set([
   "pointerdown",
@@ -76,17 +77,30 @@ const SHIELDED_POINTER_EVENTS = new Set([
 const SHIELDED_FOCUS_EVENTS = new Set(["focusin", "focusout", "focus", "blur"])
 const SHIELDED_KEY_EVENTS = new Set(["keydown", "keyup", "keypress"])
 const SHIELDED_TOGGLE_EVENTS = new Set(["beforetoggle", "toggle"])
+const SHIELDED_CHROME_EVENTS = new Set([
+  "selectstart",
+  "input",
+  "beforeinput",
+  "change",
+  "compositionstart",
+  "compositionupdate",
+  "compositionend",
+])
+const SHIELDED_MOVE_EVENTS = new Set(["mousemove", "pointermove"])
 
 const SHIELDED_EVENTS = new Set([
   ...SHIELDED_POINTER_EVENTS,
   ...SHIELDED_FOCUS_EVENTS,
   ...SHIELDED_KEY_EVENTS,
   ...SHIELDED_TOGGLE_EVENTS,
+  ...SHIELDED_CHROME_EVENTS,
+  ...SHIELDED_MOVE_EVENTS,
 ])
 
 const BUBBLE_STOP_EVENTS = [
   ...SHIELDED_POINTER_EVENTS,
   ...SHIELDED_KEY_EVENTS,
+  ...SHIELDED_CHROME_EVENTS,
   "focusin",
   "focusout",
 ]
@@ -224,10 +238,21 @@ function shouldHideFromHost(event: Event): boolean {
   if (SHIELDED_KEY_EVENTS.has(type)) {
     return isDezziTarget(event)
   }
+  if (SHIELDED_CHROME_EVENTS.has(type)) {
+    return (type === "selectstart" && chromeTextDrag) || isDezziTarget(event)
+  }
+  if (SHIELDED_MOVE_EVENTS.has(type)) {
+    return chromeTextDrag || isDezziTarget(event)
+  }
   if (SHIELDED_TOGGLE_EVENTS.has(type)) {
     return isSuppressedPopoverToggle(event)
   }
   return false
+}
+
+/** Shields host pointer/mouse moves and selectstart while dragging text selection in a chrome field. */
+export function setChromeDragShield(active: boolean): void {
+  chromeTextDrag = active
 }
 
 /**

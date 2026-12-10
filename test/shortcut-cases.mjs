@@ -804,14 +804,16 @@ check("⌘1–9, ⌘T and ⌘W typed in the editor inside the Mac app go to the 
     const { frame, field } = frameWithField()
     try {
       typed({ key: "w", code: "KeyW", metaKey: true }, field)
+      typed({ key: "r", code: "KeyR", metaKey: true }, field)
     } finally {
       frame.remove()
     }
-    assert.deepEqual(posted.map(([message]) => message.key), ["2", "t", "w"], "from a field, or a frame on the page, too")
+    assert.deepEqual(posted.map(([message]) => message.key), ["2", "t", "w", "r"], "from a field, or a frame on the page, too")
 
     posted.length = 0
     for (const init of [
       { key: "t", code: "KeyT", ctrlKey: true },
+      { key: "r", code: "KeyR", metaKey: true, shiftKey: true },
       { key: "1", code: "Digit1", metaKey: true, altKey: true },
       { key: "0", code: "Digit0", metaKey: true },
       { key: "t", code: "KeyT" },
@@ -826,6 +828,8 @@ check("⌘1–9, ⌘T and ⌘W typed in the editor inside the Mac app go to the 
   // Outside the app the keys are the browser's.
   const event = typed({ key: "w", code: "KeyW", metaKey: true })
   assert.equal(event.defaultPrevented, false, "⌘W was taken from a browser tab")
+  const reloadEvent = typed({ key: "r", code: "KeyR", metaKey: true })
+  assert.equal(reloadEvent.defaultPrevented, false, "⌘R was taken from a browser tab")
 })
 
 check("\\ hides the editor, and does nothing once it is hidden", () => {

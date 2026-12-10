@@ -2736,6 +2736,41 @@ await check("the desk on either loopback spelling is the desk", async () => {
   })
 })
 
+await check("page reporting drops in-page anchors when filing /apps/page, keeps hash routes, and still tells the desk the live hash", async () => {
+  const savedLoc = { pathname: fakeLocation.pathname, search: fakeLocation.search, hash: fakeLocation.hash }
+  try {
+    await framedBy(NEW_DESK, "dezzi-desk:1", async () => {
+      server.reset()
+      fakeLocation.pathname = "/redesign/u1/"
+      fakeLocation.search = "?look=7&bg=5"
+      fakeLocation.hash = "#teams"
+      const ui = mount(inDesk)
+      try {
+        // Desk still hears the full live URL (including #teams) for Copy address.
+        assert.equal(deskMessages().at(-1)?.message?.page, "/redesign/u1/?look=7&bg=5#teams")
+        window.document.getElementById("app").dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true }))
+        window.dispatchEvent(new window.Event("hashchange"))
+        await settle()
+        const anchorFiled = server.calls.filter((call) => call.url === `${API}/apps/page`)
+        assert.equal(anchorFiled.at(-1)?.body?.page, "/redesign/u1/?look=7&bg=5", "in-page anchor leaked into remembered page")
+        // Hash-router routes still file in full.
+        fakeLocation.pathname = "/sample/"
+        fakeLocation.search = "?scenario=enterprise"
+        fakeLocation.hash = "#/settings"
+        window.dispatchEvent(new window.Event("hashchange"))
+        await settle()
+        const routeFiled = server.calls.filter((call) => call.url === `${API}/apps/page`)
+        assert.equal(routeFiled.at(-1)?.body?.page, "/sample/?scenario=enterprise#/settings", "hash route was stripped from remembered page")
+      } finally {
+        ui.destroy()
+        server.reset()
+      }
+    })
+  } finally {
+    Object.assign(fakeLocation, savedLoc)
+  }
+})
+
 // ── Opening without waiting ────────────────────────────────────────────────
 
 console.log("\nThe menu opens on what it already knows")

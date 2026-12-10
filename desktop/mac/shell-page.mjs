@@ -574,7 +574,7 @@ ${avatarKit ? bootAvatarCss(avatarKit) : ""}
   <div class="spacer"></div>
   <button class="update" id="update" title="Open Home to see what changed and update" hidden>Update available</button>
   <div class="tools">
-    <button class="icon-btn" id="reload" title="Reload this tab" aria-label="Reload this tab">${glyph("refresh", 20)}</button>
+    <button class="icon-btn" id="reload" title="Reload this tab (⌘R)" aria-label="Reload this tab">${glyph("refresh", 20)}</button>
     <button class="icon-btn" id="pickFolder" title="Choose a project folder and copy its path" aria-label="Choose a project folder">${glyph("folder", 20)}</button>
   </div>
 </header>
@@ -785,6 +785,21 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       return x.origin + u.slice(origin.length)
     } catch { return u }
   }
+  // Drop an in-page fragment anchor (#teams, #faq, trailing #) so a reload
+  // anchors at the top of the page. Hash-router routes (#/checkout, #!/page)
+  // name the page itself and stay.
+  const withoutAnchor = (u) => {
+    if (typeof u !== "string" || !u) return u
+    try {
+      const x = new URL(u)
+      const isRoute = x.hash.startsWith("#/") || x.hash.startsWith("#!/")
+      if (!isRoute && (x.hash || x.href.endsWith("#"))) {
+        x.hash = ""
+        return x.href
+      }
+      return u
+    } catch { return u }
+  }
 
   // ---- Windows ----
   //
@@ -861,12 +876,23 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const identified = () => persistence !== "identifying"
   const isGone = () => persistence === "closing"
 
+  const pageReloaded = (() => {
+    try {
+      const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0]
+      return Boolean(nav && nav.type === "reload")
+    } catch { return false }
+  })()
+
   function adopt(s) {
     tabs = hasTabs(s) ? s.tabs : [{ id: uid(), kind: "home" }]
     active = tabs.some((t) => t.id === s?.active) ? s.active : tabs[0].id
     hadRecord = hasTabs(s)
     closedAt = hadRecord ? s.closedAt || 0 : 0
     for (const t of tabs) { t.url = onLocalhost(t.url); t.src = onLocalhost(t.src) }
+    if (pageReloaded) {
+      const cur = tabs.find((t) => t.id === active)
+      if (cur && cur.kind === "editor" && cur.src) cur.src = withoutAnchor(cur.src)
+    }
   }
   let saved = readLocal(keyOf(wid))
   adopt(saved)
@@ -2553,7 +2579,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       // template shares; or a page of the app the editor ran before, saved by
       // a window that quit before its storage was written.
       const wanted = e.page ? onLocalhost(originOf(t.url) + e.page) : null
-      if (firstList && wanted && wanted !== t.src && !t.stale) loadTab(t, wanted)
+      const target = pageReloaded && t.id === active ? withoutAnchor(wanted) : wanted
+      if (firstList && target && target !== t.src && !t.stale) loadTab(t, target)
       t.name = e.name; t.key = key
       // Kept with the tab, so a tab whose editor stopped keeps its name.
       t.app = appOf(e) ?? t.app
@@ -2579,18 +2606,19 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     t.key = NEVER_NAMED
   }
 
-  // ⌘1–9, ⌘T and ⌘W are this page's, as Chrome's tab keys are Chrome's. They
+  // ⌘1–9, ⌘T, ⌘W and ⌘R are this page's, as Chrome's tab keys are Chrome's. They
   // reach this page when focus is on the strip or the page itself, and the
   // editor in front hands over the ones typed in it (below), because a
-  // cross-origin frame keeps its own keystrokes. Chrome may reserve ⌘T/⌘W.
+  // cross-origin frame keeps its own keystrokes. Chrome may reserve ⌘T/⌘W/⌘R.
   // Returns whether the key was one of them.
   function tabKey(ev) {
-    if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return false
+    if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey) return false
     if (/^[1-9]$/.test(ev.key)) {
       const t = ev.key === "9" ? tabs[tabs.length - 1] : tabs[Number(ev.key) - 1]
       if (t) { ev.preventDefault(); select(t.id) }
     } else if (ev.key === "t" || ev.key === "T") { ev.preventDefault(); newHome() }
     else if (ev.key === "w" || ev.key === "W") { ev.preventDefault(); close(active) }
+    else if (ev.key === "r" || ev.key === "R") { ev.preventDefault(); reloadActive() }
     else return false
     return true
   }
@@ -2625,26 +2653,36 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // hold, so the tab it selects is seen at once.
     endHold(true)
     tabKey({ key: String(data.key ?? ""), metaKey: data.metaKey === true, ctrlKey: data.ctrlKey === true,
-      altKey: data.altKey === true, preventDefault() {} })
+      shiftKey: data.shiftKey === true, altKey: data.altKey === true, preventDefault() {} })
   })
   $("newTab").onclick = newHome
   // The frame is replaced, not given its src again. Apps route by hash
   // (http://localhost:3462/#/page), and a src that differs from the frame's
   // page only after the # is a same-document navigation: the button did
-  // nothing. A new iframe always loads the page in full. The page is the one
-  // the editor last reported (DESK_SHOWING_MESSAGE), so the reload stays on it.
-  // A stopped tab that knows its app asks for its editor instead: its frame
-  // would only reach the dead port again. It loads once the editor is up.
-  $("reload").onclick = () => {
+  // nothing. A new iframe always loads the page in full and resets its scroll
+  // position to the top. An in-page fragment anchor (#teams) is stripped so
+  // the reload anchors at the top while keeping query params and hash-router
+  // routes (#/checkout, #!/page). The page is the one the editor last reported
+  // (DESK_SHOWING_MESSAGE), so the reload stays on it. A stopped tab that
+  // knows its app asks for its editor instead: its frame would only reach the
+  // dead port again. It loads once the editor is up.
+  function reloadActive() {
     const t = tabs.find((x) => x.id === active)
+    if (!t) return
+    if (t.kind === "editor" && t.src) {
+      const clean = withoutAnchor(t.src)
+      if (clean !== t.src) { t.src = clean; persist() }
+    }
     if (revivable(t)) { revive(t); render(); return }
     const f = frameOf(active)
-    if (!t || !f) return
+    if (!f) return
     t.stale = false
+    showingIn.delete(t.id)
     restartGrace(t)
     f.remove()
     syncFrames()
   }
+  $("reload").onclick = reloadActive
   $("pickFolder").onclick = async () => {
     try {
       const r = await fetch("/api/pick-folder", { method: "POST" }).then((x) => x.json())

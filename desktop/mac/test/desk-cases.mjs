@@ -2505,6 +2505,79 @@ await check("the reload button loads the active tab's page in a new frame and le
   }
 })
 
+await check("reloading drops an in-page anchor, keeps query params and hash routes, and works from ⌘R", async () => {
+  const ANCHORED = "http://localhost:4101/redesign/u1/?look=7&bg=5&code=2&cards=1&type=1&logosize=500&logox=175#teams"
+  const CLEAN = "http://localhost:4101/redesign/u1/?look=7&bg=5&code=2&cards=1&type=1&logosize=500&logox=175"
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { src: ANCHORED }), tabOn("b", DOCS, { src: "http://localhost:4102/#!/settings" })],
+    active: "a",
+    lists: [[SHOP, DOCS]],
+  })
+  try {
+    const old = d.frame("a"), other = d.frame("b")
+    d.doc.getElementById("reload").click()
+    const fresh = d.frame("a")
+    assert.notEqual(fresh, old, "the frame was not replaced on reload")
+    assert.equal(fresh.src, CLEAN, "the in-page anchor stayed on the reloaded URL or query params were lost")
+    assert.equal(d.saved().tabs[0].src, CLEAN, "the cleaned URL was not persisted")
+    assert.equal(d.frame("b"), other, "another tab was reloaded")
+
+    // Trailing empty # is dropped too, and ⌘R on the strip reloads the active tab.
+    d.say("a", { type: "dezzi-desk:showing", name: "shop", page: "/redesign/u1/?look=7#" }, "http://localhost:4101")
+    const beforeKey = d.frame("a")
+    d.win.dispatchEvent(new d.win.KeyboardEvent("keydown", { key: "r", metaKey: true, bubbles: true, cancelable: true }))
+    assert.notEqual(d.frame("a"), beforeKey, "⌘R on the strip did not reload the active tab")
+    assert.equal(d.frame("a").src, "http://localhost:4101/redesign/u1/?look=7")
+
+    // ⌘R relayed from the editor frame reloads the active tab and strips its anchor; ⇧⌘R is left for the window.
+    d.say("a", { type: "dezzi-desk:showing", name: "shop", page: "/redesign/u1/?look=7#faq" }, "http://localhost:4101")
+    const beforeShift = d.frame("a")
+    d.say("a", { type: "dezzi-desk:tab-key", key: "r", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }, "http://localhost:4101")
+    assert.equal(d.frame("a"), beforeShift, "⇧⌘R reloaded the tab instead of leaving it to the window")
+    d.say("a", { type: "dezzi-desk:tab-key", key: "r", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, "http://localhost:4101")
+    assert.notEqual(d.frame("a"), beforeShift, "⌘R from the editor did not reload the active tab")
+    assert.equal(d.frame("a").src, "http://localhost:4101/redesign/u1/?look=7")
+
+    // Hashbang routes (#!/settings) are pages, not scroll anchors, and stay on reload.
+    d.doc.querySelector('.tab[data-id="b"]').click()
+    const beforeHashbang = d.frame("b")
+    d.doc.getElementById("reload").click()
+    assert.notEqual(d.frame("b"), beforeHashbang)
+    assert.equal(d.frame("b").src, "http://localhost:4102/#!/settings")
+  } finally {
+    d.close()
+  }
+})
+
+await check("a reloaded desk window drops the active tab's in-page anchor from saved tabs and server page, keeping hash routes", async () => {
+  const reloadNav = (win) => {
+    win.performance.getEntriesByType = (type) => (type === "navigation" ? [{ type: "reload" }] : [])
+  }
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { src: "http://localhost:4101/redesign/u1/?look=7#teams" }), tabOn("b", DOCS, { src: "http://localhost:4102/guide#intro" })],
+    active: "a",
+    lists: [[{ ...SHOP, page: "/redesign/u1/?look=7#teams" }, DOCS]],
+    setup: reloadNav,
+  })
+  try {
+    assert.equal(d.frame("a").src, "http://localhost:4101/redesign/u1/?look=7", "the active tab kept its anchor across a window reload")
+    assert.equal(d.frame("b").src, "http://localhost:4102/guide#intro", "an inactive tab was rewritten")
+  } finally {
+    d.close()
+  }
+  const routed = await multiDesk({
+    tabs: [tabOn("a", SHOP, { src: "http://localhost:4101/#/checkout" })],
+    active: "a",
+    lists: [[{ ...SHOP, page: "/#/checkout" }]],
+    setup: reloadNav,
+  })
+  try {
+    assert.equal(routed.frame("a").src, "http://localhost:4101/#/checkout", "a hash-router route was stripped on window reload")
+  } finally {
+    routed.close()
+  }
+})
+
 /*
  * Phil, 2026-11-11: the app's dev server went away, its editor ended, and the
  * tab stayed. He started the dev server again and pressed Reload: "refused to
@@ -2594,6 +2667,26 @@ await check("Reload on a stopped tab asks the desk for its app's editor, says St
     assert.equal(d.frame("a"), fresh)
     assert.equal(d.doc.querySelector('.tab[data-id="a"]').classList.contains("dead"), false)
     assert.equal(start.asks.length, 1)
+  } finally {
+    d.close()
+  }
+})
+
+await check("Reload on a stopped tab strips its in-page anchor before reviving", async () => {
+  const start = startRoute("defer")
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP, src: "http://localhost:4101/redesign/u1/?look=7#teams" })],
+    active: "a",
+    lists: [[SHOP], [], []],
+    url: "http://localhost:3454/",
+    routes: start.route,
+  })
+  try {
+    await d.poll()
+    d.doc.getElementById("reload").click()
+    start.answer({ state: "ready", url: "http://localhost:4101/" })
+    await sleep(10)
+    assert.equal(d.frame("a").src, "http://localhost:4101/redesign/u1/?look=7")
   } finally {
     d.close()
   }

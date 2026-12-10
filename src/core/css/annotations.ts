@@ -498,6 +498,10 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   color: ${t.color.text};
   font-family: inherit; font-size: ${t.type.body};
   line-height: ${t.type.leadingBody};
+  user-select: text;
+  -webkit-user-select: text;
+  text-wrap-style: auto;
+  cursor: text;
   outline: none;
   transition: border-color ${t.duration.hover} ${t.ease}, background-color ${t.duration.hover} ${t.ease};
 }

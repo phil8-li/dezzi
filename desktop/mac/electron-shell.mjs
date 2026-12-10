@@ -154,7 +154,7 @@ export function startShell(electron, options = {}) {
     titleBarOverlay: { height: STRIP_HEIGHT },
     trafficLightPosition: { x: 13, y: 12 },
     backgroundColor: ground(),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   })
   // In the stored accent, as the desk serves it: the page shows when the desk
   // does not answer, so it reads the store itself.
@@ -210,6 +210,46 @@ export function startShell(electron, options = {}) {
     contents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
       if (!isMainFrame || code === -3 || !isDeskUrl(url)) return
       showOffline(win, url)
+    })
+    // Native spelling suggestions and edit actions on right-click inside text
+    // fields (including the note composer in framed editor tabs) and selected text.
+    contents.on("context-menu", (_event, params = {}) => {
+      const editable = Boolean(params.isEditable)
+      const misspelled = typeof params.misspelledWord === "string" ? params.misspelledWord : ""
+      const selected = typeof params.selectionText === "string" ? params.selectionText.trim() : ""
+      if (!editable && !misspelled && !selected) return
+      const items = []
+      if (misspelled) {
+        const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions : []
+        if (suggestions.length) {
+          for (const word of suggestions) {
+            items.push({ label: word, click: () => contents.replaceMisspelling?.(word) })
+          }
+        } else {
+          items.push({ label: "No Guesses Found", enabled: false })
+        }
+        items.push({ type: "separator" })
+        items.push({
+          label: "Add to Dictionary",
+          click: () => contents.session?.addWordToSpellCheckerDictionary?.(misspelled),
+        })
+        items.push({ type: "separator" })
+      }
+      const flags = params.editFlags ?? {}
+      if (editable) {
+        items.push(
+          { role: "undo", enabled: flags.canUndo !== false },
+          { role: "redo", enabled: flags.canRedo !== false },
+          { type: "separator" },
+          { role: "cut", enabled: flags.canCut !== false },
+          { role: "copy", enabled: flags.canCopy !== false },
+          { role: "paste", enabled: flags.canPaste !== false },
+          { role: "selectAll", enabled: flags.canSelectAll !== false }
+        )
+      } else if (selected) {
+        items.push({ role: "copy", enabled: flags.canCopy !== false })
+      }
+      if (items.length) Menu.buildFromTemplate(items).popup?.({ window: win })
     })
   }
 
@@ -276,12 +316,34 @@ export function startShell(electron, options = {}) {
       { label: "File", submenu: [{ label: "New Window", accelerator: "CmdOrCtrl+N", click: () => openWindow(`${deskUrl}/`) }] },
       {
         label: "Edit",
-        submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }],
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "pasteAndMatchStyle" },
+          { role: "delete" },
+          { role: "selectAll" },
+        ],
       },
       {
         label: "View",
         submenu: [
-          { role: "reload" },
+          // ⌘R reloads the active tab at the top, matching the strip's Reload
+          // button; Reload Window stays on ⇧⌘R (as Close Window is ⇧⌘W).
+          {
+            label: "Reload This Tab",
+            accelerator: "CmdOrCtrl+R",
+            click: (_item, win) => {
+              const target = win ?? BrowserWindow.getFocusedWindow?.()
+              if (!target || target.isDestroyed?.()) return
+              if (offline.has(target)) return askDesk(target)
+              Promise.resolve(target.webContents.executeJavaScript?.('document.getElementById("reload")?.click()')).catch(() => {})
+            },
+          },
+          { role: "reload", label: "Reload Window", accelerator: "Shift+CmdOrCtrl+R" },
           { role: "toggleDevTools" },
           { type: "separator" },
           { role: "resetZoom" },
@@ -339,6 +401,7 @@ export function startShell(electron, options = {}) {
     )
     // Electron answers yes to every check by default, so checks get the same rule.
     session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => granted(permission, requestingOrigin ?? ""))
+    session.defaultSession.setSpellCheckerEnabled?.(true)
     menu()
     app.on("second-instance", (_event, commandLine) => {
       const asked = windowArg(commandLine ?? [])
