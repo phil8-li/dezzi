@@ -43,12 +43,10 @@ export function statSignature(file) {
   }
 }
 
-const signature = statSignature
-
 /** Records `inputs` and `outputs` (absolute paths) as the build that just passed. */
 export function writeBuildStamp(root, inputs, outputs) {
   const record = (files) =>
-    Object.fromEntries([...new Set(files)].map((file) => [path.relative(root, file), signature(file)]))
+    Object.fromEntries([...new Set(files)].map((file) => [path.relative(root, file), statSignature(file)]))
   fs.writeFileSync(
     path.join(root, STAMP),
     `${JSON.stringify({ inputs: record(inputs), outputs: record(outputs) })}\n`
@@ -68,7 +66,7 @@ function buildStampIsCurrent(root) {
     return false
   }
   return groups.every((group) =>
-    Object.entries(group).every(([file, recorded]) => recorded !== null && signature(path.join(root, file)) === recorded)
+    Object.entries(group).every(([file, recorded]) => recorded !== null && statSignature(path.join(root, file)) === recorded)
   )
 }
 

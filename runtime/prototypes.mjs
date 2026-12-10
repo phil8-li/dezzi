@@ -35,6 +35,7 @@
  * memory, never a launch or a list.
  */
 
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -170,18 +171,49 @@ function capped(records) {
 // this module is synchronous by design (like the other stores in runtime/).
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
-function tryLock() {
+function readLockPayload() {
   try {
-    fs.mkdirSync(path.dirname(lockFile()), { recursive: true })
-    const fd = fs.openSync(lockFile(), "wx")
-    fs.writeSync(fd, String(process.pid))
-    fs.closeSync(fd)
+    const raw = fs.readFileSync(lockFile(), "utf8").trim()
+    if (!raw) return null
+    if (raw.startsWith("{")) {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === "object" ? parsed : null
+    }
+    const pid = Number(raw)
+    return Number.isInteger(pid) && pid > 0 ? { pid, nonce: null } : null
+  } catch {
+    return null
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
+}
+
+function tryLock(nonce) {
+  try {
+    fs.mkdirSync(path.dirname(lockFile()), { recursive: true, mode: 0o700 })
+    const fd = fs.openSync(lockFile(), "wx", 0o600)
+    try {
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, nonce }))
+    } finally {
+      fs.closeSync(fd)
+    }
     return true
   } catch (error) {
     if (error?.code !== "EEXIST") return false
     try {
       const age = Date.now() - fs.statSync(lockFile()).mtimeMs
-      if (age > STALE_LOCK_MS) fs.rmSync(lockFile(), { force: true })
+      if (age > STALE_LOCK_MS) {
+        const held = readLockPayload()
+        if (!held || held.nonce !== nonce) fs.rmSync(lockFile(), { force: true })
+      }
     } catch {
       /* gone meanwhile: the next try takes it */
     }
@@ -189,8 +221,10 @@ function tryLock() {
   }
 }
 
-function unlock() {
+function unlock(nonce) {
   try {
+    const held = readLockPayload()
+    if (!held || held.nonce !== nonce) return
     fs.rmSync(lockFile(), { force: true })
   } catch {
     /* a lock that cannot be removed goes stale and is taken over */
@@ -200,22 +234,43 @@ function unlock() {
 /*
  * Runs `change(records)` under the lock and writes what it returns, or nothing
  * when it returns null. `must` is an archive or a restore: it waits longer,
- * and in the end takes the lock over rather than lose the person's action.
+ * and takes over a lock left by a dead process after waiting, but never writes
+ * unlocked and never deletes another live holder's lock.
  */
 function update(change, { must = false } = {}) {
+  const nonce = crypto.randomBytes(12).toString("hex")
   const deadline = Date.now() + (must ? LOCK_WAIT_MS : FRESHNESS_WAIT_MS)
-  let locked = tryLock()
+  let locked = tryLock(nonce)
   while (!locked && Date.now() < deadline) {
     pause(5)
-    locked = tryLock()
+    locked = tryLock(nonce)
   }
   if (!locked && !must) return null
   if (!locked) {
-    // Held past the wait by a live process that is not letting go: the person
-    // asked for this, so it is written anyway.
-    unlock()
-    locked = tryLock()
+    // Only take over if the lock holder is dead or stale; never steal from a live writer.
+    const takeoverDeadline = Date.now() + STALE_LOCK_MS
+    while (!locked && Date.now() < takeoverDeadline) {
+      const held = readLockPayload()
+      let stale = false
+      try {
+        stale = Date.now() - fs.statSync(lockFile()).mtimeMs > STALE_LOCK_MS
+      } catch {
+        stale = true
+      }
+      if (!held || !isPidAlive(held.pid) || stale) {
+        try {
+          if (!held || held.nonce !== nonce) fs.rmSync(lockFile(), { force: true })
+        } catch {
+          /* raced */
+        }
+        locked = tryLock(nonce)
+        if (locked) break
+      }
+      pause(5)
+      locked = tryLock(nonce)
+    }
   }
+  if (!locked) return null
   try {
     const { records, broken } = readAll()
     const result = change(records)
@@ -228,7 +283,7 @@ function update(change, { must = false } = {}) {
     }
     return result
   } finally {
-    if (locked) unlock()
+    unlock(nonce)
   }
 }
 

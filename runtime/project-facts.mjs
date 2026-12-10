@@ -33,7 +33,7 @@ export const TAILWIND_CONFIG_FILES = Object.freeze([
 ])
 
 /** The HTML entry pages a dev server serves, where a CDN build of Tailwind is loaded. */
-export const HTML_ENTRY_FILES = Object.freeze(["index.html", "public/index.html", "src/index.html"])
+const HTML_ENTRY_FILES = Object.freeze(["index.html", "public/index.html", "src/index.html"])
 
 /**
  * Tailwind loaded by the page rather than installed: the Play CDN script

@@ -95,14 +95,14 @@ import path from "node:path"
 
 import { stateRoot, writeFileAtomic } from "./state-dir.mjs"
 
-export const DEFAULT_LIMITS = Object.freeze({
+const DEFAULT_LIMITS = Object.freeze({
   maxFileBytes: 5 * 1024 * 1024,
   maxRunBytes: 50 * 1024 * 1024,
   // A file the run left larger than this is not read to hash it.
   maxHashBytes: 256 * 1024 * 1024,
 })
-export const DEFAULT_SNAPSHOT_TIMEOUT_MS = 15_000
-export const DEFAULT_KEEP = 20
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 15_000
+const DEFAULT_KEEP = 20
 
 const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/
 const BLOB = /^blobs\/([0-9a-f]{64})$/
@@ -113,8 +113,16 @@ const MAX_RECORD_BYTES = 64 * 1024 * 1024
 const MAX_NESTED_DEPTH = 2
 const SNAPSHOT_STORE = "dezzi-snapshot-"
 
-export function runsRoot() {
+function runsRoot() {
   return path.join(stateRoot(), "runs")
+}
+
+/** Explicit lifecycle state derived from a checkpoint record (backward compatible). */
+export function checkpointState(record) {
+  if (!record || typeof record !== "object") return "missing"
+  if (record.undoneAt || record.state === "undone") return "undone"
+  if (record.undoing || record.state === "undoing") return "undoing"
+  return "ready"
 }
 
 /** The folder a run's checkpoint lives in; throws on an id that could escape it. */
@@ -910,7 +918,7 @@ export async function finishCheckpoint({ runId, before, limits = {}, timeoutMs =
     // The undo data above is complete, so a diff that ran out of time costs
     // the card its facts, never the run its Undo.
     const facts = entries.length > 0 && left() > 0 ? await lineFacts(before, after, env, left) : { added: 0, removed: 0, proof: entries.length > 0 ? null : { lines: [], moreLines: 0, moreFiles: 0 } }
-    const record = { version: 2, runId, projectRoot: before.root, createdAt: Date.now(), beforeTree: before.tree, afterTree: after.tree, files, added: facts.added, removed: facts.removed, proof: facts.proof, undoneAt: null }
+    const record = { version: 2, state: "ready", runId, projectRoot: before.root, createdAt: Date.now(), beforeTree: before.tree, afterTree: after.tree, files, added: facts.added, removed: facts.removed, proof: facts.proof, undoneAt: null }
     writeFileAtomic(path.join(dir, "checkpoint.json"), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
     written = true
     return { available: true, runId, dir, files: files.map(summary), added: facts.added, removed: facts.removed, proof: facts.proof }
@@ -1301,7 +1309,7 @@ async function undoChecked(runId, { partial, projectRoot, onVerified }) {
   const note = (file) => {
     restored.push(file.path)
     progress.done.push(file.path)
-    saveRecord(dir, { ...record, undoing: progress })
+    saveRecord(dir, { ...record, state: "undoing", undoing: progress, undoneAt: null })
   }
   let stopped = false
   const fail = (file, reason) => {
@@ -1347,9 +1355,19 @@ async function undoChecked(runId, { partial, projectRoot, onVerified }) {
   if (!partial && conflicts.length) {
     return { ok: false, reason: "failed", message: "The undo stopped part way; what was put back is remembered, so undo again to finish once the files listed are fixed.", conflicts, restored }
   }
+  if (conflicts.length) {
+    // Partial undo with skipped conflicts stays resumable in "undoing" without
+    // stamping undoneAt, so the person can fix the skipped files and retry.
+    try {
+      saveRecord(dir, { ...record, state: "undoing", undoing: progress, undoneAt: null })
+    } catch {
+      /* best effort */
+    }
+    return { ok: true, restored, skipped: conflicts }
+  }
   try {
     const { undoing, ...rest } = record
-    saveRecord(dir, { ...rest, undoneAt: Date.now(), restored })
+    saveRecord(dir, { ...rest, state: "undone", undoneAt: Date.now(), restored })
   } catch {
     // The files are back; failing to remember that only allows a second undo,
     // which then finds every file already back.
@@ -1357,8 +1375,148 @@ async function undoChecked(runId, { partial, projectRoot, onVerified }) {
   return { ok: true, restored, skipped: conflicts }
 }
 
+/** A checkpoint side ("before" or "after") as one shape: gone, or a file's hash and executable bit. */
+function savedState(file, side) {
+  const saved = file?.[side]
+  if (!saved?.exists) return { exists: false }
+  if (side === "after") return { exists: true, sha256: saved.sha256, executable: typeof saved.executable === "boolean" ? saved.executable : null }
+  const digest = BLOB.exec(String(saved.blob ?? ""))?.[1]
+  return digest ? { exists: true, sha256: digest, executable: saved.mode === "100755" } : { other: "was not saved" }
+}
+
+function sameState(found, wanted) {
+  if (found.other || wanted.other) return false
+  if (!wanted.exists) return !found.exists
+  return Boolean(found.exists) && found.sha256 === wanted.sha256 && (typeof wanted.executable !== "boolean" || typeof found.executable !== "boolean" || found.executable === wanted.executable)
+}
+
+const looksLikeEntry = (file) => Boolean(file) && typeof file.path === "string" && typeof file.before?.exists === "boolean" && typeof file.after?.exists === "boolean"
+
+/**
+ * Folds a chain of checkpoints (oldest first) into ONE checkpoint so undoRun
+ * checks every run before writing anything. Answers `{ files, blobs }` or null.
+ */
+export function foldChain(records) {
+  const byPath = new Map()
+  for (const { id, record } of records) {
+    const done = new Set(Array.isArray(record.undoing?.done) ? record.undoing.done : [])
+    const paths = new Set()
+    for (const file of record.files) {
+      if (!looksLikeEntry(file) || paths.has(file.path)) return null
+      paths.add(file.path)
+      if (!byPath.has(file.path)) byPath.set(file.path, [])
+      // A path an earlier undo already put back is left as it was before.
+      byPath.get(file.path).push({ id, file, left: done.has(file.path) ? savedState(file, "before") : savedState(file, "after") })
+    }
+  }
+  const files = []
+  const blobs = new Map()
+  for (const [where, touches] of byPath) {
+    const first = touches[0].file
+    const unsaved = touches.find(({ file }) => !file.undoable)
+    if (unsaved) {
+      const last = touches.at(-1).file.after
+      if (first.before.exists || last.exists) {
+        files.push({
+          path: where,
+          change: !first.before.exists ? "created" : last.exists ? "modified" : "deleted",
+          undoable: false,
+          reason: unsaved.file.reason ?? "not-saved",
+          before: first.before,
+          after: last,
+        })
+      }
+      continue
+    }
+    let left = touches[0].left
+    for (const { file, left: next } of touches.slice(1)) {
+      if (!sameState(left, savedState(file, "before"))) break
+      left = next
+    }
+    if (left.other) left = { exists: true, sha256: "0".repeat(64) }
+    if (!first.before.exists && !left.exists) continue
+    const after = left.exists ? { exists: true, sha256: left.sha256, ...(typeof left.executable === "boolean" ? { executable: left.executable } : {}) } : { exists: false }
+    files.push({ path: where, change: !first.before.exists ? "created" : after.exists ? "modified" : "deleted", undoable: true, before: first.before, after })
+    const digest = BLOB.exec(String(first.before.blob ?? ""))?.[1]
+    if (first.before.exists && digest) blobs.set(digest, path.join(checkpointDir(touches[0].id), "blobs", digest))
+  }
+  return { files, blobs }
+}
+
+function chainFoldId(ids) {
+  return `chain_${crypto.createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 32)}`
+}
+
+/** Writes the folded checkpoint of a chain beside the runs' own; resumes an active `undoing` fold. */
+export function writeFold(ids, root, fold) {
+  const id = chainFoldId(ids)
+  const dir = checkpointDir(id)
+  const old = readCheckpoint(id)
+  if (old && checkpointState(old) === "undoing" && old.projectRoot === root && JSON.stringify(old.chain) === JSON.stringify(ids)) return id
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(path.join(dir, "blobs"), { recursive: true, mode: 0o700 })
+  for (const [digest, source] of fold.blobs) {
+    // A missing or damaged copy stays missing or damaged: undoRun refuses it.
+    try {
+      fs.linkSync(source, path.join(dir, "blobs", digest))
+    } catch {
+      try {
+        fs.copyFileSync(source, path.join(dir, "blobs", digest))
+      } catch {
+        /* undoRun reports the saved copy as missing */
+      }
+    }
+  }
+  saveRecord(dir, { version: 2, state: "ready", runId: id, projectRoot: root, createdAt: Date.now(), chain: ids, files: fold.files, undoneAt: null })
+  return id
+}
+
+/** Marks one run of a chain undone, as undoRun marks its own run. */
+export function markUndone(id, restored) {
+  const record = readCheckpoint(id)
+  if (!record) return
+  const { undoing, ...rest } = record
+  const mine = new Set(record.files.map((file) => file?.path))
+  saveRecord(checkpointDir(id), { ...rest, state: "undone", undoneAt: Date.now(), restored: restored.filter((item) => mine.has(item)) })
+}
+
+/**
+ * Undoes a chain of open run checkpoints (`[{ id, record }]`, oldest first)
+ * through a single folded checkpoint, keeping crash-safe resumability on
+ * partial or interrupted undos.
+ */
+export async function undoCheckpointChain(open, { partial = false, projectRoot } = {}) {
+  const ids = open.map(({ id }) => id)
+  const foldId = chainFoldId(ids)
+  const existing = readCheckpoint(foldId)
+  // Crash recovery: if a previous chain undo already finished restoring and
+  // marked the fold undone before finishing member markUndone calls, finish now.
+  if (existing && checkpointState(existing) === "undone" && existing.projectRoot === projectRoot && JSON.stringify(existing.chain) === JSON.stringify(ids)) {
+    const restored = Array.isArray(existing.restored) ? existing.restored : []
+    for (const { id } of open) markUndone(id, restored)
+    fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+    return { ok: false, reason: "already-undone", message: "This run was already undone.", restored: [], undone: [] }
+  }
+  const fold = foldChain(open)
+  if (!fold) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is damaged, so nothing was undone.", restored: [], undone: [] }
+  writeFold(ids, projectRoot, fold)
+  const result = await undoRun(foldId, { partial, projectRoot })
+  if (!result.ok) {
+    if (result.reason !== "failed") fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+    return { ...result, undone: [] }
+  }
+  if (result.skipped.length > 0) {
+    // Keep the fold's "undoing" checkpoint on disk so retrying finishes the skipped paths.
+    return { ...result, undone: [] }
+  }
+  for (const { id } of open) markUndone(id, result.restored)
+  fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+  return { ...result, undone: ids }
+}
+
 /**
  * Keeps the newest `keep` checkpoints of `projectRoot` and deletes the rest.
+ * Active `undoing` checkpoints (including resumable chain folds) are exempt.
  * Answers the run ids it deleted. Never throws.
  */
 export function pruneCheckpoints(projectRoot, { keep = DEFAULT_KEEP } = {}) {
@@ -1373,9 +1531,11 @@ export function pruneCheckpoints(projectRoot, { keep = DEFAULT_KEEP } = {}) {
   for (const name of names) {
     if (!RUN_ID.test(name)) continue
     const record = readCheckpoint(name)
-    if (record && record.projectRoot === root) mine.push({ name, createdAt: Number(record.createdAt) || 0 })
+    if (!record || record.projectRoot !== root) continue
+    if (checkpointState(record) === "undoing") continue
+    mine.push({ name, createdAt: Number(record.createdAt) || 0, isChain: Array.isArray(record.chain) })
   }
-  mine.sort((a, b) => b.createdAt - a.createdAt || (a.name < b.name ? 1 : -1))
+  mine.sort((a, b) => (a.isChain !== b.isChain ? (a.isChain ? 1 : -1) : b.createdAt - a.createdAt || (a.name < b.name ? 1 : -1)))
   const removed = []
   for (const { name } of mine.slice(Math.max(0, keep))) {
     try {

@@ -356,6 +356,7 @@ export function createComponentUsage(config, options = {}) {
    * lstat per path component — for each of thousands of files.
    */
   const editable = new Map()
+  const MAX_CACHE_ENTRIES = maxFiles * 2
   const isEditable = (file, relative, canonicalRoot) => {
     let answer = editable.get(file)
     if (answer === undefined) {
@@ -365,6 +366,7 @@ export function createComponentUsage(config, options = {}) {
         relative,
         canonicalRoot ? path.join(canonicalRoot, relative) : undefined
       )
+      if (editable.size >= MAX_CACHE_ENTRIES) editable.delete(editable.keys().next().value)
       editable.set(file, answer)
     }
     return answer
@@ -530,6 +532,11 @@ export function createComponentUsage(config, options = {}) {
         for (const file of files.keys()) {
           if (!seen.has(file) && extensions.has(path.extname(file).toLowerCase())) files.delete(file)
         }
+        for (const file of editable.keys()) {
+          if (!seen.has(file) && extensions.has(path.extname(file).toLowerCase())) editable.delete(file)
+        }
+      } else {
+        while (files.size > MAX_CACHE_ENTRIES) files.delete(files.keys().next().value)
       }
 
       usages.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)

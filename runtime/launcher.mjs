@@ -33,7 +33,7 @@ import { PLUGINS, hostParse } from "../server/babel.mjs"
 import { jsxSiblings } from "../server/react-source.mjs"
 import { appName, givenAppName } from "./app-name.mjs"
 import { ensureCurrentChromeBundle } from "./bundle-stamp.mjs"
-import { chooserUrlFromEnv, isLoopbackOrigin } from "./chooser-url.mjs"
+import { chooserUrlFromEnv, isLoopbackHost, isLoopbackOrigin } from "./chooser-url.mjs"
 import { probePort, urlHost } from "./dev-server.mjs"
 import { publishEditor, withdrawEditor } from "./editor-registry.mjs"
 import { onExit } from "./exit-hooks.mjs"
@@ -205,10 +205,14 @@ export function readOverlaySource(config) {
  * and the overlay's hit-testing is `elementsFromPoint`. They are a one-time
  * check the vendor performs on a project it assumes it owns.
  *
- * Three hosts trip them:
+ * Four hosts trip them:
  *
  *   - A stock create-next-app project, which needs no `next.config` file. Only
  *     the second gate applies; the dependency is really there.
+ *   - A React project built with another bundler or static server (esbuild,
+ *     Rollup, Webpack, or `vite.config.mjs`) that has neither `next.config.*`,
+ *     `vite.config.js/ts`, nor `react-scripts`. Only the config-file gate
+ *     applies; React is really there.
  *   - An Angular project, which has neither. Both gates apply, and both answers
  *     are fictions — but fictions confined to the vendor's own synchronous
  *     detection pass, which runs entirely inside `program.parse()` before the
@@ -258,13 +262,24 @@ export function vendorDetectionShims(config) {
     }
   }
 
-  if (!dependencies.next) return null
+  if (dependencies.next) {
+    return {
+      manifestPath,
+      declareReact: false,
+      virtualConfig: has(NEXT_CONFIG_FILES)
+        ? null
+        : path.join(config.projectRoot, "next.config.mjs"),
+    }
+  }
+
+  if (!dependencies.react) return null
+  if (has(NEXT_CONFIG_FILES) || has(VITE_CONFIG_FILES) || dependencies["react-scripts"]) {
+    return null
+  }
   return {
     manifestPath,
     declareReact: false,
-    virtualConfig: has(NEXT_CONFIG_FILES)
-      ? null
-      : path.join(config.projectRoot, "next.config.mjs"),
+    virtualConfig: path.join(config.projectRoot, "vite.config.ts"),
   }
 }
 
@@ -376,7 +391,7 @@ function decodeSourcePath(value) {
  * (any local process), so they were a second, unreviewed writer. Refused before
  * the vendor's listener sees them.
  */
-export const VENDOR_WRITE_VERBS = new Set([
+const VENDOR_WRITE_VERBS = new Set([
   "reorder",
   "undo",
   "updateProperty",
@@ -411,7 +426,7 @@ function engineSourcePath(config, filePath) {
  * size and time of `.env` files and of symlink targets outside the project.
  * The editor never sends it; the answer keeps the vendor's shape anyway.
  */
-export function statEngineSource(config, filePath) {
+function statEngineSource(config, filePath) {
   const empty = { type: "fileStatResult", filePath, mtime: 0, size: 0 }
   try {
     const absolute = engineSourcePath(config, filePath)
@@ -852,8 +867,32 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
    * are named on "listening", in the same order. MCP must bind after the
    * proxy, or its http.Server would be counted as the proxy.
    */
-  let vendorServersBound = 0
-  const vendorPhase = () => (vendorServersBound === 0 ? "ws" : vendorServersBound === 1 ? "proxy" : null)
+  function createVendorBoot() {
+    let boundCount = 0
+    const claimed = new WeakSet()
+    return {
+      phase: () => (boundCount === 0 ? "ws" : boundCount === 1 ? "proxy" : null),
+      claim(server) {
+        if (!(server instanceof http.Server) || claimed.has(server) || boundCount >= 2) return
+        claimed.add(server)
+        boundCount += 1
+        let settled = false
+        const onListening = () => {
+          settled = true
+          server.off("error", onError)
+        }
+        const onError = () => {
+          if (settled) return
+          settled = true
+          server.off("listening", onListening)
+          boundCount = Math.max(0, boundCount - 1)
+        }
+        server.once("listening", onListening)
+        server.once("error", onError)
+      },
+    }
+  }
+  const vendorBoot = createVendorBoot()
   const refusedPhases = new Set()
 
   // Fails a bind the way a port in use fails it, which is what the vendor's
@@ -923,18 +962,22 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     // first bind of the run is where that window closes. Everything past it —
     // the proxy above all — gets the unpatched fetch back.
     restoreFetch()
-    recordBoundPort(this)
-    const phase = vendorPhase()
-    if (this instanceof http.Server) vendorServersBound += 1
+    const phase = vendorBoot.phase()
 
     if (typeof args[0] === "number") {
       const port = vendorBindPort(config.ports, args[0], phase)
       if (port === null) return failAsInUse(this, args[0], phase)
       args[0] = port
-      const hasExplicitHost = typeof args[1] === "string"
-      if (!hasExplicitHost) {
-        const [port, ...rest] = args
-        return originalListen.call(this, port, LOOPBACK, ...rest)
+      recordBoundPort(this)
+      vendorBoot.claim(this)
+      const explicitHost = typeof args[1] === "string" ? args[1] : null
+      if (explicitHost !== null) {
+        if (!isLoopbackHost(explicitHost)) args[1] = LOOPBACK
+      } else if (args[1] === undefined && args.length >= 2) {
+        args[1] = LOOPBACK
+      } else {
+        const [boundPort, ...rest] = args
+        return originalListen.call(this, boundPort, LOOPBACK, ...rest)
       }
     } else if (args[0] && typeof args[0] === "object") {
       const options = { ...args[0] }
@@ -943,8 +986,15 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
         if (port === null) return failAsInUse(this, options.port, phase)
         options.port = port
       }
-      if (!("host" in options)) options.host = LOOPBACK
+      recordBoundPort(this)
+      vendorBoot.claim(this)
+      if (typeof options.host !== "string" || !isLoopbackHost(options.host)) {
+        options.host = LOOPBACK
+      }
       args[0] = options
+    } else {
+      recordBoundPort(this)
+      vendorBoot.claim(this)
     }
 
     return originalListen.apply(this, args)
@@ -1056,6 +1106,7 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
     await import(pathToFileURL(vendor.entry).href)
   } finally {
     // Every vendor module is loaded by now; the stand-in it needed is in place.
+    restoreFetch()
     releaseTransformHook()
     if (virtualFiles.size > 0 || shims?.declareReact) {
       fs.existsSync = originalExistsSync

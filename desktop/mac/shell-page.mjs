@@ -190,7 +190,7 @@ export function deskAccent(stored, kit = ACCENTS) {
  * and the 14% mix left Update available under 4.5:1 on its wash.
  * desk-cases measures every pair for every accent.
  */
-export function deskAccentRoles(id, theme, kit = ACCENTS) {
+function deskAccentRoles(id, theme, kit = ACCENTS) {
   const set = kit.ACCENT_SETS[id][theme]
   const wash = theme === "dark" ? [set.fill, 16, 26] : [set.ring, 12, 20]
   return {
@@ -375,8 +375,6 @@ ${accentRules()}  * { box-sizing: border-box; }
     font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased; overflow: hidden; }
   button { font: inherit; color: inherit; }
-  kbd { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2);
-    border: 1px solid var(--hair-2); border-radius: 4px; padding: 2px 4px; }
   code { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 
   /* Title bar. With Window Controls Overlay the strip sits beside the traffic
@@ -440,8 +438,7 @@ ${accentRules()}  * { box-sizing: border-box; }
      distance from its tab's right edge. */
   .tab .close { margin-left: auto; }
   /* Measures a tab's name at the tab's own type size (layoutTabs). */
-  #measure { position: absolute; left: -10000px; top: 0; visibility: hidden; white-space: nowrap; pointer-events: none; }
-  #measure.measure-label { font-size: 12px; }
+  #measure { position: absolute; left: -10000px; top: 0; visibility: hidden; white-space: nowrap; pointer-events: none; font-size: 12px; }
   .tab .close { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
     opacity: 0; flex: none; }
   .tab:hover .close, .tab[aria-selected="true"] .close { opacity: 1; }
@@ -745,23 +742,43 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function savePendingNames() {
     try { localStorage.setItem(PENDING_NAMES_KEY, JSON.stringify(Object.fromEntries(pendingNames))) } catch {}
   }
-  // Sends every rename the desk has not taken. One the desk refuses (a 4xx)
-  // will never be taken, and is dropped; one it did not hear is sent again.
+  // Sends every rename the desk has not taken. Drains in a while-loop so renames
+  // added mid-flight are sent right away; 4xx rejections reconcile from /api/names.
   let sendingNames = null
   function sendNames() {
     sendingNames ??= (async () => {
-      for (const [app, name] of [...pendingNames]) {
-        let r
-        try { r = await fetch("/api/names", { method: "PUT", body: JSON.stringify({ app, name }), keepalive: true }) } catch { return }
-        if (r && r.status >= 500) return
-        if (pendingNames.get(app) === name) pendingNames.delete(app)
-        savePendingNames()
-        if (r && r.ok !== false) { tellHomes(); post({ t: "apps" }) }
-        const body = r && r.ok !== false ? await r.json().catch(() => null) : null
-        if (body && body.names && takeDeskNames(body.names)) render()
+      while (pendingNames.size) {
+        const batch = [...pendingNames]
+        let networkFailed = false
+        for (const [app, name] of batch) {
+          let r
+          try { r = await fetch("/api/names", { method: "PUT", body: JSON.stringify({ app, name }), keepalive: true }) } catch { networkFailed = true; break }
+          if (r && r.status >= 500) { networkFailed = true; break }
+          if (pendingNames.get(app) === name) pendingNames.delete(app)
+          savePendingNames()
+          if (r && r.ok !== false) {
+            tellHomes()
+            post({ t: "apps" })
+            const body = await r.json().catch(() => null)
+            if (body && body.names && takeDeskNames(body.names)) render()
+          } else if (r && r.status >= 400 && r.status < 500) {
+            // Reconcile local optimistic state against authoritative desk names.
+            namesLoaded = false
+            void refreshNames()
+          }
+        }
+        if (networkFailed) return
       }
     })().finally(() => { sendingNames = null })
     return sendingNames
+  }
+  async function refreshNames() {
+    if (deskDown) return
+    const r = await fetch("/api/names", { cache: "no-store" }).then((x) => x.json()).catch(() => null)
+    if (r && r.names && typeof r.names === "object") {
+      namesLoaded = true
+      if (takeDeskNames(r.names)) render()
+    }
   }
   const editorKey = (e) => e.url + "#" + e.pid
   // An editor tab is addressed by its editor's origin (url); src is the page in
@@ -913,8 +930,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (persistence !== "restoring") return
       if (desk === undefined && !hasTabs(saved)) return
       if (desk !== undefined && newer(saved, desk) === desk) adopt(desk)
-      setPersistence("mirroring")
       if (launched && channel) await reopenWindows()
+      if (persistence !== "restoring") return
+      setPersistence("mirroring")
+      persist()
     })().finally(() => { restoring = null })
     return restoring
   }
@@ -1061,9 +1080,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   addEventListener("pointermove", (ev) => {
     calibrated = { x: ev.screenX - ev.clientX - screenX, y: ev.screenY - ev.clientY - screenY }
   }, { passive: true })
+  const PEER_TTL_MS = 30000
   const editorPeer = (url) => [...peers].find(([, p]) => (p.tabs || []).some((t) => t.kind === "editor" && t.url === url))?.[0]
   function prunePeers() {
-    for (const [id, p] of peers) if (Date.now() - p.seen > 3500) peers.delete(id)
+    for (const [id, p] of peers) if (Date.now() - p.seen > PEER_TTL_MS) peers.delete(id)
   }
 
   // An editor tab gets no frame until the first editor list names its app's
@@ -1096,8 +1116,20 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The hold is set only while Home's Undo is the one on screen, and lasts
   // about one held Undo (6 s) plus a margin: a hold that outlived its toast
   // swallowed every toast after it (round 6 re-review N1).
-  let homeAction = null, waitingToast = null
+  let homeAction = null, homeActionTimer = 0, waitingToast = null
   const ACTION_HOLD_MAX = 15000
+  function setHomeAction(next) {
+    clearTimeout(homeActionTimer)
+    homeActionTimer = 0
+    homeAction = next
+    if (next) {
+      const wait = Math.max(0, next.until - Date.now())
+      homeActionTimer = setTimeout(() => {
+        homeActionTimer = 0
+        if (homeAction === next) { homeAction = null; showWaitingToast() }
+      }, wait)
+    }
+  }
   // The wall clock, which every frame on the machine shares: a frame's own
   // monotonic clock stops in sleep, so an older document's stamps lagged and
   // its newer toast lost (re-review N7).
@@ -1118,7 +1150,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!action && (actionUp() || homeHolds())) { waitingToast = [text, ms]; return }
     // A new Undo is newer than Home's, so Home's goes and holds nothing; a
     // newer one of Home's says so after this (re-review N1).
-    if (action) homeAction = null
+    if (action) setHomeAction(null)
     waitingToast = null
     $("toastText").textContent = text
     toastAction.hidden = !action
@@ -1275,7 +1307,6 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const label = el?.querySelector(".label")
     if (!label) return
     renaming = id
-    el.classList.add("renaming")
     const input = document.createElement("input")
     input.className = "rename"
     input.value = labelOf(t)
@@ -1465,7 +1496,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (t.kind === "editor") t.stale = false
     if (opts && "key" in opts) t.key = opts.key
     const f = frameOf(t.id)
-    if (f) f.src = tabUrl(t)
+    if (f) {
+      const nextUrl = tabUrl(t)
+      if (opts && opts.replaceFrame && nextUrl && nextUrl.includes("#")) { f.remove(); syncFrames() }
+      else f.src = nextUrl
+    }
   }
   // Empties a background tab's frame; "src" is the page it loads once selected.
   function emptyTab(t, src) {
@@ -1512,8 +1547,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Only once a list has arrived: before, every tab looks stopped.
   // Never an archived app's: using it again is the person's Restore, or Start on Home.
   const revivable = (t) => Boolean(t && t.kind === "editor" && t.app && listedBefore && !deskDown && tabStatus(t) === "stopped" && !isArchived(t))
-  function revive(t) {
-    revival = { id: t.id, generation: ++revivalGeneration, state: "asking", startId: null, kind: null, address: null, message: null, again: false }
+  const MAX_MOVED_HOPS = 3
+  function revive(t, { force = false } = {}) {
+    if (!force && revival && revival.id === t.id && revival.state !== "failed") {
+      if (revival.state === "waiting") askRevival()
+      return
+    }
+    revival = { id: t.id, generation: ++revivalGeneration, state: "asking", startId: null, kind: null, address: null, message: null, moves: 0, again: false }
     askRevival()
   }
   function askRevival() {
@@ -1549,6 +1589,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       revival = null
       return loadRevived(t, onLocalhost(answer.url))
     } else if (state === "moved" && typeof answer.app === "string" && answer.app.includes("|") && answer.app !== t.app) {
+      r.moves = (r.moves || 0) + 1
+      if (r.moves > MAX_MOVED_HOPS) {
+        Object.assign(r, { state: "failed", message: "The app kept moving between ports. Reload to try again." })
+        render()
+        return
+      }
       followMovedApp(t, answer.app, typeof answer.address === "string" ? answer.address : "localhost:" + portOfApp(answer.app))
       Object.assign(r, { state: "asking", startId: null, kind: null, address: null })
       render()
@@ -1693,12 +1739,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // after its own, and kept a tab-archived app under Running apps. Every Home
   // tab in this window hears it; a peer window's hear it over the channel.
   // A rename is told once the desk has it, or Home reads the old name back.
-  function tellHomes(type = "dezzi-desk:apps", extra = {}) {
+  function tellHomes() {
     for (const t of tabs) {
       if (t.kind !== "home") continue
       const f = frameOf(t.id)
       const origin = frameOrigin(f)
-      if (origin) try { f.contentWindow.postMessage({ type, ...extra }, origin) } catch {}
+      if (origin) try { f.contentWindow.postMessage({ type: "dezzi-desk:apps" }, origin) } catch {}
     }
   }
   // An active Home iframe does not receive window focus when the Mac app comes
@@ -1712,16 +1758,25 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (origin) try { f.contentWindow.postMessage({ type: "dezzi-desk:apps", force: false }, origin) } catch {}
   }
 
+  // Per-app in-flight guard so double-clicks on Archive / Restore never overlap.
+  const appMutationsInFlight = new Set()
+
   // Archive, from a tab's menu. The tab goes in every window once the start
   // screen has the archive, and the toast's Undo puts it back where it was,
   // on the page it was on.
   async function archiveApp(id) {
     const t = tabs.find((x) => x.id === id)
     const key = appKeyOf(t)
-    if (!key) return
+    if (!key || appMutationsInFlight.has(key)) return
+    appMutationsInFlight.add(key)
     const name = labelOf(t)
     const saved = pick(t), index = tabs.indexOf(t)
-    const answer = await deskJson("/api/apps/archive", { key })
+    let answer
+    try {
+      answer = await deskJson("/api/apps/archive", { key })
+    } finally {
+      appMutationsInFlight.delete(key)
+    }
     // Home took the ask and did not answer in time (desk-server.mjs): the
     // archive may have happened, so the tab says what it knows, and the next
     // list marks the tab archived if it did.
@@ -1742,7 +1797,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toast("Archived " + name + "." + still, 6000, { label: "Undo", name: "Undo archiving " + name, run: () => undoArchive({ key, apps, name, saved, index, filler, reopen }) })
   }
   async function undoArchive({ key, apps, name, saved, index, filler, reopen }) {
-    const answer = await deskJson("/api/apps/restore", reopen ? { key, reopen } : { key })
+    if (appMutationsInFlight.has(key)) return
+    appMutationsInFlight.add(key)
+    let answer
+    try {
+      answer = await deskJson("/api/apps/restore", reopen ? { key, reopen } : { key })
+    } finally {
+      appMutationsInFlight.delete(key)
+    }
     if (answer.unknown) { tellHomes(); toast("The start screen did not answer in time. Check the New tab to see whether " + name + " is back.", 8000); return }
     if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
     markArchived(apps, false)
@@ -1760,7 +1822,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function followRestore(t, started) {
     if (started && typeof started.id === "string" && started.id) {
       t.key = NEVER_NAMED
-      revival = { id: t.id, generation: ++revivalGeneration, state: "starting", startId: started.id, kind: null, address: null, message: null, again: false }
+      revival = { id: t.id, generation: ++revivalGeneration, state: "starting", startId: started.id, kind: null, address: null, message: null, moves: 0, again: false }
       askRevival()
     } else if (started && typeof started.url === "string" && localOrigin(started.url)) {
       loadRevived(t, onLocalhost(started.url))
@@ -1771,12 +1833,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   async function restoreHere(id) {
     const t = tabs.find((x) => x.id === id)
     const key = appKeyOf(t)
-    if (!key) return
+    if (!key || appMutationsInFlight.has(key)) return
+    appMutationsInFlight.add(key)
     const name = labelOf(t)
     $("bootAction").disabled = true
     const address = addressOf(t)
-    const answer = await deskJson("/api/apps/restore", address ? { key, reopen: { url: address, projectRoot: folderOfApp(key) } } : { key })
-    $("bootAction").disabled = false
+    let answer
+    try {
+      answer = await deskJson("/api/apps/restore", address ? { key, reopen: { url: address, projectRoot: folderOfApp(key) } } : { key })
+    } finally {
+      appMutationsInFlight.delete(key)
+      $("bootAction").disabled = false
+    }
     if (answer.error) { toast("Could not restore " + name + ". " + answer.error, 8000); return }
     const apps = [...new Set([key, ...(Array.isArray(answer.apps) ? answer.apps : [])])]
     markArchived(apps, false)
@@ -1816,7 +1884,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // desk's toast, and a Home that comes in front hears what the desk shows.
     if (active !== toastFront) {
       toastFront = active
-      if (homeAction && homeAction.tab !== active) { homeAction = null; showWaitingToast() }
+      if (homeAction && homeAction.tab !== active) { setHomeAction(null); showWaitingToast() }
       tellFrontHome(toastFact())
     }
     const cur = tabs.find((t) => t.id === active)
@@ -1825,24 +1893,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     focusFront()
   }
 
-  // Keys go to the editor in front, as keys go to the page in front in Chrome.
-  // Focus stayed in this page when the window opened, after a click on a tab or
-  // a strip button, and after a tab closed or reloaded, so A, C and the
-  // editor's other keys did nothing until the editor was clicked. Now focus
-  // goes into the editor's frame then, and the strip keeps it only while it is
-  // in keyboard use: a tab reached with Tab or the arrows, the rename field,
-  // the tab menu. A Home tab keeps focus here. A frame focused before it has
-  // loaded keeps focus through the load.
-  //
-  // Not while the launch's greeting holds the sheet (holding, below): a frame
-  // keeps its own keystrokes, so a key typed then acted in an editor nobody
-  // could see and never reached this page to end the hold. Focus stays here
-  // until the hold ends, and endHold gives it to the editor then.
+  const isEditorInteractive = () => !holding && ($("boot").hidden || $("boot").classList.contains("leaving")) && !press && !drag && !renaming && menuEl.hidden
+
   function focusFront() {
-    if (holding) return
+    if (!isEditorInteractive()) return
     const t = tabs.find((x) => x.id === active)
     const f = t && t.kind === "editor" && frameOf(t.id)
-    if (!f || f.hidden || press || drag || renaming || !menuEl.hidden) return
+    if (!f || f.hidden) return
     const a = document.activeElement
     if (a === f) return
     // Another frame is the one leaving the front: Chrome takes focus from a
@@ -1854,28 +1911,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // A frame that loads while nothing here is in use, and a pointer press here
   // that leaves focus on a tab, a button or the page.
   framesEl.addEventListener("load", (ev) => { if (ev.target === frameOf(active)) focusFront() }, true)
-  addEventListener("click", () => focusFront())
-  addEventListener("focus", () => { focusFront(); refreshFrontHome() })
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshFrontHome() })
+  addEventListener("click", (ev) => { if (!ev.target?.closest?.("#boot, #toast")) focusFront() })
+  addEventListener("focus", () => { focusFront(); refreshFrontHome(); void refreshNames() })
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      refreshFrontHome()
+      if (identified()) post({ t: "ping" })
+    }
+  })
 
-  // ---- The boot sheet ----
-  //
-  // What covers the tab in front, if anything:
-  //
-  //   identifying  the window does not know its id yet
-  //   deskDown     the last poll got no answer: "Can’t connect" and the command that starts the desk
-  //   listing      an editor tab waiting for the first editor list (1.5 s at most)
-  //   starting     a Home tab, and the start screen is not answering yet
-  //   restarting   a Home tab, and the start screen stopped and waits to be started again
-  //   reviving     a stopped tab asked for its editor, and it is not up yet: "Starting…"
-  //   not-running  a stopped tab's app answers on no port: start it, and the tab loads it
-  //   other-app    another folder's app has the stopped tab's port: nothing is taken over
-  //   failed       the stopped tab's editor did not start: the start screen's sentence, or Reload
-  //   ready        nothing covers the tab
-  //
-  // The restart reason and log path stay in the desk log (and --status); the
-  // window only says what is happening. A sheet with a sentence has no
-  // spinner: nothing is under way that the person is not told to do.
   function bootState(cur) {
     if (!cur || !identified()) return "identifying"
     if (deskDown) return "deskDown"
@@ -1913,7 +1957,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   let bootTimer = 0, holdTimer = 0, holding = false, fadeNext = false
   let greeting = 0
   // A new window's arrival still plays: the emotion it swaps to waits for it.
-  let arriving = false
+  let arriving = false, arrivingAbort = null, arrivingTimer = 0
+  function clearArriving() {
+    clearTimeout(arrivingTimer)
+    arrivingTimer = 0
+    if (arrivingAbort) { arrivingAbort.abort(); arrivingAbort = null }
+    if (arriving) { arriving = false; if (avatarEl) stillLids(false) }
+  }
+  function cancelGreeting() {
+    if (!greeting) return
+    clearTimeout(greeting)
+    greeting = 0
+  }
   // What a person does when they want the app now.
   const HOLD_ENDS = ["pointerdown", "keydown", "wheel"]
   // A press on the sheet goes on to its mousedown, which in Chrome takes focus
@@ -1935,7 +1990,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
     }
   }
-  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(greeting) })
+  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); cancelGreeting(); clearArriving(); clearTimeout(homeActionTimer) })
   // The hold ends by its clock, by the person (the tab then shows at once,
   // with no fade), or because this window is not the launch (notLaunched).
   function endHold(atOnce) {
@@ -1961,26 +2016,28 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // not the launch has no greeting: its lids stay still while it arrives.
   function notLaunched() {
     fadeNext = false
-    clearTimeout(greeting)
-    greeting = 0
+    cancelGreeting()
+    clearArriving()
     const body = !reducedMotion && avatarEl && avatarEl.querySelector(".de-av-body")
     const arrival = body && typeof body.getAnimations === "function" &&
       body.getAnimations().some((a) => a.animationName === "de-av-arrive" && a.playState === "running")
     if (arrival) {
       arriving = true
       stillLids(true)
-      // Hidden with the sheet, the arrival is cancelled rather than ended.
-      const done = (ev) => {
-        if (ev.target !== body || ev.animationName !== "de-av-arrive") return
-        avatarEl.removeEventListener("animationend", done)
-        avatarEl.removeEventListener("animationcancel", done)
+      arrivingAbort = new AbortController()
+      const finish = () => {
         if (!arriving) return
-        arriving = false
-        stillLids(false)
+        clearArriving()
         showEmotion(wantEmotion)
       }
-      avatarEl.addEventListener("animationend", done)
-      avatarEl.addEventListener("animationcancel", done)
+      const onEnd = (ev) => {
+        if (ev.target !== body || ev.animationName !== "de-av-arrive") return
+        finish()
+      }
+      avatarEl.addEventListener("animationend", onEnd, { signal: arrivingAbort.signal })
+      avatarEl.addEventListener("animationcancel", onEnd, { signal: arrivingAbort.signal })
+      // Bounded fallback in case display:none hides the sheet without firing animationcancel.
+      arrivingTimer = setTimeout(finish, 900)
     }
     showEmotion(wantEmotion)
     endHold(true)
@@ -1990,10 +2047,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!avatarEl || !window.deAvatar) return
     if (greeting || arriving) {
       if (emotion !== "oops") return
-      clearTimeout(greeting)
-      greeting = 0
-      if (arriving) stillLids(false)
-      arriving = false
+      cancelGreeting()
+      clearArriving()
     }
     if (avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
   }
@@ -2001,18 +2056,24 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function stillLids(on) {
     for (const lid of avatarEl.querySelectorAll(".de-av-blink")) lid.style.animation = on ? "none" : ""
   }
+  function hideBootSheet() {
+    const sheet = $("boot")
+    cancelGreeting()
+    sheet.classList.remove("leaving")
+    sheet.inert = false
+    sheet.hidden = true
+    focusFront()
+  }
   function leaveBoot() {
     const sheet = $("boot")
     if (sheet.hidden || holding || sheet.classList.contains("leaving")) return
-    if (!fadeNext) { sheet.hidden = true; return }
+    if (!fadeNext) { hideBootSheet(); return }
     fadeNext = false
     sheet.classList.add("leaving")
     sheet.inert = true
     bootTimer = setTimeout(() => {
       bootTimer = 0
-      sheet.classList.remove("leaving")
-      sheet.inert = false
-      sheet.hidden = true
+      hideBootSheet()
     }, LEAVE_MS)
   }
   function applyBoot(state, cur) {
@@ -2056,13 +2117,28 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // "successor" when given, else to the tab after it, else the one before. A
   // window left with none gets a Home tab, or closes ("whenEmpty"); "none"
   // is only for insertTab, which puts a tab in at once.
+  function pruneTabMeta(id) {
+    showingIn.delete(id)
+    toldName.delete(id)
+    toldTheme.delete(id)
+    toldAccent.delete(id)
+    toldCursor.delete(id)
+    unnamedSince.delete(id)
+  }
   function removeTabs(pred, { whenEmpty = "home", successor } = {}) {
     const doomed = tabs.filter(pred)
     if (!doomed.length) return doomed
+    const doomedIds = new Set(doomed.map((x) => x.id))
+    if (press && doomedIds.has(press.id)) endDrag(null, true)
+    if (renaming && doomedIds.has(renaming)) renaming = null
+    if (!menuEl.hidden && menuEl.dataset.tab && doomedIds.has(menuEl.dataset.tab)) closeMenu()
     const was = tabs
     const at = was.findIndex((x) => x.id === active)
     tabs = was.filter((x) => !doomed.includes(x))
-    for (const x of doomed) frameOf(x.id)?.remove()
+    for (const x of doomed) {
+      frameOf(x.id)?.remove()
+      pruneTabMeta(x.id)
+    }
     if (!tabs.length) {
       if (whenEmpty === "closeWindow") { closeWindow(); return doomed }
       if (whenEmpty === "none") return doomed
@@ -2110,8 +2186,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const measureEl = $("measure")
   const px = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback)
   const overlapPx = () => px(getComputedStyle(tabsEl).getPropertyValue("--overlap"), 10)
-  function textWidth(text, cls) {
-    measureEl.className = cls
+  function textWidth(text) {
     measureEl.textContent = text
     return measureEl.getBoundingClientRect().width
   }
@@ -2151,7 +2226,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     for (const el of els) { el.style.flex = ""; el.style.width = "" }
     tabsEl.style.width = ""
     if (!els.length) return
-    const names = els.map((el) => textWidth(el.querySelector(".label")?.textContent || "", "measure-label"))
+    const names = els.map((el) => textWidth(el.querySelector(".label")?.textContent || ""))
     if (!names.some((w) => w > 0)) return
     const cs = getComputedStyle(els[0])
     const gap = px(cs.columnGap, 6), least = px(cs.minWidth, 72)
@@ -2265,38 +2340,42 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   let pollGeneration = 0, polling = null
   function poll() {
     if (polling && Date.now() - polling.at < POLL_DEADLINE) return polling.done
+    if (polling) polling.abort.abort()
     const generation = ++pollGeneration
-    const run = { at: Date.now() }
-    run.done = pollOnce(generation).finally(() => { if (polling === run) polling = null })
+    const abort = new AbortController()
+    const run = { at: Date.now(), abort }
+    run.done = pollOnce(generation, abort.signal).finally(() => { if (polling === run) polling = null })
     polling = run
     return run.done
   }
-  async function pollOnce(generation) {
+  async function pollOnce(generation, signal) {
     await identifying
-    const current = () => generation === pollGeneration
+    const current = () => generation === pollGeneration && !signal.aborted
     const downBefore = deskDown
     try {
       const [h, list] = await Promise.all([
-        fetch("/api/health", { cache: "no-store" }).then((r) => r.json()),
-        fetch("/api/editors", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/health", { cache: "no-store", signal }).then((r) => r.json()),
+        fetch("/api/editors", { cache: "no-store", signal }).then((r) => r.json()),
       ])
       if (!current()) return
       // An update restarted the desk on new files: this page is the old one.
       if (VERSION && h.version && h.version !== VERSION) { location.reload(); return }
-      deskDown = false; health = h; editors = (list.editors || []).map((e) => ({ ...e, url: onLocalhost(e.url) }))
-      // The desk's names win over this origin's copy, under any rename it has
-      // not taken yet; asked until it answers.
+      const nextEditors = (list.editors || []).map((e) => ({ ...e, url: onLocalhost(e.url) }))
+      let nextNames = null
       if (!namesLoaded) {
-        const r = await fetch("/api/names", { cache: "no-store" }).then((x) => x.json()).catch(() => null)
+        const r = await fetch("/api/names", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null)
         if (!current()) return
-        if (r && r.names && typeof r.names === "object") { takeDeskNames(r.names); namesLoaded = true }
+        if (r && r.names && typeof r.names === "object") nextNames = r.names
       }
-      if (pendingNames.size) sendNames()
-      // Which apps are archived. A desk from before archiving answers
-      // without the list, and nothing changes.
       const epoch = archivedEpoch
-      const apps = await fetch("/api/apps", { cache: "no-store" }).then((x) => x.json()).catch(() => null)
+      const apps = await fetch("/api/apps", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null)
       if (!current()) return
+      // Commit the poll snapshot atomically only once all fetches settled under current().
+      deskDown = false
+      health = h
+      editors = nextEditors
+      if (nextNames) { takeDeskNames(nextNames); namesLoaded = true }
+      if (pendingNames.size) sendNames()
       if (apps && apps.spellings && typeof apps.spellings === "object") spellings = apps.spellings
       if (epoch === archivedEpoch && apps) takeArchived(apps.archived)
       if (persistence === "restoring") await restore()
@@ -2346,7 +2425,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       // the browser's error page from the outage until it was reloaded by hand.
       const reload = homeUrl !== null && (homeUrl !== url || screenUp === false)
       homeUrl = url
-      if (reload) for (const t of tabs) if (t.kind === "home") loadTab(t)
+      if (reload) for (const t of tabs) if (t.kind === "home") loadTab(t, undefined, { replaceFrame: true })
     }
     screenUp = up
   }
@@ -2524,29 +2603,29 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const startScreen = homeUrl && localOrigin(homeUrl)
     if (!t || t.kind !== "home" || t.id !== active || !startScreen || localOrigin(ev.origin) !== startScreen) return
     // Home's toast with an Undo went: one that waited for it shows now.
-    if (data.gone) { homeAction = null; showWaitingToast(); return }
+    if (data.gone) { setHomeAction(null); showWaitingToast(); return }
     const theirs = { shownAt: Number.isFinite(data.shownAt) ? data.shownAt : Infinity, action: data.action === true }
     // Hold only for an Undo of Home's that stays on screen (re-review N1).
     const hold = theirs.action ? { tab: t.id, until: Date.now() + ACTION_HOLD_MAX } : null
-    if (toastEl.hidden) { homeAction = hold; return }
+    if (toastEl.hidden) { setHomeAction(hold); return }
     const mine = { shownAt: toastShownAt, action: actionUp() }
     if (toastWins(theirs, mine, false)) {
-      homeAction = hold
+      setHomeAction(hold)
       // A plain toast beaten by Home's Undo waits for it.
       if (theirs.action && toastNow) waitingToast = toastNow
       dismissToast(true)
     } else {
       // Mine stays, so Home's toast goes: nothing of Home's holds the place.
-      homeAction = null
+      setHomeAction(null)
       if (!data.reply) tellFrontHome({ ...mine, reply: true })
     }
   })
 
-  let firstList = true
   // The editors the last list named, to see a stopped editor come back.
   let listedBefore = null
   function applyEditors() {
     const was = listedBefore
+    const isFirstList = !was
     // An editor with no tab here is never opened unasked: the vendor socket
     // keeps one client, so a tab here would disconnect whichever browser tab
     // (or agent) is using that editor now. Home lists every running editor.
@@ -2570,8 +2649,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       } else if (t.key && t.key !== key && was && !was.has(t.url)) {
         // The active tab's editor had stopped, so the tab shows a refused
         // connection and nobody is using it there; its editor is back, so the
-        // tab loads it now rather than waiting for a reload by hand.
-        loadTab(t, e.page ? onLocalhost(originOf(e.url) + e.page) : undefined)
+        // tab replaces the frame to recover even on hash URLs or error pages.
+        loadTab(t, e.page ? onLocalhost(originOf(e.url) + e.page) : undefined, { replaceFrame: true })
       }
       // When the window opens, an editor tab goes to the page its app was last
       // used on, from the server, over the page saved with the tab. The saved
@@ -2580,7 +2659,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       // a window that quit before its storage was written.
       const wanted = e.page ? onLocalhost(originOf(t.url) + e.page) : null
       const target = pageReloaded && t.id === active ? withoutAnchor(wanted) : wanted
-      if (firstList && target && target !== t.src && !t.stale) loadTab(t, target)
+      if (isFirstList && target && target !== t.src && !t.stale) loadTab(t, target)
       t.name = e.name; t.key = key
       // Kept with the tab, so a tab whose editor stopped keeps its name.
       t.app = appOf(e) ?? t.app
@@ -2588,7 +2667,6 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // Only a list that arrived counts as the first: a desk still coming up
     // answers nothing, and the saved tabs would then keep their saved pages.
     if (!deskDown) {
-      firstList = false
       listedBefore = new Set(editors.map((x) => x.url))
     }
   }
@@ -2673,7 +2751,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const clean = withoutAnchor(t.src)
       if (clean !== t.src) { t.src = clean; persist() }
     }
-    if (revivable(t)) { revive(t); render(); return }
+    if (revivable(t)) { revive(t, { force: true }); render(); return }
     const f = frameOf(active)
     if (!f) return
     t.stale = false
@@ -2721,9 +2799,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const m = ev.data
       if (!m || typeof m !== "object" || m.from === (identified() ? wid : probeId)) return
       if (m.to && m.to !== wid) return
-      if (m.t === "hello") {
+      if (m.t === "hello" || m.t === "ping") {
         if (identified()) announce()
-        else if (m.want === wid && String(m.from) < probeId) yielded = true
+        else if (m.t === "hello" && m.want === wid && String(m.from) < probeId) yielded = true
         return
       }
       if (m.t === "state") {
@@ -2831,7 +2909,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function hovered(m) {
     clearTimeout(hovered.t)
     const next = typeof m.x === "number" ? { index: indexAt(m.x), name: String(m.name || "Tab").slice(0, 80), kind: m.kind } : null
-    if (next) hovered.t = setTimeout(() => hovered({}), 1500)
+    if (next) {
+      closing = null
+      hovered.t = setTimeout(() => hovered({}), 1500)
+    }
     if (JSON.stringify(next) === JSON.stringify(incoming)) return
     incoming = next
     render()
@@ -2919,6 +3000,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!opened) {
       const r = await fetch("/api/windows/open", { method: "POST", body: JSON.stringify({ window: w }) }).then((x) => x.json()).catch(() => null)
       if (!r || r.ok !== true) { forget(w); toast("Could not open a new window"); return }
+      if (!tabs.some((x) => x.id === id) || tabs.length < 2) { forget(w); return }
     }
     takeOut(id)
   }
@@ -2957,7 +3039,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   })
   tabsEl.addEventListener("pointerup", (ev) => { if (press && ev.pointerId === press.pointerId) endDrag(ev, false) })
   tabsEl.addEventListener("pointercancel", (ev) => { if (press && ev.pointerId === press.pointerId) endDrag(ev, true) })
-  tabsEl.addEventListener("lostpointercapture", (ev) => { if (drag && ev.pointerId === press?.pointerId) endDrag(ev, true) })
+  tabsEl.addEventListener("lostpointercapture", (ev) => { if (press && ev.pointerId === press.pointerId) endDrag(ev, true) })
   // A tab that was dragged is not also clicked.
   tabsEl.addEventListener("click", (ev) => { if (endDrag.just) { ev.stopPropagation(); endDrag.just = false } }, true)
 
@@ -3018,8 +3100,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const [left, top] = d.win.next
       if (Math.abs(left - d.win.x) + Math.abs(top - d.win.y) > 4) d.win.tries += 1
       try { moveTo(left, top) } catch {}
-      // Asked to move a few times and still where it started: not movable.
-      if (d.win.tries >= 3 && screenX === d.win.x && screenY === d.win.y) d.canMove = false
+      // Asked to move a few times and still where it started: not movable;
+      // drop d.win so fallback ghost drag runs the normal endDrag branch.
+      if (d.win.tries >= 3 && screenX === d.win.x && screenY === d.win.y) {
+        d.canMove = false
+        cancelAnimationFrame(d.win.frame)
+        delete d.win
+      }
     })
   }
 

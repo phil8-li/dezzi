@@ -6,31 +6,8 @@ import path from "node:path"
 import { isEditableSourcePath } from "../config.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
-import { PLUGINS, hostParse } from "./babel.mjs"
+import { PLUGINS, hostParse, objectPropertyName as propertyName, unwrapExpression as unwrap } from "./babel.mjs"
 import { createSerial } from "./serial.mjs"
-
-function unwrap(node) {
-  let current = node
-  while (
-    current &&
-    (current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TypeCastExpression" ||
-      current.type === "ParenthesizedExpression")
-  ) {
-    current = current.expression
-  }
-  return current
-}
-
-function propertyName(property) {
-  if (!property || property.type !== "ObjectProperty" || property.computed) return null
-  if (property.key.type === "Identifier") return property.key.name
-  if (property.key.type === "StringLiteral" || property.key.type === "NumericLiteral") {
-    return String(property.key.value)
-  }
-  return null
-}
 
 function ownProperty(object, name) {
   const matches = object.properties.filter((property) => propertyName(property) === name)
@@ -149,13 +126,37 @@ function patchesForInsert(source, object, key, serialized) {
   return [{ start: close, end: close, text: `, ${quoted}: ${serialized}` }]
 }
 
-function patchForDelete(source, object, property) {
+/** Index of the first `,` between `from` and `to` outside comments/whitespace, or -1. */
+function findCommaToken(source, from, to) {
+  let i = from
+  while (i < to) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (ch === "/" && next === "/") {
+      const nl = source.indexOf("\n", i + 2)
+      if (nl === -1 || nl >= to) return -1
+      i = nl + 1
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2)
+      if (end === -1 || end + 2 > to) return -1
+      i = end + 2
+      continue
+    }
+    if (ch === ",") return i
+    i += 1
+  }
+  return -1
+}
+
+function patchesForDelete(source, object, property) {
   const start = lineStart(source, property.start)
   const end = lineEnd(source, property.end)
   const before = source.slice(start, property.start)
   const after = source.slice(property.end, end).replace(/\n$/, "")
   if (/^\s*$/.test(before) && /^\s*,?\s*(?:\/\/.*)?$/.test(after)) {
-    return { start, end, text: "" }
+    return [{ start, end, text: "" }]
   }
 
   const properties = object.properties.filter((entry) => entry.type === "ObjectProperty")
@@ -163,14 +164,31 @@ function patchForDelete(source, object, property) {
   const next = properties[index + 1]
   if (next) {
     const between = source.slice(property.end, next.start)
-    if (/^\s*,\s*$/.test(between)) return { start: property.start, end: next.start, text: "" }
+    if (/^\s*,\s*$/.test(between)) return [{ start: property.start, end: next.start, text: "" }]
+    const comma = findCommaToken(source, property.end, next.start)
+    if (comma !== -1) {
+      // Remove property and its trailing comma while preserving comments in between.
+      return [{ start: property.start, end: comma + 1, text: "" }]
+    }
   }
   const previous = properties[index - 1]
   if (previous) {
     const between = source.slice(previous.end, property.start)
-    if (/^\s*,\s*$/.test(between)) return { start: previous.end, end: property.end, text: "" }
+    if (/^\s*,\s*$/.test(between)) return [{ start: previous.end, end: property.end, text: "" }]
+    const trailingComma = findCommaToken(source, property.end, object.end - 1)
+    if (trailingComma !== -1) {
+      return [{ start: property.start, end: trailingComma + 1, text: "" }]
+    }
+    const leadingComma = findCommaToken(source, previous.end, property.start)
+    if (leadingComma !== -1) {
+      // Keep any comment sitting between the leading comma and the removed property.
+      return [
+        { start: leadingComma, end: leadingComma + 1, text: "" },
+        { start: property.start, end: property.end, text: "" },
+      ]
+    }
   }
-  return { start: property.start, end: property.end, text: "" }
+  return [{ start: property.start, end: property.end, text: "" }]
 }
 
 function applyPatches(source, patches) {
@@ -273,7 +291,7 @@ export function createControlDefaults(config) {
         const property = ownProperty(groupObject, key)
         if (!property) return { configured: true, existed: false }
         literalValue(property.value)
-        await writeSource(applyPatches(source, [patchForDelete(source, groupObject, property)]))
+        await writeSource(applyPatches(source, patchesForDelete(source, groupObject, property)))
         return { configured: true, existed: true }
       })
     },

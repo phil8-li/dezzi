@@ -63,7 +63,7 @@ export function registryDir() {
  * on the same proxy port writes over it, and either would lose the only note
  * that the group holding the app's port is Dezzi's to stop.
  */
-export function orphanDir() {
+function orphanDir() {
   return path.join(stateRoot(), "orphan-dev-servers")
 }
 

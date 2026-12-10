@@ -66,6 +66,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
+import { createSerial } from "./serial.mjs"
 
 /** Long enough for any real token, short enough that a paste of a page is refused. */
 const MAX_CREDENTIAL = 8192
@@ -179,9 +180,6 @@ const HINTS = {
   oauth:
     "This site signs in through OAuth. Mint an identity token for the client id below and " +
     "paste it, or paste the site's session cookie from a browser that can already open it.",
-  oauthNoClient:
-    "This site signs in through OAuth, and its redirect did not name a client id. Paste the " +
-    "site's session cookie from a browser that can already open it.",
   basic:
     "This site asked for HTTP Basic authentication. Paste `user:password` base64-encoded, or a " +
     "token your provider issues in its place.",
@@ -379,18 +377,7 @@ export async function keepUnreadable(file) {
 export function createAuthStore(config = {}) {
   const storeDir = path.resolve(config.stateDir ?? ".")
   const authFile = path.join(storeDir, "library-auth.json")
-
-  let queue = Promise.resolve()
-  const serial = (job) => {
-    const run = queue.then(job, job)
-    // Swallowed on the QUEUE only: the caller still gets the rejection, and a
-    // failed write must not poison every write after it.
-    queue = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
-  }
+  const serial = createSerial()
 
   async function readAll() {
     let parsed

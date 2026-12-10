@@ -16,7 +16,6 @@
  * command; `wantsStartScreen` is the whole fork.
  */
 
-import net from "node:net"
 import fs from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
@@ -26,7 +25,6 @@ import { appName } from "./runtime/app-name.mjs"
 import { findConfigFile } from "./runtime/config-file.mjs"
 import { onExit, signalForExitCode } from "./runtime/exit-hooks.mjs"
 import { ensureSystemPath } from "./runtime/mac-desk.mjs"
-import { realRoot } from "./runtime/state-dir.mjs"
 
 if (process.platform !== "win32") process.env.PATH = ensureSystemPath(process.env.PATH)
 
@@ -138,6 +136,10 @@ export function parseArgs(argv) {
     else throw new Error(`Unknown option: ${arg}`)
   }
 
+  if (options.proxyPort !== undefined && options.wsPort !== undefined && options.proxyPort === options.wsPort) {
+    throw new Error(`--proxy-port and --ws-port must be different (both are ${options.proxyPort})`)
+  }
+
   return options
 }
 
@@ -146,21 +148,14 @@ export function parseArgs(argv) {
  * vendor's own probe would silently walk to the next free port instead, and a
  * second editor answering on a port the host wrote down is worse than no start.
  */
-function assertPortFree(port, label) {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer()
-    probe.once("error", (error) =>
-      reject(
-        new Error(
-          error.code === "EADDRINUSE"
-            ? `${label} port ${port} is already in use`
-            : `${label} port ${port} is unusable: ${error.message}`
-        )
-      )
-    )
-    probe.once("listening", () => probe.close(() => resolve()))
-    probe.listen(port, "127.0.0.1")
-  })
+async function assertPortFree(port, label) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${label} port ${port} is not a valid port number (1-65535)`)
+  }
+  const { isPortFree } = await import("./runtime/editor-ports.mjs")
+  if (!(await isPortFree(port))) {
+    throw new Error(`${label} port ${port} is already in use`)
+  }
 }
 
 /**
@@ -286,9 +281,10 @@ export async function main(argv = process.argv.slice(2)) {
   const devScript = options.dev ? options.devScript ?? config.app.devScript : null
 
   // The app probe below starts now, beside the port checks: it is a loopback
-  // round trip with nothing to wait for from them. The checks themselves stay
-  // one after another, so a ws and proxy port configured alike do not fail
-  // each other's probe.
+  // round trip with nothing to wait for from them.
+  if (config.ports.ws !== "auto" && config.ports.proxy !== "auto" && config.ports.ws === config.ports.proxy) {
+    throw new Error(`Proxy and WebSocket ports must be different (both are ${config.ports.proxy})`)
+  }
   const appProbe = devScript === null && appPort !== null ? loopbackHostFor(appPort) : null
   for (const [port, label] of [
     [config.ports.ws, "WebSocket"],
@@ -622,8 +618,12 @@ export function runEditors(
 
   async function start(choice) {
     // A record already there was stopped or replaced while still queued.
-    if (editors.has(choice.id) || closing) return
-    const record = { id: choice.id, state: "allocating", app: appKey(choice), appPort: choice.appPort }
+    if (editors.has(choice.id)) return
+    if (closing) {
+      screen.reportStopped("", choice.id)
+      return
+    }
+    const record = { id: choice.id, state: "allocating", appPort: choice.appPort, ready: false }
     editors.set(choice.id, record)
 
     const displaced = choice.replaces ? editors.get(choice.replaces) : null
@@ -638,8 +638,9 @@ export function runEditors(
     }
     if (record.state !== "allocating" || closing) return void drop(record)
 
+    const derivedWs = options.proxyPort && options.proxyPort < 65535 ? options.proxyPort + 1 : null
     const preferred = options.proxyPort
-      ? { proxyPort: options.proxyPort, wsPort: options.wsPort ?? options.proxyPort + 1 }
+      ? { proxyPort: options.proxyPort, wsPort: options.wsPort ?? derivedWs }
       : null
     const explicit = preferred !== null && !flagsSpent
     const ports = await allocatePorts({ projectRoot: choice.projectRoot, appPort: choice.appPort, taken: takenPorts(), preferred, explicit })
@@ -702,7 +703,7 @@ export function runEditors(
       if (record) void stop(record)
       else {
         // Still in the screen's queue: its choice finds this and is dropped.
-        editors.set(request.id, { id: request.id, state: "exited", app: null, appPort: null })
+        editors.set(request.id, { id: request.id, state: "exited", appPort: null, ready: false })
         screen.reportStopped("", request.id)
       }
     }
@@ -731,17 +732,12 @@ export function runEditors(
 }
 
 /** Which state an editor record may move to from each state. See `runEditors`. */
-const EDITOR_TRANSITIONS = Object.freeze({
-  allocating: ["running", "exited"],
-  running: ["stopping", "exited"],
-  stopping: ["exited"],
-  exited: [],
+export const EDITOR_TRANSITIONS = Object.freeze({
+  allocating: Object.freeze(["running", "exited"]),
+  running: Object.freeze(["stopping", "exited"]),
+  stopping: Object.freeze(["exited"]),
+  exited: Object.freeze([]),
 })
-
-/** One app, whatever spelling of its folder a choice used. */
-function appKey(choice) {
-  return `${realRoot(choice.projectRoot)}|${choice.appPort}`
-}
 
 /** The argv that turns this command into the single-app child of a supervisor. */
 export function childArgv(options, choice, ports = {}) {

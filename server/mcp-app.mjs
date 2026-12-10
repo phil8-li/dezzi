@@ -64,7 +64,7 @@ import { createEditorDirectory } from "./editor-directory.mjs"
 import { appViewDocument } from "./mcp-app-view.mjs"
 
 /** The extension's name in a client's capabilities. */
-export const UI_EXTENSION = "io.modelcontextprotocol/ui"
+const UI_EXTENSION = "io.modelcontextprotocol/ui"
 export const APP_MIME_TYPE = "text/html;profile=mcp-app"
 export const APP_URI = "ui://dezzi/editor.html"
 export const OPEN_TOOL = "open_dezzi"
@@ -82,9 +82,9 @@ export const SELECTION_TOOL = "get_selection"
 export const LAUNCH_STATUSES = Object.freeze(["inline", "host-required", "unknown", "no-app", "failed"])
 
 /** The tools defined in `server/mcp.mjs` that run here; see the top of this file. */
-export const HAND_TOOLS = Object.freeze(["list_unsent", "select_element", "propose_options", "apps"])
+const HAND_TOOLS = Object.freeze(["list_unsent", "select_element", "propose_options", "apps"])
 /** What `apps` does, by its `action` argument. */
-export const APP_ACTIONS = Object.freeze(["list", "archive", "restore", "rename", "commands"])
+const APP_ACTIONS = Object.freeze(["list", "archive", "restore", "rename", "commands"])
 /** Longest option name: it is a button on a one-line bar. */
 export const MAX_OPTION_NAME = 24
 /** Most CSS properties one option previews. */
@@ -520,6 +520,7 @@ export function createMcpApp({
     const here = typeof state?.path === "string" ? state.path : null
     let navigated = false
     if (page && here !== page && (here ?? "").split("?")[0] !== page) {
+      const beforeAt = typeof state?.updatedAt === "number" ? state.updatedAt : 0
       const moved = await command(editor, { command: { kind: "navigate", path: page } }, selectWaitMs, signal)
       if (moved?.old) return tooOld(editor)
       if (!moved?.answered) {
@@ -536,6 +537,21 @@ export function createMcpApp({
         }
       }
       navigated = true
+      // Wait briefly for the newly loaded document to report its path before
+      // queuing `select`, so the unloading old page's poll cannot consume it.
+      const arrivalDeadline = now() + Math.min(selectWaitMs, NAVIGATE_SETTLE_MS)
+      while (!signal?.aborted && now() < arrivalDeadline) {
+        const currentEntries = await directory.withStates().catch(() => [])
+        const current = currentEntries.find((entry) => entry.editor.key === editor.key)?.state ?? null
+        const currentPath = typeof current?.path === "string" ? current.path : null
+        const arrived =
+          currentPath === page ||
+          (currentPath ?? "").split("?")[0] === page ||
+          (typeof current?.updatedAt === "number" && current.updatedAt > beforeAt && currentPath !== here)
+        if (arrived) break
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      if (signal?.aborted) return notListening(editor)
     }
     const answer = await command(editor, { command: { kind: "select", selector } }, navigated ? Math.max(selectWaitMs, NAVIGATE_SETTLE_MS) : selectWaitMs, signal)
     if (answer?.old) return tooOld(editor)
@@ -921,6 +937,8 @@ export function createMcpApp({
       switch (name) {
         case OPEN_TOOL:
           return open(input, { showsApps })
+        case SELECTION_TOOL:
+          return selection(input)
         case "list_unsent":
           return listUnsent(input)
         case "select_element":
@@ -930,7 +948,11 @@ export function createMcpApp({
         case "apps":
           return apps(input)
         default:
-          return selection(input)
+          return failure({
+            error: `Unknown Dezzi app tool: ${name}.`,
+            code: "unknown_tool",
+            next: `Call one of: ${[OPEN_TOOL, SELECTION_TOOL, ...HAND_TOOLS].join(", ")}.`,
+          })
       }
     },
 

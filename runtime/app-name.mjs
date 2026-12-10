@@ -20,6 +20,8 @@
 
 import path from "node:path"
 
+import { realRoot } from "./state-dir.mjs"
+
 export function appName({ projectRoot = null, packageName = null } = {}) {
   const folder = typeof projectRoot === "string" && projectRoot.length > 0 ? path.basename(projectRoot) : ""
   if (folder) return folder
@@ -32,6 +34,8 @@ export function appName({ projectRoot = null, packageName = null } = {}) {
  * `readDeskNames`), keyed by the project folder and the app's port.
  */
 export function givenAppName(names, projectRoot, port) {
-  const name = typeof projectRoot === "string" && projectRoot && port ? names?.[`${projectRoot}|${port}`] : null
+  if (!names || typeof projectRoot !== "string" || !projectRoot || !port) return null
+  const canonical = realRoot(projectRoot)
+  const name = (canonical && names[`${canonical}|${port}`]) ?? names[`${projectRoot}|${port}`] ?? null
   return typeof name === "string" && name.trim() ? name.trim() : null
 }

@@ -34,3 +34,28 @@ export function hostParse(projectRoot) {
     return bundledParse()
   }
 }
+
+/** Strips TypeScript/Flow type assertions and grouping parens around an expression. */
+export function unwrapExpression(node) {
+  let current = node
+  while (
+    current &&
+    (current.type === "TSAsExpression" ||
+      current.type === "TSSatisfiesExpression" ||
+      current.type === "TypeCastExpression" ||
+      current.type === "ParenthesizedExpression")
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
+/** Static key name of a non-computed ObjectProperty, or null. */
+export function objectPropertyName(property, { allowBoolean = false } = {}) {
+  if (!property || property.type !== "ObjectProperty" || property.computed) return null
+  const key = property.key
+  if (key.type === "Identifier") return key.name
+  if (key.type === "StringLiteral" || key.type === "NumericLiteral") return String(key.value)
+  if (allowBoolean && key.type === "BooleanLiteral") return String(key.value)
+  return null
+}

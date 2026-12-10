@@ -1227,7 +1227,12 @@ function copiedProp(prop) {
 async function collectSourceFiles(root, maxFiles) {
   const files = []
   const queue = [{ dir: root, depth: 0 }]
-  while (queue.length && files.length < maxFiles) {
+  let truncated = false
+  while (queue.length) {
+    if (files.length >= maxFiles) {
+      truncated = true
+      break
+    }
     const { dir, depth } = queue.shift()
     let entries
     try {
@@ -1237,7 +1242,6 @@ async function collectSourceFiles(root, maxFiles) {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (files.length >= maxFiles) break
       // A symlink is skipped rather than followed: it is the one entry that can
       // point back up the tree and turn a walk into a loop.
       if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue
@@ -1246,11 +1250,16 @@ async function collectSourceFiles(root, maxFiles) {
         if (entry.name === "node_modules" || depth >= MAX_DEPTH) continue
         queue.push({ dir: full, depth: depth + 1 })
       } else if (entry.isFile() && isScannableFile(entry.name)) {
+        if (files.length >= maxFiles) {
+          truncated = true
+          break
+        }
         files.push(full)
       }
     }
+    if (truncated) break
   }
-  return files
+  return { files, truncated }
 }
 
 /**
@@ -1279,12 +1288,11 @@ export async function scanComponentLibrary(
     return { components: [], framework: null }
   }
 
-  const files = stats.isDirectory()
+  const collected = stats.isDirectory()
     ? await collectSourceFiles(absDir, maxFiles)
-    : SOURCE_EXTENSIONS.has(path.extname(absDir))
-      ? [absDir]
-      : []
-  if (stats.isDirectory()) forgetUnseen(absDir, files)
+    : { files: SOURCE_EXTENSIONS.has(path.extname(absDir)) ? [absDir] : [], truncated: false }
+  const { files, truncated } = collected
+  if (stats.isDirectory() && !truncated) forgetUnseen(absDir, files)
 
   // A single file is its own library of one, so without a project root its
   // path is measured from the directory holding it.

@@ -34,6 +34,10 @@ function cssDeclarations(source) {
       else if (char === quote) quote = null
       continue
     }
+    if (char === "\\") {
+      index += 1
+      continue
+    }
     if (char === '"' || char === "'") quote = char
     else if (char === "(") parens += 1
     else if (char === ")") parens = Math.max(0, parens - 1)

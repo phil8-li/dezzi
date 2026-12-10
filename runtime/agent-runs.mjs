@@ -177,13 +177,22 @@ import path from "node:path"
 
 import { createAcpClient, safeSessionUrl } from "./acp-client.mjs"
 import { detectAgents, findAgent, isSearchableDir } from "./agent-catalog.mjs"
-import { writeFileAtomic } from "./state-dir.mjs"
-import { checkpointDir, discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, safeProjectPath, takeSnapshot, undoRun } from "./run-checkpoint.mjs"
+import { isLoopbackHost } from "./chooser-url.mjs"
+import { discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, takeSnapshot, undoCheckpointChain, undoRun } from "./run-checkpoint.mjs"
 
-export const RUN_STATES = Object.freeze(["queued", "starting", "working", "permission", "done", "failed", "stopped", "needs-sign-in"])
 export const FINAL_STATES = Object.freeze(["done", "failed", "stopped", "needs-sign-in"])
 export const PERMISSION_POLICIES = Object.freeze(["ask", "edits", "all"])
 export const SESSION_MODES = Object.freeze(["new", "current"])
+
+/** Allowed transitions for a run's internal execution phase. */
+export const RUN_TRANSITIONS = Object.freeze({
+  queued: Object.freeze(["starting", "final"]),
+  starting: Object.freeze(["running_turn", "final"]),
+  running_turn: Object.freeze(["waiting_permission", "saving_checkpoint", "final"]),
+  waiting_permission: Object.freeze(["running_turn", "saving_checkpoint", "final"]),
+  saving_checkpoint: Object.freeze(["final"]),
+  final: Object.freeze([]),
+})
 
 /** What `edits` may answer yes to. `move` is not here: its destination is not always a location. */
 const AUTO_KINDS = new Set(["read", "search", "edit", "delete"])
@@ -198,7 +207,7 @@ const MAX_CALL_PATHS = 100
 const DIFF_TEXT_LIMIT = 2_000
 const TITLE_LIMIT = 500
 const THOUGHT_LIMIT = 2_000
-const ENV_FILE = /^\.env(\..*)?$/i
+const ENV_FILE = /^\.env(\b|[._\s-]|$)/i
 /*
  * What `edits` never writes or deletes without asking, wherever it sits in the
  * project: files the running dev server, the package manager, git or an agent
@@ -206,17 +215,18 @@ const ENV_FILE = /^\.env(\..*)?$/i
  * server at once, so an edit there is a command in all but name. The config
  * and node_modules rules are runtime/source-guard.mjs's deny list, widened to
  * every `*.config.*`; a segment that starts with a dot (`.claude/`, `.husky/`,
- * `.npmrc`, `.mcp.json`, `.gitattributes`) is protected at any depth, because
- * no design source file lives under one. A dot followed by whitespace is not a
- * name: it is tool input text read as a path (JetSki's `Target` holding
- * `.hero { … }`), which was never a file.
+ * `.npmrc`, `.mcp.json`, `.gitattributes`, `.env local`, `.secret config`) is
+ * protected at any depth, because no design source file lives under one.
+ * Only when inspecting rawInput text snippets (JetSki's `Target` holding
+ * `.hero { … }`), never on explicit locations/diffs, is a CSS selector snippet
+ * distinguished from a dot-file.
  */
 const PROTECTED_NAME = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|cloudcode\.jsonc?|opencode\.jsonc?)$/i
 const CONFIG_NAME = /\.config(\.|$)/i
-const DOT_NAME = /^\.\S*$/
+const DOT_NAME = /^\./
+const RAW_CSS_SNIPPET = /^\.[A-Za-z_-][\w-]*\s*[{}:;]/
 const AUTO_MODE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
 const PRIVATE_ENV = /^(GIT_|DEZZI_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSION$|PID$|CONVERSATION_ID$)/
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"])
 /** Checks (probe) that may run at once; each starts a whole agent. */
 const MAX_PROBES = 2
 /** Updates held while a run's session opens (ensureSession): the newest of them, and the last mode of this many sessions. */
@@ -225,104 +235,22 @@ const MAX_HELD_SESSIONS = 8
 
 const isFinal = (state) => FINAL_STATES.includes(state)
 
-/** A checkpoint side ("before" or "after") as one shape: gone, or a file's hash and executable bit. */
-function savedState(file, side) {
-  const saved = file?.[side]
-  if (!saved?.exists) return { exists: false }
-  if (side === "after") return { exists: true, sha256: saved.sha256, executable: typeof saved.executable === "boolean" ? saved.executable : null }
-  const digest = /^blobs\/([0-9a-f]{64})$/.exec(String(saved.blob ?? ""))?.[1]
-  return digest ? { exists: true, sha256: digest, executable: saved.mode === "100755" } : { other: "was not saved" }
+/** True when two canonical folder paths are identical or one contains the other. */
+export function rootsOverlap(a, b) {
+  if (!a || !b) return false
+  if (a === b) return true
+  const aSep = a.endsWith(path.sep) ? a : a + path.sep
+  const bSep = b.endsWith(path.sep) ? b : b + path.sep
+  return a.startsWith(bSep) || b.startsWith(aSep)
 }
 
-function sameState(found, wanted) {
-  if (found.other || wanted.other) return false
-  if (!wanted.exists) return !found.exists
-  return Boolean(found.exists) && found.sha256 === wanted.sha256 && (typeof wanted.executable !== "boolean" || typeof found.executable !== "boolean" || found.executable === wanted.executable)
-}
-
-const looksLikeEntry = (file) => Boolean(file) && typeof file.path === "string" && typeof file.before?.exists === "boolean" && typeof file.after?.exists === "boolean"
-
-/*
- * A chain of checkpoints (oldest first) folded into ONE checkpoint, so
- * undoRun puts it back with its own checks, all of them before any write:
- * each path goes back to the oldest run's copy, checked against what the
- * newest run that touched it left. Where an older run's result is not what
- * the next run found (the designer edited in between), the path is checked
- * against the older result instead, which the disk no longer holds: it stays
- * as it is, and a strict undo refuses. A file some run could not save keeps
- * that run's reason. Answers `{ files, blobs: Map<digest, source> }`, or
- * null for a checkpoint too damaged to read.
- */
-function foldChain(records) {
-  const byPath = new Map()
-  for (const { id, record } of records) {
-    const done = new Set(Array.isArray(record.undoing?.done) ? record.undoing.done : [])
-    const paths = new Set()
-    for (const file of record.files) {
-      if (!looksLikeEntry(file) || paths.has(file.path)) return null
-      paths.add(file.path)
-      if (!byPath.has(file.path)) byPath.set(file.path, [])
-      // A path an earlier undo already put back is left as it was before.
-      byPath.get(file.path).push({ id, file, left: done.has(file.path) ? savedState(file, "before") : savedState(file, "after") })
+function anyRootOverlap(candidates, lockedSet) {
+  for (const candidate of candidates) {
+    for (const held of lockedSet) {
+      if (rootsOverlap(candidate, held)) return true
     }
   }
-  const files = []
-  const blobs = new Map()
-  for (const [where, touches] of byPath) {
-    const first = touches[0].file
-    const unsaved = touches.find(({ file }) => !file.undoable)
-    if (unsaved) {
-      const last = touches.at(-1).file.after
-      if (first.before.exists || last.exists) files.push({ path: where, change: !first.before.exists ? "created" : last.exists ? "modified" : "deleted", undoable: false, reason: unsaved.file.reason ?? "not-saved", before: first.before, after: last })
-      continue
-    }
-    let left = touches[0].left
-    for (const { file, left: next } of touches.slice(1)) {
-      if (!sameState(left, savedState(file, "before"))) break
-      left = next
-    }
-    if (left.other) left = { exists: true, sha256: "0".repeat(64) }
-    if (!first.before.exists && !left.exists) continue
-    const after = left.exists ? { exists: true, sha256: left.sha256, ...(typeof left.executable === "boolean" ? { executable: left.executable } : {}) } : { exists: false }
-    files.push({ path: where, change: !first.before.exists ? "created" : after.exists ? "modified" : "deleted", undoable: true, before: first.before, after })
-    const digest = /^blobs\/([0-9a-f]{64})$/.exec(String(first.before.blob ?? ""))?.[1]
-    if (first.before.exists && digest) blobs.set(digest, path.join(checkpointDir(touches[0].id), "blobs", digest))
-  }
-  return { files, blobs }
-}
-
-/** The folded checkpoint of a chain, written beside the runs' own; its id follows from theirs, so a stopped undo resumes. */
-function writeFold(ids, root, fold) {
-  const id = `chain_${crypto.createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 32)}`
-  const dir = checkpointDir(id)
-  const old = readCheckpoint(id)
-  if (old?.undoing && old.projectRoot === root && JSON.stringify(old.chain) === JSON.stringify(ids)) return id
-  fs.rmSync(dir, { recursive: true, force: true })
-  fs.mkdirSync(path.join(dir, "blobs"), { recursive: true, mode: 0o700 })
-  for (const [digest, source] of fold.blobs) {
-    // A missing or damaged copy stays missing or damaged: undoRun refuses it.
-    try {
-      fs.linkSync(source, path.join(dir, "blobs", digest))
-    } catch {
-      try {
-        fs.copyFileSync(source, path.join(dir, "blobs", digest))
-      } catch {
-        /* undoRun reports the saved copy as missing */
-      }
-    }
-  }
-  // createdAt 0: the first a prune of this project drops, never a real run.
-  writeFileAtomic(path.join(dir, "checkpoint.json"), `${JSON.stringify({ version: 2, runId: id, projectRoot: root, createdAt: 0, chain: ids, files: fold.files, undoneAt: null }, null, 2)}\n`, { mode: 0o600 })
-  return id
-}
-
-/** Marks a run of a chain undone, as undoRun marks its own run. */
-function markUndone(id, restored) {
-  const record = readCheckpoint(id)
-  if (!record) return
-  const { undoing, ...rest } = record
-  const mine = new Set(record.files.map((file) => file?.path))
-  writeFileAtomic(path.join(checkpointDir(id), "checkpoint.json"), `${JSON.stringify({ ...rest, undoneAt: Date.now(), restored: restored.filter((item) => mine.has(item)) }, null, 2)}\n`, { mode: 0o600 })
+  return false
 }
 
 /** The refusal start() throws when the line of waiting runs is full: `code` "queue-full" and a `next` step. */
@@ -455,10 +383,11 @@ function isInsideFolder(root, file) {
 }
 
 /** True when `resolved` (a real path inside `root`) is a file `edits` never changes without asking. */
-export function isProtectedEdit(root, resolved) {
+function isProtectedEdit(root, resolved, { rawOnly = false } = {}) {
   const segments = path.relative(root, resolved).split(path.sep)
   const name = segments[segments.length - 1]
-  return segments.some((segment) => DOT_NAME.test(segment) || segment === "node_modules") || PROTECTED_NAME.test(name) || CONFIG_NAME.test(name)
+  const dotSegment = segments.some((segment) => DOT_NAME.test(segment) && !(rawOnly && RAW_CSS_SNIPPET.test(segment)))
+  return dotSegment || segments.some((segment) => segment === "node_modules") || PROTECTED_NAME.test(name) || CONFIG_NAME.test(name)
 }
 
 /** True when `file` (absolute) is inside `root` and not under `.git`, through no link. */
@@ -480,7 +409,7 @@ export function agentEnv(env) {
 }
 
 /** Copies of loopback http/sse MCP servers; throws on anything else. */
-export function checkMcpServers(list) {
+function checkMcpServers(list) {
   if (!Array.isArray(list)) throw new TypeError("start: mcpServers must be an array")
   return list.map((server, index) => {
     const where = `start: mcpServers[${index}]`
@@ -498,7 +427,7 @@ export function checkMcpServers(list) {
     } catch {
       throw new TypeError(`${where}.url is not a URL`)
     }
-    if (!["http:", "https:"].includes(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) {
+    if (!["http:", "https:"].includes(url.protocol) || !isLoopbackHost(url.hostname) || url.username || url.password) {
       throw new TypeError(`${where}.url must be an http URL on this machine (127.0.0.1, localhost or [::1])`)
     }
     const headers = server.headers ?? []
@@ -510,7 +439,7 @@ export function checkMcpServers(list) {
 }
 
 /** The servers whose transport the agent advertised in `initialize`; stdio servers are never given. */
-export function supportedServers(capabilities, servers) {
+function supportedServers(capabilities, servers) {
   const mcp = capabilities?.mcpCapabilities ?? {}
   return servers.filter((server) => (server.type === "http" && mcp.http === true) || (server.type === "sse" && mcp.sse === true))
 }
@@ -525,7 +454,7 @@ function allowOption(options) {
   return options.find((option) => option.kind === "allow_once")?.optionId ?? null
 }
 
-const isAutoMode = (mode) => AUTO_MODE.test(mode.id) || AUTO_MODE.test(mode.name ?? "")
+export const isAutoMode = (mode) => AUTO_MODE.test(mode.id) || AUTO_MODE.test(mode.name ?? "")
 const MAX_CONFIG_ENTRIES = 20
 
 /** Validates a map of ACP session config overrides (`{ [configId]: string | boolean }`). */
@@ -649,6 +578,24 @@ export function createAgentRuns({
       } catch {
         // One subscriber's bug must not stop the others or the run.
       }
+    }
+  }
+
+  function transitionPhase(internal, next) {
+    const allowed = RUN_TRANSITIONS[internal.phase]
+    if (!allowed || !allowed.includes(next)) {
+      throw new Error(`Illegal run phase transition: ${internal.phase} -> ${next}`)
+    }
+    internal.phase = next
+    if (next === "saving_checkpoint" || next === "final") {
+      clearTimeout(internal.maxTimer)
+      clearTimeout(internal.killTimer)
+      clearTimeout(internal.forceTimer)
+      clearTimeout(internal.silenceTimer)
+      internal.maxTimer = null
+      internal.killTimer = null
+      internal.forceTimer = null
+      internal.silenceTimer = null
     }
   }
 
@@ -792,7 +739,7 @@ export function createAgentRuns({
     // hands on the ones of the session that opened. One that names no session
     // breaks the protocol; it is held too, and handed on with the new
     // session's, so a mode it names cannot slip past the policy's mode check.
-    if (entry.opening) {
+    if (entry.phase === "opening_session" && entry.opening) {
       holdUpdate(entry.opening, event)
       return
     }
@@ -874,11 +821,18 @@ export function createAgentRuns({
     const kind = asked.kind ?? known?.kind
     if (!AUTO_KINDS.has(kind)) return null
     if (asked.pathless || known?.pathless) return null
-    const paths = new Set([...pathsOf(asked), ...(known ? pathsOf(known) : [])])
+    const explicitPaths = new Set([
+      ...(asked.locations ?? []).map((l) => l.path),
+      ...(asked.diffs ?? []).map((d) => d.path),
+      ...(known?.locations ?? []).map((l) => l.path),
+      ...(known?.diffs ?? []).map((d) => d.path),
+    ])
+    const paths = new Set([...explicitPaths, ...(asked.rawPaths ?? []), ...(known?.rawPaths ?? [])])
     if (paths.size === 0) return null
     const writes = kind === "edit" || kind === "delete"
     const roots = [...new Set([run.projectRoot, run.workspaceRoot])].sort((a, b) => b.length - a.length)
     const byRoot = new Map()
+    const verified = []
     for (const p of paths) {
       const candidate = agentPath(run.workspaceRoot, p)
       let matched = null
@@ -890,9 +844,11 @@ export function createAgentRuns({
         }
       }
       if (!matched || ENV_FILE.test(path.basename(matched.resolved)) || ENV_FILE.test(path.basename(p))) return null
-      if (writes && isProtectedEdit(matched.root, matched.resolved)) return null
+      const rawOnly = !explicitPaths.has(p)
+      if (writes && isProtectedEdit(matched.root, matched.resolved, { rawOnly })) return null
       if (!byRoot.has(matched.root)) byRoot.set(matched.root, [])
       byRoot.get(matched.root).push(matched.resolved)
+      verified.push({ root: matched.root, candidate, resolved: matched.resolved })
     }
     for (const [root, real] of byRoot) {
       const ignored = await ignoredPaths(root, real)
@@ -900,6 +856,10 @@ export function createAgentRuns({
       // A folder with no git repository has no checkpoint to undo from and no
       // ignore list to consult, so a write there waits for the person.
       if (writes && ignored.git !== true) return null
+    }
+    // Re-check symlink containment after async git ignore check (closes TOCTOU window).
+    for (const { root, candidate, resolved } of verified) {
+      if (resolveInside(root, candidate) !== resolved) return null
     }
     return allowOption(request.options)
   }
@@ -914,13 +874,13 @@ export function createAgentRuns({
   async function onAgentPermission(entry, request) {
     const run = entry.runId ? runs.get(entry.runId) : null
     const state = run ? inner.get(run.id) : null
-    if (!run || isFinal(run.state) || state.abort || !state.turnPending) return null
+    if (!run || isFinal(run.state) || state.abort || (state.phase !== "running_turn" && state.phase !== "waiting_permission")) return null
     const call = request.toolCall.id ? mergeToolCall(run, request.toolCall) : { ...request.toolCall, text: cut(request.toolCall.text, DIFF_TEXT_LIMIT), title: cut(request.toolCall.title, TITLE_LIMIT) }
     const automatic = await decide(run, request)
     // The client's own record first: it drops the prompt in the same step
-    // that reads its answer, while turnPending is a few microtasks behind.
+    // that reads its answer, while phase transition is a few microtasks behind.
     const turnOver = entry.client.promptOpen?.(request.sessionId) === false
-    if (turnOver || isFinal(run.state) || state.abort || !state.turnPending || entry.runId !== run.id) return null
+    if (turnOver || isFinal(run.state) || state.abort || (state.phase !== "running_turn" && state.phase !== "waiting_permission") || entry.runId !== run.id) return null
     run.permissionLog.push({ toolCallId: call.id || null, kind: request.toolCall.kind ?? call.kind ?? null, title: call.title ?? null, answer: automatic ? `auto:${automatic}` : "asked" })
     if (run.permissionLog.length > 50) run.permissionLog.shift()
     if (automatic) {
@@ -932,6 +892,7 @@ export function createAgentRuns({
     return new Promise((resolve) => {
       state.pendingPermissions.set(requestId, resolve)
       run.permissions.push({ requestId, toolCall: copyCall({ ...call, kind: request.toolCall.kind ?? call.kind }), options: request.options })
+      if (state.phase === "running_turn") transitionPhase(state, "waiting_permission")
       setState(run, "permission")
       watchSilence(run)
     })
@@ -953,6 +914,7 @@ export function createAgentRuns({
     }
     resolve(optionId)
     if (run.state === "permission" && run.permissions.length === 0) {
+      if (state.phase === "waiting_permission") transitionPhase(state, "running_turn")
       setState(run, "working")
       watchSilence(run)
     } else emit(run)
@@ -969,7 +931,9 @@ export function createAgentRuns({
   const warmKey = (root, agentId) => `${root}\0${agentId}`
 
   function dropEntry(entry, { immediate = false } = {}) {
+    entry.phase = "closing"
     clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
     if (warm.get(entry.key) === entry) warm.delete(entry.key)
     const client = entry.client
     if (client.running) {
@@ -999,7 +963,7 @@ export function createAgentRuns({
     while (warm.size >= maxWarm) {
       let oldest = null
       for (const entry of warm.values()) {
-        if (entry.runId === null && (!oldest || (entry.idleSince ?? 0) < (oldest.idleSince ?? 0))) oldest = entry
+        if (entry.phase === "idle" && entry.runId === null && (!oldest || (entry.idleSince ?? 0) < (oldest.idleSince ?? 0))) oldest = entry
       }
       if (!oldest) return
       dropEntry(oldest)
@@ -1014,7 +978,23 @@ export function createAgentRuns({
       entry = null
     }
     if (!entry) {
-      entry = { key, runId: run.id, lastRunId: null, client: null, sessionId: null, sessionUrl: null, configOptions: [], opening: null, mcpKey: null, policy: null, modes: null, currentModeId: null, modeSaid: null, idleTimer: null }
+      entry = {
+        phase: "starting",
+        key,
+        runId: run.id,
+        lastRunId: null,
+        client: null,
+        sessionId: null,
+        sessionUrl: null,
+        configOptions: [],
+        opening: null,
+        mcpKey: null,
+        policy: null,
+        modes: null,
+        currentModeId: null,
+        modeSaid: null,
+        idleTimer: null,
+      }
       const holder = entry
       entry.client = createAcpClient({
         command: agent.path,
@@ -1026,7 +1006,9 @@ export function createAgentRuns({
         onEvent: (event) => onAgentEvent(holder, event),
         onPermission: (request) => onAgentPermission(holder, request),
         onExit: () => {
+          holder.phase = "closing"
           clearTimeout(holder.idleTimer)
+          holder.idleTimer = null
           if (warm.get(holder.key) === holder) warm.delete(holder.key)
           // Whatever it left running in its group goes with it.
           holder.client.close()
@@ -1045,6 +1027,8 @@ export function createAgentRuns({
       warm.set(key, entry)
     }
     clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+    entry.phase = "active"
     entry.runId = run.id
     state.entry = entry
     run.agentPid = entry.client.pid
@@ -1065,15 +1049,17 @@ export function createAgentRuns({
       // Until the answer names the new session, the entry names the last
       // run's. Its late words are not this run's, and the new session's first
       // words (an agent may send them with the answer) are: see onAgentEvent.
+      entry.phase = "opening_session"
       entry.opening = { events: [], modes: new Map() }
       let session
       let held
       try {
         session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers })
       } finally {
-        // Also on a throw: an entry left "opening" would hold every update from then on.
+        // Also on a throw: an entry left "opening_session" would hold every update from then on.
         held = entry.opening
         entry.opening = null
+        if (entry.phase === "opening_session") entry.phase = "active"
       }
       if (!session.ok) {
         // The last run's session is not this run's: its late words must not
@@ -1245,14 +1231,6 @@ export function createAgentRuns({
 
   // ── Running ──────────────────────────────────────────────────────────────
 
-  /**
-   * `stage` is "start" while the agent is still being started (initialize,
-   * session, mode): an agent that dies there never ran, and "in the middle of
-   * the run" sent a designer looking for half-made changes. Measured with a
-   * CloudCode binary macOS refused to run (killed at once, SIGKILL).
-   */
-  const sentenceFor = failureSentence
-
   function stopMessage(cause, run) {
     if (cause === "timeout") return `Stopped after ${duration(maxDurationMs)}, the longest one run may take.`
     if (cause === "closing") return "Stopped because Dezzi is closing."
@@ -1276,10 +1254,7 @@ export function createAgentRuns({
 
   function finalize(run, state, fields) {
     const internal = inner.get(run.id)
-    clearTimeout(internal.maxTimer)
-    clearTimeout(internal.killTimer)
-    clearTimeout(internal.forceTimer)
-    clearTimeout(internal.silenceTimer)
+    if (internal.phase !== "final") transitionPhase(internal, "final")
     cancelPermissions(run)
     // The root is free before anyone hears the run is final, so an undo asked
     // for in the same tick as "done" is not refused as busy.
@@ -1294,6 +1269,7 @@ export function createAgentRuns({
 
   async function execute(run) {
     const state = inner.get(run.id)
+    transitionPhase(state, "starting")
     state.maxTimer = setTimeout(() => abortRun(run, "timeout"), maxDurationMs)
     state.maxTimer.unref?.()
     setState(run, "starting", { startedAt: Date.now() })
@@ -1345,7 +1321,7 @@ export function createAgentRuns({
           checkpoint: { ...run.checkpoint, status: "none" },
         })
       } else {
-        finalize(run, "failed", { message: sentenceFor(session, agent, "start"), detail: session.message, checkpoint: { ...run.checkpoint, status: "none" } })
+        finalize(run, "failed", { message: failureSentence(session, agent, "start"), detail: session.message, checkpoint: { ...run.checkpoint, status: "none" } })
       }
       return
     }
@@ -1356,7 +1332,7 @@ export function createAgentRuns({
       discardSnapshot(before)
       await endEntry(entry)
       if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: sentenceFor(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: failureSentence(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     const mode = await applyPolicyMode(run, entry, agent)
@@ -1368,23 +1344,23 @@ export function createAgentRuns({
       else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
+    transitionPhase(state, "running_turn")
     setState(run, "working")
     watchSilence(run)
-    state.turnPending = true
-    // Marked over in the prompt's own callback, the first thing queued once it
-    // answers: a permission request read from the same chunk of output is
-    // already in onAgentPermission, and its re-check after decide() must see
-    // the turn as over, not wait for the race and this await to unwind.
+    // Transition to saving_checkpoint in the prompt's own callback, the first
+    // thing queued once it answers: a permission request read from the same
+    // chunk of output is already in onAgentPermission, and its re-check after
+    // decide() must see the turn as over, not wait for the race to unwind.
     const answered = entry.client.prompt(entry.sessionId, state.prompt).then((result) => {
-      state.turnPending = false
+      if (state.phase === "running_turn" || state.phase === "waiting_permission") {
+        transitionPhase(state, "saving_checkpoint")
+      }
       return result
     })
     const turn = await Promise.race([answered, state.forced])
-    state.turnPending = false
-    clearTimeout(state.maxTimer)
-    clearTimeout(state.killTimer)
-    clearTimeout(state.forceTimer)
-    clearTimeout(state.silenceTimer)
+    if (state.phase === "running_turn" || state.phase === "waiting_permission") {
+      transitionPhase(state, "saving_checkpoint")
+    }
     cancelPermissions(run)
 
     // An agent that was killed or quit is gone, with its process group, before
@@ -1413,7 +1389,7 @@ export function createAgentRuns({
       fields.detail = turn.message
     } else {
       finalState = "failed"
-      fields.message = sentenceFor(turn, agent)
+      fields.message = failureSentence(turn, agent)
       fields.detail = turn.message
     }
 
@@ -1457,6 +1433,7 @@ export function createAgentRuns({
       entry.sessionUrl = null
     }
     if (entry.client.alive && !closed) {
+      entry.phase = "idle"
       entry.runId = null
       entry.lastRunId = run.id
       entry.idleSince = Date.now()
@@ -1469,8 +1446,6 @@ export function createAgentRuns({
 
   // ── The check behind Connect (probe) ─────────────────────────────────────
 
-  /** agentId → the probe in flight, shared by every caller for that agent. */
-  const probes = new Map()
   /** Probes that hold a slot: { client, dir }. */
   const probing = new Set()
   const probeWaiters = []
@@ -1516,11 +1491,11 @@ export function createAgentRuns({
   async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null } = {}) {
     const agent = agentRow(agentId)
     if (!agent) return { ok: false, reason: "unknown", message: "Dezzi does not know that agent." }
-    if (!agent.installed) return { ok: false, reason: "missing-binary", message: sentenceFor({ reason: "missing-binary" }, agent, "check") }
+    if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check") }
     await takeProbeSlot()
     let record = null
     try {
-      if (closed) return { ok: false, reason: "closed", message: sentenceFor({ reason: "closed" }, agent, "check") }
+      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check") }
       // Not a project and not the home folder: an agent reads settings and
       // instructions from where it starts, and a check must read none.
       record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-check-")) }
@@ -1536,7 +1511,7 @@ export function createAgentRuns({
         onExit: () => holder.client?.close(),
       })
       const init = await record.client.start()
-      if (!init.ok) return { ok: false, reason: init.reason, message: sentenceFor(init, agent, "check", { timeoutMs }) }
+      if (!init.ok) return { ok: false, reason: init.reason, message: failureSentence(init, agent, "check", { timeoutMs }) }
       if (!withOptions) return { ok: true, agentInfo: init.agentInfo ?? null }
       const session = await record.client.newSession({ cwd: record.dir, mcpServers: [] })
       if (typeof onProbed === "function" && record.client.pid) {
@@ -1554,13 +1529,74 @@ export function createAgentRuns({
     }
   }
 
+  /**
+   * Deduplicates & serializes probes per `agentId` so concurrent Connect
+   * (`probe`) and Actions-tab (`probeOptions`) calls never spawn two ACP
+   * processes for the same agent at once.
+   */
+  const probeQueue = (() => {
+    /** agentId → { withOptions: boolean, promise: Promise, follow: Promise | null } */
+    const active = new Map()
+    const inFlight = new Set()
+
+    const startEntry = (key, agentId, ms, withOptions, onProbed) => {
+      const record = { withOptions, promise: null, follow: null }
+      const p = runProbe(agentId, ms, { withOptions, onProbed })
+        .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
+        .finally(() => {
+          inFlight.delete(p)
+          if (active.get(key) === record && !record.follow) active.delete(key)
+        })
+      record.promise = p
+      inFlight.add(p)
+      active.set(key, record)
+      return p
+    }
+
+    return {
+      run(agentId, { timeoutMs = probeTimeoutMs, withOptions = false, onProbed = null } = {}) {
+        if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
+        const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
+        const key = String(agentId)
+        const existing = active.get(key)
+        if (existing) {
+          if (!withOptions || existing.withOptions) return existing.promise
+          if (!existing.follow) {
+            const chained = existing.promise
+              .then((first) => {
+                if (!first.ok) {
+                  if (active.get(key) === existing) active.delete(key)
+                  return first
+                }
+                if (closed) {
+                  if (active.get(key) === existing) active.delete(key)
+                  return { ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." }
+                }
+                return startEntry(key, agentId, ms, true, onProbed)
+              })
+              .finally(() => {
+                inFlight.delete(chained)
+              })
+            inFlight.add(chained)
+            existing.follow = chained
+          }
+          return existing.follow
+        }
+        return startEntry(key, agentId, ms, withOptions, onProbed)
+      },
+      all() {
+        return [...inFlight]
+      },
+    }
+  })()
+
   function pump() {
     if (closed) return
     for (let index = 0; index < queue.length; ) {
       if (executions.size >= maxConcurrent) return
       const run = queue[index]
       const roots = lockRoots(run)
-      if (roots.some((locked) => activeRoots.has(locked) || undoingRoots.has(locked))) {
+      if (anyRootOverlap(roots, activeRoots) || anyRootOverlap(roots, undoingRoots)) {
         index += 1
         continue
       }
@@ -1587,7 +1623,7 @@ export function createAgentRuns({
   function abortRun(run, cause) {
     if (!run || isFinal(run.state)) return false
     const state = inner.get(run.id)
-    if (run.state === "queued") {
+    if (state.phase === "queued") {
       const index = queue.indexOf(run)
       if (index !== -1) queue.splice(index, 1)
       state.abort = cause
@@ -1597,19 +1633,18 @@ export function createAgentRuns({
     if (state.abort) return true
     // The agent's turn is over and the checkpoint is being saved: there is
     // nothing left to stop, and saying so would leave a warm "stopped" agent.
-    // Whatever the state reads then: only "starting" comes before the turn.
-    if (state.active && !state.turnPending && run.state !== "starting") return false
+    if (state.phase === "saving_checkpoint" || state.phase === "final") return false
     state.abort = cause
     run.stopping = true
     const entry = state.entry
-    if (run.state === "starting") {
+    if (state.phase === "starting") {
       // Nothing was asked yet; killing the process ends start/session at once.
       if (entry) dropEntry(entry)
     } else if (entry) {
       entry.client.cancel(entry.sessionId)
       cancelPermissions(run)
       state.killTimer = setTimeout(() => {
-        if (!state.turnPending) return
+        if (state.phase !== "running_turn" && state.phase !== "waiting_permission") return
         dropEntry(entry)
         // The prompt answers once the process is gone; should even SIGKILL
         // not end it, the run still ends rather than hold its root for good.
@@ -1696,6 +1731,7 @@ export function createAgentRuns({
       runs.set(id, run)
       const internal = {
         seq: ++seq,
+        phase: "queued",
         prompt,
         mcpPrompt,
         mcpServers: servers,
@@ -1711,7 +1747,6 @@ export function createAgentRuns({
         silenceTimer: null,
         force: null,
         forced: null,
-        turnPending: false,
         permissionSeq: 0,
         pendingPermissions: new Map(),
       }
@@ -1747,14 +1782,15 @@ export function createAgentRuns({
       if (!record) return { ok: false, reason: "no-checkpoint", message: run?.checkpoint.reason ?? "There is nothing saved for this run.", restored: [] }
       if (record.projectRoot !== root) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
       const locked = [...new Set([run?.projectRoot, run?.workspaceRoot, root].filter(Boolean))]
-      if (locked.some((entry) => activeRoots.has(entry) || undoingRoots.has(entry))) {
+      if (anyRootOverlap(locked, activeRoots) || anyRootOverlap(locked, undoingRoots)) {
         return { ok: false, reason: "busy", message: "An agent is working in this project; undo when it finishes.", restored: [] }
       }
       for (const entry of locked) undoingRoots.add(entry)
       try {
         const result = await undoRun(runId, { partial, projectRoot: root })
         if (run && result.ok) {
-          run.checkpoint = { ...run.checkpoint, status: "undone", restored: result.restored }
+          const fullyUndone = !result.skipped?.length
+          run.checkpoint = { ...run.checkpoint, status: fullyUndone ? "undone" : "ready", restored: result.restored }
           emit(run)
         }
         return result
@@ -1768,8 +1804,8 @@ export function createAgentRuns({
      * Undo of several runs of one change (decision set D8), `runIds` oldest
      * first, put back newest first. The project stays locked for the whole
      * chain, so no queued run starts on a half-undone tree, and the queue
-     * moves once, at the end. The chain is folded into one checkpoint
-     * (`foldChain`) and put back by undoRun, so a strict undo makes every
+     * moves once, at the end. The chain is folded into one checkpoint in
+     * `run-checkpoint.mjs` (`undoCheckpointChain`), so a strict undo makes every
      * check undoRun makes, for every run, before it writes anything. Runs the
      * registry no longer holds are read from their checkpoints.
      */
@@ -1789,7 +1825,7 @@ export function createAgentRuns({
       if (records.some(({ record }) => !record)) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is gone, so nothing was undone.", restored: [] }
       if (records.some(({ record }) => record.projectRoot !== root)) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
       const locked = [...new Set([newest?.projectRoot, newest?.workspaceRoot, root].filter(Boolean))]
-      if (locked.some((entry) => activeRoots.has(entry) || undoingRoots.has(entry))) {
+      if (anyRootOverlap(locked, activeRoots) || anyRootOverlap(locked, undoingRoots)) {
         return { ok: false, reason: "busy", message: "An agent is working in this project; undo when it finishes.", restored: [] }
       }
       for (const entry of locked) undoingRoots.add(entry)
@@ -1806,24 +1842,20 @@ export function createAgentRuns({
           if (!open.length) return { ok: true, restored: [], skipped: [], undone: [] }
           const result = await undoRun(open[0].id, { partial, projectRoot: root })
           if (!result.ok) return { ...result, undone: [] }
-          settle(open[0].id, result.restored)
-          return { ...result, undone: [open[0].id] }
-        }
-        const fold = foldChain(open)
-        if (!fold) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is damaged, so nothing was undone.", restored: [] }
-        const foldId = writeFold(open.map(({ id }) => id), root, fold)
-        const result = await undoRun(foldId, { partial, projectRoot: root })
-        // One that stopped part way keeps its record, so undoing again resumes it.
-        if (!result.ok) {
-          if (result.reason !== "failed") fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
+          if (!result.skipped?.length) {
+            settle(open[0].id, result.restored)
+            return { ...result, undone: [open[0].id] }
+          }
           return { ...result, undone: [] }
         }
+        const result = await undoCheckpointChain(open, { partial, projectRoot: root })
+        if (!result.ok) return result
+        const undoneSet = new Set(result.undone ?? [])
         for (const { id, record } of open) {
-          markUndone(id, result.restored)
+          if (!undoneSet.has(id)) continue
           settle(id, result.restored.filter((item) => record.files.some((file) => file?.path === item)))
         }
-        fs.rmSync(checkpointDir(foldId), { recursive: true, force: true })
-        return { ...result, undone: open.map(({ id }) => id) }
+        return result
       } catch (error) {
         return { ok: false, reason: "failed", message: `The undo stopped: ${error?.message ?? error}`, restored: [] }
       } finally {
@@ -1857,36 +1889,12 @@ export function createAgentRuns({
 
     /** The check behind Connect; see "The check (probe)" at the top of this file. */
     probe(agentId, { timeoutMs = probeTimeoutMs } = {}) {
-      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
-      const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
-      const key = String(agentId)
-      let running = probes.get(key)
-      if (!running) {
-        running = runProbe(agentId, ms)
-          .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
-          .finally(() => {
-            if (probes.get(key) === running) probes.delete(key)
-          })
-        probes.set(key, running)
-      }
-      return running
+      return probeQueue.run(agentId, { timeoutMs, withOptions: false })
     },
 
     /** One-shot probe that opens a session in a temp dir to discover the harness's ACP configOptions, then closes. */
     probeOptions(agentId, { timeoutMs = probeTimeoutMs, onProbed = null } = {}) {
-      if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
-      const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
-      const key = `opts:${agentId}`
-      let running = probes.get(key)
-      if (!running) {
-        running = runProbe(agentId, ms, { withOptions: true, onProbed })
-          .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
-          .finally(() => {
-            if (probes.get(key) === running) probes.delete(key)
-          })
-        probes.set(key, running)
-      }
-      return running
+      return probeQueue.run(agentId, { timeoutMs, withOptions: true, onProbed })
     },
 
     /** Pids of the agent processes still running (warm, working, or being closed). */
@@ -1930,7 +1938,7 @@ export function createAgentRuns({
         return
       }
       await Promise.all(exits)
-      await Promise.all([...executions, ...probes.values()])
+      await Promise.all([...executions, ...probeQueue.all()])
     },
   }
 }

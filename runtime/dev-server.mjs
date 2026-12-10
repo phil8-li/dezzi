@@ -222,6 +222,7 @@ export async function ensureAppRunning({
   relay(child.stdout, (text) => process.stdout.write(text), sawOutput)
   relay(child.stderr, (text) => process.stderr.write(text), sawOutput)
 
+  let phase = "starting"
   let exited = null
   child.once("exit", (code, signal) => {
     exited = { code, signal }
@@ -233,10 +234,11 @@ export async function ensureAppRunning({
   // Stops the whole group, even after the npm shim itself has exited: the
   // server it started can outlive it and hold the port. A group that is
   // already empty answers ESRCH, which is the nothing-to-do case.
-  let stopped = false
+  let unregisterExit = () => {}
   const stop = () => {
-    if (stopped) return
-    stopped = true
+    if (phase === "stopped") return
+    phase = "stopped"
+    unregisterExit()
     try {
       if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM")
       else if (!exited) child.kill("SIGTERM")
@@ -245,7 +247,7 @@ export async function ensureAppRunning({
     }
   }
   // Now, while the first compile is still running: see the header.
-  onExit(stop)
+  unregisterExit = onExit(stop)
 
   // Polled on the asked-for host AND both loopbacks, for the reason the check
   // above probes both: a host with no host flag (`unknown`, CRA) runs a script
@@ -256,6 +258,8 @@ export async function ensureAppRunning({
   const startedAt = Date.now()
   for (;;) {
     if (exited) {
+      // Kill any grandchild that outlived the npm shim and release the exit hook.
+      stop()
       throw new Error(
         `\`${command}\` ${exited.message ?? describeExit(exited)} before anything answered on port ${port}`
       )
@@ -278,6 +282,7 @@ export async function ensureAppRunning({
     await delay(POLL_MS)
   }
 
+  phase = "ready"
   log(`[dezzi] app ready on http://${urlHost(found)}:${port}`)
   return { started: true, stop, child, host: found, devServer }
 }
@@ -288,24 +293,40 @@ const STARTED_AT_SLACK_MS = 5000
 const ORPHAN_KILL_GRACE_MS = 2000
 
 /**
- * The process group `pid` leads, and when that process started, from `ps`; or
- * null when there is no such process or `ps` cannot say.
+ * The process group `pid` leads, and when that process (or a surviving member
+ * of its process group after the npm shim exited) started, from `ps`; or null
+ * when no such process or group exists.
  */
 export function groupLeader(pid) {
-  try {
-    const line = execFileSync("ps", ["-o", "pgid=,lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    }).trim()
-    const match = line.match(/^(\d+)\s+(.+)$/)
-    if (!match) return null
-    const startedAt = Date.parse(match[2])
-    return Number.isFinite(startedAt) ? { pgid: Number(match[1]), startedAt } : null
-  } catch {
-    return null
+  const parseLines = (raw) => {
+    let earliest = null
+    for (const line of raw.split("\n")) {
+      const match = line.trim().match(/^(\d+)\s+(.+)$/)
+      if (!match) continue
+      const pgid = Number(match[1])
+      const startedAt = Date.parse(match[2])
+      if (!Number.isFinite(startedAt)) continue
+      if (!earliest || startedAt < earliest.startedAt) earliest = { pgid, startedAt }
+    }
+    return earliest
   }
+  const runPs = (args) => {
+    try {
+      return execFileSync("ps", args, {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C" },
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      }).trim()
+    } catch {
+      return ""
+    }
+  }
+  const direct = parseLines(runPs(["-o", "pgid=,lstart=", "-p", String(pid)]))
+  if (direct) return direct
+  // Leader exited while a child dev server still inhabits the process group.
+  const member = parseLines(runPs(["-o", "pgid=,lstart=", "-g", String(pid)]))
+  return member && member.pgid === pid ? member : null
 }
 
 /**

@@ -23,6 +23,8 @@
  * (`server/mcp-control.mjs`) all go through here.
  */
 
+import path from "node:path"
+
 import { createAgentService } from "../runtime/agent-service.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { handoffQueue } from "./handoff.mjs"
@@ -46,9 +48,11 @@ const HUB_TOO_LARGE = "This brief is too long to hand to the start screen, so th
  */
 export function createAgentControl({ hubUrl = null, token = null, projectRoot = null, service: serviceOptions = {} } = {}) {
   const viaHub = Boolean(hubUrl && token)
+  let state = "open"
   let service = null
 
   function local() {
+    if (state === "closed") throw refusal("This editor is closing.", 503)
     service ??= createAgentService({
       queue: handoffQueue(),
       endpoint: () => mcpControl().endpointUrl,
@@ -144,6 +148,7 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
     /** Connects (probes + saves) or disconnects one catalog agent; answers `[status, body]`. */
     async setConnected(id, connected) {
       if (!viaHub) {
+        if (state === "closed") return [503, { error: "Dezzi is closing, so nothing was changed." }]
         const answer = connected ? await local().connect(id) : await local().disconnect(id)
         if (answer.ok) return [200, { ok: true, agent: answer.agent }]
         return [answer.status ?? 500, answer.agent ? { error: answer.message, agent: answer.agent } : { error: answer.message }]
@@ -156,7 +161,10 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
 
     /** Starts a run for one send; see contract 3.2. Never throws for "the hub is away". */
     async start({ change, agentId, policy, session, project = null, configOptions = null, prompt, brief }) {
-      if (!viaHub) return local().start({ projectRoot, change, agentId, policy, session, project, configOptions, prompt, brief })
+      if (!viaHub) {
+        if (state === "closed") return { ok: false, status: 503, message: "Dezzi is closing, so the agent was not started." }
+        return local().start({ projectRoot, change, agentId, policy, session, project, configOptions, prompt, brief })
+      }
       // The change carries the prompt and the brief, sent once: the body is
       // about one brief long, and the start screen reads up to 1 MB of it
       // (the editor's own route cap), so only a brief near that size is
@@ -172,7 +180,8 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       })
       if (status === 502 && !payload) return { ok: false, message: HUB_SILENT_START }
       if (status === 413) return { ok: false, message: HUB_TOO_LARGE }
-      if (payload && typeof payload.ok === "boolean") return status === 400 ? { ...payload, status: 400 } : payload
+      if (payload && typeof payload.ok === "boolean") return status >= 400 ? { ...payload, status } : payload
+      if (status >= 400) return { ok: false, status, message: payload?.error ?? HUB_SILENT_START }
       // An older start screen has no such route.
       return { ok: false, message: HUB_SILENT_START }
     },
@@ -198,24 +207,27 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
 
     async stop(runId) {
       if (!viaHub) return service ? service.stop(runId, projectRoot) : { ok: false, message: "That run is not known here." }
-      const { payload } = await hub("POST", "api/agent/stop", { id: runId, projectRoot })
-      return payload && typeof payload.ok === "boolean" ? payload : { ok: false, message: HUB_SILENT }
+      const { status, payload } = await hub("POST", "api/agent/stop", { id: runId, projectRoot })
+      if (payload && typeof payload.ok === "boolean") return status >= 400 ? { ...payload, status } : payload
+      return status >= 400 ? { ok: false, status, message: payload?.error ?? HUB_SILENT } : { ok: false, message: HUB_SILENT }
     },
 
     async answer(runId, requestId, optionId) {
       if (!viaHub) return service ? service.answer(runId, projectRoot, requestId, optionId) : { ok: false, message: "That run is not known here." }
-      const { payload } = await hub("POST", "api/agent/permission", { id: runId, requestId, optionId, projectRoot })
-      return payload && typeof payload.ok === "boolean" ? payload : { ok: false, message: HUB_SILENT }
+      const { status, payload } = await hub("POST", "api/agent/permission", { id: runId, requestId, optionId, projectRoot })
+      if (payload && typeof payload.ok === "boolean") return status >= 400 ? { ...payload, status } : payload
+      return status >= 400 ? { ok: false, status, message: payload?.error ?? HUB_SILENT } : { ok: false, message: HUB_SILENT }
     },
 
     /** Answers the agent's "Question:" with one line; a follow-up run starts under the same change. */
     async reply(runId, text) {
       if (!viaHub) return service ? service.reply(runId, projectRoot, text) : { ok: false, message: "That run is not known here." }
       const { status, payload } = await hub("POST", "api/agent/reply", { id: runId, text, projectRoot })
-      if (payload && typeof payload.ok === "boolean") return status === 400 || status === 429 ? { ...payload, status } : payload
+      if (payload && typeof payload.ok === "boolean") return status >= 400 ? { ...payload, status } : payload
       // The start screen reads at most 16 KB of a body: such an answer is far
       // past the limit the service would have named.
       if (status === 413) return { ok: false, status: 400, message: "Keep the answer under 2000 characters." }
+      if (status >= 400) return { ok: false, status, message: payload?.error ?? HUB_SILENT }
       // An older start screen has no such route.
       return { ok: false, message: HUB_SILENT }
     },
@@ -225,7 +237,8 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
         return service ? service.undo(runId, projectRoot, { partial }) : { ok: false, status: 404, reason: "no-checkpoint", message: "That run is not known here.", restored: [] }
       }
       const { status, payload } = await hub("POST", "api/agent/undo", { id: runId, partial, projectRoot })
-      if (payload && typeof payload.ok === "boolean") return status === 404 ? { ...payload, status: 404 } : payload
+      if (payload && typeof payload.ok === "boolean") return status >= 400 ? { ...payload, status } : payload
+      if (status >= 400) return { ok: false, status, reason: "failed", message: payload?.error ?? HUB_SILENT, restored: [] }
       return { ok: false, reason: "failed", message: HUB_SILENT, restored: [] }
     },
 
@@ -234,25 +247,40 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       return service ? service.pids() : []
     },
 
+    get closed() {
+      return state === "closed"
+    },
+
     /**
      * Ends every agent this process holds. `immediate` kills them at once and
      * synchronously, for an exit hook. Runs held by the hub are the hub's.
      */
     close({ immediate = false } = {}) {
+      state = "closed"
       return service ? service.close({ immediate }) : Promise.resolve()
     },
   }
 }
 
 let shared = null
+let sharedRoot = null
 
 /**
  * One per process, like the MCP control: the launcher configures it at boot.
  * Unconfigured (a suite building the routes directly), the first caller that
- * names a project folder makes a local one for it.
+ * names a project folder makes a local one for it. Refuses a mismatched
+ * non-null projectRoot rather than silently serving the wrong project.
  */
 export function agentControl(projectRoot = null) {
-  shared ??= createAgentControl({ projectRoot })
+  const normalized = typeof projectRoot === "string" && projectRoot ? path.resolve(projectRoot) : null
+  if (shared) {
+    if (normalized && sharedRoot && normalized !== sharedRoot) {
+      throw new Error(`agentControl is already configured for ${sharedRoot}, not ${normalized}`)
+    }
+    return shared
+  }
+  sharedRoot = normalized
+  shared = createAgentControl({ projectRoot: normalized })
   return shared
 }
 
@@ -263,6 +291,8 @@ export function existingAgentControl() {
 
 export function configureAgentControl(options) {
   const previous = shared
+  const root = typeof options?.projectRoot === "string" && options.projectRoot ? path.resolve(options.projectRoot) : null
+  sharedRoot = root
   shared = createAgentControl(options)
   void previous?.close({ immediate: true })
   return shared

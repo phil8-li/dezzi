@@ -181,13 +181,12 @@ function libraryRoutes({ libraries, auth, signin }, rest, req, res, url) {
         { signal: controller.signal }
       )
       if (outcome.code === "cancelled") return
-      // `provider` stays in the answer, empty, for a client that still reads it.
       return sendJson(
         res,
         200,
         outcome.ok
-          ? { ...outcome, provider: "" }
-          : { ok: false, code: outcome.code, reason: outcome.reason, budgetMs: outcome.budgetMs, provider: "" }
+          ? outcome
+          : { ok: false, code: outcome.code, reason: outcome.reason, budgetMs: outcome.budgetMs }
       )
     })
   }
@@ -762,8 +761,18 @@ async function route(deps, req, res, url) {
     const waitMs = Math.min(Math.max(Number(body.waitMs) || 0, 0), MAX_COMMAND_WAIT_MS)
     const id = typeof body.wait === "string" ? body.wait : host.enqueue(body.command)
     if (!id) throw badRequest("A command needs a kind, and fits in 32 KB.")
-    const result = await host.waitFor(id, waitMs)
-    sendJson(res, 200, { ok: true, id, answered: result !== null, result, listening: host.pageListening() })
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    req.once("aborted", abort)
+    res.once("close", abort)
+    try {
+      const result = await host.waitFor(id, waitMs, controller.signal)
+      if (res.writableEnded || res.destroyed || controller.signal.aborted) return
+      sendJson(res, 200, { ok: true, id, answered: result !== null, result, listening: host.pageListening() })
+    } finally {
+      req.off("aborted", abort)
+      res.off("close", abort)
+    }
     return
   }
 

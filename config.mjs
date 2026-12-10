@@ -210,7 +210,7 @@ const PASS_NAME_MAX = 40
  * `minWidth` and the rest do nothing now; one line says so, because a host
  * that still sets them would otherwise see its panel stop moving and no reason.
  */
-export function resolveDockedPanel(value, merged, warn = (line) => console.warn(line)) {
+function resolveDockedPanel(value, merged, warn = (line) => console.warn(line)) {
   const ignored = isPlainObject(value) ? Object.keys(value).filter((key) => key !== "offsetVar") : []
   if (ignored.length) {
     warn(`[dezzi] chrome.dockedPanel reads only offsetVar now; ignored ${ignored.join(", ")}`)
@@ -255,10 +255,17 @@ function resolveSpacingScale(tailwind) {
   const { spacingScale, spacingBase } = tailwind
   if (isPlainObject(spacingScale)) return spacingScale
   if (spacingScale === "v4-linear") {
+    if (!Number.isFinite(spacingBase) || spacingBase <= 0) {
+      throw new Error(`tailwind.spacingBase must be a positive number (got ${spacingBase})`)
+    }
     // v4 resolves `p-<n>` to `calc(var(--spacing) * n)`, so every multiple of
     // the base is a real token and needs no arbitrary value.
     const table = {}
-    for (let px = 0; px <= 384; px += spacingBase) table[px] = String(px / spacingBase)
+    for (let step = 0; step <= 4096; step += 1) {
+      const px = step * spacingBase
+      if (px > 384) break
+      table[px] = String(step)
+    }
     table[1] = "px"
     return table
   }
@@ -384,7 +391,7 @@ export function detectDevServer(projectRoot) {
  * without the class to replace (`pb-2` → `pb-4`), which is the line that saves
  * an agent its search.
  */
-export function detectTailwind(projectRoot) {
+function detectTailwind(projectRoot) {
   if (manifestDependencies(readManifest(projectRoot)).tailwindcss) return true
   if (hasRootFile(projectRoot, TAILWIND_CONFIG_FILES)) return true
   return htmlLoadsTailwind(projectRoot)
@@ -400,7 +407,7 @@ export function detectTailwind(projectRoot) {
  * behaved as if the host were React — an unrecognised project keeps that
  * behaviour instead of acquiring a new failure mode.
  */
-export function resolveHostFramework(projectRoot, configured = "auto") {
+function resolveHostFramework(projectRoot, configured = "auto") {
   if (HOST_FRAMEWORKS.has(configured)) return configured
   if (configured !== "auto" && configured !== undefined && configured !== null) {
     throw new Error(`host.framework must be "auto", "react", "angular" or "html" (got ${configured})`)
@@ -494,8 +501,8 @@ export function resolveConfig(raw = {}, { configPath = null, cwd = process.cwd()
   }
   const tailwind = Object.freeze({
     ...merged.tailwind,
-    colorWords: [...PALETTE_WORDS, ...SHADCN_WORDS, ...merged.tailwind.colorWords],
-    spacingScale: resolveSpacingScale(merged.tailwind),
+    colorWords: Object.freeze([...PALETTE_WORDS, ...SHADCN_WORDS, ...merged.tailwind.colorWords]),
+    spacingScale: Object.freeze({ ...resolveSpacingScale(merged.tailwind) }),
     breakpoints: Object.freeze({ ...merged.tailwind.breakpoints }),
     containerBreakpoints: Object.freeze({ ...merged.tailwind.containerBreakpoints }),
   })
@@ -575,19 +582,110 @@ export function resolveConfig(raw = {}, { configPath = null, cwd = process.cwd()
     passes: resolvePasses(merged.passes),
     source: Object.freeze({
       ...merged.source,
-      roots: merged.source.roots.map((entry) => path.resolve(projectRoot, entry)),
-      extensions: hostSourceExtensions(
-        merged.source.extensions.map((ext) => ext.toLowerCase()),
-        framework,
-        Array.isArray(raw.source?.extensions)
+      roots: Object.freeze(merged.source.roots.map((entry) => path.resolve(projectRoot, entry))),
+      extensions: Object.freeze(
+        hostSourceExtensions(
+          merged.source.extensions.map((ext) => ext.toLowerCase()),
+          framework,
+          Array.isArray(raw.source?.extensions)
+        )
       ),
     }),
   })
 }
 
-// A specifier in the config's own source that has to be re-based when the
-// module is evaluated from somewhere other than its own folder.
-const RELATIVE_SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(["'])(\.\.?\/[^"']*)\2/g
+/**
+ * Re-bases relative ESM specifiers (`import ... from "./..."`, `export ... from "./..."`,
+ * `import "./..."`, `import("./...")`) to absolute `file://` URLs while skipping
+ * comments, strings, template literals, and property accesses.
+ */
+function rebaseRelativeSpecifiers(source, base) {
+  let out = ""
+  let i = 0
+  const n = source.length
+  let prev = ""
+  let prevPrev = ""
+  const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch)
+  const isIdent = (ch) => /[A-Za-z0-9_$]/.test(ch)
+  while (i < n) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (ch === "/" && next === "/") {
+      const end = source.indexOf("\n", i + 2)
+      const stop = end === -1 ? n : end + 1
+      out += source.slice(i, stop)
+      i = stop
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2)
+      const stop = end === -1 ? n : end + 2
+      out += source.slice(i, stop)
+      i = stop
+      continue
+    }
+    if (ch === "`") {
+      let j = i + 1
+      while (j < n && source[j] !== "`") {
+        if (source[j] === "\\") j += 2
+        else j += 1
+      }
+      const stop = j < n ? j + 1 : n
+      out += source.slice(i, stop)
+      prevPrev = prev
+      prev = "`"
+      i = stop
+      continue
+    }
+    if (ch === "\"" || ch === "'") {
+      let j = i + 1
+      while (j < n && source[j] !== ch) {
+        if (source[j] === "\\") j += 2
+        else j += 1
+      }
+      const stop = j < n ? j + 1 : n
+      const raw = source.slice(i, stop)
+      const specifier = source.slice(i + 1, j)
+      const isModuleSite =
+        (prev === "from" && prevPrev !== ".") ||
+        (prev === "import" && prevPrev !== ".") ||
+        (prev === "(" && prevPrev === "import")
+      if (isModuleSite && /^\.\.?\//.test(specifier) && !specifier.includes("\\")) {
+        try {
+          out += `${ch}${new URL(specifier, base).href}${ch}`
+        } catch {
+          out += raw
+        }
+      } else {
+        out += raw
+      }
+      prevPrev = prev
+      prev = "string"
+      i = stop
+      continue
+    }
+    if (/\s/.test(ch)) {
+      out += ch
+      i += 1
+      continue
+    }
+    if (isIdentStart(ch)) {
+      let j = i + 1
+      while (j < n && isIdent(source[j])) j += 1
+      const word = source.slice(i, j)
+      out += word
+      prevPrev = prev
+      prev = word
+      i = j
+      continue
+    }
+    out += ch
+    prevPrev = prev
+    prev = ch
+    i += 1
+  }
+  return out
+}
 
 /**
  * The config file, evaluated from its source rather than from its path.
@@ -608,15 +706,7 @@ async function importConfigModule(found) {
   } catch (error) {
     if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error
     const base = pathToFileURL(found)
-    const source = fs
-      .readFileSync(found, "utf8")
-      .replace(RELATIVE_SPECIFIER, (whole, lead, quote, specifier) => {
-        try {
-          return `${lead}${quote}${new URL(specifier, base).href}${quote}`
-        } catch {
-          return whole
-        }
-      })
+    const source = rebaseRelativeSpecifiers(fs.readFileSync(found, "utf8"), base)
     return await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)
   }
 }

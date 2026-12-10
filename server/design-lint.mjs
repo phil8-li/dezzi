@@ -64,8 +64,13 @@ import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { agentEnv } from "../runtime/agent-runs.mjs"
+import { onExit } from "../runtime/exit-hooks.mjs"
 import { httpError as badRequest } from "../runtime/http-error.mjs"
+import { resolveInsideProject } from "../runtime/source-guard.mjs"
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
+import { TAILWIND_CONFIG_FILES } from "./design-system-detect.mjs"
+import { keepUnreadable } from "./library-auth.mjs"
+import { createSerial } from "./serial.mjs"
 
 /**
  * The checkers this module knows how to drive, and the names the panel shows.
@@ -153,15 +158,6 @@ const STYLELINT_CONFIG_FILES = [
 ]
 
 const DS_LINT_CONFIG_FILES = ["dslint.config.json", ".dslintrc.json", ".dslintrc"]
-
-const TAILWIND_CONFIG_FILES = [
-  "tailwind.config.js",
-  "tailwind.config.cjs",
-  "tailwind.config.mjs",
-  "tailwind.config.ts",
-  "tailwind.config.cts",
-  "tailwind.config.mts",
-]
 
 /**
  * The directives that say a stylesheet is Tailwind's, in both of its dialects.
@@ -535,6 +531,28 @@ function innermost(ranges, line, column) {
  * That string reaches the panel, so the user can see WHICH checker failed and
  * roughly why rather than seeing one silently contribute nothing.
  */
+/** Active linter children, terminated if the parent process exits mid-audit. */
+const activeLintChildren = new Set()
+let lintExitHookRegistered = false
+
+function trackLintChild(child) {
+  activeLintChildren.add(child)
+  if (!lintExitHookRegistered) {
+    lintExitHookRegistered = true
+    onExit(() => {
+      for (const proc of activeLintChildren) {
+        try {
+          proc.kill("SIGKILL")
+        } catch {
+          /* already gone */
+        }
+      }
+      activeLintChildren.clear()
+    })
+  }
+  return () => activeLintChildren.delete(child)
+}
+
 function runToolInChild(toolId, projectRoot) {
   const self = fileURLToPath(import.meta.url)
   return new Promise((resolve) => {
@@ -551,6 +569,7 @@ function runToolInChild(toolId, projectRoot) {
       resolve({ error: error?.message ?? `${toolId} could not be started` })
       return
     }
+    const untrack = trackLintChild(child)
 
     let out = ""
     let err = ""
@@ -559,6 +578,7 @@ function runToolInChild(toolId, projectRoot) {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      untrack()
       resolve(payload)
     }
 
@@ -566,6 +586,7 @@ function runToolInChild(toolId, projectRoot) {
       child.kill("SIGKILL")
       finish({ error: `${toolId} did not finish within ${TOOL_DEADLINE_MS / 1000} seconds` })
     }, TOOL_DEADLINE_MS)
+    timer.unref?.()
 
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
@@ -767,40 +788,23 @@ const CHILD_RUNNERS = {
  * the second write drops the first one's change. Running them one at a time is
  * the whole fix, and a failed task must not wedge the queue behind it.
  */
-function serialQueue() {
-  let queue = Promise.resolve()
-  return function serial(task) {
-    const run = queue.then(task, task)
-    queue = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
-  }
-}
-
-/**
- * The finding ids the user has dismissed.
- *
- * One JSON file under the host's state directory, written atomically through
- * the same serialised queue `server/options-store.mjs` uses and for the same
- * reason: two panels dismissing a finding at once must not both read the file
- * and clobber each other's entry. The state directory comes from the resolved
- * config, never from `import.meta.url` — once this package is installed,
- * `../../` is `node_modules/`, and every dismissal would land inside a
- * dependency instead of the host project.
- */
 function createIgnoreStore({ stateDir }) {
   const storeDir = path.resolve(stateDir)
   const ignoreFile = path.join(storeDir, "lint-ignored.json")
-  const serial = serialQueue()
+  const serial = createSerial()
 
-  async function readFileIds() {
+  async function readFileIds({ backupCorrupt = false } = {}) {
+    let raw
+    try {
+      raw = await fs.readFile(ignoreFile, "utf8")
+    } catch {
+      return []
+    }
     let parsed
     try {
-      parsed = JSON.parse(await fs.readFile(ignoreFile, "utf8"))
+      parsed = JSON.parse(raw)
     } catch {
-      // Missing or corrupt: nothing is ignored, and the next write heals it.
+      if (backupCorrupt) await keepUnreadable(ignoreFile)
       return []
     }
     const rows = Array.isArray(parsed?.ids) ? parsed.ids : []
@@ -821,12 +825,12 @@ function createIgnoreStore({ stateDir }) {
 
   return {
     read() {
-      return serial(readFileIds)
+      return serial(() => readFileIds())
     },
 
     add(ids) {
       return serial(async () => {
-        const current = await readFileIds()
+        const current = await readFileIds({ backupCorrupt: true })
         // At the cap the OLDEST dismissals go, never the one just made. This
         // kept the first 5000 and answered 200 without the new id, so Ignore
         // looked like it worked and the row came back on the next run. An old
@@ -841,7 +845,7 @@ function createIgnoreStore({ stateDir }) {
     remove(ids) {
       return serial(async () => {
         const dropped = new Set(ids)
-        const kept = (await readFileIds()).filter((id) => !dropped.has(id))
+        const kept = (await readFileIds({ backupCorrupt: true })).filter((id) => !dropped.has(id))
         await writeFileIds(kept)
         return kept
       })
@@ -1030,11 +1034,13 @@ export function createDesignLint(config) {
     const enriched = []
     for (const [absolute, list] of byFile) {
       const relative = projectRelative(projectRoot, absolute)
-      // A finding in a file outside the project is a checker reaching into a
-      // dependency. There is nothing here to mark and nothing to fix.
+      // A finding in a file outside the project (or a symlink escaping it) is a
+      // checker reaching outside scope. Nothing here to mark or fix.
       if (relative === null) continue
+      const safePath = resolveInsideProject(projectRoot, absolute)
+      if (safePath === null) continue
 
-      const text = await readTextIfPresent(absolute)
+      const text = await readTextIfPresent(safePath)
       const starts = text === null ? null : lineStarts(text)
       const parsed =
         text !== null && postcss !== null && STYLESHEET_EXTENSIONS.has(path.extname(absolute).toLowerCase())
@@ -1129,11 +1135,14 @@ export function createDesignLint(config) {
   /** finding id -> the checker that reported it; see `audit` and `fix`. */
   const toolOfFinding = new Map()
   /** Every write to source goes through here, one at a time. See `fix`. */
-  const writes = serialQueue()
+  const writes = createSerial()
+  /** Monotonic epoch bumped whenever `fixNow` writes, fencing stale `audit` completions. */
+  let writeEpoch = 0
   /** Audit runs in flight, by requested checker set. See `run`. */
   const runsInFlight = new Map()
 
   async function audit(requested) {
+    const startEpoch = writeEpoch
     const tools = await describeTools()
     const wanted =
       requested === null ? tools.filter((tool) => tool.available) : tools.filter((tool) => requested.includes(tool.id))
@@ -1150,22 +1159,24 @@ export function createDesignLint(config) {
     )
 
     const raw = []
+    const succeeded = new Set()
     runnable.forEach((tool, index) => {
       const result = results[index]
       if (result?.error) {
         errors.push({ tool: tool.id, reason: String(result.error).slice(0, 400) })
         return
       }
+      succeeded.add(tool.id)
       for (const finding of result?.findings ?? []) raw.push({ ...finding, tool: tool.id })
     })
 
     const enriched = await enrich(raw)
-    // Which checker reported each id, so a fix re-runs only the checkers that
-    // own the findings it was asked for. Replaced per checker that ran; a
-    // checker that did not run keeps its ids from the last run it was in.
-    const ran = new Set(runnable.map((tool) => tool.id))
-    for (const [id, tool] of toolOfFinding) if (ran.has(tool)) toolOfFinding.delete(id)
-    for (const finding of enriched) toolOfFinding.set(finding.id, finding.tool)
+    // Only update toolOfFinding if no fix wrote while this audit was in flight,
+    // and only replace entries for checkers that actually succeeded.
+    if (startEpoch === writeEpoch) {
+      for (const [id, tool] of toolOfFinding) if (succeeded.has(tool)) toolOfFinding.delete(id)
+      for (const finding of enriched) toolOfFinding.set(finding.id, finding.tool)
+    }
     const ignoredIds = new Set(await ignores.read())
     // Ignored findings are RETURNED, flagged, never filtered. A finding the
     // server drops is one the panel cannot offer to un-ignore, which would make
@@ -1275,7 +1286,14 @@ export function createDesignLint(config) {
     }
 
     for (const [relative, list] of byFile) {
-      const absolute = path.join(projectRoot, relative)
+      const candidate = path.join(projectRoot, relative)
+      const absolute = resolveInsideProject(projectRoot, candidate)
+      if (absolute === null) {
+        for (const finding of list) {
+          failed.push({ id: finding.id, reason: `${relative} points outside the project, so it was not written.` })
+        }
+        continue
+      }
       const text = await readTextIfPresent(absolute)
       if (text === null) {
         for (const finding of list) {
@@ -1322,7 +1340,8 @@ export function createDesignLint(config) {
       if (clear.length === 0) continue
 
       try {
-        await fs.writeFile(absolute, applyEdits(text, clear), "utf8")
+        writeEpoch += 1
+        await writeFileAtomicAsync(absolute, applyEdits(text, clear))
         fixed.push(...applied)
       } catch (error) {
         for (const id of applied) {

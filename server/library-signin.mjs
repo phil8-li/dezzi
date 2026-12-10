@@ -392,6 +392,16 @@ async function followToLanding({ cdp, child, target, origin, headless, timeoutMs
   let servedAt = 0
   let servedType = ""
 
+  // Seed mainFrame before Page.navigate so a subframe Document response that
+  // arrives ahead of the first Page.frameNavigated cannot overwrite servedUrl.
+  try {
+    const tree = await cdp.send("Page.getFrameTree")
+    const rootId = tree?.frameTree?.frame?.id
+    if (typeof rootId === "string" && rootId) mainFrame = rootId
+  } catch {
+    /* Page.frameNavigated fills it in on older or mock targets */
+  }
+
   cdp.on("Page.frameNavigated", (params) => {
     // The main frame is the one with no parent. Subframes navigate too, and a
     // tracking pixel inside a login page must not count as an arrival.
@@ -448,7 +458,9 @@ async function followToLanding({ cdp, child, target, origin, headless, timeoutMs
   let servedIsWall = false
   const servedIsLoginPage = async (current) => {
     const key = `${servedAt}|${current}`
-    if (wallCheckedFor === key) return servedIsWall
+    // On the visible pass, always re-check the live DOM so client-rendered SPA
+    // login forms that mount or complete in place without reloading are seen.
+    if (headless && wallCheckedFor === key) return servedIsWall
     wallCheckedFor = key
     let markup = ""
     try {
@@ -494,7 +506,7 @@ async function followToLanding({ cdp, child, target, origin, headless, timeoutMs
    * the silent pass must never steal focus.
    */
   if (!headless) {
-    await raiseWindow(cdp, child.pid, raiseCommand, Math.min(Date.now() + RAISE_BUDGET, deadline))
+    await raiseWindow(cdp, child.pid, raiseCommand, Math.min(Date.now() + RAISE_BUDGET, deadline), signal)
   }
 
   /*
@@ -601,17 +613,25 @@ async function followToLanding({ cdp, child, target, origin, headless, timeoutMs
 
   if (!landed) {
     if (signal?.aborted) return CANCELLED
-    return cdp.closed
-      ? {
-          ok: false,
-          code: "closed",
-          reason: "The sign-in window was closed before the site let the editor in.",
-        }
-      : {
-          ok: false,
-          code: "timed-out",
-          reason: "The sign-in did not finish in time. Opening it again will pick up where it left off.",
-        }
+    if (cdp.closed) {
+      return {
+        ok: false,
+        code: "closed",
+        reason: "The sign-in window was closed before the site let the editor in.",
+      }
+    }
+    if (silentPolls >= UNANSWERED_POLLS) {
+      return {
+        ok: false,
+        code: "renderer-unresponsive",
+        reason: "The sign-in window stopped answering. Opening it again will pick up where it left off.",
+      }
+    }
+    return {
+      ok: false,
+      code: "timed-out",
+      reason: "The sign-in did not finish in time. Opening it again will pick up where it left off.",
+    }
   }
 
   /*
@@ -724,7 +744,7 @@ function sessionFor(profileDir) {
 function createSession() {
   /** `{ phase: "idle" }`, or `{ phase, owner }` where `owner` is the run or forget holding it. */
   let state = { phase: "idle" }
-  let idleWaiters = []
+  const idleWaiters = new Set()
 
   return {
     /** The one reader. */
@@ -747,8 +767,8 @@ function createSession() {
         return true
       }
       state = { phase: "idle" }
-      const waiting = idleWaiters
-      idleWaiters = []
+      const waiting = [...idleWaiters]
+      idleWaiters.clear()
       for (const resolve of waiting) resolve()
       return true
     },
@@ -758,10 +778,11 @@ function createSession() {
       if (state.phase === "idle" || signal?.aborted) return Promise.resolve()
       return new Promise((resolve) => {
         const done = () => {
+          idleWaiters.delete(done)
           signal?.removeEventListener("abort", done)
           resolve()
         }
-        idleWaiters.push(done)
+        idleWaiters.add(done)
         signal?.addEventListener("abort", done, { once: true })
       })
     },
@@ -1055,7 +1076,13 @@ export function createBrowserSignIn(config = {}) {
         const { phase, owner } = session.state
         if (phase === "idle") break
         if (LIVE.has(phase)) {
-          if (owner.origin === origin) return answer(await join(owner, signal))
+          const wantsConfirm = typeof options.confirm === "function"
+          const ownerHasConfirm = Boolean(owner.confirm)
+          const sameContract =
+            owner.origin === origin &&
+            ownerHasConfirm === wantsConfirm &&
+            (!wantsConfirm || owner.target === target)
+          if (sameContract) return answer(await join(owner, signal))
           return answer({
             ok: false,
             code: "busy",

@@ -342,9 +342,10 @@ async function sourceRoutes(projectRoot, framework, budget, caches, add) {
 }
 
 function compareRoutes(a, b) {
-  if (a.path === "/" || b.path === "/") return a.path === "/" ? -1 : b.path === "/" ? 1 : 0
+  if (a.path === b.path) return 0
+  if (a.path === "/" || b.path === "/") return a.path === "/" ? -1 : 1
   if (a.dynamic !== b.dynamic) return a.dynamic ? 1 : -1
-  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+  return a.path < b.path ? -1 : 1
 }
 
 export function createPageCatalog(config) {
@@ -367,6 +368,7 @@ export function createPageCatalog(config) {
         })
       }
 
+      let failed = false
       try {
         if (usesNext(projectRoot)) {
           nextAppRoutes(projectRoot, budget, add)
@@ -374,11 +376,12 @@ export function createPageCatalog(config) {
         }
         await sourceRoutes(projectRoot, hostFramework, budget, caches, add)
       } catch {
+        failed = true
         // Discovery is best-effort; whatever was gathered before the fault stands.
       }
       // A file a complete walk no longer reached is gone; forget it so the
       // cache stays the size of the project.
-      if (!budget.exhausted) {
+      if (!budget.exhausted && !failed) {
         for (const cache of Object.values(caches)) {
           for (const file of cache.keys()) if (!budget.seen.has(file)) cache.delete(file)
         }

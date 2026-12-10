@@ -212,6 +212,23 @@ await check("a real package.json is read, and only React is declared on top of i
   assert.equal(shims.declareReact, true)
 })
 
+await check("a React project without Next, Vite or CRA gets only a virtual config shim", () => {
+  const esbuildReact = project({
+    "package.json": JSON.stringify({
+      name: "esbuild-react-app",
+      devDependencies: { react: "^19.0.0", esbuild: "^0.28.0" },
+    }),
+  })
+  const shims = vendorDetectionShims(resolveConfig({}, { cwd: esbuildReact }))
+  assert.ok(shims, "expected a detection shim for a custom-bundler React project")
+  assert.equal(shims.declareReact, false)
+  assert.match(shims.virtualConfig, /vite\.config\.ts$/)
+  assert.equal(shims.manifestPath, path.join(esbuildReact, "package.json"))
+  // Projects the vendor accepts unaided, or projects without React, still get no shim.
+  assert.equal(vendorDetectionShims(resolveConfig({}, { cwd: reactSite })), null)
+  assert.equal(vendorDetectionShims(resolveConfig({}, { cwd: toolsOnly })), null)
+})
+
 await check("the start screen describes each folder by how the editor would open it", () => {
   const described = describeProject(site)
   assert.equal(described.hostFramework, "html")
@@ -577,6 +594,62 @@ await check("the editor proxies a strict static server and serves its page with 
     child.kill()
     await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once("exit", resolve)))
     await close(app.server)
+  }
+})
+
+await check("the editor starts against a React project without Next, Vite or CRA", async () => {
+  const appRoot = project({
+    "package.json": JSON.stringify({
+      name: "esbuild-demo",
+      devDependencies: { react: "^19.0.0", esbuild: "^0.28.0" },
+    }),
+    "index.html": PAGE.replace("Agent Command Center:", "Esbuild React Demo:"),
+  })
+  const app = await folderServer(appRoot)
+  const proxyPort = await freePort()
+  const wsPort = await freePort()
+  fs.writeFileSync(
+    path.join(appRoot, "dezzi.config.mjs"),
+    `export default { ports: { proxy: ${proxyPort}, ws: ${wsPort}, mcp: null } }\n`
+  )
+  const editorHome = project({})
+  let output = ""
+  const child = spawn(process.execPath, [path.join(PACKAGE_DIR, "cli.mjs"), String(app.port), "--project-root", appRoot, "--no-open"], {
+    cwd: appRoot,
+    env: { ...process.env, HOME: editorHome, FORCE_COLOR: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  child.stdout.on("data", (chunk) => (output += chunk))
+  child.stderr.on("data", (chunk) => (output += chunk))
+  try {
+    const ready = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 30000)
+      const look = () => {
+        if (/\[dezzi\] proxy http:\/\/\S+:\d+/.test(output)) {
+          clearTimeout(timer)
+          resolve(true)
+        }
+      }
+      child.stdout.on("data", look)
+      child.once("exit", () => {
+        clearTimeout(timer)
+        resolve(false)
+      })
+    })
+    assert.ok(ready, `the editor did not start:\n${output}`)
+    const response = await fetch(`http://127.0.0.1:${proxyPort}/`, { headers: { accept: "text/html" } })
+    const body = await response.text()
+    assert.equal(response.status, 200)
+    assert.match(body, /Esbuild React Demo/)
+    assert.match(body, /__REACT_REWRITE_WS_PORT__/, "the editor was not injected into the page")
+    const overlay = /<script src="([^"]+)"/.exec(body.slice(body.indexOf("</main>")))?.[1]
+    assert.ok(overlay, "no editor script in the page")
+    const script = await (await fetch(`http://127.0.0.1:${proxyPort}${overlay}`)).text()
+    assert.match(script, /"framework":"react"/, "the editor was not told it is on a React host")
+  } finally {
+    child.kill()
+    await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once("exit", resolve)))
+    app.close()
   }
 })
 

@@ -14,6 +14,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
+import { keepUnreadable } from "./library-auth.mjs"
 import { createSerial } from "./serial.mjs"
 
 const MAX_OPTIONS_PER_SET = 40
@@ -81,15 +82,22 @@ export function createOptionsStore({ stateDir }) {
   // from the page, and `sets["__proto__"] = value` on a plain object reassigns
   // the prototype instead of storing a set — so a cold start with no file yet
   // silently dropped the first save of any element keyed `__proto__`.
-  async function readFileSets() {
+  async function readFileSets({ backupCorrupt = false } = {}) {
+    let raw
+    try {
+      raw = await fs.readFile(optionsFile, "utf8")
+    } catch {
+      return Object.create(null)
+    }
     let parsed
     try {
-      parsed = JSON.parse(await fs.readFile(optionsFile, "utf8"))
+      parsed = JSON.parse(raw)
     } catch {
-      // Missing or corrupt: the editor keeps working and the next write heals it.
+      if (backupCorrupt) await keepUnreadable(optionsFile)
       return Object.create(null)
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (backupCorrupt) await keepUnreadable(optionsFile)
       return Object.create(null)
     }
 
@@ -106,15 +114,13 @@ export function createOptionsStore({ stateDir }) {
   }
 
   return {
-    storeDir,
-
     readOptionSets() {
-      return serial(readFileSets)
+      return serial(() => readFileSets())
     },
 
     writeOptionSet(set) {
       return serial(async () => {
-        const sets = await readFileSets()
+        const sets = await readFileSets({ backupCorrupt: true })
         sets[set.key] = set
         await writeFileSets(sets)
         return set
@@ -123,11 +129,9 @@ export function createOptionsStore({ stateDir }) {
 
     deleteOptionSet(key) {
       return serial(async () => {
-        const sets = await readFileSets()
-        if (!Object.hasOwn(sets, key)) return false
+        const sets = await readFileSets({ backupCorrupt: true })
         delete sets[key]
         await writeFileSets(sets)
-        return true
       })
     },
   }

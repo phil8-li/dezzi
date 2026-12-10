@@ -88,7 +88,7 @@ const [PENDING, TAKEN, RESOLVED, REJECTED] = CHANGE_STATUSES
 /** Longest note one item result keeps. */
 const MAX_ITEM_NOTE = 500
 /** How many ids one state read may ask for. */
-export const MAX_STATE_IDS = 50
+const MAX_STATE_IDS = 50
 /** The shape of an id this file mints; anything else is not a change id. */
 export const CHANGE_ID = /^chg-[a-z0-9-]{1,40}$/
 
@@ -174,7 +174,7 @@ export const CHANGE_IDS_REFUSAL =
   `Pass ids as 1 to ${MAX_STATE_IDS} change ids separated by commas, each like chg-1a-x7k2p9 (lowercase letters, digits and hyphens after chg-).`
 
 /** The item numbers a brief holds: the N of each `### N.` heading. */
-export function briefItemNumbers(brief) {
+function briefItemNumbers(brief) {
   const numbers = new Set()
   if (typeof brief !== "string") return numbers
   for (const match of brief.matchAll(/^### (\d+)\./gm)) numbers.add(Number(match[1]))
@@ -256,35 +256,18 @@ let sequence = 0
  * and a timer for up to 55 s; a client stuck in a retry loop could otherwise
  * park thousands. A wait past the cap answers at once, as a timeout does.
  */
-export const MAX_WAITERS = 32
+const MAX_WAITERS = 32
 
 export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
   /** @type {Map<string, object>} */
   const entries = new Map()
-  /** @type {Set<() => void>} */
+  /** @type {Set<{ onPush: () => void, release: () => void }>} */
   const waiters = new Set()
-  /** Ends one parked wait with nothing in it; see `release`. */
-  const releasers = new Set()
-  /** One of `ENDPOINT_STATES`; see the table at the top of this file. */
-  let endpoint = "never-bound"
   /**
-   * The serving endpoint's count of attached agents, a function called on each
-   * read, or null when no endpoint serves this queue.
-   *
-   * Distinct from the endpoint being up in the way that actually matters to a
-   * designer, and conflating the two is a bug this file has already paid for:
-   * the port is bound from the moment the editor starts, which says nothing
-   * whatsoever about whether anybody is on the other end. A panel that read it
-   * as "connected" told every user their agent was attached before they had
-   * configured one.
-   *
-   * The MCP server owns the truth — which sessions it has heard from lately —
-   * and hands its counter here, because the queue is the one object both the
-   * server and the HTTP routes can already reach. A function rather than a
-   * number, because whether a silent session still counts depends on when you
-   * ask.
+   * Unified endpoint lifecycle union:
+   *   { kind: "never-bound" | "listening" | "draining" | "stopped", agentCounter: (() => number) | null }
    */
-  let agentCounter = null
+  let endpoint = { kind: "never-bound", agentCounter: null }
   /** Ids no longer here, and why: "evicted" or "moved". Bounded, oldest first. */
   const forgotten = new Map()
 
@@ -299,7 +282,7 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     // own callback, and mutating a Set mid-iteration skips the next member.
     for (const waiter of [...waiters]) {
       try {
-        waiter()
+        waiter.onPush()
       } catch {
         // One agent's request dying must not cost a second agent its wake-up,
         // and must not throw back into the route that is recording the click.
@@ -368,21 +351,54 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     return entry
   }
 
-  function record(input, status) {
-    sequence += 1
-    const createdAt = new Date().toISOString()
+  function normalizeEntry(id, input, forcedStatus = null) {
+    const status = forcedStatus ?? (CHANGE_STATUSES.includes(input.status) ? input.status : PENDING)
+    const createdAt = stamp(input.createdAt) ?? new Date().toISOString()
+    const fields = fieldsOf(input)
+    const rawResolution = RESOLUTIONS.includes(input.resolution) ? input.resolution : null
+    const summary = typeof input.summary === "string" ? input.summary.slice(0, 2000) : null
+    const activity = typeof input.activity === "string" ? input.activity.slice(0, MAX_ACTIVITY) || null : null
+    const activityFiles = Array.isArray(input.activityFiles)
+      ? input.activityFiles.filter((file) => typeof file === "string").slice(0, MAX_ACTIVITY_FILES)
+      : []
+    const activityAt = stamp(input.activityAt)
+
+    let deliveredAt = stamp(input.deliveredAt)
+    let resolvedAt = null
+    let resolution = null
+    let results = null
+    if (status === TAKEN) {
+      deliveredAt = deliveredAt ?? createdAt
+      resolution = rawResolution === "forwarded" ? "forwarded" : null
+    } else if (status === RESOLVED) {
+      resolvedAt = stamp(input.resolvedAt) ?? createdAt
+      resolution = rawResolution === "dismissed" ? "dismissed" : "applied"
+      results = Array.isArray(input.results) ? readItemResults(fields, input.results, resolution).results : null
+    } else if (status === REJECTED) {
+      resolvedAt = stamp(input.resolvedAt) ?? createdAt
+      resolution = REJECTED
+      results = Array.isArray(input.results) ? readItemResults(fields, input.results, REJECTED).results : null
+    }
     return {
-      id: `chg-${sequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      id,
       status,
       createdAt,
-      // When a wait first handed it to an agent, or when a chat got it.
-      deliveredAt: null,
-      resolvedAt: null,
-      resolution: null,
-      summary: null,
-      results: null,
-      ...fieldsOf(input),
+      deliveredAt,
+      resolvedAt,
+      resolution,
+      summary,
+      results,
+      ...fields,
+      activity,
+      activityFiles,
+      activityAt,
     }
+  }
+
+  function record(input, status) {
+    sequence += 1
+    const id = `chg-${sequence.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    return normalizeEntry(id, input ?? {}, status)
   }
 
   /** What a change says, read from a caller's object: every field typed, every text capped. */
@@ -468,8 +484,11 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     const entry = entries.get(id)
     if (!entry) return null
     if (entry.status === RESOLVED || entry.status === REJECTED) return entry
-    if (typeof activity === "string") entry.activity = activity.slice(0, MAX_ACTIVITY) || null
-    if (Array.isArray(files)) entry.activityFiles = files.slice(0, MAX_ACTIVITY_FILES)
+    const cleanActivity = typeof activity === "string" ? activity.trim().slice(0, MAX_ACTIVITY) : ""
+    const cleanFiles = Array.isArray(files) ? files.filter((file) => typeof file === "string" && file.length > 0).slice(0, MAX_ACTIVITY_FILES) : []
+    if (!cleanActivity && cleanFiles.length === 0) return entry
+    if (cleanActivity) entry.activity = cleanActivity
+    if (cleanFiles.length > 0) entry.activityFiles = cleanFiles
     entry.activityAt = new Date().toISOString()
     entry.deliveredAt ??= entry.activityAt
     return entry
@@ -482,6 +501,7 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
 
   function clear() {
     entries.clear()
+    forgotten.clear()
   }
 
   /** Stamps the first hand-out of each change, and passes the list on. */
@@ -504,30 +524,14 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
        * The entries come from another process, and over the start screen's
        * push and stay routes from an editor's page: read like a push, never
        * spread. An id that is not one this file mints is skipped, every text
-       * is capped as `record` caps it, and a key this file does not know is
-       * dropped. A process that predates a field gives it its empty value,
-       * and a status it does not know is pending.
+       * is capped as `record` caps it, and cross-field status invariants are
+       * normalized through `normalizeEntry`.
        */
       if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !CHANGE_ID.test(entry.id)) continue
-      const status = CHANGE_STATUSES.includes(entry.status) ? entry.status : PENDING
-      const fields = fieldsOf(entry)
-      const resolution = RESOLUTIONS.includes(entry.resolution) ? entry.resolution : null
-      entries.set(entry.id, {
-        id: entry.id,
-        status,
-        createdAt: stamp(entry.createdAt) ?? new Date().toISOString(),
-        deliveredAt: stamp(entry.deliveredAt),
-        resolvedAt: stamp(entry.resolvedAt),
-        resolution,
-        summary: typeof entry.summary === "string" ? entry.summary.slice(0, 2000) : null,
-        results: Array.isArray(entry.results) ? readItemResults(fields, entry.results, resolution === REJECTED ? REJECTED : "applied").results : null,
-        ...fields,
-        activity: typeof entry.activity === "string" ? entry.activity.slice(0, MAX_ACTIVITY) : null,
-        activityFiles: Array.isArray(entry.activityFiles) ? entry.activityFiles.filter((file) => typeof file === "string").slice(0, MAX_ACTIVITY_FILES) : [],
-        activityAt: stamp(entry.activityAt),
-      })
+      const normalized = normalizeEntry(entry.id, entry)
+      entries.set(entry.id, normalized)
       forgotten.delete(entry.id)
-      if (status === PENDING) queued = true
+      if (normalized.status === PENDING) queued = true
     }
     prune()
     // Only a change in the queue is news to a parked wait. Waking one for a
@@ -564,8 +568,8 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
    * some clients drop a server's tools after a single one.
    */
   function release() {
-    endpoint = "draining"
-    for (const end of [...releasers]) end()
+    endpoint = { kind: "draining", agentCounter: endpoint.agentCounter }
+    for (const waiter of [...waiters]) waiter.release()
   }
 
   /**
@@ -600,7 +604,7 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
    * nothing), aborted, or released (empty). `finish` is the one exit.
    */
   function wait({ timeoutMs = 45_000, batchMs = 1500, signal } = {}) {
-    if (endpoint === "draining" || endpoint === "stopped") return Promise.resolve([])
+    if (endpoint.kind === "draining" || endpoint.kind === "stopped" || signal?.aborted) return Promise.resolve([])
     const drained = pending()
     if (drained.length > 0) return Promise.resolve(delivered(drained))
     if (waiters.size >= maxWaiters) return Promise.resolve([])
@@ -609,22 +613,11 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
       let batchTimer = null
       let settled = false
 
-      /*
-       * Resolve FIRST, then tidy up.
-       *
-       * With the cleanup ahead of the resolve, anything that threw in it —
-       * `removeEventListener` on an exotic signal, say — escaped `finish`
-       * having already set `settled`, so the timeout path returned early and
-       * the promise never settled at all. The agent's tool call then hung until
-       * its client gave up. Nothing reachable throws there today; the ordering
-       * is what makes that not matter.
-       */
       const finish = (deliver = true) => {
         if (settled) return
         settled = true
         resolveWait(deliver ? delivered(pending()) : [])
-        waiters.delete(onPush)
-        releasers.delete(end)
+        waiters.delete(handle)
         clearTimeout(timer)
         if (batchTimer) clearTimeout(batchTimer)
         try {
@@ -637,19 +630,14 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
 
       const onPush = () => {
         if (batchMs <= 0) return finish()
-        // Already collecting. Returning here rather than finishing is the whole
-        // batch: the window belongs to the first arrival, and every later one
-        // rides it out. Finishing on the second push instead would cap a batch
-        // at two entries however fast the designer clicked.
         if (batchTimer) return
         batchTimer = setTimeout(finish, batchMs)
       }
-      const onAbort = () => finish()
-      const end = () => finish(false)
+      const onAbort = () => finish(false)
+      const handle = { onPush, release: () => finish(false) }
       const timer = setTimeout(finish, Math.max(0, timeoutMs))
 
-      waiters.add(onPush)
-      releasers.add(end)
+      waiters.add(handle)
       signal?.addEventListener("abort", onAbort, { once: true })
     })
   }
@@ -690,19 +678,18 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
      * looking at.
      */
     markEndpointListening() {
-      endpoint = "listening"
+      endpoint = { kind: "listening", agentCounter: endpoint.agentCounter }
     },
     /** The endpoint closed, because it moved to another process or this one is ending. */
     markEndpointStopped() {
-      endpoint = "stopped"
-      agentCounter = null
+      endpoint = { kind: "stopped", agentCounter: null }
     },
     /** One of `ENDPOINT_STATES`. */
     get endpointState() {
-      return endpoint
+      return endpoint.kind
     },
     get endpointListening() {
-      return endpoint === "listening"
+      return endpoint.kind === "listening"
     },
     /**
      * Why `id` is not here, when this queue knows: "evicted" (more than
@@ -715,7 +702,8 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     },
     /** The serving endpoint hands over its counter; see `agentCounter`. */
     reportAttachedAgents(counter) {
-      agentCounter = typeof counter === "function" ? counter : null
+      if (endpoint.kind === "stopped") return
+      endpoint = { ...endpoint, agentCounter: typeof counter === "function" ? counter : null }
     },
     /**
      * How many agents are attached. An agent parked in `wait_for_change`
@@ -727,7 +715,7 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     get attachedAgents() {
       let counted = 0
       try {
-        counted = agentCounter ? agentCounter() : 0
+        counted = endpoint.agentCounter ? endpoint.agentCounter() : 0
       } catch {
         counted = 0
       }
@@ -737,7 +725,7 @@ export function createHandoffQueue({ maxWaiters = MAX_WAITERS } = {}) {
     /** The queue's half of an MCP status, read in one place by every process. */
     snapshot() {
       return {
-        listening: endpoint === "listening",
+        listening: endpoint.kind === "listening",
         agents: this.attachedAgents,
         waiting: waiters.size,
         pending: pending().length,

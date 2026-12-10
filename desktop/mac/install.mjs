@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url"
 
 import { DEFAULT_DESK_PORT } from "../../runtime/mac-desk.mjs"
 import { deskAgent, deskHealth, runCommand as run } from "./agent.mjs"
+import { callJson } from "./editor-start.mjs"
 import {
   APP_FEATURES,
   CHROME_BINARY,
@@ -95,7 +96,37 @@ const MARKER = path.join(path.dirname(PROFILE), ".installed-by-dezzi")
 const LOG_FILE = path.join(logDir(HOME), "desk.log")
 const agent = deskAgent({ domain: DOMAIN, label: LABEL, plistFile: plistPath(HOME), deskApi: DESK_API, log: (line) => say(line) })
 
-const args = new Set(process.argv.slice(2))
+const KNOWN_FLAGS = new Set([
+  "--help",
+  "-h",
+  "--dry-run",
+  "--yes",
+  "--electron",
+  "--chrome",
+  "--uninstall",
+  "--status",
+  "--start",
+  "--stop",
+  "--verify-window",
+  "--app-window",
+])
+const ACTION_FLAGS = ["--uninstall", "--status", "--start", "--stop", "--verify-window", "--app-window"]
+const rawArgs = process.argv.slice(2)
+const unknownFlags = rawArgs.filter((arg) => !KNOWN_FLAGS.has(arg))
+if (unknownFlags.length) {
+  console.error(`\n  dezzi desk: unknown option${unknownFlags.length === 1 ? "" : "s"}: ${unknownFlags.join(", ")}. Run with --help for options.\n`)
+  process.exit(2)
+}
+const args = new Set(rawArgs)
+if (args.has("--electron") && args.has("--chrome")) {
+  console.error("\n  dezzi desk: choose either --electron or --chrome, not both.\n")
+  process.exit(2)
+}
+const activeActions = ACTION_FLAGS.filter((flag) => args.has(flag))
+if (activeActions.length > 1) {
+  console.error(`\n  dezzi desk: conflicting actions: ${activeActions.join(", ")}.\n`)
+  process.exit(2)
+}
 const DRY = args.has("--dry-run")
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -111,6 +142,7 @@ const warn = (line) => say(`  !! ${line}`)
 function stableNodePath() {
   const real = fs.realpathSync(process.execPath)
   for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (!dir || !path.isAbsolute(dir)) continue
     const candidate = path.join(dir, "node")
     try {
       if (candidate !== real && fs.realpathSync(candidate) === real) return candidate
@@ -148,6 +180,7 @@ async function carryTabs(chrome) {
   if (!targetId) return false
   try {
     const sessionId = (await chrome.send("Target.attachToTarget", { targetId, flatten: true })).result?.sessionId
+    if (!sessionId) return false
     const expression = `document.readyState === "complete" && location.origin === ${JSON.stringify(OLD_DESK_URL.slice(0, -1))} ? (localStorage.getItem(${JSON.stringify(TABS_KEY)}) ?? "") : null`
     const saved = await waitFor(async () => {
       const value = (await chrome.send("Runtime.evaluate", { expression, returnByValue: true }, 5000, sessionId)).result?.result?.value
@@ -271,7 +304,10 @@ async function agentStep(n, total, p) {
     const up = await waitFor(() => health(), 20000)
     if (!up) throw new Error(`The desk did not answer on ${DESK_API}api/health. See ${LOG_FILE}.`)
     say(`  health: ok (pid ${up.pid})`)
-    const ss = await waitFor(async () => ((await health())?.startScreen?.ready ? (await health()).startScreen : null), 30000)
+    const ss = await waitFor(async () => {
+      const h = await health()
+      return h?.startScreen?.ready ? h.startScreen : null
+    }, 30000)
     say(ss ? `  start screen: ${ss.url} (${ss.owned ? "started by the desk" : "already running, reused"})` : "  start screen: not up yet (the desk keeps trying)")
   }
 }
@@ -596,22 +632,9 @@ const freePort = () =>
     })
   })
 
-function getJson(url) {
-  return new Promise((resolve) => {
-    const req = http.get(url, { timeout: 2000 }, (res) => {
-      let body = ""
-      res.on("data", (c) => (body += c))
-      res.on("end", () => {
-        try {
-          resolve(JSON.parse(body))
-        } catch {
-          resolve(null)
-        }
-      })
-    })
-    req.on("timeout", () => req.destroy())
-    req.on("error", () => resolve(null))
-  })
+async function getJson(url) {
+  const res = await callJson(url, { timeoutMs: 2000 })
+  return res && res.status >= 200 && res.status < 300 ? res.body : null
 }
 
 /** One page's DevTools socket: `send(method, params)` answers the reply. */
@@ -619,11 +642,35 @@ async function pageSocket(url) {
   const { WebSocket } = await import("ws")
   const socket = new WebSocket(url)
   await new Promise((resolve, reject) => {
-    socket.once("open", resolve)
-    socket.once("error", reject)
+    const onOpen = () => {
+      socket.off("error", onError)
+      socket.off("close", onClose)
+      resolve()
+    }
+    const onError = (error) => {
+      socket.off("open", onOpen)
+      socket.off("close", onClose)
+      reject(error)
+    }
+    const onClose = () => {
+      socket.off("open", onOpen)
+      socket.off("error", onError)
+      reject(new Error("DevTools socket closed before connecting"))
+    }
+    socket.once("open", onOpen)
+    socket.once("error", onError)
+    socket.once("close", onClose)
   })
   let nextId = 0
+  let closed = false
   const pending = new Map()
+  const settlePending = (message) => {
+    closed = true
+    for (const answer of pending.values()) answer({ error: { message } })
+    pending.clear()
+  }
+  socket.on("close", () => settlePending("DevTools socket closed"))
+  socket.on("error", (error) => settlePending(error?.message ?? "DevTools socket error"))
   socket.on("message", (data) => {
     let message
     try {
@@ -636,6 +683,7 @@ async function pageSocket(url) {
   })
   const send = (method, params = {}, ms = 15000) =>
     new Promise((resolve) => {
+      if (closed) return resolve({ error: { message: "DevTools socket closed" } })
       const id = ++nextId
       const timer = setTimeout(() => {
         pending.delete(id)
@@ -645,7 +693,13 @@ async function pageSocket(url) {
         clearTimeout(timer)
         resolve(message)
       })
-      socket.send(JSON.stringify({ id, method, params }))
+      try {
+        socket.send(JSON.stringify({ id, method, params }))
+      } catch (error) {
+        pending.delete(id)
+        clearTimeout(timer)
+        resolve({ error: { message: error?.message ?? "DevTools send failed" } })
+      }
     })
   return { send, close: () => socket.close() }
 }
@@ -709,8 +763,8 @@ async function verifyElectronWindow() {
   }
   if (process.exitCode) return
   // The hand-off: the page read the user-agent token and listens as
-  // client=app, so the desk counts it among the app's windows.
-  const connected = await waitFor(async () => ((await health())?.app?.windows ?? 0) >= 1, 30000)
+  // client=app, so the desk counts it among real app windows (not browser tabs).
+  const connected = await waitFor(async () => ((await health())?.appWindows ?? 0) >= 1, 30000)
   if (connected) {
     say("  the window is connected to the desk as an app window")
   } else {

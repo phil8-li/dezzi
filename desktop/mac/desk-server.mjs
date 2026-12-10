@@ -20,11 +20,12 @@ import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
+import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath } from "node:url"
 
 import { readAccent } from "../../runtime/appearance.mjs"
 import { listEditors } from "../../runtime/editor-registry.mjs"
-import { DEFAULT_DESK_PORT, ensureSystemPath } from "../../runtime/mac-desk.mjs"
+import { DEFAULT_DESK_PORT, ensureSystemPath, readDeskNames, updateDeskNames } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
 import { appName } from "../../runtime/app-name.mjs"
 import { lastPage } from "../../runtime/last-pages.mjs"
@@ -113,47 +114,31 @@ function normalizeEditors(entries) {
   }))
 }
 
-function getJson(url, timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    const req = http.get(url, { timeout: timeoutMs }, (res) => {
-      const chunks = []
-      res.on("data", (c) => chunks.push(c))
-      res.on("end", () => {
-        try {
-          resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) })
-        } catch {
-          resolve({ status: res.statusCode, body: null })
-        }
-      })
-    })
-    req.on("timeout", () => req.destroy())
-    req.on("error", () => resolve(null))
-  })
+/** Pure supervisor phase reducer: clears stale editors/update on backoff/stopped. */
+export function reduceSupervisor(state, event) {
+  switch (event.type) {
+    case "probe": {
+      if (state.kind === "starting" || state.kind === "running") {
+        return { kind: event.ok ? "running" : "starting", child: state.child }
+      }
+      if (state.kind === "checking" || state.kind === "external") {
+        return { kind: event.ok ? "external" : "checking" }
+      }
+      return state
+    }
+    case "spawned":
+      return { kind: "starting", child: event.child }
+    case "retry":
+      return state.kind === "backoff" ? { kind: "checking" } : state
+    case "backoff":
+      return { kind: "backoff", until: event.until, detail: event.detail }
+    case "stop":
+      return { kind: "stopped" }
+    default:
+      return state
+  }
 }
 
-/**
- * Keeps one start screen answering. Reuses one that is already up (another
- * terminal's `npx dezzi`), and never kills what it did not start.
- *
- * One phase, moved only by `transition`. `ready`, `owned`, `pid` and `url` in
- * /api/health are read off it, so they cannot disagree with `state`:
- *
- *   checking  --probe answers-->           external     (someone else's start screen)
- *   checking  --probe silent-->            starting     (spawns one)
- *   starting  --probe answers-->           running
- *   starting  --probe silent-->            starting     (asks again in 700 ms)
- *   running   --probe silent-->            starting     (alive, not answering)
- *   external  --probe silent-->            checking     (the next tick spawns)
- *   starting|running --child exits-->      backoff      (1 s, doubling to 30 s; reset after a minute up)
- *   backoff   --timer-->                   checking
- *   any       --stop()-->                  stopped      (kills the child it started)
- *   disabled  never moves (supervise: false)
- *
- * One tick runs at a time. A tick's probe that resolves after the phase moved
- * on without it (the child exited, or stop() ran) is dropped by its
- * generation, so it can neither spawn a start screen nobody kills nor start a
- * second timer chain. Health reads share the probe in flight, and never spawn.
- */
 function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
   let phase = { kind: enabled ? "checking" : "disabled" }
   // Bumped by every move the tick did not make itself: an exit, a stop.
@@ -173,20 +158,28 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
   const probeUrl = () => child()?.url ?? `http://${LOOPBACK}:${port}`
   const logFile = () => path.join(logDir, "start-screen.log")
 
-  function transition(next) {
-    phase = next
+  function dispatch(event) {
+    phase = reduceSupervisor(phase, event)
+    if (phase.kind === "backoff" || phase.kind === "stopped") {
+      editors = []
+      update = null
+    }
   }
 
   function schedule(ms) {
     clearTimeout(timer)
     timer = setTimeout(tick, ms)
+    timer.unref?.()
   }
 
   /** One probe at a time; a caller that comes while one is out shares it. */
   function probe() {
     probing ??= (async () => {
       const url = probeUrl()
-      const [answer, upd] = await Promise.all([getJson(`${url}/api/status`), getJson(`${url}/api/update`)])
+      const [answer, upd] = await Promise.all([
+        callJson(`${url}/api/status`, { timeoutMs: 1500 }),
+        callJson(`${url}/api/update`, { timeoutMs: 1500 }),
+      ])
       update = upd?.status === 200 && upd.body?.state && upd.body.state !== "off" ? upd.body : null
       // The start screen's /api/status always carries `ready`; anything else on the port is not it.
       const ok = answer?.status === 200 && Boolean(answer.body) && "ready" in answer.body
@@ -200,9 +193,7 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
 
   /** What a probe's answer means in the phase it lands in. Backoff waits for its timer. */
   function observe(ok) {
-    const own = child()
-    if (own) transition({ kind: ok ? "running" : "starting", child: own })
-    else if (phase.kind === "checking" || phase.kind === "external") transition({ kind: ok ? "external" : "checking" })
+    dispatch({ type: "probe", ok })
   }
 
   function enterBackoff(reason) {
@@ -210,8 +201,8 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
     if (Date.now() - (child()?.startedAt ?? Date.now()) > 60000) backoffMs = 1000
     restarts += 1
     generation += 1
-    transition({
-      kind: "backoff",
+    dispatch({
+      type: "backoff",
       until: Date.now() + backoffMs,
       detail: `${reason} Restarting in ${Math.round(backoffMs / 1000)} s — see ${logFile()}.`,
     })
@@ -224,52 +215,77 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
     const out = fs.openSync(logFile(), "a")
     const args = [path.join(repoRoot, "cli.mjs"), "--start", "--no-open"]
     if (port !== PREFERRED_START_SCREEN_PORT) args.push("--start-screen-port", String(port))
-    // cwd is home, not the repo: the start screen then loads no project config,
-    // and each chosen app is started with its own --project-root anyway.
-    const proc = spawn(process.execPath, args, {
-      cwd: os.homedir(),
-      stdio: ["ignore", "pipe", out],
-      // DEZZI_DESK_CHILD: after an update, the desk's own restart
-      // restarts this start screen, so it does not restart itself (cli.mjs).
-      // PATH keeps standard system dirs even when launchd loaded an older plist.
-      env: { ...process.env, PATH: ensureSystemPath(process.env.PATH), FORCE_COLOR: "0", DEZZI_DESK_CHILD: "1" },
-    })
-    fs.closeSync(out)
-    const own = { proc, pid: proc.pid, url: null, startedAt: Date.now() }
-    transition({ kind: "starting", child: own })
-    log(`[desk] started start screen pid ${proc.pid}: node ${args.join(" ")}`)
-    const logStream = fs.createWriteStream(logFile(), { flags: "a" })
-    let pending = ""
-    proc.stdout.on("data", (chunk) => {
-      logStream.write(chunk)
-      pending += chunk.toString()
-      let nl
-      while ((nl = pending.indexOf("\n")) >= 0) {
-        const line = pending.slice(0, nl)
-        pending = pending.slice(nl + 1)
-        // cli.mjs prints this once it has bound (on 3455, or wherever the OS put it).
-        const match = line.match(/open (http:\/\/[^\s]+) to choose an app/)
-        if (match) own.url = match[1]
+    let proc
+    try {
+      // cwd is home, not the repo: the start screen then loads no project config,
+      // and each chosen app is started with its own --project-root anyway.
+      proc = spawn(process.execPath, args, {
+        cwd: os.homedir(),
+        stdio: ["ignore", "pipe", out],
+        // DEZZI_DESK_CHILD: after an update, the desk's own restart
+        // restarts this start screen, so it does not restart itself (cli.mjs).
+        // PATH keeps standard system dirs even when launchd loaded an older plist.
+        env: { ...process.env, PATH: ensureSystemPath(process.env.PATH), FORCE_COLOR: "0", DEZZI_DESK_CHILD: "1" },
+      })
+    } finally {
+      fs.closeSync(out)
+    }
+    let logStream = null
+    let streamClosed = false
+    const cleanupChild = () => {
+      if (!streamClosed) {
+        streamClosed = true
+        logStream?.end()
       }
-    })
-    // A spawn that fails emits "error" and may never emit "exit".
-    proc.once("error", (error) => {
-      log(`[desk] start screen could not run: ${error.message}`)
-      if (child() === own) enterBackoff(`The start screen could not run (${error.message}).`)
-    })
-    proc.once("exit", (code, signal) => {
-      logStream.end()
-      log(`[desk] start screen exited (${signal ?? code})`)
-      if (child() !== own) return
-      enterBackoff(`The start screen stopped (${signal ?? `code ${code}`}).`)
-    })
+    }
+    try {
+      const own = { proc, pid: proc.pid, url: null, startedAt: Date.now() }
+      dispatch({ type: "spawned", child: own })
+      log(`[desk] started start screen pid ${proc.pid}: node ${args.join(" ")}`)
+      logStream = fs.createWriteStream(logFile(), { flags: "a" })
+      logStream.on("error", () => {})
+      const decoder = new StringDecoder("utf8")
+      let pending = ""
+      proc.stdout.on("data", (chunk) => {
+        if (!streamClosed) logStream.write(chunk)
+        pending += typeof chunk === "string" ? chunk : decoder.write(chunk)
+        let nl
+        while ((nl = pending.indexOf("\n")) >= 0) {
+          const line = pending.slice(0, nl)
+          pending = pending.slice(nl + 1)
+          // cli.mjs prints this once it has bound (on 3455, or wherever the OS put it).
+          const match = line.match(/open (http:\/\/[^\s]+) to choose an app/)
+          if (match) own.url = match[1]
+        }
+      })
+      // A spawn that fails emits "error" and may never emit "exit".
+      proc.once("error", (error) => {
+        cleanupChild()
+        log(`[desk] start screen could not run: ${error.message}`)
+        if (child() === own) enterBackoff(`The start screen could not run (${error.message}).`)
+      })
+      proc.once("exit", (code, signal) => {
+        cleanupChild()
+        log(`[desk] start screen exited (${signal ?? code})`)
+        if (child() !== own) return
+        enterBackoff(`The start screen stopped (${signal ?? `code ${code}`}).`)
+      })
+    } catch (error) {
+      cleanupChild()
+      try {
+        proc.kill("SIGTERM")
+      } catch {
+        /* already gone */
+      }
+      throw error
+    }
   }
 
   function tick() {
     if (phase.kind === "stopped" || phase.kind === "disabled") return Promise.resolve()
     ticking ??= (async () => {
       clearTimeout(timer)
-      if (phase.kind === "backoff") transition({ kind: "checking" })
+      if (phase.kind === "backoff") dispatch({ type: "retry" })
       const at = generation
       const ok = await probe()
       if (at !== generation) return
@@ -324,7 +340,7 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
     stop() {
       const own = child()
       generation += 1
-      transition({ kind: "stopped" })
+      dispatch({ type: "stop" })
       clearTimeout(timer)
       if (own) own.proc.kill("SIGTERM")
     },
@@ -366,25 +382,9 @@ function openableUrl(value, deskPort) {
   return { url: url.href }
 }
 
-let lastLaunch = 0
+const defaultLaunchState = { lastLaunch: 0 }
 
-/**
- * Brings the Mac app forward, launching it if it is not running, and says
- * whether it did anything.
- *
- * `open` on the installed shim is what clicking the Dock icon does: it raises
- * the window that is up, or launches the app. It also passes APP_FEATURES,
- * which the shim hands on to the Chrome it starts (`open` passes arguments
- * only when it launches). Without the shim (the `--app-window` fallback) there
- * is no app to raise, only Chrome, and starting it again opens a second window
- * instead of raising the first. So that path runs only while no window is
- * listening and no launch is already under way; a window that is up gets the
- * page over its event stream either way.
- *
- * The Electron window, when it is installed, comes first: `open` on it
- * raises or launches it the same way.
- */
-export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile } = {}) {
+export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launchState = defaultLaunchState } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
   }
@@ -397,11 +397,14 @@ export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec 
     execFile("/usr/bin/open", shimOpenArgs(), done)
     return true
   }
-  if (listening > 0 || Date.now() - lastLaunch < 15_000) return false
-  lastLaunch = Date.now()
+  if (listening > 0 || Date.now() - launchState.lastLaunch < 15_000) return false
+  launchState.lastLaunch = Date.now()
   // The same command line as install.mjs --app-window.
   const child = spawn(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
-  child.on("error", done)
+  child.on("error", (error) => {
+    launchState.lastLaunch = 0
+    done(error)
+  })
   child.unref()
   return true
 }
@@ -427,48 +430,67 @@ const shimRunning = () => {
 async function relaunchApp() {
   if (!(await quitProfileChrome(chromeProfileDir()))) return false
   for (let waited = 0; waited < 5000 && shimRunning(); waited += 250) await sleep(250)
-  execFile("/usr/bin/open", shimOpenArgs(), (error) => {
-    if (error) console.warn(`${new Date().toISOString()} [desk] could not reopen the app: ${error.message}`)
+  return new Promise((resolve) => {
+    execFile("/usr/bin/open", shimOpenArgs(), (error) => {
+      if (error) {
+        console.warn(`${new Date().toISOString()} [desk] could not reopen the app: ${error.message}`)
+        resolve(false)
+        return
+      }
+      resolve(true)
+    })
   })
-  return true
 }
 
 /**
  * Pages waiting to be opened, and the windows listening for them.
  *
- * A request made while the app window is up goes straight to it over the event
- * stream. One made while it is closed waits here — for a minute at most, so a
- * stale request does not ambush the next launch — and is handed to the first
- * window that connects, which is usually the launch the request caused.
- *
- * The app's own windows come first. The desk page can also be open in an
- * ordinary browser tab, and that tab takes a page only when no app window is
- * up: "Open in Mac app" should land in the app.
+ * App windows (`appClients`) and ordinary browser tabs (`tabClients`) are kept
+ * separate: queued `pending` URLs drain ONLY into real app windows (`app: true`,
+ * the default), so a browser tab opening the desk page never steals a pending
+ * "Open in Mac app" request before the app window connects.
  */
 export function createOpenQueue({ maxAgeMs = 60_000 } = {}) {
-  const clients = new Map()
+  const appClients = new Set()
+  const tabClients = new Set()
   let pending = []
   let nextId = 1
   const fresh = (item) => Date.now() - item.at < maxAgeMs
-  const write = (res, item) => res.write(`event: open-url\ndata: ${JSON.stringify(item)}\n\n`)
+  const safeWrite = (res, item) => {
+    if (!res || res.writableEnded || res.destroyed) return false
+    try {
+      res.write(`event: open-url\ndata: ${JSON.stringify(item)}\n\n`)
+      return true
+    } catch {
+      return false
+    }
+  }
   return {
     request(url) {
       const item = { id: nextId++, url, at: Date.now() }
-      const apps = [...clients].filter(([, client]) => client.app).map(([res]) => res)
-      const targets = apps.length ? apps : [...clients.keys()]
-      for (const res of targets) write(res, item)
-      if (!targets.length) pending = [...pending.filter(fresh), item].slice(-10)
-      return { item, delivered: targets.length }
+      const targets = appClients.size > 0 ? [...appClients] : [...tabClients]
+      let delivered = 0
+      for (const res of targets) {
+        if (safeWrite(res, item)) delivered += 1
+      }
+      if (delivered === 0) pending = [...pending.filter(fresh), item].slice(-10)
+      return { item, delivered }
     },
-    subscribe(res, { app = false } = {}) {
-      clients.set(res, { app })
-      const due = pending.filter(fresh)
-      pending = []
-      for (const item of due) write(res, item)
-      return () => clients.delete(res)
+    subscribe(res, { app = true } = {}) {
+      const bucket = app ? appClients : tabClients
+      bucket.add(res)
+      if (app) {
+        const due = pending.filter(fresh)
+        pending = []
+        for (const item of due) safeWrite(res, item)
+      }
+      return () => bucket.delete(res)
     },
     get listening() {
-      return clients.size
+      return appClients.size + tabClients.size
+    },
+    get appWindows() {
+      return appClients.size
     },
   }
 }
@@ -504,74 +526,99 @@ function send(res, status, type, body, extra = {}) {
 const sendJson = (res, status, payload, extra) =>
   send(res, status, "application/json; charset=utf-8", JSON.stringify(payload), extra)
 
-let picking = null
-function pickFolder() {
-  // One dialog at a time; a second press waits for the first answer.
-  picking ??= new Promise((resolve) => {
-    execFile(
-      "/usr/bin/osascript",
-      ["-e", 'POSIX path of (choose folder with prompt "Choose your app folder")'],
-      { timeout: 10 * 60 * 1000 },
-      (error, stdout, stderr) => {
-        picking = null
-        if (error) {
-          // -128 is "User canceled."
-          if (/-128/.test(String(stderr)) || /-128/.test(String(error.message))) resolve({ cancelled: true })
-          else resolve({ error: String(stderr || error.message).trim() })
-          return
+function createFolderPicker() {
+  let picking = null
+  let activeChild = null
+  return {
+    pick() {
+      // One dialog at a time; a second press waits for the first answer.
+      picking ??= new Promise((resolve) => {
+        activeChild = execFile(
+          "/usr/bin/osascript",
+          ["-e", 'POSIX path of (choose folder with prompt "Choose your app folder")'],
+          { timeout: 10 * 60 * 1000 },
+          (error, stdout, stderr) => {
+            activeChild = null
+            picking = null
+            if (error) {
+              // -128 is "User canceled."
+              if (/-128/.test(String(stderr)) || /-128/.test(String(error.message))) resolve({ cancelled: true })
+              else resolve({ error: String(stderr || error.message).trim() })
+              return
+            }
+            resolve({ path: stdout.trim().replace(/\/$/, "") || "/" })
+          }
+        )
+      })
+      return picking
+    },
+    close() {
+      if (activeChild) {
+        try {
+          activeChild.kill("SIGKILL")
+        } catch {
+          /* already gone */
         }
-        resolve({ path: stdout.trim().replace(/\/$/, "") || "/" })
+        activeChild = null
       }
-    )
-  })
-  return picking
+    },
+  }
 }
 
 /** A window's id in its address (`/?window=<id>`): "main" for the one the app opens with. */
 const WINDOW_ID = /^(main|w[a-z0-9]{1,24})$/
+const TOMBSTONE_TTL_MS = 86_400_000
+const MAX_STORED_WINDOWS = 64
 
-/**
- * The windows' saved tabs, kept by the desk as well as in the page's storage.
- *
- * The page's storage belongs to its origin, and the window moved from
- * 127.0.0.1 to localhost: the page on the new origin cannot read what the old
- * one saved. So every page mirrors its tabs here, and a page whose storage is
- * empty takes them from here once. The file sits beside the app's Chrome
- * profile, in the app's own folder, not in any project.
- *
- * One entry per window. A tab pulled out of a window makes a window of its
- * own, and Chrome reopens only the app's first window when the app starts
- * again, so that window reopens the others from these entries. A file from
- * before there were several windows holds one window's tabs at its top level:
- * that is the main window's.
- */
-/** Written whole, then renamed: a desk stopped mid-write leaves the last copy. */
+/** Written whole, then renamed, always private (0600): a desk stopped mid-write leaves the last copy. */
 function writeJsonAtomic(file, value) {
-  writeFileAtomic(file, JSON.stringify(value))
+  writeFileAtomic(file, JSON.stringify(value), { mode: 0o600 })
 }
 
 function createTabStore(file) {
-  // Every entry, including the marks left by windows that are gone.
+  const isExpiredTombstone = (entry, now) => entry?.gone === true && !(now - Number(entry.goneAt) < TOMBSTONE_TTL_MS)
+
+  // Every active entry and fresh tombstone; expired tombstones are pruned on every read.
   function readEntries() {
+    let raw
     try {
       const saved = JSON.parse(fs.readFileSync(file, "utf8"))
-      if (saved && saved.windows && typeof saved.windows === "object") return saved.windows
+      if (saved && saved.windows && typeof saved.windows === "object" && !Array.isArray(saved.windows)) raw = saved.windows
       // The one-window file (before 2026-10-10). Remove this line after 2027-04-10.
-      return saved && Array.isArray(saved.tabs) ? { main: saved } : {}
+      else if (saved && Array.isArray(saved.tabs)) raw = { main: saved }
+      else return {}
     } catch {
       return {}
     }
+    const now = Date.now()
+    const clean = {}
+    for (const [id, entry] of Object.entries(raw)) {
+      if (!WINDOW_ID.test(id) || !entry || typeof entry !== "object") continue
+      if (isExpiredTombstone(entry, now)) continue
+      clean[id] = entry
+    }
+    return clean
   }
   function readAll() {
     return Object.fromEntries(Object.entries(readEntries()).filter(([, entry]) => entry && Array.isArray(entry.tabs)))
   }
-  // When each window that is gone went: a page's own storage can still hold
-  // a copy of one (Chrome can drop a page's last write on quit), and a copy
-  // older than this is not a window to reopen.
+  // When each window that is gone went: expired tombstones are filtered out on read.
   function readGone() {
     return Object.fromEntries(Object.entries(readEntries()).filter(([, entry]) => entry?.gone).map(([id, entry]) => [id, entry.savedAt]))
   }
-  const writeAll = (windows) => writeJsonAtomic(file, { windows })
+  function capWindows(windows) {
+    const keys = Object.keys(windows)
+    if (keys.length <= MAX_STORED_WINDOWS) return windows
+    const removable = keys
+      .filter((key) => key !== "main")
+      .sort((a, b) => (windows[a]?.savedAt || 0) - (windows[b]?.savedAt || 0))
+    for (const key of removable) {
+      if (Object.keys(windows).length <= MAX_STORED_WINDOWS) break
+      delete windows[key]
+    }
+    return windows
+  }
+  const writeAll = (windows) => writeJsonAtomic(file, { windows: capWindows(windows) })
   const windowOf = (value) => {
     const id = value ?? "main"
     if (typeof id !== "string" || !WINDOW_ID.test(id)) throw Object.assign(new Error("Unknown window id"), { status: 400 })
@@ -586,19 +633,25 @@ function createTabStore(file) {
     write(saved) {
       if (!saved || typeof saved !== "object") throw Object.assign(new Error("Saved tabs need a tabs list"), { status: 400 })
       const id = windowOf(saved.window)
+      if (saved.savedAt !== undefined && (!Number.isFinite(saved.savedAt) || saved.savedAt < 0)) {
+        throw Object.assign(new Error("Invalid savedAt timestamp"), { status: 400 })
+      }
       const windows = readEntries()
       const at = Number.isFinite(saved.savedAt) ? saved.savedAt : 0
       // The page sends its saves without waiting for answers, so one can
-      // arrive after a later one: a window's last save landed after the note
-      // that it was gone, and the window came back on the next launch. A copy
-      // older than the one kept here is dropped.
+      // arrive out of order: a regular save with `at <= kept.savedAt` must
+      // never resurrect a tombstone (`kept.gone === true`), and any older save
+      // is dropped.
       const kept = windows[id]
-      if (kept && at < (kept.savedAt || 0)) return kept.gone ? { window: id, gone: true } : kept
+      if (kept) {
+        const keptAt = kept.savedAt || 0
+        if (kept.gone && saved.gone !== true && at <= keptAt) return { window: id, gone: true }
+        if (at < keptAt) return kept.gone ? { window: id, gone: true } : kept
+      }
       // A window that gave its last tab away, or whose tabs are gone for good,
       // leaves a mark for a day, so a late save cannot bring it back.
       if (saved.gone === true) {
         windows[id] = { gone: true, savedAt: at, goneAt: Date.now() }
-        for (const [key, entry] of Object.entries(windows)) if (entry?.gone && !(Date.now() - entry.goneAt < 86_400_000)) delete windows[key]
         writeAll(windows)
         return { window: id, gone: true }
       }
@@ -612,7 +665,7 @@ function createTabStore(file) {
         active: typeof saved.active === "string" ? saved.active : null,
         // When the page saved this copy, so a page whose own storage lost its
         // last write can tell this copy is newer (see the page's restore).
-        savedAt: Number.isFinite(saved.savedAt) ? saved.savedAt : 0,
+        savedAt: at,
       }
       // When the window closed: windows closed together were the app quitting,
       // and come back; one closed on its own earlier does not.
@@ -625,39 +678,18 @@ function createTabStore(file) {
 }
 
 /**
- * Names a person gave apps' tabs in the window, by app: its project folder and
- * app port ("<folder>|<port>"), or the editor's address for a tab whose app is
- * not known yet.
- *
- * Kept here and not in the app: an app's name everywhere else is its folder
- * (runtime/app-name.mjs), and renaming the folder would move the project out
- * from under its running dev server. A tab's name is the window's to choose,
- * so it lives with the window's tabs and follows the app into any tab and any
- * window that shows it.
+ * Tab names delegated to the one locked, 0600 store in `runtime/mac-desk.mjs`
+ * so the Mac app and start screen share identical normalization and capacity rules.
  */
-const TAB_NAME_MAX = 80
 function createNameStore(file) {
-  function read() {
-    try {
-      const saved = JSON.parse(fs.readFileSync(file, "utf8"))
-      return saved && saved.names && typeof saved.names === "object" ? saved.names : {}
-    } catch {
-      return {}
-    }
-  }
   return {
-    read,
-    // One app's name; an empty name gives the tab back its folder's name.
+    read: () => readDeskNames(file),
     write(body) {
       const app = body && typeof body === "object" ? body.app : null
       if (typeof app !== "string" || !app || app.length > 4096) throw Object.assign(new Error("A name needs an app"), { status: 400 })
-      const name = typeof body.name === "string" ? body.name.trim().slice(0, TAB_NAME_MAX) : ""
-      const names = read()
-      if (name) names[app] = name
-      else delete names[app]
-      if (Object.keys(names).length > 500) throw Object.assign(new Error("Too many tab names"), { status: 400 })
-      writeJsonAtomic(file, { names })
-      return names
+      const result = updateDeskNames(app, body.name, file)
+      if (!result.ok) throw Object.assign(new Error(result.error || "A name needs an app"), { status: 400 })
+      return result.names
     },
   }
 }
@@ -708,8 +740,8 @@ export async function createDeskServer({
   // The app's folder, which also holds its Chrome profile (chrome-pipe.mjs).
   stateDir = path.dirname(chromeProfileDir()),
   log = (line) => console.log(`${new Date().toISOString()} ${line}`),
-  pickFolder: picker = pickFolder,
-  activate = activateApp,
+  pickFolder: customPicker = null,
+  activate = null,
   // The app's Chrome command line, or null with no app running; and how to
   // restart it. Both are replaced in tests. An Electron window is never
   // restarted: no Chrome owns the app's profile, so the command is null.
@@ -731,55 +763,40 @@ export async function createDeskServer({
   const openQueue = createOpenQueue()
   const tabStore = createTabStore(path.join(stateDir, "desk-tabs.json"))
   const nameStore = createNameStore(path.join(stateDir, "desk-names.json"))
+  const folderPicker = createFolderPicker()
+  const picker = customPicker ?? (() => folderPicker.pick())
+  const launchState = { lastLaunch: 0 }
+  const activateInstance = activate ?? ((deskUrl, opts) => activateApp(deskUrl, { ...opts, launchState }))
+  const appLists = new Map()
   const startedAt = Date.now()
   // The commit the desk runs. An update restarts the desk, and the window
   // reloads when the commit it was served with is no longer this one.
   const version = currentCommit(repoRoot)
   const iconsDir = path.join(HERE, "icons")
   const origin = () => `http://${DESK_HOST}:${server.address().port}`
-  // The desk page itself, on either host name: an editor is a loopback origin
-  // too, and has no business writing the window's tabs.
+  // Strictly the desk page itself: http://localhost:<port> or http://127.0.0.1:<port>.
   const fromDeskPage = (req) => {
     const from = req.headers.origin
     if (from === undefined) return true
     try {
-      return Number(new URL(from).port) === server.address().port
+      const parsed = new URL(from)
+      const hostOk = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
+      return parsed.protocol === "http:" && hostOk && Number(parsed.port) === server.address().port
     } catch {
       return false
     }
   }
 
-  /*
-   * The Dock icon runs the shim with no arguments, so an app opened from the
-   * Dock runs in a Chrome without APP_FEATURES, and the title-bar toggle and
-   * the Extensions button are back. Its window connecting is the first sign of
-   * that, so the desk restarts the app then, with the features.
-   *
-   * Once, not twice in a row: an app that comes back from that restart
-   * without them means this Chrome no longer passes them on, and trying again
-   * would only close and reopen the window every time it connects.
-   *
-   *   idle        --app window, no features-->         relaunching  (relaunch())
-   *   relaunching --app window-->                      relaunching  (a window of the launch being restarted)
-   *   relaunching --relaunch() done-->                 verifying
-   *   relaunching --relaunch() failed-->               idle         (nothing restarted: the next window tries again)
-   *   verifying   --app window, features-->            idle
-   *   verifying   --app window, no features, < 2 min--> gaveUp      (for this desk process)
-   *   verifying   --app window, no features, later-->  relaunching  (a new Dock launch)
-   *
-   * Every window of one launch connects within milliseconds: the main window
-   * reopens the others. Only a window that connects after the restart is done
-   * can say whether the restart worked.
-   */
   let relaunchPhase = { kind: "idle" }
   function keepAppFeatures() {
-    if (relaunchPhase.kind === "gaveUp" || relaunchPhase.kind === "relaunching") return
+    if (relaunchPhase.kind === "relaunching") return
     const command = appChromeCommand()
     if (!command) return
     if (command.includes(APP_FEATURES)) {
       relaunchPhase = { kind: "idle" }
       return
     }
+    if (relaunchPhase.kind === "gaveUp") return
     if (relaunchPhase.kind === "verifying" && Date.now() - relaunchPhase.at < 120_000) {
       relaunchPhase = { kind: "gaveUp" }
       log(`[desk] the app came back without ${APP_FEATURES}; leaving it as it is`)
@@ -866,6 +883,7 @@ export async function createDeskServer({
         // them for resume before it restarts the desk (agent.mjs).
         startScreen: supervisor.snapshot(),
         app: { installed: shimInstalled() || electronInstalled(), windows: openQueue.listening },
+        appWindows: openQueue.appWindows,
       })
     },
     "GET /api/editors": (_req, res) => sendJson(res, 200, { editors: normalizeEditors(listEditors()) }),
@@ -919,7 +937,7 @@ export async function createDeskServer({
       // Every tab's app, so a tab follows its app to a new port only when no
       // other stopped tab could be the one that moved (runtime/port-rebind.mjs).
       const tabApps = [...savedTabApps()]
-      const answer = await startEditor(body, { screenUrl: screen.ready ? screen.url : null, liveEditors, tabApps, wait: editorStartWait, timeoutMs: editorStartTimeoutMs })
+      const answer = await startEditor(body, { screenUrl: screen.ready ? screen.url : null, liveEditors, tabApps, wait: editorStartWait, timeoutMs: editorStartTimeoutMs, appLists })
       // Only what settles an ask: a window asks every 2 s while an app is down.
       if (answer.body.state === "ready" || answer.body.state === "failed" || answer.body.state === "moved") log(`[desk] start editor ${body?.app}: ${answer.body.state}${answer.body.message ? ` (${answer.body.message})` : ""}${answer.body.app ? ` -> ${answer.body.app}` : ""}`)
       sendJson(res, answer.status, answer.body)
@@ -983,7 +1001,7 @@ export async function createDeskServer({
       const { item, delivered } = openQueue.request(target.url)
       // `activate: false` hands the page over without raising a window, for a
       // caller that is checking the hand-off rather than using it.
-      const launched = body.activate !== false && Boolean(activate(origin(), { listening: openQueue.listening }))
+      const launched = body.activate !== false && Boolean(activateInstance(origin(), { listening: openQueue.appWindows }))
       log(`[desk] open ${item.url}: ${delivered ? `sent to ${delivered} window(s)` : "held for the next window"}${launched ? ", app raised" : ""}`)
       sendJson(res, 200, { ok: true, id: item.id, url: item.url, delivered, launched }, cors)
     },
@@ -1001,6 +1019,7 @@ export async function createDeskServer({
     // `?client=app` from an app window, `?client=tab` from a desk page in a
     // browser tab.
     "GET /api/events": (req, res, url) => {
+      if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page reads desk events" })
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-store",
@@ -1014,7 +1033,15 @@ export async function createDeskServer({
       const unsubscribe = openQueue.subscribe(res, { app })
       if (app) keepAppFeatures()
       // A comment now and then keeps an idle stream from being taken for dead.
-      const beat = setInterval(() => res.write(": keep-alive\n\n"), 25_000)
+      const beat = setInterval(() => {
+        if (res.writableEnded || res.destroyed) return
+        try {
+          res.write(": keep-alive\n\n")
+        } catch {
+          /* client gone */
+        }
+      }, 25_000)
+      beat.unref?.()
       res.on("error", () => {})
       req.on("close", () => {
         clearInterval(beat)
@@ -1060,6 +1087,7 @@ export async function createDeskServer({
     port: server.address().port,
     supervisor,
     close() {
+      folderPicker.close()
       supervisor.stop()
       server.closeAllConnections()
       return new Promise((resolve) => server.close(() => resolve()))

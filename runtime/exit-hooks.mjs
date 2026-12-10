@@ -37,7 +37,8 @@ const hooks = []
 let installed = false
 
 function runHooks() {
-  for (const hook of hooks.splice(0)) {
+  while (hooks.length) {
+    const hook = hooks.shift()
     try {
       hook()
     } catch {

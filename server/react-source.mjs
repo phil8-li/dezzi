@@ -9,7 +9,7 @@
  */
 
 /** `div`, `Foo.Bar`, `svg:rect` — whatever the JSX actually says. */
-function jsxName(name) {
+export function jsxName(name) {
   if (!name) return ""
   if (name.type === "JSXIdentifier") return name.name
   if (name.type === "JSXMemberExpression") return `${jsxName(name.object)}.${jsxName(name.property)}`

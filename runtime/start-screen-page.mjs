@@ -160,6 +160,7 @@ let currentTimer = 0
 const main = document.querySelector("main")
 
 function setFace(next) {
+  if (next === "lost" && face === "lost") return
   if (next === "chooser" || next === "card") waitId += 1
   clearTimeout(currentTimer)
   face = next
@@ -628,12 +629,10 @@ el.archivedToggle.addEventListener("click", () => {
 el.recentAll.addEventListener("click", () => {
   recentAll = true
   // The first row Show all revealed takes focus, since the control is gone.
-  const first = el.recent.children[RECENT_SHOWN]
   setLists(recent, archived)
   render()
   const next = el.recent.children[RECENT_SHOWN]
   if (next) next.querySelector(".app").focus()
-  else if (first) first.querySelector(".app").focus()
 })
 
 /*
@@ -1358,15 +1357,18 @@ el.archiveConfirmRun.addEventListener("click", () => {
  * (Start server, Archive branch, Rename app) using the connected local AI harness.
  */
 let commandsTarget = null
-let commandsDetecting = false
+/** appKey -> { key, jobId } for active Detect jobs, scoped per prototype. */
+const activeDetectJobs = new Map()
+const isCommandsDetecting = () => Boolean(commandsTarget && activeDetectJobs.has(commandsTarget.key))
 
 function paintCommandsHarness() {
   const harness = primaryHarness()
+  const detecting = isCommandsDetecting()
   if (harness) {
     el.commandsHarnessState.dataset.state = "connected"
     el.commandsHarnessText.textContent = harness.name + " connected"
-    el.commandsDetect.textContent = commandsDetecting ? "Detecting…" : "Detect with " + harness.name
-    if (commandsDetecting) el.commandsDetect.setAttribute("aria-disabled", "true")
+    el.commandsDetect.textContent = detecting ? "Detecting…" : "Detect with " + harness.name
+    if (detecting) el.commandsDetect.setAttribute("aria-disabled", "true")
     else el.commandsDetect.removeAttribute("aria-disabled")
   } else {
     el.commandsHarnessState.dataset.state = "off"
@@ -1379,7 +1381,6 @@ function paintCommandsHarness() {
 function closeCommandsPanel(restoreFocus) {
   const prev = commandsTarget
   commandsTarget = null
-  commandsDetecting = false
   el.commandsPanel.hidden = true
   show(el.commandsStatus, "")
   show(el.commandsError, "")
@@ -1392,7 +1393,6 @@ function closeCommandsPanel(restoreFocus) {
 function openCommandsPanel(app, notice = "") {
   closeArchiveConfirm(false)
   commandsTarget = app
-  commandsDetecting = false
   const cmds = app.commands || {}
   el.commandsTitle.textContent = "Harness commands · " + appName(app)
   el.cmdStart.value = cmds.startServer || ""
@@ -1412,7 +1412,7 @@ function openCommandsPanel(app, notice = "") {
 el.commandsClose.addEventListener("click", () => closeCommandsPanel(true))
 el.commandsCancel.addEventListener("click", () => closeCommandsPanel(true))
 el.commandsDetect.addEventListener("click", async () => {
-  if (!commandsTarget || commandsDetecting) return
+  if (!commandsTarget || isCommandsDetecting()) return
   const harness = primaryHarness()
   if (!harness) {
     closeCommandsPanel(false)
@@ -1420,25 +1420,33 @@ el.commandsDetect.addEventListener("click", async () => {
     return
   }
   const target = commandsTarget
-  commandsDetecting = true
+  const jobRef = { key: target.key, jobId: null }
+  activeDetectJobs.set(target.key, jobRef)
   show(el.commandsError, "")
   show(el.commandsStatus, harness.name + " is inspecting " + appName(target) + "…")
   paintCommandsHarness()
   const data = await post("/api/prototypes/commands", { key: target.key, detect: true, agentId: harness.id })
+  const isCurrentJob = () => activeDetectJobs.get(target.key) === jobRef
+  const clearJob = () => {
+    if (isCurrentJob()) activeDetectJobs.delete(target.key)
+  }
   if (data.error) {
-    commandsDetecting = false
-    show(el.commandsStatus, "")
-    show(el.commandsError, data.error)
-    paintCommandsHarness()
+    clearJob()
+    if (commandsTarget === target) {
+      show(el.commandsStatus, "")
+      show(el.commandsError, data.error)
+      paintCommandsHarness()
+    }
     return
   }
   if (data.jobId) {
+    jobRef.jobId = data.jobId
     pollActionJob(data.jobId, {
       onTick: (job) => {
-        if (commandsTarget === target && job.statusText) show(el.commandsStatus, job.statusText)
+        if (commandsTarget === target && isCurrentJob() && job.statusText) show(el.commandsStatus, job.statusText)
       },
       onDone: (job) => {
-        commandsDetecting = false
+        clearJob()
         if (job.commands) {
           target.commands = job.commands
           if (commandsTarget === target) {
@@ -1455,7 +1463,7 @@ el.commandsDetect.addEventListener("click", async () => {
         }
       },
       onError: (message) => {
-        commandsDetecting = false
+        clearJob()
         if (commandsTarget === target) {
           show(el.commandsStatus, "")
           show(el.commandsError, message)
@@ -1466,8 +1474,8 @@ el.commandsDetect.addEventListener("click", async () => {
       },
     })
   } else {
-    commandsDetecting = false
-    paintCommandsHarness()
+    clearJob()
+    if (commandsTarget === target) paintCommandsHarness()
   }
 })
 
@@ -2584,12 +2592,14 @@ el.waitingBack.addEventListener("click", async () => {
  * it, the wait goes on and says why.
  */
 el.waitingStop.addEventListener("click", async () => {
+  const id = waitId
   stopping = true
   el.waitingStop.disabled = true
   show(el.stopped, "")
   const problem = await askStop(el.waitingStop.dataset.id)
   stopping = false
   el.waitingStop.disabled = false
+  if ((face !== "waiting" && face !== "lost") || waitId !== id) return
   if (problem === "") {
     busy = false
     render()
@@ -2731,34 +2741,48 @@ async function readUpdate() {
 
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many)
 
-/** The banner for this answer (null when the server did not answer), or "reload". */
-function bannerOf(status) {
+/** Pure update-banner transition returning { banner, applying, restarting, updateFrom }. */
+function nextUpdateBanner(prev, status) {
+  let { applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom } = prev
   const state = status && status.state
-  if (restarting && status && status.running && updateFrom && status.running !== updateFrom) return "reload"
-  if (!restarting && status && status.running) updateFrom = status.running
-  if (state === "updated") {
-    restarting = true
-    return "restarting"
+  if (nextRestarting && status && status.running && nextFrom && status.running !== nextFrom) {
+    return { banner: "reload", applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom }
   }
-  if (state === "updating") return "updating"
+  if (!nextRestarting && status && status.running) nextFrom = status.running
+  if (state === "updated") {
+    return { banner: "restarting", applying: nextApplying, restarting: true, updateFrom: nextFrom }
+  }
+  if (state === "updating") {
+    return { banner: "updating", applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom }
+  }
   if (state === "error" && status.failed === "update") {
-    applying = false
-    restarting = false
-    return "failed"
+    return { banner: "failed", applying: false, restarting: false, updateFrom: nextFrom }
   }
   // The server went away, or came back on the same commit: still restarting.
-  if (restarting) return "restarting"
-  if (applying) {
+  if (nextRestarting) {
+    return { banner: "restarting", applying: nextApplying, restarting: true, updateFrom: nextFrom }
+  }
+  if (nextApplying) {
     // A server that stops answering mid-update is restarting under the page.
     if (!status) {
-      restarting = true
-      return "restarting"
+      return { banner: "restarting", applying: nextApplying, restarting: true, updateFrom: nextFrom }
     }
-    if (state !== "current" && state !== "error") return "updating"
-    applying = false
+    if (state !== "current" && state !== "error") {
+      return { banner: "updating", applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom }
+    }
+    nextApplying = false
   }
-  if (state === "available" || state === "blocked") return "offered"
-  return "hidden"
+  const banner = state === "available" || state === "blocked" ? "offered" : "hidden"
+  return { banner, applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom }
+}
+
+/** The banner for this answer (null when the server did not answer), or "reload". */
+function bannerOf(status) {
+  const next = nextUpdateBanner({ applying, restarting, updateFrom }, status)
+  applying = next.applying
+  restarting = next.restarting
+  updateFrom = next.updateFrom
+  return next.banner
 }
 
 function showUpdate(banner, status) {

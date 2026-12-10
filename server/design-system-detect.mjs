@@ -265,10 +265,25 @@ function readJsonFile(absolute) {
   }
 }
 
-/** True when `target` is at or below `boundary`, with both spelled lexically. */
+/** True when `target` is inside `boundary`, both lexically and after resolving symlinks. */
 function contains(boundary, target) {
   const relative = path.relative(boundary, target)
-  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return false
+  let realBoundary
+  try {
+    realBoundary = fs.realpathSync(boundary)
+  } catch {
+    return false
+  }
+  let realTarget
+  try {
+    realTarget = fs.realpathSync(target)
+  } catch {
+    // Missing target: lexical check already passed and the read will return null.
+    return true
+  }
+  const realRel = path.relative(realBoundary, realTarget)
+  return realRel !== "" && !realRel.startsWith("..") && !path.isAbsolute(realRel)
 }
 
 /**

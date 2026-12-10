@@ -108,26 +108,34 @@ export function rewriteOverlayInjection(request, response, versioned) {
   const frame = isBoardFrameRequest(request)
   if (!frame && !versioned) return
   const { writeHead, write, end } = response
-  let held = null
+  /** @type {{ kind: "watching" } | { kind: "holding", args: any[] } | { kind: "done" }} */
+  let state = { kind: "watching" }
   const restore = () => {
+    state = { kind: "done" }
     response.writeHead = writeHead
     response.write = write
     response.end = end
   }
   const flush = () => {
+    const heldArgs = state.kind === "holding" ? state.args : null
     restore()
-    if (held) writeHead.apply(response, held)
-    held = null
+    if (heldArgs) writeHead.apply(response, heldArgs)
   }
 
-  response.writeHead = function holdHtmlHead(...args) {
+  response.writeHead = function holdHtmlHead(statusCode, ...rest) {
+    // Pass 1xx informational headers (e.g. 103 Early Hints) straight through without
+    // leaving "watching" or overwriting a held head.
+    if (typeof statusCode === "number" && statusCode < 200) {
+      return writeHead.call(this, statusCode, ...rest)
+    }
+    const args = [statusCode, ...rest]
     const headers = args.find((arg) => arg && typeof arg === "object" && !Array.isArray(arg))
     const type = headers && Object.entries(headers).find(([name]) => name.toLowerCase() === "content-type")?.[1]
     if (!String(type ?? "").includes("text/html")) {
       restore()
       return writeHead.apply(this, args)
     }
-    held = args
+    state = { kind: "holding", args }
     return this
   }
   response.write = function writeAfterHead(...args) {
@@ -135,14 +143,19 @@ export function rewriteOverlayInjection(request, response, versioned) {
     return write.apply(this, args)
   }
   response.end = function endRewritten(chunk, ...rest) {
-    if (held && typeof chunk === "string" && INJECTED_TAGS.test(chunk)) {
-      chunk = chunk.replace(INJECTED_TAGS, (tags) => {
-        const served = versioned ? tags.replace(OVERLAY_SRC, `src="${versioned()}"`) : tags
-        return frame ? frameLoader(served) : served
-      })
-      const headers = held.find((arg) => arg && typeof arg === "object" && !Array.isArray(arg))
-      for (const name of Object.keys(headers)) {
-        if (name.toLowerCase() === "content-length") headers[name] = String(Buffer.byteLength(chunk))
+    if (state.kind === "holding" && (typeof chunk === "string" || Buffer.isBuffer(chunk))) {
+      const wasBuffer = Buffer.isBuffer(chunk)
+      const text = wasBuffer ? chunk.toString("utf8") : chunk
+      if (INJECTED_TAGS.test(text)) {
+        const rewritten = text.replace(INJECTED_TAGS, (tags) => {
+          const served = versioned ? tags.replace(OVERLAY_SRC, `src="${versioned()}"`) : tags
+          return frame ? frameLoader(served) : served
+        })
+        chunk = wasBuffer ? Buffer.from(rewritten, "utf8") : rewritten
+        const headers = state.args.find((arg) => arg && typeof arg === "object" && !Array.isArray(arg))
+        for (const name of Object.keys(headers)) {
+          if (name.toLowerCase() === "content-length") headers[name] = String(Buffer.byteLength(rewritten))
+        }
       }
     }
     flush()

@@ -40,23 +40,43 @@ export function withRetries(proxy, { retries = PROXY_RETRIES, delayMs = DELAY_MS
     const options = rest[0] ?? {}
     const idempotent = req?.method === "GET" || req?.method === "HEAD"
     let attempt = 0
-    const once = () =>
+    let timer = null
+    let closed = false
+    const onClose = () => {
+      closed = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+    res?.once?.("close", onClose)
+    const canRetry = () =>
+      !closed &&
+      !res?.destroyed &&
+      !res?.headersSent &&
+      !res?.writableEnded &&
+      !req?.socket?.destroyed
+    const once = () => {
+      if (!canRetry()) {
+        res?.off?.("close", onClose)
+        return
+      }
       web.call(proxy, req, res, options, (error, ...args) => {
-        const retry =
-          idempotent &&
-          attempt < retries &&
-          RETRYABLE.has(error?.code) &&
-          !res?.headersSent &&
-          !res?.writableEnded &&
-          !req?.socket?.destroyed
+        const retry = idempotent && attempt < retries && RETRYABLE.has(error?.code) && canRetry()
         if (retry) {
           attempt += 1
-          setTimeout(once, delayMs * attempt)
+          timer = setTimeout(() => {
+            timer = null
+            once()
+          }, delayMs * attempt)
+          timer.unref?.()
           return
         }
+        res?.off?.("close", onClose)
         if (callback) callback(error, ...args)
         else proxy.emit("error", error, req, res, ...args)
       })
+    }
     once()
   }
   retrying.dezziRetries = true

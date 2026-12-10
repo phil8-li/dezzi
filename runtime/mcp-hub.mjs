@@ -159,14 +159,17 @@ export function createMcpHub({
   const queue = createHandoffQueue()
   /** The editor as an MCP App, over every editor on this machine. */
   const app = createMcpApp({ directory: createEditorDirectory({ startScreenUrl }), chores })
-  /** The bound endpoint, or null. Written only by `host` and `letGo`. */
-  let server = null
-  /** The bind in flight, so two callers never open two servers. */
-  let opening = null
+  /**
+   * Single discriminated endpoint lifecycle union:
+   *   { kind: "off" }
+   *   | { kind: "binding", ticket: number, promise: Promise<void> }
+   *   | { kind: "hosting", server: object }
+   *   | { kind: "failed", reason: string }
+   *   | { kind: "closed" }
+   */
+  let endpoint = { kind: "off" }
   /** Bumped by every `letGo`; a bind that finishes under an older one closes itself. */
   let generation = 0
-  /** Set by `close`: this screen is going away, and binds no more. */
-  let closed = false
   /** Live editors (starting or ready), as the start screen last reported. */
   let editors = 0
   /**
@@ -175,12 +178,10 @@ export function createMcpHub({
    * served for them as for its own (`boot`, `status`). Cleared by a stay-off.
    */
   let carried = false
-  /** Why the last bind failed, for an editor to show; null once one succeeds. */
-  let reason = null
   /** The runs of every editor this screen started; see the top of this file. */
   const service = createAgentService({
     queue,
-    endpoint: () => (server ? `http://127.0.0.1:${port}/mcp` : null),
+    endpoint: () => (endpoint.kind === "hosting" ? `http://127.0.0.1:${port}/mcp` : null),
     env: agentEnv,
     agents,
     runs: agentRuns,
@@ -257,10 +258,87 @@ export function createMcpHub({
     return map
   }
 
-  function saveTokens() {
-    const editors = [...editorTokens].map(([value, entry]) => ({ token: value, root: entry.root, identity: entry.identity, mintedAt: entry.mintedAt }))
+  /** Tokens explicitly removed by this process so a read-merge-write does not revive them. */
+  const removedTokens = new Set()
+  const tokenLockPath = `${tokenFile}.lock`
+  const LOCK_STALE_MS = 5_000
+  const LOCK_WAIT_MS = 500
+  const lockSleepBuf = new Int32Array(new SharedArrayBuffer(4))
+
+  function withTokenLock(fn) {
+    const nonce = randomBytes(12).toString("hex")
+    const payload = JSON.stringify({ pid: process.pid, nonce, at: Date.now() })
+    const tryLock = () => {
+      try {
+        fs.mkdirSync(path.dirname(tokenLockPath), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(tokenLockPath, payload, { flag: "wx", mode: 0o600 })
+        return true
+      } catch (error) {
+        if (error?.code === "EEXIST") return false
+        throw error
+      }
+    }
+    const readLock = () => {
+      try {
+        return JSON.parse(fs.readFileSync(tokenLockPath, "utf8"))
+      } catch {
+        return null
+      }
+    }
+    const release = () => {
+      const held = readLock()
+      if (held && held.nonce === nonce) {
+        try {
+          fs.unlinkSync(tokenLockPath)
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    let locked = tryLock()
+    const deadline = Date.now() + LOCK_WAIT_MS
+    while (!locked && Date.now() < deadline) {
+      try {
+        const stat = fs.statSync(tokenLockPath)
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+          const held = readLock()
+          if (!held || held.nonce !== nonce) {
+            try {
+              fs.unlinkSync(tokenLockPath)
+            } catch {
+              /* raced */
+            }
+          }
+        }
+      } catch {
+        /* lock vanished */
+      }
+      locked = tryLock()
+      if (!locked) Atomics.wait(lockSleepBuf, 0, 0, 10)
+    }
+    if (!locked) return false
     try {
-      writeFileAtomic(tokenFile, `${JSON.stringify({ editors })}\n`, { mode: 0o600 })
+      fn()
+      return true
+    } finally {
+      release()
+    }
+  }
+
+  function saveTokens() {
+    try {
+      const wrote = withTokenLock(() => {
+        const merged = loadTokens()
+        for (const value of removedTokens) merged.delete(value)
+        for (const [value, entry] of editorTokens) merged.set(value, entry)
+        const entries = [...merged.entries()]
+          .sort((a, b) => (a[1].mintedAt || 0) - (b[1].mintedAt || 0))
+          .slice(-MAX_KEPT_TOKENS)
+        const editors = entries.map(([value, entry]) => ({ token: value, root: entry.root, identity: entry.identity, mintedAt: entry.mintedAt }))
+        writeFileAtomic(tokenFile, `${JSON.stringify({ editors })}\n`, { mode: 0o600 })
+        removedTokens.clear()
+      })
+      if (!wrote) log("[dezzi] could not save the editor tokens (token store lock busy)")
     } catch (error) {
       log(`[dezzi] could not save the editor tokens (${error.message})`)
     }
@@ -283,6 +361,7 @@ export function createMcpHub({
     for (const [value, entry] of editorTokens) {
       if (entry.editor !== null || live.has(entry.root) || now() - entry.mintedAt < TOKEN_GRACE_MS) continue
       editorTokens.delete(value)
+      removedTokens.add(value)
       changed = true
     }
     if (changed) saveTokens()
@@ -363,42 +442,42 @@ export function createMcpHub({
   async function host(retryMs) {
     // A bind from before the last `letGo` is finishing only to close itself:
     // wait it out rather than share its refusal.
-    while (opening && opening.ticket !== generation) await opening.promise.catch(() => {})
-    if (server) return
-    if (closed) throw refusal("The start screen is closing.", 409)
-    if (opening) return opening.promise
+    while (endpoint.kind === "binding" && endpoint.ticket !== generation) await endpoint.promise.catch(() => {})
+    if (endpoint.kind === "hosting") return
+    if (endpoint.kind === "closed") throw refusal("The start screen is closing.", 409)
+    if (endpoint.kind === "binding") return endpoint.promise
     const ticket = generation
-    const promise = (async () => {
+    const lastReason = endpoint.kind === "failed" ? endpoint.reason : null
+    let selfPromise
+    selfPromise = (async () => {
       let bound
       try {
         // A change a run of this hub owns reports itself; update_change leaves it be.
         bound = await openEndpoint({ queue, isLocalRequest, port, retryMs, app, runOwns: (id) => service.changes([id]).has(id) })
       } catch (error) {
-        reason = error?.code === "EADDRINUSE" ? `Another program is using port ${port}.` : error.message
-        throw refusal(reason, 409)
+        const message = error?.code === "EADDRINUSE" ? `Another program is using port ${port}.` : error.message
+        if (endpoint.kind === "binding" && endpoint.promise === selfPromise) {
+          endpoint = { kind: "failed", reason: message }
+        }
+        throw refusal(message, 409)
       }
-      if (ticket !== generation) {
+      if (ticket !== generation || endpoint.kind === "closed") {
         // Turned off, or closed, while the port was being bound.
         await closeEndpoint(bound, queue)
         throw refusal("MCP was turned off while it was starting.", 409)
       }
-      server = bound
-      reason = null
+      endpoint = { kind: "hosting", server: bound }
       log(`[dezzi] MCP http://127.0.0.1:${port}/mcp — shared by every app you start here`)
     })()
-    opening = { ticket, promise }
-    try {
-      await promise
-    } finally {
-      if (opening?.promise === promise) opening = null
-    }
+    endpoint = { kind: "binding", ticket, promise: selfPromise, lastReason }
+    await selfPromise
   }
 
   /** Closes the endpoint, or the bind in flight, and hands back the changes still waiting in it. */
-  async function letGo() {
+  async function letGo({ closing = false } = {}) {
     generation += 1
-    const current = server
-    server = null
+    const current = endpoint.kind === "hosting" ? endpoint.server : null
+    endpoint = closing || endpoint.kind === "closed" ? { kind: "closed" } : { kind: "off" }
     if (current) await closeEndpoint(current, queue)
     // Every change, settled ones too: the editor that takes the port answers
     // the page's state reads for them from now on.
@@ -416,21 +495,23 @@ export function createMcpHub({
    * for it.
    */
   function status(scope = null) {
-    if ((editors > 0 || carried) && !server && !opening && !closed) {
+    if (scope?.root) checkScope(scope)
+    if ((editors > 0 || carried) && (endpoint.kind === "off" || endpoint.kind === "failed")) {
       // Not logged: editors read status every few seconds, and `reason` carries it.
       host(0).catch(() => {})
     }
+    const hosting = endpoint.kind === "hosting"
     return {
-      hosting: server !== null,
+      hosting,
       // About to host: an editor booting now waits for it rather than racing
       // the screen for the port.
-      starting: opening !== null,
+      starting: endpoint.kind === "binding",
       // Editors share it, so no one editor may take it back.
       shared: editors > 0,
       editors,
-      url: server ? `http://127.0.0.1:${port}/mcp` : null,
-      port: server ? port : null,
-      reason: server ? null : reason,
+      url: hosting ? `http://127.0.0.1:${port}/mcp` : null,
+      port: hosting ? port : null,
+      reason: endpoint.kind === "failed" ? endpoint.reason : endpoint.kind === "binding" ? endpoint.lastReason : null,
       ...queue.snapshot(),
       // An editor's count is of its own folder's changes: the others' are not its business.
       ...(scope?.root ? { pending: queue.list("pending").filter((entry) => ofRoot(entry, scope.root)).length } : {}),
@@ -453,6 +534,7 @@ export function createMcpHub({
       const identity = folderIdentity(root)
       if (!identity) throw new Error("An editor token needs the editor's project folder.")
       const value = newToken()
+      removedTokens.delete(value)
       editorTokens.set(value, { root, identity, mintedAt: now(), editor: editor === null ? null : String(editor) })
       saveTokens()
       return value
@@ -464,6 +546,7 @@ export function createMcpHub({
       for (const [value, entry] of editorTokens) {
         if (entry.editor === null || entry.editor !== String(editor)) continue
         editorTokens.delete(value)
+        removedTokens.add(value)
         changed = true
       }
       if (changed) saveTokens()
@@ -472,7 +555,7 @@ export function createMcpHub({
     resolveToken,
 
     get hosting() {
-      return server !== null
+      return endpoint.kind === "hosting"
     },
 
     /** Serve from the start, when the setting was left on. Never throws. */
@@ -506,7 +589,7 @@ export function createMcpHub({
      */
     async editorsChanged(count) {
       editors = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
-      if (editors === 0 || server) return
+      if (editors === 0 || endpoint.kind === "hosting" || endpoint.kind === "closed") return
       try {
         await host(MOVE_RETRY_MS)
       } catch (error) {
@@ -520,7 +603,7 @@ export function createMcpHub({
      * it knew this screen hosts — keeps it.
      */
     push(input, scope = null) {
-      if (!server) throw refusal("MCP isn’t on between apps right now.", 409)
+      if (endpoint.kind !== "hosting") throw refusal("MCP isn’t on between apps right now.", 409)
       liveScope(scope)
       if (scope?.root) input = { ...input, projectRoot: scopedRoot(scope, input?.projectRoot) }
       const waiting = queue.waiting
@@ -543,7 +626,7 @@ export function createMcpHub({
      * the port is not served here: nothing could resolve it.
      */
     register(input, scope = null) {
-      if (!server) throw refusal("MCP isn’t on between apps right now.", 409)
+      if (endpoint.kind !== "hosting") throw refusal("MCP isn’t on between apps right now.", 409)
       liveScope(scope)
       if (scope?.root) input = { ...input, projectRoot: scopedRoot(scope, input?.projectRoot) }
       return { id: queue.register(input ?? {}).id }
@@ -675,11 +758,6 @@ export function createMcpHub({
       return service.choreView(runId)
     },
 
-    /** Stops a start-screen chore run. */
-    stopChore(runId) {
-      return service.stopChore(runId)
-    },
-
     /** For tests: the agent service this hub holds. */
     get agentService() {
       return service
@@ -742,10 +820,9 @@ export function createMcpHub({
     },
 
     close() {
-      closed = true
       // First and synchronously: this runs from exit hooks, which cannot wait.
       service.close({ immediate: true })
-      return letGo()
+      return letGo({ closing: true })
     },
   }
 }

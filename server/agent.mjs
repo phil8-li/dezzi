@@ -29,10 +29,12 @@
  * better than a prompt written here could tell it.
  */
 
+import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 
 import { KNOWN_AGENTS } from "../runtime/agent-catalog.mjs"
+import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
 import { PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap } from "../runtime/agent-runs.mjs"
 import { appName } from "../runtime/app-name.mjs"
 import { httpError } from "../runtime/http-error.mjs"
@@ -91,7 +93,7 @@ function slugify(value) {
 }
 
 /** How many request files the folder keeps; the oldest beyond it are removed after each write. */
-export const MAX_REQUEST_FILES = 200
+const MAX_REQUEST_FILES = 200
 
 /*
  * The folder holds every brief the designer sent, prompts and notes and the
@@ -126,7 +128,8 @@ async function pruneRequests(requestsDir) {
 async function writeHandoff(config, prompt, request) {
   const requestsDir = await requestsFolder(config)
   const stamp = new Date().toISOString().replace(/[:.]/g, "-")
-  const file = path.join(requestsDir, `${stamp}-${slugify(prompt)}.md`)
+  const suffix = randomBytes(3).toString("hex")
+  const file = path.join(requestsDir, `${stamp}-${suffix}-${slugify(prompt)}.md`)
 
   // The brief IS the request, so the durable record has to hold it.
   //
@@ -153,7 +156,7 @@ async function writeHandoff(config, prompt, request) {
     "",
   ].join("\n")
 
-  await fs.writeFile(file, body, { encoding: "utf8", mode: 0o600 })
+  await writeFileAtomicAsync(file, body, { mode: 0o600 })
   await pruneRequests(requestsDir)
   const handoffPath = path.relative(config.projectRoot, file)
 

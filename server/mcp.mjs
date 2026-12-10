@@ -1026,7 +1026,7 @@ const MAX_TERMINATED = 1000
  * left one entry each for 24 hours; past this the one idle longest goes
  * (adopted again if it comes back), never one with a request in flight.
  */
-export const MAX_SESSIONS = 256
+const MAX_SESSIONS = 256
 
 /**
  * Who is attached: the session registry, with one writer per event.
@@ -1058,16 +1058,26 @@ export function createSessionRegistry({ maxSessions = MAX_SESSIONS, maxTerminate
   const terminated = new Set()
   let anonymousInFlight = 0
 
-  /** Room for one more: the idle session heard from longest ago goes. */
+  /** Room for one more: evicts the idle session heard from longest ago. False if all slots are busy. */
   function makeRoom() {
     while (sessions.size >= maxSessions) {
       let oldest = null
       for (const [id, session] of sessions) {
         if (session.inFlight === 0 && (!oldest || session.lastSeen < oldest[1].lastSeen)) oldest = [id, session]
       }
-      if (!oldest) return
+      if (!oldest) return false
       sessions.delete(oldest[0])
     }
+    return true
+  }
+
+  function openSession(replacing, showsApps = null, initialInFlight = 0) {
+    if (typeof replacing === "string") sessions.delete(replacing)
+    if (!makeRoom()) return null
+    const id = randomUUID()
+    const session = { lastSeen: Date.now(), inFlight: initialInFlight, showsApps }
+    sessions.set(id, session)
+    return { id, session }
   }
 
   return {
@@ -1075,19 +1085,18 @@ export function createSessionRegistry({ maxSessions = MAX_SESSIONS, maxTerminate
     has: (id) => sessions.has(id),
     size: () => sessions.size,
     adopt(id) {
-      makeRoom()
+      if (sessions.has(id)) return true
+      if (!makeRoom()) return false
       sessions.set(id, { lastSeen: Date.now(), inFlight: 0, showsApps: null })
+      return true
     },
     /**
      * A new session from `initialize`; `replacing` is the id it was sent
      * under, if any, and `showsApps` what the client said it renders.
+     * Returns null when all `maxSessions` slots are actively in flight.
      */
     open(replacing, showsApps = null) {
-      if (typeof replacing === "string") sessions.delete(replacing)
-      makeRoom()
-      const id = randomUUID()
-      sessions.set(id, { lastSeen: Date.now(), inFlight: 0, showsApps })
-      return id
+      return openSession(replacing, showsApps, 0)?.id ?? null
     },
     /** Whether this session's client shows MCP apps: true, false, or null when it never said. */
     showsApps(id) {
@@ -1100,24 +1109,56 @@ export function createSessionRegistry({ maxSessions = MAX_SESSIONS, maxTerminate
       if (terminated.size > maxTerminated) terminated.delete(terminated.values().next().value)
     },
     /**
-     * A request starts; returns its `end`. Seen at both ends: a
-     * `wait_for_change` that held for a minute is a minute of the agent being
-     * present.
+     * Starts a per-request lease. The returned callable ends the lease (`lease()`
+     * or `lease.end()`), and `lease.rebind(showsApps)` atomically transfers the
+     * in-flight slot onto a newly initialized session (dropping any prior session
+     * bound to this request, including duplicate `initialize` calls in one batch).
      */
     begin(id) {
-      const session = typeof id === "string" ? sessions.get(id) : null
-      if (!session) {
+      let ended = false
+      const existing = typeof id === "string" ? sessions.get(id) : null
+      let slot
+      if (existing) {
+        existing.lastSeen = Date.now()
+        existing.inFlight += 1
+        slot = { kind: "session", id, session: existing }
+      } else {
         anonymousInFlight += 1
-        return () => {
-          anonymousInFlight -= 1
+        slot = { kind: "anonymous", id: null, session: null }
+      }
+      const end = () => {
+        if (ended) return
+        ended = true
+        if (slot.kind === "anonymous") {
+          anonymousInFlight = Math.max(0, anonymousInFlight - 1)
+        } else {
+          slot.session.lastSeen = Date.now()
+          slot.session.inFlight = Math.max(0, slot.session.inFlight - 1)
         }
       }
-      session.lastSeen = Date.now()
-      session.inFlight += 1
-      return () => {
-        session.lastSeen = Date.now()
-        session.inFlight -= 1
+      const rebind = (showsApps = null) => {
+        if (ended) return null
+        const prevSlot = slot
+        // Release the current in-flight hold onto the replacement session.
+        if (prevSlot.kind === "session") {
+          prevSlot.session.inFlight = Math.max(0, prevSlot.session.inFlight - 1)
+        }
+        const opened = openSession(prevSlot.kind === "session" ? prevSlot.id : null, showsApps, 1)
+        if (!opened) {
+          // Restore previous slot if at hard capacity.
+          if (prevSlot.kind === "session") {
+            prevSlot.session.inFlight += 1
+            sessions.set(prevSlot.id, prevSlot.session)
+          }
+          return null
+        }
+        if (prevSlot.kind === "anonymous") {
+          anonymousInFlight = Math.max(0, anonymousInFlight - 1)
+        }
+        slot = { kind: "session", id: opened.id, session: opened.session }
+        return opened.id
       }
+      return Object.assign(end, { end, rebind })
     },
     count() {
       const now = Date.now()
@@ -1266,12 +1307,19 @@ export function createMcpEndpoint({
         })
         return true
       }
-      sessions.adopt(declaredSession)
+      if (!sessions.adopt(declaredSession)) {
+        sendJson(res, 429, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: JSONRPC_INVALID_REQUEST, message: "Too many active MCP sessions" },
+        })
+        return true
+      }
     }
 
     // In flight from here, the body read included: a session streaming its
     // request is not idle, so a burst of new sessions cannot evict it.
-    const end = sessions.begin(declaredSession)
+    const lease = sessions.begin(declaredSession)
     try {
       let raw
       try {
@@ -1305,12 +1353,18 @@ export function createMcpEndpoint({
       res.once("close", () => controller.abort())
 
       let assignedSession = null
+      let sessionCapacityHit = false
       // What the client shows, for the rest of this request: an `initialize`
       // in the same batch answers for the calls that follow it.
       let showsApps = sessions.showsApps(declaredSession)
       const onSession = (shows) => {
         showsApps = shows
-        assignedSession = sessions.open(declaredSession, shows)
+        const nextId = lease.rebind(shows)
+        if (!nextId) {
+          sessionCapacityHit = true
+          return
+        }
+        assignedSession = nextId
       }
 
       const batch = Array.isArray(parsed) ? parsed : [parsed]
@@ -1325,12 +1379,22 @@ export function createMcpEndpoint({
           showsApps,
           runOwns,
         })
+        if (sessionCapacityHit) break
         if (response) responses.push(response)
       }
 
       // Writing to a socket the client already closed throws; the work is done
       // either way and there is nobody left to tell.
       if (res.writableEnded || controller.signal.aborted) return true
+
+      if (sessionCapacityHit) {
+        sendJson(res, 429, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: JSONRPC_INVALID_REQUEST, message: "Too many active MCP sessions" },
+        })
+        return true
+      }
 
       const headers = assignedSession ? { "mcp-session-id": assignedSession } : {}
       if (responses.length === 0) {
@@ -1342,7 +1406,7 @@ export function createMcpEndpoint({
       sendJson(res, 200, Array.isArray(parsed) ? responses : responses[0], headers)
       return true
     } finally {
-      end()
+      lease.end()
     }
   }
 

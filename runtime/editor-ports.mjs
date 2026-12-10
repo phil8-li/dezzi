@@ -179,7 +179,9 @@ export function rememberedApps() {
 export function rememberedPorts({ projectRoot, appPort }) {
   const all = readAll()
   const entry = all[keyFor(projectRoot, appPort)] ?? all[rawKeyFor(projectRoot, appPort)]
-  return validPort(entry?.proxyPort) && validPort(entry?.wsPort) ? { proxyPort: entry.proxyPort, wsPort: entry.wsPort } : null
+  return validPort(entry?.proxyPort) && validPort(entry?.wsPort) && entry.proxyPort !== entry.wsPort
+    ? { proxyPort: entry.proxyPort, wsPort: entry.wsPort }
+    : null
 }
 
 /**
@@ -207,12 +209,15 @@ export async function allocatePorts({ projectRoot = null, appPort = null, taken 
   const all = readAll()
   const key = keyFor(projectRoot, appPort)
   const rawKey = rawKeyFor(projectRoot, appPort)
+  const validPair = (pair) =>
+    Boolean(pair) && validPort(pair.proxyPort) && validPort(pair.wsPort) && pair.proxyPort !== pair.wsPort
   const usable = async (pair) =>
-    !busy.has(pair.proxyPort) && !busy.has(pair.wsPort) && (await isPortFree(pair.proxyPort)) && (await isPortFree(pair.wsPort))
+    validPair(pair) && !busy.has(pair.proxyPort) && !busy.has(pair.wsPort) && (await isPortFree(pair.proxyPort)) && (await isPortFree(pair.wsPort))
 
-  const flagPair = explicit && validPort(preferred?.proxyPort)
+  const rawFlagPair = explicit && validPort(preferred?.proxyPort)
     ? { proxyPort: preferred.proxyPort, wsPort: validPort(preferred.wsPort) ? preferred.wsPort : preferred.proxyPort + 1 }
     : null
+  const flagPair = validPair(rawFlagPair) ? rawFlagPair : null
   let chosen = flagPair && (await usable(flagPair)) ? flagPair : null
 
   const remembered = rememberedPorts({ projectRoot, appPort })
@@ -226,12 +231,12 @@ export async function allocatePorts({ projectRoot = null, appPort = null, taken 
       if (validPort(pair?.proxyPort)) others.add(pair.proxyPort)
       if (validPort(pair?.wsPort)) others.add(pair.wsPort)
     }
-    const base = validPort(preferred?.proxyPort) ? preferred.proxyPort : FIRST_PROXY_PORT
+    const base = validPort(preferred?.proxyPort) && preferred.proxyPort < 65535 ? preferred.proxyPort : FIRST_PROXY_PORT
     const candidates = []
     for (let index = 0; index < MAX_PAIRS && base + index * 2 + 1 < 65536; index += 1) {
       const proxyPort = base + index * 2
-      const wsPort = index === 0 && validPort(preferred?.wsPort) ? preferred.wsPort : proxyPort + 1
-      candidates.push({ proxyPort, wsPort })
+      const wsPort = index === 0 && validPort(preferred?.wsPort) && preferred.wsPort !== proxyPort ? preferred.wsPort : proxyPort + 1
+      if (validPair({ proxyPort, wsPort })) candidates.push({ proxyPort, wsPort })
     }
     for (const pair of candidates) {
       if (others.has(pair.proxyPort) || others.has(pair.wsPort)) continue

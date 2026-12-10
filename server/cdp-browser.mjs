@@ -230,8 +230,24 @@ function connect(url, commandTimeout = COMMAND_TIMEOUT) {
   let closed = false
 
   const opened = new Promise((resolve, reject) => {
-    socket.once("open", resolve)
-    socket.once("error", reject)
+    const onOpen = () => {
+      socket.off("error", onError)
+      socket.off("close", onClose)
+      resolve()
+    }
+    const onError = (error) => {
+      socket.off("open", onOpen)
+      socket.off("close", onClose)
+      reject(error)
+    }
+    const onClose = () => {
+      socket.off("open", onOpen)
+      socket.off("error", onError)
+      reject(new Error("The browser window closed before connecting"))
+    }
+    socket.once("open", onOpen)
+    socket.once("error", onError)
+    socket.once("close", onClose)
   })
   /*
    * Two rejections that must not become crashes.
@@ -333,7 +349,13 @@ function connect(url, commandTimeout = COMMAND_TIMEOUT) {
           fn(value)
         }
         pending.set(id, { resolve: settle(resolve), reject: settle(reject) })
-        socket.send(JSON.stringify({ id, method, params }))
+        try {
+          socket.send(JSON.stringify({ id, method, params }))
+        } catch (error) {
+          pending.delete(id)
+          clearTimeout(timer)
+          reject(error)
+        }
       })
     },
     /**
@@ -378,23 +400,25 @@ function connect(url, commandTimeout = COMMAND_TIMEOUT) {
  * the full `LAUNCH_TIMEOUT`: twenty seconds per launch to report a process that
  * was gone in the first ten milliseconds.
  */
-async function waitForDevTools(port, deadline, failed = () => false) {
+async function waitForDevTools(port, deadline, failed = () => false, signal = null) {
   while (Date.now() < deadline) {
     // The launch died, or the browser already exited, or the run was
     // cancelled: no port is ever going to open, so stop waiting.
-    if (failed()) return null
+    if (failed() || signal?.aborted) return null
     const budget = Math.min(PROBE_TIMEOUT, timeLeft(deadline))
     if (!budget) break
     try {
+      const probeSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(budget)]) : AbortSignal.timeout(budget)
       const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
-        signal: AbortSignal.timeout(budget),
+        signal: probeSignal,
         headers: PROBE_HEADERS,
       })
       if (res.ok) return await res.json()
     } catch {
       /* not up yet, or not answering — either way, try again or run out */
     }
-    await sleep(Math.min(200, timeLeft(deadline)))
+    if (failed() || signal?.aborted) return null
+    await sleep(Math.min(200, timeLeft(deadline)), signal)
   }
   return null
 }
@@ -420,12 +444,14 @@ async function waitForDevTools(port, deadline, failed = () => false) {
  * and the run would then navigate, poll and raise a tab the person is not
  * looking at.
  */
-async function firstPage(port, deadline, target = "") {
+async function firstPage(port, deadline, target = "", signal = null) {
+  if (signal?.aborted) return null
   const budget = Math.min(PROBE_TIMEOUT, timeLeft(deadline))
   if (!budget) return null
   try {
+    const probeSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(budget)]) : AbortSignal.timeout(budget)
     const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: AbortSignal.timeout(budget),
+      signal: probeSignal,
       headers: PROBE_HEADERS,
     })
     const targets = await res.json()
@@ -507,61 +533,55 @@ async function firstPage(port, deadline, target = "") {
  * pass, and a suite that shipped its own hanging stand-in is the only way to
  * prove the stopwatch above works.
  */
-export async function raiseWindow(cdp, pid, command, until) {
+export async function raiseWindow(cdp, pid, command, until, signal = null) {
+  if (signal?.aborted) return
   try {
     await cdp.send("Page.bringToFront")
   } catch {
     // Not fatal — the window is still open and still usable.
   }
-  if (!command.length || !pid) return
+  if (!command.length || !pid || signal?.aborted) return
 
-  /*
-   * THE BUDGET IS ENFORCED HERE, and an unenforced one is the whole bug this
-   * guards against.
-   *
-   * Raising the window sends an Apple event to another application. On a machine
-   * that has not granted this process automation rights that opens a consent
-   * dialog — and it opens it BEHIND other windows, which is the exact failure
-   * the raise exists to cure, so nobody ever sees it to answer it. The helper
-   * then never exits, and a promise that settles only on `exit` or `error`
-   * never settles at all: no sign-in window the person can use, no ceiling, no
-   * end. It is the same shape as the DevTools hang, one process further out.
-   *
-   * So the timer is the answer and the kill is the other half of it. Resolving
-   * on the timeout alone would leave the consent dialog and its process behind
-   * on every attempt, three per sign-in, accumulating for the session.
-   * `SIGKILL` because a helper blocked on a modal will not answer a polite
-   * signal, and it is holding nothing that needs flushing.
-   */
   const activate = (budget) =>
     new Promise((resolve) => {
+      if (signal?.aborted) return resolve(false)
       const script = `tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`
       const child = spawnOwned(command[0], [...command.slice(1), "-e", script])
       let settled = false
-      const finish = (value) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve(value)
-      }
-      const timer = setTimeout(() => {
+      const killChild = () => {
         try {
           child.kill("SIGKILL")
         } catch {
           /* already gone */
         }
+      }
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", onAbort)
+        resolve(value)
+      }
+      const onAbort = () => {
+        killChild()
+        finish(false)
+      }
+      const timer = setTimeout(() => {
+        killChild()
         finish(false)
       }, budget)
       child.on("exit", (code) => finish(code === 0))
       child.on("error", () => finish(false))
+      signal?.addEventListener("abort", onAbort, { once: true })
     })
 
   for (let attempt = 0; attempt < RAISE_ATTEMPTS; attempt += 1) {
+    if (signal?.aborted) return
     const budget = Math.min(RAISE_ATTEMPT_TIMEOUT, timeLeft(until))
     if (!budget) return
     if (await activate(budget)) return
-    if (timeLeft(until) <= RAISE_RETRY) return
-    await sleep(RAISE_RETRY)
+    if (signal?.aborted || timeLeft(until) <= RAISE_RETRY) return
+    await sleep(RAISE_RETRY, signal)
   }
 }
 
@@ -587,8 +607,14 @@ function stopBrowser(child) {
   if (!child || child.pid === undefined) return Promise.resolve()
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise((resolve) => {
+    let reapTimer = null
+    let settled = false
     const done = () => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      clearTimeout(reapTimer)
+      child.off("exit", done)
       resolve()
     }
     const timer = setTimeout(() => {
@@ -598,8 +624,10 @@ function stopBrowser(child) {
         /* already gone */
       }
       // Give the OS a beat to reap it, then carry on regardless.
-      setTimeout(resolve, 300)
+      reapTimer = setTimeout(done, 300)
+      reapTimer.unref?.()
     }, EXIT_GRACE)
+    timer.unref?.()
     child.once("exit", done)
     try {
       child.kill()
@@ -742,11 +770,12 @@ export async function withBrowser(
       const gone = () =>
         Boolean(launchError) || child.exitCode !== null || child.signalCode !== null || Boolean(signal?.aborted)
 
-      const version = await waitForDevTools(port, Math.min(Date.now() + LAUNCH_TIMEOUT, deadline), gone)
+      const version = await waitForDevTools(port, Math.min(Date.now() + LAUNCH_TIMEOUT, deadline), gone, signal)
       if (signal?.aborted) return { ok: false, code: "cancelled" }
       if (!version) return { ok: false, code: "launch-failed" }
 
-      const page = await firstPage(port, Math.min(Date.now() + LAUNCH_TIMEOUT, deadline), url)
+      const page = await firstPage(port, Math.min(Date.now() + LAUNCH_TIMEOUT, deadline), url, signal)
+      if (signal?.aborted) return { ok: false, code: "cancelled" }
       if (!page?.webSocketDebuggerUrl) return { ok: false, code: "no-page" }
 
       cdp = connect(page.webSocketDebuggerUrl, commandTimeout)

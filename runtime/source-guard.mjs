@@ -59,6 +59,23 @@ function canonicalPath(target) {
 }
 
 /**
+ * Resolves `target` canonically and returns its real path if and only if it
+ * sits strictly inside `projectRoot` (never escaping via `..` or symlinks).
+ * Returns null when missing or outside `projectRoot`.
+ */
+export function resolveInsideProject(projectRoot, target) {
+  if (typeof projectRoot !== "string" || !projectRoot || typeof target !== "string" || !target) return null
+  const realRoot = canonicalPath(projectRoot)
+  if (realRoot === null) return null
+  const resolved = path.isAbsolute(target) ? path.resolve(target) : path.resolve(projectRoot, target)
+  const realTarget = canonicalPath(resolved)
+  if (realTarget === null) return null
+  const relative = path.relative(realRoot, realTarget)
+  if (relative === "" || leavesRoot(relative) || path.isAbsolute(relative)) return null
+  return realTarget
+}
+
+/**
  * Canonical project and source roots, resolved once per config object.
  *
  * `isEditableSourcePath` is asked about every file a whole-project walk visits,
