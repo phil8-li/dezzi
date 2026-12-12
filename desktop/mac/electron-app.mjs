@@ -42,11 +42,14 @@ export const electronDownloadUrl = (name, version = ELECTRON.version) =>
 const SYSTEM_APPLICATIONS = "/Applications"
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-function isTempHome(home) {
+export function isTempHome(home = os.homedir()) {
   const roots = [os.tmpdir()]
   try {
     roots.push(fs.realpathSync(os.tmpdir()))
   } catch {}
+  if (process.platform === "darwin" || process.platform === "linux") {
+    roots.push("/tmp", "/private/tmp")
+  }
   const resolved = path.resolve(home)
   return roots.some((root) => resolved === root || resolved.startsWith(`${root}${path.sep}`))
 }

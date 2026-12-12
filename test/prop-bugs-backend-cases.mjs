@@ -2218,6 +2218,11 @@ try {
       repoRoot: REPO_ROOT,
       startScreenPort: hungScreen.port,
       archiveTimeoutMs: 60,
+      log: () => {},
+      activate: () => false,
+      openWindow: () => ({ ok: false, error: "disabled in test" }),
+      appChromeCommand: () => null,
+      relaunch: async () => false,
     })
     const deskDown = await deskServerMod.createDeskServer({
       port: 0,
@@ -2227,6 +2232,11 @@ try {
       repoRoot: REPO_ROOT,
       startScreenPort: 0,
       archiveTimeoutMs: 60,
+      log: () => {},
+      activate: () => false,
+      openWindow: () => ({ ok: false, error: "disabled in test" }),
+      appChromeCommand: () => null,
+      relaunch: async () => false,
     })
     try {
       const rTimeout = await fetchLocal(`${desk.url}/api/apps/archive`, {
@@ -3349,6 +3359,11 @@ try {
       logDir: deskState,
       repoRoot: REPO_ROOT,
       startScreenPort: 0,
+      log: () => {},
+      activate: () => false,
+      openWindow: () => ({ ok: false, error: "disabled in test" }),
+      appChromeCommand: () => null,
+      relaunch: async () => false,
     })
     try {
       const pickRes = await fetchLocal(`${desk.url}/api/pick-folder`, {
@@ -3387,6 +3402,11 @@ try {
       logDir: deskState,
       repoRoot: REPO_ROOT,
       startScreenPort: 0,
+      log: () => {},
+      activate: () => false,
+      openWindow: () => ({ ok: false, error: "disabled in test" }),
+      appChromeCommand: () => null,
+      relaunch: async () => false,
     })
     try {
       // Invalid window IDs rejected with 400.

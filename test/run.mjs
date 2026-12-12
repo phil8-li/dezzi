@@ -211,7 +211,7 @@ function runSuite(suite, { timeout, verbose }) {
     const started = Date.now()
     const child = spawn(process.execPath, [suite.file, ...suite.args], {
       cwd: ROOT,
-      env: process.env,
+      env: { DEZZI_NO_BROWSER: "1", ...process.env },
       stdio: ["ignore", "pipe", "pipe"],
     })
     running.add(child)

@@ -3427,17 +3427,26 @@ await suite.check("INV-DM-01..05, INV-DM-08, INV-DM-10..11, INV-DM-14..15: Mac D
   const desk = await deskServerMod.createDeskServer({
     port: 0,
     supervise: false,
+    startScreenPort: 0,
     repoRoot: PACKAGE_DIR,
     stateDir: deskState,
     logDir: path.join(deskState, "logs"),
+    log: () => {},
+    activate: () => false,
+    openWindow: () => ({ ok: false, error: "disabled in test" }),
+    appChromeCommand: () => null,
+    relaunch: async () => false,
   })
   try {
     const base = desk.url
-    // Queue pending URL
-    await fetch(`${base}/api/open`, {
+    // Queue pending URL without raising or spawning a real Chrome window
+    const openRes = await fetch(`${base}/api/open`, {
       method: "POST",
-      body: JSON.stringify({ url: "http://localhost:4567/" }),
+      body: JSON.stringify({ url: "http://localhost:4567/", activate: false }),
     })
+    assert.equal(openRes.status, 200)
+    const openBody = await openRes.json()
+    assert.equal(openBody.launched, false, "test /api/open must never launch a real browser")
     // Cross-port Origin on GET /api/events must be rejected 403 (INV-DM-01)
     const crossSse = await fetch(`${base}/api/events?client=app`, {
       headers: { origin: "http://localhost:3000" },
@@ -3654,6 +3663,28 @@ await suite.check("INV-DM-01..05, INV-DM-08, INV-DM-10..11, INV-DM-14..15: Mac D
   win.emit("closed")
   fakeApp.emit("before-quit")
   assert.equal(({}).width, undefined, "INV-DM-08: __proto__ window id must not pollute Object.prototype")
+
+  // 5b. Real activateApp / openAppWindow never spawn Chrome under temp HOME or DEZZI_NO_BROWSER=1
+  assert.equal(
+    deskServerMod.activateApp("http://localhost:1", { listening: 0, home: TEMP_HOME, env: {} }),
+    false,
+    "activateApp must refuse real Chrome launch under a temp HOME"
+  )
+  assert.equal(
+    deskServerMod.activateApp("http://localhost:1", { listening: 0, home: "/Users/example", env: { DEZZI_NO_BROWSER: "1" } }),
+    false,
+    "activateApp must refuse real Chrome launch when DEZZI_NO_BROWSER=1"
+  )
+  assert.equal(
+    deskServerMod.openAppWindow("http://localhost:1/?window=w2", { home: TEMP_HOME, env: {} }).ok,
+    false,
+    "openAppWindow must refuse real Chrome launch under a temp HOME"
+  )
+  assert.equal(
+    deskServerMod.openAppWindow("http://localhost:1/?window=w2", { home: "/Users/example", env: { DEZZI_NO_BROWSER: "1" } }).ok,
+    false,
+    "openAppWindow must refuse real Chrome launch when DEZZI_NO_BROWSER=1"
+  )
 
   // 6. INV-DM-14: deskAgent failed restart cleans up newly written resume.json & retries bootstrap
   const agDir = makeTempDir("agent-restart-")
