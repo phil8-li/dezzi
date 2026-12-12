@@ -364,19 +364,56 @@ html.dezzi-chrome-hidden .de-separator {
  * auto-hiding bar in css/base.ts: clear at rest, inked while scrolling.
  */
 .de-panel-body, .de-panel .de-tabpanel { scrollbar-width: none; }
+.de-panel-body::-webkit-scrollbar, .de-panel .de-tabpanel::-webkit-scrollbar { display: none; }
 .de-scroll-thumb {
   position: absolute; top: 0; right: 0; z-index: 2;
   width: 12px;
   border: 3px solid transparent; background-clip: padding-box;
   border-radius: ${t.radius.sm}; corner-shape: round;
   background-color: transparent;
+  transition: background-color ${t.duration.hover} ${t.ease};
 }
 /* The sideways copy runs along the bottom of a pane that opts in
    (\`data-de-scroll-x\`); its width and place are written inline. */
 .de-scroll-thumb--x { right: auto; left: 0; height: 12px; }
 .de-scroll-thumb[hidden] { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .de-panel:hover > .de-scroll-thumb { background-color: ${t.color.scrollbarThumb}; }
+}
 .de-scroll-thumb[data-scrolling] { background-color: ${t.color.scrollbarThumb}; }
 .de-scroll-thumb:hover, .de-scroll-thumb[data-dragging] { background-color: ${t.color.scrollbarThumbHover}; }
+
+/*
+ * Blended overlay scrollbar for the host document viewport (\`mountViewportScrollbar\`):
+ * no track background, clears the 4px canvas half of the right panel's resize
+ * seam when the panel is open, stays inert and transparent at rest, and fades
+ * in only on edge hover or while the document scrolls.
+ */
+.de-root > .de-viewport-scroll {
+  position: fixed;
+  top: var(--de-top);
+  bottom: 0;
+  right: calc(var(--de-right) + min(var(--de-right), ${t.space["2xs"]}px));
+  width: 12px;
+  z-index: 1;
+  background: transparent;
+  pointer-events: none;
+}
+html.dezzi-chrome-hidden .de-viewport-scroll { display: none; }
+.de-scroll-thumb--viewport {
+  pointer-events: none;
+}
+.de-scroll-thumb--viewport[data-scrolling],
+.de-scroll-thumb--viewport[data-hovered],
+.de-scroll-thumb--viewport:hover,
+.de-scroll-thumb--viewport[data-dragging] {
+  pointer-events: auto;
+  background-color: rgba(128, 128, 128, 0.42);
+}
+.de-scroll-thumb--viewport:hover,
+.de-scroll-thumb--viewport[data-dragging] {
+  background-color: rgba(128, 128, 128, 0.68);
+}
 
 .de-section { border-bottom: 1px solid ${t.color.border}; }
 /*

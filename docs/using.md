@@ -144,18 +144,17 @@ the app you are editing.
 
 ### Recent and archived apps
 
-The start screen remembers every app you have edited. Under **Running apps**,
-**Recent** lists the ones that are not running now, newest first. Choose one and
-press **Start editing** — or open **More** (⋯) and choose **Start server** — to
-start its dev server using its saved command, detected dev script, or connected
-local AI harness. To rename or put an app away, open **More** (⋯) for **Rename
-app**, **Archive branch**, or **Harness commands…**. When a local AI harness is
-connected (or an archive command is saved), **Archive branch** confirms before
-archiving the git branch and hiding the app in Dezzi; when disconnected, it
-hides the app in Dezzi immediately with **Undo** in the toast. Later, open
-**Archived apps** at the end of the list and press **Restore**. When you open an
-archived app any other way (the address form, or a terminal start), it comes out
-of the archive by itself.
+The start screen remembers every app you have edited. Running apps (not already
+open in tabs) appear first, followed by stopped recent apps in the same list.
+Choose a stopped app and press **Start editing** — or open **More** (⋯) and
+choose **Start server** — to start its dev server using its saved command,
+detected dev script, or connected local AI harness. To rename or put an app
+away, open **More** (⋯) for **Rename app**, **Archive branch**, or **Harness
+commands…**. When a local AI harness is connected (or an archive command is
+saved), **Archive branch** confirms before archiving the git branch and hiding
+the app in Dezzi; when disconnected, it hides the app in Dezzi immediately with
+**Undo** in the toast. When you open an archived app again (via the address
+form, or a terminal start), it comes out of the archive by itself.
 
 In the Mac app, the start-screen tab is labeled **New**. Right-click an app tab
 for **Rename app…** or **Archive app** (Undo in the toast puts the tab back),

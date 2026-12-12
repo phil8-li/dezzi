@@ -43,9 +43,15 @@ opens a real Chrome window. More runner flags: [docs/testing.md](docs/testing.md
 The Mac app is its own surface. Its window loads the desk page at
 `http://localhost:3454`, which frames the start screen and the editors, served
 by the checkout its LaunchAgent names (`WorkingDirectory` in the plist that
-`node desktop/mac/install.mjs --status` prints). After a change to UI the app
-shows, open `http://localhost:3454` and check the change there as well as in a
-browser tab before you say it works.
+`node desktop/mac/install.mjs --status` prints). After any change to UI, the
+editor chrome, the start screen, or `desktop/mac/` files, always run
+`npm run build`, update and restart the installed Mac app
+(`node desktop/mac/install.mjs`, which reloads `dev.dezzi.desk`, rebuilds
+`Dezzi.app`, and reopens it; re-open with `/usr/bin/env -i /usr/bin/open` so
+agent env vars do not leak into the app), and check the change on
+`http://localhost:3454` before saying it works. Escape: skip the restart only
+when the user asks not to restart or active sent-queue / unsent in-tab style
+edits would be lost (say so and ask first).
 
 ## Map
 

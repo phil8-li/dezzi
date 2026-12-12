@@ -175,6 +175,10 @@ export interface AgentRequest {
   session?: "current" | "new"
   /** Opaque id of the chosen workspace project for a local agent run, with `via: "run"`. */
   project?: string
+  /** Opaque id of the chosen workspace section/group for a local agent run, with `via: "run"`. */
+  group?: string | null
+  /** Plain summaries of the notes and edits carried by this send, for the run session UI. */
+  items?: Array<{ id: string; kind: "note" | "edit"; text: string }>
   /** Chosen ACP session config options (model, effort, mode, etc.) for a local agent run, with `via: "run"`. */
   agentConfig?: Record<string, string | boolean>
 }
@@ -198,6 +202,8 @@ export interface AgentResponse {
   ok: boolean
   /** Human-readable result, shown in a toast. */
   message: string
+  /** Machine-readable error code when `ok` is false, when the server returns one. */
+  code?: string
   /** The brief's copy on disk, relative to the project root. */
   handoffPath?: string
   /** The queue id an attached coding agent sees, when one was created. */

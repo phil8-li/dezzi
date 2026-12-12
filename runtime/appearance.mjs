@@ -37,6 +37,12 @@ export function readAccent() {
   return typeof accent === "string" && ID.test(accent) ? accent : null
 }
 
+/** The stored Mac-app theme ("light" or "dark"), or null to follow the Mac's appearance. */
+export function readDeskTheme() {
+  const { deskTheme } = stored()
+  return deskTheme === "light" || deskTheme === "dark" ? deskTheme : null
+}
+
 /**
  * Store an accent id. Other fields of the stored object are kept, so a later
  * appearance setting can share the key. False when the id is not an id or the
@@ -45,5 +51,15 @@ export function readAccent() {
 export function writeAccent(accent) {
   if (typeof accent !== "string" || !ID.test(accent)) return false
   const value = JSON.stringify({ ...stored(), accent })
+  return mergeEntries([{ key: APPEARANCE_KEY, value, updatedAt: Date.now() }]).accepted === 1
+}
+
+/**
+ * Store the Mac-app theme ("light" or "dark") under the shared appearance key,
+ * keeping every other field intact. False when the value is invalid or refused.
+ */
+export function writeDeskTheme(deskTheme) {
+  if (deskTheme !== "light" && deskTheme !== "dark") return false
+  const value = JSON.stringify({ ...stored(), deskTheme })
   return mergeEntries([{ key: APPEARANCE_KEY, value, updatedAt: Date.now() }]).accepted === 1
 }

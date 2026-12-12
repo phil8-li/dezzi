@@ -23,6 +23,7 @@
 
 import { avatarToneDeclarations, accentHex, DEFAULT_ACCENT, isAccentId, type AccentId } from "./accent-colors"
 import { flushScoped, readStored, writeStored } from "./app-scope"
+import type { ThemeName } from "./tokens"
 import {
   deskAccent,
   deskAvatarCursor,
@@ -32,12 +33,13 @@ import {
   tellDeskCursor,
 } from "../shell/desk"
 
-/** The stored value: `JSON.stringify({ accent, avatarCursor? })`. */
+/** The stored value: `JSON.stringify({ accent, avatarCursor?, deskTheme? })`. */
 export const APPEARANCE_KEY = "dezzi.appearance"
 
 interface StoredAppearance {
   accent: AccentId
   avatarCursor: boolean
+  deskTheme: ThemeName | null
 }
 
 export type AppearanceSource = "default" | "storage" | "desk" | "user"
@@ -50,6 +52,8 @@ const listeners = new Set<(accent: AccentId) => void>()
 const cursorListeners = new Set<(enabled: boolean) => void>()
 
 const normalize = (value: unknown): AccentId => (isAccentId(value) ? value : DEFAULT_ACCENT)
+const normalizeTheme = (value: unknown): ThemeName | null =>
+  value === "light" || value === "dark" ? value : null
 
 /**
  * The stored appearance: null when nothing is stored or storage is blocked, the
@@ -61,21 +65,29 @@ function storedAppearance(): StoredAppearance | null {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { accent: DEFAULT_ACCENT, avatarCursor: true }
+      return { accent: DEFAULT_ACCENT, avatarCursor: true, deskTheme: null }
     }
     const record = parsed as Record<string, unknown>
     return {
       accent: normalize(record.accent),
       avatarCursor: record.avatarCursor !== false,
+      deskTheme: normalizeTheme(record.deskTheme),
     }
   } catch {
-    return { accent: DEFAULT_ACCENT, avatarCursor: true }
+    return { accent: DEFAULT_ACCENT, avatarCursor: true, deskTheme: null }
   }
 }
 
-function serializeAppearance(accent: AccentId, avatarCursor: boolean): string {
-  // Omit the default `avatarCursor: true` so existing `{ accent }` payloads stay unchanged.
-  return avatarCursor ? JSON.stringify({ accent }) : JSON.stringify({ accent, avatarCursor: false })
+function serializeAppearance(
+  accent: AccentId,
+  avatarCursor: boolean,
+  deskTheme: ThemeName | null
+): string {
+  // Omit default fields so existing `{ accent }` payloads stay unchanged.
+  const payload: { accent: AccentId; avatarCursor?: boolean; deskTheme?: ThemeName } = { accent }
+  if (!avatarCursor) payload.avatarCursor = false
+  if (deskTheme) payload.deskTheme = deskTheme
+  return JSON.stringify(payload)
 }
 
 /**
@@ -92,6 +104,11 @@ export function currentAccent(): AccentId {
  */
 export function avatarCursorEnabled(): boolean {
   return storedAppearance()?.avatarCursor ?? appliedCursor ?? true
+}
+
+/** The stored Mac-app theme ("light" or "dark"), or null when none is stored. */
+export function currentDeskTheme(): ThemeName | null {
+  return storedAppearance()?.deskTheme ?? null
 }
 
 /** Paints the chrome in `id` (the default for anything unknown). Stores nothing. */
@@ -125,7 +142,7 @@ function saveAccent(id: unknown, notifyDesk: boolean, source: AppearanceSource):
   const stored = storedAppearance()
   accentSource = source
   if (!stored || stored.accent !== accent) {
-    writeStored(APPEARANCE_KEY, serializeAppearance(accent, avatarCursorEnabled()))
+    writeStored(APPEARANCE_KEY, serializeAppearance(accent, avatarCursorEnabled(), currentDeskTheme()))
     if (notifyDesk) void flushScoped()
   }
   applyAccent(accent)
@@ -137,11 +154,20 @@ function saveAvatarCursor(enabled: boolean, notifyDesk: boolean, source: Appeara
   const stored = storedAppearance()
   cursorSource = source
   if (!stored || stored.avatarCursor !== next) {
-    writeStored(APPEARANCE_KEY, serializeAppearance(currentAccent(), next))
+    writeStored(APPEARANCE_KEY, serializeAppearance(currentAccent(), next, currentDeskTheme()))
     if (notifyDesk) void flushScoped()
   }
   applyAvatarCursor(next)
   if (notifyDesk) tellDeskCursor(next)
+}
+
+/** Stores the Mac-app theme under the shared appearance key so the desk, Home and sibling tabs open on it. */
+export function setDeskThemePref(theme: ThemeName, flush = true): void {
+  const stored = storedAppearance()
+  if (!stored || stored.deskTheme !== theme) {
+    writeStored(APPEARANCE_KEY, serializeAppearance(currentAccent(), avatarCursorEnabled(), theme))
+    if (flush) void flushScoped()
+  }
 }
 
 /** Applies `id`, stores it in this origin and the machine copy, and tells the desk. */

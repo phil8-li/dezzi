@@ -80,7 +80,7 @@ const ELSEWHERE = new Set([
  * page that had not moved. The rest of what it writes there — the inset classes
  * above all — does move the app, and still wakes it.
  */
-const STYLES_CHROME_ONLY = new Set(["data-de-theme", "data-de-modality"])
+const STYLES_CHROME_ONLY = new Set(["data-de-theme", "data-de-theme-switching", "data-de-modality"])
 const cannotMove = (record: MutationRecord): boolean =>
   record.type === "attributes" &&
   record.target === document.documentElement &&

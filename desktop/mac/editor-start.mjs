@@ -12,12 +12,17 @@
  *
  *   ready        { url }      the editor is up; url is the start screen's, with its landing page
  *   starting     { id }       asked for, not up yet; the window asks again with the id
+ *   starting-app { jobId, address, message? }  the app's dev server is starting; the window asks
+ *                             again with the jobId until it answers and the editor attaches
  *   moved        { app, address }  nothing answers on the app's port, and the app answers on
  *                             another one (runtime/port-rebind.mjs, strong or medium): `app` is
  *                             the tab's app now; the window takes it and asks again
- *   not-running  { address }  nothing answers on the app's port: nothing was started
+ *   not-running  { address, canStart? }  nothing answers on the app's port: nothing was started;
+ *                             `canStart` is true when Dezzi can start the app on demand
  *   other-app    { address }  another folder has the port: its app answers there, or a live
  *                             editor is on it; nothing was started
+ *   start-failed { address, message?, canStart? }  starting the app failed; the sheet keeps the
+ *                             message and offers retry when `canStart` is true
  *   failed       { message? } the start screen refused, or the editor stopped while starting
  *   unavailable               no start screen to ask (HTTP 503); the window asks again later
  *
@@ -213,8 +218,23 @@ export async function startEditor(
   const totalDeadline = Date.now() + totalMs
 
   const folder = realFolder(app.folder)
+  const address = `localhost:${app.port}`
+  const key = prototypeKey(folder, app.port)
   const isThisApp = (editing) =>
     Boolean(editing) && portOfOrigin(editing.appUrl) === app.port && realFolder(editing.projectRoot) === folder
+
+  /** Authoritative check on the start screen: active `startServer` job (if any), `canStart`, and concise `startHint`. */
+  async function startCapability() {
+    const url = `${screenUrl}/api/prototypes/action?key=${encodeURIComponent(key)}&projectRoot=${encodeURIComponent(app.folder)}&port=${app.port}`
+    const res = await callJson(url, { timeoutMs: Math.min(timeoutMs, 1500) })
+    if (res?.status !== 200 || !res.body || typeof res.body !== "object") return { canStart: false, job: null, startHint: null }
+    const hint = typeof res.body.startHint === "string" && res.body.startHint.trim() ? res.body.startHint.trim() : null
+    return {
+      canStart: res.body.canStart === true,
+      job: res.body.job && typeof res.body.job === "object" ? res.body.job : null,
+      startHint: hint,
+    }
+  }
 
   // Follows one editor by its start-screen id until it is up, it stopped, or
   // the shared wait is over. Consecutive 5xx / transport failures return 503
@@ -249,6 +269,57 @@ export async function startEditor(
     }
   }
 
+  // Follows a standalone `startServer` job on the start screen until the app's
+  // port answers (then hands straight to `start()` to attach the editor), the
+  // job fails, or the per-poll wait expires so the window can show live status.
+  async function followJob(jobId, { justStarted }) {
+    const jobDeadline = Math.min(totalDeadline, Date.now() + Math.min(totalMs, 2500))
+    let consecutiveErrors = 0
+    for (;;) {
+      const remaining = Math.max(1, jobDeadline - Date.now())
+      const status = await callJson(`${screenUrl}/api/prototypes/action?id=${encodeURIComponent(jobId)}`, { timeoutMs: Math.min(timeoutMs, remaining) })
+      if (status && status.status >= 500) {
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 2 || Date.now() + stepMs > jobDeadline) return unavailable
+        await sleep(stepMs)
+        continue
+      }
+      if (!status) {
+        consecutiveErrors += 1
+        if (!justStarted && (consecutiveErrors >= 2 || Date.now() + stepMs > jobDeadline)) return unavailable
+        if (Date.now() + stepMs > jobDeadline) return answer({ state: "starting-app", jobId, address })
+        await sleep(stepMs)
+        continue
+      }
+      consecutiveErrors = 0
+      if (status.status === 404) return start()
+      const job = status.status === 200 ? status.body : null
+      if (job?.state === "done") return start()
+      if (job?.state === "failed") {
+        const cap = await startCapability()
+        const message = typeof job.message === "string" && job.message.trim() ? job.message.trim() : null
+        return answer({
+          state: "start-failed",
+          address,
+          ...(message ? { message } : {}),
+          ...(cap.canStart ? { canStart: true } : {}),
+          ...(cap.canStart && cap.startHint ? { startHint: cap.startHint } : {}),
+        })
+      }
+      if (job?.state === "running") {
+        if (await probe(app.port)) return start()
+        const message = typeof job.statusText === "string" && job.statusText.trim() ? job.statusText.trim() : null
+        if (Date.now() + stepMs > jobDeadline) {
+          return answer({ state: "starting-app", jobId, address, ...(message ? { message } : {}) })
+        }
+        await sleep(stepMs)
+        continue
+      }
+      if (Date.now() + stepMs > jobDeadline) return answer({ state: "starting-app", jobId, address })
+      await sleep(stepMs)
+    }
+  }
+
   // The app on another port, when the matcher is sure, else null. A tab's
   // package name is the one remembered for its app first: a renamed folder
   // has no package.json left to read. The list of running apps can be 5 s
@@ -267,9 +338,55 @@ export async function startEditor(
     return answer({ state: "moved", app: `${movedFolder}|${match.port}`, address: `localhost:${match.port}` })
   }
 
+  async function startApp() {
+    if (await probe(app.port)) return start()
+    const reloc = await moved()
+    if (reloc) return reloc
+    const started = await callJson(`${screenUrl}/api/prototypes/action`, {
+      method: "POST",
+      body: { key, action: "startServer", projectRoot: app.folder, port: app.port },
+      timeoutMs,
+    })
+    if (!started || started.status >= 500) {
+      return answer({
+        state: "start-failed",
+        address,
+        message: "The start screen is not answering yet. Try again in a moment.",
+        canStart: true,
+      })
+    }
+    if (started.status >= 400) {
+      const message = typeof started.body?.error === "string" && started.body.error.trim() ? started.body.error.trim() : null
+      const cap = await startCapability()
+      return answer({
+        state: "start-failed",
+        address,
+        ...(message ? { message } : {}),
+        ...(cap.canStart ? { canStart: true } : {}),
+        ...(cap.canStart && cap.startHint ? { startHint: cap.startHint } : {}),
+      })
+    }
+    const choice = started.body ?? {}
+    if (choice.alreadyRunning) return start()
+    if (typeof choice.jobId === "string" && choice.jobId) return followJob(choice.jobId, { justStarted: true })
+    return answer({ state: "start-failed", address, message: "Could not start the app.", canStart: true })
+  }
+
   async function start() {
-    const address = `localhost:${app.port}`
-    if (!(await probe(app.port))) return (await moved()) ?? answer({ state: "not-running", address })
+    if (!(await probe(app.port))) {
+      const reloc = await moved()
+      if (reloc) return reloc
+      const cap = await startCapability()
+      if (cap.job && cap.job.state === "running" && typeof cap.job.id === "string") {
+        const message = typeof cap.job.statusText === "string" && cap.job.statusText.trim() ? cap.job.statusText.trim() : null
+        return answer({ state: "starting-app", jobId: cap.job.id, address, ...(message ? { message } : {}) })
+      }
+      return answer(
+        cap.canStart
+          ? { state: "not-running", address, canStart: true, ...(cap.startHint ? { startHint: cap.startHint } : {}) }
+          : { state: "not-running", address }
+      )
+    }
 
     if (liveEditors.some((e) => e && e.appPort === app.port && realFolder(e.projectRoot) !== folder)) return answer({ state: "other-app", address })
 
@@ -294,5 +411,7 @@ export async function startEditor(
   }
 
   if (typeof ask.id === "string" && ask.id && ask.id.length <= 64) return follow(ask.id, { justStarted: false })
+  if (typeof ask.jobId === "string" && ask.jobId && ask.jobId.length <= 64) return followJob(ask.jobId, { justStarted: false })
+  if (ask.startApp === true) return startApp()
   return start()
 }

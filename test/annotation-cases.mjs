@@ -2589,17 +2589,17 @@ check("the action row keeps both pills whole at 260px: tight side padding, Copy 
   assert.match(editor.annotationsCss, /\.de-ann-ctas \{[^}]*gap: 4px/)
 })
 
-check("the run card wears the row card's frame: the same corner, inset and hairline", () => {
+check("the run session sits as a flush panel section with a top hairline and transparent ground", () => {
   const rule = (selector) => new RegExp(`\\n${selector.replace(/[.[\]]/g, "\\$&")} \\{([^}]*)\\}`).exec(editor.annotationsCss)?.[1] ?? ""
-  const item = rule(".de-ann-item")
   const card = rule(".de-run")
-  for (const property of ["padding", "border-radius", "background"]) {
-    const read = (body) => new RegExp(`${property}: ([^;]+);`).exec(body)?.[1]
-    assert.ok(read(card), `the run card sets no ${property}`)
-    assert.equal(read(card), read(item), `the run card's ${property} is not the row's`)
-  }
-  // Its log box sits at the nest's inner corner.
-  assert.match(editor.annotationsCss, /\.de-run-log \{[^}]*border-radius: 8px/)
+  const read = (body, property) => new RegExp(`(?:^|\\s|;)${property}: ([^;]+);`).exec(body)?.[1]
+  assert.equal(read(card, "padding"), "8px 12px 12px")
+  assert.equal(read(card, "background"), "transparent")
+  assert.match(read(card, "border-top") ?? "", /^1px solid /)
+  assert.equal(read(card, "border-radius"), undefined)
+  assert.equal(read(card, "border"), undefined)
+  // Its log box sits on the medium radius rung.
+  assert.match(editor.annotationsCss, /\.de-run-log \{[^}]*border-radius: 10px/)
 })
 
 check("the copy mark crossfades in a box the row never learns about", () => {

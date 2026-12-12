@@ -31,6 +31,7 @@ import { handoffQueue } from "./handoff.mjs"
 import { mcpControl } from "./mcp-control.mjs"
 
 const HUB_TIMEOUT_MS = 4000
+const AGENTS_READ_TIMEOUT_MS = 10_000
 const READ_TIMEOUT_MS = 1500
 /** Connect probes the agent binary (up to 15 s), so the hub relay waits past that. */
 const CONNECT_TIMEOUT_MS = 20_000
@@ -122,7 +123,7 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       const params = {}
       if (probeAgentId) params.options = probeAgentId
       const route = projectRoot || probeAgentId ? `api/agent/agents?${query(params)}` : "api/agent/agents"
-      const { status, payload } = await hub("GET", route, undefined, probeAgentId ? CONNECT_TIMEOUT_MS : HUB_TIMEOUT_MS)
+      const { status, payload } = await hub("GET", route, undefined, probeAgentId ? CONNECT_TIMEOUT_MS : AGENTS_READ_TIMEOUT_MS)
       if (status !== 200) return { agents: [], projects: {}, options: {} }
       const agents = Array.isArray(payload?.agents)
         ? payload.agents.filter((agent) => typeof agent?.id === "string").map((agent) => ({ id: agent.id, name: String(agent.name ?? agent.id) }))
@@ -160,10 +161,10 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
     },
 
     /** Starts a run for one send; see contract 3.2. Never throws for "the hub is away". */
-    async start({ change, agentId, policy, session, project = null, configOptions = null, prompt, brief }) {
+    async start({ change, agentId, policy, session, project = null, group = null, configOptions = null, prompt, brief, items = [] }) {
       if (!viaHub) {
         if (state === "closed") return { ok: false, status: 503, message: "Dezzi is closing, so the agent was not started." }
-        return local().start({ projectRoot, change, agentId, policy, session, project, configOptions, prompt, brief })
+        return local().start({ projectRoot, change, agentId, policy, session, project, group, configOptions, prompt, brief, items })
       }
       // The change carries the prompt and the brief, sent once: the body is
       // about one brief long, and the start screen reads up to 1 MB of it
@@ -176,7 +177,9 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
         policy,
         session,
         ...(project ? { project } : {}),
+        ...(group ? { group } : {}),
         ...(configOptions && Object.keys(configOptions).length ? { configOptions } : {}),
+        ...(Array.isArray(items) && items.length ? { items } : {}),
       })
       if (status === 502 && !payload) return { ok: false, message: HUB_SILENT_START }
       if (status === 413) return { ok: false, message: HUB_TOO_LARGE }

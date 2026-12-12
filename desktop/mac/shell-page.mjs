@@ -110,6 +110,47 @@ export const DESK_LIGHT = {
   // Words on the accent wash (Update available): one rung darker than the
   // accent, the chrome's accent hover, so they clear 4.5:1 on the wash.
   accentInk: "color-mix(in srgb, #0c1014 14%, #3849da)",
+  scrollbarThumb: "rgba(12,16,20,.26)",
+  scrollbarThumbHover: "rgba(12,16,20,.45)",
+}
+
+/**
+ * Dark-mode defaults for every color custom property the desk paints, used to
+ * register `@property` rules so dark <-> light switches crossfade smoothly on
+ * the same 250ms curve as the editor chrome below the strip.
+ */
+const DESK_COLOR_PROPERTIES = {
+  "--ground": "#1a1a1a",
+  "--raised": "#232323",
+  "--tab": "#2a2a2a",
+  "--page": "#1a1a1a",
+  "--ink": "#ffffff",
+  "--ink-2": "rgba(255,255,255,.62)",
+  "--ink-3": "rgba(255,255,255,.4)",
+  "--hair": "rgba(255,255,255,.08)",
+  "--hair-2": "rgba(255,255,255,.14)",
+  "--accent": "#7cc4f8",
+  "--danger": "#f28b82",
+  "--wash": "rgba(255,255,255,.06)",
+  "--wash-2": "rgba(255,255,255,.07)",
+  "--wash-3": "rgba(255,255,255,.1)",
+  "--ink-idle": "rgba(255,255,255,.31)",
+  "--cast": "rgba(0,0,0,.36)",
+  "--accent-wash": "rgba(12,140,233,.16)",
+  "--accent-wash-2": "rgba(12,140,233,.26)",
+  "--accent-edge": "rgba(124,196,248,.5)",
+  "--accent-ink": "#7cc4f8",
+  "--scrollbar-thumb": "rgba(255,255,255,.28)",
+  "--scrollbar-thumb-hover": "rgba(255,255,255,.5)",
+  "--de-color-accent-surface-text": "#4a5df9",
+  "--de-color-accent-surface-text-hover": "color-mix(in srgb, #0c1014 14%, #4a5df9)",
+  "--de-color-on-accent": "#ffffff",
+  "--de-color-accent-text": "#90a3ff",
+  "--de-color-bg-raised": "color-mix(in srgb, #ffffff 12%, #171717)",
+  "--de-color-bg-raised-hover": "color-mix(in srgb, #ffffff 16%, #171717)",
+  "--de-shadow-cast": "rgba(0,0,0,0.36)",
+  "--de-shadow-ring": "color-mix(in srgb, #ffffff 8%, transparent)",
+  "--de-shadow-rim": "color-mix(in srgb, #ffffff 10%, transparent)",
 }
 
 /**
@@ -207,6 +248,11 @@ function accentBlock(id, theme, indent, kit = ACCENTS) {
   return [...own, kit.accentDeclarations(id, theme, indent)].join("\n")
 }
 
+/** The stored Mac-app theme ("light" or "dark"), or null to follow the Mac's appearance. */
+export function deskThemeChoice(stored) {
+  return stored === "light" || stored === "dark" ? stored : null
+}
+
 /**
  * Every other accent's values, switched by `data-de-accent` on <html>, so a
  * pick re-colors the window without a reload. The default has no attribute
@@ -215,8 +261,15 @@ function accentBlock(id, theme, indent, kit = ACCENTS) {
 function accentRules(kit = ACCENTS) {
   if (!kit) return ""
   const others = kit.ACCENT_COLORS.map((a) => a.id).filter((id) => id !== kit.DEFAULT_ACCENT)
-  const rule = (id, theme, indent) => `${indent}:root[data-de-accent="${id}"] {\n${accentBlock(id, theme, indent + "  ", kit)}\n${indent}}`
-  return `  /* The other accents (deskAccentRoles). */\n${others.map((id) => rule(id, "dark", "  ")).join("\n")}\n  @media (prefers-color-scheme: light) {\n${others.map((id) => rule(id, "light", "    ")).join("\n")}\n  }\n`
+  const rule = (selector, id, theme, indent) => `${indent}${selector} {\n${accentBlock(id, theme, indent + "  ", kit)}\n${indent}}`
+  return (
+    `  /* The other accents (deskAccentRoles). */\n` +
+    `${others.map((id) => rule(`:root[data-de-accent="${id}"]`, id, "dark", "  ")).join("\n")}\n` +
+    `${others.map((id) => rule(`:root[data-de-theme="light"][data-de-accent="${id}"]`, id, "light", "  ")).join("\n")}\n` +
+    `  @media (prefers-color-scheme: light) {\n` +
+    `${others.map((id) => rule(`:root[data-de-accent="${id}"]:not([data-de-theme="dark"])`, id, "light", "    ")).join("\n")}\n` +
+    `  }\n`
+  )
 }
 
 /** The avatar's tone properties for every accent, by id (avatarToneDeclarations). */
@@ -225,11 +278,12 @@ function accentTones(kit = ACCENTS) {
   return Object.fromEntries(kit.ACCENT_COLORS.map((a) => [a.id, kit.avatarToneDeclarations(a.hex)]))
 }
 
-/** `data-de-accent` and the avatar tones, as attributes of <html>. */
-function rootAttributes(accent, kit = ACCENTS) {
-  if (!kit || !accent) return ""
-  const attribute = accent === kit.DEFAULT_ACCENT ? "" : ` data-de-accent="${accent}"`
-  return `${attribute} style="${accentTones(kit)[accent]}"`
+/** `data-de-theme`, `data-de-accent` and the avatar tones, as attributes of <html>. */
+function rootAttributes(accent, theme = null, kit = ACCENTS) {
+  const themeAttr = theme === "light" || theme === "dark" ? ` data-de-theme="${theme}"` : ""
+  if (!kit || !accent) return themeAttr
+  const accentAttr = accent === kit.DEFAULT_ACCENT ? "" : ` data-de-accent="${accent}"`
+  return `${themeAttr}${accentAttr} style="${accentTones(kit)[accent]}"`
 }
 
 /**
@@ -247,14 +301,32 @@ function rootAttributes(accent, kit = ACCENTS) {
 export const GREET_HOLD_MS = 900
 
 /**
- * The boot sheet's avatar: `point` at 160px in place of the 56px mark and the
- * spinner. It is drawn in `greet`, the launch; the script after it shows the
- * wait at once instead when the window is not a fresh launch (a reload has
- * ?window= in its address, as `launched` reads it below) or the Mac asks for
- * reduced motion, so a reload never shows a frame of the arrival.
+ * Optically balanced viewBox for the centered boot and offline sheets.
+ * The standard optical view centers the eyes, which leaves the tilted wedge's
+ * right wing 10px wider than its left leg over centered text; shifting the
+ * viewBox right by 22 tile units (~3px at 92px) balances the painted silhouette
+ * over the horizontal center axis without nudging at the call site with CSS.
+ */
+function centeredAvatarView(kit) {
+  if (typeof kit.avatarView !== "function") return undefined
+  const v = kit.avatarView("point")
+  return { x: v.x + 22, y: v.y, size: v.size }
+}
+
+/**
+ * The boot sheet's avatar: `point` at 92px over a subtle contact floor shadow
+ * (matching the offline sheet) in place of the 56px mark and the spinner.
+ * It is drawn in `greet`, the launch; the script after it shows the wait at
+ * once instead when the window is not a fresh launch (a reload has ?window= in
+ * its address, as `launched` reads it below) or the Mac asks for reduced
+ * motion, so a reload never shows a frame of the arrival.
  */
 function bootAvatar(kit) {
-  return `      ${kit.avatarSvg({ form: "point", size: 160, emotion: "greet", id: "deBoot" })}
+  const view = centeredAvatarView(kit)
+  return `      <div class="av-stage" id="bootStage">
+        ${kit.avatarSvg({ form: "point", size: 92, emotion: "greet", id: "deBoot", ...(view ? { view } : {}) })}
+        <span class="av-shadow" aria-hidden="true"></span>
+      </div>
       <script>${kit.avatarClientJs()}</script>
       <script>
         (function () {
@@ -265,21 +337,49 @@ function bootAvatar(kit) {
 }
 
 /**
- * With the avatar the card hangs from a fixed point: the avatar and the heading
- * (160 + 16 + 21px) sit centered in the sheet, and a sentence, the command or
- * Restore grow below them, so the heading does not move between states. The
- * sheet leaves a fresh launch with a fade in the editor's exit timing (exit,
- * 150ms, easeExit); the page script sets `hidden` when it ends.
+ * With the avatar the card hangs from a fixed point near 45% optical vertical
+ * center of the sheet (full lockup with CTA: 92 + 4 + 10 + 24 + 30 + 8 + 22 +
+ * 24 + 36 = 250px, half 125px), centered over a soft floor shadow that grounds
+ * the tilted wedge on the center axis. The avatar and heading hold one place
+ * across states while a sentence, command, or button grow below. The sheet
+ * leaves a fresh launch with a fade in the editor's exit timing (exit, 150ms,
+ * easeExit); the page script sets `hidden` when it ends.
  */
 function bootAvatarCss(kit) {
   return `  ${kit.avatarCss()}
-  .card.av { align-self: start; margin-top: max(24px, calc(50vh - (var(--strip-h) + 1px) / 2 - 98px)); }
-  .card .de-avatar { display: block; margin: 0 auto 16px; }
+  .card.av { align-self: start; margin-top: max(32px, calc((100vh - var(--strip-h) - 1px) * 0.45 - 125px)); }
+  .av-stage { position: relative; display: inline-flex; flex-direction: column; align-items: center; margin: 0 auto 24px; }
+  .card .de-avatar { display: block; position: relative; z-index: 1; margin: 0; }
+  .av-shadow { width: 54px; height: 10px; margin-top: 4px; border-radius: 50%; corner-shape: round; pointer-events: none;
+    background: radial-gradient(closest-side, var(--cast), color-mix(in srgb, var(--cast) 32%, transparent) 60%, transparent);
+    transition: transform 250ms cubic-bezier(.34,1.2,.64,1), opacity 250ms cubic-bezier(.34,1.2,.64,1); }
+  .av-stage.perked .av-shadow { transform: scale(.9); opacity: .72; }
+  @media (prefers-reduced-motion: reduce) { .av-shadow { transition: none; } .av-stage.perked .av-shadow { transform: none; opacity: 1; } }
   .sheet.leaving { opacity: 0; pointer-events: none; transition: opacity 150ms cubic-bezier(.4,0,1,1); }`
 }
 
 const HOME = homePaint(loadedTokens)
 const HOME_LIGHT = Object.entries(homeLight(loadedDeclarations)).map(([name, value]) => `      ${name}: ${value};`).join("\n")
+const THEME_REVEAL = loadedTokens?.duration?.reveal ?? "250ms"
+const THEME_EASE = loadedTokens?.ease ?? "cubic-bezier(0.32, 0.72, 0, 1)"
+const DESK_THEME_REGISTRATIONS = Object.entries(DESK_COLOR_PROPERTIES)
+  .map(([name, value]) => `  @property ${name} { syntax: "<color>"; inherits: true; initial-value: ${value}; }`)
+  .join("\n")
+const DESK_THEME_TRANSITION = Object.keys(DESK_COLOR_PROPERTIES)
+  .map((name) => `${name} ${THEME_REVEAL} ${THEME_EASE}`)
+  .join(", ")
+const DESK_LIGHT_BLOCK = (indent) => `${indent}--ground: ${DESK_LIGHT.ground}; --raised: ${DESK_LIGHT.raised}; --tab: ${DESK_LIGHT.tab}; --ink: ${DESK_LIGHT.ink};
+${indent}--page: ${DESK_LIGHT.tab};
+${indent}--ink-2: ${DESK_LIGHT.ink2}; --ink-3: ${DESK_LIGHT.ink3};
+${indent}--hair: ${DESK_LIGHT.hair}; --hair-2: ${DESK_LIGHT.hair2};
+${indent}--accent: ${DESK_LIGHT.accent}; --danger: ${DESK_LIGHT.danger};
+${indent}--wash: ${DESK_LIGHT.wash}; --wash-2: ${DESK_LIGHT.wash2}; --wash-3: ${DESK_LIGHT.wash3};
+${indent}--ink-idle: ${DESK_LIGHT.inkIdle}; --cast: ${DESK_LIGHT.cast};
+${indent}--accent-wash: ${DESK_LIGHT.accentWash}; --accent-wash-2: ${DESK_LIGHT.accentWash2}; --accent-edge: ${DESK_LIGHT.accentEdge};
+${indent}--accent-ink: ${DESK_LIGHT.accentInk};
+${indent}--scrollbar-thumb: ${DESK_LIGHT.scrollbarThumb}; --scrollbar-thumb-hover: ${DESK_LIGHT.scrollbarThumbHover};
+${HOME_LIGHT.replace(/^      /gm, indent)}
+${indent}color-scheme: light;`
 
 function glyph(name, size) {
   return `<svg width="${size}" height="${size}" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="${GLYPHS[name]}"/></svg>`
@@ -302,28 +402,64 @@ export const TABS_KEY = "dezzi.desk.tabs.v1"
  * (desk-server.mjs keeps exactly these), and when a tab moves to another
  * window. Everything else on a tab (`stale`) is this page's alone.
  */
-export const TAB_FIELDS = ["id", "kind", "url", "src", "name", "key", "app"]
+export const TAB_FIELDS = ["id", "kind", "url", "src", "name", "key", "app", "icon"]
+
+const DATA_ICON =
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon|bmp)(?:;(?:utf8|charset=[a-z0-9._-]+|base64))*,/i
+export const MAX_TAB_ICON_URL = 2048
+export const MAX_TAB_ICON_DATA = 32768
+export const MAX_SAVED_TAB_ICON_DATA = 4096
 
 /**
- * The desk page. `accent` is the stored accent id (runtime/appearance.mjs),
- * checked here. `avatarKit` is a seam for the cases: null renders the page a
- * clone without dist/avatar.mjs gets.
+ * Validates and normalizes a tab's favicon URL: only http(s) URLs (never the
+ * desk's own origin when `deskOrigin` is given) and safe `data:image/...` URIs
+ * pass. Loopback `127.0.0.1` is normalized to `localhost`, matching every
+ * editor frame in the desk.
  */
-export function shellPage({ repoRoot, version = null, accent: stored = null, avatarKit = AVATAR_KIT }) {
+export function cleanTabIcon(value, { maxData = MAX_TAB_ICON_DATA, deskOrigin = null } = {}) {
+  if (typeof value !== "string") return undefined
+  const s = value.trim()
+  if (!s) return undefined
+  if (DATA_ICON.test(s)) return s.length <= maxData ? s : undefined
+  if (s.length > MAX_TAB_ICON_URL) return undefined
+  try {
+    const u = new URL(s)
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined
+    if (u.hostname === "127.0.0.1") u.hostname = "localhost"
+    if (deskOrigin && u.origin === deskOrigin) return undefined
+    return u.href
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The desk page. `accent` and `theme` are the stored appearance settings
+ * (runtime/appearance.mjs), checked here. `avatarKit` is a seam for the cases:
+ * null renders the page a clone without dist/avatar.mjs gets.
+ */
+export function shellPage({ repoRoot, version = null, accent: stored = null, theme: storedTheme = null, avatarKit = AVATAR_KIT }) {
   const startCommand = `node ${repoRoot}/desktop/mac/install.mjs --start`
   const accent = deskAccent(stored)
+  const theme = deskThemeChoice(storedTheme)
+  const themeColorMeta =
+    theme === "dark"
+      ? `<meta name="theme-color" content="#1a1a1a">`
+      : theme === "light"
+        ? `<meta name="theme-color" content="${DESK_LIGHT.ground}">`
+        : `<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">\n<meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">`
   return `<!doctype html>
-<html lang="en"${rootAttributes(accent)}>
+<html lang="en"${rootAttributes(accent, theme)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
+${themeColorMeta}
 <title>Dezzi</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/mark.svg" type="image/svg+xml">
 <style>
+${DESK_THEME_REGISTRATIONS}
   :root {
     --ground: #1a1a1a; --raised: #232323; --tab: #2a2a2a; --ink: #fff;
     /* Under the strip: a loading frame and a tab's sheet. */
@@ -336,6 +472,7 @@ export function shellPage({ repoRoot, version = null, accent: stored = null, ava
     --ink-idle: rgba(255,255,255,.31); --cast: rgba(0,0,0,.36);
     --accent-wash: rgba(12,140,233,.16); --accent-wash-2: rgba(12,140,233,.26); --accent-edge: rgba(124,196,248,.5);
     --accent-ink: var(--accent);
+    --scrollbar-thumb: rgba(255,255,255,.28); --scrollbar-thumb-hover: rgba(255,255,255,.5);
     /* Home's paints, from the chrome tokens (HOME_PAINT_FALLBACK above). */
     --home-accent-surface: ${HOME.accentSurface}; --home-accent-surface-hover: ${HOME.accentSurfaceHover};
     --home-on-accent: ${HOME.onAccent}; --home-accent-text: ${HOME.accentText};
@@ -345,28 +482,26 @@ export function shellPage({ repoRoot, version = null, accent: stored = null, ava
     --strip-h: env(titlebar-area-height, 38px);
     /* Tab geometry (see .tabs). */
     --ext: 8px; --overlap: 10px; --tab-top: 5px;
+    transition: ${DESK_THEME_TRANSITION};
     color-scheme: dark;
   }
-  /* The desk follows the Mac's appearance, as Chrome's own frame does (DESK_LIGHT
-     above). Each frame still gets the Mac's setting from its iframe's own
-     color-scheme (.frames iframe); an editor follows the desk's scheme
-     (tellTheme) until someone chooses a theme in a desk tab. */
+  :root[data-de-theme="light"] {
+${DESK_LIGHT_BLOCK("    ")}
+  }
+  /* The desk follows the Mac's appearance until someone switches theme in a
+     desk tab (data-de-theme). Each frame still gets the Mac's setting from its
+     iframe's own color-scheme (.frames iframe); editors and Home follow the
+     desk's theme (tellTheme) so the strip and content switch as one. */
   @media (prefers-color-scheme: light) {
-    :root {
-      --ground: ${DESK_LIGHT.ground}; --raised: ${DESK_LIGHT.raised}; --tab: ${DESK_LIGHT.tab}; --ink: ${DESK_LIGHT.ink};
-      --page: ${DESK_LIGHT.tab};
-      --ink-2: ${DESK_LIGHT.ink2}; --ink-3: ${DESK_LIGHT.ink3};
-      --hair: ${DESK_LIGHT.hair}; --hair-2: ${DESK_LIGHT.hair2};
-      --accent: ${DESK_LIGHT.accent}; --danger: ${DESK_LIGHT.danger};
-      --wash: ${DESK_LIGHT.wash}; --wash-2: ${DESK_LIGHT.wash2}; --wash-3: ${DESK_LIGHT.wash3};
-      --ink-idle: ${DESK_LIGHT.inkIdle}; --cast: ${DESK_LIGHT.cast};
-      --accent-wash: ${DESK_LIGHT.accentWash}; --accent-wash-2: ${DESK_LIGHT.accentWash2}; --accent-edge: ${DESK_LIGHT.accentEdge};
-      --accent-ink: ${DESK_LIGHT.accentInk};
-${HOME_LIGHT}
-      color-scheme: light;
+    :root:not([data-de-theme="dark"]) {
+${DESK_LIGHT_BLOCK("      ")}
     }
   }
-${accentRules()}  * { box-sizing: border-box; }
+${accentRules()}  :root[data-de-theme-switching] *, :root[data-de-theme-switching] *::before, :root[data-de-theme-switching] *::after {
+    transition-property: transform, opacity !important;
+  }
+  @media (prefers-reduced-motion: reduce) { :root { transition: none; } }
+  * { box-sizing: border-box; }
   @supports (corner-shape: round) {
     *, *::before, *::after { corner-shape: superellipse(2); }
     .spinner { corner-shape: round; }
@@ -376,6 +511,14 @@ ${accentRules()}  * { box-sizing: border-box; }
     -webkit-font-smoothing: antialiased; overflow: hidden; }
   button { font: inherit; color: inherit; }
   code { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  /* Blended auto-hiding scrollbars (DESIGN.md, Scrollbars): transparent track, thumb only on hover or scroll. */
+  *::-webkit-scrollbar, html::-webkit-scrollbar { width: 12px; height: 12px; background: transparent; }
+  *::-webkit-scrollbar-track, *::-webkit-scrollbar-track-piece, *::-webkit-scrollbar-corner,
+  html::-webkit-scrollbar-track, html::-webkit-scrollbar-track-piece, html::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-thumb, html::-webkit-scrollbar-thumb { background-color: transparent; border: 3px solid transparent; background-clip: padding-box; border-radius: 8px; corner-shape: round; }
+  @media (hover: hover) and (pointer: fine) { *:not(html):hover::-webkit-scrollbar-thumb { background-color: var(--scrollbar-thumb); } }
+  [data-scrolling]::-webkit-scrollbar-thumb, html[data-scrolling]::-webkit-scrollbar-thumb { background-color: var(--scrollbar-thumb); }
+  *::-webkit-scrollbar-thumb:hover, html::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 
   /* Title bar. With Window Controls Overlay the strip sits beside the traffic
      lights; without it (a normal tab, or overlay toggled off) it is a top bar. */
@@ -426,8 +569,15 @@ ${accentRules()}  * { box-sizing: border-box; }
   .tab:focus-visible { outline: none; }
   .tab:focus-visible::before { outline: 2px solid var(--accent); outline-offset: -2px; }
   .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  /* A tab's glyphs take the tab's text color: one color, like Chrome's. */
-  .tab .glyph { width: 16px; height: 16px; flex: none; display: grid; place-items: center; }
+  /* A tab's glyphs take the tab's text color: one color, like Chrome's.
+     When a prototype reports a favicon, the 16px image sits in the same slot
+     and hides the fallback glyph once loaded so slow or broken icons never
+     flash empty space or a broken-image box. */
+  .tab .glyph { position: relative; width: 16px; height: 16px; flex: none; display: grid; place-items: center; }
+  .tab .glyph .favicon { position: absolute; inset: 0; width: 16px; height: 16px; object-fit: contain;
+    border-radius: 2px; display: block; pointer-events: none; opacity: 0; }
+  .tab .glyph.has-icon > svg { opacity: 0; }
+  .tab .glyph.has-icon > .favicon { opacity: 1; }
   .tab .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Renaming a tab: the name becomes a field in its place, ringed in the
      accent. */
@@ -448,6 +598,8 @@ ${accentRules()}  * { box-sizing: border-box; }
   /* An archived app's tab is put away, not broken: muted like a stopped one,
      never struck, so the strike keeps meaning "this app stopped". */
   .tab.archived .glyph, .tab.archived .label { color: var(--ink-3); }
+  .tab.dead .glyph .favicon, .tab.archived .glyph .favicon { filter: grayscale(1); }
+  .tab.dead .glyph.has-icon > .favicon, .tab.archived .glyph.has-icon > .favicon { opacity: .45; }
   /* Dragging a tab. The tab follows the pointer with no easing; the tabs it
      passes slide aside to show where it will land. Pulled below or out of the
      strip it leaves the row, which closes up, and a copy follows the pointer. */
@@ -522,15 +674,15 @@ ${accentRules()}  * { box-sizing: border-box; }
 
   .sheet { position: absolute; inset: 0; display: grid; place-items: center; background: var(--page); z-index: 2; }
   .sheet[hidden] { display: none; }
-  .card { width: min(420px, calc(100% - 48px)); text-align: center; }
-  .card img { width: 56px; height: 56px; margin-bottom: 16px; }
-  .card h1 { font-size: 15px; font-weight: 600; margin: 0 0 6px; letter-spacing: -.01em; }
-  .card p { margin: 0 0 14px; color: var(--ink-2); font-size: 12px; }
+  .card { width: min(520px, calc(100% - 48px)); text-align: center; }
+  .card img { width: 56px; height: 56px; margin-bottom: 20px; }
+  .card h1 { font-size: 24px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; letter-spacing: -.02em; text-wrap: balance; }
+  .card p { margin: 0 0 24px; color: var(--ink-2); font-size: 15px; line-height: 1.45; text-wrap: pretty; }
   .card .cmd { display: block; text-align: left; background: var(--raised); border: 1px solid var(--hair);
-    border-radius: 8px; padding: 10px 12px; color: var(--ink); user-select: all; margin-bottom: 14px; overflow-wrap: anywhere; }
+    border-radius: 10px; padding: 12px 14px; color: var(--ink); user-select: all; margin-bottom: 20px; overflow-wrap: anywhere; }
   .card [hidden] { display: none; }
   .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--hair-2);
-    border-top-color: var(--accent); animation: spin .9s linear infinite; margin: 0 auto 14px; }
+    border-top-color: var(--accent); animation: spin .9s linear infinite; margin: 0 auto 16px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 ${avatarKit ? bootAvatarCss(avatarKit) : ""}
@@ -555,13 +707,17 @@ ${avatarKit ? bootAvatarCss(avatarKit) : ""}
   @media (hover: hover) and (pointer: fine) { .toast-action:hover { background: var(--home-raised-hover); } }
   .toast-action:focus-visible { outline: 2px solid var(--home-accent-text); outline-offset: -2px; }
   .toast-action:active { transform: scale(.98); }
-  /* The one action a sheet offers (an archived app's Restore). It is Home's
-     primary button in paint: the accent's text surface, which carries a word
-     and so owes 4.5:1 in both states. */
-  .card .action { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--home-accent-surface); color: var(--home-on-accent); font-size: 12px; font-weight: 500; }
+  /* The one action a sheet offers (an archived app's Restore, or a stopped
+     app's Start app). It is Home's primary button in paint and shape: 36px
+     tall, 10px squircle corner, 14px medium text on the accent's text surface
+     (4.5:1+ in both states). */
+  .card .action { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 20px; border: 0; border-radius: 10px; background: var(--home-accent-surface); color: var(--home-on-accent); font-size: 14px; font-weight: 500; line-height: 1; cursor: pointer; transition: background-color 150ms cubic-bezier(.32,.72,0,1), transform 150ms cubic-bezier(.32,.72,0,1); }
+  .card .action[hidden] { display: none; }
   .card .action:hover:not(:disabled) { background: var(--home-accent-surface-hover); }
+  .card .action:active:not(:disabled) { transform: scale(.98); }
   .card .action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .card .action:disabled { opacity: .6; }
+  @media (prefers-reduced-motion: reduce) { .card .action { transition: none; } .card .action:active:not(:disabled) { transform: none; } }
 </style>
 </head>
 <body>
@@ -615,7 +771,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The frame showing a tab, once it has one.
   const frameOf = (id) => framesEl.querySelector('iframe[data-id="' + id + '"]')
   // What of a tab is saved, and carried to another window (TAB_FIELDS).
-  const pick = (t) => Object.fromEntries(TAB_FIELDS.map((field) => [field, t[field]]))
+  const pick = (t) => Object.fromEntries(TAB_FIELDS.map((field) => [field, field === "icon" ? cleanIcon(t[field], MAX_SAVED_ICON_DATA) : t[field]]))
 
   // Names a person gave apps' tabs, by app: its project folder and app port,
   // the pair that also keeps each app's editor ports (runtime/editor-ports.mjs).
@@ -664,21 +820,82 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toldName.set(t.id, name)
     f.contentWindow.postMessage({ type: "dezzi-desk:name", name }, origin)
   }
-  // The editor in a tab follows the desk's light or dark (src/shell/desk.ts,
-  // DESK_THEME_MESSAGE) while nobody chose a theme in a desk tab, so a light
-  // strip never sits over a dark editor. Posted like the name: after the frame
-  // says what it shows, and to every tab when the Mac's appearance changes.
+  const scrollTimers = new WeakMap()
+  document.addEventListener("scroll", (ev) => {
+    const target = ev.target === document ? document.documentElement : ev.target
+    if (!(target instanceof Element)) return
+    target.setAttribute("data-scrolling", "")
+    clearTimeout(scrollTimers.get(target))
+    scrollTimers.set(target, setTimeout(() => target.removeAttribute("data-scrolling"), 700))
+  }, { capture: true, passive: true })
+
+  // Light or dark mode for the Mac app: follows the Mac's appearance until a
+  // desk tab switches theme ("dezzi-desk:theme"), then keeps that choice across
+  // the top bar, Home, sibling editors and windows so the whole app switches as
+  // one at the same 250ms pace.
+  let explicitTheme = ${JSON.stringify(theme)}
   const lightScheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: light)") : null
+  const prefersReduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+  const effectiveTheme = () => explicitTheme || (lightScheme && lightScheme.matches ? "light" : "dark")
+  let themeSwitchTimer = 0
+  function markThemeSwitching() {
+    if (prefersReduced()) return
+    const root = document.documentElement
+    root.setAttribute("data-de-theme-switching", "")
+    clearTimeout(themeSwitchTimer)
+    themeSwitchTimer = setTimeout(() => {
+      themeSwitchTimer = 0
+      root.removeAttribute("data-de-theme-switching")
+    }, ${Number.parseFloat(THEME_REVEAL) + 50})
+  }
+  function updateThemeColorMeta(mode) {
+    const color = mode === "light" ? ${JSON.stringify(DESK_LIGHT.ground)} : "#1a1a1a"
+    const metas = [...document.querySelectorAll('meta[name="theme-color"]')]
+    if (!metas.length) return
+    metas[0].removeAttribute("media")
+    metas[0].setAttribute("content", color)
+    for (let i = 1; i < metas.length; i++) metas[i].remove()
+  }
+  function applyDeskTheme(next, { animate = true } = {}) {
+    if (next !== "light" && next !== "dark") return false
+    const was = effectiveTheme()
+    const changedExplicit = explicitTheme !== next
+    explicitTheme = next
+    const visualChange = was !== next
+    const root = document.documentElement
+    if (animate && visualChange) markThemeSwitching()
+    if (!animate && visualChange) {
+      root.style.transition = "none"
+      root.setAttribute("data-de-theme", next)
+      void root.offsetHeight
+      root.style.transition = ""
+    } else {
+      root.setAttribute("data-de-theme", next)
+    }
+    updateThemeColorMeta(next)
+    return changedExplicit || visualChange
+  }
   function tellTheme(t) {
-    const f = t.kind === "editor" ? frameOf(t.id) : null
+    const f = frameOf(t.id)
     const origin = frameOrigin(f)
     if (!origin) return
-    const theme = lightScheme && lightScheme.matches ? "light" : "dark"
-    if (toldTheme.get(t.id) === theme) return
-    toldTheme.set(t.id, theme)
-    f.contentWindow.postMessage({ type: "dezzi-desk:theme", theme }, origin)
+    const current = effectiveTheme()
+    const explicit = explicitTheme !== null
+    const prev = toldTheme.get(t.id)
+    if (prev && prev.theme === current && prev.explicit === explicit) return
+    toldTheme.set(t.id, { theme: current, explicit })
+    const payload = explicit
+      ? { type: "dezzi-desk:theme", theme: current, explicit: true }
+      : { type: "dezzi-desk:theme", theme: current }
+    try { f.contentWindow.postMessage(payload, origin) } catch {}
   }
-  if (lightScheme && lightScheme.addEventListener) lightScheme.addEventListener("change", () => { for (const t of tabs) tellTheme(t) })
+  if (lightScheme && lightScheme.addEventListener) {
+    lightScheme.addEventListener("change", () => {
+      if (explicitTheme !== null) return
+      markThemeSwitching()
+      for (const t of tabs) tellTheme(t)
+    })
+  }
 
   // The accent color and avatar cursor setting. An editor stores a pick from
   // its Changes tab and tells the desk ("dezzi-desk:accent" / "dezzi-desk:cursor");
@@ -691,9 +908,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const DEFAULT_ACCENT = ${JSON.stringify(ACCENTS ? ACCENTS.DEFAULT_ACCENT : null)}
   let accent = ${JSON.stringify(accent)}
   let avatarCursor = null
-  // Tab id -> the accent / cursor last sent to its frame.
+  // Tab id -> the accent / cursor / open-tabs snapshot last sent to its frame.
   const toldAccent = new Map()
   const toldCursor = new Map()
+  const toldTabs = new Map()
   function applyAccent(next) {
     if (typeof next !== "string" || !Object.prototype.hasOwnProperty.call(ACCENT_TONES, next) || next === accent) return false
     accent = next
@@ -722,14 +940,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     try { f.contentWindow.postMessage({ type: "dezzi-desk:cursor", avatar: avatarCursor }, origin) } catch {}
   }
   // A message posted while the frame still held about:blank went nowhere: a
-  // loaded frame hears the accent and cursor again.
+  // loaded frame hears the theme, accent, cursor and open tabs again.
   framesEl.addEventListener("load", (ev) => {
     const t = ev.target && ev.target.tagName === "IFRAME" ? tabs.find((x) => x.id === ev.target.dataset.id) : null
     if (!t) return
+    toldTheme.delete(t.id)
     toldAccent.delete(t.id)
     toldCursor.delete(t.id)
+    toldTabs.delete(t.id)
+    tellTheme(t)
     tellAccent(t)
     tellCursor(t)
+    tellTabs(t)
   }, true)
 
   // The desk's names, with the renames it has not taken yet laid over them.
@@ -801,6 +1023,100 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       x.hostname = "localhost"
       return x.origin + u.slice(origin.length)
     } catch { return u }
+  }
+  // A URL's origin, spelled on localhost, when it is a page on this Mac.
+  function localOrigin(u) {
+    try {
+      const x = new URL(u)
+      if (x.protocol !== "http:" && x.protocol !== "https:") return null
+      if (x.hostname !== "localhost" && x.hostname !== "127.0.0.1") return null
+      return onLocalhost(x.origin)
+    } catch { return null }
+  }
+  const DATA_ICON = ${DATA_ICON.toString()}
+  const MAX_ICON_URL = ${MAX_TAB_ICON_URL}
+  const MAX_ICON_DATA = ${MAX_TAB_ICON_DATA}
+  const MAX_SAVED_ICON_DATA = ${MAX_SAVED_TAB_ICON_DATA}
+  const DESK_ORIGIN = onLocalhost(location.origin)
+  function cleanIcon(value, maxData = MAX_ICON_DATA) {
+    if (typeof value !== "string") return undefined
+    const s = value.trim()
+    if (!s) return undefined
+    if (DATA_ICON.test(s)) return s.length <= maxData ? s : undefined
+    if (s.length > MAX_ICON_URL) return undefined
+    try {
+      const x = new URL(s)
+      if (x.protocol !== "http:" && x.protocol !== "https:") return undefined
+      if (x.hostname === "127.0.0.1") x.hostname = "localhost"
+      if (x.origin === DESK_ORIGIN) return undefined
+      return x.href
+    } catch { return undefined }
+  }
+  // Tab id -> { url, img, loaded }: reuses one decoded <img> across the 2 s
+  // poll's render() rebuilds so tabs never flicker or re-fetch favicons.
+  const iconNodes = new Map()
+  // Tab ids whose live iframe has reported dezzi-desk:icon since it last
+  // loaded, so GET /api/editors' static <head> probe never overwrites live DOM.
+  const iconFromFrame = new Set()
+  // Tab id -> implicit "<origin>/favicon.ico" fallback tried once after the
+  // prototype reports no <link rel="icon">.
+  const fallbackIcons = new Map()
+  // Icon URLs whose <img> fired error; skipped until the tab reloads or its
+  // editor comes back, so a missing favicon never loops on the 2 s poll.
+  const brokenIcons = new Set()
+  function clearBrokenFor(t) {
+    const origin = t && localOrigin(t.url)
+    for (const u of [...brokenIcons]) {
+      if ((t && u === t.icon) || (origin && localOrigin(u) === origin)) brokenIcons.delete(u)
+    }
+  }
+  function resetTabIcon(t) {
+    if (!t) return
+    iconNodes.delete(t.id)
+    iconFromFrame.delete(t.id)
+    fallbackIcons.delete(t.id)
+    clearBrokenFor(t)
+  }
+  function displayIconOf(t) {
+    if (!t || t.kind !== "editor") return null
+    const explicit = cleanIcon(t.icon)
+    if (explicit && !brokenIcons.has(explicit)) return explicit
+    const fallback = tabStatus(t) !== "stopped" ? cleanIcon(fallbackIcons.get(t.id)) : undefined
+    if (fallback && !brokenIcons.has(fallback)) return fallback
+    return null
+  }
+  function attachTabIcon(glyphEl, t) {
+    const icon = displayIconOf(t)
+    if (!icon) { iconNodes.delete(t.id); return }
+    let entry = iconNodes.get(t.id)
+    if (!entry || entry.url !== icon) {
+      const img = document.createElement("img")
+      img.className = "favicon"
+      img.alt = ""
+      img.width = 16
+      img.height = 16
+      img.decoding = "async"
+      img.referrerPolicy = "no-referrer"
+      img.draggable = false
+      entry = { url: icon, img, loaded: false }
+      iconNodes.set(t.id, entry)
+      img.onload = () => {
+        if (iconNodes.get(t.id) !== entry) return
+        entry.loaded = true
+        if (img.parentElement) img.parentElement.classList.add("has-icon")
+      }
+      img.onerror = () => {
+        if (iconNodes.get(t.id) !== entry) return
+        brokenIcons.add(icon)
+        iconNodes.delete(t.id)
+        if (img.parentElement) img.parentElement.classList.remove("has-icon")
+        img.remove()
+      }
+      img.src = icon
+      if (img.complete && (img.naturalWidth > 0 || img.naturalHeight > 0)) entry.loaded = true
+    }
+    glyphEl.append(entry.img)
+    if (entry.loaded) glyphEl.classList.add("has-icon")
   }
   // Drop an in-page fragment anchor (#teams, #faq, trailing #) so a reload
   // anchors at the top of the page. Hash-router routes (#/checkout, #!/page)
@@ -905,7 +1221,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     active = tabs.some((t) => t.id === s?.active) ? s.active : tabs[0].id
     hadRecord = hasTabs(s)
     closedAt = hadRecord ? s.closedAt || 0 : 0
-    for (const t of tabs) { t.url = onLocalhost(t.url); t.src = onLocalhost(t.src) }
+    for (const t of tabs) {
+      t.url = onLocalhost(t.url)
+      t.src = onLocalhost(t.src)
+      if (t.kind === "editor") t.icon = cleanIcon(t.icon)
+      else delete t.icon
+    }
     if (pageReloaded) {
       const cur = tabs.find((t) => t.id === active)
       if (cur && cur.kind === "editor" && cur.src) cur.src = withoutAnchor(cur.src)
@@ -1014,14 +1335,23 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (ok) continue
       // This window's own tab on an editor wins over the one joining it.
       for (const t of s.tabs) if (!(t.kind === "editor" && tabs.some((x) => x.kind === "editor" && x.url === onLocalhost(t.url)))) {
-        tabs.push({ ...t, url: onLocalhost(t.url), src: onLocalhost(t.src) })
+        tabs.push({ ...t, url: onLocalhost(t.url), src: onLocalhost(t.src), icon: t.kind === "editor" ? cleanIcon(t.icon) : undefined })
       }
       forget(w)
     }
     render()
   }
 
-  const tabState = () => ({ tabs: tabs.map(pick), active })
+  const tabState = () => {
+    const picked = tabs.map(pick)
+    const state = { tabs: picked, active }
+    // Keep persisted state well under the desk's 64 KB PUT /api/tabs limit
+    // even when many tabs carry inline data: favicons.
+    if (JSON.stringify(state).length > 48 * 1024) {
+      return { tabs: picked.map((t) => (t.icon && t.icon.startsWith("data:") ? { ...t, icon: undefined } : t)), active }
+    }
+    return state
+  }
   // The body last sent to the desk, or null to send the next one whatever it is.
   let mirrored = null
   function persist() {
@@ -1064,7 +1394,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!identified() || isGone()) return
     const cur = tabs.find((t) => t.id === active)
     const name = cur ? labelOf(cur) : "New"
-    post({ t: "state", tabs: tabs.map(({ id, kind, url }) => ({ id, kind, url })),
+    post({ t: "state", tabs: tabs.map((t) => ({ id: t.id, kind: t.kind, url: t.url, app: t.kind === "editor" ? appKeyOf(t) : null, live: t.kind === "editor" ? (!listed || tabStatus(t) !== "stopped") : true })),
       title: tabs.length > 1 ? name + " and " + (tabs.length - 1) + (tabs.length === 2 ? " other tab" : " other tabs") : name, focusedAt, geo: geometry() })
   }
   // Where this page's viewport and tab strip are on screen. Measured from a
@@ -1083,7 +1413,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const PEER_TTL_MS = 30000
   const editorPeer = (url) => [...peers].find(([, p]) => (p.tabs || []).some((t) => t.kind === "editor" && t.url === url))?.[0]
   function prunePeers() {
-    for (const [id, p] of peers) if (Date.now() - p.seen > PEER_TTL_MS) peers.delete(id)
+    let pruned = false
+    for (const [id, p] of peers) if (Date.now() - p.seen > PEER_TTL_MS) { peers.delete(id); pruned = true }
+    if (pruned) tellAllTabs()
   }
 
   // An editor tab gets no frame until the first editor list names its app's
@@ -1218,7 +1550,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // when the drag ends.
     // A tab being renamed keeps its field, and what is typed in it, until the
     // name is saved or let go.
-    if (press || drag || renaming) { syncFrames(); persist(); announce(); return }
+    if (press || drag || renaming) { syncFrames(); tellAllTabs(); persist(); announce(); return }
     // The strip is rebuilt on every poll, which used to drop focus from the tab
     // the keyboard was on. That tab is focused again in the new strip. A tab a
     // pointer pressed is not: its focus goes to the editor in front (focusFront).
@@ -1239,6 +1571,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         // New carries no close mark: a ✕ on the tab that holds the app list
         // invited closing it. Its menu, ⌘W and a middle click still close it.
         (hasClose ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
+      if (t.kind === "editor") attachTabIcon(b.querySelector(".glyph"), t)
       b.querySelector(".label").textContent = name
       b.onmousedown = (ev) => { if (ev.button === 1) { ev.preventDefault(); closeByMouse(t.id) } }
       b.onclick = (ev) => { if (ev.target.closest(".close")) closeByMouse(t.id); else select(t.id) }
@@ -1274,6 +1607,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (el) showTip(el); else hideTip()
     }
     syncFrames()
+    tellAllTabs()
     persist()
     announce()
   }
@@ -1412,7 +1746,33 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     tipEl.style.transform = "translate(" + Math.round(x) + "px, " + Math.round(r.bottom + 6) + "px)"
     tipEl.classList.add("open")
   }
-  function hideTip() { tipFor = null; tipEl.classList.remove("open") }
+  function showActionTip(el) {
+    const detail = el && el.dataset.tipDetail
+    if (!detail || el.hidden) { if (tipFor === "bootAction") hideTip(); return }
+    tipFor = "bootAction"
+    tipEl.firstChild.hidden = true
+    tipEl.lastChild.textContent = detail
+    tipEl.lastChild.hidden = false
+    tipEl.removeAttribute("aria-hidden")
+    tipEl.setAttribute("role", "tooltip")
+    el.setAttribute("aria-describedby", "tip")
+    const r = el.getBoundingClientRect()
+    const w = tipEl.offsetWidth || 0
+    const h = tipEl.offsetHeight || 28
+    const x = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8))
+    const below = r.bottom + 8
+    const y = below + h > innerHeight - 8 ? Math.max(8, r.top - h - 8) : below
+    tipEl.style.transform = "translate(" + Math.round(x) + "px, " + Math.round(y) + "px)"
+    tipEl.classList.add("open")
+  }
+  function hideTip() {
+    tipFor = null
+    tipEl.classList.remove("open")
+    tipEl.setAttribute("aria-hidden", "true")
+    tipEl.removeAttribute("role")
+    const action = $("bootAction")
+    if (action && action.getAttribute("aria-describedby") === "tip") action.removeAttribute("aria-describedby")
+  }
   tabsEl.addEventListener("pointerover", (ev) => {
     const el = ev.target.closest(".tab")
     if (el && el.dataset.tipId !== tipFor && el.dataset.tipId !== tipQuiet) showTip(el)
@@ -1438,7 +1798,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   })
   // Closed when the app goes to the background, not when an editor frame takes
   // focus: that blurs this page too, and editors focus themselves as they load.
-  addEventListener("blur", () => { if (document.activeElement?.tagName !== "IFRAME") hideTip() })
+  addEventListener("blur", () => { if (document.activeElement?.tagName !== "IFRAME") { hideTip(); clearAvatarHover() } })
 
   // ---- A tab and its frame ----
   //
@@ -1491,6 +1851,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // "key", when given, is the editor the tab now follows.
   function loadTab(t, url, opts) {
     showingIn.delete(t.id)
+    resetTabIcon(t)
     restartGrace(t)
     if (url !== undefined) t.src = url
     if (t.kind === "editor") t.stale = false
@@ -1505,6 +1866,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Empties a background tab's frame; "src" is the page it loads once selected.
   function emptyTab(t, src) {
     showingIn.delete(t.id)
+    iconNodes.delete(t.id)
+    iconFromFrame.delete(t.id)
+    fallbackIcons.delete(t.id)
     t.src = src
     t.stale = true
     const f = frameOf(t.id)
@@ -1519,10 +1883,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // another origin. Only the tab in front has a revival, and it is this
   // page's alone, never saved:
   //
-  //   asking    a start ask is out, or the desk could not ask yet     "Starting…"; asked again each poll
-  //   starting  the editor is starting (its start-screen id)          "Starting…"; asked again with the id each poll
-  //   waiting   its app is not running, or another app has its port   says so; asked again each poll
-  //   failed    the editor did not start                              says so; asked again only by Reload or coming to the front
+  //   asking        a start ask is out, or the desk could not ask yet     "Starting…"; asked again each poll
+  //   starting      the editor is starting (its start-screen id)          "Starting…"; asked again with the id each poll
+  //   starting-app  the app's dev server is starting (its jobId)          "Starting {name}…"; asked again with the jobId each poll
+  //   waiting       its app is not running, or another app has its port   says so (+ Start app CTA when canStart); asked again each poll
+  //   start-failed  starting the app failed                               says so (+ Try again CTA when canStart); asked again on CTA, Reload, or select
+  //   failed        the editor did not start                              says so; asked again only by Reload or coming to the front
   //
   //   none     --Reload, a select, moved here in front, or the first list
   //              after the window opened or the desk came back, with it in front-->  asking
@@ -1539,7 +1905,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // A tab under a revival gets no frame until it ends: the frame could only
   // show the refused connection, and the revival's load is its only load.
   // Waiting costs nothing: the desk probes the app's port and starts nothing
-  // while nobody answers there.
+  // while nobody answers there. Only an explicit click on Start app / Try again
+  // asks the desk to start the app itself ("startApp: true").
   let revival = null, revivalGeneration = 0
   // Tab id -> the generation of the revival whose ask is out for it.
   const asksOut = new Map()
@@ -1549,16 +1916,26 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const revivable = (t) => Boolean(t && t.kind === "editor" && t.app && listedBefore && !deskDown && tabStatus(t) === "stopped" && !isArchived(t))
   const MAX_MOVED_HOPS = 3
   function revive(t, { force = false } = {}) {
-    if (!force && revival && revival.id === t.id && revival.state !== "failed") {
+    if (!force && revival && revival.id === t.id && revival.state !== "failed" && revival.state !== "start-failed") {
       if (revival.state === "waiting") askRevival()
       return
     }
-    revival = { id: t.id, generation: ++revivalGeneration, state: "asking", startId: null, kind: null, address: null, message: null, moves: 0, again: false }
+    revival = { id: t.id, generation: ++revivalGeneration, state: "asking", startId: null, jobId: null, kind: null, address: null, message: null, canStart: false, startHint: null, moves: 0, again: false, startApp: false }
+    askRevival()
+  }
+  function startAppHere(id) {
+    const t = tabs.find((x) => x.id === id)
+    if (!t || t.id !== active || !revivable(t)) return
+    if (revival && revival.id === t.id && revival.state === "starting-app") return
+    const address = (revival && revival.address) || "localhost:" + portOfApp(t.app)
+    const startHint = (revival && revival.startHint) || null
+    revival = { id: t.id, generation: ++revivalGeneration, state: "starting-app", startId: null, jobId: null, kind: null, address, message: null, canStart: true, startHint, moves: 0, again: false, startApp: true }
+    render()
     askRevival()
   }
   function askRevival() {
     const r = revival
-    const t = r && r.state !== "failed" && tabs.find((x) => x.id === r.id)
+    const t = r && r.state !== "failed" && r.state !== "start-failed" && tabs.find((x) => x.id === r.id)
     if (!t) return
     if (asksOut.has(t.id)) {
       // An older revival's ask is still out: this one asks once it is back.
@@ -1566,7 +1943,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       return
     }
     asksOut.set(t.id, r.generation)
-    const body = r.startId ? { app: t.app, id: r.startId } : { app: t.app }
+    const sentStartApp = Boolean(r.startApp)
+    r.startApp = false
+    const body = sentStartApp
+      ? { app: t.app, startApp: true }
+      : r.startId
+        ? { app: t.app, id: r.startId }
+        : r.jobId
+          ? { app: t.app, jobId: r.jobId }
+          : { app: t.app }
     // The desk waits up to 8 s for the editor, after asking the start screen
     // twice; a desk that hangs past that is given up, and asked again.
     const ask = new AbortController(), timer = setTimeout(() => ask.abort(), 20000)
@@ -1576,11 +1961,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       .then((answer) => {
         clearTimeout(timer)
         asksOut.delete(t.id)
-        if (revival === r) return settleRevival(r, answer)
+        if (revival === r) return settleRevival(r, answer, sentStartApp)
         if (revival && revival.id === t.id && revival.again) { revival.again = false; askRevival() }
       })
   }
-  function settleRevival(r, answer) {
+  function settleRevival(r, answer, sentStartApp = false) {
     const state = answer && answer.state
     // By id: a restore can replace the tab objects while an ask is out.
     const t = tabs.find((x) => x.id === r.id)
@@ -1591,18 +1976,49 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     } else if (state === "moved" && typeof answer.app === "string" && answer.app.includes("|") && answer.app !== t.app) {
       r.moves = (r.moves || 0) + 1
       if (r.moves > MAX_MOVED_HOPS) {
-        Object.assign(r, { state: "failed", message: "The app kept moving between ports. Reload to try again." })
+        Object.assign(r, { state: "failed", startId: null, jobId: null, canStart: false, message: "The app kept moving between ports. Reload to try again." })
         render()
         return
       }
       followMovedApp(t, answer.app, typeof answer.address === "string" ? answer.address : "localhost:" + portOfApp(answer.app))
-      Object.assign(r, { state: "asking", startId: null, kind: null, address: null })
+      Object.assign(r, { state: "asking", startId: null, jobId: null, kind: null, address: null, message: null, canStart: false })
       render()
       return askRevival()
-    } else if (state === "starting" && typeof answer.id === "string") Object.assign(r, { state: "starting", startId: answer.id })
-    else if (state === "not-running" || state === "other-app") {
-      Object.assign(r, { state: "waiting", kind: state, startId: null, address: typeof answer.address === "string" ? answer.address : null })
-    } else if (state === "failed") Object.assign(r, { state: "failed", message: typeof answer.message === "string" && answer.message ? answer.message : null })
+    } else if (state === "starting" && typeof answer.id === "string") Object.assign(r, { state: "starting", startId: answer.id, jobId: null, message: null })
+    else if (state === "starting-app" && typeof answer.jobId === "string") {
+      Object.assign(r, {
+        state: "starting-app",
+        jobId: answer.jobId,
+        startId: null,
+        address: typeof answer.address === "string" ? answer.address : r.address,
+        message: typeof answer.message === "string" && answer.message ? answer.message : null,
+      })
+    } else if (state === "not-running" || state === "other-app") {
+      Object.assign(r, {
+        state: "waiting",
+        kind: state,
+        startId: null,
+        jobId: null,
+        address: typeof answer.address === "string" ? answer.address : null,
+        message: null,
+        canStart: state === "not-running" && answer.canStart === true,
+        startHint: state === "not-running" && typeof answer.startHint === "string" && answer.startHint ? answer.startHint : null,
+      })
+    } else if (state === "start-failed") {
+      Object.assign(r, {
+        state: "start-failed",
+        startId: null,
+        jobId: null,
+        address: typeof answer.address === "string" ? answer.address : r.address,
+        message: typeof answer.message === "string" && answer.message ? answer.message : null,
+        canStart: answer.canStart === true,
+        startHint: typeof answer.startHint === "string" && answer.startHint ? answer.startHint : r.startHint,
+      })
+    } else if (state === "failed") {
+      Object.assign(r, { state: "failed", startId: null, jobId: null, canStart: false, message: typeof answer.message === "string" && answer.message ? answer.message : null })
+    } else if (sentStartApp) {
+      Object.assign(r, { state: "start-failed", startId: null, jobId: null, message: "The start screen is not answering yet. Try again in a moment.", canStart: true })
+    }
     // Anything else (no start screen, no answer, an error) is asked again on the next poll.
     render()
   }
@@ -1643,12 +2059,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         removeTabs((x) => x === t)
         return render()
       }
+      if (t.icon && localOrigin(t.icon) === localOrigin(t.url)) delete t.icon
       t.url = origin
       t.src = url
     } else if (!t.src) t.src = url
     t.key = null
     t.stale = false
     showingIn.delete(t.id)
+    resetTabIcon(t)
     restartGrace(t)
     frameOf(t.id)?.remove()
     render()
@@ -1747,6 +2165,38 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (origin) try { f.contentWindow.postMessage({ type: "dezzi-desk:apps" }, origin) } catch {}
     }
   }
+  // Open editor tabs across every window, relayed to Home tabs so the app
+  // chooser deduplicates apps that already have an open tab in the strip.
+  function openTabsMessage() {
+    const openEditors = new Set()
+    const openApps = new Set()
+    const addTab = (t, live) => {
+      if (!t || t.kind !== "editor" || !live) return
+      const origin = t.url && originOf(onLocalhost(t.url))
+      if (origin) openEditors.add(origin)
+      const key = t.app || appKeyOf(t)
+      if (key) for (const spelling of spellingsOf(key)) openApps.add(spelling)
+    }
+    for (const t of tabs) addTab(t, !listed || tabStatus(t) !== "stopped")
+    for (const [, p] of peers) {
+      for (const pt of p.tabs || []) addTab(pt, pt.live !== false)
+    }
+    return { editors: [...openEditors].sort(), apps: [...openApps].sort() }
+  }
+  function tellTabs(t) {
+    if (t.kind !== "home") return
+    const f = frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (!origin) return
+    const payload = openTabsMessage()
+    const key = JSON.stringify(payload)
+    if (toldTabs.get(t.id) === key) return
+    toldTabs.set(t.id, key)
+    try { f.contentWindow.postMessage({ type: "dezzi-desk:tabs", ...payload }, origin) } catch {}
+  }
+  function tellAllTabs() {
+    for (const t of tabs) if (t.kind === "home") tellTabs(t)
+  }
   // An active Home iframe does not receive window focus when the Mac app comes
   // back from Chrome or when the user switches tabs back to Home; nudge it to
   // re-scan running apps (throttled inside Home by REFRESH_GAP_MS).
@@ -1822,7 +2272,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function followRestore(t, started) {
     if (started && typeof started.id === "string" && started.id) {
       t.key = NEVER_NAMED
-      revival = { id: t.id, generation: ++revivalGeneration, state: "starting", startId: started.id, kind: null, address: null, message: null, moves: 0, again: false }
+      revival = { id: t.id, generation: ++revivalGeneration, state: "starting", startId: started.id, jobId: null, kind: null, address: null, message: null, canStart: false, moves: 0, again: false, startApp: false }
       askRevival()
     } else if (started && typeof started.url === "string" && localOrigin(started.url)) {
       loadRevived(t, onLocalhost(started.url))
@@ -1925,7 +2375,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (deskDown) return "deskDown"
     if (cur.kind === "editor" && !listed) return "listing"
     if (cur.kind === "home" && !homeUrl) return health?.startScreen?.state === "backoff" ? "restarting" : "starting"
-    if (revival && revival.id === cur.id) return revival.state === "waiting" ? revival.kind : revival.state === "failed" ? "failed" : "reviving"
+    if (revival && revival.id === cur.id) {
+      if (revival.state === "waiting") return revival.kind
+      if (revival.state === "failed") return "failed"
+      if (revival.state === "start-failed") return "start-failed"
+      if (revival.state === "starting-app") return "starting-app"
+      return "reviving"
+    }
     if (cur.kind === "editor" && tabStatus(cur) === "stopped" && isArchived(cur)) return "archived"
     return "ready"
   }
@@ -1951,13 +2407,17 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const avatarEl = document.querySelector("#boot .de-avatar")
   const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
   const HOLD_MS = ${GREET_HOLD_MS}, LEAVE_MS = 150, GREET_MS = ${avatarKit ? Number(avatarKit.AVATAR_ONE_SHOT?.greet) || 1600 : 0}
-  const BOOT_EMOTION = { deskDown: "oops", "not-running": "oops", "other-app": "oops", failed: "oops", archived: "idle" }
+  const BOOT_EMOTION = { deskDown: "oops", "not-running": "oops", "other-app": "oops", "start-failed": "oops", failed: "oops", archived: "idle" }
   let wantEmotion = "think"
   // The fade's timer, the hold's and the greeting's.
   let bootTimer = 0, holdTimer = 0, holding = false, fadeNext = false
   let greeting = 0
   // A new window's arrival still plays: the emotion it swaps to waits for it.
   let arriving = false, arrivingAbort = null, arrivingTimer = 0
+  const AV_TURN = 32 * Math.PI / 180
+  const avStageEl = $("bootStage")
+  const avBodyEl = avatarEl ? avatarEl.querySelector(".de-av-body") : null
+  let avPerk = false, avRaf = 0, avPending = null
   function clearArriving() {
     clearTimeout(arrivingTimer)
     arrivingTimer = 0
@@ -1990,7 +2450,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
     }
   }
-  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); cancelGreeting(); clearArriving(); clearTimeout(homeActionTimer) })
+  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(themeSwitchTimer); cancelGreeting(); clearArriving(); clearAvatarHover(); clearTimeout(homeActionTimer) })
   // The hold ends by its clock, by the person (the tab then shows at once,
   // with no fade), or because this window is not the launch (notLaunched).
   function endHold(atOnce) {
@@ -2050,18 +2510,153 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       cancelGreeting()
       clearArriving()
     }
-    if (avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
+    if (emotion !== "oops" && emotion !== "idle") clearAvatarHover()
+    if (!avPerk && avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
+    syncAvatarBlink()
   }
   // An inline stop, so the next emotion's own blink rules hold once it goes.
   function stillLids(on) {
     for (const lid of avatarEl.querySelectorAll(".de-av-blink")) lid.style.animation = on ? "none" : ""
   }
+  // Subtle micro-animation on the resting boot sheet: idle blink while waiting,
+  // smooth pupil tracking as the pointer moves around the sheet, and a bright
+  // hopeful perk toward Start app (or on hovering the avatar directly). Never
+  // runs under prefers-reduced-motion, on touch, or while greeting/thinking.
+  const avInteractive = () => Boolean(
+    avatarEl && !reducedMotion && !$("boot").hidden && !$("boot").classList.contains("leaving") &&
+    !greeting && !arriving && (wantEmotion === "oops" || wantEmotion === "idle")
+  )
+  function syncAvatarBlink() {
+    if (!avatarEl) return
+    if (avInteractive()) avatarEl.setAttribute("data-blink", "")
+    else avatarEl.removeAttribute("data-blink")
+  }
+  function clearAvatarHover() {
+    if (avRaf) { cancelAnimationFrame(avRaf); avRaf = 0 }
+    avPending = null
+    const wasPerk = avPerk
+    avPerk = false
+    if (!avatarEl) return
+    avatarEl.style.removeProperty("--av-lx")
+    avatarEl.style.removeProperty("--av-ly")
+    avatarEl.style.removeProperty("--de-av-look-x")
+    avatarEl.style.removeProperty("--de-av-look-y")
+    if (avBodyEl) avBodyEl.style.transform = ""
+    if (avStageEl) avStageEl.classList.remove("perked")
+    if (wasPerk && !greeting && !arriving && avatarEl.getAttribute("data-emotion") !== wantEmotion) {
+      if (window.deAvatar) window.deAvatar.set(avatarEl, wantEmotion)
+      else avatarEl.setAttribute("data-emotion", wantEmotion)
+    }
+  }
+  function aimAvatar(x, y, perk) {
+    if (!avInteractive()) return
+    const b = avatarEl.getBoundingClientRect()
+    if (!b.width) return
+    const cx = b.left + b.width / 2, cy = b.top + b.height / 2
+    const dx = x - cx, dy = y - cy
+    const dist = Math.hypot(dx, dy) || 1
+    const ux = dx / dist, uy = dy / dist
+    const reach = Math.max(b.width, 24) * 2.2
+    const far = Math.min(1, dist / reach)
+    const rx = (ux * Math.cos(AV_TURN) - uy * Math.sin(AV_TURN)) * far
+    const ry = (ux * Math.sin(AV_TURN) + uy * Math.cos(AV_TURN)) * far
+    const prox = Math.max(0.25, 1 - Math.min(dist, 420) / 560)
+    avPerk = Boolean(perk)
+    if (avStageEl) avStageEl.classList.toggle("perked", avPerk)
+    if (perk) {
+      avatarEl.style.removeProperty("--av-lx")
+      avatarEl.style.removeProperty("--av-ly")
+      avatarEl.style.setProperty("--de-av-look-x", rx.toFixed(2))
+      avatarEl.style.setProperty("--de-av-look-y", ry.toFixed(2))
+      if (avatarEl.getAttribute("data-emotion") !== "look") avatarEl.setAttribute("data-emotion", "look")
+      if (avBodyEl) {
+        const tx = (ux * 2.5).toFixed(1), ty = (Math.min(0, uy * 2) - 3).toFixed(1), deg = (ux * 3.5).toFixed(1)
+        avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg) scale(1.03)"
+      }
+    } else {
+      avatarEl.style.removeProperty("--de-av-look-x")
+      avatarEl.style.removeProperty("--de-av-look-y")
+      if (avatarEl.getAttribute("data-emotion") !== wantEmotion) avatarEl.setAttribute("data-emotion", wantEmotion)
+      avatarEl.style.setProperty("--av-lx", rx.toFixed(2))
+      avatarEl.style.setProperty("--av-ly", ry.toFixed(2))
+      if (avBodyEl) {
+        const tx = (ux * 2.2 * prox).toFixed(1), ty = (uy * 1.6 * prox).toFixed(1), deg = (ux * 2.4 * prox).toFixed(1)
+        avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg)"
+      }
+    }
+  }
+  function perkTowardAction(action) {
+    if (!avInteractive() || !action || action.hidden) return
+    const r = action.getBoundingClientRect()
+    aimAvatar(r.left + r.width / 2, r.top + r.height / 2, true)
+  }
+  if (avatarEl) {
+    const bootEl = $("boot")
+    const actionEl = $("bootAction")
+    bootEl.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch" || !avInteractive()) return
+      const overTarget = Boolean(ev.target && ev.target.closest && ev.target.closest("#bootAction, #boot .de-avatar"))
+      avPending = { x: ev.clientX, y: ev.clientY, perk: overTarget }
+      if (!avRaf) {
+        avRaf = requestAnimationFrame(() => {
+          avRaf = 0
+          const pt = avPending
+          avPending = null
+          if (pt) aimAvatar(pt.x, pt.y, pt.perk)
+        })
+      }
+    })
+    bootEl.addEventListener("pointerleave", clearAvatarHover)
+    avatarEl.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "touch" || !avInteractive() || !window.deAvatar) return
+      window.deAvatar.play(avatarEl, "press", 180)
+    })
+    actionEl.addEventListener("pointerenter", (ev) => {
+      if (ev.pointerType === "touch") return
+      showActionTip(actionEl)
+      perkTowardAction(actionEl)
+    })
+    actionEl.addEventListener("pointerleave", () => {
+      if (tipFor === "bootAction") hideTip()
+      if (avPerk) {
+        avPerk = false
+        if (avBodyEl) avBodyEl.style.transform = ""
+        if (avStageEl) avStageEl.classList.remove("perked")
+        if (!greeting && !arriving && avatarEl.getAttribute("data-emotion") !== wantEmotion) {
+          if (window.deAvatar) window.deAvatar.set(avatarEl, wantEmotion)
+          else avatarEl.setAttribute("data-emotion", wantEmotion)
+        }
+      }
+    })
+    actionEl.addEventListener("pointerdown", () => {
+      if (tipFor === "bootAction") hideTip()
+      clearAvatarHover()
+    })
+    actionEl.addEventListener("focus", () => {
+      if (byKeyboard(actionEl)) showActionTip(actionEl)
+      perkTowardAction(actionEl)
+    })
+    actionEl.addEventListener("blur", () => {
+      if (tipFor === "bootAction") hideTip()
+      clearAvatarHover()
+    })
+  } else {
+    const actionEl = $("bootAction")
+    actionEl.addEventListener("pointerenter", (ev) => { if (ev.pointerType !== "touch") showActionTip(actionEl) })
+    actionEl.addEventListener("pointerleave", () => { if (tipFor === "bootAction") hideTip() })
+    actionEl.addEventListener("pointerdown", () => { if (tipFor === "bootAction") hideTip() })
+    actionEl.addEventListener("focus", () => { if (byKeyboard(actionEl)) showActionTip(actionEl) })
+    actionEl.addEventListener("blur", () => { if (tipFor === "bootAction") hideTip() })
+  }
   function hideBootSheet() {
     const sheet = $("boot")
     cancelGreeting()
+    clearAvatarHover()
+    if (tipFor === "bootAction") hideTip()
     sheet.classList.remove("leaving")
     sheet.inert = false
     sheet.hidden = true
+    syncAvatarBlink()
     focusFront()
   }
   function leaveBoot() {
@@ -2078,7 +2673,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   function applyBoot(state, cur) {
     const sheet = $("boot")
-    if (state === "ready") { $("bootAction").hidden = true; leaveBoot(); return }
+    if (state === "ready") { const a = $("bootAction"); a.hidden = true; a.onclick = null; a.removeAttribute("aria-label"); leaveBoot(); return }
     if (sheet.classList.contains("leaving")) {
       clearTimeout(bootTimer)
       bootTimer = 0
@@ -2089,22 +2684,62 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     showEmotion(BOOT_EMOTION[state] || "think")
     const name = cur ? labelOf(cur) : ""
     const address = (revival && revival.address) || (cur && cur.app ? "localhost:" + portOfApp(cur.app) : "")
+    const canStart = Boolean(revival && cur && revival.id === cur.id && revival.canStart)
+    const startingTitle = "Starting " + name + "…"
+    const startingNote = revival && revival.message && revival.message !== startingTitle
+      ? revival.message
+      : address ? "Waiting for " + address + "…" : ""
     const [title, text] = {
       deskDown: ["Can’t connect", "Run this in Terminal:"],
       restarting: ["Restarting…"],
-      "not-running": [name + " is not running", "Start the app on " + address + ", and this tab loads it."],
+      "starting-app": [startingTitle, startingNote],
+      "not-running": [
+        name + " is not running",
+        canStart
+          ? "Starts on " + address + " and loads in this tab."
+          : "Start the app on " + address + ", and this tab loads it.",
+      ],
       "other-app": ["Another app is on " + address, "Choose it on Home, or start " + name + " there instead."],
+      "start-failed": [name + " did not start", (revival && revival.message) || "Start the app on " + address + ", and this tab loads it."],
       failed: ["The editor for " + name + " did not start", (revival && revival.message) || "Reload this tab to try again."],
       archived: [name + " is archived", "Restore puts it back on Home and starts its editor in this tab."],
     }[state] || ["Starting…"]
-    if ($("bootSpin")) $("bootSpin").hidden = Boolean(text)
+    if ($("bootSpin")) $("bootSpin").hidden = Boolean(BOOT_EMOTION[state])
     $("bootTitle").textContent = title
     $("bootText").hidden = !text
     if (text) $("bootText").textContent = text
     $("bootCmd").hidden = state !== "deskDown"
     const action = $("bootAction")
-    action.hidden = state !== "archived"
-    if (state === "archived") { action.setAttribute("aria-label", "Restore " + name); action.onclick = () => restoreHere(cur.id) }
+    if (state !== "archived") action.disabled = false
+    if (state === "archived") {
+      action.hidden = false
+      action.textContent = "Restore"
+      action.setAttribute("aria-label", "Restore " + name)
+      action.dataset.tipDetail = ""
+      if (tipFor === "bootAction") hideTip()
+      action.onclick = () => restoreHere(cur.id)
+    } else if (state === "not-running" && canStart) {
+      action.hidden = false
+      action.textContent = "Start app"
+      action.setAttribute("aria-label", "Start app, " + name)
+      action.dataset.tipDetail = (revival && revival.startHint) || "Starts the app and opens it here"
+      if (tipFor === "bootAction") showActionTip(action)
+      action.onclick = () => startAppHere(cur.id)
+    } else if (state === "start-failed" && canStart) {
+      action.hidden = false
+      action.textContent = "Try again"
+      action.setAttribute("aria-label", "Try again to start " + name)
+      action.dataset.tipDetail = (revival && revival.startHint) || "Starts the app and opens it here"
+      if (tipFor === "bootAction") showActionTip(action)
+      action.onclick = () => startAppHere(cur.id)
+    } else {
+      action.hidden = true
+      action.onclick = null
+      action.dataset.tipDetail = ""
+      action.removeAttribute("aria-label")
+      if (tipFor === "bootAction") hideTip()
+    }
+    syncAvatarBlink()
   }
 
   // ---- The tab list ----
@@ -2123,7 +2758,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toldTheme.delete(id)
     toldAccent.delete(id)
     toldCursor.delete(id)
+    toldTabs.delete(id)
     unnamedSince.delete(id)
+    iconNodes.delete(id)
+    iconFromFrame.delete(id)
+    fallbackIcons.delete(id)
   }
   function removeTabs(pred, { whenEmpty = "home", successor } = {}) {
     const doomed = tabs.filter(pred)
@@ -2436,15 +3075,6 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const f = [...framesEl.querySelectorAll("iframe")].find((x) => x.contentWindow === source)
     return f ? tabs.find((x) => x.id === f.dataset.id) : undefined
   }
-  // A URL's origin, spelled on localhost, when it is a page on this Mac.
-  const localOrigin = (u) => {
-    try {
-      const x = new URL(u)
-      if (x.protocol !== "http:" && x.protocol !== "https:") return null
-      if (x.hostname !== "localhost" && x.hostname !== "127.0.0.1") return null
-      return onLocalhost(x.origin)
-    } catch { return null }
-  }
 
   // Each editor frame says which app it shows and on which page
   // (src/shell/desk.ts, DESK_SHOWING_MESSAGE): on load and on every page
@@ -2464,6 +3094,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // A tab now on another editor keeps nothing of the one it left: with that
     // editor's key, the next list would take it for a restart and empty it.
     const same = t.kind === "editor" && t.url === origin
+    if (!same) { delete t.icon; resetTabIcon(t) }
+    else clearBrokenFor(t)
     Object.assign(t, { kind: "editor", url: origin, src: origin + page, name: name.slice(0, 80), stale: false,
       key: e ? editorKey(e) : same ? t.key : null })
     // One editor, one tab. Its socket takes one client, so a second tab on the
@@ -2475,9 +3107,44 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     toldTheme.delete(t.id)
     toldAccent.delete(t.id)
     toldCursor.delete(t.id)
+    toldTabs.delete(t.id)
     // Other windows drop their tab on it too.
     post({ t: "claimed", url: origin })
     render()
+  })
+
+  // Each editor frame reports the prototype's favicon URL (or null when the
+  // document declares no <link rel="icon">), on load and whenever <head> links
+  // change (src/panels/page-reporter.ts, DESK_ICON_MESSAGE).
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "dezzi-desk:icon") return
+    const t = tabOfSource(ev.source)
+    const sender = t && localOrigin(ev.origin)
+    if (!t || t.kind !== "editor" || !sender || sender !== localOrigin(t.url)) return
+    iconFromFrame.add(t.id)
+    if (data.icon === null) {
+      const had = t.icon !== undefined
+      delete t.icon
+      const e = editors.find((x) => x.url === sender)
+      const fallback = e && e.icon === null ? null : sender + "/favicon.ico"
+      const prevFallback = fallbackIcons.get(t.id) ?? null
+      if (fallback) fallbackIcons.set(t.id, fallback)
+      else fallbackIcons.delete(t.id)
+      if (had || prevFallback !== fallback) {
+        iconNodes.delete(t.id)
+        render()
+      }
+      return
+    }
+    const next = cleanIcon(data.icon)
+    if (!next) return
+    fallbackIcons.delete(t.id)
+    const wasBroken = brokenIcons.delete(next)
+    if (t.icon !== next || wasBroken || !iconNodes.has(t.id)) {
+      t.icon = next
+      render()
+    }
   })
 
   // "Show this editor", from a frame that chose an app: the start screen in a
@@ -2531,6 +3198,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     // that was just replaced on this port.
     const target = { kind: "editor", url: origin, key: null, name: e ? e.name : new URL(url).host }
     if (fromHome) {
+      delete t.icon
       Object.assign(t, target)
       loadTab(t, url)
       active = t.id
@@ -2560,6 +3228,37 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const folder = typeof data.folder === "string" ? data.folder : undefined
     setName(shown || { kind: "editor", url: data.app, app: data.app, name: folder }, data.name)
     render()
+  })
+
+  // Light or dark chosen in an editor's toolbar (src/shell/toolbar.ts), which
+  // stored it already. Only from an editor tab on that tab's editor origin.
+  // The desk switches itself, tells every other frame (editors and Home) and
+  // window, and never sends it back to the frame it came from. A boot restore
+  // only adopts a pre-existing per-origin choice from the active tab while the
+  // desk has no explicit theme yet; otherwise the desk replies with its own.
+  addEventListener("message", (ev) => {
+    const data = ev.data
+    if (!data || data.type !== "dezzi-desk:theme" || (data.theme !== "light" && data.theme !== "dark")) return
+    const t = tabOfSource(ev.source)
+    const sender = t && localOrigin(ev.origin)
+    if (!t || t.kind !== "editor" || !sender || sender !== localOrigin(t.url)) return
+    if (data.restore === true) {
+      if (explicitTheme !== null) {
+        toldTheme.delete(t.id)
+        tellTheme(t)
+        return
+      }
+      if (t.id !== active) return
+      applyDeskTheme(data.theme, { animate: false })
+      toldTheme.set(t.id, { theme: explicitTheme, explicit: true })
+      for (const x of tabs) tellTheme(x)
+      post({ t: "theme", theme: explicitTheme })
+      return
+    }
+    if (!applyDeskTheme(data.theme, { animate: true })) return
+    toldTheme.set(t.id, { theme: explicitTheme, explicit: true })
+    for (const x of tabs) tellTheme(x)
+    post({ t: "theme", theme: explicitTheme })
   })
 
   // A color picked in an editor's Changes tab (src/core/accent.ts), which
@@ -2660,6 +3359,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const wanted = e.page ? onLocalhost(originOf(t.url) + e.page) : null
       const target = pageReloaded && t.id === active ? withoutAnchor(wanted) : wanted
       if (isFirstList && target && target !== t.src && !t.stale) loadTab(t, target)
+      if (was && !was.has(t.url)) clearBrokenFor(t)
+      const probed = cleanIcon(e.icon)
+      if (probed && !t.icon && !iconFromFrame.has(t.id)) t.icon = probed
+      if (e.icon === null) fallbackIcons.delete(t.id)
       t.name = e.name; t.key = key
       // Kept with the tab, so a tab whose editor stopped keeps its name.
       t.app = appOf(e) ?? t.app
@@ -2756,6 +3459,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!f) return
     t.stale = false
     showingIn.delete(t.id)
+    resetTabIcon(t)
     restartGrace(t)
     f.remove()
     syncFrames()
@@ -2806,9 +3510,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
       if (m.t === "state") {
         peers.set(m.from, { tabs: Array.isArray(m.tabs) ? m.tabs : [], title: String(m.title || ""), focusedAt: m.focusedAt || 0, geo: m.geo, seen: Date.now() })
+        tellAllTabs()
         return
       }
-      // A window that does not know its id yet still wears the accent and relays cursor changes.
+      // A window that does not know its id yet still wears the theme/accent and relays cursor changes.
+      if (m.t === "theme" && (m.theme === "light" || m.theme === "dark")) {
+        if (applyDeskTheme(m.theme, { animate: true })) for (const t of tabs) tellTheme(t)
+        return
+      }
       if (m.t === "accent") {
         if (applyAccent(m.accent)) for (const t of tabs) tellAccent(t)
         return
@@ -2828,6 +3537,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         // nobody is left to forget anybody.
         const w = m.from
         peers.delete(w)
+        tellAllTabs()
         setTimeout(() => { if (!isGone() && !leaving && !peers.has(w)) forget(w) }, 2000)
       } else if (m.t === "claimed" && typeof m.url === "string") dropTabsOn(m.url)
       else if (m.t === "names") { if (takeDeskNames(m.names)) render() }
@@ -2874,7 +3584,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const origin = localOrigin(x.url)
       if (!origin) return null
       const src = str(x.src) && localOrigin(x.src) === origin ? onLocalhost(x.src) : undefined
-      Object.assign(t, { url: origin, src, name: str(x.name)?.slice(0, 80), key: str(x.key) ?? null, app: str(x.app) ?? null })
+      Object.assign(t, { url: origin, src, name: str(x.name)?.slice(0, 80), key: str(x.key) ?? null, app: str(x.app) ?? null, icon: cleanIcon(x.icon) })
     }
     return t
   }
@@ -2903,12 +3613,30 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const b = document.createElement("div")
     b.className = "tab incoming no-close"
     b.innerHTML = '<span class="glyph">' + (incoming.kind === "home" ? NEW_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>'
+    if (incoming.kind === "editor" && incoming.icon && !brokenIcons.has(incoming.icon)) {
+      const g = b.querySelector(".glyph")
+      const img = document.createElement("img")
+      img.className = "favicon"
+      img.alt = ""
+      img.width = 16
+      img.height = 16
+      img.decoding = "async"
+      img.referrerPolicy = "no-referrer"
+      img.draggable = false
+      img.onload = () => g.classList.add("has-icon")
+      img.onerror = () => { brokenIcons.add(incoming.icon); g.classList.remove("has-icon"); img.remove() }
+      img.src = incoming.icon
+      if (img.complete && (img.naturalWidth > 0 || img.naturalHeight > 0)) g.classList.add("has-icon")
+      g.append(img)
+    }
     b.querySelector(".label").textContent = incoming.name
     return b
   }
   function hovered(m) {
     clearTimeout(hovered.t)
-    const next = typeof m.x === "number" ? { index: indexAt(m.x), name: String(m.name || "Tab").slice(0, 80), kind: m.kind } : null
+    const next = typeof m.x === "number"
+      ? { index: indexAt(m.x), name: String(m.name || "Tab").slice(0, 80), kind: m.kind, icon: m.kind === "editor" ? cleanIcon(m.icon) || null : null }
+      : null
     if (next) {
       closing = null
       hovered.t = setTimeout(() => hovered({}), 1500)
@@ -2946,7 +3674,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       const req = uid()
       const timer = setTimeout(() => { movesWaiting.delete(req); toast("That window did not answer"); render(); resolve(false) }, 1500)
       movesWaiting.set(req, () => { clearTimeout(timer); movesWaiting.delete(req); takeOut(id); resolve(true) })
-      post({ t: "adopt", to, req, x, tab: pick(t) })
+      post({ t: "adopt", to, req, x, tab: { ...pick(t), icon: cleanIcon(t.icon) } })
     })
   }
 
@@ -3090,7 +3818,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const target = windowAt(ev.screenX, ev.screenY, ev.clientX, ev.clientY, false)
     const name = labelOf(d.t)
     if (d.target && d.target.id !== target?.id) post({ t: "hover", to: d.target.id })
-    if (target) post({ t: "hover", to: target.id, x: target.x, name, kind: d.t.kind })
+    if (target) post({ t: "hover", to: target.id, x: target.x, name, kind: d.t.kind, icon: displayIconOf(d.t) || null })
     d.target = target
     d.win.next = [Math.round(ev.screenX - d.win.dx), Math.round(target ? target.below + 6 : ev.screenY - d.win.dy)]
     if (d.win.frame) return
@@ -3122,7 +3850,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (solo) out = Boolean(target)
     const name = labelOf(d.t)
     if (d.target && d.target.id !== target?.id) post({ t: "hover", to: d.target.id })
-    if (target) post({ t: "hover", to: target.id, x: target.x, name, kind: d.t.kind })
+    if (target) post({ t: "hover", to: target.id, x: target.x, name, kind: d.t.kind, icon: displayIconOf(d.t) || null })
     d.target = target
     d.out = out
     press.el.classList.toggle("away", out)
@@ -3283,6 +4011,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (ev.key !== "Escape") return
     if (drag) { ev.preventDefault(); endDrag(ev, true) }
     else if (!menuEl.hidden) { ev.preventDefault(); closeMenu() }
+    else if (tipEl.classList.contains("open")) { ev.preventDefault(); hideTip() }
     else if (!toastEl.hidden) { ev.preventDefault(); dismissToast() }
   })
 
@@ -3311,27 +4040,45 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
 /**
  * The page the Electron window shows when the desk does not answer, loaded as
  * a data: URL, so it carries everything it paints. The avatar is `point` at
- * 96px in `oops`, held, live (its stylesheet inlined), in the stored accent
- * when one is given. Without dist/avatar.mjs the page is what it was before.
+ * 92px in its centered balanced view (`oops`, held, live, its stylesheet
+ * inlined) over a soft floor shadow, in the stored accent when one is given.
+ * Without dist/avatar.mjs the page is what it was before.
  */
-export function offlinePage({ repoRoot, accent: stored = null, avatarKit = AVATAR_KIT }) {
+export function offlinePage({ repoRoot, accent: stored = null, theme: storedTheme = null, avatarKit = AVATAR_KIT }) {
   const accent = deskAccent(stored)
+  const theme = deskThemeChoice(storedTheme)
   const other = ACCENTS && accent && accent !== ACCENTS.DEFAULT_ACCENT
-  const flat = (theme) => ACCENTS.accentDeclarations(accent, theme, "").replace(/;\n/g, ";")
-  const root = avatarKit ? rootAttributes(accent) : other ? ` data-de-accent="${accent}"` : ""
+  const flat = (mode) => ACCENTS.accentDeclarations(accent, mode, "").replace(/;\n/g, ";")
+  const root = avatarKit
+    ? rootAttributes(accent, theme)
+    : `${theme ? ` data-de-theme="${theme}"` : ""}${other ? ` data-de-accent="${accent}"` : ""}`
+  const view = avatarKit ? centeredAvatarView(avatarKit) : undefined
+  const themeColorMeta =
+    theme === "dark"
+      ? `<meta name="theme-color" content="#1a1a1a">`
+      : theme === "light"
+        ? `<meta name="theme-color" content="${DESK_LIGHT.ground}">`
+        : `<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">`
+  const lightCss = `:root{${HOME_LIGHT.trim().replace(/;\n\s*/g, ";")}}html,body{background:${DESK_LIGHT.ground};color:${DESK_LIGHT.ink}}p{color:${DESK_LIGHT.ink2}}code{background:${DESK_LIGHT.raised};border-color:${DESK_LIGHT.hair}}.s{background:radial-gradient(closest-side,rgba(12,16,20,.16),rgba(12,16,20,.05) 60%,transparent)}`
+  const schemeCss =
+    theme === "dark" ? "" : theme === "light" ? `\n${lightCss}` : `\n@media (prefers-color-scheme: light){${lightCss}}`
+  const accentCss = !other
+    ? ""
+    : theme === "dark"
+      ? `\n:root{${flat("dark")}}`
+      : theme === "light"
+        ? `\n:root{${flat("light")}}`
+        : `\n:root{${flat("dark")}}@media (prefers-color-scheme: light){:root{${flat("light")}}}`
   return `<!doctype html><html lang="en"${root}><head><meta charset="utf-8"><title>Dezzi</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">
-<style>html,body{margin:0;height:100%;background:#1a1a1a;color:#fff;font:13px/1.5 -apple-system,system-ui,sans-serif}
-body{display:grid;place-items:center}.c{width:min(420px,calc(100% - 48px));text-align:center}h1{font-size:15px;margin:0 0 6px}
-p{color:rgba(255,255,255,.62);margin:0 0 12px}code{display:block;text-align:left;background:#232323;border:1px solid rgba(255,255,255,.08);
-border-radius:8px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
-button{margin-top:14px;height:28px;padding:0 12px;border-radius:6px;border:0;background:${HOME.accentSurface};color:${HOME.onAccent};font:inherit}
-button:hover{background:${HOME.accentSurfaceHover}}
-@media (prefers-color-scheme: light){:root{${HOME_LIGHT.trim().replace(/;\n\s*/g, ";")}}html,body{background:${DESK_LIGHT.ground};color:${DESK_LIGHT.ink}}p{color:${DESK_LIGHT.ink2}}code{background:${DESK_LIGHT.raised};border-color:${DESK_LIGHT.hair}}}${
-    other ? `\n:root{${flat("dark")}}@media (prefers-color-scheme: light){:root{${flat("light")}}}` : ""
-  }${avatarKit ? `\n${avatarKit.avatarCss()}.c .de-avatar{display:block;margin:0 auto 16px}` : ""}</style>
-</head><body><div class="c">${avatarKit ? avatarKit.avatarSvg({ form: "point", size: 96, emotion: "oops", id: "deOff" }) : ""}<h1>Can’t connect</h1>
+${themeColorMeta}
+<style>html,body{margin:0;height:100%;background:#1a1a1a;color:#fff;font:15px/1.45 -apple-system,system-ui,sans-serif}
+body{display:grid;place-items:center}.c{width:min(520px,calc(100% - 48px));text-align:center}h1{font-size:24px;font-weight:600;line-height:1.25;letter-spacing:-.02em;margin:0 0 8px}
+p{color:rgba(255,255,255,.62);margin:0 0 20px}code{display:block;text-align:left;background:#232323;border:1px solid rgba(255,255,255,.08);
+border-radius:10px;padding:12px 14px;font:12px/1.5 ui-monospace,Menlo,monospace;user-select:all;overflow-wrap:anywhere}
+button{margin-top:20px;height:36px;padding:0 20px;border-radius:10px;border:0;background:${HOME.accentSurface};color:${HOME.onAccent};font:500 14px/1 -apple-system,system-ui,sans-serif;cursor:pointer}
+button:hover{background:${HOME.accentSurfaceHover}}${avatarKit ? `\n${avatarKit.avatarCss()}.av{display:inline-flex;flex-direction:column;align-items:center;margin:0 auto 24px}.c .de-avatar{display:block;margin:0}.s{width:54px;height:10px;margin-top:4px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.52),rgba(0,0,0,.18) 60%,transparent)}` : ""}${schemeCss}${accentCss}</style>
+</head><body><div class="c">${avatarKit ? `<div class="av">${avatarKit.avatarSvg({ form: "point", size: 92, emotion: "oops", id: "deOff", ...(view ? { view } : {}) })}<span class="s" aria-hidden="true"></span></div>` : ""}<h1>Can’t connect</h1>
 <p>Run this in Terminal:</p>
 <code>node ${escapeHtml(repoRoot)}/desktop/mac/install.mjs --start</code>
 <button onclick="location.reload()">Try again</button></div>

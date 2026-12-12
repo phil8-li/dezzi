@@ -3,20 +3,26 @@
  *
  * 1. A Leva store the host names under `controls.leva` in its config, with
  *    explicit path-pattern bindings.
- * 2. Stores the host publishes on `window.__DEZZI_CONTROLS__` — one, or a
- *    list — with leva's four methods, no config and no Leva needed.
- * 3. Options DISCOVERED in the live React tree (`discover.ts`): the on/off
- *    descriptors an app hands to its own menus, found with nothing published.
+ * 2. Stores the host publishes on `window.__DEZZI_CONTROLS__` (or the legacy
+ *    `window.__DESIGNLAYER_CONTROLS__`) — one, or a list — with leva's four
+ *    methods, no config and no Leva needed.
+ * 3. Options DISCOVERED in the running page (`discover.ts`): on/off descriptors
+ *    handed to React menus, plus HTML prototype/tweak control panels and
+ *    standalone appearance switches, found with nothing published.
  *
  * Most prototype toggles are not Leva controls — they live in the app's own
- * state, behind its own "More" or settings menu — which is why the second and
- * third exist. Nothing here imports Leva or guesses relationships from path
- * names; an option is tied to elements only by an explicit config binding.
+ * state, behind its own "More" or settings menu, or inside a floating HTML
+ * control panel — which is why the second and third exist. Nothing here
+ * imports Leva or guesses relationships from path names; an option is tied to
+ * elements only by an explicit config binding.
  */
 
 import { after, round, unref } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
-import { discoveredStore } from "./discover"
+import { discoveredStore, type DiscoveredAction, type DiscoveredActionKind } from "./discover"
+
+export type OptionAction = DiscoveredAction
+export type OptionActionKind = DiscoveredActionKind
 
 /** The slice of leva's `Store` we read. Structural on purpose — see above. */
 interface LevaInputData {
@@ -84,6 +90,8 @@ export interface LevaFolder {
   path: string
   folders: LevaFolder[]
   controls: LevaControl[]
+  /** Folder-level actions (e.g. Leva's `Save as default` button or a section's `Replay`). */
+  actions: OptionAction[]
   /** Carries a `save as default` button, i.e. it can hold concept (c)/(d). */
   hasSaveDefault: boolean
   controlCount: number
@@ -92,6 +100,8 @@ export interface LevaFolder {
 
 interface LevaTree {
   sections: LevaFolder[]
+  /** Panel-level actions (Save, Copy, Reset) exposed by the host control panel or store. */
+  actions: OptionAction[]
   controlCount: number
   variantCount: number
   selectCount: number
@@ -114,8 +124,12 @@ type LevaInventory =
  * The global a host publishes stores on, with or without a config: one store,
  * or an array of them (`getData`, `getVisiblePaths`, `setValueAtPath`, and
  * optionally `useStore.subscribe`). The Design options tab lists them all.
+ *
+ * Keep reading the legacy `__DESIGNLAYER_CONTROLS__` global beside it so hosts
+ * wired before the Dezzi rename continue to list their options without edits.
  */
 const DEFAULT_CONTROLS_GLOBAL = "__DEZZI_CONTROLS__"
+const LEGACY_CONTROLS_GLOBAL = "__DESIGNLAYER_CONTROLS__"
 
 function levaConfig(): ClientLevaConfig | null {
   const raw = (globalThis as { __DEZZI_CONFIG__?: unknown }).__DEZZI_CONFIG__
@@ -253,10 +267,25 @@ function emptyFolder(name: string, path: string): LevaFolder {
     path,
     folders: [],
     controls: [],
+    actions: [],
     hasSaveDefault: false,
     controlCount: 0,
     variantCount: 0,
   }
+}
+
+function readButtonClick(input: LevaInputData): (() => void) | null {
+  const settings = input.settings as { onClick?: unknown } | null | undefined
+  if (typeof settings?.onClick === "function") return settings.onClick as () => void
+  const own = (input as { onClick?: unknown }).onClick
+  return typeof own === "function" ? (own as () => void) : null
+}
+
+function actionKindFor(label: string): OptionActionKind {
+  if (/^(save|saved|save\s+options?|save\s+defaults?|save\s+as\s+default|apply(\s+all)?)$/i.test(label)) return "save"
+  if (/^(reset|reset\s+all|reset\s+to\s+defaults?|restore(\s+defaults?)?)$/i.test(label)) return "reset"
+  if (/^(copy|copied|copy\s+link|copy\s+url)$/i.test(label)) return "copy"
+  return "other"
 }
 
 function rollUp(folder: LevaFolder): void {
@@ -283,6 +312,7 @@ export function buildTree(
   bindings: readonly LevaControlBinding[] = levaConfig()?.bindings ?? []
 ): LevaTree {
   const sections: LevaFolder[] = []
+  const actions: OptionAction[] = []
   const byPath = nullIndex<LevaFolder>()
   const visible = new Set(visiblePaths)
   let selectCount = 0
@@ -328,9 +358,38 @@ export function buildTree(
     const type = typeof input.type === "string" ? input.type : "UNKNOWN"
     const label = plainLabel(input.label) || readableKey(key)
 
-    if (isSaveDefaultButton(type, plainLabel(input.label) || key)) {
+    const rawLabel = plainLabel(input.label) || key
+    if (isSaveDefaultButton(type, rawLabel)) {
       parent.hasSaveDefault = true
+      const onClick = readButtonClick(input)
+      if (onClick) {
+        parent.actions.push({
+          id: `store:${path}`,
+          folder: parent.path,
+          kind: "save",
+          label: "Save default",
+          disabled: input.disabled === true,
+          run: () => onClick(),
+        })
+      }
       continue
+    }
+
+    if (type === "BUTTON") {
+      const onClick = readButtonClick(input)
+      if (onClick) {
+        const kind = actionKindFor(label)
+        const target = segments.length === 0 ? actions : parent.actions
+        target.push({
+          id: `store:${path}`,
+          folder: segments.length === 0 ? null : parent.path,
+          kind,
+          label,
+          disabled: input.disabled === true,
+          run: () => onClick(),
+        })
+        continue
+      }
     }
 
     const variants = readVariants(input.settings)
@@ -371,7 +430,7 @@ export function buildTree(
     variantCount += section.variantCount
   }
 
-  return { sections, controlCount, variantCount, selectCount }
+  return { sections, actions, controlCount, variantCount, selectCount }
 }
 
 /** A value that behaves like a store, never one recognized on its name alone. */
@@ -396,11 +455,14 @@ function publishedStores(): LevaStoreLike[] {
     const store = asStore(candidate)
     if (store && !stores.includes(store)) stores.push(store)
   }
+  const addAll = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(add)
+    else add(value)
+  }
   const configured = levaConfig()
   if (configured) add(win[configured.storeGlobal])
-  const conventional = win[DEFAULT_CONTROLS_GLOBAL]
-  if (Array.isArray(conventional)) conventional.forEach(add)
-  else add(conventional)
+  addAll(win[DEFAULT_CONTROLS_GLOBAL])
+  addAll(win[LEGACY_CONTROLS_GLOBAL])
   return stores
 }
 
@@ -477,6 +539,67 @@ function mergeSources(stores: readonly LevaStoreLike[]): Merged {
  * console, where the person who can act on it is. What matters is that ONE
  * name is used throughout, and "design options" — the tab's own — is it.
  */
+function attachActions(tree: LevaTree, stores: readonly LevaStoreLike[]): void {
+  const byPath = new Map<string, LevaFolder>()
+  const byName = new Map<string, LevaFolder>()
+  const index = (folder: LevaFolder) => {
+    byPath.set(folder.path, folder)
+    if (!byName.has(folder.name)) byName.set(folder.name, folder)
+    for (const child of folder.folders) index(child)
+  }
+  for (const section of tree.sections) index(section)
+
+  const add = (action: OptionAction) => {
+    if (action.folder) {
+      const target = byPath.get(action.folder) ?? byName.get(action.folder)
+      if (target) {
+        if (!target.actions.some((existing) => existing.kind === action.kind && existing.label === action.label)) {
+          target.actions.push(action)
+        }
+        return
+      }
+    }
+    if (!tree.actions.some((existing) => existing.kind === action.kind && (action.kind !== "other" || existing.label === action.label))) {
+      tree.actions.push(action)
+    }
+  }
+
+  // Optional `save`/`reset`/`copy` hooks on published stores (duck-typed; not required on LevaStoreLike).
+  for (const store of stores) {
+    const ext = store as unknown as {
+      save?: unknown
+      reset?: unknown
+      copy?: unknown
+      getActions?: unknown
+    }
+    try {
+      if (typeof ext.getActions === "function") {
+        const list = (ext.getActions as () => unknown)()
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (item && typeof item === "object" && typeof (item as OptionAction).run === "function") {
+              add(item as OptionAction)
+            }
+          }
+        }
+      }
+      if (typeof ext.save === "function") {
+        add({ id: "store:save", folder: null, kind: "save", label: "Save", disabled: false, run: () => (ext.save as () => void)() })
+      }
+      if (typeof ext.copy === "function") {
+        add({ id: "store:copy", folder: null, kind: "copy", label: "Copy", disabled: false, run: () => (ext.copy as () => void)() })
+      }
+      if (typeof ext.reset === "function") {
+        add({ id: "store:reset", folder: null, kind: "reset", label: "Reset", disabled: false, run: () => (ext.reset as () => void)() })
+      }
+    } catch {
+      // Optional action hooks never break the inventory.
+    }
+  }
+
+  for (const action of discoveredStore.getActions()) add(action)
+}
+
 export function readInventory(): LevaInventory {
   const stores = publishedStores()
   const merged = mergeSources(stores)
@@ -488,6 +611,7 @@ export function readInventory(): LevaInventory {
     }
   }
   const tree = buildTree(merged.data, merged.visible)
+  attachActions(tree, stores)
   owners = merged.owners
   if (tree.controlCount > 0) return { available: true, ...tree }
   if (stores.length) {
@@ -525,6 +649,18 @@ function ownerOf(path: string): LevaStoreLike | null {
     }
   }
   return null
+}
+
+/** Runs a discovered or published panel/folder action (Save, Copy, Reset, Replay, Save default). */
+export function runOptionAction(action: OptionAction): boolean {
+  try {
+    action.run()
+    discoveredStore.invalidate()
+    return true
+  } catch (error) {
+    console.warn("[dezzi] the app rejected an option action", action.label, error)
+    return false
+  }
 }
 
 /** Writes a value exactly as moving the control in the app's own panel would. */
@@ -577,14 +713,35 @@ const AFTER_ROUTE_MS = [150, 500, 1200]
  */
 export function subscribeToLeva(listener: () => void, isActive: () => boolean = () => true): () => void {
   let attached: LevaStoreLike[] = []
+  let subscribed = new WeakSet<LevaStoreLike>()
   let detachers: Array<() => void> = []
   let signature = ""
+  let storeSignature = ""
   const where = () => (typeof window === "undefined" ? "" : window.location.href)
   let href = where()
   const later = new Set<ReturnType<typeof setTimeout>>()
   const clearLater = () => {
     for (const timer of later) clearTimeout(timer)
     later.clear()
+  }
+
+  /** Fingerprint for attached stores that offer no `useStore.subscribe`, so polling still sees in-place mutations. */
+  const polledSignature = (): string => {
+    const parts: string[] = []
+    for (const store of attached) {
+      if (subscribed.has(store)) continue
+      try {
+        const data = store.getData()
+        if (!data || typeof data !== "object") continue
+        for (const path of Object.keys(data)) {
+          const input = data[path]
+          parts.push(`${path}=${formatValue(input?.value, false)}:${input?.disabled === true ? 1 : 0}`)
+        }
+      } catch {
+        parts.push("!err")
+      }
+    }
+    return parts.join("|")
   }
 
   const attach = (): boolean => {
@@ -594,17 +751,22 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
     }
     for (const off of detachers) off()
     detachers = []
+    subscribed = new WeakSet<LevaStoreLike>()
     attached = stores
     for (const store of stores) {
       const subscribe = store.useStore?.subscribe
       if (!store.useStore || typeof subscribe !== "function") continue
       try {
         const off = store.useStore.subscribe(listener)
-        if (typeof off === "function") detachers.push(off)
+        if (typeof off === "function") {
+          detachers.push(off)
+          subscribed.add(store)
+        }
       } catch {
         // A store that refuses a listener is still readable; polling covers it.
       }
     }
+    storeSignature = polledSignature()
     return true
   }
 
@@ -617,6 +779,11 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
       const next = discoveredStore.signature()
       if (next !== signature) {
         signature = next
+        changed = true
+      }
+      const nextPolled = polledSignature()
+      if (nextPolled !== storeSignature) {
+        storeSignature = nextPolled
         changed = true
       }
     }

@@ -17,7 +17,7 @@
 
 import { registerCommand, type CommandId } from "../core/commands"
 import { isCanvasElement, isChrome, listen, releaseChromeFocus } from "../core/dom"
-import { installChromeFocusShield, setSelectionCanvasBlockGate, withDezziListeners } from "../core/focus"
+import { installChromeFocusShield, isHostAction, setSelectionCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { canvasAction, isDeepSelect, NUDGE, ownsCanvasKeys, type CanvasAction } from "../core/keymap"
 import { getResolver, isLayerCandidate, toSelectable } from "../core/resolve"
 import { activeScope, clearSelection, isLocked, selectionOwnsInput, setScope } from "../core/store"
@@ -377,7 +377,7 @@ export function installCanvas(context: EditorContext): () => void {
   }
 
   const onClick = (event: MouseEvent) => {
-    if (!selectionOwnsInput()) return
+    if (isHostAction() || !selectionOwnsInput()) return
     if (isChrome(event.target) || !isCanvasElement(event.target)) return
     event.preventDefault()
     event.stopPropagation()

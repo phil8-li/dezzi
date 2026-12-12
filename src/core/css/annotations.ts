@@ -19,7 +19,7 @@
  * thing a list is for. The untruncated text goes in the `title`.
  */
 
-import { accentOnPaper, tokens as t, nest } from "../tokens"
+import { accentFillText, accentFillTextHover, accentOnPaper, tokens as t, nest } from "../tokens"
 import { FOCUS_SHADOW as FOCUS_RING } from "./panels"
 
 /**
@@ -97,14 +97,7 @@ const COMPOSER = nest({ of: ".de-ann-composer", outer: t.radius["3xl"], inset: t
  * decision: the card's corner and the button's corner stay parallel.
  */
 const ITEM = nest({ of: ".de-ann-item", outer: t.radius["3xl"], inset: t.space.sm, hairline: 1 })
-/**
- * The run card wears the row card's frame: same corner, inset and hairline,
- * because it is the same weight of thing in the same column. Its corner
- * children (the Stop or Undo \`.de-button\`, the log box) sit at the nest's
- * inner corner, 16 − 8 = 8.
- */
-const RUN = nest({ of: ".de-run", outer: t.radius["3xl"], inset: t.space.sm, hairline: 1 })
-/** The run card's content width at a 220px card, below which its clock goes. */
+/** The run session's content width floor, below which its elapsed clock gives way. */
 const RUN_TIME_FLOOR = 220 - 2 * (t.space.sm + 1)
 
 /**
@@ -663,6 +656,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-ann-detail > .de-select-shell,
 .de-ann-send-to > .de-select-shell,
 .de-ann-project > .de-select-shell,
+.de-ann-section > .de-select-shell,
 .de-ann-harness-option > .de-select-shell,
 .de-ann-send-mode > .de-select-shell,
 .de-ann-policy > .de-select-shell { flex: 0 1 112px; min-width: 0; margin-left: auto; }
@@ -948,6 +942,20 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   user-select: all;
 }
 .de-mcp-row > .de-button { flex: none; }
+/* Inline error recovery inside the Agent section (MCP offline, Connect failed). */
+.de-mcp-error {
+  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
+  color: ${t.color.dangerText};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingBody};
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.de-mcp-error[hidden] { display: none; }
+.de-mcp-error-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px;
+  padding-top: ${t.space["2xs"]}px;
+}
 /*
  * The status mark in the MCP section header, tinted AND shaped by state.
  *
@@ -1062,32 +1070,26 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 }
 
 /*
- * THE RUN CARD (roadmap phase 2): the agent Dezzi started, under the
- * list and above the action row. One card of the rows' own family — the
- * frame, the 12px text, a 24px head line — and nothing a chat would draw.
+ * THE RUN SESSION SECTION: a streamlined, flush panel-native section matching
+ * Notes and edits, Agent and Settings — no heavy rounded outer card box.
  *
- * The head line is a disclosure (the chevron leads it, in the 16px column
- * the rows' numbered disc takes, so the agent's name starts where a row's
- * state word does), then the elapsed time in tabular figures, then ONE slot
- * for the control: Stop while the run goes, Undo after. The second line is
- * the agent's live activity, quieter than the name. In the live states it
- * keeps its height even when empty, so the card does not breathe between
- * tool calls; see \`run-card.ts\`.
+ * The head line is a 24px disclosure aligned to the 12px panel axis: chevron,
+ * a subtle 6px status indicator dot, section-weight agent name, middot, state
+ * word, tabular elapsed time, and trailing control slot (Stop / Undo).
  */
 .de-run {
   display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
-  /* On the list's column, and the list's 12px step to the buttons under it. */
-  margin: 0 ${GUTTER}px ${t.space.md}px;
-  padding: ${RUN.padding};
-  border: ${RUN.hairline}px solid ${t.color.border};
-  border-radius: ${RUN.outer};
-  background: ${t.color.bgRaised};
+  margin: 0;
+  padding: ${t.space.sm}px ${GUTTER}px ${t.space.md}px;
+  border-top: 1px solid ${t.color.border};
+  background: transparent;
   font-size: ${t.type.body};
   line-height: ${t.type.leadingRow};
   color: ${t.color.text};
   /* The head line answers its own width (below). */
   container: de-run / inline-size;
 }
+.de-run:first-child { border-top: 0; }
 .de-run[hidden],
 .de-run [hidden] { display: none; }
 .de-run-head { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; min-width: 0; }
@@ -1095,7 +1097,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   flex: 1 1 auto; min-width: 0;
   display: flex; align-items: center; gap: ${t.space["2xs"]}px;
   height: ${TARGET}px; margin: 0; padding: 0;
-  border: none; border-radius: ${RUN.radius};
+  border: none; border-radius: ${t.radius.sm};
   background: none; color: ${t.color.text};
   font: inherit; text-align: start;
   cursor: pointer;
@@ -1112,11 +1114,26 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 @media (hover: hover) and (pointer: fine) {
   .de-run-toggle:hover .de-run-chevron { color: ${t.color.text}; }
 }
-/* 4px past the chevron's gap, as a row's state word sits past its disc, so
-   the agent's name starts on the rows' word column. Four characters at
-   least: at the inspector's 200px floor the name fell to a bare "C" with no
-   ellipsis. The full name is its title. */
-.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Subtle 6px status indicator dot: semantic color by run state, zero pill/badge. */
+.de-run-indicator {
+  flex: none;
+  width: ${t.space.xs}px; height: ${t.space.xs}px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: ${t.color.textDim};
+}
+.de-run[data-de-run-state="queued"] .de-run-indicator,
+.de-run[data-de-run-state="starting"] .de-run-indicator,
+.de-run[data-de-run-state="working"] .de-run-indicator { background: ${t.color.accent}; }
+.de-run[data-de-run-state="done"] .de-run-indicator { background: ${t.color.success}; }
+.de-run[data-de-run-state="failed"] .de-run-indicator,
+.de-run[data-de-run-state="needs-sign-in"] .de-run-indicator { background: ${t.color.danger}; }
+.de-run[data-de-run-state="permission"] .de-run-indicator,
+.de-run[data-de-run-state="asking"] .de-run-indicator { background: ${t.color.text}; }
+.de-run[data-de-run-state="stopped"] .de-run-indicator,
+.de-run[data-de-run-state="undone"] .de-run-indicator { background: ${t.color.textDim}; }
+/* Four characters at least: at the inspector's 200px floor the name stays legible. */
+.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; font-weight: ${t.type.weightSection}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-run-dot,
 .de-run-state { flex: none; color: ${t.color.textDim}; }
 .de-run[data-de-run-state="done"] .de-run-state { color: ${t.color.success}; }
@@ -1128,10 +1145,16 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run[data-de-run-state="permission"] .de-run-state,
 .de-run[data-de-run-state="asking"] .de-run-state { color: ${t.color.text}; }
 .de-run-time { flex: none; color: ${t.color.textDim}; }
+/* Optional quiet 1-line subtitle showing workspace project and section/group. */
+.de-run-meta {
+  color: ${t.color.textDim};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingRow};
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /*
- * Short of room the elapsed time goes first: a card under 220px wide (its
- * content box is the card less the inset and hairline on each side). The name
- * and the state word say more, and Send to names the agent as well.
+ * Short of room the elapsed time goes first: a section under 220px wide.
+ * The name and the state word say more, and Send to names the agent as well.
  */
 @container de-run (max-width: ${RUN_TIME_FLOOR - 1}px) {
   .de-run-time { display: none; }
@@ -1145,10 +1168,8 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 }
 .de-run-controls { flex: none; display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; }
 /*
- * The card's buttons stand in the field well. The panel's button fill
- * (\`bgHover\`) is the card's own ground in dark, so a Stop drawn with it was a
- * word with no button around it; the well is one step under the card in both
- * themes, as a field on the panel is.
+ * The session's controls stand in the field well, consistent with every inline
+ * panel control.
  */
 .de-run .de-button { padding: 0 ${t.space.sm}px; }
 .de-run .de-run-btn:not([disabled]) { background: ${t.color.field}; color: ${t.color.text}; }
@@ -1159,27 +1180,112 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 /* Armed says what the next press costs in words, and in the danger ink. */
 .de-run .de-run-btn.de-run-undo--armed { color: ${t.color.dangerText}; }
 .de-run-line {
-  /* One line of the card's text (12px at row leading), kept when empty. */
+  /* One line of the section's text (12px at row leading), kept when empty. */
   min-height: ${t.type.leadingRow}em;
   color: ${t.color.textMuted};
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* A question or a failure may need its second line; never a third. */
+/* Permission or stop detail wraps cleanly without clipping or ellipsis. */
 .de-run-line--two {
+  display: block;
   white-space: normal;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: visible;
+  text-overflow: clip;
   overflow-wrap: anywhere;
+  line-height: ${t.type.leadingBody};
 }
-.de-run-line--danger { color: ${t.color.dangerText}; }
+/* Errors wrap cleanly in full with no line-clamp or ellipsis truncation. */
+.de-run-line--danger {
+  display: block;
+  -webkit-line-clamp: unset;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: ${t.type.leadingBody};
+  color: ${t.color.dangerText};
+}
 /* The agent's question is what the person must read: full ink. */
 .de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
+/* Compact inline recovery bar directly under error or stopped text. */
+.de-run-recovery {
+  display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px;
+  padding-top: ${t.space["2xs"]}px;
+}
+.de-run-fix {
+  display: inline-flex; align-items: center; justify-content: center; gap: ${t.space["2xs"]}px;
+  min-height: ${TARGET}px;
+  padding: 0 ${t.space.sm}px;
+  border: none; border-radius: ${t.radius.sm};
+  background: ${t.color.field};
+  color: ${t.color.text};
+  font-family: inherit; font-size: ${t.type.body}; font-weight: ${t.type.weightValue};
+  line-height: ${t.type.leadingRow};
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease};
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-run-fix:not([disabled]):not(.de-run-fix--primary):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
+}
+.de-run-fix--primary { ${accentFillText} }
+@media (hover: hover) and (pointer: fine) {
+  .de-run-fix--primary:not([disabled]):hover { ${accentFillTextHover} }
+}
+.de-run-fix:active:not([disabled]) { transform: scale(0.98); }
+.de-run-fix:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
+.de-run-fix[disabled] { background: ${t.color.field}; color: ${t.color.textDisabled}; cursor: default; }
 .de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
-.de-run-session { display: flex; align-items: center; }
+/* Grouped container for all notes and edits carried into this chat session. */
+.de-run-sent {
+  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
+  margin-top: ${t.space.xs}px;
+}
+.de-run-sent-head {
+  color: ${t.color.textDim};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingRow};
+}
+.de-run-sent-list {
+  display: flex; flex-direction: column; gap: 0;
+  border-radius: ${t.radius.md};
+  background: ${t.color.field};
+  overflow: hidden;
+}
+.de-run-sent-list .de-ann-item {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: ${t.space.xs}px ${t.space.sm}px;
+}
+.de-run-sent-list .de-ann-item + .de-ann-item,
+.de-run-sent-list .de-run-sent-row + .de-run-sent-row {
+  border-top: 1px solid ${t.color.border};
+}
+.de-run-sent-list .de-ann-item.de-ann-item--hover {
+  background: ${t.color.fieldHover};
+}
+.de-run-sent-row {
+  display: flex; align-items: baseline; gap: ${t.space.xs}px;
+  min-height: ${TARGET}px;
+  padding: ${t.space["2xs"]}px ${t.space.sm}px;
+  border-radius: 0;
+  background: transparent;
+  color: ${t.color.textMuted};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingBody};
+}
+.de-run-sent-row-text {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.de-run-session { display: flex; align-items: center; padding-top: ${t.space["2xs"]}px; }
 .de-run-session-link {
   display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px;
   min-height: ${TARGET}px; max-width: 100%;
   border-radius: ${t.radius.xs};
   color: ${t.color.accentText};
+  font-weight: ${t.type.weightValue};
   text-decoration: none;
 }
 .de-run-session-link svg { flex: none; }
@@ -1191,7 +1297,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * The agent's closing question (decision set D8): full ink like a permission
  * question and whole (the server caps it at 300 characters), because it is
  * what the designer must read before answering; then one answer field in the
- * card's field well and Send beside it.
+ * field well and Send beside it.
  */
 .de-run-reply { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
 .de-run-question { color: ${t.color.text}; overflow-wrap: anywhere; }
@@ -1200,15 +1306,15 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run-reply-field input { padding: 0 ${t.space.sm}px; }
 .de-run-send { flex: none; }
 /*
- * The log: an inset tonal block inside the card (no card in a card), at the
- * nest's inner corner, scrolling past about ten rows.
+ * The log: an inset tonal block inside the run session, scrolling past about
+ * ten rows.
  */
 .de-run-log {
   display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
   max-height: 240px; overflow: auto;
   margin-top: ${t.space["2xs"]}px;
   padding: ${t.space["2xs"]}px ${t.space.sm}px;
-  border-radius: ${RUN.radius};
+  border-radius: ${t.radius.md};
   background: ${t.color.field};
 }
 .de-run-steps { display: flex; flex-direction: column; }
@@ -1333,6 +1439,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 /* A hidden editor only slides the inspector away, so the face stays mounted:
    its blink stops there, as the launcher's breath does while it is parked. */
 html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
+html.dezzi-chrome-hidden .de-ann-empty-face :is(.de-av-hover,.de-av-fur) { animation: none; }
 
 /*
  * What you do with the WHOLE session, under everything it acts on.
@@ -1943,7 +2050,8 @@ html.dezzi-chrome-hidden .de-ann-empty-face .de-av-blink { animation: none; }
      strip became a row and a \`selectField\`. Nothing wears that class now, and a
      reduced-motion exemption for a control that does not exist is one more
      selector every reader of this block has to rule out. */
-  .de-ann-toggle:active { transform: none; }
+  .de-ann-toggle:active,
+  .de-run-fix:active { transform: none; }
   /*
    * Nothing here for the row actions or the setting tip: the actions' fade is
    * clamped by the blanket rule, and the tip is \`css/tooltip.ts\`'s card, which

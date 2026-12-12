@@ -64,8 +64,7 @@ const el = {
   waitingNote: $("waiting-note"), waitingBack: $("waiting-back"), waitingStop: $("waiting-stop"),
   current: $("current"), currentName: $("current-name"), editors: $("editors"),
   currentChange: $("current-change"),
-  chooseHead: $("choose-head"), chooseTitle: $("choose-title"), stopped: $("stopped"),
-  harnessStatus: $("harness-status"), harnessStatusText: $("harness-status-text"),
+  chooseTitle: $("choose-title"), stopped: $("stopped"),
   archiveConfirm: $("archive-confirm"), archiveConfirmTitle: $("archive-confirm-title"),
   archiveConfirmDesc: $("archive-confirm-desc"), archiveConfirmCancel: $("archive-confirm-cancel"),
   archiveConfirmDezzi: $("archive-confirm-dezzi"), archiveConfirmRun: $("archive-confirm-run"),
@@ -75,9 +74,6 @@ const el = {
   cmdStart: $("cmd-start"), cmdArchive: $("cmd-archive"), cmdRename: $("cmd-rename"),
   commandsStatus: $("commands-status"), commandsError: $("commands-error"),
   commandsCancel: $("commands-cancel"), commandsSave: $("commands-save"),
-  recentSection: $("recent-section"), recent: $("recent"), recentAll: $("recent-all"),
-  archivedSection: $("archived-section"), archivedToggle: $("archived-toggle"),
-  archivedCount: $("archived-count"), archived: $("archived"),
   agentsSection: $("agents-section"), agentsToggle: $("agents-toggle"), agentsCount: $("agents-count"),
   agentsBody: $("agents-body"), agents: $("agents"), agentsError: $("agents-error"), agentsNotes: $("agents-notes"),
   agentsStatus: $("agents-status"),
@@ -96,13 +92,17 @@ const FOLDER_HELP = el.folderHelp.textContent
 // running compiles nothing, so that wait says none of it.
 const WAITING_NOTE = el.waitingNote.textContent
 
-let apps = []      // written only by setApps
-// Prototypes edited before that are not running now, newest first, and the
-// archived ones (runtime/prototypes.mjs). Written only by setLists.
+let allApps = []       // every running app returned by /api/apps
+// Prototypes edited before that are not running now, newest first (runtime/prototypes.mjs).
 let recent = []
-let archived = []
-// Every recent row, past the first few. Not kept: a reload starts short again.
-let recentAll = false
+// What is currently drawn inside #apps: running apps not already open in tabs, then recent apps.
+let renderedRows = []
+let scannedApps = false
+let bootDone = false
+// Open editor tabs reported by the Mac desk (dezzi-desk:tabs), across all windows.
+let deskOpenKnown = false
+let deskOpenEditors = new Set()
+let deskOpenApps = new Set()
 // The row the person (or boot) chose, by prototype key. Two rows can share a
 // port (a stopped prototype and another folder's), so the port alone cannot say.
 let chosenKey = null
@@ -165,7 +165,6 @@ function setFace(next) {
   clearTimeout(currentTimer)
   face = next
   main.dataset.face = next
-  el.chooseHead.hidden = next !== "chooser"
   el.chooseTitle.hidden = next !== "chooser"
   el.form.hidden = next !== "chooser"
   if (next !== "chooser") {
@@ -311,7 +310,43 @@ function portOf(value) {
 
 const matchedApp = () => {
   const port = portOf(el.url.value.trim())
-  return port === null ? null : apps.find((app) => app.port === port) ?? null
+  return port === null ? null : allApps.find((app) => app.port === port) ?? null
+}
+
+function normalizeOrigin(url) {
+  if (typeof url !== "string" || !url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.hostname === "127.0.0.1") parsed.hostname = "localhost"
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/*
+ * Running apps already open in a desk tab (or already being edited outside
+ * the desk) are omitted from the list so the chooser does not duplicate open
+ * tabs. Closed-tab warm editors in the Mac app stay in the list so they remain
+ * one click away.
+ */
+function isOpenElsewhere(app) {
+  if (deskOpenKnown) {
+    const editorOrigin = app.editor && app.editor.url ? normalizeOrigin(app.editor.url) : null
+    if (editorOrigin && deskOpenEditors.has(editorOrigin)) return true
+    if (app.key && deskOpenApps.has(app.key)) return true
+    return false
+  }
+  return Boolean(app.editor)
+}
+
+const visibleApps = () => allApps.filter((app) => !isOpenElsewhere(app))
+
+function idleAppsNote() {
+  if (visibleApps().length > 0 || recent.length > 0) return ""
+  if (!scannedApps) return "Could not check what is running."
+  if (allApps.length > 0) return IN_DESK ? "All running apps are open in tabs." : "All running apps are already open."
+  return "No dev server is running."
 }
 
 /*
@@ -453,32 +488,30 @@ function hintFor(app) {
 function checkedItem() {
   const port = portOf(el.url.value.trim())
   if (port === null) return null
-  const items = [...el.apps.children, ...el.recent.children]
+  const items = [...el.apps.children]
   if (chosenKey !== null) {
     const chosen = items.find((item) => item.dataset.key === chosenKey && Number(item.dataset.port) === port)
     if (chosen) return chosen
   }
-  return [...el.apps.children].find((item) => Number(item.dataset.port) === port) ?? null
+  return items.find((item) => item.dataset.kind === "running" && Number(item.dataset.port) === port) ?? null
 }
 
 function render() {
   const app = matchedApp()
   const checkedOne = checkedItem()
-  for (const list of [el.apps, el.recent]) {
-    const rows = [...list.children]
-    for (const item of rows) {
-      const row = item.querySelector(".app")
-      const checked = item === checkedOne
-      row.setAttribute("aria-checked", String(checked))
-      // Roving tabindex: the group is ONE tab stop, not one per detected app, and
-      // the stop is on the chosen row so Tab lands where the eye already is.
-      row.tabIndex = checked ? 0 : -1
-    }
-    // Nothing checked yet — the first row still has to be reachable, or the group
-    // is a set of controls Tab cannot get into at all.
-    if (rows.length && !list.querySelector('[aria-checked="true"]')) {
-      rows[0].querySelector(".app").tabIndex = 0
-    }
+  const rows = [...el.apps.children]
+  for (const item of rows) {
+    const row = item.querySelector(".app")
+    const checked = item === checkedOne
+    row.setAttribute("aria-checked", String(checked))
+    // Roving tabindex: the group is ONE tab stop, not one per detected app, and
+    // the stop is on the chosen row so Tab lands where the eye already is.
+    row.tabIndex = checked ? 0 : -1
+  }
+  // Nothing checked yet — the first row still has to be reachable, or the group
+  // is a set of controls Tab cannot get into at all.
+  if (rows.length && !el.apps.querySelector('[aria-checked="true"]')) {
+    rows[0].querySelector(".app").tabIndex = 0
   }
   // The field is never written from here — it is the one control the user types
   // into, and render() runs on every keystroke.
@@ -556,7 +589,7 @@ const nextLookup = () => ++lookup
 
 /** The folder a lookup found, unless a later lookup or a keystroke has taken over. */
 function adoptProject(token, project) {
-  if (token !== lookup) return false
+  if (!project || token !== lookup) return false
   root = { path: project.path, info: project }
   // Only when it differs, so confirming what was pasted does not move the caret.
   if (el.path.value !== project.path) el.path.value = project.path
@@ -573,67 +606,28 @@ function adoptProject(token, project) {
 }
 
 /*
- * The one writer of the list of running apps: the rows, and whether the
- * screen offers the lists as the first of two ways in (\`.has-apps\`).
+ * The one writer of the unified app list: running apps not already open in
+ * tabs, followed by stopped recent apps in the same scrollable container.
  */
+function drawApps() {
+  const live = visibleApps()
+  renderedRows = [
+    ...live.map((app) => ({ app, kind: "running" })),
+    ...recent.map((app) => ({ app, kind: "recent" })),
+  ]
+  el.apps.replaceChildren(...renderedRows.map(({ app, kind }) => appRow(app, kind)))
+  el.form.classList.toggle("has-apps", renderedRows.length > 0)
+}
+
 function setApps(list) {
-  apps = list
-  el.apps.replaceChildren(...apps.map((app) => appRow(app, "running")))
-  el.form.classList.toggle("has-apps", apps.length > 0 || recent.length > 0)
+  allApps = list
+  drawApps()
 }
 
-/** How many recent rows show before Show all. */
-const RECENT_SHOWN = 6
-
-/*
- * The one writer of Recent and Archived. Archived opens and closes for the
- * session (\`ARCHIVED_OPEN\`), and arrives closed: it is the drawer things are
- * put away in, never the task.
- */
-function setLists(nextRecent, nextArchived) {
+function setLists(nextRecent) {
   recent = nextRecent
-  archived = nextArchived
-  const shown = recentAll ? recent : recent.slice(0, RECENT_SHOWN)
-  el.recent.replaceChildren(...shown.map((app) => appRow(app, "recent")))
-  el.recentSection.hidden = recent.length === 0
-  el.recentAll.hidden = shown.length === recent.length
-  el.recentAll.setAttribute("aria-label", "Show all " + recent.length + " recent apps")
-  el.archivedSection.hidden = archived.length === 0
-  el.archivedCount.textContent = String(archived.length)
-  el.archived.replaceChildren(...archived.map(archivedRow))
-  showArchived(archived.length > 0 && archivedOpen())
-  el.form.classList.toggle("has-apps", apps.length > 0 || recent.length > 0)
+  drawApps()
 }
-
-const ARCHIVED_OPEN = "dezzi.start.archived-open"
-function archivedOpen() {
-  try {
-    return sessionStorage.getItem(ARCHIVED_OPEN) === "1"
-  } catch {
-    return false
-  }
-}
-function showArchived(open) {
-  el.archived.hidden = !open
-  el.archivedToggle.setAttribute("aria-expanded", String(open))
-}
-el.archivedToggle.addEventListener("click", () => {
-  const open = el.archived.hidden
-  try {
-    sessionStorage.setItem(ARCHIVED_OPEN, open ? "1" : "0")
-  } catch {
-    /* a closed drawer next time is all this costs */
-  }
-  showArchived(open)
-})
-el.recentAll.addEventListener("click", () => {
-  recentAll = true
-  // The first row Show all revealed takes focus, since the control is gone.
-  setLists(recent, archived)
-  render()
-  const next = el.recent.children[RECENT_SHOWN]
-  if (next) next.querySelector(".app").focus()
-})
 
 /*
  * AGENTS: the local CLI agents Dezzi may start for Send to agent
@@ -660,7 +654,7 @@ el.recentAll.addEventListener("click", () => {
  * agent in another state or not at all, and, for lost contact, when a read
  * answers again.
  */
-const AGENT_WORDS = { connected: "Connected", off: "Not connected" }
+const AGENT_WORDS = { connected: "Connected", off: "" }
 const AGENT_ACTIONS = { connected: "Disconnect", off: "Connect" }
 const AGENTS_OPEN = "dezzi.start.agents-open"
 // Every agent the server listed, in its order; written by setAgents and by a press's answer.
@@ -713,23 +707,6 @@ el.agentsToggle.addEventListener("click", () => {
 const connectedAgents = () => agents.filter((agent) => agent.state === "connected")
 const primaryHarness = () => connectedAgents()[0] ?? null
 
-/** Updates the header harness indicator and any open Harness commands sheet. */
-function paintHarnessStatus() {
-  const connected = connectedAgents()
-  const primary = connected[0] ?? null
-  el.harnessStatus.hidden = face !== "chooser" || agents.length === 0
-  if (primary) {
-    el.harnessStatus.dataset.state = "connected"
-    el.harnessStatusText.textContent = connected.length > 1 ? primary.name + " +" + (connected.length - 1) : primary.name
-    el.harnessStatus.setAttribute("aria-label", "Local AI harness: " + connected.map((a) => a.name).join(", ") + " connected. Manage agents.")
-  } else {
-    el.harnessStatus.dataset.state = "off"
-    el.harnessStatusText.textContent = "Connect harness"
-    el.harnessStatus.setAttribute("aria-label", "No local AI harness connected. Open Agents to connect.")
-  }
-  if (commandsTarget) paintCommandsHarness()
-}
-
 function openAgentsSection() {
   if (el.agentsSection.hidden) return
   try {
@@ -742,17 +719,15 @@ function openAgentsSection() {
   ;(firstAction || el.agentsToggle).focus()
 }
 
-el.harnessStatus.addEventListener("click", openAgentsSection)
-
-/** The section's own parts besides the rows: shown or not, the count, the notes. */
+/** The section's own parts besides the rows: shown or not, the count, and only actionable notes. */
 function paintAgentsSection() {
   el.agentsSection.hidden = face !== "chooser" || agents.length === 0
   el.agents.hidden = el.agents.children.length === 0
   const connected = connectedAgents().length
   el.agentsCount.textContent = connected + " connected"
-  paintHarnessStatus()
-  // An agent whose adapter is missing says how to install it, as text that
-  // can be selected and copied: the command is the whole answer.
+  if (commandsTarget) paintCommandsHarness()
+  // Only show install commands for CLIs installed on this Mac that need an adapter,
+  // or one short empty line when no local agents are installed at all.
   const notes = agents.filter((agent) => agent.state === "adapter" && agent.needs && agent.needs.package).map((agent) => {
     const note = document.createElement("p")
     note.className = "note agent-note"
@@ -761,13 +736,11 @@ function paintAgentsSection() {
     note.append(agent.name + " needs its adapter: ", command)
     return note
   })
-  // The agents not on this Mac, together in one line.
-  const missing = agents.filter((agent) => agent.state === "missing").map((agent) => agent.name)
-  if (missing.length) {
-    const line = document.createElement("p")
-    line.className = "note"
-    line.textContent = "Not installed on this Mac: " + missing.join(", ") + "."
-    notes.push(line)
+  if (el.agents.children.length === 0 && notes.length === 0) {
+    const empty = document.createElement("p")
+    empty.className = "note"
+    empty.textContent = "No local agents installed."
+    notes.push(empty)
   }
   el.agentsNotes.replaceChildren(...notes)
   el.agentsNotes.hidden = notes.length === 0
@@ -799,11 +772,13 @@ function paintAgentRow(item, agent) {
   item.querySelector(".agent-name").textContent = agent.name
   const word = item.querySelector(".agent-state")
   word.textContent = checking ? "Checking…" : AGENT_WORDS[agent.state]
+  word.dataset.state = checking ? "checking" : agent.state
   // The version is a quiet fact, there for whoever hovers the word.
-  if (agent.version && !checking) word.title = agent.name + " " + agent.version
+  if (agent.version && !checking && word.textContent) word.title = agent.name + " " + agent.version
   else word.removeAttribute("title")
   const button = item.querySelector("button")
   button.textContent = AGENT_ACTIONS[agent.state]
+  button.dataset.action = agent.state === "connected" ? "disconnect" : "connect"
   button.setAttribute("aria-label", AGENT_ACTIONS[agent.state] + " " + agent.name)
   if (agentBusy.has(agent.id)) button.setAttribute("aria-disabled", "true")
   else button.removeAttribute("aria-disabled")
@@ -936,22 +911,18 @@ function appRow(app, kind) {
   name.textContent = appName(app)
   name.title = appName(app)
   row.append(name)
-  if (app.editor) {
-    const open = document.createElement("span")
-    open.className = "app-open"
-    open.textContent = "Editing"
-    row.append(open)
-  } else if (kind === "recent" && (app.starting || startingKeys.has(app.key))) {
-    const busyWord = document.createElement("span")
-    busyWord.className = "app-busy"
-    busyWord.textContent = "Starting…"
-    row.append(busyWord)
-  }
   if (kind === "recent") {
-    const idle = document.createElement("span")
-    idle.className = "sr-only"
-    idle.textContent = ", not running"
-    row.append(idle)
+    if (app.starting || startingKeys.has(app.key)) {
+      const busyWord = document.createElement("span")
+      busyWord.className = "app-busy"
+      busyWord.textContent = "Starting…"
+      row.append(busyWord)
+    } else {
+      const idle = document.createElement("span")
+      idle.className = "app-idle"
+      idle.textContent = "Stopped"
+      row.append(idle)
+    }
   }
   const port = document.createElement("span")
   port.className = "app-port"
@@ -1150,53 +1121,11 @@ document.addEventListener("pointerdown", (event) => {
   if (!menuFor || el.menu.contains(event.target) || menuFor.contains(event.target)) return
   closeMenu(false)
 })
-for (const list of [el.apps, el.recent]) list.addEventListener("scroll", () => closeMenu(false))
+el.apps.addEventListener("scroll", () => closeMenu(false))
 // A resize moves the card under the menu, so the menu follows its button.
 window.addEventListener("resize", () => {
   if (menuFor) placeMenu(menuFor)
 })
-
-/*
- * An archived app's row: its name, its port, and Restore. Not a radio: an
- * archived app is put away, and choosing it is restoring it first.
- */
-function archivedRow(app) {
-  const item = document.createElement("li")
-  item.className = "archived-item"
-  item.dataset.key = app.key
-  const name = document.createElement("span")
-  name.className = "app-name"
-  name.textContent = appName(app)
-  name.title = appName(app)
-  item.append(name)
-  /*
-   * One quiet word before the port, where the row says what is true of it
-   * now. No line under the name: list rows carry none. Still running: the
-   * archive could not stop an editor or dev server something else keeps up
-   * (a terminal, a task, another Dezzi); the port beside it says where,
-   * so the word names no cause it cannot know.
-   */
-  const state = app.missing ? "Folder missing" : app.running ? "Still running" : null
-  if (state) {
-    const word = document.createElement("span")
-    word.className = "app-idle"
-    word.textContent = state
-    item.append(word)
-  }
-  const port = document.createElement("span")
-  port.className = "app-port"
-  port.textContent = ":" + app.port
-  // In the trailing slot every row reserves (a running row's More sits
-  // there), so this row's port lines up with the ports above it.
-  const restore = document.createElement("button")
-  restore.type = "button"
-  restore.className = "row-restore"
-  restore.textContent = "Restore"
-  restore.setAttribute("aria-label", "Restore " + appName(app))
-  restore.addEventListener("click", () => restoreApp(app, null, restore))
-  item.append(port, restore)
-  return item
-}
 
 /** POSTs JSON to this screen: the answer, or \`{ error }\` with the sentence to show. */
 async function post(path, body) {
@@ -1213,10 +1142,9 @@ async function post(path, body) {
   return data || {}
 }
 
-/** Every row on the two lists, in reading order: \`[{ app, kind, item }]\`. */
+/** Every row in the unified list, in reading order: \`[{ app, kind, item }]\`. */
 function listedRows() {
-  const pair = (node, kind, list) => [...node.children].map((item, index) => ({ app: list[index], kind, item }))
-  return [...pair(el.apps, "running", apps), ...pair(el.recent, "recent", recent)]
+  return [...el.apps.children].map((item, index) => ({ ...renderedRows[index], item }))
 }
 
 /** Polls a start-screen chore job until done or failed. */
@@ -1250,12 +1178,12 @@ async function pollActionJob(jobId, { onTick, onDone, onError } = {}) {
 async function startServerApp(app) {
   if (!app || !app.key || startingKeys.has(app.key)) return
   startingKeys.add(app.key)
-  setLists(recent, archived)
+  setLists(recent)
   render()
   const data = await post("/api/prototypes/action", { key: app.key, action: "startServer" })
   if (data.error) {
     startingKeys.delete(app.key)
-    setLists(recent, archived)
+    setLists(recent)
     render()
     openCommandsPanel(app, data.error)
     return
@@ -1280,7 +1208,7 @@ async function startServerApp(app) {
       },
       onError: async (message) => {
         startingKeys.delete(app.key)
-        setLists(recent, archived)
+        setLists(recent)
         render()
         showToast(message, {
           label: "Commands",
@@ -1528,20 +1456,17 @@ async function archiveApp(app, { mode = "dezzi" } = {}) {
     showToast(data.error)
     return
   }
-  const sameList = (row) => row && row.kind === rows[at].kind
-  const next = sameList(rows[at + 1]) ? rows[at + 1] : sameList(rows[at - 1]) ? rows[at - 1] : rows.find((row, index) => index !== at) ?? null
-  setApps(apps.filter((other) => other.key !== app.key))
-  setLists(
-    recent.filter((other) => other.key !== app.key),
-    [{ ...app, editor: null, archivedAt: Date.now() }, ...archived.filter((other) => other.key !== app.key)]
-  )
-  if (!apps.length) show(el.appsNote, "No dev server is running.")
+  const next = rows[at + 1] ?? rows[at - 1] ?? null
+  allApps = allApps.filter((other) => other.key !== app.key)
+  recent = recent.filter((other) => other.key !== app.key)
+  drawApps()
+  if (!renderedRows.length) show(el.appsNote, idleAppsNote())
   if (wasChosen) {
     if (next) chooseApp(next.app)
     else forgetChoice()
   }
   render()
-  const landing = next && [...listedRows()].find((row) => row.app === next.app)
+  const landing = next && listedRows().find((row) => row.app === next.app)
   if (landing) landing.item.querySelector(".app-more").focus()
   else el.url.focus()
   const name = data.name || appName(app)
@@ -1657,32 +1582,64 @@ function forgetChoice() {
   rootFor = null
   el.url.value = ""
   el.path.value = ""
-  show(el.appsNote, apps.length ? "" : "No dev server is running.")
+  show(el.appsNote, idleAppsNote())
 }
 
 /*
- * RESTORE, from Archived or from an Undo. \`reopen\` starts the editor an
- * archive stopped. The lists are asked for again afterwards, because only the
- * server knows whether the app is running now.
+ * RESTORE, from an Undo toast. \`reopen\` starts the editor an archive stopped.
+ * The lists are asked for again afterwards, because only the server knows
+ * whether the app is running now.
  */
-async function restoreApp(app, reopen, button) {
-  if (button) button.disabled = true
+async function restoreApp(app, reopen) {
   const data = await post("/api/prototypes/restore", reopen ? { key: app.key, reopen } : { key: app.key })
   if (data.error) {
-    if (button) button.disabled = false
     showToast(data.error)
     return
   }
-  const focusedHere = button && button === document.activeElement
-  const after = button ? button.closest("li").nextElementSibling ?? button.closest("li").previousElementSibling : null
-  setLists(recent, archived.filter((other) => other.key !== app.key))
   showToast("Restored " + (data.name || appName(app)) + ".")
-  if (focusedHere) (after ? after.querySelector("button") : el.archivedToggle.hidden ? el.url : el.archivedToggle).focus()
   await refreshLists()
 }
 
 /**
- * The three lists again, from the server, keeping the choice. \`busy\` says,
+ * Updates the unified list after the Mac desk reports its open editor tabs
+ * (\`dezzi-desk:tabs\`), preserving focus and moving selection off a row that
+ * just became an open tab.
+ */
+async function applyDeskTabs() {
+  const focused = document.activeElement
+  const keep = focused && focused.closest ? focused.closest(".app-item") : null
+  const keepKey = keep ? keep.dataset.key : null
+  const keepMore = Boolean(focused && focused.classList && focused.classList.contains("app-more"))
+  const wasListed = chosenKey !== null && renderedRows.some((row) => row.app.key === chosenKey)
+  drawApps()
+  const stillListed = chosenKey !== null && renderedRows.some((row) => row.app.key === chosenKey)
+  const live = visibleApps()
+  if (wasListed && !stillListed) {
+    if (live.length) await chooseApp(live[0])
+    else forgetChoice()
+  } else if (bootDone && el.url.value.trim() === "" && live.length > 0) {
+    const first = live[0]
+    const kept = await chooseApp(first)
+    if (kept && live.length > 1) show(el.appsNote, "Picked " + appLabel(first) + " for you.")
+  } else {
+    if (!renderedRows.length) show(el.appsNote, idleAppsNote())
+    else if (
+      el.appsNote.textContent === "No dev server is running." ||
+      el.appsNote.textContent === "All running apps are open in tabs." ||
+      el.appsNote.textContent === "All running apps are already open."
+    ) {
+      show(el.appsNote, "")
+    }
+    render()
+  }
+  if (keepKey !== null) {
+    const again = listedRows().find((row) => row.item.dataset.key === keepKey)
+    if (again) again.item.querySelector(keepMore ? ".app-more" : ".app").focus()
+  }
+}
+
+/**
+ * The list again, from the server, keeping the choice. \`busy\` says,
  * when the answer lands, that the person is in the middle of something the
  * new rows would take away; the answer is then dropped.
  */
@@ -1693,13 +1650,24 @@ async function refreshLists(busy = () => false) {
   const keep = focused && focused.closest ? focused.closest(".app-item") : null
   const keepKey = keep ? keep.dataset.key : null
   const keepMore = Boolean(focused && focused.classList && focused.classList.contains("app-more"))
-  setApps(data.apps || [])
-  setLists(data.recent || [], data.archived || [])
-  if (apps.length) show(el.appsNote, el.appsNote.textContent === "No dev server is running." ? "" : el.appsNote.textContent)
-  else show(el.appsNote, "No dev server is running.")
+  scannedApps = true
+  allApps = data.apps || []
+  recent = data.recent || []
+  drawApps()
+  if (renderedRows.length) {
+    if (
+      el.appsNote.textContent === "No dev server is running." ||
+      el.appsNote.textContent === "All running apps are open in tabs." ||
+      el.appsNote.textContent === "All running apps are already open."
+    ) {
+      show(el.appsNote, "")
+    }
+  } else {
+    show(el.appsNote, idleAppsNote())
+  }
   render()
   if (keepKey !== null) {
-    const again = [...listedRows()].find((row) => row.item.dataset.key === keepKey)
+    const again = listedRows().find((row) => row.item.dataset.key === keepKey)
     if (again) again.item.querySelector(keepMore ? ".app-more" : ".app").focus()
   }
   return true
@@ -1732,12 +1700,17 @@ async function refreshSoon(force) {
 }
 window.addEventListener("message", (event) => {
   const data = event.data
-  if (!data || (data.type !== "dezzi-desk:apps" && data.type !== "dezzi-desk:toast")) return
+  if (!data || (data.type !== "dezzi-desk:apps" && data.type !== "dezzi-desk:toast" && data.type !== "dezzi-desk:tabs")) return
   if (!IN_DESK || event.origin !== deskOrigin()) return
   // The desk showed a toast of its own, or answers for the one it shows: one
   // of the two stays (deskToast).
   if (data.type === "dezzi-desk:toast") deskToast(data)
-  else refreshSoon(data.force !== false)
+  else if (data.type === "dezzi-desk:tabs") {
+    deskOpenKnown = true
+    deskOpenEditors = new Set(Array.isArray(data.editors) ? data.editors.map(normalizeOrigin).filter(Boolean) : [])
+    deskOpenApps = new Set(Array.isArray(data.apps) ? data.apps.filter((k) => typeof k === "string") : [])
+    if (!listBusy()) applyDeskTabs()
+  } else refreshSoon(data.force !== false)
 })
 
 /*
@@ -1769,6 +1742,41 @@ window.addEventListener("message", (event) => {
   if (!IN_DESK || event.origin !== deskOrigin() || !accentOf(data.accent)) return
   applyAccent(data.accent)
 })
+
+let themeSwitchTimer = 0
+function applyTheme(next) {
+  if (next !== "light" && next !== "dark") return
+  const root = document.documentElement
+  const current =
+    root.getAttribute("data-de-theme") ||
+    (typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+  const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  if (current !== next && !reduced) {
+    root.setAttribute("data-de-theme-switching", "")
+    clearTimeout(themeSwitchTimer)
+    themeSwitchTimer = setTimeout(() => {
+      themeSwitchTimer = 0
+      root.removeAttribute("data-de-theme-switching")
+    }, 300)
+  }
+  root.setAttribute("data-de-theme", next)
+}
+
+window.addEventListener("message", (event) => {
+  const data = event.data
+  if (!data || data.type !== "dezzi-desk:theme") return
+  if (!IN_DESK || event.origin !== deskOrigin()) return
+  if (data.theme === "light" || data.theme === "dark") applyTheme(data.theme)
+})
+
+const scrollTimers = new WeakMap()
+document.addEventListener("scroll", (event) => {
+  const target = event.target === document ? document.documentElement : event.target
+  if (!(target instanceof Element)) return
+  target.setAttribute("data-scrolling", "")
+  clearTimeout(scrollTimers.get(target))
+  scrollTimers.set(target, setTimeout(() => target.removeAttribute("data-scrolling"), 700))
+}, { capture: true, passive: true })
 
 window.addEventListener("focus", () => refreshSoon(false))
 document.addEventListener("visibilitychange", () => {
@@ -1977,7 +1985,6 @@ function arrowKeys(list) {
   })
 }
 arrowKeys(el.apps)
-arrowKeys(el.recent)
 
 /*
  * The row says nothing about where its source is, so whatever folder is in the
@@ -2023,13 +2030,13 @@ async function chooseApp(app) {
   // A path in the field is the page the user asked for, and it is theirs to
   // keep as long as it is a page of the app being clicked. Row to row it is a
   // page of the app they just left, so it goes with the origin.
-  const same = apps.includes(app)
+  const same = allApps.includes(app)
     ? matchedApp() === app
     : chosenKey === app.key && portOf(el.url.value.trim()) === app.port
   if (!same) el.url.value = app.url
   chosenKey = app.key ?? null
   // A recent row is not running, whatever an earlier typed address found.
-  if (!apps.includes(app)) upFor = null
+  if (!allApps.includes(app)) upFor = null
   if (app.projectRoot) {
     const token = nextLookup()
     if (root && root.path !== app.projectRoot) {
@@ -2049,7 +2056,7 @@ async function chooseApp(app) {
       // A plain HTML recent row has no dev script to run: if a shared static
       // server already answers on its port, Start can attach directly instead
       // of blocking on "No dev script".
-      if (!apps.includes(app) && data.project.hostFramework === "html" && !devScript) {
+      if (!allApps.includes(app) && data.project.hostFramework === "html" && !devScript) {
         const probe = await fetch("/api/app-folder?url=" + encodeURIComponent(app.url))
           .then((response) => (response.ok ? response.json() : null))
           .catch(() => null)
@@ -2307,8 +2314,8 @@ async function stopEditor(id, button) {
   button.disabled = true
   show(el.stopped, "")
   show(el.stopped, await askStop(id))
-  // The list's markers are about editors, so the stopped one loses its own.
-  setApps(apps.map((app) => (app.editor && app.editor.id === id ? { ...app, editor: null } : app)))
+  // The stopped editor is no longer open, so its app re-enters the list.
+  setApps(allApps.map((app) => (app.editor && app.editor.id === id ? { ...app, editor: null } : app)))
   render()
   const status = await readStatus()
   if (editorsOf(status).length) {
@@ -2636,57 +2643,21 @@ async function boot() {
    * it sends the user to start an app that may already be up, on a port that is
    * already taken.
    */
-  const scanned = data !== null
-  setApps((data && data.apps) || [])
-  setLists((data && data.recent) || [], (data && data.archived) || [])
+  scannedApps = data !== null
+  allApps = (data && data.apps) || []
+  recent = (data && data.recent) || []
+  drawApps()
+  bootDone = true
+  show(el.appsNote, idleAppsNote())
   /*
-   * THE SECOND WAY IN IS ONLY AN ALTERNATIVE WHEN THERE IS A FIRST.
-   *
-   * This class is what makes the screen's structure say the thing its prose
-   * used to: with dev servers up there are two ways to answer — pick a row, or
-   * describe an app yourself — and the heading over the list and the "or" rule
-   * above the fields are both on. With nothing running there is one way, so
-   * both of those disappear and the fields are simply what the card is.
-   *
-   * It starts off, which is the state the first paint is in: the list is empty
-   * and the note says the scan is still running. Turning it on when rows
-   * actually arrive (\`setApps\`) is the same moment the rows appear, so nothing
-   * moves twice.
+   * Auto-pick the first visible running app on boot (never a stopped recent
+   * row, since picking a stopped row arms starting a dev server).
    */
-  show(
-    el.appsNote,
-    apps.length
-      ? ""
-      : scanned
-        ? "No dev server is running."
-        : "Could not check what is running."
-  )
-  /*
-   * A choice made FOR the user is said out loud.
-   *
-   * Auto-selecting the first app writes two fields and arms the button, and the
-   * only thing that used to mark it was a row tint measuring 1.44:1. Someone
-   * with three dev servers up could not see which one the big blue button was
-   * about to proxy. The row now carries a check glyph and an accent edge, and
-   * this sentence names the app the screen settled on — the address and the
-   * folder it also wrote are in the two boxes below it, so naming those here
-   * as well was the screen reading itself out.
-   */
-  if (apps.length && el.url.value.trim() === "") {
-    /*
-     * The first app with no editor yet. Several apps run at once now, so a
-     * person who reaches this list past the card is adding another one, and
-     * an app already open is a Continue away on the card. When every app is
-     * open there is nothing to add, and the first row is as good as any.
-     */
-    const first = apps.find((app) => !app.editor) ?? apps[0]
+  const live = visibleApps()
+  if (live.length && el.url.value.trim() === "") {
+    const first = live[0]
     const kept = await chooseApp(first)
-    // "Choose another row if that is not the one" used to follow this, and the
-    // rows it refers to are directly above it, each one a control that says so
-    // by being one. What is NOT visible is that the screen chose, so that is
-    // all this says — and only while its pick stands: a click that landed
-    // first is the user's choice, not the screen's.
-    if (kept && apps.length > 1) show(el.appsNote, "Picked " + appLabel(first) + " for you.")
+    if (kept && live.length > 1) show(el.appsNote, "Picked " + appLabel(first) + " for you.")
   } else render()
 }
 
@@ -2870,7 +2841,7 @@ function initSmoothCorners() {
   if (typeof CSS === "undefined" || typeof CSS.supports !== "function" || CSS.supports("corner-shape", "round")) return
   if (typeof ResizeObserver !== "function") return
   document.documentElement.classList.add("de-smooth-fallback")
-  const SELECTOR = ".card, .app, .primary, .ghost, .danger-btn, .menu, .menu-item, .toast, .app-more, .row-restore, .row-action, .harness-status, .sheet-panel, #url, .path, select, .cmd-input, .archived-item, .agent-item"
+  const SELECTOR = ".card, .app, .primary, .ghost, .danger-btn, .menu, .menu-item, .toast, .app-more, .row-action, .sheet-panel, #url, .path, select, .cmd-input, .agent-item"
   const STEPS = 8
   const squirclePath = (w, h, r) => {
     const rad = Math.min(r, w / 2, h / 2)
@@ -2955,10 +2926,11 @@ function liveAvatar(id, size, emotion, extra = "") {
  * avatar's tones are on \`<html>\` before the stylesheet applies, so nothing
  * flashes indigo. \`accent\` is the stored id; an unknown one is the default.
  */
-export function startScreenPage({ accent } = {}) {
+export function startScreenPage({ accent, theme } = {}) {
   const chosen = pageAccent(accent)
+  const chosenTheme = theme === "light" || theme === "dark" ? theme : null
   return `<!doctype html>
-<html lang="en"${chosen === DEFAULT_ACCENT ? "" : ` data-de-accent="${chosen}"`} style="${avatarToneDeclarations(accentHex(chosen))}">
+<html lang="en"${chosenTheme ? ` data-de-theme="${chosenTheme}"` : ""}${chosen === DEFAULT_ACCENT ? "" : ` data-de-accent="${chosen}"`} style="${avatarToneDeclarations(accentHex(chosen))}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2973,12 +2945,7 @@ export function startScreenPage({ accent } = {}) {
   <!--
     EACH FACE LEADS WITH ITS OWN QUESTION, NOT WITH THE PRODUCT'S NAME.
   -->
-  <div class="modal-head" id="choose-head">
-    <h1 class="title" id="choose-title">Choose an app to edit</h1>
-    <button type="button" class="harness-status" id="harness-status" data-state="off" hidden>
-      <span class="harness-dot" aria-hidden="true"></span><span id="harness-status-text"></span>
-    </button>
-  </div>
+  <h1 class="title" id="choose-title">Choose an app to edit</h1>
 
   <!--
     What is running, for a tab that arrived here rather than one that pressed
@@ -3073,33 +3040,11 @@ export function startScreenPage({ accent } = {}) {
       fills; below them it is a shortcut nobody finds until they have already
       done the work by hand.
     -->
-    <div class="lists">
-      <div class="section">
-        <h2 class="label" id="apps-label">Running apps</h2>
-        <div class="apps" id="apps" role="radiogroup" aria-labelledby="apps-label"></div>
-        <p class="note" id="apps-note" role="status">Looking for dev servers…</p>
-        <p class="error" id="apps-error" role="alert" hidden></p>
-      </div>
-      <!--
-        Apps edited before that are not running now (runtime/prototypes.mjs).
-        A row is chosen as a running one is, and Start editing then starts its
-        dev server. The first few show; Show all shows the rest.
-      -->
-      <div class="section" id="recent-section" hidden>
-        <h2 class="label" id="recent-label">Recent<span class="label-qualifier"> <span aria-hidden="true">·</span> Not running now</span></h2>
-        <div class="apps" id="recent" role="radiogroup" aria-labelledby="recent-label"></div>
-        <button type="button" class="text-button" id="recent-all" hidden>Show all</button>
-      </div>
-      <!--
-        What was put away, last and closed: a drawer, never the task. Its
-        count is on the control, so a closed drawer still says what is in it.
-      -->
-      <div class="section" id="archived-section" hidden>
-        <button type="button" class="disclosure" id="archived-toggle" aria-expanded="false" aria-controls="archived">
-          <span class="disclosure-caret" aria-hidden="true"></span>Archived apps<span class="disclosure-count" id="archived-count"></span>
-        </button>
-        <ul class="archived" id="archived" aria-label="Archived apps" hidden></ul>
-      </div>
+    <div class="section" id="apps-section">
+      <h2 class="sr-only" id="apps-label">Apps</h2>
+      <div class="apps" id="apps" role="radiogroup" aria-labelledby="apps-label"></div>
+      <p class="note" id="apps-note" role="status">Looking for dev servers…</p>
+      <p class="error" id="apps-error" role="alert" hidden></p>
     </div>
 
     <!--
@@ -3154,8 +3099,7 @@ export function startScreenPage({ accent } = {}) {
 
   <!--
     The local CLI agents Dezzi may start for Send to agent; see
-    \`refreshAgents\`. Not an app, so outside the form's lists, and closed on
-    arrival as Archived apps is. Hidden until the server answers with agents.
+    \`refreshAgents\`. Closed on arrival; hidden until the server answers with agents.
   -->
   <div class="section" id="agents-section" hidden>
     <button type="button" class="disclosure" id="agents-toggle" aria-expanded="false" aria-controls="agents-body">
@@ -3166,7 +3110,6 @@ export function startScreenPage({ accent } = {}) {
       <ul class="agents" id="agents" aria-label="Agents"></ul>
       <p class="error" id="agents-error" role="alert" hidden></p>
       <div class="agents-notes" id="agents-notes" hidden></div>
-      <p class="note" id="agents-help">Dezzi starts a connected agent when you send from the Actions tab. Choose Same chat or New chat there.</p>
     </div>
   </div>
 

@@ -18,6 +18,7 @@ const COMMANDS = {
 }
 
 export function openBrowser(url) {
+  if (process.env.DEZZI_NO_BROWSER === "1") return
   const [command, args] = (COMMANDS[process.platform] ?? ((it) => ["xdg-open", [it]]))(url)
   // Detached and fully ignored: a browser must not keep this process alive, and
   // a box with no browser at all must not take the editor down with it — the

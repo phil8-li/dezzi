@@ -227,9 +227,11 @@ async function writeHandoff(config, prompt, request) {
       policy: request.policy ?? "edits",
       session: request.session ?? "new",
       project: request.project ?? null,
+      group: request.group ?? null,
       configOptions: request.agentConfig ?? null,
       prompt,
       brief: change.brief,
+      items: Array.isArray(request.items) ? request.items : [],
     })
     if (started.status === 400) throw httpError(started.message, 400)
     if (!started.ok) return { ok: false, message: started.message, ...(typeof started.code === "string" ? { code: started.code, next: started.next ?? null } : {}) }
@@ -351,6 +353,13 @@ export function createAgent(config) {
           (typeof request.project !== "string" || (request.project !== "" && request.project !== "current" && !/^proj_[0-9a-f]{12}$/.test(request.project)))
         ) {
           throw httpError("Dezzi does not know that project.", 400)
+        }
+        if (
+          request.group !== undefined &&
+          request.group !== null &&
+          (typeof request.group !== "string" || (request.group !== "" && !/^grp_[0-9a-f]{12}$/.test(request.group)))
+        ) {
+          throw httpError("Dezzi does not know that section.", 400)
         }
         if (request.agentConfig !== undefined && request.agentConfig !== null) {
           try {

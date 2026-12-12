@@ -698,6 +698,35 @@ await check("an endpoint that is not running says the start screen's reason when
       tab.node.querySelector(".de-section-header .de-mcp-state").title,
       "Not running. Another editor may be using the port."
     )
+    const errorBox = tab.node.querySelector(".de-mcp-details .de-mcp-error")
+    assert.equal(errorBox.hidden, false, "MCP offline error box did not appear")
+    assert.equal(errorBox.getAttribute("role"), "alert")
+    assert.match(errorBox.textContent, /Not running\. Another editor may be using the port\./)
+    const actions = [...errorBox.querySelectorAll("button.de-run-fix")]
+    assert.deepEqual(actions.map((btn) => btn.textContent), ["Retry", "Copy brief"])
+
+    // Copy brief writes the outbox brief to clipboard; Retry re-checks /mcp/status and hides the error when online.
+    const written = []
+    const saved = Object.getOwnPropertyDescriptor(window.navigator, "clipboard")
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText: (text) => (written.push(text), Promise.resolve()) },
+      configurable: true,
+    })
+    try {
+      pin("Keep this note")
+      tab.update()
+      press(actions[1])
+      await settle()
+      assert.ok(written.at(-1)?.includes("Keep this note"), "Copy brief did not copy the note")
+
+      mcpStatus = AGENT_ATTACHED
+      press(actions[0])
+      await settle()
+      tab.update()
+      assert.equal(errorBox.hidden, true, "Retry did not clear the MCP offline error once online")
+    } finally {
+      Object.defineProperty(window.navigator, "clipboard", saved)
+    }
   } finally {
     mcpStatus = AGENT_ATTACHED
   }

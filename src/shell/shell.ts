@@ -14,6 +14,7 @@ import {
   focusControl,
   installChromeFocusShield,
   installFocusModality,
+  isHostAction,
   shieldChromeRoot,
   withDezziListeners,
 } from "../core/focus"
@@ -32,7 +33,7 @@ import {
 import { installCursor } from "./cursor"
 import { notifyInsets, RULERS_PREF } from "./insets"
 import { createLauncher } from "./launcher"
-import { inkWhileScrolling, mountOverlayScrollbar } from "./overlay-scrollbar"
+import { inkWhileScrolling, mountOverlayScrollbar, mountViewportScrollbar } from "./overlay-scrollbar"
 import { mountPanelResize } from "./resize"
 
 const STYLE_ID = "dezzi-shell-style"
@@ -88,7 +89,7 @@ function restoreChromeFocus(): () => void {
      * the one that actually makes the claim true. Hidden chrome and canvas
      * view stand the editor down the same way, so they declaw the same way.
      */
-    if (!ours && (event.type === "selectstart" || editorOwnsInput())) return
+    if (!ours && (event.type === "selectstart" || (editorOwnsInput() && !isHostAction()))) return
     event.stopPropagation = noop
     event.stopImmediatePropagation = noop
     event.preventDefault = noop
@@ -408,6 +409,7 @@ export function mountShell(): Shell {
   const releaseScrolling = markScrolling()
   const releaseLeftBar = mountOverlayScrollbar(leftPanel, SCROLL_IDLE_MS)
   const releaseRightBar = mountOverlayScrollbar(rightPanel, SCROLL_IDLE_MS)
+  const releaseViewportBar = mountViewportScrollbar(root, SCROLL_IDLE_MS)
 
   /**
    * Which panels exist right now. Separate from the insets below, because a
@@ -576,6 +578,7 @@ export function mountShell(): Shell {
       releaseScrolling()
       releaseLeftBar()
       releaseRightBar()
+      releaseViewportBar()
       releaseFocusModality()
       resize.destroy()
       launcher.destroy()

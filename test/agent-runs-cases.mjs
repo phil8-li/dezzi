@@ -17,6 +17,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -1853,6 +1854,499 @@ await check("workspaceRoot runs the session in the chosen project, isolates warm
     assert.deepEqual(opened.map((line) => line.params.cwd), [parent, appDir])
   } finally {
     await runs.close()
+  }
+})
+
+// ── Direct OpenCode-compatible server execution (HTTP + Unix socket) and errorCode classification ──
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8")
+      if (!raw.trim()) return resolve({})
+      try {
+        resolve(JSON.parse(raw))
+      } catch {
+        resolve({})
+      }
+    })
+  })
+}
+
+async function createMockOpenCodeServer({ socketPath = null, authFailOn = null, onTurn = null } = {}) {
+  const requests = []
+  const sessions = new Map()
+  const patches = []
+  const promptCalls = []
+  const permissionReplies = []
+  const aborts = []
+  const pendingPerms = new Map()
+  let sessionSeq = 0
+  let msgSeq = 0
+  let permSeq = 0
+
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url, "http://127.0.0.1")
+    const pathname = parsed.pathname
+    const directory = parsed.searchParams.get("directory") ?? ""
+    const body = req.method === "POST" || req.method === "PATCH" ? await readJsonBody(req) : null
+    requests.push({ method: req.method, pathname, directory, body })
+
+    const send = (status, data) => {
+      res.writeHead(status, { "content-type": "application/json" })
+      res.end(data === undefined ? "" : JSON.stringify(data))
+    }
+
+    if (authFailOn && (authFailOn === pathname || (authFailOn === "session" && pathname === "/session") || (authFailOn === "health" && pathname === "/global/health"))) {
+      return send(401, { error: "unauthorized" })
+    }
+
+    if (req.method === "GET" && pathname === "/global/health") {
+      return send(200, { healthy: true, version: "2.4.0" })
+    }
+
+    if (req.method === "GET" && pathname === "/provider") {
+      return send(200, {
+        connected: ["demo"],
+        default: { demo: "fast" },
+        all: [
+          {
+            id: "demo",
+            name: "Demo Provider",
+            models: {
+              fast: { id: "fast", name: "Fast", variants: ["low", "high"] },
+              deep: { id: "deep", name: "Deep" },
+            },
+          },
+        ],
+      })
+    }
+
+    if (req.method === "POST" && pathname === "/session") {
+      const id = `oc_sess_${++sessionSeq}`
+      sessions.set(id, { id, directory, title: body?.title ?? null, groupID: null, status: "idle", messages: [] })
+      return send(200, { id, directory })
+    }
+
+    const patchMatch = req.method === "PATCH" && /^\/session\/([^/]+)$/.exec(pathname)
+    if (patchMatch) {
+      const sid = decodeURIComponent(patchMatch[1])
+      const sess = sessions.get(sid)
+      if (!sess) return send(404, { error: "not found" })
+      sess.groupID = body?.groupID ?? sess.groupID
+      patches.push({ sessionId: sid, directory, body })
+      return send(200, { id: sid, groupID: sess.groupID })
+    }
+
+    if (req.method === "GET" && pathname === "/session/status") {
+      const out = {}
+      for (const [sid, sess] of sessions) out[sid] = { type: sess.status }
+      return send(200, out)
+    }
+
+    const msgMatch = req.method === "GET" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+    if (msgMatch) {
+      const sid = decodeURIComponent(msgMatch[1])
+      const sess = sessions.get(sid)
+      return send(200, sess ? sess.messages : [])
+    }
+
+    const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
+    if (promptMatch) {
+      const sid = decodeURIComponent(promptMatch[1])
+      const sess = sessions.get(sid)
+      if (!sess) return send(404, { error: "not found" })
+      promptCalls.push({ sessionId: sid, directory, body })
+      sess.status = "busy"
+      const turnApi = {
+        sessionId: sid,
+        session: sess,
+        body,
+        addMessage(role, parts, { completed = false, error = null } = {}) {
+          const msg = { info: { id: `msg_${++msgSeq}`, role, time: completed ? { completed: Date.now() } : {}, ...(error ? { error } : {}) }, parts }
+          sess.messages.push(msg)
+          return msg
+        },
+        askPermission({ permission = "bash", patterns = [], callID = "call_perm_1" } = {}) {
+          const id = `oc_perm_${++permSeq}`
+          let resolveReply
+          const waitReply = new Promise((resolve) => (resolveReply = resolve))
+          pendingPerms.set(id, { id, sessionID: sid, permission, patterns, tool: { callID }, resolveReply })
+          return waitReply
+        },
+      }
+      Promise.resolve().then(() => onTurn?.(turnApi))
+      res.writeHead(204)
+      res.end()
+      return
+    }
+
+    if (req.method === "GET" && pathname === "/permission") {
+      const list = [...pendingPerms.values()].map(({ id, sessionID, permission, patterns, tool }) => ({ id, sessionID, permission, patterns, tool }))
+      return send(200, list)
+    }
+
+    const permReplyMatch = req.method === "POST" && /^\/permission\/([^/]+)\/reply$/.exec(pathname)
+    if (permReplyMatch) {
+      const pid = decodeURIComponent(permReplyMatch[1])
+      const entry = pendingPerms.get(pid)
+      if (!entry) return send(404, { error: "not found" })
+      pendingPerms.delete(pid)
+      permissionReplies.push({ permissionId: pid, sessionId: entry.sessionID, body })
+      entry.resolveReply(body?.reply ?? "reject")
+      return send(200, { ok: true })
+    }
+
+    const abortMatch = req.method === "POST" && /^\/session\/([^/]+)\/abort$/.exec(pathname)
+    if (abortMatch) {
+      const sid = decodeURIComponent(abortMatch[1])
+      aborts.push(sid)
+      const sess = sessions.get(sid)
+      if (sess) {
+        sess.status = "idle"
+        sess.messages.push({ info: { id: `msg_${++msgSeq}`, role: "assistant", error: { name: "MessageAbortedError" } }, parts: [] })
+      }
+      return send(200, { ok: true })
+    }
+
+    send(404, { error: "not found" })
+  })
+
+  if (socketPath) {
+    fs.mkdirSync(path.dirname(socketPath), { recursive: true })
+    fs.rmSync(socketPath, { force: true })
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(socketPath, resolve)
+    })
+  } else {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", resolve)
+    })
+  }
+
+  return {
+    server,
+    socketPath,
+    port: socketPath ? null : server.address().port,
+    baseUrl: socketPath ? null : `http://127.0.0.1:${server.address().port}`,
+    requests,
+    sessions,
+    patches,
+    promptCalls,
+    permissionReplies,
+    aborts,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => {
+          if (socketPath) fs.rmSync(socketPath, { force: true })
+          resolve()
+        })
+      }),
+  }
+}
+
+function makeBlockedScript(name, body) {
+  const file = path.join(tmp, name)
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`)
+  fs.chmodSync(file, 0o755)
+  return file
+}
+
+await check("direct OpenCode-compatible HTTP server execution: groupID, streaming tool calls & text, permissions, Same chat, abort, and immediate sessionUrl even when CLI binary exits SIGKILL", async () => {
+  const root = repo()
+  const sigkillBin = makeBlockedScript("sigkill-bin.sh", "kill -9 $$")
+  let turnIndex = 0
+  const mock = await createMockOpenCodeServer({
+    onTurn: async ({ session, addMessage, askPermission }) => {
+      turnIndex += 1
+      if (turnIndex === 1) {
+        const msg = addMessage("assistant", [
+          { id: "r1", type: "reasoning", text: "Planning edit." },
+          { id: "t1", type: "tool", callID: "c1", tool: "edit", state: { status: "running", title: "Editing page.tsx", input: { filePath: path.join(root, "page.tsx") } } },
+          { id: "txt1", type: "text", text: "Part 1. " },
+        ])
+        const reply = await askPermission({ permission: "bash", patterns: [path.join(root, "page.tsx")], callID: "c_bash" })
+        fs.writeFileSync(path.join(root, "page.tsx"), "<h1>OpenCode</h1>\n")
+        msg.parts[1] = { id: "t1", type: "tool", callID: "c1", tool: "edit", state: { status: "completed", title: "Edited page.tsx", input: { filePath: path.join(root, "page.tsx") } } }
+        msg.parts[2] = { id: "txt1", type: "text", text: `Part 1. Approved (${reply}).` }
+        msg.info.time = { completed: Date.now() }
+        session.status = "idle"
+      } else if (turnIndex === 2) {
+        addMessage("assistant", [{ id: "txt2", type: "text", text: "Second turn in same chat." }], { completed: true })
+        session.status = "idle"
+      } else if (turnIndex === 3) {
+        addMessage("assistant", [{ id: "txt3", type: "text", text: "Fresh group session." }], { completed: true })
+        session.status = "idle"
+      } else if (turnIndex === 4) {
+        addMessage("assistant", [{ id: "txt4", type: "text", text: "Working until aborted." }])
+      }
+    },
+  })
+
+  const runs = createAgentRuns({
+    agents: [{ id: "oc", name: "OC Agent", command: sigkillBin, args: [] }],
+    resolveLocalServer: async () => ({ baseUrl: mock.baseUrl, webBaseUrl: `http://localhost:${mock.port}` }),
+    stopGraceMs: 1_500,
+    killGraceMs: 500,
+  })
+  try {
+    // probe() and probeOptions() both succeed against the local server without running the SIGKILL binary.
+    const probed = await runs.probe("oc", { cwd: root })
+    assert.equal(probed.ok, true)
+    assert.equal(probed.via, "local-server")
+    assert.equal(probed.version, "2.4.0")
+    const probedOpts = await runs.probeOptions("oc", { cwd: root })
+    assert.equal(probedOpts.ok, true)
+    assert.equal(probedOpts.configOptions[0].id, "model")
+
+    // Turn 1: POST /session + PATCH groupID + streaming tool call & text + permission reply + immediate sessionUrl.
+    const expectedUrl = `http://localhost:${mock.port}/${Buffer.from(root, "utf8").toString("base64url")}/session/oc_sess_1`
+    let urlAtPermission = null
+    const firstId = runs.start({
+      projectRoot: root,
+      agentId: "oc",
+      prompt: "Change heading",
+      groupId: "goal-alpha",
+      projectName: "Alpha Project",
+      groupName: "Design Polish",
+      sentItems: [{ id: "n1", kind: "note", text: "Update hero heading" }],
+      configOptions: { model: "demo/fast", __variant: "high" },
+    })
+    const asking = await inState(runs, firstId, "permission")
+    urlAtPermission = asking.sessionUrl
+    assert.equal(urlAtPermission, expectedUrl, "sessionUrl is available immediately before the turn finishes")
+    assert.equal(asking.permissions.length, 1)
+    assert.equal(runs.answerPermission(firstId, asking.permissions[0].requestId, "once"), true)
+
+    const first = await settled(runs, firstId)
+    assert.equal(first.state, "done", first.message)
+    assert.equal(first.errorCode, null)
+    assert.equal(first.sessionId, "oc_sess_1")
+    assert.match(first.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(first.sessionUrl, expectedUrl)
+    assert.equal(first.projectName, "Alpha Project")
+    assert.equal(first.groupName, "Design Polish")
+    assert.deepEqual(first.sentItems, [{ id: "n1", kind: "note", text: "Update hero heading" }])
+    assert.equal(first.thought, "Planning edit.")
+    assert.equal(first.text, "Part 1. Approved (once).")
+    assert.ok(first.toolCalls.some((call) => call.id === "c1" && call.kind === "edit" && call.status === "completed"))
+    assert.equal(mock.sessions.get("oc_sess_1").title, "Update hero heading")
+    assert.deepEqual(mock.patches.map((p) => ({ sid: p.sessionId, groupID: p.body.groupID })), [{ sid: "oc_sess_1", groupID: "goal-alpha" }])
+    assert.deepEqual(mock.permissionReplies.map((r) => r.body), [{ reply: "once" }])
+    assert.deepEqual(mock.promptCalls[0].body.model, { providerID: "demo", modelID: "fast" })
+    assert.equal(mock.promptCalls[0].body.variant, "high")
+
+    // Turn 2: Same chat (`continueSession: true`) reuses oc_sess_1 and streams only new assistant output.
+    const secondId = runs.start({
+      projectRoot: root,
+      agentId: "oc",
+      prompt: "Follow up",
+      continueSession: true,
+      groupId: "goal-alpha",
+      projectName: "Alpha Project",
+      groupName: "Design Polish",
+    })
+    const second = await settled(runs, secondId)
+    assert.equal(second.state, "done")
+    assert.equal(second.sessionId, "oc_sess_1")
+    assert.equal(second.sessionKey, first.sessionKey)
+    assert.equal(second.resumed, true)
+    assert.equal(second.text, "Second turn in same chat.")
+    assert.equal(mock.sessions.size, 1, "Same chat reused the session instead of calling POST /session again")
+
+    // Turn 3: Switching groupId opens a brand-new session even with continueSession: true.
+    const thirdId = runs.start({
+      projectRoot: root,
+      agentId: "oc",
+      prompt: "New section",
+      continueSession: true,
+      groupId: "goal-beta",
+      groupName: "Billing",
+    })
+    const third = await settled(runs, thirdId)
+    assert.equal(third.state, "done")
+    assert.equal(third.sessionId, "oc_sess_2")
+    assert.notEqual(third.sessionKey, first.sessionKey)
+    assert.equal(third.resumed, false)
+    assert.equal(mock.sessions.get("oc_sess_2").groupID, "goal-beta")
+
+    // Turn 4: stop() issues POST /session/:id/abort and ends the run stopped.
+    const fourthId = runs.start({ projectRoot: root, agentId: "oc", prompt: "Long task" })
+    await until(runs, fourthId, (view) => view.text.includes("Working until aborted."), "streaming turn 4")
+    assert.equal(runs.stop(fourthId), true)
+    const fourth = await settled(runs, fourthId)
+    assert.equal(fourth.state, "stopped")
+    assert.equal(fourth.errorCode, "stopped")
+    const abortDeadline = Date.now() + 3_000
+    while (!mock.aborts.includes("oc_sess_3") && Date.now() < abortDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.ok(mock.aborts.includes("oc_sess_3"), "stop() sent POST /session/:id/abort")
+  } finally {
+    await runs.close()
+    await mock.close()
+  }
+})
+
+await check("direct OpenCode-compatible execution over a real Unix domain socket works even when CLI binary exits 137", async () => {
+  const root = repo()
+  const exit137Bin = makeBlockedScript("exit137-bin.sh", "exit 137")
+  // Restore original TMPDIR base so sun_path stays well under macOS's 104-byte Unix socket limit.
+  const baseTmp = previousTmpdir || "/tmp"
+  const sockDir = fs.mkdtempSync(path.join(baseTmp, "dz-s-"))
+  const sockPath = path.join(sockDir, `peer-${process.pid}.sock`)
+  const mock = await createMockOpenCodeServer({
+    socketPath: sockPath,
+    onTurn: async ({ session, addMessage }) => {
+      addMessage("assistant", [{ id: "u1", type: "text", text: "Answered over Unix socket." }], { completed: true })
+      session.status = "idle"
+    },
+  })
+  const runs = createAgentRuns({
+    agents: [{ id: "ocsock", name: "OC Unix", command: exit137Bin, args: [] }],
+    resolveLocalServer: async () => ({ socketPath: sockPath, webBaseUrl: "http://localhost:4096" }),
+  })
+  try {
+    const id = runs.start({
+      projectRoot: root,
+      agentId: "ocsock",
+      prompt: "Say hello",
+      groupId: "unix-goal",
+      projectName: "Unix Project",
+      groupName: "Unix Section",
+      sentItems: [{ id: "e1", kind: "edit", text: "Padding 16px" }],
+    })
+    const view = await settled(runs, id)
+    assert.equal(view.state, "done", view.message)
+    assert.equal(view.text, "Answered over Unix socket.")
+    assert.equal(view.sessionUrl, `http://localhost:4096/${Buffer.from(root, "utf8").toString("base64url")}/session/oc_sess_1`)
+    assert.match(view.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(view.projectName, "Unix Project")
+    assert.equal(view.groupName, "Unix Section")
+    assert.deepEqual(view.sentItems, [{ id: "e1", kind: "edit", text: "Padding 16px" }])
+    assert.equal(mock.sessions.get("oc_sess_1").groupID, "unix-goal")
+  } finally {
+    await runs.close()
+    await mock.close()
+    fs.rmSync(sockDir, { recursive: true, force: true })
+  }
+})
+
+await check("errorCode classification: blocked (SIGKILL and 137), exited, needs-sign-in, missing-binary, server-auth (401), and policy-refused", async () => {
+  const root = repo()
+  const sigkillBin = makeBlockedScript("err-sigkill.sh", "kill -9 $$")
+  const exit137Bin = makeBlockedScript("err-137.sh", "exit 137")
+
+  // 1. SIGKILL and exit 137 -> errorCode: "blocked"
+  const blockedRuns = createAgentRuns({
+    agents: [
+      { id: "sigkill", name: "SigKill Agent", command: sigkillBin, args: [] },
+      { id: "code137", name: "Code137 Agent", command: exit137Bin, args: [] },
+    ],
+  })
+  try {
+    const killed = await settled(blockedRuns, blockedRuns.start({ projectRoot: root, agentId: "sigkill", prompt: "hi" }))
+    assert.equal(killed.state, "failed")
+    assert.equal(killed.errorCode, "blocked")
+    assert.match(killed.message, /was blocked from starting/)
+
+    const exited137 = await settled(blockedRuns, blockedRuns.start({ projectRoot: root, agentId: "code137", prompt: "hi" }))
+    assert.equal(exited137.state, "failed")
+    assert.equal(exited137.errorCode, "blocked")
+    assert.match(exited137.message, /was blocked from starting/)
+  } finally {
+    await blockedRuns.close()
+  }
+
+  // 2. Generic early exit (code 7) -> errorCode: "exited"
+  const exitedRuns = registry({ mode: "exit-on-start" })
+  try {
+    const view = await settled(exitedRuns, exitedRuns.start({ projectRoot: root, agentId: "fake", prompt: "hi" }))
+    assert.equal(view.state, "failed")
+    assert.equal(view.errorCode, "exited")
+  } finally {
+    await exitedRuns.close()
+  }
+
+  // 3. needs-sign-in -> errorCode: "needs-sign-in"
+  const authRuns = registry({ mode: "auth" })
+  try {
+    const view = await settled(authRuns, authRuns.start({ projectRoot: root, agentId: "fake", prompt: "hi" }))
+    assert.equal(view.state, "needs-sign-in")
+    assert.equal(view.errorCode, "needs-sign-in")
+  } finally {
+    await authRuns.close()
+  }
+
+  // 4. missing-binary (both ENOENT and installed: false without local server) -> errorCode: "missing-binary"
+  const missingRuns = createAgentRuns({
+    agents: [
+      { id: "enoent", name: "Missing", command: path.join(tmp, "definitely-missing-bin"), args: [] },
+      { id: "uninstalled", name: "Uninstalled", command: "uninstalled-bin", installed: false },
+    ],
+  })
+  try {
+    const a = await settled(missingRuns, missingRuns.start({ projectRoot: root, agentId: "enoent", prompt: "hi" }))
+    assert.equal(a.state, "failed")
+    assert.equal(a.errorCode, "missing-binary")
+    const b = await settled(missingRuns, missingRuns.start({ projectRoot: root, agentId: "uninstalled", prompt: "hi" }))
+    assert.equal(b.state, "failed")
+    assert.equal(b.errorCode, "missing-binary")
+  } finally {
+    await missingRuns.close()
+  }
+
+  // 5. 401 server auth -> errorCode: "server-auth" (both health 401 and session 401)
+  const authHealthServer = await createMockOpenCodeServer({ authFailOn: "health" })
+  const authSessionServer = await createMockOpenCodeServer({ authFailOn: "session" })
+  const authServerRuns = createAgentRuns({
+    agents: [
+      { id: "auth-health", name: "Auth Health", command: sigkillBin, args: [] },
+      { id: "auth-session", name: "Auth Session", command: sigkillBin, args: [] },
+    ],
+    resolveLocalServer: async ({ agentId }) => ({
+      baseUrl: agentId === "auth-health" ? authHealthServer.baseUrl : authSessionServer.baseUrl,
+    }),
+  })
+  try {
+    const probeRes = await authServerRuns.probe("auth-health", { cwd: root })
+    assert.equal(probeRes.ok, false)
+    assert.equal(probeRes.reason, "server-auth")
+    const h = await settled(authServerRuns, authServerRuns.start({ projectRoot: root, agentId: "auth-health", prompt: "hi" }))
+    assert.equal(h.state, "failed")
+    assert.equal(h.errorCode, "server-auth")
+    assert.match(h.message, /requires authentication/)
+    const s = await settled(authServerRuns, authServerRuns.start({ projectRoot: root, agentId: "auth-session", prompt: "hi" }))
+    assert.equal(s.state, "failed")
+    assert.equal(s.errorCode, "server-auth")
+  } finally {
+    await authServerRuns.close()
+    await authHealthServer.close()
+    await authSessionServer.close()
+  }
+
+  // 6. policy-refused (binary inside project folder AND reverting to accept-edits mode)
+  const policyRoot = repo()
+  const shims = path.join(policyRoot, "local-bin")
+  fs.mkdirSync(shims)
+  fs.writeFileSync(path.join(shims, "cloudcode"), "#!/bin/sh\nexit 0\n")
+  fs.chmodSync(path.join(shims, "cloudcode"), 0o755)
+  const inProjectRuns = createAgentRuns({ env: { PATH: shims, HOME: process.env.HOME } })
+  const modeRefuseRuns = registry({ mode: "modes-auto,revert-mode" })
+  try {
+    const inProj = await settled(inProjectRuns, inProjectRuns.start({ projectRoot: policyRoot, agentId: "cloudcode", prompt: "hi" }))
+    assert.equal(inProj.state, "failed")
+    assert.equal(inProj.errorCode, "policy-refused")
+    const modeRef = await settled(modeRefuseRuns, modeRefuseRuns.start({ projectRoot: root, agentId: "fake", prompt: "hi" }))
+    assert.equal(modeRef.state, "failed")
+    assert.equal(modeRef.errorCode, "policy-refused")
+  } finally {
+    await inProjectRuns.close()
+    await modeRefuseRuns.close()
   }
 })
 

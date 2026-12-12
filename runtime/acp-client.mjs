@@ -107,6 +107,8 @@
  */
 
 import { spawn } from "node:child_process"
+import http from "node:http"
+import path from "node:path"
 import { isLoopbackHost } from "./chooser-url.mjs"
 
 const PROTOCOL_VERSION = 1
@@ -585,6 +587,15 @@ export function createAcpClient({
       return { ok: false, reason: "exited", code: null, signal: null, message: `The agent closed its output.${detail()}` }
     }
     const exit = conn.exitInfo ?? { code: null, signal: null }
+    if (!conn.info && (exit.signal === "SIGKILL" || exit.code === 137)) {
+      return {
+        ok: false,
+        reason: "blocked",
+        code: exit.code,
+        signal: exit.signal,
+        message: `The agent process was terminated before it could start (${describeExit(exit)}). It may be blocked from running by this system.${detail()}`,
+      }
+    }
     return { ok: false, reason: "exited", code: exit.code, signal: exit.signal, message: `The agent exited (${describeExit(exit)}).${detail()}` }
   }
 
@@ -597,10 +608,11 @@ export function createAcpClient({
         entry.timer = setTimeout(() => {
           settlePending(id, { ok: false, reason: "timeout", message: `No answer to ${method} within ${Math.round(timeoutMs / 1000)} s.${detail()}` })
         }, timeoutMs)
+        entry.timer.unref?.()
       }
       pending.set(id, entry)
       if (!send({ id, method, params })) {
-        settlePending(id, { ok: false, reason: "exited", message: `Could not write to the agent.${detail()}` })
+        settlePending(id, conn.exitInfo ? gone() : { ok: false, reason: "exited", message: `Could not write to the agent.${detail()}` })
       }
     })
   }
@@ -1115,4 +1127,792 @@ function describeExit({ code, signal } = {}) {
   if (signal) return `killed by ${signal}`
   if (code === null || code === undefined) return "no exit code"
   return `exit code ${code}`
+}
+
+const OPENCODE_POLL_MS = 350
+const MAX_HTTP_BYTES = 32 * 1024 * 1024
+
+function mapToolKind(name) {
+  const lower = String(name ?? "").toLowerCase()
+  if (!lower) return "other"
+  if (lower === "read" || lower === "view" || lower === "list" || lower === "ls" || lower.includes("read")) return "read"
+  if (lower === "edit" || lower === "write" || lower === "patch" || lower === "multiedit" || lower === "apply_patch" || lower.includes("edit") || lower.includes("write")) return "edit"
+  if (lower === "delete" || lower === "remove" || lower === "rm") return "delete"
+  if (lower === "bash" || lower === "shell" || lower === "exec" || lower === "execute" || lower === "terminal" || lower === "run" || lower.includes("command")) return "execute"
+  if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find" || lower === "ripgrep" || lower.includes("search")) return "search"
+  return "other"
+}
+
+function mapToolStatus(status) {
+  switch (String(status ?? "").toLowerCase()) {
+    case "pending":
+      return "pending"
+    case "running":
+    case "in_progress":
+      return "in_progress"
+    case "completed":
+    case "done":
+    case "success":
+      return "completed"
+    case "error":
+    case "failed":
+    case "cancelled":
+      return "failed"
+    default:
+      return "pending"
+  }
+}
+
+function abortableSleep(ms, signal) {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+function hasHeaderCaseInsensitive(headers, name) {
+  const target = name.toLowerCase()
+  return Object.keys(headers).some((key) => key.toLowerCase() === target)
+}
+
+/**
+ * Issues one JSON HTTP request over a Unix domain socket or loopback HTTP URL
+ * using Node's built-in `node:http`. Never throws; always resolves to
+ * `{ ok, status, data, text, headers?, error?, message? }`.
+ */
+export function requestOpenCodeJson({ socketPath = null, baseUrl = null, pathname = "/", method = "GET", body, headers = {}, timeoutMs = 2_000, signal = null } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, status: 0, data: null, text: "", error: "aborted", message: "Request aborted." })
+  }
+  const hasSocket = typeof socketPath === "string" && socketPath.length > 0 && path.isAbsolute(socketPath) && !socketPath.includes("\0")
+  let parsedUrl = null
+  if (!hasSocket) {
+    if (typeof baseUrl !== "string" || !baseUrl) {
+      return Promise.resolve({ ok: false, status: 0, data: null, text: "", error: "invalid-target", message: "A Unix socket path or loopback HTTP URL is required." })
+    }
+    try {
+      parsedUrl = new URL(baseUrl)
+    } catch {
+      return Promise.resolve({ ok: false, status: 0, data: null, text: "", error: "invalid-target", message: "Invalid base URL." })
+    }
+    if (parsedUrl.protocol !== "http:" || !isLoopbackHost(parsedUrl.hostname)) {
+      return Promise.resolve({ ok: false, status: 0, data: null, text: "", error: "invalid-target", message: "HTTP baseUrl must be loopback-only." })
+    }
+  }
+
+  const reqHeaders = {}
+  if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (typeof value === "string" && key.toLowerCase() !== "connection") reqHeaders[key] = value
+    }
+  }
+  if (!hasHeaderCaseInsensitive(reqHeaders, "accept")) reqHeaders.Accept = "application/json"
+  reqHeaders.connection = "close"
+
+  let payload = null
+  if (body !== undefined) {
+    payload = Buffer.from(typeof body === "string" ? body : JSON.stringify(body), "utf8")
+    if (!hasHeaderCaseInsensitive(reqHeaders, "content-type")) reqHeaders["Content-Type"] = "application/json"
+    reqHeaders["Content-Length"] = String(payload.byteLength)
+  }
+
+  const cleanPath = typeof pathname === "string" && pathname ? (pathname.startsWith("/") ? pathname : `/${pathname}`) : "/"
+  const reqMethod = String(method || "GET").toUpperCase()
+  const reqOptions = hasSocket
+    ? { socketPath, path: cleanPath, method: reqMethod, headers: reqHeaders, agent: false }
+    : {
+        hostname: parsedUrl.hostname.replace(/^\[|\]$/g, ""),
+        port: parsedUrl.port ? Number(parsedUrl.port) : 80,
+        path: `${parsedUrl.pathname.replace(/\/+$/, "")}${cleanPath}`,
+        method: reqMethod,
+        headers: reqHeaders,
+        agent: false,
+      }
+
+  return new Promise((resolve) => {
+    let settled = false
+    let timer = null
+    let req = null
+
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      resolve(result)
+    }
+
+    const onAbort = () => {
+      try {
+        req?.destroy()
+      } catch {
+        /* already closed */
+      }
+      finish({ ok: false, status: 0, data: null, text: "", error: "aborted", message: "Request aborted." })
+    }
+
+    if (signal) signal.addEventListener("abort", onAbort, { once: true })
+
+    try {
+      req = http.request(reqOptions, (res) => {
+        const status = res.statusCode ?? 0
+        const chunks = []
+        let bytes = 0
+        res.on("data", (chunk) => {
+          if (settled) return
+          bytes += chunk.length
+          if (bytes > MAX_HTTP_BYTES) {
+            finish({ ok: false, status, data: null, text: "", error: "response-too-large", message: "Server response exceeded the size limit." })
+            try {
+              res.destroy()
+            } catch {
+              /* already closed */
+            }
+            try {
+              req.destroy()
+            } catch {
+              /* already closed */
+            }
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8")
+          let data = null
+          if (raw.trim()) {
+            try {
+              data = JSON.parse(raw)
+            } catch {
+              data = null
+            }
+          }
+          finish({ ok: status >= 200 && status < 300, status, data, text: raw, headers: res.headers })
+        })
+        res.on("error", (err) => {
+          finish({ ok: false, status, data: null, text: "", error: err?.code || "network-error", message: String(err?.message ?? err) })
+        })
+      })
+    } catch (err) {
+      finish({ ok: false, status: 0, data: null, text: "", error: err?.code || "network-error", message: String(err?.message ?? err) })
+      return
+    }
+
+    req.on("error", (err) => {
+      finish({ ok: false, status: 0, data: null, text: "", error: err?.code || "network-error", message: String(err?.message ?? err) })
+    })
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          req.destroy()
+        } catch {
+          /* already closed */
+        }
+        finish({ ok: false, status: 0, data: null, text: "", error: "timeout", message: `Request timed out after ${timeoutMs} ms.` })
+      }, timeoutMs)
+      timer.unref?.()
+    }
+
+    try {
+      if (payload) req.write(payload)
+      req.end()
+    } catch (err) {
+      finish({ ok: false, status: 0, data: null, text: "", error: err?.code || "network-error", message: String(err?.message ?? err) })
+      try {
+        req.destroy()
+      } catch {
+        /* already closed */
+      }
+    }
+  })
+}
+
+/**
+ * Client for an already-running OpenCode-compatible HTTP or Unix peer-socket
+ * server, implementing the same client contract as `createAcpClient`.
+ */
+export function createOpenCodeClient({
+  socketPath = null,
+  baseUrl = null,
+  webBaseUrl = null,
+  headers = {},
+  cwd = process.cwd(),
+  timeouts = {},
+  onEvent = () => {},
+  onPermission = () => Promise.resolve({ outcome: "cancelled" }),
+  onExit = () => {},
+} = {}) {
+  const limits = { ...DEFAULT_TIMEOUTS, ...timeouts }
+  const sessionDirs = new Map()
+  const activePrompts = new Map()
+  const knownModels = new Map()
+  const clientAc = new AbortController()
+  const abortAc = new AbortController()
+  let phase = "idle"
+  let info = null
+  let closedByCaller = false
+  let currentConfigOptions = []
+  let selectedModel = null
+  let selectedVariant = null
+  let resolveExited
+  const exited = new Promise((resolve) => (resolveExited = resolve))
+
+  const req = (pathname, opts = {}) => {
+    const signal = opts.signal ? AbortSignal.any([clientAc.signal, opts.signal]) : clientAc.signal
+    return requestOpenCodeJson({ socketPath, baseUrl, pathname, headers, ...opts, signal })
+  }
+
+  const emitEvent = (event) => {
+    try {
+      onEvent(event)
+    } catch {
+      /* listener errors must not affect the client */
+    }
+  }
+
+  const notReady = () => ({ ok: false, reason: "not-ready", message: "The agent connection is not ready." })
+
+  function finishClient({ emit = false, immediate = false } = {}) {
+    if (phase === "exited") {
+      if (immediate) abortAc.abort()
+      return
+    }
+    phase = "exited"
+    clientAc.abort()
+    if (immediate) abortAc.abort()
+    for (const active of activePrompts.values()) {
+      active.ac.abort()
+    }
+    activePrompts.clear()
+    const exitInfo = { code: null, signal: null }
+    resolveExited(exitInfo)
+    if (emit) {
+      try {
+        onExit(exitInfo)
+      } catch {
+        /* listener's problem */
+      }
+    }
+  }
+
+  function buildProviderConfigOptions(data) {
+    knownModels.clear()
+    if (!data || typeof data !== "object") return []
+    const allProviders = Array.isArray(data) ? data : Array.isArray(data.all) ? data.all : Array.isArray(data.providers) ? data.providers : []
+    if (allProviders.length === 0) return []
+    const connectedSet = Array.isArray(data.connected) ? new Set(data.connected.filter((id) => typeof id === "string")) : null
+    const providers = connectedSet ? allProviders.filter((p) => p && typeof p.id === "string" && connectedSet.has(p.id)) : allProviders.filter((p) => p && typeof p.id === "string")
+    if (providers.length === 0) return []
+
+    const defaults = isPlainObject(data.default) ? data.default : {}
+    // Put providers with an advertised default first so they are never truncated.
+    const ordered = [...providers].sort((a, b) => {
+      const aHas = typeof defaults[a.id] === "string" ? 0 : 1
+      const bHas = typeof defaults[b.id] === "string" ? 0 : 1
+      return aHas - bHas
+    })
+
+    const choices = []
+    let defaultValue = ""
+    for (const provider of ordered) {
+      const providerID = String(provider.id)
+      const providerName = cleanShort(provider.name, 80) || providerID
+      const rawModels = Array.isArray(provider.models)
+        ? provider.models.map((m) => [m?.id, m])
+        : isPlainObject(provider.models)
+          ? Object.entries(provider.models)
+          : []
+      for (const [key, model] of rawModels) {
+        const modelID = cleanShort(model?.id ?? key, 160)
+        if (!modelID) continue
+        const modelName = cleanShort(model?.name, 100) || modelID
+        const baseValue = `${providerID}/${modelID}`
+        knownModels.set(baseValue, { providerID, modelID, variant: null })
+        choices.push({ value: baseValue, name: modelName, group: providerName })
+        if (!defaultValue && defaults[providerID] === modelID) {
+          defaultValue = baseValue
+        }
+        const variants = Array.isArray(model?.variants)
+          ? model.variants.map((v) => (typeof v === "string" ? v : v?.id ?? v?.value ?? "")).filter(Boolean)
+          : isPlainObject(model?.variants)
+            ? Object.keys(model.variants).filter(Boolean)
+            : []
+        for (const variant of variants) {
+          const cleanVariant = cleanShort(variant, 40)
+          if (!cleanVariant) continue
+          const variantValue = `${baseValue}/${cleanVariant}`
+          knownModels.set(variantValue, { providerID, modelID, variant: cleanVariant })
+          choices.push({ value: variantValue, name: `${modelName} (${cleanVariant})`, group: providerName })
+        }
+      }
+    }
+    if (choices.length === 0) return []
+    const currentValue = defaultValue || choices[0].value
+    return normalizeConfigOptions([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: choices,
+      },
+    ])
+  }
+
+  async function listConfigOptions(dir = cwd, timeoutMs = 1_500) {
+    const targetDir = typeof dir === "string" && dir ? dir : cwd
+    const res = await req(`/provider?directory=${encodeURIComponent(targetDir)}`, { timeoutMs })
+    if (!res.ok || !res.data) return []
+    const options = buildProviderConfigOptions(res.data)
+    if (options.length > 0) currentConfigOptions = options
+    return options
+  }
+
+  function applyModelValue(rawValue) {
+    if (typeof rawValue !== "string" || !rawValue.trim()) return
+    const value = rawValue.trim()
+    const known = knownModels.get(value)
+    if (known) {
+      selectedModel = { providerID: known.providerID, modelID: known.modelID }
+      selectedVariant = known.variant
+    } else {
+      const slash = value.indexOf("/")
+      if (slash > 0) {
+        selectedModel = { providerID: value.slice(0, slash), modelID: value.slice(slash + 1) }
+      }
+    }
+    currentConfigOptions = currentConfigOptions.map((opt) => (opt.id === "model" || opt.category === "model" ? { ...opt, currentValue: value } : opt))
+  }
+
+  function computeSessionUrl(dir, sessionId) {
+    const urlBase = webBaseUrl || baseUrl
+    if (typeof urlBase !== "string" || !urlBase) return null
+    try {
+      const origin = new URL(urlBase).origin
+      const encodedDir = Buffer.from(dir, "utf8").toString("base64url")
+      return safeSessionUrl(`${origin}/${encodedDir}/session/${encodeURIComponent(sessionId)}`)
+    } catch {
+      return null
+    }
+  }
+
+  function extractLocations(input) {
+    if (!isPlainObject(input)) return []
+    const candidate = input.filePath ?? input.file_path ?? input.path
+    if (typeof candidate === "string" && candidate.length > 0 && !candidate.includes("\0")) {
+      return [{ path: candidate }]
+    }
+    return []
+  }
+
+  function extractErrorMessage(err) {
+    if (!err) return "The server reported an error."
+    if (typeof err === "string") return err
+    if (typeof err.data?.message === "string" && err.data.message) return err.data.message
+    if (typeof err.message === "string" && err.message) return err.message
+    if (typeof err.name === "string" && err.name) return err.name
+    return "The server reported an error."
+  }
+
+  return {
+    async start() {
+      if (phase !== "idle") return { ok: false, reason: "spawn-failed", message: "start() was already called." }
+      phase = "starting"
+      const timeoutMs = limits.initialize > 0 ? Math.min(limits.initialize, 5_000) : 5_000
+      const res = await req("/global/health", { timeoutMs })
+      if (closedByCaller || phase === "exited") {
+        return { ok: false, reason: "closed", message: "The agent was closed." }
+      }
+      if (res.status === 401 || res.status === 403) {
+        finishClient()
+        return { ok: false, reason: "server-auth", message: "The running server requires authentication." }
+      }
+      if (!res.ok || res.data?.healthy !== true) {
+        finishClient()
+        return {
+          ok: false,
+          reason: "exited",
+          message: res.message || `The running server did not respond to health check (HTTP ${res.status}).`,
+        }
+      }
+      info = {
+        protocolVersion: PROTOCOL_VERSION,
+        agentInfo: { name: "local-server", version: typeof res.data?.version === "string" ? res.data.version : null },
+        agentCapabilities: { mcpCapabilities: { http: false, sse: false } },
+        authMethods: [],
+      }
+      phase = "ready"
+      return { ok: true, info, ...info }
+    },
+
+    listConfigOptions,
+
+    async newSession({ cwd: sessionCwd = cwd, groupId = null, title = null } = {}) {
+      if (phase !== "ready") return notReady()
+      const targetDir = typeof sessionCwd === "string" && sessionCwd ? sessionCwd : cwd
+      const body = typeof title === "string" && title.trim() ? { title: title.trim().slice(0, 120) } : {}
+      const res = await req(`/session?directory=${encodeURIComponent(targetDir)}`, {
+        method: "POST",
+        body,
+        timeoutMs: limits.sessionNew,
+      })
+      if (closedByCaller || phase === "exited") return { ok: false, reason: "closed", message: "The agent was closed." }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, reason: "server-auth", message: "The running server requires authentication." }
+      }
+      if (!res.ok || typeof res.data?.id !== "string" || !res.data.id) {
+        return {
+          ok: false,
+          reason: "rpc-error",
+          code: res.status || null,
+          message: res.data?.message || res.message || `Could not create session (HTTP ${res.status}).`,
+        }
+      }
+      const sessionId = res.data.id
+      const dir = typeof res.data.directory === "string" && res.data.directory ? res.data.directory : targetDir
+      sessionDirs.set(sessionId, dir)
+
+      if (typeof groupId === "string" && groupId.trim()) {
+        await req(`/session/${encodeURIComponent(sessionId)}?directory=${encodeURIComponent(dir)}`, {
+          method: "PATCH",
+          body: { groupID: groupId.trim() },
+          timeoutMs: 2_000,
+        }).catch(() => {})
+      }
+
+      const sessionUrl = computeSessionUrl(dir, sessionId)
+      const configOptions = await listConfigOptions(dir, 1_500).catch(() => [])
+      return { ok: true, sessionId, sessionUrl, modes: null, configOptions }
+    },
+
+    promptOpen(sessionId) {
+      return activePrompts.has(String(sessionId ?? ""))
+    },
+
+    async prompt(sessionId, promptInput, options = {}) {
+      if (phase !== "ready") return notReady()
+      const { policy = "edits", timeoutMs = limits.prompt } = options ?? {}
+      const sid = String(sessionId ?? "")
+      const encodedSid = encodeURIComponent(sid)
+      const dir = sessionDirs.get(sid) ?? cwd
+      const dirQuery = `?directory=${encodeURIComponent(dir)}`
+      const promptText =
+        typeof promptInput === "string"
+          ? promptInput
+          : Array.isArray(promptInput)
+            ? promptInput.map(text).filter(Boolean).join("\n")
+            : String(promptInput ?? "")
+
+      const ac = new AbortController()
+      const tracker = { ac, cancelled: false, timedOut: false }
+      activePrompts.set(sid, tracker)
+
+      let promptTimer = null
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        promptTimer = setTimeout(() => {
+          tracker.timedOut = true
+          ac.abort()
+          requestOpenCodeJson({ socketPath, baseUrl, pathname: `/session/${encodedSid}/abort${dirQuery}`, headers, method: "POST", timeoutMs: 2_000, signal: abortAc.signal }).catch(() => {})
+        }, timeoutMs)
+        promptTimer.unref?.()
+      }
+
+      const finishPrompt = (result) => {
+        clearTimeout(promptTimer)
+        if (activePrompts.get(sid) === tracker) activePrompts.delete(sid)
+        return result
+      }
+
+      const abortResult = () => {
+        if (tracker.cancelled) return { ok: true, stopReason: "cancelled" }
+        if (tracker.timedOut) return { ok: false, reason: "timeout", message: `No answer within ${Math.round(timeoutMs / 1000)} s.` }
+        return { ok: false, reason: "closed", message: "The agent was closed." }
+      }
+
+      // Snapshot existing messages before sending so Same chat / Reply tracks only new assistant output.
+      const beforeRes = await req(`/session/${encodedSid}/message${dirQuery}`, { timeoutMs: 5_000, signal: ac.signal })
+      if (ac.signal.aborted) return finishPrompt(abortResult())
+      if (beforeRes.status === 401 || beforeRes.status === 403) {
+        return finishPrompt({ ok: false, reason: "server-auth", message: "The running server requires authentication." })
+      }
+      const seenMessageIds = new Set()
+      if (Array.isArray(beforeRes.data)) {
+        for (const msg of beforeRes.data) {
+          const id = msg?.info?.id ?? msg?.id
+          if (typeof id === "string" && id) seenMessageIds.add(id)
+        }
+      }
+
+      const body = { parts: [{ type: "text", text: promptText }] }
+      if (selectedModel) body.model = { providerID: selectedModel.providerID, modelID: selectedModel.modelID }
+      if (selectedVariant) body.variant = selectedVariant
+      if (policy === "all") body.autoAccept = true
+
+      const sendRes = await req(`/session/${encodedSid}/prompt_async${dirQuery}`, {
+        method: "POST",
+        body,
+        timeoutMs: 15_000,
+        signal: ac.signal,
+      })
+      if (ac.signal.aborted) return finishPrompt(abortResult())
+      if (sendRes.status === 401 || sendRes.status === 403) {
+        return finishPrompt({ ok: false, reason: "server-auth", message: "The running server requires authentication." })
+      }
+      if (!sendRes.ok && sendRes.status !== 202 && sendRes.status !== 204) {
+        return finishPrompt({
+          ok: false,
+          reason: "rpc-error",
+          code: sendRes.status || null,
+          message: sendRes.data?.message || sendRes.message || `prompt_async failed (HTTP ${sendRes.status}).`,
+        })
+      }
+
+      const partTextLen = new Map()
+      const toolSnapshots = new Map()
+      const askedPermissions = new Set()
+      let sawBusy = false
+      let idlePollsWithAssistant = 0
+      let idlePollsAfterBusy = 0
+      let consecutiveErrors = 0
+
+      for (;;) {
+        if (ac.signal.aborted) return finishPrompt(abortResult())
+
+        const [statusRes, msgRes, permRes] = await Promise.all([
+          req(`/session/status${dirQuery}`, { timeoutMs: 3_000, signal: ac.signal }),
+          req(`/session/${encodedSid}/message${dirQuery}`, { timeoutMs: 5_000, signal: ac.signal }),
+          req(`/permission${dirQuery}`, { timeoutMs: 3_000, signal: ac.signal }),
+        ])
+        if (ac.signal.aborted) return finishPrompt(abortResult())
+
+        if (statusRes.status === 401 || statusRes.status === 403 || msgRes.status === 401 || msgRes.status === 403) {
+          return finishPrompt({ ok: false, reason: "server-auth", message: "The running server requires authentication." })
+        }
+
+        if (statusRes.status === 0 && msgRes.status === 0) {
+          consecutiveErrors += 1
+          if (consecutiveErrors >= 5) {
+            finishClient({ emit: true })
+            return finishPrompt({ ok: false, reason: "exited", message: "Lost connection to the running server." })
+          }
+          await abortableSleep(OPENCODE_POLL_MS, ac.signal)
+          continue
+        }
+        consecutiveErrors = 0
+
+        let hasNewAssistant = false
+        let latestAssistant = null
+        let assistantError = null
+
+        const messages = Array.isArray(msgRes.data) ? msgRes.data : []
+        for (const msg of messages) {
+          const msgId = msg?.info?.id ?? msg?.id
+          if (typeof msgId === "string" && seenMessageIds.has(msgId)) continue
+          const role = msg?.info?.role ?? msg?.role
+          if (role !== "assistant") continue
+          hasNewAssistant = true
+          latestAssistant = msg
+
+          const parts = Array.isArray(msg?.parts) ? msg.parts : []
+          for (let idx = 0; idx < parts.length; idx += 1) {
+            const part = parts[idx]
+            if (!part || typeof part !== "object") continue
+            if (part.type === "text" && typeof part.text === "string") {
+              const key = part.id || `${msgId ?? "m"}:text:${idx}`
+              const prevLen = partTextLen.get(key) ?? 0
+              if (part.text.length > prevLen) {
+                const delta = part.text.slice(prevLen)
+                partTextLen.set(key, part.text.length)
+                emitEvent(normalizeUpdate({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: delta } } }))
+              }
+            } else if (part.type === "reasoning" && typeof part.text === "string") {
+              const key = part.id || `${msgId ?? "m"}:reasoning:${idx}`
+              const prevLen = partTextLen.get(key) ?? 0
+              if (part.text.length > prevLen) {
+                const delta = part.text.slice(prevLen)
+                partTextLen.set(key, part.text.length)
+                emitEvent(normalizeUpdate({ sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: delta } } }))
+              }
+            } else if (part.type === "tool" || part.type === "tool-invocation") {
+              const callId = String(part.callID ?? part.id ?? `${msgId ?? "m"}:tool:${idx}`)
+              const toolName = String(part.tool ?? part.toolName ?? "")
+              const st = isPlainObject(part.state) ? part.state : {}
+              const input = isPlainObject(st.input) ? st.input : isPlainObject(part.input) ? part.input : {}
+              const status = mapToolStatus(st.status ?? part.status)
+              const title = (typeof st.title === "string" && st.title.trim()) || toolName || "Tool"
+              const kind = mapToolKind(toolName)
+              const locations = extractLocations(input)
+              const sig = JSON.stringify({ title, kind, status, locations, command: typeof input.command === "string" ? input.command.slice(0, COMMAND_LIMIT) : "" })
+              const isNew = !toolSnapshots.has(callId)
+              if (isNew || toolSnapshots.get(callId) !== sig) {
+                toolSnapshots.set(callId, sig)
+                emitEvent(
+                  normalizeUpdate({
+                    sessionId: sid,
+                    update: {
+                      sessionUpdate: isNew ? "tool_call" : "tool_call_update",
+                      toolCallId: callId,
+                      title,
+                      kind,
+                      status,
+                      locations,
+                      rawInput: input,
+                    },
+                  })
+                )
+              }
+            }
+          }
+
+          if (msg?.info?.error) assistantError = msg.info.error
+        }
+
+        let hasPendingPerm = false
+        const perms = Array.isArray(permRes.data) ? permRes.data : []
+        for (const perm of perms) {
+          if (!perm || typeof perm.id !== "string" || perm.sessionID !== sid) continue
+          hasPendingPerm = true
+          if (askedPermissions.has(perm.id)) continue
+          askedPermissions.add(perm.id)
+          const rawToolCall = {
+            toolCallId: perm.tool?.callID ?? perm.id,
+            title: perm.permission || "Permission request",
+            kind: mapToolKind(perm.permission),
+            locations: (Array.isArray(perm.patterns) ? perm.patterns : []).filter((p) => typeof p === "string").map((p) => ({ path: p })),
+          }
+          const toolCall = { ...normalizeToolCall(rawToolCall), toolCallId: rawToolCall.toolCallId }
+          const optionsList = [
+            { optionId: "once", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Deny", kind: "reject_once" },
+          ]
+          Promise.resolve()
+            .then(() => onPermission({ requestId: perm.id, sessionId: sid, toolCall, options: optionsList }))
+            .catch(() => ({ outcome: "cancelled" }))
+            .then((outcome) => {
+              const optionId = typeof outcome === "string" ? outcome : outcome && typeof outcome.optionId === "string" ? outcome.optionId : null
+              const reply = optionId === "once" ? "once" : "reject"
+              return req(`/permission/${encodeURIComponent(perm.id)}/reply${dirQuery}`, {
+                method: "POST",
+                body: { reply },
+                timeoutMs: 5_000,
+                signal: ac.signal,
+              })
+            })
+            .catch(() => {})
+        }
+
+        if (assistantError) {
+          if (assistantError?.name === "MessageAbortedError" || tracker.cancelled) {
+            return finishPrompt({ ok: true, stopReason: "cancelled" })
+          }
+          return finishPrompt({ ok: false, reason: "rpc-error", code: null, message: extractErrorMessage(assistantError) })
+        }
+
+        const statusMap = isPlainObject(statusRes.data) ? statusRes.data : {}
+        const statusType = statusMap[sid]?.type ?? "idle"
+        const isBusy = statusType === "busy" || statusType === "retry"
+
+        if (isBusy) {
+          sawBusy = true
+          idlePollsWithAssistant = 0
+          idlePollsAfterBusy = 0
+        } else if (!hasPendingPerm) {
+          const completedAssistant = Boolean(latestAssistant?.info?.time?.completed) && latestAssistant?.info?.finish !== "tool-calls"
+          if (completedAssistant) {
+            return finishPrompt({ ok: true, stopReason: "end_turn" })
+          }
+          if (hasNewAssistant) {
+            idlePollsWithAssistant += 1
+            if (sawBusy || idlePollsWithAssistant >= 2) {
+              return finishPrompt({ ok: true, stopReason: "end_turn" })
+            }
+          } else if (sawBusy) {
+            idlePollsAfterBusy += 1
+            if (idlePollsAfterBusy >= 2) {
+              return finishPrompt({ ok: true, stopReason: "end_turn" })
+            }
+          }
+        }
+
+        await abortableSleep(OPENCODE_POLL_MS, ac.signal)
+      }
+    },
+
+    cancel(sessionId) {
+      const sid = String(sessionId ?? "")
+      const active = activePrompts.get(sid)
+      if (active) {
+        active.cancelled = true
+        active.ac.abort()
+      }
+      const dir = sessionDirs.get(sid) ?? cwd
+      requestOpenCodeJson({
+        socketPath,
+        baseUrl,
+        pathname: `/session/${encodeURIComponent(sid)}/abort?directory=${encodeURIComponent(dir)}`,
+        headers,
+        method: "POST",
+        timeoutMs: 2_000,
+        signal: abortAc.signal,
+      }).catch(() => {})
+      return true
+    },
+
+    async setMode() {
+      if (phase !== "ready") return notReady()
+      return { ok: true }
+    },
+
+    async setConfigOption(sessionId, configId, value) {
+      if (phase !== "ready") return notReady()
+      if (configId === "model") {
+        applyModelValue(value)
+      } else if (configId === "variant" || configId === "__variant" || configId === "effort" || configId === "thought_level") {
+        selectedVariant = typeof value === "string" && value.trim() ? value.trim() : null
+        currentConfigOptions = currentConfigOptions.map((opt) => (opt.id === configId ? { ...opt, currentValue: selectedVariant ?? "" } : opt))
+      }
+      return { ok: true, configOptions: currentConfigOptions }
+    },
+
+    async setModel(sessionId, modelId) {
+      if (phase !== "ready") return notReady()
+      applyModelValue(modelId)
+      return { ok: true, configOptions: currentConfigOptions }
+    },
+
+    close({ immediate = false } = {}) {
+      closedByCaller = true
+      finishClient({ immediate })
+      return Promise.resolve()
+    },
+
+    get pid() {
+      return null
+    },
+    get alive() {
+      return phase === "starting" || phase === "ready"
+    },
+    get running() {
+      return false
+    },
+    get state() {
+      return phase
+    },
+    get info() {
+      return info
+    },
+    exited,
+    noiseTail: () => "",
+  }
 }

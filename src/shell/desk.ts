@@ -47,21 +47,28 @@ export const DESK_KEY_MESSAGE = "dezzi-desk:key"
 export const DESK_NAME_MESSAGE = "dezzi-desk:name"
 
 /**
- * The `type` of the message the desk posts with its own scheme, "light" or
- * "dark": the Mac's appearance, which the desk's tab strip follows. Sent when
- * the frame says what it shows and again when the appearance changes, so the
- * editor under a light strip is not a dark slab (round 6 review M2). The
- * toolbar follows it while the designer has not chosen a theme in a desk tab
- * (`deskTheme`). desktop/mac/shell-page.mjs spells the same string.
+ * The `type` of the message the desk exchanges with its tabs for light or dark
+ * mode: "light" or "dark". The desk posts the Mac's appearance (no `explicit`
+ * flag) when a frame loads and when the appearance changes, and relays an
+ * explicit choice (`explicit: true`) made in any desk tab or window to every
+ * other tab (editors and Home) so the whole Mac app switches as one. An editor
+ * in a desk tab posts this back on a theme toggle (`tellDeskTheme`).
+ * desktop/mac/shell-page.mjs spells the same string.
  */
 export const DESK_THEME_MESSAGE = "dezzi-desk:theme"
 
 /** The desk's scheme as it last said it; null outside the desk and before it speaks. */
 let deskScheme: ThemeName | null = null
+/** True when `deskScheme` came from an explicit choice in the Mac app rather than OS appearance. */
+let deskSchemeExplicit = false
 const deskThemeListeners = new Set<() => void>()
 
 export function deskTheme(): ThemeName | null {
   return deskScheme
+}
+
+export function deskThemeExplicit(): boolean {
+  return deskSchemeExplicit
 }
 
 export function onDeskThemeChange(listener: () => void): () => void {
@@ -72,6 +79,30 @@ export function onDeskThemeChange(listener: () => void): () => void {
 /** Test seam: forget what the desk said. */
 export function resetDeskThemeForTest(): void {
   deskScheme = null
+  deskSchemeExplicit = false
+}
+
+/**
+ * Tell the desk this editor switched to `theme`, so the top bar, Home and
+ * sibling tabs follow together. `restore: true` reports a previously stored
+ * per-origin choice at boot without overriding an explicit theme the desk
+ * already holds.
+ */
+export function tellDeskTheme(
+  theme: ThemeName,
+  options: { restore?: boolean } = {},
+  win: Window = window
+): void {
+  const target = deskOrigin(win)
+  if (!target) return
+  if (!options.restore) {
+    deskScheme = theme
+    deskSchemeExplicit = true
+  }
+  const payload = options.restore
+    ? { type: DESK_THEME_MESSAGE, theme, restore: true }
+    : { type: DESK_THEME_MESSAGE, theme }
+  win.parent.postMessage(payload, target)
 }
 
 /**
@@ -177,6 +208,17 @@ export function isDeskTabKey(event: KeyboardEvent): boolean {
 const DESK_SHOWING_MESSAGE = "dezzi-desk:showing"
 
 /**
+ * The `type` of the message this editor posts to the desk with the framed
+ * prototype's current favicon URL (or null when the document declares none),
+ * so the Mac app tab strip shows each prototype's own mark. Kept separate from
+ * `DESK_SHOWING_MESSAGE` so dynamic `<link rel="icon">` changes and async
+ * `blob:` conversions update the tab without re-claiming or resetting the
+ * frame's handed-down name, theme, accent and cursor state.
+ * desktop/mac/shell-page.mjs spells the same string.
+ */
+export const DESK_ICON_MESSAGE = "dezzi-desk:icon"
+
+/**
  * The `type` of the message this editor posts to ask the desk to show another
  * editor's URL.
  *
@@ -262,6 +304,13 @@ export function tellDesk(name: string | null, page: string, win: Window = window
   win.parent.postMessage({ type: DESK_SHOWING_MESSAGE, name, page }, target)
 }
 
+/** Tell the desk this prototype's favicon URL (`http:`, `https:`, or `data:image/...`), or null when none is declared. */
+export function tellDeskIcon(icon: string | null, win: Window = window): void {
+  const target = deskOrigin(win)
+  if (!target) return
+  win.parent.postMessage({ type: DESK_ICON_MESSAGE, icon }, target)
+}
+
 /**
  * Takes the tab name (`DESK_NAME_MESSAGE`), the scheme
  * (`DESK_THEME_MESSAGE`) and the accent (`DESK_ACCENT_MESSAGE`) the desk
@@ -278,8 +327,11 @@ export function followDeskName(win: Window = window): () => void {
     const message = data as Record<string, unknown>
     if (message.type === DESK_THEME_MESSAGE) {
       const scheme = message.theme === "light" || message.theme === "dark" ? message.theme : null
-      if (!scheme || scheme === deskScheme) return
+      const explicit = message.explicit === true
+      if (!scheme) return
+      if (scheme === deskScheme && explicit === deskSchemeExplicit) return
       deskScheme = scheme
+      deskSchemeExplicit = explicit
       for (const listener of [...deskThemeListeners]) listener()
       return
     }

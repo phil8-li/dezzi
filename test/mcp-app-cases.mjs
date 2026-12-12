@@ -1576,6 +1576,10 @@ await check("the block's colours follow the host, and fall back to the chrome's 
   const css = view.window.document.querySelector("style").textContent
   assert.match(css, /--ground: var\(--color-background-primary, var\(--de-color-bg, #171717\)\)/)
   assert.match(css, /prefers-reduced-motion/)
+  assert.match(css, /\*::-webkit-scrollbar, html::-webkit-scrollbar \{[^}]*background: transparent/)
+  assert.match(css, /\*::-webkit-scrollbar-thumb, html::-webkit-scrollbar-thumb \{ background-color: transparent/)
+  assert.match(css, /\*:not\(html\):hover::-webkit-scrollbar-thumb/)
+  assert.match(css, /\[data-scrolling\]::-webkit-scrollbar-thumb/)
   view.close()
 })
 

@@ -1297,5 +1297,34 @@ await check("a desk tab paints the Mac's appearance before the desk speaks, not 
   }
 })
 
+await check("in a desk tab, toggling tells the desk and stores deskTheme, and an explicit switch from another desk tab wins", async () => {
+  const sentToDesk = []
+  const spyDesk = { postMessage: (message, target) => sentToDesk.push({ message, target }) }
+  reset({ framed: false })
+  ui.desk.resetDeskThemeForTest()
+  window.name = "dezzi-desk:1"
+  frame(spyDesk)
+  try {
+    const { slot, button } = mountToolbar()
+    deskSays("light", { source: spyDesk })
+    assert.equal(themeOf(), "light")
+    button().click()
+    assert.equal(themeOf(), "dark")
+    assert.deepEqual(sentToDesk.at(-1), { message: { type: "dezzi-desk:theme", theme: "dark" }, target: DESK })
+    assert.equal(JSON.parse(window.localStorage.getItem("dezzi.appearance")).deskTheme, "dark")
+    // An explicit relay from another desk tab overrides this tab's earlier click and updates storage.
+    deliver({ type: "dezzi-desk:theme", theme: "light", explicit: true }, { source: spyDesk, origin: DESK })
+    assert.equal(themeOf(), "light", "an explicit switch from another desk tab did not reach this tab")
+    assert.equal(window.localStorage.getItem("dezzi:theme:desk"), "light")
+    assert.equal(JSON.parse(window.localStorage.getItem("dezzi.appearance")).deskTheme, "light")
+    // A plain OS message still does not override the explicit choice.
+    deskSays("dark", { source: spyDesk })
+    assert.equal(themeOf(), "light")
+    slot.remove()
+  } finally {
+    leaveDesk()
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
