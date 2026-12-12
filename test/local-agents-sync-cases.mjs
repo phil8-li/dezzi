@@ -9,7 +9,10 @@
  *     declarations are not compared;
  *   - no AVE checkout, or one older than packages/local-agents/, is skipped
  *     (a public clone has no AVE beside it), while a DEZZI_AVE_ROOT that
- *     names no folder fails;
+ *     names no folder fails, and so does an AVE that declares
+ *     @ave/local-agents without its copy;
+ *   - a linked worktree finds the AVE beside its main checkout, with no
+ *     variable set;
  *   - a drift fails `node tools/check-local-agents-sync.mjs` with exit 1 and
  *     the sync command; `--sync` runs AVE's own script with AVE_DEZZI_ROOT set
  *     to this repository;
@@ -29,7 +32,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { PACKAGE_DIR } from "./host.mjs"
-import { COPY_DIR, RUNTIME_DIR, aveRootOf, checkLocalAgentsSync, compareLocalAgents } from "../tools/check-local-agents-sync.mjs"
+import { COPY_DIR, RUNTIME_DIR, aveRootOf, checkLocalAgentsSync, compareLocalAgents, mainCheckoutOf } from "../tools/check-local-agents-sync.mjs"
 
 let passed = 0
 let failed = 0
@@ -121,6 +124,41 @@ await check("no AVE beside a bare clone skips, and so does an AVE without packag
   fs.mkdirSync(path.join(lonely, RUNTIME_DIR), { recursive: true })
   assert.equal(checkLocalAgentsSync(lonely, {}).status, "skip")
   assert.equal(checkLocalAgentsSync(ROOT, { DEZZI_AVE_ROOT: fakeAve({ copy: false }) }).status, "skip")
+})
+
+await check("a linked worktree resolves the AVE beside its main checkout, so drift is checked from .worktrees/<name> with no variable", () => {
+  const main = path.join(tmp, "Projects", "design-layer", "app")
+  fs.mkdirSync(main, { recursive: true })
+  const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } })
+  assert.equal(git(main, "init", "-q").status, 0)
+  fs.writeFileSync(path.join(main, "a.txt"), "a\n")
+  git(main, "add", "a.txt")
+  assert.equal(git(main, "commit", "-q", "-m", "a").status, 0)
+  const linked = path.join(tmp, "Projects", "design-layer", ".worktrees", "wt-x")
+  assert.equal(git(main, "worktree", "add", "-q", linked).status, 0)
+  assert.equal(fs.realpathSync(mainCheckoutOf(linked)), fs.realpathSync(main))
+  assert.equal(fs.realpathSync(mainCheckoutOf(main)), fs.realpathSync(main))
+  assert.equal(aveRootOf(linked, {}), path.resolve(fs.realpathSync(main), "..", "..", "explainer-videos", "agentic-video-editor"))
+  // Beside that AVE, the worktree's check compares instead of skipping.
+  const ave = aveRootOf(linked, {})
+  fs.mkdirSync(path.join(ave, COPY_DIR), { recursive: true })
+  for (const name of fs.readdirSync(RUNTIME)) if (/\.(?:mjs|d\.ts|d\.mts)$/.test(name)) fs.copyFileSync(path.join(RUNTIME, name), path.join(ave, COPY_DIR, name))
+  fs.mkdirSync(path.join(linked, RUNTIME_DIR), { recursive: true })
+  for (const name of fs.readdirSync(RUNTIME)) fs.copyFileSync(path.join(RUNTIME, name), path.join(linked, RUNTIME_DIR, name))
+  assert.equal(checkLocalAgentsSync(linked, {}).status, "pass")
+})
+
+await check("an AVE that declares @ave/local-agents without its copy fails instead of skipping", () => {
+  const own = fakeAve({ copy: false })
+  fs.mkdirSync(path.join(own, "packages", "local-agents"), { recursive: true })
+  fs.writeFileSync(path.join(own, "packages", "local-agents", "package.json"), JSON.stringify({ name: "@ave/local-agents" }))
+  const verdict = checkLocalAgentsSync(ROOT, { DEZZI_AVE_ROOT: own })
+  assert.equal(verdict.status, "fail")
+  assert.match(verdict.lines[0], /declares @ave\/local-agents but has no/)
+  const user = fakeAve({ copy: false })
+  fs.mkdirSync(path.join(user, "apps", "server"), { recursive: true })
+  fs.writeFileSync(path.join(user, "apps", "server", "package.json"), JSON.stringify({ name: "@ave/server", dependencies: { "@ave/local-agents": "workspace:*" } }))
+  assert.equal(checkLocalAgentsSync(ROOT, { DEZZI_AVE_ROOT: user }).status, "fail")
 })
 
 await check("a DEZZI_AVE_ROOT that names no folder fails, so a typo never passes as skipped", () => {

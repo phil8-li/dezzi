@@ -210,6 +210,8 @@ export type AgentEvent =
   | { kind: "mode"; sessionId: string; modeId: string }
   | { kind: "config-options"; sessionId: string; configOptions: ConfigOption[] }
   | { kind: "session-info"; sessionId: string; sessionUrl: string | null; title: string | null }
+  /** The local server refused something the turn waits on (a permission answer); HTTP transport only. */
+  | { kind: "error"; sessionId: string; requestId?: string; message: string }
   | { kind: "other"; sessionId: string; type: string; raw: unknown }
 
 export interface PermissionOption {
@@ -260,7 +262,8 @@ export interface ClientHandlers {
 export interface AgentClient {
   readonly transport: "acp" | "http"
   start(): Promise<({ ok: true } & AgentInfo) | Failure>
-  newSession(options?: { cwd?: string; mcpServers?: McpServer[] }): Promise<{ ok: true; sessionId: string; sessionUrl: string | null; configOptions: ConfigOption[]; modes: SessionModes | null } | Failure>
+  /** `groupId` and `title` are read by the HTTP transport only (a section of the app's sidebar, the session's title). */
+  newSession(options?: { cwd?: string; mcpServers?: McpServer[]; groupId?: string | null; title?: string | null }): Promise<{ ok: true; sessionId: string; sessionUrl: string | null; configOptions: ConfigOption[]; modes: SessionModes | null; grouped?: boolean } | Failure>
   prompt(sessionId: string, prompt: string | Array<{ type: "text"; text: string }>, options?: { timeoutMs?: number }): Promise<{ ok: true; stopReason: string } | Failure>
   promptOpen(sessionId: string): boolean
   cancel(sessionId: string): boolean
@@ -311,6 +314,10 @@ export interface ServerProbe {
   version: string | null
   message: string | null
   recovery?: Recovery | null
+  /** findLocalHttpServers only: the process that listens, when lsof can tell. */
+  pid?: number | null
+  /** findLocalHttpServers only: the origin a browser opens for its sessions (a peer socket's own TCP port). */
+  webUrl?: string | null
 }
 
 export interface ServerProject {
@@ -360,6 +367,7 @@ export declare function isUsableProjectDir(dir: unknown, home: string | null | u
 export declare function parseServerProjects(payload: unknown, options?: { home?: string; allowTemp?: boolean }): ServerProject[]
 export declare function readServerProjects(target: ServerTarget, options?: { env?: Env; home?: string; allowTemp?: boolean; timeoutMs?: number }): Promise<{ baseUrl: string | null; socketPath: string | null; items: ServerProject[]; score: number } | null>
 export declare function readServerWorkspaces(target: ServerTarget, options?: { env?: Env; timeoutMs?: number }): Promise<string[] | null>
+export declare function readServerWorkspaceEntries(target: ServerTarget, options?: { env?: Env; timeoutMs?: number }): Promise<Array<{ path: string; name: string | null }> | null>
 export declare function readServerGroups(target: ServerTarget, directory: string, options?: { env?: Env; timeoutMs?: number }): Promise<Array<{ id: string; name: string }> | null>
 export declare function discoverServerProjects(target: ServerTarget, options?: { env?: Env; home?: string; allowTemp?: boolean; withGroups?: boolean; limit?: number }): Promise<ServerProject[]>
 export declare function serverSessionUrl(baseUrl: string, sessionId: string, directory: string): string | null
@@ -524,6 +532,10 @@ export interface RunStartOptions {
   resume?: { sessionId: string; runId: string; prompt: string } | null
   continueSession?: boolean
   configOptions?: Record<string, string | boolean> | null
+  /** A section of the agent app's sidebar for the run's session (local server transport only). */
+  groupId?: string | null
+  /** The session's title in the agent app (local server transport only). */
+  title?: string | null
 }
 
 export interface RunView {
@@ -608,7 +620,7 @@ export declare const NO_CHECKPOINT: Readonly<CheckpointAdapter>
 export declare function rootsOverlap(a: string, b: string): boolean
 export declare function listAgents(options?: { agents?: AgentTableRow[] | null; env?: Env; extraDirs?: string[] }): DetectedAgent[]
 export declare function failureSentence(failure: { reason?: string; message?: string } | null | undefined, agent: { name?: string; command?: string } | null | undefined, stage?: "turn" | "start" | "check", options?: { timeoutMs?: number | null; appName?: string }): string
-export declare function recoveryFor(failure: { reason?: string } | null | undefined, agent: Partial<DetectedAgent> & { package?: string; cli?: string } | null | undefined, stage?: "turn" | "start" | "check"): Recovery
+export declare function recoveryFor(failure: { reason?: string } | null | undefined, agent: Partial<DetectedAgent> & { package?: string; cli?: string } | null | undefined, stage?: "turn" | "start" | "check", options?: { localServer?: boolean }): Recovery
 export declare function isInsideRoot(root: string, file: string): boolean
 export declare function cleanConfigMap(raw: unknown, options?: { strict?: boolean }): Record<string, string | boolean>
 export declare function createAgentRuns(options?: AgentRunsOptions): AgentRuns

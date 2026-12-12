@@ -37,7 +37,7 @@ process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
 const agents = await import("../runtime/local-agents/index.mjs")
-const { createAcpClient, createAgentRuns, discoverServerProjects, isBlockedExit, NO_CHECKPOINT, probeLocalHttpServer, readServerGroups, recoveryFor } = agents
+const { createAcpClient, createAgentRuns, createHttpAgentClient, discoverServerProjects, findLocalHttpServers, isBlockedExit, NO_CHECKPOINT, probeLocalHttpServer, readServerGroups, readServerWorkspaceEntries, readServerWorkspaces, recoveryFor } = agents
 const runCheckpoint = await import("../runtime/run-checkpoint.mjs")
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -124,7 +124,7 @@ function readBody(req) {
  * `onMessage({ sid, directory, body, mock })` answers POST /session/:id/message.
  * `password` turns on HTTP Basic (user "opencode"). `socketPath` listens there instead of a port.
  */
-async function startMock({ password = null, onMessage = null, projects = [], workspaces = null, groups = {}, socketPath = null, healthy = true } = {}) {
+async function startMock({ password = null, onMessage = null, projects = [], workspaces = null, groups = {}, socketPath = null, healthy = true, permissionRoute = "session", refuseGroups = false } = {}) {
   const log = []
   const clients = new Set()
   const permissionWaiters = new Map()
@@ -152,7 +152,8 @@ async function startMock({ password = null, onMessage = null, projects = [], wor
   }
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://mock")
-    log.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams) })
+    const entry = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), connection: req.headers.connection ?? null, directoryHeader: req.headers["x-opencode-directory"] ?? null, body: null }
+    log.push(entry)
     const json = (status, value) => {
       res.writeHead(status, { "content-type": "application/json" })
       res.end(JSON.stringify(value))
@@ -162,7 +163,8 @@ async function startMock({ password = null, onMessage = null, projects = [], wor
       res.end("unauthorized")
       return
     }
-    const body = req.method === "POST" ? await readBody(req) : null
+    const body = req.method === "POST" || req.method === "PATCH" ? await readBody(req) : null
+    entry.body = body
     let match
     if (req.method === "GET" && url.pathname === "/global/health") return json(200, healthy ? { healthy: true, version: "9.9.9" } : { healthy: false })
     if (req.method === "GET" && url.pathname === "/event") {
@@ -177,6 +179,11 @@ async function startMock({ password = null, onMessage = null, projects = [], wor
       sessions.set(id, url.searchParams.get("directory"))
       return json(200, { id, directory: url.searchParams.get("directory") })
     }
+    if (req.method === "PATCH" && (match = /^\/session\/([^/]+)$/.exec(url.pathname))) {
+      const sid = decodeURIComponent(match[1])
+      if (refuseGroups) return json(400, { message: "unknown group" })
+      return sessions.has(sid) ? json(200, { id: sid, directory: sessions.get(sid), groupID: body?.groupID ?? null }) : json(404, {})
+    }
     if (req.method === "POST" && (match = /^\/session\/([^/]+)\/message$/.exec(url.pathname))) {
       const sid = decodeURIComponent(match[1])
       return json(200, await onMessage({ sid, directory: sessions.get(sid), body, mock }))
@@ -188,9 +195,19 @@ async function startMock({ password = null, onMessage = null, projects = [], wor
       return json(200, true)
     }
     if (req.method === "POST" && (match = /^\/session\/([^/]+)\/permissions\/([^/]+)$/.exec(url.pathname))) {
+      // "reply": an older route is gone (404), so the client must use /permission/:id/reply; "refuse": the server errs.
+      if (permissionRoute === "refuse") return json(500, { message: "permission store unavailable" })
+      if (permissionRoute === "reply") return json(404, {})
       const id = decodeURIComponent(match[2])
       permissionReplies.set(id, body?.response)
       permissionWaiters.get(id)?.(body?.response)
+      return json(200, true)
+    }
+    if (req.method === "POST" && (match = /^\/permission\/([^/]+)\/reply$/.exec(url.pathname))) {
+      if (permissionRoute === "refuse") return json(500, { message: "permission store unavailable" })
+      const id = decodeURIComponent(match[1])
+      permissionReplies.set(id, body?.reply)
+      permissionWaiters.get(id)?.(body?.reply)
       return json(200, true)
     }
     if (req.method === "GET" && (match = /^\/session\/([^/]+)$/.exec(url.pathname))) {
@@ -357,7 +374,8 @@ await check("a run whose binary the system kills fails with an allow-binary reco
     const view = await settled(runs, runs.start({ projectRoot: project(), agentId: "blocked", prompt: "hi" }))
     assert.equal(view.state, "failed")
     assert.equal(view.message, `Blocked could not start: this Mac stopped ${KILLED_9} as it opened.`)
-    assert.deepEqual(view.recovery, { kind: "allow-binary", label: "Allow Blocked to run on this Mac, or open its app so its local server runs, then send again", command: KILLED_9 })
+    // A fixed table has no local server to fall back to, so the step names none.
+    assert.deepEqual(view.recovery, { kind: "allow-binary", label: "Allow Blocked to run on this Mac, then send again", command: KILLED_9 })
     assert.equal(heard.length, 1)
     assert.equal(heard[0].agentId, "blocked")
     assert.equal(heard[0].reason, "blocked-by-os")
@@ -663,6 +681,247 @@ await check("a fixed agent table never falls back on its own; a catalog registry
   }
   assert.equal(agents.localServerOf("cloudcode"), "opencode")
   assert.deepEqual(agents.KNOWN_AGENTS.filter((agent) => agent.localServer).map((agent) => agent.id), ["cloudcode"])
+})
+
+// ── What a live server answers ─────────────────────────────────────────────
+
+await check("the app's own order reads the live server's wrapped { data: { list } } answer, { list } and a bare array alike, with the rail's own names", async () => {
+  const home = process.env.HOME
+  const dirs = ["rail-one", "rail-two"].map((name) => {
+    const dir = path.join(home, "rail", name)
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  })
+  const answers = [
+    { key: "workspaces", data: { list: [{ worktree: dirs[1], name: "Second on the rail" }, dirs[0]] } },
+    { list: [{ worktree: dirs[1], name: "Second on the rail" }, dirs[0]] },
+    [{ directory: dirs[1], name: "Second on the rail" }, dirs[0]],
+  ]
+  for (const workspaces of answers) {
+    const mock = await startMock({ projects: [{ worktree: dirs[0], name: "One", time: { updated: 1 } }], workspaces })
+    try {
+      assert.deepEqual(await readServerWorkspaces(mock.baseUrl, { env: {} }), [dirs[1], dirs[0]], JSON.stringify(workspaces))
+      assert.deepEqual(await readServerWorkspaceEntries(mock.baseUrl, { env: {} }), [
+        { path: dirs[1], name: "Second on the rail" },
+        { path: dirs[0], name: null },
+      ])
+      const list = await discoverServerProjects(mock.baseUrl, { env: {}, home, allowTemp: true })
+      // The project's own name wins over the rail's label; an unnamed project keeps the rail's.
+      assert.deepEqual(list.slice(0, 2).map((item) => [path.basename(item.path), item.name, item.order]), [
+        ["rail-two", "Second on the rail", 0],
+        ["rail-one", "One", 1],
+      ])
+    } finally {
+      await mock.close()
+    }
+  }
+  const none = await startMock({ workspaces: { key: "workspaces", data: {} } })
+  try {
+    assert.equal(await readServerWorkspaces(none.baseUrl, { env: {} }), null, "an answer with no list reads as no preference")
+  } finally {
+    await none.close()
+  }
+})
+
+await check("sections leave out archived ones and follow order, then sort_order, ties in the server's own order", async () => {
+  const dir = path.join(process.env.HOME, "sections")
+  fs.mkdirSync(dir, { recursive: true })
+  const list = [
+    { id: "g3", name: "Later", order: 3 },
+    { id: "g1", name: "First", sort_order: 1 },
+    { id: "ga", name: "Archived", order: 0, timeArchived: 1_765_000_000 },
+    { id: "g2a", name: "Tie A", order: 2 },
+    { id: "g2b", name: "Tie B", order: "2" },
+    { id: "gb", name: "Old", sort_order: 0, time_archived: 5 },
+  ]
+  for (const answer of [list, { data: { list } }]) {
+    const mock = await startMock({ groups: { [dir]: answer } })
+    try {
+      assert.deepEqual((await readServerGroups(mock.baseUrl, dir, { env: {} })).map((group) => group.name), ["First", "Tie A", "Tie B", "Later"])
+      assert.equal(mock.log.at(-1).directoryHeader, encodeURIComponent(dir))
+    } finally {
+      await mock.close()
+    }
+  }
+})
+
+await check("start({ groupId, title }) puts the local server's session in that section: POST /session { title }, then PATCH { groupID } in its folder", async () => {
+  const mock = await startMock({ onMessage: editTurn() })
+  const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback: async () => ({ baseUrl: mock.baseUrl }) })
+  const root = project()
+  try {
+    const first = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "hi", permission: "all", groupId: "grp_launch", title: "Make the title bigger" }))
+    assert.equal(first.state, "done", first.message ?? "")
+    const created = mock.log.filter((entry) => entry.method === "POST" && entry.path === "/session")
+    assert.deepEqual(created.map((entry) => entry.body), [{ title: "Make the title bigger" }])
+    const placed = mock.log.filter((entry) => entry.method === "PATCH")
+    assert.equal(placed.length, 1)
+    assert.equal(placed[0].path, `/session/${first.sessionId}`)
+    assert.deepEqual(placed[0].body, { groupID: "grp_launch" })
+    assert.equal(placed[0].query.directory, root)
+    assert.equal(placed[0].directoryHeader, encodeURIComponent(root))
+    // Same chat in the same section goes on in the warm session; another section opens a new one there.
+    const same = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "again", permission: "all", groupId: "grp_launch", continueSession: true }))
+    assert.equal(same.sessionId, first.sessionId)
+    assert.equal(same.resumed, true)
+    const other = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "elsewhere", permission: "all", groupId: "grp_polish", continueSession: true }))
+    assert.notEqual(other.sessionId, first.sessionId)
+    assert.deepEqual(mock.log.filter((entry) => entry.method === "PATCH").map((entry) => entry.body.groupID), ["grp_launch", "grp_polish"])
+    // No section: no PATCH, and a plain body.
+    await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "plain", permission: "all" }))
+    assert.equal(mock.log.filter((entry) => entry.method === "PATCH").length, 2)
+    assert.deepEqual(mock.log.filter((entry) => entry.method === "POST" && entry.path === "/session").at(-1).body, {})
+  } finally {
+    await runs.close()
+    await mock.close()
+  }
+  // A server that refuses the section still answers the session; one that takes it says so.
+  for (const [refuseGroups, grouped] of [
+    [true, false],
+    [false, true],
+  ]) {
+    const bare = await startMock({ refuseGroups })
+    const client = createHttpAgentClient({ baseUrl: bare.baseUrl, env: {}, cwd: root })
+    try {
+      assert.equal((await client.start()).ok, true)
+      const session = await client.newSession({ cwd: root, groupId: "grp_missing" })
+      assert.equal(session.ok, true)
+      assert.equal(session.grouped, grouped)
+      assert.equal(typeof session.sessionId, "string")
+    } finally {
+      await client.close()
+      await bare.close()
+    }
+  }
+})
+
+await check("one app answers once: a peer socket replaces the TCP port of the same process and keeps that port as its webUrl", async () => {
+  const stateHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
+  const runDir = path.join(stateHome, "dezzi-test-peer", "run")
+  fs.mkdirSync(runDir, { recursive: true })
+  const socketPath = path.join(runDir, `peer-${process.pid}.sock`)
+  const viaSocket = await startMock({ socketPath })
+  const viaPort = await startMock()
+  try {
+    // `ports: []` keeps the probe off port 4096, where a real app may listen on this Mac.
+    const found = await findLocalHttpServers({ command: "dezzi-test-peer", env: { XDG_STATE_HOME: stateHome }, ports: [] })
+    assert.equal(found.length, 1, JSON.stringify(found))
+    assert.equal(found[0].socketPath, socketPath)
+    assert.equal(found[0].baseUrl, null)
+    assert.equal(found[0].pid, process.pid)
+    assert.equal(found[0].webUrl, viaPort.baseUrl.replace("127.0.0.1", "localhost"))
+    // Without its sockets the same process answers on its port, named by pid.
+    const tcpOnly = await findLocalHttpServers({ command: "dezzi-test-peer", env: { XDG_STATE_HOME: stateHome }, ports: [Number(new URL(viaPort.baseUrl).port)], sockets: false })
+    assert.deepEqual(tcpOnly.map((probe) => [probe.baseUrl, probe.pid, probe.webUrl]), [[viaPort.baseUrl, process.pid, viaPort.baseUrl.replace("127.0.0.1", "localhost")]])
+  } finally {
+    await viaSocket.close()
+    await viaPort.close()
+    fs.rmSync(stateHome, { recursive: true, force: true })
+  }
+  // A fallback over that socket gives its sessions a link a browser can open.
+  const socketHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
+  const linkSocket = path.join(socketHome, "peer.sock")
+  const server = await startMock({ socketPath: linkSocket, onMessage: editTurn() })
+  const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback: async () => ({ socketPath: linkSocket, webUrl: "http://localhost:4917" }) })
+  const root = project()
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "hi", permission: "all" }))
+    assert.equal(view.state, "done", view.message ?? "")
+    assert.equal(view.sessionUrl, `http://localhost:4917/${Buffer.from(root, "utf8").toString("base64url")}/session/${view.sessionId}`)
+  } finally {
+    await runs.close()
+    await server.close()
+    fs.rmSync(socketHome, { recursive: true, force: true })
+  }
+})
+
+/** A turn that asks one permission, then waits until it is stopped. */
+function askThenWait() {
+  return async ({ sid, directory, mock }) => {
+    await mock.waitForClient()
+    const assistant = `msg_asst_${sid}`
+    mock.emit({ type: "message.updated", properties: { info: { id: assistant, sessionID: sid, role: "assistant" } } })
+    mock.emit({ type: "permission.updated", properties: { id: `per_${sid}`, sessionID: sid, messageID: assistant, callID: "call_1", type: "edit", title: "Edit page.tsx", metadata: { filePath: path.join(directory, "page.tsx") } } })
+    await Promise.race([mock.waitPermission(`per_${sid}`), mock.waitAbort(sid)])
+    await mock.waitAbort(sid)
+    return { info: { id: assistant, sessionID: sid, role: "assistant", error: { name: "MessageAbortedError", data: { message: "aborted" } } }, parts: [] }
+  }
+}
+
+await check("a permission answer carries the session's folder on both routes; one the server refuses lands in the run's detail", async () => {
+  const replied = await startMock({ onMessage: editTurn({ say: "Done." }), permissionRoute: "reply" })
+  const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback: async () => ({ baseUrl: replied.baseUrl }) })
+  const root = project()
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "hi", permission: "all" }))
+    assert.equal(view.state, "done", view.message ?? "")
+    const answers = replied.log.filter((entry) => entry.method === "POST" && /permission/.test(entry.path))
+    assert.deepEqual(answers.map((entry) => entry.path), [`/session/${view.sessionId}/permissions/per_${view.sessionId}`, `/permission/per_${view.sessionId}/reply`])
+    for (const entry of answers) {
+      assert.equal(entry.query.directory, root, entry.path)
+      assert.equal(entry.directoryHeader, encodeURIComponent(root), entry.path)
+    }
+    assert.equal(replied.permissionReplies.get(`per_${view.sessionId}`), "once")
+  } finally {
+    await runs.close()
+    await replied.close()
+  }
+  const refused = await startMock({ onMessage: askThenWait(), permissionRoute: "refuse" })
+  const strict = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, stopGraceMs: 2_000, httpFallback: async () => ({ baseUrl: refused.baseUrl }) })
+  try {
+    const runId = strict.start({ projectRoot: project(), agentId: "blocked", prompt: "hi", permission: "ask" })
+    const asking = await until(strict, runId, (view) => view.state === "permission", "the question")
+    const request = asking.permissions[0]
+    strict.answerPermission(runId, request.requestId, request.options.find((option) => option.kind === "allow_once").optionId)
+    const told = await until(strict, runId, (view) => typeof view.detail === "string" && view.detail.includes("did not take the answer"), "the refusal in the detail")
+    assert.equal(told.detail, "The local server did not take the answer to “Edit page.tsx” (HTTP 500).")
+    strict.stop(runId)
+    assert.equal((await settled(strict, runId)).state, "stopped")
+  } finally {
+    await strict.close()
+    await refused.close()
+  }
+})
+
+await check("every call but the event stream sends Connection: close, so no idle socket keeps a short process alive", async () => {
+  const mock = await startMock({ onMessage: editTurn(), workspaces: [], groups: {} })
+  const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback: async () => ({ baseUrl: mock.baseUrl }) })
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: project(), agentId: "blocked", prompt: "hi", permission: "all" }))
+    assert.equal(view.state, "done", view.message ?? "")
+    await probeLocalHttpServer(mock.baseUrl, { env: {} })
+    await discoverServerProjects(mock.baseUrl, { env: {}, withGroups: true })
+    const calls = mock.log.filter((entry) => entry.path !== "/event")
+    assert.ok(calls.length >= 6, `only ${calls.length} calls`)
+    assert.deepEqual(calls.filter((entry) => entry.connection !== "close").map((entry) => `${entry.method} ${entry.path} ${entry.connection}`), [])
+  } finally {
+    await runs.close()
+    await mock.close()
+  }
+})
+
+await check("allow-binary names the app's local server only when a run of that agent may fall back to one", async () => {
+  const agent = { id: "blocked", name: "Blocked", command: "blocked", args: ["acp"] }
+  assert.deepEqual(recoveryFor({ reason: "blocked-by-os" }, agent, "turn"), { kind: "allow-binary", label: "Allow Blocked to run on this Mac, then send again", command: "blocked acp" })
+  assert.deepEqual(recoveryFor({ reason: "blocked-by-os" }, agent, "check", { localServer: true }), {
+    kind: "allow-binary",
+    label: "Allow Blocked to run on this Mac, or open its app so its local server runs, then connect again",
+    command: "blocked acp",
+  })
+  // A registry that may fall back (here a resolver that finds nothing) says so; one with the fallback off does not.
+  for (const [httpFallback, label] of [
+    [async () => null, "Allow Blocked to run on this Mac, or open its app so its local server runs, then send again"],
+    [false, "Allow Blocked to run on this Mac, then send again"],
+  ]) {
+    const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback })
+    try {
+      const view = await settled(runs, runs.start({ projectRoot: project(), agentId: "blocked", prompt: "hi" }))
+      assert.equal(view.state, "failed")
+      assert.equal(view.recovery.label, label, String(httpFallback))
+    } finally {
+      await runs.close()
+    }
+  }
 })
 
 fs.rmSync(tmp, { recursive: true, force: true })

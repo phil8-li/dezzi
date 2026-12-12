@@ -18,18 +18,25 @@
  *
  * ## The server's API, as this client reads it
  *
- *   GET  /global/health                          { healthy: true, version }
- *   POST /session?directory=<cwd>                → { id, directory }
- *   POST /session/:id/message?directory=<cwd>    { parts: [{ type: "text", text }] }
- *                                                → { info, parts } once the turn ends
- *   POST /session/:id/abort                      cancels the turn
- *   POST /session/:id/permissions/:pid           { response: "once" | "reject" }
- *        (else POST /permission/:pid/reply       { reply: "once" | "reject" })
- *   GET  /event?directory=<cwd>                  server-sent events, below
- *   GET  /project                                [{ worktree, name?, icon?, time }]
- *   GET  /global/preference/workspaces           the app's own project order (optional)
- *   GET  /group?directory=<dir>                  a project's sections (optional)
- *   GET  /session/:id                            { id, directory }
+ *   GET   /global/health                          { healthy: true, version }
+ *   POST  /session?directory=<cwd>                { title? } → { id, directory }
+ *   PATCH /session/:id?directory=<cwd>            { groupID }: the session's section (best effort)
+ *   POST  /session/:id/message?directory=<cwd>    { parts: [{ type: "text", text }] }
+ *                                                 → { info, parts } once the turn ends
+ *   POST  /session/:id/abort                      cancels the turn
+ *   POST  /session/:id/permissions/:pid?directory=<cwd>   { response: "once" | "reject" }
+ *         (else POST /permission/:pid/reply?directory=<cwd>   { reply: "once" | "reject" })
+ *   GET   /event?directory=<cwd>                  server-sent events, below
+ *   GET   /project                                [{ worktree, name?, icon?, time }]
+ *   GET   /global/preference/workspaces           the app's own project order (optional):
+ *                                                 { data: { list } }, or the list itself
+ *   GET   /group?directory=<dir>                  a project's sections (optional): archived
+ *                                                 ones left out, sorted by order / sort_order
+ *   GET   /session/:id                            { id, directory }
+ *
+ * Every call but the event stream asks for its own socket and `Connection:
+ * close`, so no idle socket outlives it. A call about a session carries that
+ * session's folder (`?directory=` and `x-opencode-directory`).
  *
  * Events read from the stream, normalized to the ACP client's events:
  *
@@ -40,6 +47,9 @@
  *                                   allow_once "once" and reject_once "reject"; never "always"
  *   session.error                   the turn's failure (ProviderAuthError → needs-sign-in)
  *
+ * And one of its own: `{ kind: "error", sessionId, requestId, message }` when
+ * the server refuses a permission answer while the turn still waits for it.
+ *
  * No MCP server is passed to a session (`mcpCapabilities` is empty), so a
  * caller asks the plain prompt. Modes and session settings are not offered.
  *
@@ -49,8 +59,10 @@
  *                                    version, message, recovery? }  (HTTP 401/403 → needs-auth)
  *   findLocalHttpServers({ command, pid, explicit })  healthy and needs-auth servers, in order:
  *                                    explicit, port 4096, the agent pid's ports, the command's
- *                                    ports, then its peer sockets under $XDG_STATE_HOME
- *   readServerProjects / readServerWorkspaces / readServerGroups / discoverServerProjects
+ *                                    ports, then its peer sockets under $XDG_STATE_HOME; each
+ *                                    with `pid` and `webUrl`, one per process (its socket wins)
+ *   readServerProjects / readServerWorkspaces / readServerWorkspaceEntries / readServerGroups /
+ *   discoverServerProjects
  *                                    a server's projects, the app's own order and each
  *                                    project's sections (goals, groups), as plain data
  *   probeServerSession             a session's browser link on that server, or null
@@ -72,6 +84,7 @@ export const DEFAULT_SERVER_PORT = 4096
 
 const HEALTH_TIMEOUT_MS = 400
 const SESSION_TIMEOUT_MS = 800
+const SESSION_GROUP_TIMEOUT_MS = 2_000
 const PROJECTS_TIMEOUT_MS = 3_000
 const CALL_TIMEOUT_MS = 30_000
 const MAX_BODY_BYTES = 64 * 1024 * 1024
@@ -166,16 +179,22 @@ function request(rawTarget, { method = "GET", pathname = "/", query = null, head
       resolve(answer)
     }
     const payload = body === undefined ? null : Buffer.from(typeof body === "string" ? body : JSON.stringify(body), "utf8")
-    const allHeaders = { ...headers, ...(payload ? { "content-type": "application/json", "content-length": String(payload.length) } : {}) }
+    const allHeaders = {}
+    for (const [key, value] of Object.entries(headers ?? {})) if (key.toLowerCase() !== "connection") allHeaders[key] = value
+    if (payload) Object.assign(allHeaders, { "content-type": "application/json", "content-length": String(payload.length) })
+    // One socket per call, closed when it answers: Node 26's global agent keeps
+    // idle sockets alive, and one of those holds a short-lived process (a CLI
+    // check, a test) open after its work is done.
+    allHeaders.connection = "close"
     const where = withQuery(pathname, query)
     let req
     try {
       if (target.baseUrl) {
         const url = new URL(where, target.baseUrl)
         const lib = url.protocol === "https:" ? https : http
-        req = lib.request(url, { method, headers: allHeaders })
+        req = lib.request(url, { method, headers: allHeaders, agent: false })
       } else {
-        req = http.request({ socketPath: target.socketPath, path: where, method, headers: { host: "localhost", ...allHeaders } })
+        req = http.request({ socketPath: target.socketPath, path: where, method, headers: { host: "localhost", ...allHeaders }, agent: false })
       }
     } catch (error) {
       finish({ status: 0, text: "", json: null, error: error?.message ?? String(error) })
@@ -352,37 +371,60 @@ export async function probeLocalHttpServer(rawTarget, { env = process.env, heade
   return { ...base, state: "not-running", status: answer.status, version: null, message: `No healthy local server at ${describeTarget(target)} (it ${why}).`, recovery: serverRecovery("not-running", { name }) }
 }
 
-/** Listening TCP ports owned by a local process named `commandName` (best effort, bounded). */
-export function listeningPortsForCommand(commandName) {
-  if (!commandName || process.platform === "win32") return Promise.resolve([])
-  const wanted = path.basename(commandName).toLowerCase()
+/**
+ * One bounded `lsof` over every listening TCP socket this account can see:
+ * `ports`, the ports of a process named `commandName` (at most 8), and which
+ * process owns each port (`pidByPort`) and which ports each process holds
+ * (`portsByPid`), so a peer socket's process can be matched to its web port.
+ */
+function listeningTable(commandName) {
+  const empty = { ports: [], pidByPort: new Map(), portsByPid: new Map() }
+  if (process.platform === "win32") return Promise.resolve(empty)
+  const wanted = commandName ? path.basename(commandName).toLowerCase() : null
   return new Promise((resolve) => {
     try {
-      execFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], { timeout: 600, encoding: "utf8", maxBuffer: 512 * 1024 }, (error, stdout) => {
+      execFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], { timeout: 600, encoding: "utf8", maxBuffer: 512 * 1024 }, (error, stdout) => {
         if (error && !stdout) {
-          resolve([])
+          resolve(empty)
           return
         }
         const ports = new Set()
+        const pidByPort = new Map()
+        const portsByPid = new Map()
+        let pid = null
         let matched = false
         for (const line of String(stdout ?? "").split(/\r?\n/)) {
-          if (line.startsWith("c")) {
+          if (line.startsWith("p")) {
+            const parsed = Number(line.slice(1))
+            pid = Number.isInteger(parsed) && parsed > 0 ? parsed : null
+            matched = false
+          } else if (line.startsWith("c")) {
             const proc = line.slice(1).toLowerCase()
-            matched = proc === wanted || proc.startsWith(`${wanted}-`)
-          } else if (matched && line.startsWith("n")) {
+            matched = Boolean(wanted) && (proc === wanted || proc.startsWith(`${wanted}-`))
+          } else if (line.startsWith("n")) {
             const port = Number(/:(\d+)$/.exec(line.slice(1))?.[1])
-            if (Number.isInteger(port) && port > 0 && port < 65536) {
-              ports.add(port)
-              if (ports.size >= 8) break
+            if (!Number.isInteger(port) || port <= 0 || port >= 65536) continue
+            if (pid) {
+              if (!pidByPort.has(port)) pidByPort.set(port, pid)
+              const held = portsByPid.get(pid) ?? []
+              if (!held.includes(port)) held.push(port)
+              portsByPid.set(pid, held)
             }
+            if (matched && ports.size < 8) ports.add(port)
           }
         }
-        resolve([...ports])
+        resolve({ ports: [...ports], pidByPort, portsByPid })
       })
     } catch {
-      resolve([])
+      resolve(empty)
     }
   })
+}
+
+/** Listening TCP ports owned by a local process named `commandName` (best effort, bounded). */
+export async function listeningPortsForCommand(commandName) {
+  if (!commandName) return []
+  return (await listeningTable(commandName)).ports
 }
 
 /** Listening TCP ports owned by `pid` or its direct children (a CLI wrapped in a shell). */
@@ -431,6 +473,11 @@ function pidAlive(pid) {
  * `~/.local/state/...`), owned by this account, its pid alive, newest first.
  */
 export function peerSocketsOf(command, { env = process.env } = {}) {
+  return peerSockets(command, { env }).map((item) => item.socketPath)
+}
+
+/** `peerSocketsOf` with the pid each socket names: `[{ socketPath, pid }]`, newest first. */
+function peerSockets(command, { env = process.env } = {}) {
   if (typeof command !== "string" || !/^[\w.-]+$/.test(command) || process.platform === "win32") return []
   const stateHome = typeof env.XDG_STATE_HOME === "string" && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(typeof env.HOME === "string" && path.isAbsolute(env.HOME) ? env.HOME : os.homedir(), ".local", "state")
   const dir = path.join(stateHome, command, "run")
@@ -446,36 +493,72 @@ export function peerSocketsOf(command, { env = process.env } = {}) {
     const match = /^peer-(\d+)\.sock$/.exec(name)
     if (!match) continue
     const file = path.join(dir, name)
+    const pid = Number(match[1])
     try {
       const stat = fs.lstatSync(file)
       if (!stat.isSocket() || (uid !== null && stat.uid !== uid)) continue
-      if (!pidAlive(Number(match[1]))) continue
-      found.push({ file, at: stat.mtimeMs })
+      if (!pidAlive(pid)) continue
+      found.push({ socketPath: file, pid, at: stat.mtimeMs })
     } catch {
       /* gone between the listing and the look */
     }
   }
-  return found.sort((a, b) => b.at - a.at).slice(0, 8).map((item) => item.file)
+  return found
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 8)
+    .map(({ socketPath, pid }) => ({ socketPath, pid }))
 }
 
 /**
  * Every OpenCode-compatible server for an agent that answers healthy or
  * needs-auth, in order: `explicit` alone when given; else port 4096 (and
  * `ports`), the ports of `pid`, the ports of a process named `command`, then
- * `command`'s peer sockets (`sockets: false` skips them).
+ * `command`'s peer sockets (`sockets: false` skips them). Each probe also
+ * names the process that listens (`pid`, when `lsof` can tell) and the origin
+ * a browser opens for its sessions (`webUrl`).
+ *
+ * One app answers once: a peer socket replaces the TCP ports of the same
+ * process (the socket is owned by this account; a port is not), keeps that
+ * port as its `webUrl` so Open chat still has a page to open, and takes the
+ * place of the first such port in the order.
  */
 export async function findLocalHttpServers({ command = null, pid = null, explicit = null, env = process.env, ports = [DEFAULT_SERVER_PORT], sockets = true, timeoutMs = HEALTH_TIMEOUT_MS } = {}) {
   const explicitBase = loopbackHttpBase(explicit) ?? (explicit ? null : loopbackHttpBase(env?.OPENCODE_URL))
-  let targets
-  if (explicitBase) targets = [{ baseUrl: explicitBase }]
-  else {
-    const [pidPorts, cmdPorts] = await Promise.all([pid ? listeningPortsForPid(pid) : [], command ? listeningPortsForCommand(command) : []])
-    const ordered = [...new Set([...ports, ...pidPorts, ...cmdPorts])]
-    targets = ordered.map((port) => ({ baseUrl: `http://127.0.0.1:${port}` }))
-    if (sockets && command) targets.push(...peerSocketsOf(command, { env }).map((socketPath) => ({ socketPath })))
+  if (explicitBase) {
+    const probe = await probeLocalHttpServer({ baseUrl: explicitBase }, { env, timeoutMs })
+    return probe.state === "not-running" ? [] : [{ ...probe, pid: null, webUrl: browserOrigin(explicitBase) }]
   }
-  const probes = await Promise.all(targets.map((target) => probeLocalHttpServer(target, { env, timeoutMs })))
-  return probes.filter((probe) => probe.state !== "not-running")
+  const socketList = sockets && command ? peerSockets(command, { env }) : []
+  const [pidPorts, table] = await Promise.all([pid ? listeningPortsForPid(pid) : [], command ? listeningTable(command) : { ports: [], pidByPort: new Map(), portsByPid: new Map() }])
+  // A socket's own process may answer on a port its name does not reveal; those ports are asked too, for its web page.
+  const socketPorts = socketList.flatMap((item) => table.portsByPid.get(item.pid) ?? [])
+  const ordered = [...new Set([...ports, ...pidPorts, ...table.ports, ...socketPorts])]
+  const tcpTargets = ordered.map((port) => ({ baseUrl: `http://127.0.0.1:${port}`, pid: table.pidByPort.get(port) ?? null }))
+  const [tcpProbes, socketProbes] = await Promise.all([
+    Promise.all(tcpTargets.map((target) => probeLocalHttpServer({ baseUrl: target.baseUrl }, { env, timeoutMs }))),
+    Promise.all(socketList.map((item) => probeLocalHttpServer({ socketPath: item.socketPath }, { env, timeoutMs }))),
+  ])
+  const tcp = tcpProbes.map((probe, index) => ({ ...probe, pid: tcpTargets[index].pid, webUrl: browserOrigin(tcpTargets[index].baseUrl) })).filter((probe) => probe.state !== "not-running")
+  const viaSocket = socketProbes.map((probe, index) => ({ ...probe, pid: socketList[index].pid, webUrl: null })).filter((probe) => probe.state !== "not-running")
+  const socketOf = new Map()
+  for (const probe of viaSocket) {
+    if (socketOf.has(probe.pid)) continue
+    socketOf.set(probe.pid, probe)
+    const page = tcp.find((item) => item.pid === probe.pid && item.state === "healthy")?.webUrl ?? (table.portsByPid.get(probe.pid)?.[0] ? `http://localhost:${table.portsByPid.get(probe.pid)[0]}` : null)
+    probe.webUrl = page
+  }
+  const out = []
+  const placed = new Set()
+  for (const probe of tcp) {
+    const socket = probe.pid ? socketOf.get(probe.pid) : null
+    if (!socket) out.push(probe)
+    else if (!placed.has(socket)) {
+      placed.add(socket)
+      out.push(socket)
+    }
+  }
+  for (const probe of viaSocket) if (!placed.has(probe)) out.push(probe)
+  return out
 }
 
 /** The server a run may fall back to: the first healthy one, else the first that needs a password, else null. */
@@ -573,16 +656,28 @@ function workspaceDir(entry) {
 }
 
 /**
- * The app's own project order (its left rail), from `GET
- * /global/preference/workspaces`: absolute folders, first to last. Null when
- * the server has no such preference.
+ * The list inside a preference answer. A live server wraps it as
+ * `{ key: "workspaces", data: { list: [...] } }`; older and other servers
+ * answer the array itself, `{ list }`, `{ workspaces }` or `{ value }`.
  */
-export async function readServerWorkspaces(rawTarget, { env = process.env, timeoutMs = PROJECTS_TIMEOUT_MS } = {}) {
+function workspaceList(json) {
+  if (Array.isArray(json)) return json
+  if (!json || typeof json !== "object") return null
+  for (const list of [json.data?.list, json.list, json.data, json.workspaces, json.value]) if (Array.isArray(list)) return list
+  return null
+}
+
+/**
+ * The app's own project order (its left rail), from `GET
+ * /global/preference/workspaces`: `[{ path, name }]`, first to last, `name`
+ * the rail's own label or null. Null when the server has no such preference.
+ */
+export async function readServerWorkspaceEntries(rawTarget, { env = process.env, timeoutMs = PROJECTS_TIMEOUT_MS } = {}) {
   const target = serverTarget(rawTarget)
   if (!target) return null
   const answer = await request(target, { pathname: "/global/preference/workspaces", headers: serverHeaders(env), timeoutMs })
-  if (answer.status < 200 || answer.status >= 300 || !answer.json) return null
-  const list = Array.isArray(answer.json) ? answer.json : Array.isArray(answer.json.workspaces) ? answer.json.workspaces : Array.isArray(answer.json.value) ? answer.json.value : null
+  if (answer.status < 200 || answer.status >= 300) return null
+  const list = workspaceList(answer.json)
   if (!list) return null
   const seen = new Set()
   const out = []
@@ -590,35 +685,51 @@ export async function readServerWorkspaces(rawTarget, { env = process.env, timeo
     const dir = workspaceDir(entry)
     if (!dir || !path.isAbsolute(dir) || dir.includes("\0") || seen.has(dir)) continue
     seen.add(dir)
-    out.push(dir)
+    out.push({ path: dir, name: entry && typeof entry === "object" ? cutName(entry.name) : null })
     if (out.length >= 200) break
   }
   return out
 }
 
+/** The app's own project order as absolute folders, first to last; null when the server has no such preference. */
+export async function readServerWorkspaces(rawTarget, options = {}) {
+  const entries = await readServerWorkspaceEntries(rawTarget, options)
+  return entries ? entries.map((entry) => entry.path) : null
+}
+
+/** True for a section the app archived: it is off the app's own sidebar, so it is never offered. */
+const isArchived = (entry) => Boolean(entry.timeArchived || entry.time_archived || entry.time?.archived || entry.archived === true)
+
 /**
  * One project's sections (goals, groups) from `GET /group?directory=<dir>`:
- * `[{ id, name }]`, bounded, names cut. Null when the server has no sections.
+ * `[{ id, name }]` in the app's own order (`order`, else `sort_order`, else
+ * the answer's order), archived sections left out, bounded, names cut. Null
+ * when the server has no sections.
  */
 export async function readServerGroups(rawTarget, directory, { env = process.env, timeoutMs = PROJECTS_TIMEOUT_MS } = {}) {
   const target = serverTarget(rawTarget)
   if (!target || typeof directory !== "string" || !path.isAbsolute(directory)) return null
   const answer = await request(target, { pathname: "/group", query: { directory }, headers: { ...serverHeaders(env), "x-opencode-directory": encodeURIComponent(directory) }, timeoutMs })
   if (answer.status < 200 || answer.status >= 300 || !answer.json) return null
-  const list = Array.isArray(answer.json) ? answer.json : Array.isArray(answer.json.groups) ? answer.json.groups : Array.isArray(answer.json.items) ? answer.json.items : null
+  const json = answer.json
+  const list = Array.isArray(json) ? json : [json.groups, json.items, json.data?.list, json.list, json.data].find((value) => Array.isArray(value)) ?? null
   if (!list) return null
-  const out = []
+  const ranked = []
   const seen = new Set()
-  for (const entry of list) {
-    if (!entry || typeof entry !== "object") continue
+  list.forEach((entry, index) => {
+    if (!entry || typeof entry !== "object" || isArchived(entry)) return
     const id = typeof entry.id === "string" || typeof entry.id === "number" ? String(entry.id).slice(0, 200) : ""
     const name = cutName(entry.name ?? entry.title ?? entry.label)
-    if (!id || !name || seen.has(id)) continue
+    if (!id || !name || seen.has(id)) return
     seen.add(id)
-    out.push({ id, name })
-    if (out.length >= MAX_GROUPS) break
-  }
-  return out
+    const raw = entry.order ?? entry.sort_order ?? entry.sortOrder
+    const order = raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw)) ? Number(raw) : index
+    ranked.push({ id, name, order, index })
+  })
+  return ranked
+    .sort((a, b) => a.order - b.order || a.index - b.index)
+    .slice(0, MAX_GROUPS)
+    .map(({ id, name }) => ({ id, name }))
 }
 
 /**
@@ -631,19 +742,19 @@ export async function readServerGroups(rawTarget, directory, { env = process.env
 export async function discoverServerProjects(rawTarget, { env = process.env, home = os.homedir(), allowTemp = false, withGroups = false, limit = 60 } = {}) {
   const target = serverTarget(rawTarget)
   if (!target) return []
-  const [projects, workspaces] = await Promise.all([readServerProjects(target, { env, home, allowTemp }), readServerWorkspaces(target, { env })])
+  const [projects, workspaces] = await Promise.all([readServerProjects(target, { env, home, allowTemp }), readServerWorkspaceEntries(target, { env })])
   const items = new Map()
   for (const item of projects?.items ?? []) items.set(item.path.replace(/\/+$/, ""), { ...item })
   const out = []
   const taken = new Set()
-  for (const dir of workspaces ?? []) {
-    const key = dir.replace(/\/+$/, "")
+  for (const workspace of workspaces ?? []) {
+    const key = workspace.path.replace(/\/+$/, "")
     const known = items.get(key)
     const isHome = Boolean(home) && key === home
     if (!known && !isUsableProjectDir(key, home, { allowTemp, allowHome: true })) continue
     if (!isExistingDir(key) || taken.has(key)) continue
     taken.add(key)
-    out.push({ path: nativeRoot(key), name: known?.name ?? (isHome ? "Home" : null), detail: null, hasMeta: true, updatedAt: known?.updatedAt ?? 0, order: out.length })
+    out.push({ path: nativeRoot(key), name: known?.name ?? workspace.name ?? (isHome ? "Home" : null), detail: null, hasMeta: true, updatedAt: known?.updatedAt ?? 0, order: out.length })
   }
   for (const [key, item] of items) {
     if (taken.has(key) || !isExistingDir(key)) continue
@@ -883,7 +994,7 @@ export function createHttpAgentClient({
     const id = typeof props?.id === "string" ? props.id : ""
     const sessionId = typeof props?.sessionID === "string" ? props.sessionID : ""
     if (!id || !sessionId || permissions.has(id)) return
-    permissions.set(id, { sessionId })
+    permissions.set(id, { sessionId, title: typeof props.title === "string" && props.title ? props.title : String(props.type ?? props.permission ?? "") || null })
     // A permission belongs to a turn this client asked; any other is refused here.
     if (!openPrompts.has(sessionId)) {
       answerPermission(id, null)
@@ -979,10 +1090,19 @@ export function createHttpAgentClient({
     const response = optionId === "once" ? "once" : "reject"
     const sid = encodeURIComponent(open.sessionId)
     const pid = encodeURIComponent(requestId)
-    request(target, { method: "POST", pathname: `/session/${sid}/permissions/${pid}`, body: { response }, headers: headers(), timeoutMs: CALL_TIMEOUT_MS })
+    // A server keeps one state per project folder; an answer without the session's folder can land in another one's.
+    const directory = sessionDirs.get(open.sessionId) ?? null
+    const scoped = { query: { directory }, headers: { ...headers(), ...(directory ? { "x-opencode-directory": encodeURIComponent(directory) } : {}) }, timeoutMs: CALL_TIMEOUT_MS }
+    request(target, { method: "POST", pathname: `/session/${sid}/permissions/${pid}`, body: { response }, ...scoped })
       .then((answer) => {
-        if (answer.status === 404) return request(target, { method: "POST", pathname: `/permission/${pid}/reply`, body: { reply: response }, headers: headers(), timeoutMs: CALL_TIMEOUT_MS })
+        if (answer.status === 404) return request(target, { method: "POST", pathname: `/permission/${pid}/reply`, body: { reply: response }, ...scoped })
         return answer
+      })
+      .then((answer) => {
+        // Only a turn still open waits for the answer; one that ended took its permissions with it.
+        if (phase === "closed" || !openPrompts.has(open.sessionId) || (answer.status >= 200 && answer.status < 300)) return
+        const why = answer.status ? `HTTP ${answer.status}` : answer.error ?? "no answer"
+        emit({ kind: "error", sessionId: open.sessionId, requestId, message: `The local server did not take the answer to “${cutName(open.title ?? "a step", 120)}” (${why}).` })
       })
       .catch(() => {})
     return true
@@ -1032,19 +1152,39 @@ export function createHttpAgentClient({
       return { ok: true, ...info }
     },
 
-    /** `POST /session` in `cwd`. Answers `{ ok, sessionId, sessionUrl, configOptions: [], modes: null }`. */
+    /**
+     * `POST /session` in `cwd` (with `title` when given), then, for `groupId`,
+     * `PATCH /session/:id { groupID }` so the session sits in that section of
+     * the app's sidebar. The section is best effort: a server that refuses it
+     * still answers the session. Answers `{ ok, sessionId, sessionUrl,
+     * configOptions: [], modes: null, grouped }`.
+     */
     async newSession(options = {}) {
-      const { cwd: sessionCwd = cwd } = options ?? {}
+      const { cwd: sessionCwd = cwd, groupId = null, title = null } = options ?? {}
       if (phase !== "ready") return phase === "closed" ? { ok: false, reason: "closed", message: "The agent was closed." } : { ok: false, reason: "not-ready", message: "The agent connection is not ready." }
       const directory = typeof sessionCwd === "string" && sessionCwd ? sessionCwd : cwd
       ensureStream(directory)
-      const answer = await request(target, { method: "POST", pathname: "/session", query: { directory }, headers: { ...headers(), "x-opencode-directory": encodeURIComponent(directory) }, body: {}, timeoutMs: limits.sessionNew })
+      const name = cutName(title, 120)
+      const answer = await request(target, { method: "POST", pathname: "/session", query: { directory }, headers: { ...headers(), "x-opencode-directory": encodeURIComponent(directory) }, body: name ? { title: name } : {}, timeoutMs: limits.sessionNew })
       if (answer.status < 200 || answer.status >= 300) return failureOf(answer, "a new session")
       const sessionId = typeof answer.json?.id === "string" ? answer.json.id : ""
       if (!sessionId) return { ok: false, reason: "rpc-error", code: null, message: "The local server answered a new session without an id." }
       const dir = typeof answer.json.directory === "string" && answer.json.directory ? answer.json.directory : directory
       sessionDirs.set(sessionId, dir)
-      return { ok: true, sessionId, sessionUrl: webBase ? serverSessionUrl(webBase, sessionId, dir) : null, configOptions: [], modes: null }
+      let grouped = false
+      const group = typeof groupId === "string" && groupId.trim() && !groupId.includes("\0") ? groupId.trim().slice(0, 200) : null
+      if (group && phase === "ready") {
+        const placed = await request(target, {
+          method: "PATCH",
+          pathname: `/session/${encodeURIComponent(sessionId)}`,
+          query: { directory: dir },
+          headers: { ...headers(), "x-opencode-directory": encodeURIComponent(dir) },
+          body: { groupID: group },
+          timeoutMs: SESSION_GROUP_TIMEOUT_MS,
+        })
+        grouped = placed.status >= 200 && placed.status < 300
+      }
+      return { ok: true, sessionId, sessionUrl: webBase ? serverSessionUrl(webBase, sessionId, dir) : null, configOptions: [], modes: null, grouped }
     },
 
     promptOpen,

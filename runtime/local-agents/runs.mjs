@@ -25,7 +25,10 @@
  *                  `localServer` (explicit OPENCODE_URL, port 4096, the command's
  *                  ports and peer sockets), and is off for a fixed `agents` table.
  *                  A run that falls back says so: `transport` "http", `fallback`
- *                  the reason. A probe falls back the same way.
+ *                  the reason. A probe falls back the same way. There a run's
+ *                  start({ groupId, title }) puts its session in that section of
+ *                  the app's sidebar under that title (ACP has neither). Off,
+ *                  `allow-binary` stops naming the app's local server as a way out.
  *   onBlocked      `({ agentId, command, path, reason, message })`, called when the
  *                  system kills an agent's binary as it starts (`blocked-by-os`),
  *                  so the app can remember it or tell the person.
@@ -344,8 +347,11 @@ const commandLine = (agent) => [agent?.command, ...(agent?.args ?? [])].filter((
  * The one action a person can take after `failure` (an ACP or HTTP client
  * failure, `{ reason }`), at `stage` "turn", "start" or "check":
  * `{ kind, label, command? }`. See "Recovery" at the top of this file.
+ * `localServer`: a run of this agent may fall back to its app's local server,
+ * so opening the app is a second way out of `allow-binary`; without one that
+ * advice would send the person to an app that cannot take the run.
  */
-export function recoveryFor(failure, agent, stage = "turn") {
+export function recoveryFor(failure, agent, stage = "turn", { localServer = false } = {}) {
   const name = agent?.name ?? "the agent"
   const again = stage === "check" ? "connect again" : "send again"
   const Again = stage === "check" ? "Connect again" : "Send again"
@@ -356,7 +362,7 @@ export function recoveryFor(failure, agent, stage = "turn") {
       return pkg ? { kind: "install", label: `Install ${name}'s adapter, then ${again}`, command: `npm install -g ${pkg}` } : { kind: "install", label: `Install ${name}, then ${again}` }
     }
     case "blocked-by-os":
-      return { kind: "allow-binary", label: `Allow ${name} to run on this Mac, or open its app so its local server runs, then ${again}`, ...(line ? { command: line } : {}) }
+      return { kind: "allow-binary", label: localServer ? `Allow ${name} to run on this Mac, or open its app so its local server runs, then ${again}` : `Allow ${name} to run on this Mac, then ${again}`, ...(line ? { command: line } : {}) }
     case "needs-sign-in": {
       const cli = agent?.adapter?.cli ?? agent?.cli ?? agent?.command ?? null
       return { kind: "sign-in", label: `Sign in to ${name} in a terminal, then ${again}`, ...(cli ? { command: cli } : {}) }
@@ -652,6 +658,9 @@ export function createAgentRuns({
         : agents
           ? null
           : async ({ agent }) => (localServerOf(agent.id) === "opencode" ? findLocalHttpServer({ command: agent.command, env }) : null)
+  /** Whether a run of `agent` may go to its app's local server: only then does a recovery step name that way out. */
+  const offersServer = (agent) => Boolean(fallbackResolver) && (typeof httpFallback === "function" || localServerOf(agent?.id) === "opencode")
+  const recover = (failure, agent, stage) => recoveryFor(failure, agent, stage, { localServer: offersServer(agent) })
   const runs = new Map()
   const inner = new Map()
   const queue = []
@@ -923,6 +932,13 @@ export function createAgentRuns({
           break
         }
         return
+      case "error":
+        // The transport could not deliver something the turn waits on (a
+        // permission answer the local server refused): the run says so in
+        // its detail rather than wait in silence.
+        if (typeof event.message !== "string" || !event.message) return
+        run.detail = event.message.slice(0, 500)
+        break
       case "config-options":
         if (Array.isArray(event.configOptions) && event.configOptions.length > 0) {
           entry.configOptions = event.configOptions
@@ -1250,7 +1266,8 @@ export function createAgentRuns({
     const resumable = Boolean(state.resume && entry.sessionId === state.resume.sessionId && entry.lastRunId === state.resume.runId)
     const continuing = Boolean(!state.resume && state.continueSession && entry.sessionId)
     let opened = false
-    if ((!resumable && !continuing) || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
+    // A send for another section of the app's sidebar is another session: the warm one sits in the old section.
+    if ((!resumable && !continuing) || entry.mcpKey !== mcpKey || entry.policy !== run.policy || (entry.groupId ?? null) !== state.groupId) {
       opened = true
       // Until the answer names the new session, the entry names the last
       // run's. Its late words are not this run's, and the new session's first
@@ -1260,7 +1277,7 @@ export function createAgentRuns({
       let session
       let held
       try {
-        session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers })
+        session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers, groupId: state.groupId, title: state.title })
       } finally {
         // Also on a throw: an entry left "opening_session" would hold every update from then on.
         held = entry.opening
@@ -1286,6 +1303,7 @@ export function createAgentRuns({
       }
       entry.mcpKey = mcpKey
       entry.policy = run.policy
+      entry.groupId = state.groupId
       entry.modes = session.modes
       entry.currentModeId = session.modes?.currentModeId ?? null
       const answered = entry.currentModeId
@@ -1462,8 +1480,8 @@ export function createAgentRuns({
   function defaultRecovery(run, state, internal) {
     if (state === "done") return null
     const agent = agentRow(run.agentId) ?? { id: run.agentId, name: run.agentName }
-    if (state === "needs-sign-in") return recoveryFor({ reason: "needs-sign-in" }, agent, "turn")
-    if (state === "stopped" && internal?.abort === "mode") return recoveryFor({ reason: "mode" }, agent, "turn")
+    if (state === "needs-sign-in") return recover({ reason: "needs-sign-in" }, agent, "turn")
+    if (state === "stopped" && internal?.abort === "mode") return recover({ reason: "mode" }, agent, "turn")
     return { kind: "retry", label: "Send again" }
   }
 
@@ -1491,7 +1509,7 @@ export function createAgentRuns({
     setState(run, "starting", { startedAt: Date.now() })
     const agent = agentRow(run.agentId)
     if (!agent || !agent.installed) {
-      finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, recovery: recoveryFor({ reason: "missing-binary" }, agent ?? { id: run.agentId, name: run.agentName }, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
+      finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, recovery: recover({ reason: "missing-binary" }, agent ?? { id: run.agentId, name: run.agentName }, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     // A binary inside the project or chosen workspace is the repo's, not the person's install.
@@ -1537,7 +1555,7 @@ export function createAgentRuns({
           checkpoint: { ...run.checkpoint, status: "none" },
         })
       } else {
-        finalize(run, "failed", { message: failureSentence(session, agent, "start", { appName }), detail: session.message, recovery: recoveryFor(session, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
+        finalize(run, "failed", { message: failureSentence(session, agent, "start", { appName }), detail: session.message, recovery: recover(session, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       }
       return
     }
@@ -1548,7 +1566,7 @@ export function createAgentRuns({
       cp.discardSnapshot(before)
       await endEntry(entry)
       if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: failureSentence(configured, agent, "start", { appName }), detail: configured.message ?? null, recovery: recoveryFor(configured, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: failureSentence(configured, agent, "start", { appName }), detail: configured.message ?? null, recovery: recover(configured, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     const mode = await applyPolicyMode(run, entry, agent)
@@ -1557,7 +1575,7 @@ export function createAgentRuns({
       // A session left in a mode that does not ask is not kept for a later run.
       if (!mode.ok || state.abort) await endEntry(entry)
       if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, recovery: recoveryFor({ reason: "mode" }, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, recovery: recover({ reason: "mode" }, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     transitionPhase(state, "running_turn")
@@ -1607,7 +1625,7 @@ export function createAgentRuns({
       finalState = "failed"
       fields.message = failureSentence(turn, agent, "turn", { appName })
       fields.detail = turn.message
-      fields.recovery = recoveryFor(turn, agent, "turn")
+      fields.recovery = recover(turn, agent, "turn")
     }
 
     if (before.available) {
@@ -1718,7 +1736,7 @@ export function createAgentRuns({
       return { ok: true, agentInfo: { name: "local-server", title: "Local server", version: probe.version ?? null }, transport: "http", fallback: cause.reason, ...(withOptions ? { configOptions: [] } : {}) }
     }
     if (probe.state === "needs-auth") {
-      return { ok: false, reason: "needs-auth", message: failureSentence({ reason: "needs-auth" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "needs-auth" }, agent, "check"), fallback: cause.reason }
+      return { ok: false, reason: "needs-auth", message: failureSentence({ reason: "needs-auth" }, agent, "check", { appName }), recovery: recover({ reason: "needs-auth" }, agent, "check"), fallback: cause.reason }
     }
     return null
   }
@@ -1726,11 +1744,11 @@ export function createAgentRuns({
   async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null } = {}) {
     const agent = agentRow(agentId)
     if (!agent) return { ok: false, reason: "unknown", message: `${appName} does not know that agent.`, recovery: { kind: "retry", label: "Choose an agent from the list" } }
-    if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "missing-binary" }, agent, "check") }
+    if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check", { appName }), recovery: recover({ reason: "missing-binary" }, agent, "check") }
     await takeProbeSlot()
     let record = null
     try {
-      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "closed" }, agent, "check") }
+      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check", { appName }), recovery: recover({ reason: "closed" }, agent, "check") }
       // Not a project and not the home folder: an agent reads settings and
       // instructions from where it starts, and a check must read none.
       record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-check-")) }
@@ -1753,7 +1771,7 @@ export function createAgentRuns({
           const fell = await probeFallback(agent, record.dir, init, timeoutMs, withOptions)
           if (fell) return fell
         }
-        return { ok: false, reason: init.reason, message: failureSentence(init, agent, "check", { timeoutMs, appName }), recovery: recoveryFor(init, agent, "check") }
+        return { ok: false, reason: init.reason, message: failureSentence(init, agent, "check", { timeoutMs, appName }), recovery: recover(init, agent, "check") }
       }
       if (!withOptions) return { ok: true, agentInfo: init.agentInfo ?? null }
       const session = await record.client.newSession({ cwd: record.dir, mcpServers: [] })
@@ -1901,7 +1919,7 @@ export function createAgentRuns({
   }
 
   return {
-    start({ projectRoot, workspaceRoot = null, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null, continueSession = false, configOptions = null } = {}) {
+    start({ projectRoot, workspaceRoot = null, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null, continueSession = false, configOptions = null, groupId = null, title = null } = {}) {
       if (closed) throw new Error("The run registry is closed.")
       if (typeof projectRoot !== "string" || !projectRoot) throw new TypeError("start: projectRoot is required")
       const root = nativeRoot(projectRoot)
@@ -1984,6 +2002,9 @@ export function createAgentRuns({
         resume: resume ? { sessionId: resume.sessionId, runId: resume.runId, prompt: resume.prompt } : null,
         continueSession: continueSession === true,
         configOptions: cleanedConfig,
+        // The app's sidebar section and session title, for a transport that has them (the local server); ACP has neither.
+        groupId: typeof groupId === "string" && groupId.trim() ? groupId.trim().slice(0, 200) : null,
+        title: typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : null,
         abort: null,
         entry: null,
         sessionUrlPromise: null,
