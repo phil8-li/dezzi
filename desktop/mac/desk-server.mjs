@@ -46,7 +46,7 @@ import {
   shimOpenArgs,
 } from "./chrome-pipe.mjs"
 import { appKey, callJson, startEditor } from "./editor-start.mjs"
-import { electronActivateCommand, electronInstalled, electronWindowCommand } from "./electron-app.mjs"
+import { electronActivateCommand, electronInstalled, electronWindowCommand, isTempHome } from "./electron-app.mjs"
 import { TAB_FIELDS, offlinePage, shellPage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -384,28 +384,41 @@ function openableUrl(value, deskPort) {
 
 const defaultLaunchState = { lastLaunch: 0 }
 
-export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launchState = defaultLaunchState } = {}) {
+/**
+ * Blocks real OS app/Chrome launches in tests (`DEZZI_NO_BROWSER=1`) and
+ * isolated temp-HOME runs, so a test that exercises `/api/open` or
+ * `/api/windows/open` without stubbing launch hooks never leaves orphaned
+ * Chrome instances in the Dock.
+ */
+function realLaunchBlocked(home = os.homedir(), env = process.env) {
+  return env.DEZZI_NO_BROWSER === "1" || isTempHome(home)
+}
+
+export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launch = spawn, env = process.env, launchState = defaultLaunchState } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
   }
   if (electronInstalled(home)) {
+    if (exec === execFile && realLaunchBlocked(home, env)) return false
     const [cmd, argv] = electronActivateCommand(home)
     exec(cmd, argv, done)
     return true
   }
   if (shimInstalled()) {
-    execFile("/usr/bin/open", shimOpenArgs(), done)
+    if (exec === execFile && realLaunchBlocked(home, env)) return false
+    exec("/usr/bin/open", shimOpenArgs(), done)
     return true
   }
   if (listening > 0 || Date.now() - launchState.lastLaunch < 15_000) return false
+  if (launch === spawn && realLaunchBlocked(home, env)) return false
   launchState.lastLaunch = Date.now()
   // The same command line as install.mjs --app-window.
-  const child = spawn(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
-  child.on("error", (error) => {
+  const child = launch(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
+  child.on?.("error", (error) => {
     launchState.lastLaunch = 0
     done(error)
   })
-  child.unref()
+  child.unref?.()
   return true
 }
 
@@ -428,6 +441,7 @@ const shimRunning = () => {
  * arguments dropped.
  */
 async function relaunchApp() {
+  if (realLaunchBlocked()) return false
   if (!(await quitProfileChrome(chromeProfileDir()))) return false
   for (let waited = 0; waited < 5000 && shimRunning(); waited += 250) await sleep(250)
   return new Promise((resolve) => {
@@ -705,14 +719,16 @@ function createNameStore(file) {
  * window on the URL instead. The Electron window works the same way: a second
  * run of its binary hands `--window=<url>` to the one running.
  */
-export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {}) {
+export function openAppWindow(url, { home = os.homedir(), launch = spawn, env = process.env } = {}) {
   if (electronInstalled(home)) {
+    if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
     const [cmd, argv] = electronWindowCommand(url, home)
     const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
     child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
     child.unref?.()
     return { ok: true }
   }
+  if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
   if (!CHROME_BINARY || !fs.existsSync(CHROME_BINARY)) return { ok: false, error: "Chrome is not installed" }
   let args
   if (shimInstalled()) {
@@ -725,9 +741,9 @@ export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {})
   } else {
     args = [`--app=${url}`]
   }
-  const child = spawn(CHROME_BINARY, appWindowArgs(args), { detached: true, stdio: "ignore" })
-  child.on("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
-  child.unref()
+  const child = launch(CHROME_BINARY, appWindowArgs(args), { detached: true, stdio: "ignore" })
+  child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
+  child.unref?.()
   return { ok: true }
 }
 
