@@ -175,7 +175,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { createAcpClient, safeSessionUrl } from "./acp-client.mjs"
+import { createAcpClient, createOpenCodeClient, safeSessionUrl } from "./acp-client.mjs"
 import { detectAgents, findAgent, isSearchableDir } from "./agent-catalog.mjs"
 import { isLoopbackHost } from "./chooser-url.mjs"
 import { discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, takeSnapshot, undoCheckpointChain, undoRun } from "./run-checkpoint.mjs"
@@ -279,6 +279,56 @@ export function listAgents({ agents = null, env = process.env, extraDirs = [] } 
   return detectAgents({ env, extraDirs })
 }
 
+const KNOWN_ERROR_CODES = new Set([
+  "blocked",
+  "exited",
+  "missing-binary",
+  "spawn-failed",
+  "needs-sign-in",
+  "timeout",
+  "protocol",
+  "rpc-error",
+  "policy-refused",
+  "server-auth",
+  "stopped",
+  "closed",
+  "not-ready",
+  "unknown",
+])
+
+function normalizeErrorCode(reason) {
+  return typeof reason === "string" && KNOWN_ERROR_CODES.has(reason) ? reason : "unknown"
+}
+
+function hashSessionKey(sessionId) {
+  if (typeof sessionId !== "string" || !sessionId) return null
+  return `ses_${crypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}`
+}
+
+const MAX_SENT_ITEMS = 50
+const MAX_SENT_ITEM_CHARS = 120
+
+function sanitizeSentItems(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const item of raw) {
+    if (out.length >= MAX_SENT_ITEMS) break
+    if (typeof item === "string") {
+      const text = item.trim().slice(0, MAX_SENT_ITEM_CHARS)
+      if (text) out.push({ text })
+    } else if (item && typeof item === "object") {
+      const text = typeof item.text === "string" ? item.text.trim().slice(0, MAX_SENT_ITEM_CHARS) : ""
+      if (!text) continue
+      const clean = { text }
+      if (typeof item.id === "string" && item.id.trim()) clean.id = item.id.trim().slice(0, 80)
+      if (typeof item.kind === "string" && item.kind.trim()) clean.kind = item.kind.trim().slice(0, 40)
+      if (typeof item.target === "string" && item.target.trim()) clean.target = item.target.trim().slice(0, MAX_SENT_ITEM_CHARS)
+      out.push(clean)
+    }
+  }
+  return out
+}
+
 /**
  * The sentence a designer reads for an ACP failure. `stage` is "turn" (a
  * run's prompt), "start" (a run's agent or session not starting) or "check"
@@ -294,6 +344,10 @@ export function failureSentence(failure, agent, stage = "turn", { timeoutMs = nu
       return `${name} could not start: ${agent?.command ?? "its command"} is not installed on this Mac.`
     case "spawn-failed":
       return `${name} could not start.`
+    case "blocked":
+      return `${name} was blocked from starting. Start ${agent?.command ?? name} in a terminal or switch agents, then retry.`
+    case "server-auth":
+      return `${name} is running locally, but its server requires authentication. Check its credentials or switch agents, then retry.`
     case "exited":
       if (starting) return `${name} quit before it could start. Run ${agent?.command ?? "it"} in a terminal to see why.`
       return `${name} quit in the middle of the run.`
@@ -522,6 +576,7 @@ export function createAgentRuns({
   maxWarm = 3,
   probeTimeoutMs = 15_000,
   resolveSessionUrl = null,
+  resolveLocalServer = null,
   onConfigOptions = null,
 } = {}) {
   const runs = new Map()
@@ -556,6 +611,11 @@ export function createAgentRuns({
   function viewOf(run) {
     return {
       ...run,
+      errorCode: run.errorCode ?? null,
+      sessionKey: hashSessionKey(run.sessionId),
+      projectName: run.projectName ?? null,
+      groupName: run.groupName ?? null,
+      sentItems: Array.isArray(run.sentItems) ? run.sentItems.map((item) => ({ ...item })) : [],
       toolCalls: run.toolCalls.map(copyCall),
       plan: run.plan ? run.plan.map((entry) => ({ ...entry })) : null,
       repo: run.repo ? { ...run.repo } : null,
@@ -970,6 +1030,17 @@ export function createAgentRuns({
     }
   }
 
+  async function lookupLocalServer(agentId, command, cwd) {
+    if (typeof resolveLocalServer !== "function") return null
+    try {
+      const found = await resolveLocalServer({ agentId, command, cwd })
+      if (found && typeof found === "object" && (found.socketPath || found.baseUrl)) return found
+    } catch {
+      /* discovery failure falls back to stdio */
+    }
+    return null
+  }
+
   async function ensureSession(run, agent, state) {
     const key = warmKey(run.workspaceRoot, agent.id)
     let entry = warm.get(key)
@@ -978,6 +1049,8 @@ export function createAgentRuns({
       entry = null
     }
     if (!entry) {
+      const localServer = state.localServer !== undefined ? state.localServer : await lookupLocalServer(run.agentId, agent.command, run.workspaceRoot)
+      state.localServer = localServer
       entry = {
         phase: "starting",
         key,
@@ -986,6 +1059,7 @@ export function createAgentRuns({
         client: null,
         sessionId: null,
         sessionUrl: null,
+        groupId: null,
         configOptions: [],
         opening: null,
         mcpKey: null,
@@ -996,24 +1070,34 @@ export function createAgentRuns({
         idleTimer: null,
       }
       const holder = entry
-      entry.client = createAcpClient({
-        command: agent.path,
-        args: agent.args,
-        cwd: run.workspaceRoot,
-        env: agentEnv(env),
-        timeouts: clientTimeouts,
-        graceMs: killGraceMs,
-        onEvent: (event) => onAgentEvent(holder, event),
-        onPermission: (request) => onAgentPermission(holder, request),
-        onExit: () => {
-          holder.phase = "closing"
-          clearTimeout(holder.idleTimer)
-          holder.idleTimer = null
-          if (warm.get(holder.key) === holder) warm.delete(holder.key)
-          // Whatever it left running in its group goes with it.
-          holder.client.close()
-        },
-      })
+      const onExit = () => {
+        holder.phase = "closing"
+        clearTimeout(holder.idleTimer)
+        holder.idleTimer = null
+        if (warm.get(holder.key) === holder) warm.delete(holder.key)
+        // Whatever it left running in its group goes with it.
+        holder.client.close()
+      }
+      entry.client = localServer
+        ? createOpenCodeClient({
+            ...localServer,
+            cwd: run.workspaceRoot,
+            timeouts: clientTimeouts,
+            onEvent: (event) => onAgentEvent(holder, event),
+            onPermission: (request) => onAgentPermission(holder, request),
+            onExit,
+          })
+        : createAcpClient({
+            command: agent.path,
+            args: agent.args,
+            cwd: run.workspaceRoot,
+            env: agentEnv(env),
+            timeouts: clientTimeouts,
+            graceMs: killGraceMs,
+            onEvent: (event) => onAgentEvent(holder, event),
+            onPermission: (request) => onAgentPermission(holder, request),
+            onExit,
+          })
       state.entry = entry
       const started = entry.client.start()
       run.agentPid = entry.client.pid
@@ -1039,22 +1123,24 @@ export function createAgentRuns({
     // A reply goes on only in the session that asked, and only if no other
     // turn came between: that session holds the brief and nothing newer.
     // A send with `continueSession` goes on in the warm session when one is
-    // open with the same MCP servers and policy; every other run opens a new
-    // session.
+    // open with the same MCP servers, policy, and goal group; every other run
+    // opens a new session.
     const resumable = Boolean(state.resume && entry.sessionId === state.resume.sessionId && entry.lastRunId === state.resume.runId)
     const continuing = Boolean(!state.resume && state.continueSession && entry.sessionId)
     let opened = false
-    if ((!resumable && !continuing) || entry.mcpKey !== mcpKey || entry.policy !== run.policy) {
+    if ((!resumable && !continuing) || entry.mcpKey !== mcpKey || entry.policy !== run.policy || (entry.groupId ?? null) !== (state.groupId ?? null)) {
       opened = true
       // Until the answer names the new session, the entry names the last
       // run's. Its late words are not this run's, and the new session's first
       // words (an agent may send them with the answer) are: see onAgentEvent.
       entry.phase = "opening_session"
       entry.opening = { events: [], modes: new Map() }
+      const rawTitle = run.sentItems?.[0]?.text || run.app || null
+      const title = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim().slice(0, 80) : null
       let session
       let held
       try {
-        session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers })
+        session = await entry.client.newSession({ cwd: run.workspaceRoot, mcpServers, groupId: state.groupId, title })
       } finally {
         // Also on a throw: an entry left "opening_session" would hold every update from then on.
         held = entry.opening
@@ -1066,10 +1152,12 @@ export function createAgentRuns({
         // reach this run while execute ends the entry.
         entry.sessionId = null
         entry.sessionUrl = null
+        entry.groupId = null
         return session
       }
       entry.sessionId = session.sessionId
       entry.sessionUrl = session.sessionUrl ?? null
+      entry.groupId = state.groupId ?? null
       entry.configOptions = Array.isArray(session.configOptions) ? session.configOptions : []
       if (entry.configOptions.length > 0) {
         try {
@@ -1274,14 +1362,21 @@ export function createAgentRuns({
     state.maxTimer.unref?.()
     setState(run, "starting", { startedAt: Date.now() })
     const agent = agentRow(run.agentId)
-    if (!agent || !agent.installed) {
-      finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, checkpoint: { ...run.checkpoint, status: "none" } })
+    if (!agent) {
+      finalize(run, "failed", { errorCode: "missing-binary", message: `${run.agentId} is not installed on this Mac.`, checkpoint: { ...run.checkpoint, status: "none" } })
       return
+    }
+    if (!agent.installed) {
+      state.localServer = await lookupLocalServer(run.agentId, agent.command, run.workspaceRoot)
+      if (!state.localServer) {
+        finalize(run, "failed", { errorCode: "missing-binary", message: `${agent.name} is not installed on this Mac.`, checkpoint: { ...run.checkpoint, status: "none" } })
+        return
+      }
     }
     // A binary inside the project or chosen workspace is the repo's, not the person's install.
     // A fixed table (`agents`, tests) names its own commands and is trusted.
-    if (!agents && (isInsideFolder(run.projectRoot, agent.path) || isInsideFolder(run.workspaceRoot, agent.path))) {
-      finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so Dezzi did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
+    if (!agents && !state.localServer && agent.path && (isInsideFolder(run.projectRoot, agent.path) || isInsideFolder(run.workspaceRoot, agent.path))) {
+      finalize(run, "failed", { errorCode: "policy-refused", message: `${agent.name} was found inside this project folder, not where it is installed, so Dezzi did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
 
@@ -1312,16 +1407,17 @@ export function createAgentRuns({
       discardSnapshot(before)
       if (state.entry) await endEntry(state.entry)
       if (state.abort) {
-        finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
+        finalize(run, "stopped", { errorCode: "stopped", message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
       } else if (session.reason === "needs-sign-in") {
         finalize(run, "needs-sign-in", {
+          errorCode: "needs-sign-in",
           message: `${agent.name} needs you to sign in before it can work here. Sign in to ${agent.name} in a terminal, then send again.`,
           detail: session.message,
           authMethods: session.authMethods ?? [],
           checkpoint: { ...run.checkpoint, status: "none" },
         })
       } else {
-        finalize(run, "failed", { message: failureSentence(session, agent, "start"), detail: session.message, checkpoint: { ...run.checkpoint, status: "none" } })
+        finalize(run, "failed", { errorCode: normalizeErrorCode(session.reason), message: failureSentence(session, agent, "start"), detail: session.message, checkpoint: { ...run.checkpoint, status: "none" } })
       }
       return
     }
@@ -1331,8 +1427,8 @@ export function createAgentRuns({
     if (state.abort || !configured.ok) {
       discardSnapshot(before)
       await endEntry(entry)
-      if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: failureSentence(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      if (state.abort) finalize(run, "stopped", { errorCode: "stopped", message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { errorCode: normalizeErrorCode(configured.reason), message: failureSentence(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     const mode = await applyPolicyMode(run, entry, agent)
@@ -1340,8 +1436,8 @@ export function createAgentRuns({
       discardSnapshot(before)
       // A session left in a mode that does not ask is not kept for a later run.
       if (!mode.ok || state.abort) await endEntry(entry)
-      if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      if (state.abort) finalize(run, "stopped", { errorCode: "stopped", message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { errorCode: "policy-refused", message: mode.message, detail: mode.detail ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     transitionPhase(state, "running_turn")
@@ -1351,7 +1447,7 @@ export function createAgentRuns({
     // thing queued once it answers: a permission request read from the same
     // chunk of output is already in onAgentPermission, and its re-check after
     // decide() must see the turn as over, not wait for the race to unwind.
-    const answered = entry.client.prompt(entry.sessionId, state.prompt).then((result) => {
+    const answered = entry.client.prompt(entry.sessionId, state.prompt, { policy: run.policy }).then((result) => {
       if (state.phase === "running_turn" || state.phase === "waiting_permission") {
         transitionPhase(state, "saving_checkpoint")
       }
@@ -1374,21 +1470,32 @@ export function createAgentRuns({
     const fields = {}
     if (state.abort) {
       finalState = "stopped"
+      fields.errorCode = "stopped"
       fields.message = stopMessage(state.abort, run)
       if (turn.ok) fields.stopReason = turn.stopReason
     } else if (turn.ok) {
       finalState = "done"
+      fields.errorCode = null
       fields.stopReason = turn.stopReason
-      if (turn.stopReason === "refusal") fields.message = `${agent.name} declined to make this change.`
-      else if (turn.stopReason === "max_tokens" || turn.stopReason === "max_turn_requests") fields.message = `${agent.name} stopped early: it reached its limit for one run.`
-      else if (turn.stopReason === "cancelled") fields.message = `${agent.name} cancelled the run.`
+      if (turn.stopReason === "refusal") {
+        fields.errorCode = "rpc-error"
+        fields.message = `${agent.name} declined to make this change.`
+      } else if (turn.stopReason === "max_tokens" || turn.stopReason === "max_turn_requests") {
+        fields.errorCode = "rpc-error"
+        fields.message = `${agent.name} stopped early: it reached its limit for one run.`
+      } else if (turn.stopReason === "cancelled") {
+        fields.errorCode = "stopped"
+        fields.message = `${agent.name} cancelled the run.`
+      }
     } else if (turn.reason === "needs-sign-in") {
       finalState = "needs-sign-in"
+      fields.errorCode = "needs-sign-in"
       fields.message = `${agent.name} needs you to sign in before it can work here. Sign in to ${agent.name} in a terminal, then send again.`
       fields.authMethods = turn.authMethods ?? []
       fields.detail = turn.message
     } else {
       finalState = "failed"
+      fields.errorCode = normalizeErrorCode(turn.reason)
       fields.message = failureSentence(turn, agent)
       fields.detail = turn.message
     }
@@ -1488,9 +1595,41 @@ export function createAgentRuns({
     }
   }
 
-  async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null } = {}) {
+  async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null, cwd = null } = {}) {
     const agent = agentRow(agentId)
     if (!agent) return { ok: false, reason: "unknown", message: "Dezzi does not know that agent." }
+    const probeCwd = typeof cwd === "string" && cwd ? cwd : process.cwd()
+    const localServer = await lookupLocalServer(agentId, agent.command, probeCwd)
+    if (localServer) {
+      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check") }
+      const client = createOpenCodeClient({
+        ...localServer,
+        cwd: probeCwd,
+        timeouts: { ...clientTimeouts, initialize: timeoutMs, sessionNew: timeoutMs },
+      })
+      try {
+        const init = await client.start()
+        if (init.ok) {
+          const agentInfo = init.info?.agentInfo ?? init.agentInfo ?? null
+          const version = agentInfo?.version ?? null
+          if (!withOptions) return { ok: true, agentInfo, version, via: "local-server" }
+          const configOptions = await client.listConfigOptions(probeCwd, Math.min(timeoutMs, 3_000)).catch(() => [])
+          if (typeof onProbed === "function" && localServer.pid) {
+            try {
+              await onProbed({ agentId, pid: localServer.pid })
+            } catch {
+              /* best-effort discovery must not fail the probe */
+            }
+          }
+          return { ok: true, agentInfo, version, via: "local-server", configOptions }
+        }
+        if (init.reason === "server-auth") {
+          return { ok: false, reason: "server-auth", message: failureSentence(init, agent, "check", { timeoutMs }) }
+        }
+      } finally {
+        await client.close()
+      }
+    }
     if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check") }
     await takeProbeSlot()
     let record = null
@@ -1539,9 +1678,9 @@ export function createAgentRuns({
     const active = new Map()
     const inFlight = new Set()
 
-    const startEntry = (key, agentId, ms, withOptions, onProbed) => {
+    const startEntry = (key, agentId, ms, withOptions, onProbed, cwd) => {
       const record = { withOptions, promise: null, follow: null }
-      const p = runProbe(agentId, ms, { withOptions, onProbed })
+      const p = runProbe(agentId, ms, { withOptions, onProbed, cwd })
         .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
         .finally(() => {
           inFlight.delete(p)
@@ -1554,7 +1693,7 @@ export function createAgentRuns({
     }
 
     return {
-      run(agentId, { timeoutMs = probeTimeoutMs, withOptions = false, onProbed = null } = {}) {
+      run(agentId, { timeoutMs = probeTimeoutMs, withOptions = false, onProbed = null, cwd = null } = {}) {
         if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
         const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
         const key = String(agentId)
@@ -1572,7 +1711,7 @@ export function createAgentRuns({
                   if (active.get(key) === existing) active.delete(key)
                   return { ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." }
                 }
-                return startEntry(key, agentId, ms, true, onProbed)
+                return startEntry(key, agentId, ms, true, onProbed, cwd)
               })
               .finally(() => {
                 inFlight.delete(chained)
@@ -1582,7 +1721,7 @@ export function createAgentRuns({
           }
           return existing.follow
         }
-        return startEntry(key, agentId, ms, withOptions, onProbed)
+        return startEntry(key, agentId, ms, withOptions, onProbed, cwd)
       },
       all() {
         return [...inFlight]
@@ -1605,7 +1744,7 @@ export function createAgentRuns({
       inner.get(run.id).active = true
       const execution = execute(run)
         .catch((error) => {
-          if (!isFinal(run.state)) finalize(run, "failed", { message: "The run stopped on an internal error.", detail: error.message })
+          if (!isFinal(run.state)) finalize(run, "failed", { errorCode: "unknown", message: "The run stopped on an internal error.", detail: error.message })
         })
         .finally(() => {
           const internal = inner.get(run.id)
@@ -1627,7 +1766,7 @@ export function createAgentRuns({
       const index = queue.indexOf(run)
       if (index !== -1) queue.splice(index, 1)
       state.abort = cause
-      finalize(run, "stopped", { message: stopMessage(cause, run), checkpoint: { ...run.checkpoint, status: "none" } })
+      finalize(run, "stopped", { errorCode: "stopped", message: stopMessage(cause, run), checkpoint: { ...run.checkpoint, status: "none" } })
       return true
     }
     if (state.abort) return true
@@ -1658,7 +1797,24 @@ export function createAgentRuns({
   }
 
   return {
-    start({ projectRoot, workspaceRoot = null, agentId, prompt, changeId = null, app = null, mcpServers = [], permission = "edits", mcpPrompt = null, resume = null, continueSession = false, configOptions = null } = {}) {
+    start({
+      projectRoot,
+      workspaceRoot = null,
+      agentId,
+      prompt,
+      changeId = null,
+      app = null,
+      mcpServers = [],
+      permission = "edits",
+      mcpPrompt = null,
+      resume = null,
+      continueSession = false,
+      configOptions = null,
+      groupId = null,
+      projectName = null,
+      groupName = null,
+      sentItems = [],
+    } = {}) {
       if (closed) throw new Error("The run registry is closed.")
       if (typeof projectRoot !== "string" || !projectRoot) throw new TypeError("start: projectRoot is required")
       const root = nativeRoot(projectRoot)
@@ -1674,6 +1830,10 @@ export function createAgentRuns({
         throw new TypeError("start: resume must be { sessionId, runId, prompt } strings")
       }
       const cleanedConfig = cleanConfigMap(configOptions, { strict: true })
+      const cleanGroupId = typeof groupId === "string" && groupId.trim() ? groupId.trim().slice(0, 120) : null
+      const cleanProjectName = typeof projectName === "string" && projectName.trim() ? projectName.trim().slice(0, 120) : null
+      const cleanGroupName = typeof groupName === "string" && groupName.trim() ? groupName.trim().slice(0, 120) : null
+      const cleanSentItems = sanitizeSentItems(sentItems)
       const servers = checkMcpServers(mcpServers)
       const known = agents ? agents.some((agent) => agent.id === agentId) : detectAgents({ env, extraDirs }).some((agent) => agent.id === agentId)
       if (!known) throw new TypeError(`start: unknown agent ${agentId}`)
@@ -1697,8 +1857,12 @@ export function createAgentRuns({
         agentName: row?.name ?? agentId,
         changeId,
         app,
+        projectName: cleanProjectName,
+        groupName: cleanGroupName,
+        sentItems: cleanSentItems,
         policy: permission,
         state: "queued",
+        errorCode: null,
         message: null,
         detail: null,
         stopReason: null,
@@ -1738,6 +1902,8 @@ export function createAgentRuns({
         resume: resume ? { sessionId: resume.sessionId, runId: resume.runId, prompt: resume.prompt } : null,
         continueSession: continueSession === true,
         configOptions: cleanedConfig,
+        groupId: cleanGroupId,
+        localServer: undefined,
         abort: null,
         entry: null,
         sessionUrlPromise: null,
@@ -1888,13 +2054,17 @@ export function createAgentRuns({
     },
 
     /** The check behind Connect; see "The check (probe)" at the top of this file. */
-    probe(agentId, { timeoutMs = probeTimeoutMs } = {}) {
-      return probeQueue.run(agentId, { timeoutMs, withOptions: false })
+    probe(agentId, options = {}) {
+      const opts = typeof options === "string" ? { cwd: options } : options ?? {}
+      const { timeoutMs = probeTimeoutMs, cwd = null } = opts
+      return probeQueue.run(agentId, { timeoutMs, withOptions: false, cwd })
     },
 
-    /** One-shot probe that opens a session in a temp dir to discover the harness's ACP configOptions, then closes. */
-    probeOptions(agentId, { timeoutMs = probeTimeoutMs, onProbed = null } = {}) {
-      return probeQueue.run(agentId, { timeoutMs, withOptions: true, onProbed })
+    /** One-shot probe that discovers the harness's ACP configOptions (via running local server or temp-dir session), then closes. */
+    probeOptions(agentId, options = {}) {
+      const opts = typeof options === "string" ? { cwd: options } : options ?? {}
+      const { timeoutMs = probeTimeoutMs, onProbed = null, cwd = null } = opts
+      return probeQueue.run(agentId, { timeoutMs, withOptions: true, onProbed, cwd })
     },
 
     /** Pids of the agent processes still running (warm, working, or being closed). */

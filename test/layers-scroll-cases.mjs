@@ -69,10 +69,11 @@ const bundled = await build({
       export { createContext } from "./src/core/context"
       export { installLayersPanel, layersReach, sidewaysScroll } from "./src/panels/layers"
       export { setState } from "./src/core/store"
+      export { baseCss } from "./src/core/css/base"
       export { layersCss } from "./src/core/css/layers"
       export { leftTabsCss } from "./src/core/css/left-tabs"
       export { panelsCss } from "./src/core/css/panels"
-      export { mountOverlayScrollbar } from "./src/shell/overlay-scrollbar"
+      export { mountOverlayScrollbar, mountViewportScrollbar } from "./src/shell/overlay-scrollbar"
     `,
     resolveDir: PACKAGE_DIR,
     loader: "ts",
@@ -303,6 +304,53 @@ check("the bottom thumb has its own shape in the stylesheet", () => {
   const css = rule(lib.panelsCss, ".de-scroll-thumb--x")
   assert.match(css, /left: 0/)
   assert.match(css, /height: 12px/)
+})
+
+check("hardened scrollbar rule: viewport classic gutter hidden while active, transparent tracks and hover/scroll-only thumbs across chrome", () => {
+  assert.match(lib.baseCss, /html\.dezzi-active:not\(\.dezzi-chrome-hidden\)\s*\{[^}]*scrollbar-width:\s*none !important/)
+  assert.match(lib.baseCss, /html\.dezzi-active:not\(\.dezzi-chrome-hidden\)::-webkit-scrollbar\s*\{[^}]*display:\s*none !important/)
+  assert.match(lib.baseCss, /:where\(\[data-dezzi\], \[data-dezzi\] \*\)::-webkit-scrollbar\s*\{[^}]*background:\s*transparent/)
+  assert.match(lib.baseCss, /::-webkit-scrollbar-track-piece,[\s\S]*?background:\s*transparent/)
+  assert.match(lib.baseCss, /:where\(\[data-dezzi\], \[data-dezzi\] \*\):hover::-webkit-scrollbar-thumb/)
+  assert.match(lib.panelsCss, /\.de-panel-body::-webkit-scrollbar,\s*\.de-panel \.de-tabpanel::-webkit-scrollbar\s*\{\s*display:\s*none;\s*\}/)
+  assert.match(lib.panelsCss, /\.de-panel:hover > \.de-scroll-thumb/)
+  assert.match(lib.panelsCss, /\.de-root > \.de-viewport-scroll\s*\{[^}]*background:\s*transparent/)
+  assert.match(lib.panelsCss, /html\.dezzi-chrome-hidden \.de-viewport-scroll\s*\{\s*display:\s*none;\s*\}/)
+})
+
+check("mountViewportScrollbar renders a zero-background overlay thumb that appears on scroll and hides when chrome stands down", () => {
+  const root = window.document.createElement("div")
+  window.document.body.append(root)
+  const prevScrollH = Object.getOwnPropertyDescriptor(window.document.documentElement, "scrollHeight")
+  const prevInnerH = Object.getOwnPropertyDescriptor(window, "innerHeight")
+  const prevScrollY = Object.getOwnPropertyDescriptor(window, "scrollY")
+  Object.defineProperty(window.document.documentElement, "scrollHeight", { configurable: true, get: () => 2400 })
+  Object.defineProperty(window, "innerHeight", { configurable: true, get: () => 800 })
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 400 })
+  lib.setState({ chromeHidden: false, canvasView: false })
+  const release = lib.mountViewportScrollbar(root, 50)
+  try {
+    const thumb = root.querySelector(".de-scroll-thumb--viewport")
+    assert.ok(thumb, "viewport overlay scrollbar thumb missing")
+    assert.equal(thumb.hidden, false)
+    assert.equal(thumb.hasAttribute("data-scrolling"), false, "thumb inked before scrolling")
+    window.dispatchEvent(new window.Event("scroll"))
+    assert.equal(thumb.hasAttribute("data-scrolling"), true, "thumb did not ink on window scroll")
+    lib.setState({ chromeHidden: true })
+    assert.equal(thumb.hidden, true, "viewport overlay scrollbar stayed visible while chrome hidden")
+    lib.setState({ chromeHidden: false, canvasView: true })
+    assert.equal(thumb.hidden, true, "viewport overlay scrollbar stayed visible in canvas view")
+  } finally {
+    lib.setState({ chromeHidden: false, canvasView: false })
+    release()
+    root.remove()
+    if (prevScrollH) Object.defineProperty(window.document.documentElement, "scrollHeight", prevScrollH)
+    else delete window.document.documentElement.scrollHeight
+    if (prevInnerH) Object.defineProperty(window, "innerHeight", prevInnerH)
+    else delete window.innerHeight
+    if (prevScrollY) Object.defineProperty(window, "scrollY", prevScrollY)
+    else delete window.scrollY
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

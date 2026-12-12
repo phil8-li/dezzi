@@ -673,6 +673,22 @@ await check("the first window draws its strip in the title bar and loads the des
   assert.match(fake.app.userAgentFallback, /^Mozilla\/5\.0/, "the user agent lost Electron's own")
   const { DESK_LIGHT } = await import("../shell-page.mjs")
   assert.equal((await shellOn({ dark: false })).first.opts.backgroundColor, DESK_LIGHT.ground)
+  // A stored Mac-app theme overrides nativeTheme so reopening Dezzi in dark mode on a light Mac never flashes light.
+  const { writeDeskTheme } = await import("../../../runtime/appearance.mjs")
+  const { mergeEntries } = await import("../../../runtime/app-storage.mjs")
+  const prevHome = process.env.HOME
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-electron-theme-"))
+  process.env.HOME = tmpHome
+  try {
+    assert.equal(writeDeskTheme("dark"), true)
+    assert.equal((await shellOn({ dark: false, home: tmpHome })).first.opts.backgroundColor, "#1a1a1a")
+    assert.equal(writeDeskTheme("light"), true)
+    assert.equal((await shellOn({ dark: true, home: tmpHome })).first.opts.backgroundColor, DESK_LIGHT.ground)
+  } finally {
+    mergeEntries([{ key: "dezzi.appearance", value: null, deleted: true, updatedAt: Date.now() + 1000 }])
+    process.env.HOME = prevHome
+    fs.rmSync(tmpHome, { recursive: true, force: true })
+  }
 })
 
 await check("startShell sets the Dock icon and About panel options, preferring the padded bundled PNG", async () => {

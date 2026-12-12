@@ -398,6 +398,11 @@ export interface AnnotationSettings {
    */
   agentProjects: Record<string, string>
   /**
+   * Chosen workspace section/group id per app, local agent, and project
+   * (`${appScope}:${agentId}:${projectId}` → group id).
+   */
+  agentGroups: Record<string, string>
+  /**
    * Chosen ACP session config options per local agent (`agentId → { [configId]: value }`).
    * Holds model, effort level, and any other setting the local harness advertises.
    */
@@ -485,6 +490,7 @@ export const DEFAULT_SETTINGS: AnnotationSettings = {
   sendMode: null,
   agentPolicy: "edits",
   agentProjects: {},
+  agentGroups: {},
   agentConfig: {},
   sendOnSave: false,
 }

@@ -303,6 +303,17 @@ function loadSettings(): void {
         }
       }
       settings.agentProjects = cleanProjects
+      const rawGroups = parsed.agentGroups
+      const cleanGroups: Record<string, string> = {}
+      if (rawGroups && typeof rawGroups === "object" && !Array.isArray(rawGroups)) {
+        for (const [key, value] of Object.entries(rawGroups as Record<string, unknown>)) {
+          if (typeof key === "string" && key.length > 0 && key.length <= 192 && typeof value === "string" && value.length > 0 && value.length <= 128) {
+            cleanGroups[key] = value
+            if (Object.keys(cleanGroups).length >= 100) break
+          }
+        }
+      }
+      settings.agentGroups = cleanGroups
       const rawConfig = parsed.agentConfig
       const cleanConfig: Record<string, Record<string, string | boolean>> = {}
       if (rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)) {

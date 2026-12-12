@@ -61,6 +61,7 @@
  * ("src/App.jsx:14  p-4 → p-6"), then how many more.
  */
 
+import { COPY_REFUSED, copyText } from "../../core/clipboard"
 import { after, el } from "../../core/dom"
 import { plural } from "../../core/format"
 import { icon } from "../../core/icons"
@@ -70,7 +71,9 @@ import { TIP_ATTR } from "../../core/tooltip"
 import {
   RUN_WORDS,
   answerPermission,
+  availableAgents,
   cardRun,
+  mcpAgentSeen,
   readRunLog,
   replyToRun,
   stopRun,
@@ -78,7 +81,20 @@ import {
   undoneCount,
   type RunLog,
 } from "../../annotations/agent-run"
-import { changedFiles, knownRuns, onChangeStates, runAsking, runLive, stopReason, type RunInfo, type RunProof, type RunProofLine, type RunWhere } from "../../annotations/change-state"
+import {
+  changeIdsForSession,
+  changedFiles,
+  knownRuns,
+  onChangeStates,
+  runAsking,
+  runLive,
+  stopReason,
+  type RunInfo,
+  type RunProof,
+  type RunProofLine,
+  type RunSentItem,
+  type RunWhere,
+} from "../../annotations/change-state"
 import { createArm } from "../arm"
 
 type Toast = (message: ToastMessage, kind?: ToastKind, action?: ToastAction) => void
@@ -90,6 +106,20 @@ interface RunCardOptions {
   inView(): boolean
   /** Bring the Changes tab forward. */
   showTab(): void
+  /** Re-probe agents/servers and retry sending. */
+  onRetry?(): void
+  /** Re-connect and probe a local agent inline. */
+  onReconnect?(agentId: string): Promise<void>
+  /** Switch to the next ready agent or MCP, or open the Agent section. */
+  onSwitchAgent?(): void
+  /** Set Agent may to "all" and retry sending. */
+  onAllowAllAndRetry?(): void
+  /** Copy notes/brief to clipboard. */
+  onCopyBrief?(): void
+  /** Open and scroll to the Agent section. */
+  onOpenAgentSettings?(): void
+  /** Render the grouped sent notes/edits inside the chat session. */
+  renderSentRows?(changeIds: Set<string>, fallbackItems: readonly RunSentItem[]): HTMLElement[]
 }
 
 interface RunCard {
@@ -153,6 +183,7 @@ function secondLine(run: RunInfo, lastActivity: string | null): { text: string; 
     case "permission":
       return { text: run.permissions[0]?.title ?? "", danger: false }
     case "done":
+      if (run.message) return { text: run.message, danger: true }
       return { text: run.files.length ? `Changed ${changedFiles(run.files)}` : "Changed no files", danger: false }
     case "stopped": {
       // A stop Dezzi made (silence, a mode switch, the time limit) says
@@ -256,6 +287,7 @@ export function runCard(options: RunCardOptions): RunCard {
   /* ---------- the nodes, built once ---------- */
 
   const chevron = el("span", { class: "de-run-chevron", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)])
+  const indicator = el("span", { class: "de-run-indicator", "aria-hidden": "true" })
   const name = el("span", { class: "de-run-name" })
   const word = el("span", { class: "de-run-state" })
   const toggle = el(
@@ -267,7 +299,7 @@ export function runCard(options: RunCardOptions): RunCard {
       "aria-controls": "de-run-log",
       onclick: () => setOpen(!open),
     },
-    [chevron, name, el("span", { class: "de-run-dot", "aria-hidden": "true" }, ["·"]), word]
+    [chevron, indicator, name, el("span", { class: "de-run-dot", "aria-hidden": "true" }, ["·"]), word]
   )
   const clock = el("span", { class: "de-run-time", "aria-hidden": "true" })
 
@@ -278,7 +310,9 @@ export function runCard(options: RunCardOptions): RunCard {
   const controls = el("span", { class: "de-run-controls" }, [stop, undo])
   const head = el("div", { class: "de-run-head" }, [toggle, clock, controls])
 
+  const meta = el("div", { class: "de-run-meta", hidden: true })
   const line = el("div", { class: "de-run-line" })
+  const recovery = el("div", { class: "de-run-recovery", hidden: true })
 
   const allow = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => void answer("allow_once") }, ["Allow"])
   const deny = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => void answer("reject_once") }, ["Deny"])
@@ -287,6 +321,10 @@ export function runCard(options: RunCardOptions): RunCard {
   const rest = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => void doUndo(true) }, ["Undo the rest"])
   const cancel = el("button", { class: "de-button de-run-btn", type: "button", onclick: () => endConflict() }, ["Cancel"])
   const conflictFoot = el("div", { class: "de-run-foot", hidden: true }, [rest, cancel])
+
+  const sentHead = el("div", { class: "de-run-sent-head", id: "de-run-sent-head" })
+  const sentList = el("div", { class: "de-run-sent-list", role: "list", "aria-labelledby": "de-run-sent-head" })
+  const sentSection = el("div", { class: "de-run-sent", hidden: true }, [sentHead, sentList])
 
   const sessionLink = el(
     "a",
@@ -325,7 +363,7 @@ export function runCard(options: RunCardOptions): RunCard {
    * parts, which may be cut.
    */
   const proofList = el("div", { class: "de-run-proof", role: "list", tabindex: "0", "aria-label": "What changed", hidden: true })
-  const log = el("div", { class: "de-run-log", id: "de-run-log", role: "region", hidden: true }, [whereLine, proofList, logEmpty, steps, words])
+  const log = el("div", { class: "de-run-log", id: "de-run-log", role: "region", "aria-label": "Run details", hidden: true }, [whereLine, proofList, logEmpty, steps, words])
 
   /*
    * What a screen reader hears when the run needs the designer: the question,
@@ -337,7 +375,19 @@ export function runCard(options: RunCardOptions): RunCard {
    */
   const announcer = el("div", { class: "de-announcer", role: "status", "aria-live": "polite", "aria-atomic": "true" })
 
-  const node = el("div", { class: "de-run", hidden: true }, [head, line, reply, ask, conflictFoot, sessionRow, log, announcer])
+  const node = el("div", { class: "de-run", hidden: true }, [
+    head,
+    meta,
+    line,
+    recovery,
+    reply,
+    ask,
+    conflictFoot,
+    sentSection,
+    sessionRow,
+    log,
+    announcer,
+  ])
 
   /* ---------- the card's own state ---------- */
 
@@ -346,6 +396,7 @@ export function runCard(options: RunCardOptions): RunCard {
     | { kind: "stopping"; runId: string }
     | { kind: "answering"; runId: string; requestId: string }
     | { kind: "replying"; runId: string }
+    | { kind: "reconnecting"; runId: string }
     | { kind: "undoing"; runId: string; partial: boolean }
     | { kind: "undo-conflict"; runId: string; count: number }
 
@@ -735,10 +786,333 @@ export function runCard(options: RunCardOptions): RunCard {
     if (live && run?.startedAt) setText(clock, elapsed(Date.now() - run.startedAt))
   }
 
+  async function pressReconnect(runId: string, agentId: string): Promise<void> {
+    if (!options.onReconnect || !agentId) return
+    if (action.kind === "reconnecting" && action.runId === runId) return
+    action = { kind: "reconnecting", runId }
+    paint()
+    try {
+      await options.onReconnect(agentId)
+    } finally {
+      if (action.kind === "reconnecting" && action.runId === runId) {
+        action = { kind: "idle" }
+        paint()
+      }
+    }
+  }
+
+  interface RecoverySpec {
+    id: string
+    label: string
+    ariaLabel: string
+    primary: boolean
+    disabled?: boolean
+    title?: string
+    onClick: () => void
+  }
+
+  function recoverySpecs(run: RunInfo): RecoverySpec[] {
+    if (run.undo === "done") return []
+    const reconnecting = action.kind === "reconnecting" && action.runId === run.id
+    const retrySpec: RecoverySpec = {
+      id: "retry",
+      label: "Retry",
+      ariaLabel: `Retry sending to ${run.agentName}`,
+      primary: true,
+      onClick: () => options.onRetry?.(),
+    }
+    const copyBriefSpec: RecoverySpec = {
+      id: "copy-brief",
+      label: "Copy brief",
+      ariaLabel: "Copy notes and edits to clipboard",
+      primary: false,
+      onClick: () => options.onCopyBrief?.(),
+    }
+    const switchSpec = (primary: boolean): RecoverySpec => ({
+      id: "switch-agent",
+      label: "Switch agent",
+      ariaLabel: "Switch to another agent",
+      primary,
+      onClick: () => options.onSwitchAgent?.(),
+    })
+
+    const copyInstallSpec = (cmd: string): RecoverySpec => ({
+      id: "copy-install",
+      label: "Copy install",
+      ariaLabel: `Copy install command: ${cmd}`,
+      title: `Copy “${cmd}”`,
+      primary: false,
+      onClick: () => {
+        void copyText(cmd).then((copied) => {
+          if (copied) {
+            toast({ title: "Copied install command", description: `Run “${cmd}” in your terminal, then press Retry.` })
+          } else {
+            toast(COPY_REFUSED, "error")
+          }
+        })
+      },
+    })
+
+    if (run.state === "needs-sign-in" || run.errorCode === "needs-sign-in") {
+      const cmd = run.recoveryCommand
+      if (!cmd) return [retrySpec, copyBriefSpec]
+      return [
+        retrySpec,
+        {
+          id: "copy-command",
+          label: "Copy command",
+          ariaLabel: `Copy sign-in command: ${cmd}`,
+          title: `Copy “${cmd}”`,
+          primary: false,
+          onClick: () => {
+            void copyText(cmd).then((copied) => {
+              if (copied) {
+                toast({ title: "Copied command", description: `Run “${cmd}” in your terminal, then press Retry.` })
+              } else {
+                toast(COPY_REFUSED, "error")
+              }
+            })
+          },
+        },
+      ]
+    }
+
+    if (run.state === "done") {
+      return run.message && !runAsking(run) ? [retrySpec] : []
+    }
+
+    if (run.state === "failed") {
+      switch (run.errorCode) {
+        case "missing-binary":
+          return run.recoveryCommand ? [switchSpec(true), copyInstallSpec(run.recoveryCommand), copyBriefSpec] : [switchSpec(true), copyBriefSpec]
+        case "adapter":
+          return run.recoveryCommand ? [retrySpec, copyInstallSpec(run.recoveryCommand), switchSpec(false)] : [retrySpec, switchSpec(false)]
+        case "policy-refused":
+          return [
+            {
+              id: "allow-all",
+              label: "Allow all & retry",
+              ariaLabel: "Set Agent may to Do anything and retry",
+              primary: true,
+              onClick: () => options.onAllowAllAndRetry?.(),
+            },
+            {
+              id: "agent-settings",
+              label: "Agent settings",
+              ariaLabel: "Open Agent settings",
+              primary: false,
+              onClick: () => options.onOpenAgentSettings?.(),
+            },
+          ]
+        case "blocked":
+        case "exited":
+        case "not-ready":
+        case "server-auth": {
+          const hasOtherReady =
+            availableAgents().some((entry) => entry.id !== run.agentId && entry.state === "connected") ||
+            mcpAgentSeen()
+          const secondary: RecoverySpec =
+            hasOtherReady || !run.agentId
+              ? switchSpec(false)
+              : {
+                  id: "reconnect",
+                  label: reconnecting ? "Reconnecting…" : "Reconnect",
+                  ariaLabel: reconnecting ? `Reconnecting ${run.agentName}` : `Reconnect ${run.agentName}`,
+                  primary: false,
+                  disabled: reconnecting,
+                  onClick: () => void pressReconnect(run.id, run.agentId),
+                }
+          return [retrySpec, secondary]
+        }
+        case "spawn-failed":
+        case "timeout":
+        case "protocol":
+        case "rpc-error":
+        case "closed":
+        case "unknown":
+        default:
+          return [retrySpec, copyBriefSpec]
+      }
+    }
+
+    if (run.state === "stopped") {
+      return [retrySpec]
+    }
+
+    return []
+  }
+
+  const recoveryButtons = new Map<string, { button: HTMLButtonElement; handler: () => void }>()
+  let recoveryOrder = ""
+  let recoveryStateKey = ""
+
+  function paintRecovery(specs: RecoverySpec[]): void {
+    const activeEl = node.ownerDocument.activeElement
+    const recoveryFocused = !recovery.hidden && recovery.contains(activeEl)
+    if (!specs.length) {
+      recovery.hidden = true
+      if (recoveryFocused && !node.hidden) toggle.focus()
+      if (recoveryOrder || recoveryStateKey) {
+        recoveryOrder = ""
+        recoveryStateKey = ""
+        recoveryButtons.clear()
+        recovery.replaceChildren()
+      }
+      return
+    }
+    const order = specs.map((spec) => spec.id).join("|")
+    const stateKey = specs
+      .map((spec) => `${spec.id}:${spec.label}:${spec.ariaLabel}:${spec.primary ? 1 : 0}:${spec.disabled ? 1 : 0}:${spec.title ?? ""}`)
+      .join("|")
+    if (order !== recoveryOrder) {
+      const focusedFix = recoveryFocused && activeEl instanceof Element ? activeEl.getAttribute("data-de-fix") : null
+      recoveryOrder = order
+      recoveryStateKey = ""
+      recoveryButtons.clear()
+      const nodes = specs.map((spec) => {
+        const entry = {
+          handler: spec.onClick,
+          button: el(
+            "button",
+            {
+              class: spec.primary ? "de-run-fix de-run-fix--primary" : "de-run-fix",
+              type: "button",
+              "data-de-fix": spec.id,
+              onclick: () => entry.handler(),
+            },
+            [spec.label]
+          ) as HTMLButtonElement,
+        }
+        recoveryButtons.set(spec.id, entry)
+        return entry.button
+      })
+      recovery.replaceChildren(...nodes)
+      recovery.hidden = false
+      if (recoveryFocused && !node.hidden) {
+        const restored = focusedFix ? recoveryButtons.get(focusedFix)?.button : null
+        ;(restored ?? toggle).focus()
+      }
+    } else {
+      recovery.hidden = false
+    }
+    if (stateKey === recoveryStateKey) {
+      for (const spec of specs) {
+        const entry = recoveryButtons.get(spec.id)
+        if (entry) entry.handler = spec.onClick
+      }
+      return
+    }
+    recoveryStateKey = stateKey
+    for (const spec of specs) {
+      const entry = recoveryButtons.get(spec.id)
+      if (!entry) continue
+      entry.handler = spec.onClick
+      entry.button.className = spec.primary ? "de-run-fix de-run-fix--primary" : "de-run-fix"
+      setText(entry.button, spec.label)
+      entry.button.disabled = Boolean(spec.disabled)
+      entry.button.setAttribute("aria-label", spec.ariaLabel)
+      if (spec.title) entry.button.title = spec.title
+      else entry.button.removeAttribute("title")
+    }
+  }
+
+  function sessionFallbackItems(changeIds: Set<string>, currentRun: RunInfo): RunSentItem[] {
+    const seen = new Set<string>()
+    const out: RunSentItem[] = []
+    const sessionRuns = knownRuns()
+      .filter((entry) => changeIds.has(entry.changeId))
+      .reverse()
+    for (const entry of sessionRuns) {
+      for (const item of entry.run.sentItems) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        out.push(item)
+      }
+    }
+    for (const item of currentRun.sentItems) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      out.push(item)
+    }
+    return out
+  }
+
+  let sentLiveKey = ""
+  let sentFallbackKey = ""
+
+  function paintSent(): void {
+    const activeEl = node.ownerDocument.activeElement
+    const sentFocused = !sentSection.hidden && sentList.contains(activeEl)
+    if (!shown) {
+      sentSection.hidden = true
+      if (sentList.childElementCount) sentList.replaceChildren()
+      sentLiveKey = ""
+      sentFallbackKey = ""
+      if (sentFocused && !node.hidden) toggle.focus()
+      return
+    }
+    const ids = changeIdsForSession(shown.run, shown.changeId)
+    const fallback = sessionFallbackItems(ids, shown.run)
+    const liveRows = options.renderSentRows ? options.renderSentRows(ids, fallback) : []
+    if (liveRows.length) {
+      sentFallbackKey = ""
+      for (const row of liveRows) row.setAttribute("role", "listitem")
+      const liveKey = liveRows.map((row) => row.outerHTML).join("\n")
+      setText(sentHead, `Sent to chat · ${liveRows.length}`)
+      if (liveKey !== sentLiveKey) {
+        const focusedItem = sentFocused && activeEl instanceof Element ? activeEl.closest<HTMLElement>("[data-item]")?.getAttribute("data-item") ?? null : null
+        const focusedLabel = sentFocused && activeEl instanceof Element ? activeEl.getAttribute("aria-label") : null
+        sentLiveKey = liveKey
+        sentList.replaceChildren(...liveRows)
+        sentSection.hidden = false
+        if (sentFocused) {
+          const row = focusedItem
+            ? [...sentList.querySelectorAll<HTMLElement>("[data-item]")].find(
+                (candidate) => candidate.getAttribute("data-item") === focusedItem
+              )
+            : null
+          const target = focusedLabel
+            ? [...(row?.querySelectorAll<HTMLElement>("button") ?? [])].find((btn) => btn.getAttribute("aria-label") === focusedLabel)
+            : null
+          if (target) target.focus()
+          else if (!node.hidden) toggle.focus()
+        }
+      } else {
+        sentSection.hidden = false
+      }
+      return
+    }
+    if (!fallback.length) {
+      sentSection.hidden = true
+      if (sentList.childElementCount) sentList.replaceChildren()
+      sentLiveKey = ""
+      sentFallbackKey = ""
+      if (sentFocused && !node.hidden) toggle.focus()
+      return
+    }
+    sentLiveKey = ""
+    const key = fallback.map((item) => `${item.id}:${item.kind}:${item.text}`).join("\n")
+    setText(sentHead, `Sent to chat · ${fallback.length}`)
+    if (key !== sentFallbackKey) {
+      sentFallbackKey = key
+      sentList.replaceChildren(
+        ...fallback.map((item, idx) =>
+          el("div", { class: "de-run-sent-row", role: "listitem", title: item.text }, [
+            el("span", { class: "de-ann-index", "aria-hidden": "true" }, [String(idx + 1)]),
+            el("span", { class: "de-run-sent-row-text" }, [item.text]),
+          ])
+        )
+      )
+      if (sentFocused && !node.hidden) toggle.focus()
+    }
+    sentSection.hidden = false
+  }
+
   function paint(): void {
     if (!shown) {
       node.hidden = true
       setText(announcer, "")
+      paintRecovery([])
       return
     }
     const { run } = shown
@@ -755,6 +1129,11 @@ export function runCard(options: RunCardOptions): RunCard {
     toggle.setAttribute("aria-expanded", String(open))
     toggle.setAttribute("aria-label", `${run.agentName}: ${runWord(run)}. ${open ? "Hide" : "Show"} the log`)
     node.classList.toggle("de-run--open", open)
+
+    const metaText = [run.projectName, run.groupName].filter((part): part is string => Boolean(part)).join(" · ")
+    setText(meta, metaText)
+    meta.title = metaText
+    meta.hidden = !metaText
 
     paintClock()
     if (live) scheduleTick()
@@ -800,10 +1179,15 @@ export function runCard(options: RunCardOptions): RunCard {
     setText(line, second.text)
     line.title = second.text
     line.classList.toggle("de-run-line--danger", second.danger)
-    line.classList.toggle("de-run-line--two", run.state === "permission" || second.danger || (run.state === "stopped" && run.undo !== "done" && Boolean(run.message && run.message !== "Stopped.")))
+    line.classList.toggle(
+      "de-run-line--two",
+      !second.danger &&
+        (run.state === "permission" || (run.state === "stopped" && run.undo !== "done" && Boolean(run.message && run.message !== "Stopped.")))
+    )
     // Live states keep the line's height, empty or not; a finished card with
     // nothing to say drops it.
     line.hidden = !second.text && !live
+    paintRecovery(conflict ? [] : recoverySpecs(run))
     // The toast's words, so the card and the toast name the state alike.
     const urgent = run.state === "permission" || asking ? "is asking" : second.danger ? "stopped" : null
     const said = asking ?? second.text
@@ -839,6 +1223,7 @@ export function runCard(options: RunCardOptions): RunCard {
     conflictFoot.hidden = !conflict
     rest.disabled = undoing
 
+    const sessionFocused = !sessionRow.hidden && sessionRow.contains(node.ownerDocument.activeElement)
     const href = run.sessionUrl
     sessionRow.hidden = !href
     if (href) {
@@ -847,6 +1232,7 @@ export function runCard(options: RunCardOptions): RunCard {
       sessionLink.title = `Open this chat session in ${run.agentName}`
     } else {
       sessionLink.removeAttribute("href")
+      if (sessionFocused && !node.hidden) toggle.focus()
     }
     paintLog()
   }
@@ -901,6 +1287,7 @@ export function runCard(options: RunCardOptions): RunCard {
       action = { kind: "idle" }
     }
     paint()
+    paintSent()
     // The run just ended with the log open: read it once more, for the last words.
     if (open && shown && (wasLive || !logOf) && !runLive(shown.run)) void pollLog()
     const moved = shown ? `${shown.run.id}\n${shown.run.activity ?? ""}\n${shown.run.files.length}` : ""

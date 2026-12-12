@@ -92,7 +92,13 @@
 import { copyHandover } from "../annotations/handover"
 import { TOOLBAR_INSET } from "../core/css/toolbar"
 import { editorMode, modeChanged } from "../core/store"
-import { avatarCursorEnabled, onAvatarCursorChange } from "../core/accent"
+import {
+  APPEARANCE_KEY,
+  avatarCursorEnabled,
+  currentDeskTheme,
+  onAvatarCursorChange,
+  setDeskThemePref,
+} from "../core/accent"
 import { avatarGlyph, type AvatarGlyph } from "../core/avatar"
 import { after, el } from "../core/dom"
 import { focusControl } from "../core/focus"
@@ -108,7 +114,7 @@ import { tokens, type ThemeName } from "../core/tokens"
 import type { EditorContext } from "../core/context"
 import { DRAG_SLACK, installDrag } from "./drag"
 import { hostTheme, inAgentPanel, onHostBridgeChange } from "./agent-host"
-import { deskTheme, isInDesk, onDeskThemeChange } from "./desk"
+import { deskTheme, deskThemeExplicit, isInDesk, onDeskThemeChange, tellDeskTheme } from "./desk"
 import { onInsetsChange } from "./insets"
 
 /**
@@ -335,8 +341,29 @@ function storedTheme(key = THEME_KEY): ThemeName | null {
  * root is already there, but a lane that cannot find it must still theme the
  * document rather than throw on a null.
  */
-function applyTheme(theme: ThemeName): void {
-  document.documentElement.setAttribute("data-de-theme", theme)
+const THEME_SWITCH_MS = Number.parseFloat(tokens.duration.reveal) + 50
+let themeSwitchTimer: ReturnType<typeof after> | null = null
+
+function clearThemeSwitching(): void {
+  if (themeSwitchTimer !== null) {
+    clearTimeout(themeSwitchTimer)
+    themeSwitchTimer = null
+  }
+  document.documentElement.removeAttribute("data-de-theme-switching")
+}
+
+function applyTheme(theme: ThemeName, animate = false): void {
+  const docEl = document.documentElement
+  const prev = docEl.getAttribute("data-de-theme")
+  if (animate && prev && prev !== theme && !prefersReducedMotion()) {
+    docEl.setAttribute("data-de-theme-switching", "")
+    if (themeSwitchTimer !== null) clearTimeout(themeSwitchTimer)
+    themeSwitchTimer = after(THEME_SWITCH_MS, () => {
+      themeSwitchTimer = null
+      docEl.removeAttribute("data-de-theme-switching")
+    })
+  }
+  docEl.setAttribute("data-de-theme", theme)
   document.querySelector(".de-root")?.setAttribute("data-de-theme", theme)
 }
 
@@ -723,8 +750,12 @@ export function installToolbar(context: EditorContext): () => void {
   let pressed: { surface: ThemeSurface; theme: ThemeName } | null = null
   const resolveTheme = (): ThemeName => {
     const surface = themeSurface()
+    if (surface === "desk") {
+      if (pressed?.surface === "desk") return pressed.theme
+      if (deskThemeExplicit()) return deskTheme() ?? "dark"
+      return storedTheme(themeKey("desk")) ?? currentDeskTheme() ?? deskTheme() ?? systemTheme() ?? "dark"
+    }
     const chosen = (pressed?.surface === surface ? pressed.theme : null) ?? storedTheme(themeKey(surface))
-    if (surface === "desk") return chosen ?? deskTheme() ?? systemTheme() ?? "dark"
     const legacy = surface === "tab" ? null : storedTheme(THEME_KEY)
     return chosen ?? hostTheme() ?? deskTheme() ?? legacy ?? "dark"
   }
@@ -771,36 +802,49 @@ export function installToolbar(context: EditorContext): () => void {
     const surface = themeSurface()
     pressed = { surface, theme: next }
     theme = next
-    applyTheme(next)
+    // Tell the desk BEFORE painting so the parent top bar and this editor enter
+    // their 250ms palette crossfade on the same compositor frame.
+    if (surface === "desk") tellDeskTheme(next)
+    applyTheme(next, true)
     writePref(themeKey(surface), next)
+    if (surface === "desk") setDeskThemePref(next)
     paintTheme()
   }
 
   // The panel's hello can land after the bar is up, and says it again when the
-  // host's theme changes; the desk says its scheme when the tab loads and when
-  // the Mac's appearance changes. A panel that leaves takes nothing back: the
-  // chrome stays as it is rather than flash on a frame that is going away.
+  // host's theme changes; the desk says its scheme when the tab loads, when the
+  // Mac's appearance changes, and when another desk tab or window switches
+  // theme. A panel that leaves takes nothing back: the chrome stays as it is
+  // rather than flash on a frame that is going away.
   let surfaceNow = themeSurface()
   const follow = (): void => {
     const surface = themeSurface()
     const moved = surface !== surfaceNow
     surfaceNow = surface
     if (!moved && !hostTheme() && !deskTheme()) return
+    const explicitFromDesk = surface === "desk" && deskThemeExplicit() && deskTheme()
+    if (explicitFromDesk) {
+      pressed = null
+      writePref(themeKey("desk"), explicitFromDesk)
+      setDeskThemePref(explicitFromDesk, false)
+    }
     const next = resolveTheme()
     if (next === theme) return
     theme = next
-    applyTheme(next)
+    applyTheme(next, true)
     paintTheme()
   }
-  cleanups.push(onHostBridgeChange(follow), onDeskThemeChange(follow))
+  cleanups.push(onHostBridgeChange(follow), onDeskThemeChange(follow), clearThemeSwitching)
   // Sync theme changes across same-origin tabs via `storage`.
   const onThemeStorage = (event: StorageEvent): void => {
-    const key = themeKey(themeSurface())
-    if (event.key !== key && event.key !== null) return
+    const surface = themeSurface()
+    const key = themeKey(surface)
+    const matchAppearance = surface === "desk" && event.key === APPEARANCE_KEY
+    if (event.key !== key && !matchAppearance && event.key !== null) return
     const next = resolveTheme()
     if (next === theme) return
     theme = next
-    applyTheme(next)
+    applyTheme(next, true)
     paintTheme()
   }
   window.addEventListener("storage", onThemeStorage)
@@ -809,7 +853,11 @@ export function installToolbar(context: EditorContext): () => void {
   // Restore before anything paints. `installToolbar` runs inside the same task
   // as `mountShell`, so the attribute is on `<html>` before the first frame and
   // a session that ended in light mode never flashes dark on its way back.
-  applyTheme(theme)
+  applyTheme(theme, false)
+  if (surfaceNow === "desk" && !deskThemeExplicit()) {
+    const storedDesk = storedTheme(themeKey("desk")) ?? currentDeskTheme()
+    if (storedDesk) tellDeskTheme(storedDesk, { restore: true })
+  }
 
   /**
    * Rulers on the canvas's top and left edges, and their guides.

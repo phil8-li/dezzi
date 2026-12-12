@@ -81,6 +81,7 @@ const bundled = await build({
       export { installCanvas } from "./src/canvas/index"
       export { installInspector } from "./src/panels/inspector/index"
       export { getState, setState, editorOwnsInput, editorMode } from "./src/core/store"
+      export { paletteCss } from "./src/core/css/base"
       export { toolbarCss, TOOLBAR_HEIGHT } from "./src/core/css/toolbar"
       export { tooltipCss } from "./src/core/css/tooltip"
       // The collapse is one motion drawn across two stylesheets, so the cases
@@ -881,7 +882,25 @@ check("pressing it flips the theme on the document and on the editor root", () =
   assert.equal(documentTheme(), "dark")
   assert.equal(root.getAttribute("data-de-theme"), "dark")
   assert.equal(themeToggle().getAttribute("aria-label"), "Switch to light mode")
+  assert.equal(
+    window.document.documentElement.hasAttribute("data-de-theme-switching"),
+    true,
+    "live theme toggle did not guard descendant hover transitions during crossfade"
+  )
   root.remove()
+})
+
+check("the editor root shares the 250ms palette crossfade with :root and suppresses descendant hover lag mid-switch", () => {
+  assert.match(
+    editor.paletteCss,
+    /:root,\s*\[data-dezzi\]\[data-de-theme\]\s*\{\s*transition:/,
+    ".de-root does not share the palette crossfade transition with :root"
+  )
+  assert.match(
+    editor.paletteCss,
+    /:root\[data-de-theme-switching\]\s*\[data-dezzi\]:not\(\[data-de-theme\]\)/,
+    "descendant color transitions are not suppressed during theme switching"
+  )
 })
 
 /*

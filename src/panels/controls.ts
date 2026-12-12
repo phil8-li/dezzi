@@ -40,7 +40,7 @@
  * styles are a different thing and are never called options here.
  */
 
-import { clear, cssEscape, el } from "../core/dom"
+import { after, clear, cssEscape, el } from "../core/dom"
 import { icon } from "../core/icons"
 import type { EditorContext } from "../core/context"
 import {
@@ -52,11 +52,12 @@ import {
   isControlRelevantToElement,
   readableKey,
   readInventory,
+  runOptionAction,
   setControlValue,
   subscribeToLeva,
   targetsForControl,
 } from "../options/inventory"
-import type { LevaControl, LevaFolder } from "../options/inventory"
+import type { LevaControl, LevaFolder, OptionAction } from "../options/inventory"
 import type { LeftPanelTab } from "./left"
 import { tokens } from "../core/tokens"
 import { tipAttrs } from "../core/tooltip"
@@ -81,8 +82,16 @@ const FILTER_FROM = 8
 /** A list this long or shorter opens every section; a longer one starts folded. */
 const OPEN_UP_TO = 24
 
-/** Past this many choices a select reads better as a menu than as chips. */
-const CHIPS_UP_TO = 8
+/**
+ * Only 2–3 short choices fit one clean single-row segmented control inside the
+ * 240px left panel without wrapping or clipping; wider or longer choice sets
+ * read as a single inline select row instead of a wall of wrapped chips.
+ */
+function fitsSegmented(names: readonly string[]): boolean {
+  if (names.length < 2 || names.length > 3) return false
+  const maxChars = names.length === 2 ? 12 : 8
+  return names.every((name) => name.length <= maxChars)
+}
 
 /** A value that names a CSS color, so it can be shown as one. */
 const COLOR_TEXT = /^(#[0-9a-f]{3,8}|(rgb|hsl|hwb|lab|lch|oklab|oklch|color)a?\([^;{}]*\))$/i
@@ -526,7 +535,8 @@ export function controlRow(control: LevaControl, editor: EditorContext): HTMLEle
   let below: HTMLElement | null = null
   if (control.variants) {
     kind = "choice"
-    below = control.variants.length > CHIPS_UP_TO ? choiceMenu(control, editor) : chips(control, editor)
+    if (fitsSegmented(control.variants)) below = chips(control, editor)
+    else inline = choiceMenu(control, editor)
   } else if (control.type === "BOOLEAN") {
     kind = "switch"
     inline = switchControl(control, editor)
@@ -557,6 +567,7 @@ export function controlRow(control: LevaControl, editor: EditorContext): HTMLEle
     {
       class: "de-opt-row",
       "data-kind": kind,
+      "data-stacked": below ? "" : undefined,
       "data-path": control.path,
       "data-hidden": control.visible ? undefined : "",
     },
@@ -579,22 +590,46 @@ function folderNode(
   depth: number,
   expand: boolean,
   memory: FolderMemory,
-  startOpen = depth > 0
+  startOpen = depth > 0,
+  onAction?: () => void
 ): HTMLElement {
+  const hasClickableSave = folder.actions.some((action) => action.kind === "save")
+  const actionButtons = folder.actions.map((action) =>
+    el(
+      "button",
+      {
+        class: "de-opt-folder-act",
+        type: "button",
+        "aria-label": action.ariaLabel,
+        "aria-disabled": action.disabled ? "true" : undefined,
+        onclick: (event: Event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (action.disabled) return
+          if (!runOptionAction(action)) {
+            editor.toast(`Could not run ${action.label}. Try again.`, "error")
+            return
+          }
+          onAction?.()
+        },
+      },
+      [action.label]
+    )
+  )
   const summary = el("summary", { class: "de-opt-summary" }, [
-    el("span", { class: "de-opt-twisty", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)]),
-    // The name alone. A count beside it was one more thing to decode, and
-    // the rows under it are the count. A truncated name gets its tooltip from
-    // `titleTruncated` once it is on screen.
+    // The name sits on the panel's shared left axis (matching the inspector's
+    // Design and Actions tabs), with any folder actions and the quiet chevron at the right edge.
     el("span", { class: "de-opt-folder-name" }, [folder.name]),
-    folder.hasSaveDefault
+    ...actionButtons,
+    folder.hasSaveDefault && !hasClickableSave
       ? el("span", { class: "de-opt-tag de-opt-tag--saved", title: "Values here can be saved as defaults" }, ["default"])
       : null,
+    el("span", { class: "de-opt-twisty", "aria-hidden": "true" }, [icon("ChevronRight", tokens.icon.marker)]),
   ])
 
   const body = el("div", { class: "de-opt-folder-body" }, [
     ...folder.controls.map((control) => controlRow(control, editor)),
-    ...folder.folders.map((child) => folderNode(child, editor, depth + 1, expand, memory)),
+    ...folder.folders.map((child) => folderNode(child, editor, depth + 1, expand, memory, depth + 1 > 0, onAction)),
   ])
 
   // A filter opens everything it matched; otherwise the reader's own choice
@@ -759,7 +794,99 @@ export function controlsTab(editor: EditorContext, onScreen?: () => boolean): Le
     })
   }
 
-  const node = el("div", { class: "de-controls" }, [filter, scope, body])
+  const footer = el("div", { class: "de-opt-foot", hidden: true })
+  let footerButtons: Array<{ kind: OptionAction["kind"]; button: HTMLButtonElement; action: OptionAction }> = []
+  const footerTimers = new Set<ReturnType<typeof setTimeout>>()
+  const clearFooterTimers = () => {
+    for (const timer of footerTimers) clearTimeout(timer)
+    footerTimers.clear()
+  }
+
+  /**
+   * Orders panel-level actions per product design: Reset quietly at the start
+   * edge, then Copy/other, and the committing Save button at the end edge.
+   * Patches existing buttons in place when the action kinds match so pressing
+   * Save or Reset never drops keyboard focus.
+   */
+  const ACTION_ORDER: Record<OptionAction["kind"], number> = { reset: 0, other: 1, copy: 2, save: 3 }
+  const paintFooter = (actions: readonly OptionAction[]): void => {
+    const ordered = [...actions].sort((a, b) => ACTION_ORDER[a.kind] - ACTION_ORDER[b.kind])
+    footer.hidden = ordered.length === 0
+    if (ordered.length === 0) {
+      if (footerButtons.length) {
+        clear(footer)
+        footerButtons = []
+      }
+      return
+    }
+    const sameShape =
+      ordered.length === footerButtons.length &&
+      ordered.every((action, index) => action.kind === footerButtons[index].kind)
+    if (!sameShape) {
+      clear(footer)
+      footerButtons = ordered.map((action) => {
+        const button = el("button", {
+          class:
+            action.kind === "save"
+              ? "de-opt-foot-btn de-opt-foot-btn--save"
+              : action.kind === "reset"
+                ? "de-opt-foot-btn de-opt-foot-btn--reset"
+                : "de-opt-foot-btn",
+          type: "button",
+        }) as HTMLButtonElement
+        const entry = { kind: action.kind, button, action }
+        button.addEventListener("click", () => {
+          if (entry.action.disabled) return
+          if (!runOptionAction(entry.action)) {
+            editor.toast(`Could not run ${entry.action.label}. Try again.`, "error")
+            return
+          }
+          onActionSettled()
+        })
+        footer.append(button)
+        return entry
+      })
+    }
+    ordered.forEach((action, index) => {
+      const entry = footerButtons[index]
+      entry.action = action
+      if (entry.button.textContent !== action.label) entry.button.textContent = action.label
+      if (action.ariaLabel) entry.button.setAttribute("aria-label", action.ariaLabel)
+      else entry.button.removeAttribute("aria-label")
+      entry.button.setAttribute("aria-disabled", String(action.disabled))
+      if (action.kind === "save") entry.button.dataset.dirty = action.dirty ? "true" : "false"
+    })
+  }
+
+  const syncFooterSoon = () => {
+    const timer = after(24, () => {
+      footerTimers.delete(timer)
+      if (!showing()) return
+      const current = readInventory()
+      paintFooter(current.available ? current.actions : [])
+    })
+    footerTimers.add(timer)
+  }
+
+  const onActionSettled = () => {
+    for (const delay of [24, 1700]) {
+      const timer = after(delay, () => {
+        footerTimers.delete(timer)
+        if (!showing()) return
+        schedule()
+      })
+      footerTimers.add(timer)
+    }
+  }
+
+  // Keep footer dirty/Reset states live on the next frame after any row edit without disturbing focus in `body`.
+  for (const type of ["click", "input", "change"]) {
+    body.addEventListener(type, () => {
+      if (!footer.hidden) syncFooterSoon()
+    })
+  }
+
+  const node = el("div", { class: "de-controls" }, [filter, scope, body, footer])
 
   filter.addEventListener("input", () => render())
 
@@ -809,9 +936,11 @@ export function controlsTab(editor: EditorContext, onScreen?: () => boolean): Le
     filter.hidden = !query && !(inventory.available && inventory.controlCount >= FILTER_FROM)
     scope.hidden = !(inventory.available && hasBindings(inventory.sections))
     if (!inventory.available) {
+      paintFooter([])
       body.append(emptyState(inventory.title, inventory.reason, null))
       return
     }
+    paintFooter(inventory.actions)
 
     const inScope =
       scoped && selection
@@ -844,7 +973,7 @@ export function controlsTab(editor: EditorContext, onScreen?: () => boolean): Le
     body.append(
       ...(sections.length
         ? sections.map((section) =>
-            folderNode(section, editor, 0, query.trim().length > 0, folderMemory, startOpen)
+            folderNode(section, editor, 0, query.trim().length > 0, folderMemory, startOpen, onActionSettled)
           )
         : [
             emptyState(
@@ -931,6 +1060,7 @@ export function controlsTab(editor: EditorContext, onScreen?: () => boolean): Le
       cancelAnimationFrame(scheduled)
       scheduled = 0
     }
+    clearFooterTimers()
     stopLeva()
     stopStore()
   }

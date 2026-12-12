@@ -696,9 +696,11 @@ export function createMcpHub({
             policy: input.policy ?? "edits",
             session: input.session ?? "new",
             project: input.project ?? null,
+            group: input.group ?? null,
             configOptions: input.configOptions ?? null,
             prompt: typeof input.change?.prompt === "string" ? input.change.prompt : "",
             brief: typeof input.change?.brief === "string" ? input.change.brief : "",
+            items: Array.isArray(input.items) ? input.items : [],
           })
           const { status = 200, ...body } = answer
           return [status, body]

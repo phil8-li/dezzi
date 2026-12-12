@@ -79,6 +79,31 @@ interface ItemResult {
 /** The run registry's states (roadmap phase 2, 3.3); the last four are final. */
 export type RunState = "queued" | "starting" | "working" | "permission" | "done" | "failed" | "stopped" | "needs-sign-in"
 
+/** Machine-readable failure/stop reason so the UI can offer targeted inline recovery. */
+export type RunErrorCode =
+  | "adapter"
+  | "blocked"
+  | "exited"
+  | "missing-binary"
+  | "needs-sign-in"
+  | "not-ready"
+  | "spawn-failed"
+  | "timeout"
+  | "protocol"
+  | "rpc-error"
+  | "policy-refused"
+  | "server-auth"
+  | "stopped"
+  | "closed"
+  | "unknown"
+
+/** Plain summary of one note or edit sent into a run session. */
+export interface RunSentItem {
+  id: string
+  kind: "note" | "edit"
+  text: string
+}
+
 interface RunOption {
   id: string
   name: string
@@ -139,6 +164,18 @@ export interface RunInfo {
   question: string | null
   /** Clickable link that opens the agent's chat session, when the harness exposes one. */
   sessionUrl: string | null
+  /** Machine-readable failure/stop reason, when the run failed or stopped. */
+  errorCode: RunErrorCode | null
+  /** Safe CLI basename or install command for an inline Copy fix (never an absolute path). */
+  recoveryCommand: string | null
+  /** Opaque hashed session key grouping multiple sends into one chat session. */
+  sessionKey: string | null
+  /** Display name of the chosen workspace project, when any. */
+  projectName: string | null
+  /** Display name of the chosen section/group, when any. */
+  groupName: string | null
+  /** Summaries of the notes and edits carried into this run. */
+  sentItems: RunSentItem[]
 }
 
 interface ChangeInfo {
@@ -181,6 +218,23 @@ const CHANGE_ID = /^chg-[a-z0-9-]{1,40}$/
 const STATES: readonly ChangeState[] = ["sent", "working", "done", "rejected", "unknown"]
 const RUN_STATES: readonly RunState[] = ["queued", "starting", "working", "permission", "done", "failed", "stopped", "needs-sign-in"]
 const FINAL_RUN: readonly RunState[] = ["done", "failed", "stopped", "needs-sign-in"]
+const RUN_ERROR_CODES: readonly RunErrorCode[] = [
+  "adapter",
+  "blocked",
+  "exited",
+  "missing-binary",
+  "needs-sign-in",
+  "not-ready",
+  "spawn-failed",
+  "timeout",
+  "protocol",
+  "rpc-error",
+  "policy-refused",
+  "server-auth",
+  "stopped",
+  "closed",
+  "unknown",
+]
 const UNDO_WORDS: readonly RunUndo[] = ["none", "saving", "ready", "unavailable", "done"]
 /** About where a toast's quote is cut. */
 const QUOTE_LIMIT = 140
@@ -482,6 +536,34 @@ export function cleanSessionUrl(value: unknown): string | null {
   return null
 }
 
+/** Rejects absolute or home-relative filesystem paths so recovery commands stay safe CLI basenames/install commands. */
+function cleanRecoveryCommand(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null
+  const flat = value.replace(/\s+/g, " ").trim()
+  if (!flat || flat.length > 160) return null
+  for (const token of flat.split(" ")) {
+    if (/^(\/|~\/|[a-zA-Z]:[\\/]|\\\\)/.test(token)) return null
+  }
+  if (/(?:^|[\s=:"'])(?:\/Users\/|\/home\/|\/var\/|\/tmp\/|\/opt\/|\/usr\/|C:\\)/i.test(flat)) return null
+  return flat
+}
+
+function cleanSentItems(value: unknown): RunSentItem[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .flatMap((entry): RunSentItem[] => {
+      if (!entry || typeof entry !== "object") return []
+      const one = entry as Record<string, unknown>
+      if (typeof one.id !== "string" || !one.id.trim()) return []
+      if (one.kind !== "note" && one.kind !== "edit") return []
+      const summary = text(one.text, 160)
+      if (!summary) return []
+      return [{ id: one.id.trim().slice(0, 80), kind: one.kind, text: summary }]
+    })
+    .slice(0, 100)
+}
+
 export function cleanRun(value: unknown): RunInfo | null {
   if (!value || typeof value !== "object") return null
   const raw = value as Record<string, unknown>
@@ -519,8 +601,16 @@ export function cleanRun(value: unknown): RunInfo | null {
     proof: cleanProof(raw.proof),
     question: text(raw.question, 300),
     sessionUrl: cleanSessionUrl(raw.sessionUrl),
+    errorCode: typeof raw.errorCode === "string" && RUN_ERROR_CODES.includes(raw.errorCode as RunErrorCode) ? (raw.errorCode as RunErrorCode) : null,
+    recoveryCommand: cleanRecoveryCommand(raw.recoveryCommand),
+    sessionKey: text(raw.sessionKey, 128),
+    projectName: text(raw.projectName, 80),
+    groupName: text(raw.groupName, 80),
+    sentItems: cleanSentItems(raw.sentItems),
   }
 }
+
+export { cleanRun as parseRun }
 
 async function ask(): Promise<void> {
   const ids = pendingIds()
@@ -591,6 +681,13 @@ function apply(changes: unknown[]): void {
     if (previous?.run?.undo === "done" && info.run && info.run.id === previous.run.id && info.run.undo !== "done") {
       info.run = { ...info.run, undo: "done" }
     }
+    // Keep client-seeded context (sentItems, sessionKey, projectName, groupName) when a poll for the same run omits them.
+    if (previous?.run && info.run && previous.run.id === info.run.id) {
+      if (!info.run.sentItems.length && previous.run.sentItems.length) info.run = { ...info.run, sentItems: previous.run.sentItems }
+      if (!info.run.sessionKey && previous.run.sessionKey) info.run = { ...info.run, sessionKey: previous.run.sessionKey }
+      if (!info.run.projectName && previous.run.projectName) info.run = { ...info.run, projectName: previous.run.projectName }
+      if (!info.run.groupName && previous.run.groupName) info.run = { ...info.run, groupName: previous.run.groupName }
+    }
     if (previous && JSON.stringify(previous) === JSON.stringify(info)) continue
     if (info.run && replaced.has(info.run.id)) continue
     // A settled change does not go back to working because a stale endpoint said so.
@@ -610,8 +707,20 @@ function apply(changes: unknown[]): void {
  * so the card says Starting at once rather than a second later. The server's
  * answer replaces it on the next tick.
  */
-export function seedRun(changeId: string, run: { id: string; agentId: string; agentName: string }): void {
+export function seedRun(
+  changeId: string,
+  run: {
+    id: string
+    agentId: string
+    agentName: string
+    projectName?: string | null
+    groupName?: string | null
+    sessionKey?: string | null
+    sentItems?: RunSentItem[]
+  }
+): void {
   if (known.has(changeId)) return
+  const sentItems = Array.isArray(run.sentItems) ? cleanSentItems(run.sentItems) : []
   known.set(changeId, {
     id: changeId,
     state: "working",
@@ -619,9 +728,11 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
     resolvedAt: null,
     deliveredAt: null,
     results: null,
-    items: null,
+    items: sentItems.length || null,
     run: {
-      ...run,
+      id: run.id,
+      agentId: run.agentId,
+      agentName: run.agentName,
       state: "starting",
       message: null,
       activity: null,
@@ -635,6 +746,12 @@ export function seedRun(changeId: string, run: { id: string; agentId: string; ag
       proof: null,
       question: null,
       sessionUrl: null,
+      errorCode: null,
+      recoveryCommand: null,
+      sessionKey: text(run.sessionKey, 128),
+      projectName: text(run.projectName, 80),
+      groupName: text(run.groupName, 80),
+      sentItems,
     },
     outside: null,
   })
@@ -658,11 +775,46 @@ export function seedFollowUp(changeId: string, previousRunId: string, run: { id:
     summary: null,
     resolvedAt: null,
     results: null,
-    run: { ...run, state: "queued", message: null, activity: null, startedAt: null, endedAt: null, permissions: [], files: [], undo: "none", undoReason: null, where: null, proof: null, question: null, sessionUrl: info.run.sessionUrl ?? null },
+    run: {
+      ...run,
+      state: "queued",
+      message: null,
+      activity: null,
+      startedAt: null,
+      endedAt: null,
+      permissions: [],
+      files: [],
+      undo: "none",
+      undoReason: null,
+      where: null,
+      proof: null,
+      question: null,
+      sessionUrl: info.run.sessionUrl ?? null,
+      errorCode: null,
+      recoveryCommand: null,
+      sessionKey: info.run.sessionKey ?? null,
+      projectName: info.run.projectName ?? null,
+      groupName: info.run.groupName ?? null,
+      sentItems: info.run.sentItems,
+    },
   })
   sentHere.add(changeId)
   announce()
   schedule()
+}
+
+/**
+ * Every known change id sharing `run.sessionKey` (so multiple sends in the
+ * same chat session group together in one section), or `{ changeId }` when
+ * `run.sessionKey` is null.
+ */
+export function changeIdsForSession(run: RunInfo, changeId: string): Set<string> {
+  const ids = new Set<string>([changeId])
+  if (!run.sessionKey) return ids
+  for (const [id, info] of known) {
+    if (info.run?.sessionKey === run.sessionKey) ids.add(id)
+  }
+  return ids
 }
 
 /** The person pressed Stop on this run: its settling toasts nothing more. */

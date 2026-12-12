@@ -968,10 +968,11 @@ await check("the card names the app being edited by its folder, and the pick is 
     await new Promise((resolve) => setTimeout(resolve, 50))
     const $ = (id) => dom.window.document.getElementById(id)
     assert.equal($("current-name").textContent, "Continue editing pinned?")
-    // Behind "Open another app", the pick is the app that has no editor yet:
-    // whoever goes past the card is adding another app, not reopening this one.
+    // Behind "Open another app", the already-open editor is deduplicated out of
+    // the list so only the app not being edited yet shows and is picked.
+    assert.deepEqual([...$("apps").children].map((item) => item.dataset.port), ["3000"])
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
-    assert.match($("apps-note").textContent, /Picked vision for you/)
+    assert.equal($("apps-note").textContent, "")
   } finally {
     dom.window.close()
   }
@@ -1735,9 +1736,8 @@ await check("the card is navigable by heading, and says which face is up", async
     // which one is up.
     assert.equal(document.getElementById("current-name").tagName, "H1")
     // The list's own heading, which is also the radiogroup's accessible name.
-    // Matched on the word rather than the sentence: it was "Apps running on
-    // this machine" and is now two words, and either satisfies the guarantee.
-    assert.ok(headings.some((text) => /running/i.test(text)))
+    assert.ok(headings.some((text) => /^apps$/i.test(text)))
+    assert.equal(document.getElementById("apps-label").classList.contains("sr-only"), true)
   } finally {
     dom.window.close()
   }
@@ -1892,26 +1892,28 @@ await check("Stop ends that one editor and the card keeps the rest", async () =>
   }
 })
 
-await check("a row whose app is open says so in words, not only in colour", async () => {
+await check("running apps already being edited are deduplicated out of the list, with no Editing label", async () => {
   const rows = [{ ...ROWS[0], editor: { id: "e1", url: "http://localhost:3456/" } }, { ...ROWS[1], editor: null }]
   const dom = await mountPage(rows, { [KNOWN]: projectSaid(KNOWN) })
   try {
-    const [open, closed] = [...dom.window.document.getElementById("apps").children]
-    assert.equal(open.querySelector(".app-open").textContent, "Editing")
-    assert.equal(closed.querySelector(".app-open"), null)
+    const items = [...dom.window.document.getElementById("apps").children]
+    assert.deepEqual(items.map((item) => item.dataset.port), ["3001"])
+    assert.equal(items[0].querySelector(".app-open"), null)
   } finally {
     dom.window.close()
   }
 })
 
-await check("the pre-pick is the first app with no editor, else the first app", async () => {
+await check("the pre-pick is the first visible running app, and all-open leaves a factual note", async () => {
   const rows = [
     { ...ROWS[0], editor: { id: "e1", url: "http://localhost:3456/" } },
     { port: 3041, url: "http://127.0.0.1:3041", title: "Pinned", projectRoot: PINNED, packageName: "pinned", editor: null },
+    { port: 3042, url: "http://127.0.0.1:3042", title: "Extra", projectRoot: KNOWN, packageName: "extra", editor: null },
   ]
   const dom = await mountPage(rows, { [KNOWN]: projectSaid(KNOWN), [PINNED]: projectSaid(PINNED) })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
+    assert.deepEqual([...$("apps").children].map((item) => item.dataset.port), ["3041", "3042"])
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3041")
     assert.equal($("apps-note").textContent, "Picked pinned app for you.")
   } finally {
@@ -1921,13 +1923,14 @@ await check("the pre-pick is the first app with no editor, else the first app", 
   const all = rows.map((row) => ({ ...row, editor: { id: "e" + row.port, url: "http://localhost:3456/" } }))
   const full = await mountPage(all, { [KNOWN]: projectSaid(KNOWN), [PINNED]: projectSaid(PINNED) })
   try {
-    assert.equal(full.window.document.getElementById("apps").querySelector('[aria-checked="true"]').dataset.port, "3000")
+    assert.equal(full.window.document.getElementById("apps").children.length, 0)
+    assert.equal(full.window.document.getElementById("apps-note").textContent, "All running apps are already open.")
   } finally {
     full.window.close()
   }
 })
 
-await check("Start for an app that is open goes to its editor", async () => {
+await check("Start for an app that is open goes to its editor when typed directly", async () => {
   const rows = [{ ...ROWS[0], editor: { id: "e1", url: "http://localhost:3456/" } }]
   const dom = await mountPage(rows, { [KNOWN]: projectSaid(KNOWN) }, {}, {
     "/api/start": () => ({ ok: true, id: "e1", existing: true }),
@@ -1936,6 +1939,7 @@ await check("Start for an app that is open goes to its editor", async () => {
   })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
+    $("url").value = "http://127.0.0.1:3000"
     $("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }))
     await new Promise((resolve) => setTimeout(resolve, 50))
     assert.equal($("progress-text").textContent, "Opening host app…")
@@ -2080,6 +2084,41 @@ await check("a Home tab in the desk opens on the chooser even with editors runni
     assert.deepEqual(sent, [])
   } finally {
     dom.window.close()
+  }
+
+  // In the Mac app, dezzi-desk:tabs deduplicates open tabs while keeping closed-tab warm editors reachable.
+  const tabRows = [
+    { ...ROWS[0], key: `${KNOWN}|3000`, editor: { id: "e1", url: "http://localhost:3456/" } },
+    { port: 3041, url: "http://127.0.0.1:3041", title: "Pinned", projectRoot: PINNED, key: `${PINNED}|3041`, packageName: "pinned", editor: { id: "e2", url: "http://localhost:3458/" } },
+    { ...ROWS[1], key: "|3001", editor: null },
+  ]
+  const tabDom = await mountPage(tabRows, { [KNOWN]: projectSaid(KNOWN), [PINNED]: projectSaid(PINNED) }, {}, {}, deskFrame([]))
+  try {
+    const { window } = tabDom
+    const $ = (id) => window.document.getElementById(id)
+    const ports = () => [...$("apps").children].map((item) => item.dataset.port)
+    assert.deepEqual(ports(), ["3001"])
+    window.dispatchEvent(new window.MessageEvent("message", {
+      data: { type: "dezzi-desk:tabs", editors: ["http://localhost:3456"], apps: [`${KNOWN}|3000`] },
+      origin: DESK,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(ports(), ["3041", "3001"])
+    assert.equal($("apps").querySelector(".app-open"), null)
+    window.dispatchEvent(new window.MessageEvent("message", {
+      data: { type: "dezzi-desk:tabs", editors: [], apps: [] },
+      origin: DESK,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(ports(), ["3000", "3041", "3001"])
+    window.dispatchEvent(new window.MessageEvent("message", {
+      data: { type: "dezzi-desk:tabs", editors: ["http://localhost:3456"], apps: [`${KNOWN}|3000`] },
+      origin: "http://localhost:9999",
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(ports(), ["3000", "3041", "3001"])
+  } finally {
+    tabDom.window.close()
   }
 
   // A browser tab still gets the card, and its Continue stays a plain link.
@@ -3606,88 +3645,36 @@ const recentRow = (index, extra = {}) => ({
 })
 const ARCHIVED_ROW = { ...recentRow(9), key: "/p/old|3301", projectRoot: "/p/old", port: 3301, name: "old", givenName: "Old · main", archivedAt: 5, missing: true }
 
-await check("Recent lists stopped apps under the running ones, says they are not running, and shows six until asked", async () => {
+await check("stopped recent apps combine into the same container as running apps, with no Archived section", async () => {
   const recent = Array.from({ length: 8 }, (_, index) => recentRow(index))
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/apps": () => ({ apps: keyed, recent, archived: [] }),
+  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN), "/p/proto-0": projectSaid("/p/proto-0") }, {}, {
+    "/api/apps": () => ({ apps: keyed, recent, archived: [ARCHIVED_ROW] }),
   })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
-    assert.equal($("recent-section").hidden, false)
-    // The heading says "not running" once; the rows do not repeat it on screen.
-    assert.equal($("recent-label").textContent.replace(/\s+/g, " "), "Recent · Not running now")
-    assert.equal($("recent-label").querySelector('[aria-hidden="true"]').textContent, "·")
-    assert.equal($("recent").getAttribute("role"), "radiogroup")
-    const items = [...$("recent").children]
-    assert.equal(items.length, 6)
-    assert.equal(items[0].querySelector(".app-name").textContent, "proto-0")
-    assert.equal(items[0].querySelector(".app-idle"), null, "a recent row repeats Not running on screen")
-    // A screen reader still hears it, in the radio's own name.
-    assert.equal(items[0].querySelector(".app .sr-only").textContent, ", not running")
-    assert.equal(items[0].querySelector(".app-port").parentElement, items[0].querySelector(".app"), "the port left the row's box")
-    assert.equal(items[0].querySelector(".app").getAttribute("role"), "radio")
-    assert.equal($("recent-all").hidden, false)
-    assert.equal($("recent-all").textContent, "Show all")
-    $("recent-all").click()
-    assert.equal($("recent").children.length, 8)
-    assert.equal($("recent-all").hidden, true)
-    assert.equal(dom.window.document.activeElement, $("recent").children[6].querySelector(".app"))
-    // One choice across the lists: the running app boot picked stays the only
-    // one checked (the accent swatches under Appearance are another group).
+    assert.equal($("recent-section"), null, "separate recent section stayed")
+    assert.equal($("recent"), null, "separate recent container stayed")
+    assert.equal($("archived-section"), null, "Archived apps section stayed")
+    assert.equal($("archived-toggle"), null, "Archived apps disclosure stayed")
+    assert.equal($("apps").getAttribute("role"), "radiogroup")
+    const items = [...$("apps").children]
+    assert.equal(items.length, keyed.length + recent.length)
+    assert.equal(items[0].dataset.kind, "running")
+    assert.equal(items[0].querySelector(".app-idle"), null)
+    const firstRecent = items[keyed.length]
+    assert.equal(firstRecent.dataset.kind, "recent")
+    assert.equal(firstRecent.querySelector(".app-name").textContent, "proto-0")
+    assert.equal(firstRecent.querySelector(".app-idle").textContent, "Stopped")
+    assert.equal(firstRecent.querySelector(".app-port").parentElement, firstRecent.querySelector(".app"), "the port left the row's box")
+    assert.equal(firstRecent.querySelector(".app").getAttribute("role"), "radio")
+    // One choice across the combined list.
     assert.equal(dom.window.document.querySelectorAll('#form [aria-checked="true"]').length, 1)
-    assert.equal($("archived-section").hidden, true, "an empty archive drew its drawer")
-  } finally {
-    dom.window.close()
-  }
-})
-
-await check("Archived arrives closed with its count, opens for the session, and lists Restore per app", async () => {
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
-  })
-  try {
-    const $ = (id) => dom.window.document.getElementById(id)
-    assert.equal($("archived-section").hidden, false)
-    assert.match($("archived-toggle").textContent, /Archived apps\s*1/)
-    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "false")
-    assert.equal($("archived").hidden, true)
-    $("archived-toggle").click()
-    assert.equal($("archived").hidden, false)
-    assert.equal($("archived-toggle").getAttribute("aria-expanded"), "true")
-    assert.equal(dom.window.sessionStorage.getItem("dezzi.start.archived-open"), "1")
-    const item = $("archived").children[0]
-    assert.equal(item.querySelector(".app-name").textContent, "Old · main")
-    assert.equal(item.querySelector(".app-idle").textContent, "Folder missing")
-    assert.equal(item.querySelector("button").textContent, "Restore")
-    assert.equal(item.querySelector("button").className, "row-restore")
-    assert.equal(item.lastElementChild, item.querySelector("button"), "Restore is not in the trailing slot")
-    assert.equal(item.querySelector("button").getAttribute("aria-label"), "Restore Old · main")
-    assert.equal(item.querySelector('[role="radio"]'), null, "an archived app is offered as a choice")
-  } finally {
-    dom.window.close()
-  }
-  // Opened before in this session: it opens again.
-  const again = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/apps": () => ({ apps: keyed, recent: [], archived: [ARCHIVED_ROW] }),
-  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
-  try {
-    assert.equal(again.window.document.getElementById("archived").hidden, false)
-  } finally {
-    again.window.close()
-  }
-})
-
-await check("an archived app still running in a terminal says so in the row's state word, not in a line under its name (O5)", async () => {
-  const running = { ...recentRow(7), key: "/p/live|3302", projectRoot: "/p/live", port: 3302, name: "live", archivedAt: 6, running: true }
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/apps": () => ({ apps: keyed, recent: [], archived: [running, { ...recentRow(8), key: "/p/idle|3303", archivedAt: 4 }] }),
-  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
-  try {
-    const [live, idle] = [...dom.window.document.getElementById("archived").children]
-    assert.equal(live.querySelector(".app-idle").textContent, "Still running")
-    assert.equal(live.querySelector(".app-idle").nextElementSibling, live.querySelector(".app-port"), "the word sits before the port")
-    assert.equal(live.lastElementChild, live.querySelector(".row-restore"), "Restore keeps the trailing slot")
-    assert.equal(idle.querySelector(".app-idle"), null, "an archived app that is not running says it is")
+    // ArrowDown walks cleanly from the last running row into the first stopped recent row.
+    const lastRunning = items[keyed.length - 1].querySelector(".app")
+    lastRunning.focus()
+    lastRunning.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    assert.equal(dom.window.document.activeElement, firstRecent.querySelector(".app"))
+    await new Promise((resolve) => setTimeout(resolve, 20))
   } finally {
     dom.window.close()
   }
@@ -3771,7 +3758,6 @@ await check("Archive acts at once, moves the choice on, and its toast's Undo sta
     assert.equal($("apps").querySelector('[aria-checked="true"]').dataset.port, "3001", "the choice stayed on an archived app")
     assert.equal($("url").value, "http://127.0.0.1:3001")
     assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"))
-    assert.equal($("archived-count").textContent, "1")
 
     assert.equal($("toast").getAttribute("role"), "status")
     assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.")
@@ -3786,7 +3772,6 @@ await check("Archive acts at once, moves the choice on, and its toast's Undo sta
     assert.equal($("toast").querySelector(".toast-text").textContent, "Restored host app.")
     assert.equal($("toast").querySelector("button"), null, "a restore offered an undo")
     assert.equal($("apps").children.length, 2)
-    assert.equal($("archived-section").hidden, true)
 
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     assert.equal($("toast").children.length, 0, "Escape left the toast up")
@@ -3795,9 +3780,7 @@ await check("Archive acts at once, moves the choice on, and its toast's Undo sta
   }
 })
 
-await check("an app archived while something else keeps it up says Still running at once, without a reload (O5)", async () => {
-  // The server's answer after the archive: the row is archived and still
-  // answers on its port, because an editor this screen did not start keeps it up.
+await check("archiving a row keeps focus on the next row's More and keeps the Undo toast across refresh", async () => {
   let archivedNow = false
   const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
     "/api/apps": () => (archivedNow
@@ -3807,16 +3790,14 @@ await check("an app archived while something else keeps it up says Still running
       archivedNow = true
       return { ok: true, key: body.key, name: "host app", stopped: false, editor: null }
     },
-  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
+  })
   try {
     const { document } = dom.window
     const $ = (id) => document.getElementById(id)
     $("apps").children[0].querySelector(".app-more").click()
     $("row-menu").querySelector('[data-action="archive"]').click()
     await new Promise((resolve) => setTimeout(resolve, 60))
-    const row = $("archived").children[0]
-    assert.ok(row, "the archived app has no row")
-    assert.equal(row.querySelector(".app-idle")?.textContent, "Still running", "the archived row is silent until a reload")
+    assert.equal($("archived-section"), null)
     assert.equal(document.activeElement, $("apps").children[0].querySelector(".app-more"), "the refresh took focus off the next row's More")
     assert.equal($("toast").querySelector(".toast-text").textContent, "Archived host app.", "the refresh dropped the toast")
   } finally {
@@ -3835,13 +3816,13 @@ await check("a recent row is chosen like a running one, and Start editing starts
     const $ = (id) => dom.window.document.getElementById(id)
     // Nothing is picked for you when nothing runs: a pick here would arm a dev server.
     assert.equal($("url").value, "")
-    assert.equal($("apps-note").textContent, "No dev server is running.")
+    assert.equal($("apps-note").textContent, "")
     assert.ok($("form").classList.contains("has-apps"))
-    $("recent").children[0].click()
+    $("apps").children[0].click()
     await new Promise((resolve) => setTimeout(resolve, 30))
     assert.equal($("url").value, "http://127.0.0.1:3201")
     assert.equal($("folder-path").value, "/p/proto-1")
-    assert.equal($("recent").querySelector(".app").getAttribute("aria-checked"), "true")
+    assert.equal($("apps").querySelector(".app").getAttribute("aria-checked"), "true")
     assert.equal($("hint").textContent, "Runs npm run start, then opens the editor.")
     await pressStart(dom, 80)
     const start = dom.requests.find((request) => request.path === "/api/start")
@@ -3862,7 +3843,7 @@ await check("a plain HTML recent row whose static server already answers starts 
   })
   try {
     const $ = (id) => dom.window.document.getElementById(id)
-    $("recent").children[0].click()
+    $("apps").children[0].click()
     await new Promise((resolve) => setTimeout(resolve, 40))
     assert.equal($("url").value, "http://127.0.0.1:4099")
     assert.equal($("folder-path").value, "/p/one-pager")
@@ -3870,30 +3851,6 @@ await check("a plain HTML recent row whose static server already answers starts 
     await pressStart(dom, 80)
     const start = dom.requests.find((request) => request.path === "/api/start")
     assert.deepEqual(start.body, { url: "http://127.0.0.1:4099", projectRoot: "/p/one-pager", devScript: null })
-  } finally {
-    dom.window.close()
-  }
-})
-
-await check("Restore in Archived puts the app back and says so", async () => {
-  let restored = false
-  const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {
-    "/api/apps": () => ({ apps: keyed, recent: restored ? [recentRow(9)] : [], archived: restored ? [] : [ARCHIVED_ROW] }),
-    "/api/prototypes/restore": (_url, body) => {
-      restored = true
-      return { ok: true, key: body.key, name: "Old · main", started: null }
-    },
-  }, (window) => window.sessionStorage.setItem("dezzi.start.archived-open", "1"))
-  try {
-    const $ = (id) => dom.window.document.getElementById(id)
-    const before = dom.requests.filter((request) => request.path === "/api/apps").length
-    $("archived").querySelector("button").click()
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.deepEqual(dom.requests.find((request) => request.path === "/api/prototypes/restore").body, { key: "/p/old|3301" })
-    assert.equal($("toast").querySelector(".toast-text").textContent, "Restored Old · main.")
-    assert.equal($("archived-section").hidden, true)
-    assert.equal($("recent").children.length, 1)
-    assert.ok(dom.requests.filter((request) => request.path === "/api/apps").length > before, "the lists were not asked for again")
   } finally {
     dom.window.close()
   }
@@ -3931,9 +3888,7 @@ await check("Home's lists follow an archive done in the desk, and a Home tab com
     assert.equal(asked(), first, "a message from another origin refreshed the lists")
     said(DESK)
     await settle()
-    assert.deepEqual(ports(), ["3001"], "the app archived in the desk is still under Running apps")
-    assert.equal($("archived-count").textContent, "1")
-    assert.equal($("archived-section").hidden, false)
+    assert.deepEqual(ports(), ["3001"], "the app archived in the desk is still listed")
 
     // Back to the front: one ask per 1.5 s, however many focus events come.
     archivedNow = false
@@ -4251,7 +4206,7 @@ await check("Agents arrives closed after the form, its count the connected agent
   }
 })
 
-await check("rows are only for agents with an action: Connected with Disconnect, Not connected with Connect", async () => {
+await check("rows are only for agents with an action: Connected with Disconnect, Connect alone when off", async () => {
   const dom = await mountAgents(agentRoutes(), openAgents)
   try {
     const { $, row, word, button } = agentParts(dom)
@@ -4259,11 +4214,14 @@ await check("rows are only for agents with an action: Connected with Disconnect,
     assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode", "jetski"], "not the actionable agents in the server's order")
     assert.deepEqual([...$("agents").children].map((item) => item.querySelector(".agent-name").textContent), ["CloudCode", "JetSki"])
     assert.equal(word("cloudcode"), "Connected")
+    assert.equal(row("cloudcode").querySelector(".agent-state").dataset.state, "connected")
     assert.equal(button("cloudcode").textContent, "Disconnect")
-    assert.equal(word("jetski"), "Not connected")
+    assert.equal(button("cloudcode").dataset.action, "disconnect")
+    assert.equal(word("jetski"), "")
     assert.equal(button("jetski").textContent, "Connect")
+    assert.equal(button("jetski").dataset.action, "connect")
     for (const item of $("agents").children) {
-      // Name, word, and the one button every row has.
+      // Name, state slot, and the one button every row has.
       assert.deepEqual([...item.children].map((part) => part.className), ["agent-name", "agent-state", "row-action"])
       assert.equal(item.querySelector("svg, img, .badge, .chip"), null, "a state drew more than a word")
     }
@@ -4337,7 +4295,7 @@ await check("a failed Connect shows the server's sentence in the section's one e
     assert.equal($("agents-error").className, "error")
     assert.equal($("agents-error").textContent, "JetSki did not answer in 15 seconds.")
     assert.equal($("agents-error").hidden, false)
-    assert.equal(word("jetski"), "Not connected")
+    assert.equal(word("jetski"), "")
     assert.equal(button("jetski").textContent, "Connect")
     assert.equal(button("jetski").hasAttribute("aria-disabled"), false)
     assert.equal(dom.window.document.activeElement, button("jetski"))
@@ -4352,7 +4310,7 @@ await check("a failed Connect shows the server's sentence in the section's one e
     button("jetski").click()
     await settle()
     assert.equal($("agents-error").textContent, "Lost contact with the editor. Check the terminal it is running in, then reload this page.")
-    assert.equal(word("jetski"), "Not connected")
+    assert.equal(word("jetski"), "")
     // A press on another row clears it.
     button("cloudcode").click()
     assert.equal($("agents-error").hidden, true)
@@ -4360,7 +4318,7 @@ await check("a failed Connect shows the server's sentence in the section's one e
     // A success leaves it clear.
     await settle()
     assert.equal($("agents-error").hidden, true)
-    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(word("cloudcode"), "")
   } finally {
     dom.window.close()
   }
@@ -4376,7 +4334,7 @@ await check("Disconnect patches the row in place, with no confirmation", async (
     disconnect.click()
     await settle()
     assert.deepEqual(server.posts, [{ id: "cloudcode", connected: false }])
-    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(word("cloudcode"), "")
     assert.equal(button("cloudcode"), disconnect)
     assert.equal(disconnect.textContent, "Connect")
     assert.equal(disconnect.getAttribute("aria-label"), "Connect CloudCode")
@@ -4389,7 +4347,7 @@ await check("Disconnect patches the row in place, with no confirmation", async (
   }
 })
 
-await check("under the list: the adapter's command, then one line for every agent not installed, then the help", async () => {
+await check("under the list: only actionable adapter install notes, no help paragraph or uninstalled list", async () => {
   const dom = await mountAgents(agentRoutes(), openAgents)
   try {
     const { $ } = agentParts(dom)
@@ -4397,37 +4355,28 @@ await check("under the list: the adapter's command, then one line for every agen
     assert.equal($("agents-notes").hidden, false)
     assert.deepEqual(notes.map((note) => note.textContent), [
       "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
-      "Not installed on this Mac: Antigravity, Gemini CLI.",
     ])
     assert.equal(notes[0].querySelector("code").textContent, "npm install -g @agentclientprotocol/claude-agent-acp")
-    assert.equal(notes[1].querySelector("code"), null, "the missing line is not plain text")
     assert.ok(notes.every((note) => note.classList.contains("note")))
-    // Order in the body: list, error line, notes, help.
-    assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes", "agents-help"])
-    assert.equal($("agents-help").textContent, "Dezzi starts a connected agent when you send from the Actions tab. Choose Same chat or New chat there.")
+    // Order in the body: list, error line, notes (no redundant help paragraph).
+    assert.deepEqual([...$("agents-body").children].map((node) => node.id), ["agents", "agents-error", "agents-notes"])
+    assert.equal($("agents-help"), null, "redundant help subtext stayed under Agents")
   } finally {
     dom.window.close()
   }
-  // Every agent installed and usable: no notes at all.
-  const none = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 2)), openAgents)
-  try {
-    assert.equal(none.window.document.getElementById("agents-notes").hidden, true)
-    assert.equal(none.window.document.getElementById("agents-notes").children.length, 0)
-  } finally {
-    none.window.close()
-  }
-  // Missing agents only, no adapter: the one line alone, still in order.
-  const missingOnly = await mountAgents(agentRoutes(AGENT_ROWS.slice(0, 4)), openAgents)
-  try {
-    assert.deepEqual([...missingOnly.window.document.getElementById("agents-notes").children].map((note) => note.textContent), [
-      "Not installed on this Mac: Antigravity, Gemini CLI.",
-    ])
-  } finally {
-    missingOnly.window.close()
+  // Every agent installed and usable, or missing ones alongside installed ones: no notes at all.
+  for (const slice of [AGENT_ROWS.slice(0, 2), AGENT_ROWS.slice(0, 4)]) {
+    const clean = await mountAgents(agentRoutes(slice), openAgents)
+    try {
+      assert.equal(clean.window.document.getElementById("agents-notes").hidden, true)
+      assert.equal(clean.window.document.getElementById("agents-notes").children.length, 0)
+    } finally {
+      clean.window.close()
+    }
   }
 })
 
-await check("with nothing to act on, the list draws nothing and the notes and help still show", async () => {
+await check("with nothing to act on, the list draws nothing and shows adapter notes or one short empty line", async () => {
   const dom = await mountAgents(agentRoutes(AGENT_ROWS.slice(2)), openAgents)
   try {
     const { $ } = agentParts(dom)
@@ -4437,17 +4386,24 @@ await check("with nothing to act on, the list draws nothing and the notes and he
     assert.equal($("agents-count").textContent, "0 connected")
     assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
       "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
-      "Not installed on this Mac: Antigravity, Gemini CLI.",
     ])
-    assert.equal($("agents-help").hidden, false)
     // The style hides a [hidden] list outright, so it leaves no gap in the column.
     assert.match(startScreenStyle(), /\[hidden\] \{ display: none !important; \}/)
   } finally {
     dom.window.close()
   }
+  // Zero installed and zero adapter notes: one quiet 4-word line.
+  const empty = await mountAgents(agentRoutes(AGENT_ROWS.slice(2, 4)), openAgents)
+  try {
+    const { $ } = agentParts(empty)
+    assert.equal($("agents").hidden, true)
+    assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), ["No local agents installed."])
+  } finally {
+    empty.window.close()
+  }
 })
 
-await check("a row whose answer says the agent is gone leaves the list, the notes follow, and focus goes to the Agents control", async () => {
+await check("a row whose answer says the agent is gone leaves the list and focus goes to the Agents control", async () => {
   const server = agentRoutes(AGENT_ROWS, (sent) => {
     const row = server.rows.find((entry) => entry.id === sent.id)
     row.state = "missing"
@@ -4463,13 +4419,12 @@ await check("a row whose answer says the agent is gone leaves the list, the note
     assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode"])
     assert.equal(dom.window.document.activeElement, $("agents-toggle"), "focus fell to the page")
     assert.equal($("agents-error").textContent, "JetSki is not installed on this Mac.")
-    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: JetSki, Antigravity, Gemini CLI.")
   } finally {
     dom.window.close()
   }
 })
 
-await check("a refresh that finds a missing agent connected adds its row and shortens the line, without moving focus", async () => {
+await check("a refresh that finds a missing agent connected adds its row without moving focus", async () => {
   const server = agentRoutes()
   const dom = await mountAgents(server, openAgents)
   try {
@@ -4484,7 +4439,6 @@ await check("a refresh that finds a missing agent connected adds its row and sho
     assert.deepEqual([...$("agents").children].map((item) => item.dataset.id), ["cloudcode", "jetski", "agy"])
     assert.equal(word("agy"), "Connected")
     assert.equal(button("agy").textContent, "Disconnect")
-    assert.equal([...$("agents-notes").children].at(-1).textContent, "Not installed on this Mac: Gemini CLI.")
     assert.equal($("agents-count").textContent, "2 connected")
     assert.equal(window.document.activeElement, button("cloudcode"), "a refresh moved focus")
     assert.equal($("agents-body").hidden, false)
@@ -4544,7 +4498,7 @@ await check("a refresh on focus patches rows in place, keeps focus and the open 
     await settle(60)
     assert.equal(asked(), before + 1, "a focus did not read the agents again")
     assert.equal($("agents").children[0], cloudItem, "a refresh rebuilt the rows")
-    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(word("cloudcode"), "")
     assert.equal(button("cloudcode").textContent, "Connect")
     assert.equal(word("jetski"), "Checking…", "a refresh interrupted a row that is checking")
     assert.equal(connect.getAttribute("aria-disabled"), "true")
@@ -4719,7 +4673,7 @@ await check("the lost-contact line goes when a read of the list answers again", 
     down = false
     await refocus(window)
     assert.equal($("agents-error").hidden, true, "contact came back and the line stayed")
-    assert.equal(word("jetski"), "Not connected")
+    assert.equal(word("jetski"), "")
   } finally {
     dom.window.close()
   }
@@ -4761,10 +4715,10 @@ await check("a GET that lands after a press's answer, or after a newer GET, is d
     $("agents-toggle").click()
     $("agents-toggle").click()
     await settle()
-    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(word("cloudcode"), "")
     older.resolve()
     await settle()
-    assert.equal(word("cloudcode"), "Not connected", "an older read landed over a newer one")
+    assert.equal(word("cloudcode"), "", "an older read landed over a newer one")
   } finally {
     dom.window.close()
   }
@@ -4831,7 +4785,7 @@ await check("a Disconnect still out keeps Connected, never Checking…, and take
     gate.resolve()
     await settle()
     assert.equal(server.posts.length, 1, "a second press sent a second disconnect")
-    assert.equal(word("cloudcode"), "Not connected")
+    assert.equal(word("cloudcode"), "")
   } finally {
     dom.window.close()
   }
@@ -4855,7 +4809,6 @@ await check("a 409 that says the agent needs its adapter takes the row away and 
     assert.deepEqual([...$("agents-notes").children].map((note) => note.textContent), [
       "JetSki needs its adapter: npm install -g @example/jetski-acp",
       "Claude Code needs its adapter: npm install -g @agentclientprotocol/claude-agent-acp",
-      "Not installed on this Mac: Antigravity, Gemini CLI.",
     ])
     assert.equal($("agents-error").textContent, "JetSki needs its adapter. Install it with: npm install -g @example/jetski-acp")
   } finally {
@@ -4896,7 +4849,8 @@ await check("Agents shows only on the chooser, never over the wait, and is back 
 console.log("\nAppearance")
 
 const { ACCENT_COLORS, DEFAULT_ACCENT, avatarToneDeclarations: toneDeclarations } = await import("../dist/tokens.mjs")
-const { writeAccent } = await import("../runtime/appearance.mjs")
+const { writeAccent, writeDeskTheme } = await import("../runtime/appearance.mjs")
+const { mergeEntries: mergeAppearance } = await import("../runtime/app-storage.mjs")
 const htmlTag = (html) => /<html[^>]*>/.exec(html)[0]
 
 await check("the page renders in the stored accent with no Appearance picker on the start screen", async () => {
@@ -4908,6 +4862,9 @@ await check("the page renders in the stored accent with no Appearance picker on 
     assert.doesNotMatch(tag, /data-de-accent/, `${accent} drew an attribute`)
     assert.ok(tag.includes(`style="${toneDeclarations("#4a5df9")}"`), `${accent}: ${tag}`)
   }
+  assert.match(htmlTag(startScreenPage({ theme: "dark" })), / data-de-theme="dark"/)
+  assert.match(htmlTag(startScreenPage({ theme: "light" })), / data-de-theme="light"/)
+  assert.doesNotMatch(htmlTag(startScreenPage({ theme: "bogus" })), /data-de-theme/)
   // Appearance settings moved out of the start screen into the Changes tab's Settings section.
   const dom = new JSDOM(startScreenPage({ accent: "yellow" }))
   const $ = (id) => dom.window.document.getElementById(id)
@@ -4915,19 +4872,37 @@ await check("the page renders in the stored accent with no Appearance picker on 
   assert.equal($("appearance-toggle"), null, "Appearance toggle stayed on the start screen")
   assert.equal($("swatches"), null, "Accent swatches stayed on the start screen")
   assert.equal($("accent-avatar"), null, "Appearance avatar stayed on the start screen")
-  // The stylesheet still re-declares the roles for each of the seven others, in both appearances.
+  // The stylesheet still re-declares the roles for each of the seven others, in dark, explicit light, and OS light.
   const css = startScreenStyle()
   for (const { id } of ACCENT_COLORS) {
-    const count = css.split(`:root[data-de-accent="${id}"] {`).length - 1
-    assert.equal(count, id === DEFAULT_ACCENT ? 0 : 2, `${id} has ${count} rules`)
+    const darkCount = css.split(`:root[data-de-accent="${id}"] {`).length - 1
+    const explicitLightCount = css.split(`:root[data-de-theme="light"][data-de-accent="${id}"] {`).length - 1
+    const mediaLightCount = css.split(`:root[data-de-accent="${id}"]:not([data-de-theme="dark"]) {`).length - 1
+    assert.equal(darkCount, id === DEFAULT_ACCENT ? 0 : 1, `${id} has ${darkCount} dark rules`)
+    assert.equal(explicitLightCount, id === DEFAULT_ACCENT ? 0 : 1, `${id} has ${explicitLightCount} explicit light rules`)
+    assert.equal(mediaLightCount, id === DEFAULT_ACCENT ? 0 : 1, `${id} has ${mediaLightCount} media light rules`)
   }
+  // Palette crossfade shares the editor's 250ms curve and suppresses descendant color lag mid-switch.
+  assert.match(css, /@property --de-color-bg \{/)
+  assert.match(css, /transition: .*--de-color-bg 250ms cubic-bezier\(0\.32, 0\.72, 0, 1\)/)
+  assert.match(css, /:root\[data-de-theme-switching\] \*/)
+  // Hardened scrollbar rule: transparent track everywhere, thumb shown only on hover or scroll.
+  assert.match(css, /\*::-webkit-scrollbar,[\s\S]*?background:\s*transparent/)
+  assert.match(css, /\*::-webkit-scrollbar-track,[\s\S]*?\*::-webkit-scrollbar-track-piece,[\s\S]*?background:\s*transparent/)
+  assert.match(css, /\*::-webkit-scrollbar-thumb,[\s\S]*?background-color:\s*transparent/)
+  assert.match(css, /\*:not\(html\):hover::-webkit-scrollbar-thumb/)
+  assert.match(css, /\[data-scrolling\]::-webkit-scrollbar-thumb/)
 })
 
-await check("the start screen serves stored accents on GET / and has no POST /api/appearance route", async () => {
+await check("the start screen serves stored accents and desk theme on GET / and has no POST /api/appearance route", async () => {
   const own = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {} })
   try {
     assert.equal(writeAccent("green"), true)
     assert.match(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-accent="green"/)
+    assert.equal(writeDeskTheme("dark"), true)
+    assert.match(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-theme="dark"/)
+    assert.equal(writeDeskTheme("light"), true)
+    assert.match(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-theme="light"/)
     const gone = await json(`${own.url}/api/appearance`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -4937,11 +4912,12 @@ await check("the start screen serves stored accents on GET / and has no POST /ap
     assert.equal(writeAccent("indigo"), true)
     assert.doesNotMatch(htmlTag(await (await fetch(`${own.url}/`)).text()), /data-de-accent/)
   } finally {
+    mergeAppearance([{ key: "dezzi.appearance", value: null, deleted: true, updatedAt: Date.now() + 1000 }])
     own.close()
   }
 })
 
-await check("in the Mac app the start screen still follows dezzi-desk:accent live, only from the desk origin", async () => {
+await check("in the Mac app the start screen still follows dezzi-desk:accent and dezzi-desk:theme live, only from the desk origin", async () => {
   const sent = []
   const dom = await mountPage(keyed, { [KNOWN]: projectSaid(KNOWN) }, {}, {}, deskFrame(sent))
   try {
@@ -4958,6 +4934,15 @@ await check("in the Mac app the start screen still follows dezzi-desk:accent liv
     // Default removes data-de-accent.
     say({ type: "dezzi-desk:accent", accent: "indigo" })
     assert.equal(window.document.documentElement.hasAttribute("data-de-accent"), false)
+    // Theme follows dezzi-desk:theme live only from the desk origin.
+    say({ type: "dezzi-desk:theme", theme: "light" }, "http://localhost:9999")
+    assert.equal(window.document.documentElement.hasAttribute("data-de-theme"), false)
+    say({ type: "dezzi-desk:theme", theme: "light", explicit: true })
+    assert.equal(window.document.documentElement.getAttribute("data-de-theme"), "light")
+    say({ type: "dezzi-desk:theme", theme: "dark", explicit: true })
+    assert.equal(window.document.documentElement.getAttribute("data-de-theme"), "dark")
+    assert.equal(window.document.documentElement.hasAttribute("data-de-theme-switching"), true)
+    assert.equal(sent.filter((entry) => entry.message.type === "dezzi-desk:theme").length, 0, "the desk's theme was echoed back")
   } finally {
     dom.window.close()
   }
@@ -5047,10 +5032,11 @@ await check("the modal uses borderless list rows, clean selection without a left
   assert.match(css, /@supports \(corner-shape: round\)/)
   assert.match(css, /corner-shape: var\(--corner\)/)
   assert.match(css, /html\.de-smooth-fallback/)
-  // Editing status is plain text, not a bordered pill.
-  const openRule = /\n\.app-open \{([^}]*)\}/.exec(css)
-  assert.ok(openRule)
-  assert.doesNotMatch(openRule[1], /border:/)
+  // No Editing status rule or top-right agents pill.
+  assert.doesNotMatch(css, /\n\.app-open \{/)
+  assert.doesNotMatch(css, /\n\.harness-status \{/)
+  // Stopped recent rows are separated from running rows by a CSS hairline inside one list.
+  assert.match(css, /\.app-item\[data-kind="running"\] \+ \.app-item\[data-kind="recent"\]/)
 })
 
 await check("the server stores and detects per-app harness commands, renames apps, and runs start/archive actions", async () => {
@@ -5180,7 +5166,146 @@ await check("the server stores and detects per-app harness commands, renames app
   }
 })
 
-await check("the modal header and Harness commands reflect connected vs disconnected local AI harness", async () => {
+await check("GET /api/prototypes/action?key=… reports authoritative start capability and active jobs, and startServer joins an active job", async () => {
+  const dirScript = fs.mkdtempSync(path.join(os.tmpdir(), "dl-cap-script-"))
+  const dirHtml = fs.mkdtempSync(path.join(os.tmpdir(), "dl-cap-html-"))
+  const dirNext = fs.mkdtempSync(path.join(os.tmpdir(), "dl-cap-next-"))
+  const dirMissing = path.join(os.tmpdir(), `dl-cap-missing-${Date.now()}`)
+  const realScript = fs.realpathSync(dirScript)
+  const realHtml = fs.realpathSync(dirHtml)
+  const realNext = fs.realpathSync(dirNext)
+  const portScript = await freePort()
+  const portHtml = await freePort()
+  const portNext = await freePort()
+
+  fs.writeFileSync(
+    path.join(realScript, "package.json"),
+    JSON.stringify({
+      name: "cap-script",
+      dependencies: { react: "19.0.0" },
+      scripts: { dev: `node -e "setTimeout(()=>require('http').createServer((q,r)=>r.end('ok')).listen(${portScript},'127.0.0.1'),400)"` },
+    })
+  )
+  fs.writeFileSync(path.join(realHtml, "index.html"), "<!doctype html><h1>static</h1>")
+  fs.writeFileSync(
+    path.join(realNext, "serve.mjs"),
+    `import http from "node:http"\nconst p = process.argv.slice(2)\nif (!p.includes("-H") || !p.includes("-p") || !p.includes("${portNext}")) process.exit(2)\nhttp.createServer((_q, r) => r.end("ok")).listen(${portNext}, "127.0.0.1")\n`
+  )
+  fs.writeFileSync(
+    path.join(realNext, "package.json"),
+    JSON.stringify({
+      name: "cap-next",
+      dependencies: { react: "19.0.0", next: "15.0.0" },
+      scripts: { dev: "node serve.mjs" },
+    })
+  )
+  fs.writeFileSync(path.join(realNext, "next.config.mjs"), "export default {}\n")
+
+  const keyScript = `${realScript}|${portScript}`
+  const keyHtml = `${realHtml}|${portHtml}`
+  const keyNext = `${realNext}|${portNext}`
+  const keyMissing = `${dirMissing}|${portHtml}`
+
+  // Screen with NO connected harness: script and saved command can start; plain HTML cannot.
+  const screen = await createStartScreen({ port: 0, scan: async () => [], mcp: null, updater: null })
+  try {
+    const capScript = await (
+      await fetch(`${screen.url}/api/prototypes/action?key=${encodeURIComponent(keyScript)}&projectRoot=${encodeURIComponent(realScript)}&port=${portScript}`)
+    ).json()
+    assert.deepEqual(capScript, { job: null, canStart: true, mode: "script", startHint: "Runs npm run dev" })
+
+    const capHtml = await (
+      await fetch(`${screen.url}/api/prototypes/action?key=${encodeURIComponent(keyHtml)}&projectRoot=${encodeURIComponent(realHtml)}&port=${portHtml}`)
+    ).json()
+    assert.deepEqual(capHtml, { job: null, canStart: false, mode: null })
+
+    const capMissing = await (
+      await fetch(`${screen.url}/api/prototypes/action?key=${encodeURIComponent(keyMissing)}&projectRoot=${encodeURIComponent(dirMissing)}&port=${portHtml}`)
+    ).json()
+    assert.deepEqual(capMissing, { job: null, canStart: false, mode: null })
+
+    // Unknown key without valid projectRoot/port still returns 404.
+    const unknown = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: keyMissing, action: "startServer" }),
+    })
+    assert.equal(unknown.status, 404)
+
+    // Unrecorded valid project starts when projectRoot + port match key, and a second click joins the active job.
+    const first = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: keyScript, action: "startServer", projectRoot: realScript, port: portScript }),
+    })
+    assert.equal(first.status, 200)
+    assert.equal(first.body.pending, true)
+    assert.equal(first.body.mode, "script")
+
+    const activeLookup = await (await fetch(`${screen.url}/api/prototypes/action?key=${encodeURIComponent(keyScript)}`)).json()
+    assert.equal(activeLookup.canStart, true)
+    assert.equal(activeLookup.job?.id, first.body.jobId)
+    assert.equal(activeLookup.job?.state, "running")
+
+    const second = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: keyScript, action: "startServer" }),
+    })
+    assert.equal(second.status, 200)
+    assert.equal(second.body.existing, true)
+    assert.equal(second.body.jobId, first.body.jobId)
+
+    let job
+    await until(async () => {
+      job = await (await fetch(`${screen.url}/api/prototypes/action?id=${first.body.jobId}`)).json()
+      return job.state !== "running"
+    }, "script startServer job to finish")
+    assert.equal(job.state, "done", job.message)
+
+    // Next.js projects forward `-H 127.0.0.1 -p <port>` via defaultScriptCommand.
+    const nextStart = await json(`${screen.url}/api/prototypes/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: keyNext, action: "startServer", projectRoot: realNext, port: portNext }),
+    })
+    assert.equal(nextStart.status, 200)
+    assert.match(nextStart.body.command, new RegExp(`-H 127\\.0\\.0\\.1 -p ${portNext}`))
+    let nextJob
+    await until(async () => {
+      nextJob = await (await fetch(`${screen.url}/api/prototypes/action?id=${nextStart.body.jobId}`)).json()
+      return nextJob.state !== "running"
+    }, "nextjs startServer job to finish")
+    assert.equal(nextJob.state, "done", nextJob.message)
+  } finally {
+    screen.close()
+  }
+
+  // With a connected harness, even plain HTML without a dev script reports canStart: true (mode: "harness").
+  const withHarness = await createStartScreen({
+    port: 0,
+    scan: async () => [],
+    mcp: null,
+    updater: null,
+    choreRunner: { agentName: "CloudCode", runChore: async () => ({ ok: true, runId: "r1", agentName: "CloudCode" }), choreView: () => null },
+  })
+  try {
+    const capHarness = await (
+      await fetch(`${withHarness.url}/api/prototypes/action?key=${encodeURIComponent(keyHtml)}&projectRoot=${encodeURIComponent(realHtml)}&port=${portHtml}`)
+    ).json()
+    assert.deepEqual(capHarness, {
+      job: null,
+      canStart: true,
+      mode: "harness",
+      startHint: "Asks CloudCode to find and run the start command",
+    })
+  } finally {
+    withHarness.close()
+    for (const d of [realScript, realHtml, realNext]) fs.rmSync(d, { recursive: true, force: true })
+  }
+})
+
+await check("the modal header omits the agents pill and Harness commands reflect connected vs disconnected local AI harness", async () => {
   const server = agentRoutes([
     { id: "cloudcode", name: "CloudCode", state: "connected", command: "cloudcode", version: "1.4.2", needs: null },
     { id: "jetski", name: "JetSki", state: "off", command: "jetski", version: null, needs: null },
@@ -5204,12 +5329,11 @@ await check("the modal header and Harness commands reflect connected vs disconne
   try {
     const { document } = dom.window
     const $ = (id) => document.getElementById(id)
-    assert.equal($("harness-status").hidden, false)
-    assert.equal($("harness-status").dataset.state, "connected")
-    assert.equal($("harness-status-text").textContent, "CloudCode")
+    assert.equal($("harness-status"), null, "top-right agents pill stayed in the modal header")
 
-    // Open Harness commands on the recent prototype.
-    $("recent").children[0].querySelector(".app-more").click()
+    // Open Harness commands on the stopped recent prototype in the combined list.
+    const recentItem = [...$("apps").children].find((item) => item.dataset.kind === "recent")
+    recentItem.querySelector(".app-more").click()
     $("row-menu").querySelector('[data-action="commands"]').click()
     assert.equal($("commands-panel").hidden, false)
     assert.equal($("commands-harness-text").textContent, "CloudCode connected")
@@ -5223,7 +5347,7 @@ await check("the modal header and Harness commands reflect connected vs disconne
     assert.equal(savedCommands[0].commands.archiveBranch, "git worktree remove .")
 
     // Archive branch opens inline confirmation when harness is connected or command is set.
-    $("recent").children[0].querySelector(".app-more").click()
+    recentItem.querySelector(".app-more").click()
     $("row-menu").querySelector('[data-action="archive"]').click()
     assert.equal($("archive-confirm").hidden, false)
     assert.match($("archive-confirm-title").textContent, /feat\/cards/)
@@ -5232,14 +5356,13 @@ await check("the modal header and Harness commands reflect connected vs disconne
     assert.equal($("archive-confirm").hidden, true)
     assert.equal(actionsSent.some((a) => a.action === "archiveBranch" && a.mode === "harness"), true)
 
-    // Disconnecting the agent updates the header indicator to Connect harness.
-    $("harness-status").click()
+    // Disconnecting the agent updates the Agents section count.
+    $("agents-toggle").click()
     await settle()
     assert.equal($("agents-body").hidden, false)
     $("agents").querySelector('[data-id="cloudcode"] button').click()
     await settle()
-    assert.equal($("harness-status").dataset.state, "off")
-    assert.equal($("harness-status-text").textContent, "Connect harness")
+    assert.equal($("agents-count").textContent, "0 connected")
   } finally {
     dom.window.close()
   }

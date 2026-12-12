@@ -295,7 +295,7 @@ export const optionsCss = `/* ---------- options / variants ---------- */
  * every part of that, so the rule was a second answer to a solved question and
  * a second scrollbar to keep looking like the first.
  */
-.de-controls { display: flex; flex-direction: column; }
+.de-controls { display: flex; flex-direction: column; min-height: 100%; }
 
 /*
  * The scope switch, under the filter and above the tree.
@@ -310,37 +310,27 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 .de-opt-scope {
   flex: none;
   display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
-  padding: 0 ${t.space.sm}px ${t.space.sm}px;
+  padding: ${t.space["2xs"]}px ${t.space.md}px ${t.space.sm}px;
 }
 /* Both are hidden whenever they could do nothing (\`controlsTab\`), and the
    \`display\` above would otherwise beat the attribute's UA \`display: none\`. */
 .de-opt-scope[hidden], .de-opt-filter[hidden] { display: none; }
 /*
- * The unavailable chip is \`aria-disabled\`, never \`disabled\`, so it keeps its
- * place in the tab order and its reason stays reachable — see the comment in
- * \`panels/controls.ts\`. It therefore has to LOOK unavailable without the UA
- * styling that comes free with the attribute nobody may use here.
- *
- * \`textDisabled\` is the rung the token set ships for exactly this, and the
- * cursor is the default arrow rather than \`not-allowed\`: the chip is still
- * focusable and still announced, so a slashed circle would overstate how dead
- * it is. Hover does nothing, because nothing is going to happen.
+ * Unavailable segment stays in the tab order via \`aria-disabled\` so its
+ * adjacent reason remains reachable. Quiet ink, default arrow, no hover shift.
  */
-.de-opt-chip[aria-disabled="true"] {
+.de-opt-chip[aria-disabled="true"],
+.de-opt-chip:disabled {
   color: ${t.color.textDisabled};
-  border-color: ${t.color.border};
   cursor: default;
 }
-.de-opt-chip[aria-disabled="true"]:hover {
-  background: ${t.color.bgRaised};
+.de-opt-chip[aria-disabled="true"]:hover,
+.de-opt-chip:disabled:hover {
+  background: transparent;
   color: ${t.color.textDisabled};
 }
 /* The reason a control is unavailable, in visible text beside it rather than in
-   a tooltip that control can never open. Shared by the scope chip here and by
-   the Saved styles verbs in the right panel, because it is one answer to one
-   problem: \`aria-disabled\` keeps a button reachable and says nothing about
-   why. \`textDim\` is the secondary rung — it is an explanation
-   of a control, not a control. */
+   a tooltip that control can never open. */
 .de-opt-reason {
   margin: 0;
   color: ${t.color.textDim};
@@ -348,9 +338,7 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 }
 .de-opt-reason[hidden] { display: none; }
 
-/* The headline of an empty state, above its sentence. \`.de-empty\` is centred
-   dim prose; this is the one line in it that has to read as a statement of what
-   is going on, so it takes the text rung and the section weight. */
+/* The headline of an empty state, above its sentence. */
 .de-empty-title {
   margin-bottom: ${t.space["2xs"]}px;
   color: ${t.color.text};
@@ -358,79 +346,51 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 }
 
 /*
- * \`borderInteractive\`, which is the rung tokens.ts ships for the boundary of a
- * control you can act on, and not \`border\`, which is the rung it ships for a
- * divider between two things you cannot.
- *
- * \`border\` measures 1.32:1 dark and 1.18:1 light against the panel — under
- * the 3:1 WCAG 1.4.11 asks of a control's own boundary, and visibly so: the
- * filter, the number input and the token field would read as text floating on
- * the surface rather than as places to type. \`borderInteractive\` is 3.23:1
- * dark and 3.36:1 light on the panel, and still clears 3:1 on the field well.
+ * Quiet borderless field well matching the inspector's \`.de-field\` and
+ * \`.de-select\`: surface fill defines the target at rest, lifting on hover and
+ * taking the accent border only on keyboard focus.
  */
 .de-opt-filter {
-  margin: ${t.space.sm}px; padding: 0 ${t.space.sm}px;
+  margin: ${t.space.sm}px ${t.space.md}px ${t.space["2xs"]}px;
+  padding: 0 ${t.space.sm}px;
   height: ${t.size.rowHeight}px;
-  border: 1px solid ${t.color.borderInteractive}; border-radius: ${CONTROL_RADIUS};
+  border: 1px solid transparent; border-radius: ${CONTROL_RADIUS};
   background: ${t.color.field}; color: ${t.color.text};
   font-family: inherit; font-size: ${t.type.body};
   outline: none;
   transition: background-color ${t.duration.hover} ${t.ease}, border-color ${t.duration.hover} ${t.ease};
 }
-/* The kit's field: the well lifts one rung under the pointer, and keyboard
-   focus is the border taking the accent. \`CONTROL_RADIUS\` is \`radius.sm\`, the
-   dense-row adaptation — a 16px card corner on a 24px field would be a pill. */
 @media (hover: hover) and (pointer: fine) {
   .de-opt-filter:hover { background: ${t.color.fieldHover}; }
 }
 .de-opt-filter:focus-visible { border-color: ${t.color.accent}; }
-/*
- * The clear button is the user agent's drawing, and it is now TOLD which theme
- * it is in rather than being inverted after the fact.
- *
- * \`filter: invert(1)\` was unconditional: it turned Chrome's dark ✕ white, which
- * is right on the dark chrome and wrong on paper, where it produced a white
- * glyph on a white field. \`css/base.ts\` declares \`color-scheme\` per theme on
- * \`[data-dezzi]\` now, so the agent draws the correct ✕ for the theme
- * that is actually up and this correction has nothing left to correct. Only the
- * opacity stays — that is a decision about prominence, not about colour.
- */
 .de-opt-filter::-webkit-search-cancel-button { opacity: 0.5; }
 
-/* The trailing gutter is a rung above the sides on purpose — it was 10 against
-   8 — so rounding it down to match them would close the only air under the last
-   row of a scroller. */
-.de-opt-body { display: flex; flex-direction: column; padding: 0 ${t.space.sm}px ${t.space.md}px; }
+/* Full-bleed scroller body: every section and row shares the 12px side axis. */
+.de-opt-body { flex: 1 0 auto; display: flex; flex-direction: column; padding: ${t.space["2xs"]}px 0 ${t.space.md}px; }
 
-/* The folder's rule is drawn by its summary, so it bleeds with the band below. */
-/* \`sectionHeader\`: a fold target, and the token exists because a fold target
-   wants to be taller than the rows it folds. 28 was neither that nor a row. */
+/* Clean internal divider only between adjacent top-level sections, never at the top edge. */
+.de-opt-body > .de-opt-folder + .de-opt-folder {
+  border-top: 1px solid ${t.color.border};
+  margin-top: ${t.space["2xs"]}px;
+  padding-top: ${t.space["2xs"]}px;
+}
+
 /*
- * FULL BLEED, like \`.de-section-header\`. The summary sits inside \`.de-opt-body\`'s
- * side padding and, nested, inside each folder body's leading indent, so its
- * hover band stopped short of both panel edges. The margins pull the box back
- * out by exactly that inset and the padding puts the text back where it was.
+ * Section header: full-ink title aligned on the shared 12px left axis, with
+ * the quiet chevron on the trailing edge — matching the inspector's Design tab.
  */
 .de-opt-summary {
-  --de-opt-inset: calc(${t.space.sm}px + var(--de-opt-depth, 0) * ${t.space.lg}px);
   display: flex; align-items: center; gap: ${t.space.sm}px;
-  /* content-box so the rule sits on top of the 32px band rather than inside it. */
-  box-sizing: content-box;
   height: ${t.size.sectionHeader}px;
-  border-top: 1px solid ${t.color.border};
-  margin: 0 -${t.space.sm}px 0 calc(-1 * var(--de-opt-inset));
-  padding: 0 ${t.space.sm + t.space["2xs"]}px 0 calc(var(--de-opt-inset) + ${t.space["2xs"]}px);
+  padding: 0 ${t.space.md}px 0 calc(${t.space.md}px + var(--de-opt-depth, 0) * ${t.space.md}px);
   cursor: pointer; list-style: none;
+  color: ${t.color.text};
   font-size: ${t.type.body}; font-weight: ${t.type.weightSection};
   transition: background-color ${t.duration.hover} ${t.ease}, box-shadow ${t.duration.hover} ${t.ease};
 }
-/* Inside the band, because the band is full-bleed and an outward halo would be
-   drawn off the panel. */
 .de-opt-summary:focus-visible { outline: none; box-shadow: ${FOCUS_RING_INSET}; }
 .de-opt-summary::-webkit-details-marker { display: none; }
-/* A real glyph from the vendored set rather than a \`content\` character, so the
-   disclosure marks in this panel, the inspector and the layer tree are one
-   drawing at one weight instead of three fonts' idea of a triangle. */
 .de-opt-twisty {
   flex: none;
   display: inline-flex; align-items: center; justify-content: center;
@@ -438,119 +398,55 @@ export const optionsCss = `/* ---------- options / variants ---------- */
   transition: transform ${t.duration.hover} ${t.ease};
 }
 .de-opt-folder[open] > .de-opt-summary > .de-opt-twisty { transform: rotate(90deg); }
-/* A full-bleed band, so the quiet rung — see the hover rule in panels.ts. */
 @media (hover: hover) and (pointer: fine) {
   .de-opt-summary:hover { background: ${t.color.bgHoverQuiet}; }
 }
-/* Shrinkable, with an ellipsis, and it takes the free width so a "default"
-   tag, where there is one, sits at the end of the header. */
 .de-opt-folder-name {
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* 16 rather than 14: one indent step, the same one the layer tree uses, and on
-   the step set. 14 was a number that happened to look about right. */
-/*
- * THE FOLDER OPENS, where its caret used to open alone.
- *
- * The fourth of four disclosures in this chrome built the same way: a mark that
- * animates over a body that does not. A native \`<details>\` is the hardest of
- * the four because the element does its own showing — the body is simply not
- * rendered while the parent is shut, so there is nothing to transition from.
- *
- * WHAT THIS ACHIEVES AND WHAT IT DOES NOT — measured, because the honest answer
- * is "most of the way".
- *
- * The same \`0fr -> 1fr\` the other three folds use, read off the native
- * attribute rather than tracked in parallel. Shut, the body measures 0. Opened,
- * Chrome renders it and resolves the new row in ONE recalculation, so there is
- * no clean starting value for the \`fr\` to interpolate from: the first frame
- * lands at 77.6 of an eventual 110.4px and only the remaining 30% eases in.
- *
- * That is a real improvement on the hard cut it replaces and it is not the full
- * fold the other three get. Closing it properly means driving the height from
- * JS on a frame boundary, the way \`core/leave.ts\`'s \`revealGroup\` does — which
- * needs a hand in the TypeScript that owns this element, and that file is not
- * this sheet's to edit. Left here deliberately, with the number, so the next
- * person can see the gap rather than assume it was never looked at.
- *
- * \`minmax(0, Xfr)\` for the reason the "Why?" fold gives: a bare \`0fr\` is
- * \`minmax(auto, 0fr)\`, whose automatic minimum is the padded box, so a shut
- * folder would keep a band of itself and animate from that band.
- */
-.de-opt-folder > /*
- * The gap BETWEEN rows stays twice the gap inside one: rows sit edge to edge
- * and each brings 4px of padding, so two rows are 8px apart where a row's own
- * label and control are 4px apart. See \`.de-opt-row\`.
- */
-.de-opt-folder-body {
+/* Nested subsections step down quietly beneath top-level section titles. */
+.de-opt-folder .de-opt-folder > .de-opt-summary {
+  height: ${t.size.rowHeight + t.space["2xs"]}px;
+  color: ${t.color.textMuted};
+  font-weight: ${t.type.weightValue};
+}
+
+.de-opt-folder > .de-opt-folder-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 0fr);
-  padding: 0 0 ${t.space.sm}px ${t.space.lg}px;
+  padding: 0 0 ${t.space.sm}px;
   transition: grid-template-rows ${t.duration.reveal} ${t.easeReveal};
 }
 .de-opt-folder[open] > .de-opt-folder-body {
   grid-template-rows: minmax(0, 1fr);
 }
-/* The inner track is what actually clips while the row closes. */
 .de-opt-folder > .de-opt-folder-body > * { min-height: 0; }
-/*
- * ONE COLUMN, AS WIDE AS THE PANEL AND NO WIDER.
- *
- * The body is the grid above (the selector with the \`>\` outranks the plain
- * \`display: flex\` rule), and a grid with no column template sizes its implicit
- * \`auto\` column to its widest item's min-content. A long option label, which
- * never wraps, then widened the column past the panel and pushed every
- * switch, field and swatch off the right edge. \`minmax(0, 1fr)\` pins the
- * column to the body's width, so the label truncates instead.
- */
-.de-opt-folder > .de-opt-folder-body { grid-template-columns: minmax(0, 1fr); }
-/*
- * There is no inline copy of this tree any more, so there is no cap on one.
- *
- * \`.de-opt-folder--inline\` capped a folder body at 260px with its own
- * scrollbar, and it existed for one reason: the inspector used to render this
- * same row inline, and relevance counts a control whose selector matches
- * anything INSIDE the selected element — so picking a container bound most of
- * the app's inventory and pushed Appearance thousands of pixels down a panel
- * scoped to one element. The cap treated the symptom. Moving the app-scoped
- * tree to a pane of its own removed the cause, and a nested scroller inside a
- * scrolling pane was never a thing anyone wanted to operate.
- */
 
 /*
- * ONE ROW IS A LABEL AND THE CONTROL THAT SETS IT, the way a leva panel reads,
- * and the rows are a LIST: one pitch, full-width bands, one text axis.
- *
- * Measured before this: 32px rows 8px apart (a 40px pitch), the first row flush
- * under its heading while the rest floated, and every label 4px left of the
- * heading text above it. Now a one-line row is \`rowHeight\` inside the tight
- * step of padding — 32px, no gap — so the options read as one list at one
- * rhythm. A row that takes a second line (chips, a slider, free text) keeps
- * 4px between its two lines and 8px to its neighbours, twice the inner gap,
- * so the control still reads as belonging to the label above it.
- *
- * The band bleeds to both panel edges, as the folder heading's does, and the
- * padding puts the label on the heading's text axis (the heading's inset, its
- * caret and the gap after it) and the control's right edge on the heading's
- * right inset. \`--de-opt-depth\` is inherited from the folder (\`folderNode\`),
- * so the same arithmetic holds at every nesting level.
+ * One row on the shared 12px axis: muted property label on the left, full-ink
+ * control aligned to the right edge (or a quiet full-width control below for
+ * segmented rails, sliders and free text). Single-line rows sit at a tight 28px
+ * pitch; stacked rows get a touch more air so neighboring controls never crowd.
  */
 .de-opt-row {
   display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
-  margin: 0 -${t.space.sm}px 0 calc(-${t.space.sm + t.space.lg}px - var(--de-opt-depth, 0) * ${t.space.lg}px);
-  padding: ${t.space["2xs"]}px ${t.space.sm + t.space["2xs"]}px ${t.space["2xs"]}px
-    calc(${t.space.sm + t.space["2xs"] + t.icon.marker + t.space.sm}px + var(--de-opt-depth, 0) * ${t.space.lg}px);
+  padding: ${t.space["3xs"]}px ${t.space.md}px ${t.space["3xs"]}px
+    calc(${t.space.md}px + var(--de-opt-depth, 0) * ${t.space.md}px);
   transition: background-color ${t.duration.hover} ${t.ease};
 }
-/* A full-bleed band, so the quiet rung, the same one the folder heading takes. */
+.de-opt-row[data-stacked] {
+  padding-top: ${t.space["2xs"]}px;
+  padding-bottom: ${t.space["2xs"]}px;
+}
+/* Label-only header line over a full-width control (segmented rail, text):
+   drop the 24px min-height so the label hugs its control instead of floating. */
+.de-opt-row[data-stacked]:not([data-kind="number"]) > .de-opt-line { min-height: 0; }
 @media (hover: hover) and (pointer: fine) {
   .de-opt-row:hover { background: ${t.color.bgHoverQuiet}; }
+  .de-opt-row[data-kind="switch"]:hover .de-opt-label { color: ${t.color.text}; }
 }
-/*
- * A hidden row says so with INK, not opacity: a fade compounds with ink that is
- * already quiet, while \`textDisabled\` holds 4.5:1 on every ground.
- */
 .de-opt-row[data-hidden] :is(.de-opt-label, .de-opt-value) {
   color: ${t.color.textDisabled};
 }
@@ -558,52 +454,44 @@ export const optionsCss = `/* ---------- options / variants ---------- */
   display: flex; align-items: center; gap: ${t.space.sm}px;
   min-height: ${t.size.rowHeight}px;
 }
-/* A switch row is one target end to end — see \`controlRow\`. */
 .de-opt-row[data-kind="switch"] > .de-opt-line { cursor: pointer; }
+/* Secondary ink for property labels so section titles and live values lead. */
 .de-opt-label {
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: ${t.color.text}; font-size: ${t.type.body};
+  color: ${t.color.textMuted}; font-size: ${t.type.body};
 }
-/* A read-only value: the row's output, so the secondary ink, and selectable. */
 .de-opt-value {
   flex: 0 1 auto; min-width: 0; max-width: 60%;
   display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: ${t.color.textMuted}; font-family: ${t.font.mono}; font-size: ${t.type.body};
 }
-/*
- * A painted color — beside a chip's name, a read-only value or a color field.
- * The inset ring is what tells a white swatch on a white panel from no swatch
- * at all; the same ring and rung the DS lint swatch uses at this size.
- */
 .de-opt-swatch {
   flex: none;
   width: ${t.icon.marker}px; height: ${t.icon.marker}px;
   border-radius: ${t.radius.xs};
   box-shadow: inset 0 0 0 1px ${t.color.borderStrong};
 }
-/* Row height and the interactive boundary, so it lines up with the filter above
-   it instead of sitting 4px shorter in the same column of controls. */
+/* Borderless field well matching \`.de-select\` and the inspector's \`.de-field\`. */
 .de-opt-input {
-  height: ${t.size.rowHeight}px; padding: 0 ${t.space["2xs"]}px;
-  border: 1px solid ${t.color.borderInteractive}; border-radius: ${CONTROL_RADIUS};
+  height: ${t.size.rowHeight}px; padding: 0 ${t.space.xs}px;
+  border: 1px solid transparent; border-radius: ${CONTROL_RADIUS};
   background: ${t.color.field}; color: ${t.color.text};
   font-family: ${t.font.mono}; font-size: ${t.type.body};
   outline: none;
   transition: background-color ${t.duration.hover} ${t.ease}, border-color ${t.duration.hover} ${t.ease};
 }
-/* Same field as the filter: its corner, its hover well and its focus border. */
 @media (hover: hover) and (pointer: fine) {
   .de-opt-input:hover { background: ${t.color.fieldHover}; }
 }
 .de-opt-input:focus-visible { border-color: ${t.color.accent}; }
-/* A number is short and right-aligned, so its digits sit in a column down the
-   list. 56px holds six digits and a point at body size; it is a drawing size,
-   not a step on the spacing scale. */
-.de-opt-input--number { flex: none; width: 56px; text-align: right; }
-.de-opt-input--color { flex: 0 1 auto; min-width: 0; width: 84px; }
+.de-opt-input:disabled { color: ${t.color.textDisabled}; cursor: default; }
+.de-opt-input--number { flex: none; width: 48px; text-align: right; }
+.de-opt-input--color { flex: 0 1 auto; min-width: 0; width: 76px; }
 .de-opt-input--text { width: 100%; font-family: inherit; }
+/* Inline choice selects share one trailing column width across the panel. */
+.de-opt-line > .de-select-shell { flex: 0 0 116px; max-width: 56%; min-width: 0; }
 .de-opt-row > .de-select-shell { width: 100%; }
 .de-opt-color-field {
   flex: 0 1 auto; min-width: 0;
@@ -611,43 +499,34 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 }
 
 /*
- * THE SLIDER, for a number the host gave both bounds.
- *
- * The UA's range is restyled rather than replaced: it keeps the keyboard, the
- * pointer capture and the accessibility role for free. The track is the
- * \`borderInteractive\` rung — the boundary a control owes 3:1 — and the part
- * up to the value is the accent, painted from \`--de-fill\`, which
- * \`numberControl\` writes on every input. The thumb is a 12px knob in the
- * text ink, the same knob the switch draws.
+ * Quiet hairline slider: 2px track with accent progress and a crisp 10px thumb
+ * lifted cleanly off the track by a 2px ground cutout.
  */
 .de-opt-slider {
   -webkit-appearance: none; appearance: none;
-  display: block; width: 100%; height: ${t.space.lg}px; margin: 0;
+  display: block; width: 100%; height: 14px; margin: 0;
   background: transparent; cursor: pointer;
 }
 .de-opt-slider::-webkit-slider-runnable-track {
-  height: ${t.space["2xs"]}px;
-  background: linear-gradient(to right, ${t.color.accent} var(--de-fill, 0%), ${t.color.borderInteractive} var(--de-fill, 0%));
+  height: ${t.space["3xs"]}px;
+  background: linear-gradient(to right, ${t.color.accent} var(--de-fill, 0%), ${t.color.borderStrong} var(--de-fill, 0%));
 }
-.de-opt-slider::-moz-range-track { height: ${t.space["2xs"]}px; background: ${t.color.borderInteractive}; }
-.de-opt-slider::-moz-range-progress { height: ${t.space["2xs"]}px; background: ${t.color.accent}; }
-/*
- * The knob opts out of the squircle on its own rule rather than in
- * \`css/base.ts\`'s list: a \`-webkit-\` and a \`-moz-\` pseudo in one selector
- * list would make each engine drop the whole list, every other circle with it.
- */
+.de-opt-slider::-moz-range-track { height: ${t.space["3xs"]}px; background: ${t.color.borderStrong}; }
+.de-opt-slider::-moz-range-progress { height: ${t.space["3xs"]}px; background: ${t.color.accent}; }
 .de-opt-slider::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
-  width: ${t.icon.marker}px; height: ${t.icon.marker}px;
-  margin-top: -${(t.icon.marker - t.space["2xs"]) / 2}px;
+  width: 10px; height: 10px;
+  margin-top: -${t.space["2xs"]}px;
   border: none; border-radius: 50%; corner-shape: round;
   background: ${t.color.text};
+  box-shadow: 0 0 0 2px ${t.color.bg};
   transition: box-shadow ${t.duration.hover} ${t.ease};
 }
 .de-opt-slider::-moz-range-thumb {
-  width: ${t.icon.marker}px; height: ${t.icon.marker}px;
+  width: 10px; height: 10px;
   border: none; border-radius: 50%; corner-shape: round;
   background: ${t.color.text};
+  box-shadow: 0 0 0 2px ${t.color.bg};
 }
 .de-opt-slider:focus-visible { outline: none; }
 .de-opt-slider:focus-visible::-webkit-slider-thumb { box-shadow: ${FOCUS_RING}; }
@@ -656,47 +535,106 @@ export const optionsCss = `/* ---------- options / variants ---------- */
 .de-opt-slider:disabled::-webkit-slider-thumb { background: ${t.color.textDisabled}; }
 .de-opt-slider:disabled::-moz-range-thumb { background: ${t.color.textDisabled}; }
 
-/* The variant list is the answer to "what options do we have?" — always shown. */
-.de-opt-chips { display: flex; flex-wrap: wrap; gap: ${t.space["2xs"]}px; }
 /*
- * \`borderInteractive\`, for the reason \`.de-opt-filter\` gives, and here it is
- * the whole edge: the chip's \`bgRaised\` fill is 1.42:1 off the dark panel and
- * white on white in light, so the hairline is the only thing saying where the
- * button stops. Padding is \`3xs\`/\`sm\` rather than the 1/7 it was, the two
- * nearest steps on the set.
+ * Single-row segmented rail for 2–3 short choices and the scope switch:
+ * matches \`.de-segmented\` / \`.de-segment\` (panels.ts) edge to edge — one
+ * 24px borderless \`field\` track and neutral \`segmentSelected\` chosen fill so
+ * stacked options never shout and the hit target stays the full row height.
  */
+.de-opt-chips {
+  display: flex; align-items: stretch;
+  height: ${t.size.rowHeight}px;
+  border-radius: ${CONTROL_RADIUS};
+  background: ${t.color.field};
+}
 .de-opt-chip {
-  display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px;
-  padding: ${t.space["3xs"]}px ${t.space.sm}px;
-  border: 1px solid ${t.color.borderInteractive}; border-radius: ${t.radius["3xl"]};
-  background: ${t.color.bgRaised}; color: ${t.color.textMuted};
-  font-family: inherit; font-size: ${t.type.body}; cursor: pointer;
-  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease},
-    border-color ${t.duration.hover} ${t.ease}, box-shadow ${t.duration.hover} ${t.ease},
-    transform ${t.duration.hover} ${t.ease};
+  flex: 1; min-width: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: ${t.space["2xs"]}px;
+  padding: 0 ${t.space["2xs"]}px;
+  border: 1px solid transparent; border-radius: ${CONTROL_RADIUS};
+  background: transparent; color: ${t.color.textMuted};
+  font-family: inherit; font-size: ${t.type.body}; font-weight: ${t.type.weightValue};
+  line-height: ${t.type.leadingFlush};
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease};
 }
-/* The chip rests on \`bgRaised\`, so it lifts to \`bgRaisedHover\`. \`bgHover\` is
-   no lift over the card — equal to it in dark, a rung below it in light — so
-   pointing at a chip would do nothing or darken it. */
 @media (hover: hover) and (pointer: fine) {
-  .de-opt-chip:hover { background: ${t.color.bgRaisedHover}; color: ${t.color.text}; }
+  .de-opt-chip:hover { color: ${t.color.text}; }
 }
-.de-opt-chip:active:not([aria-disabled="true"]) { transform: scale(0.98); }
-/*
- * Two attributes, one treatment, and they are not interchangeable upstream.
- *
- * A choice chip inside a control row is \`aria-pressed\` — it is a toggle that
- * writes a value. The scope chips are \`role="radio"\` with \`aria-checked\`,
- * because picking one of two mutually exclusive views is the radio pattern and
- * a pair of independent toggles would let a reader press both. The DRAWING is
- * the same on purpose: both answer "which one of these is taken", and a reader
- * should not have to learn that this product tints a chosen chip two ways.
- */
 .de-opt-chip[aria-pressed="true"],
 .de-opt-chip[aria-checked="true"] {
-  ${accentFillText} border-color: ${t.color.accent};
+  background: ${t.color.segmentSelected};
+  color: ${t.color.text};
 }
-.de-opt-chip:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
+.de-opt-chip:focus-visible { outline: none; box-shadow: ${FOCUS_RING_INSET}; }
+
+/* Folder-scoped host actions (e.g. Replay, Save default) sit quietly beside the chevron. */
+.de-opt-folder-act {
+  flex: none;
+  height: ${t.space.xl}px;
+  padding: 0 ${t.space.xs}px;
+  border: 1px solid transparent; border-radius: ${t.radius.xs};
+  background: transparent; color: ${t.color.textMuted};
+  font-family: inherit; font-size: ${t.type.caption}; font-weight: ${t.type.weightValue};
+  cursor: pointer;
+  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease};
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-opt-folder-act:hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
+}
+.de-opt-folder-act:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
+.de-opt-folder-act[aria-disabled="true"],
+.de-opt-folder-act[aria-disabled="true"]:hover {
+  background: transparent; color: ${t.color.textDisabled}; cursor: default;
+}
+
+/*
+ * Pinned host panel action footer (Reset at start edge, Copy and Save at end).
+ * Shown only when the prototype exposes panel-level save/reset/copy actions.
+ */
+.de-opt-foot {
+  position: sticky; bottom: 0; z-index: 2;
+  display: flex; align-items: center; gap: ${t.space["2xs"]}px;
+  padding: ${t.space.sm}px ${t.space.md}px;
+  border-top: 1px solid ${t.color.border};
+  background: ${t.color.bg};
+}
+.de-opt-foot[hidden] { display: none; }
+.de-opt-foot-btn {
+  flex: none;
+  height: ${t.size.rowHeight}px;
+  padding: 0 ${t.space.sm}px;
+  border: 1px solid transparent; border-radius: ${CONTROL_RADIUS};
+  background: ${t.color.field}; color: ${t.color.text};
+  font-family: inherit; font-size: ${t.type.body}; font-weight: ${t.type.weightValue};
+  cursor: pointer;
+  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease};
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-opt-foot-btn:hover { background: ${t.color.fieldHover}; }
+}
+.de-opt-foot-btn--reset {
+  margin-right: auto;
+  padding: 0 ${t.space.xs}px;
+  background: transparent; color: ${t.color.textMuted};
+}
+@media (hover: hover) and (pointer: fine) {
+  .de-opt-foot-btn--reset:hover { background: ${t.color.bgHoverQuiet}; color: ${t.color.text}; }
+}
+.de-opt-foot-btn--save[data-dirty="true"] { ${accentFillText} }
+@media (hover: hover) and (pointer: fine) {
+  .de-opt-foot-btn--save[data-dirty="true"]:hover { background: ${t.color.accentSurfaceHover}; }
+}
+.de-opt-foot-btn[aria-disabled="true"],
+.de-opt-foot-btn[aria-disabled="true"]:hover {
+  background: ${t.color.bgRaised}; color: ${t.color.textDisabled}; cursor: default;
+}
+.de-opt-foot-btn--reset[aria-disabled="true"],
+.de-opt-foot-btn--reset[aria-disabled="true"]:hover {
+  background: transparent; color: ${t.color.textDisabled}; cursor: default;
+}
+.de-opt-foot-btn:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 
 .de-opt-actions { display: flex; flex-wrap: wrap; gap: ${t.space["2xs"]}px; padding-top: ${t.space["3xs"]}px; }
 /*

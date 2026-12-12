@@ -45,8 +45,8 @@ const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "desk-cases-"))
 const realHome = os.homedir()
 process.env.HOME = tempHome
 
-const { createDeskServer, createOpenQueue, manifest } = await import("../desk-server.mjs")
-const { GLYPHS, isDeskTitle, shellPage } = await import("../shell-page.mjs")
+const { createDeskServer, createOpenQueue, manifest, parseHtmlIcon } = await import("../desk-server.mjs")
+const { GLYPHS, cleanTabIcon, isDeskTitle, shellPage } = await import("../shell-page.mjs")
 const { APP_FEATURES, findMacChrome, profileChromeCommand } = await import("../chrome-pipe.mjs")
 const { buildPlist, LABEL, plistPath } = await import("../launch-agent.mjs")
 const { DEFAULT_DESK_PORT, DESK_LABEL, deskPlistPath, deskUrlFromHost, ensureSystemPath } = await import("../../../runtime/mac-desk.mjs")
@@ -220,19 +220,32 @@ await check("every glyph in the strip comes from symbols/ at the 20px title-bar 
   }
 })
 
-await check("the desk serves its page and the offline page in the accent the start screen stored", async () => {
-  const { writeAccent } = await import("../../../runtime/appearance.mjs")
+await check("the desk serves its page and the offline page in the accent and theme stored in appearance", async () => {
+  const { writeAccent, writeDeskTheme, readDeskTheme } = await import("../../../runtime/appearance.mjs")
+  const { readEntries, mergeEntries } = await import("../../../runtime/app-storage.mjs")
+  const hadEntry = readEntries().find((item) => item.key === "dezzi.appearance")
   try {
     assert.equal(writeAccent("violet"), true)
     const page = (await request(port)).body.toString("utf8")
     assert.match(page, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
     const offline = (await request(port, { pathname: "/offline.html" })).body.toString("utf8")
     assert.match(offline, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
+    // Stored Mac-app theme renders directly on <html> with matching theme-color meta.
+    assert.equal(writeDeskTheme("dark"), true)
+    assert.equal(readDeskTheme(), "dark")
+    const darkPage = (await request(port)).body.toString("utf8")
+    assert.match(darkPage, /<html lang="en" data-de-theme="dark" data-de-accent="violet" style="--de-av-k50:/)
+    assert.match(darkPage, /<meta name="theme-color" content="#1a1a1a">/)
+    const darkOffline = (await request(port, { pathname: "/offline.html" })).body.toString("utf8")
+    assert.match(darkOffline, /<html lang="en" data-de-theme="dark" data-de-accent="violet" style="--de-av-k50:/)
+    assert.doesNotMatch(darkOffline, /@media \(prefers-color-scheme: light\)/)
     // An id the list does not know is the default.
     assert.equal(writeAccent("mauve"), true)
-    assert.match((await request(port)).body.toString("utf8"), /<html lang="en" style="--de-av-k50:#f2f6ff;/)
+    assert.match((await request(port)).body.toString("utf8"), /<html lang="en" data-de-theme="dark" style="--de-av-k50:#f2f6ff;/)
+    assert.equal(writeDeskTheme("sepia"), false)
   } finally {
-    writeAccent("indigo")
+    if (hadEntry) mergeEntries([{ key: "dezzi.appearance", value: hadEntry.value, updatedAt: Date.now() + 1000 }])
+    else mergeEntries([{ key: "dezzi.appearance", value: null, deleted: true, updatedAt: Date.now() + 1000 }])
   }
 })
 
@@ -441,6 +454,92 @@ await check("a file from before there were several windows is the main window's"
     assert.deepEqual(Object.keys((await request(port, { pathname: "/api/tabs?all=1" })).json.windows), ["main"])
   } finally {
     fs.writeFileSync(file, was)
+  }
+})
+
+await check("cleanTabIcon and PUT /api/tabs normalize safe favicons and strip unsafe, oversized, or desk-origin values", async () => {
+  const deskOrig = `http://localhost:${port}`
+  assert.equal(cleanTabIcon("http://127.0.0.1:3494/images/logos/adk.svg", { deskOrigin: deskOrig }), "http://localhost:3494/images/logos/adk.svg")
+  assert.equal(cleanTabIcon("https://www.gstatic.com/vertexaisearch/images/gmblue_dev_favicon.svg", { deskOrigin: deskOrig }), "https://www.gstatic.com/vertexaisearch/images/gmblue_dev_favicon.svg")
+  assert.equal(cleanTabIcon("data:image/svg+xml;utf8,<svg/>", { deskOrigin: deskOrig }), "data:image/svg+xml;utf8,<svg/>")
+  assert.equal(cleanTabIcon("javascript:alert(1)", { deskOrigin: deskOrig }), undefined)
+  assert.equal(cleanTabIcon("file:///etc/passwd", { deskOrigin: deskOrig }), undefined)
+  assert.equal(cleanTabIcon("data:text/html,<script>alert(1)</script>", { deskOrigin: deskOrig }), undefined)
+  assert.equal(cleanTabIcon("blob:http://localhost:3494/abc", { deskOrigin: deskOrig }), undefined)
+  assert.equal(cleanTabIcon(`${deskOrig}/api/events`, { deskOrigin: deskOrig }), undefined)
+  assert.equal(cleanTabIcon(`http://127.0.0.1:${port}/api/events`, { deskOrigin: deskOrig }), undefined)
+
+  const put = await request(port, {
+    method: "PUT",
+    pathname: "/api/tabs",
+    headers: { origin: `http://127.0.0.1:${port}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      window: "wicon",
+      savedAt: Date.now(),
+      tabs: [
+        { id: "h", kind: "home", icon: "https://example.com/nope.png" },
+        { id: "a", kind: "editor", url: "http://localhost:4101", name: "shop", icon: "http://127.0.0.1:4101/logo.svg" },
+        { id: "b", kind: "editor", url: "http://localhost:4102", name: "evil", icon: "javascript:alert(1)" },
+        { id: "c", kind: "editor", url: "http://localhost:4103", name: "self", icon: `${deskOrig}/api/events` },
+      ],
+      active: "a",
+    }),
+  })
+  assert.equal(put.status, 200)
+  assert.equal(put.json.tabs[0].icon, undefined, "Home tabs never keep an icon")
+  assert.equal(put.json.tabs[1].icon, "http://localhost:4101/logo.svg")
+  assert.equal(put.json.tabs[2].icon, undefined, "javascript: icon was saved")
+  assert.equal(put.json.tabs[3].icon, undefined, "desk-origin icon was saved")
+  await request(port, {
+    method: "PUT",
+    pathname: "/api/tabs",
+    headers: { origin: `http://127.0.0.1:${port}`, "content-type": "application/json" },
+    body: JSON.stringify({ window: "wicon", gone: true, savedAt: Date.now() + 1000 }),
+  })
+})
+
+await check("parseHtmlIcon and GET /api/editors capture static <head> favicons for background tabs without loading their iframes", async () => {
+  const html = `<!doctype html><html><head>
+    <!-- <link rel="icon" href="/commented.svg"> -->
+    <link id="favicon" rel="icon" type="image/svg+xml"
+      href="assets/brand/adk-logo.svg" />
+    <link rel="icon" href="assets/brand/icon-192.png" sizes="192x192" type="image/png">
+  </head><body></body></html>`
+  assert.equal(
+    parseHtmlIcon(html, "http://localhost:3514/redesign/u1/?look=7", `http://localhost:${port}`),
+    "http://localhost:3514/redesign/u1/assets/brand/adk-logo.svg"
+  )
+  assert.equal(
+    parseHtmlIcon(`<head><link rel="icon" href="http://localhost:${port}/api/events"></head>`, "http://localhost:3514/", `http://localhost:${port}`),
+    null
+  )
+
+  const proto = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+    res.end(`<!doctype html><html><head><link rel="icon" type="image/svg+xml" href="/brand/logo.svg"></head><body>hi</body></html>`)
+  })
+  await new Promise((r) => proto.listen(0, "127.0.0.1", r))
+  const pPort = proto.address().port
+  const dir = path.join(tempHome, ".local", "state", "dezzi", "editors")
+  const regFile = path.join(dir, `${pPort}.json`)
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      regFile,
+      JSON.stringify({ proxyPort: pPort, packageName: "bg-proto", projectRoot: "/tmp/bg-proto", url: `http://127.0.0.1:${pPort}`, pid: process.pid, startedAt: 1 })
+    )
+    // First GET starts the non-blocking background probe; a later GET returns the discovered icon.
+    await request(port, { pathname: "/api/editors" })
+    let found = null
+    await until(async () => {
+      const res = await request(port, { pathname: "/api/editors" })
+      found = res.json.editors.find((e) => e.url === `http://localhost:${pPort}`)?.icon ?? null
+      return Boolean(found)
+    }, 3000)
+    assert.equal(found, `http://localhost:${pPort}/brand/logo.svg`)
+  } finally {
+    try { fs.unlinkSync(regFile) } catch {}
+    await new Promise((r) => proto.close(r))
   }
 })
 
@@ -699,7 +798,7 @@ async function editorStartRig({ folder = { project: null }, start = () => [200, 
     }
     const wait = delay(url.pathname)
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
-    const extra = other(url.pathname, text ? JSON.parse(text) : null)
+    const extra = other(url.pathname, text ? JSON.parse(text) : null, { method: req.method, query: Object.fromEntries(url.searchParams) })
     if (extra) return answer(...extra)
     answer(404, { error: "No start screen route" })
   })
@@ -1160,6 +1259,96 @@ await check("a start screen that takes a request and never answers cannot hang t
     }
   } finally {
     await app.close()
+  }
+})
+
+await check("a stopped app reports canStart when the start screen can start it, starts it on explicit startApp, and follows the job to ready or failure", async () => {
+  const free = await freePort()
+  let jobState = "running"
+  let jobStatusText = "Starting shop…"
+  let jobMessage = null
+  let canStart = true
+  let startedServer = null
+  const rig = await editorStartRig({
+    other: (p, body, { method, query }) => {
+      if (p === "/api/prototypes/action" && method === "GET" && query.key) {
+        return [
+          200,
+          {
+            canStart,
+            startHint: canStart ? "Runs npm run dev" : undefined,
+            job: startedServer && jobState === "running" ? { id: "job_9", state: "running", statusText: jobStatusText } : null,
+          },
+        ]
+      }
+      if (p === "/api/prototypes/action" && method === "POST") {
+        startedServer = body
+        return [200, { ok: true, pending: true, jobId: "job_9", mode: "script" }]
+      }
+      if (p === "/api/prototypes/action" && method === "GET" && query.id === "job_9") {
+        return [200, { id: "job_9", state: jobState, statusText: jobStatusText, message: jobMessage }]
+      }
+      return undefined
+    },
+  })
+  try {
+    // Passive poll reports canStart: true and startHint without spawning the server.
+    const passive = await rig.ask({ app: `/p/shop|${free}` })
+    assert.deepEqual(passive.json, { state: "not-running", address: `localhost:${free}`, canStart: true, startHint: "Runs npm run dev" })
+    assert.equal(startedServer, null, "passive poll must not start the app server")
+
+    // Explicit startApp starts the server and reports starting-app while it boots.
+    const starting = await rig.ask({ app: `/p/shop|${free}`, startApp: true })
+    assert.deepEqual(starting.json, { state: "starting-app", jobId: "job_9", address: `localhost:${free}`, message: "Starting shop…" })
+    assert.deepEqual(startedServer, { key: `/p/shop|${free}`, action: "startServer", projectRoot: "/p/shop", port: free })
+
+    // A passive poll while the job is running resumes starting-app instead of flashing not-running.
+    jobStatusText = "CloudCode is finding how to start shop…"
+    const resumed = await rig.ask({ app: `/p/shop|${free}` })
+    assert.deepEqual(resumed.json, {
+      state: "starting-app",
+      jobId: "job_9",
+      address: `localhost:${free}`,
+      message: "CloudCode is finding how to start shop…",
+    })
+
+    // Polling with jobId reports start-failed when the job fails, keeping canStart and startHint for Try again.
+    jobState = "failed"
+    jobMessage = "Could not start shop (exited with code 1)."
+    const failed = await rig.ask({ app: `/p/shop|${free}`, jobId: "job_9" })
+    assert.deepEqual(failed.json, {
+      state: "start-failed",
+      address: `localhost:${free}`,
+      message: "Could not start shop (exited with code 1).",
+      canStart: true,
+      startHint: "Runs npm run dev",
+    })
+
+    // Once the job completes and the app listens, following jobId hands straight to POST /api/start -> ready.
+    const live = await appListening()
+    try {
+      let done = false
+      const upRig = await editorStartRig({
+        other: (p, _body, { method, query }) => {
+          if (p === "/api/prototypes/action" && method === "GET" && query.id === "job_10") {
+            done = true
+            return [200, { id: "job_10", state: "done", statusText: "Running" }]
+          }
+          return undefined
+        },
+      })
+      try {
+        const ready = await upRig.ask({ app: `/p/shop|${live.port}`, jobId: "job_10" })
+        assert.equal(done, true)
+        assert.deepEqual(ready.json, { state: "ready", url: "http://localhost:3460/" })
+      } finally {
+        await upRig.close()
+      }
+    } finally {
+      await live.close()
+    }
+  } finally {
+    await rig.close()
   }
 })
 
@@ -2594,7 +2783,7 @@ const startRoute = (answers) => {
   const route = (url, init) => {
     if (!url.includes("/api/editors/start")) return undefined
     asks.push(JSON.parse(init.body))
-    const next = typeof answers === "function" ? answers(asks.length) : answers
+    const next = typeof answers === "function" ? answers(asks.length, asks.at(-1)) : answers
     const reply = (body) => ({ ok: true, status: 200, json: async () => body })
     if (next === "defer") return new Promise((resolve) => pending.push((body) => resolve(reply(body))))
     return reply(next)
@@ -2761,6 +2950,105 @@ await check("an app that is not running says so, is asked about on every poll, a
     assert.equal(d.booting(), false)
     await d.poll()
     assert.equal(start.asks.length, 4, "a tab that loaded asked again")
+  } finally {
+    d.close()
+  }
+})
+
+await check("a not-running app that Dezzi can start shows Start app, its hover tooltip, transitions to Starting, handles failure with Try again, and loads once ready", async () => {
+  let reply = { state: "not-running", address: "localhost:5173", canStart: true, startHint: "Runs npm run dev" }
+  const start = startRoute((_n, body) => (typeof reply === "function" ? reply(body) : reply))
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP }), { id: "h1", kind: "home" }],
+    active: "a",
+    lists: [[]],
+    url: "http://localhost:3454/",
+    routes: start.route,
+  })
+  try {
+    await sleep(10)
+    assert.deepEqual(sheet(d), {
+      shown: true,
+      title: "shop is not running",
+      text: "Starts on localhost:5173 and loads in this tab.",
+      spinner: false,
+      command: false,
+    })
+    const btn = d.doc.getElementById("bootAction")
+    const tip = d.doc.getElementById("tip")
+    assert.equal(btn.hidden, false, "Start app CTA was hidden when canStart is true")
+    assert.equal(btn.textContent, "Start app")
+    assert.equal(btn.getAttribute("aria-label"), "Start app, shop")
+    assert.equal(btn.title, "", "Start app uses the custom tooltip, never native title")
+
+    // Hovering Start app opens the concise tooltip and Escape dismisses it.
+    btn.dispatchEvent(new d.win.MouseEvent("pointerenter", { bubbles: false }))
+    assert.equal(tip.classList.contains("open"), true, "hovering Start app did not open its tooltip")
+    assert.equal(tip.lastChild.textContent, "Runs npm run dev")
+    assert.equal(btn.getAttribute("aria-describedby"), "tip")
+    d.press({ key: "Escape" })
+    assert.equal(tip.classList.contains("open"), false, "Escape did not close the Start app tooltip")
+    assert.equal(btn.getAttribute("aria-describedby"), null)
+
+    // Clicking Start app immediately enters Starting shop… (think) and sends startApp: true once.
+    reply = (body) =>
+      body.startApp
+        ? { state: "starting-app", jobId: "job_1", address: "localhost:5173", message: "CloudCode is finding how to start shop…" }
+        : { state: "starting-app", jobId: "job_1", address: "localhost:5173", message: "Starting shop…" }
+    btn.click()
+    assert.equal(d.doc.getElementById("bootTitle").textContent, "Starting shop…")
+    assert.equal(d.doc.getElementById("bootText").textContent, "Waiting for localhost:5173…")
+    assert.equal(d.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think")
+    assert.equal(btn.hidden, true)
+    await sleep(10)
+    assert.deepEqual(start.asks.at(-1), { app: SHOP_APP, startApp: true })
+    assert.equal(d.doc.getElementById("bootText").textContent, "CloudCode is finding how to start shop…")
+
+    // Subsequent poll follows jobId and never re-sends startApp: true.
+    await d.poll()
+    assert.deepEqual(start.asks.at(-1), { app: SHOP_APP, jobId: "job_1" })
+    assert.equal(d.doc.getElementById("bootText").textContent, "Waiting for localhost:5173…")
+
+    // Failure keeps the message on screen, stops passive polls, and shows Try again.
+    reply = { state: "start-failed", address: "localhost:5173", message: "Could not start shop (exited with code 1).", canStart: true }
+    await d.poll()
+    assert.equal(d.doc.getElementById("bootTitle").textContent, "shop did not start")
+    assert.equal(d.doc.getElementById("bootText").textContent, "Could not start shop (exited with code 1).")
+    assert.equal(d.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "oops")
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.textContent, "Try again")
+    assert.equal(btn.getAttribute("aria-label"), "Try again to start shop")
+    const countOnFail = start.asks.length
+    await d.poll()
+    assert.equal(start.asks.length, countOnFail, "a poll overwrote the start failure")
+
+    // Clicking Try again retries with startApp: true and loads the editor once ready.
+    reply = { state: "ready", url: "http://localhost:4101/" }
+    btn.click()
+    await sleep(10)
+    assert.deepEqual(start.asks.at(-1), { app: SHOP_APP, startApp: true })
+    assert.equal(d.booting(), false)
+    assert.equal(btn.hidden, true)
+    assert.equal(btn.getAttribute("aria-label"), null)
+    assert.equal(d.frame("a").src, "http://localhost:4101/")
+  } finally {
+    d.close()
+  }
+})
+
+await check("a not-running app that Dezzi cannot start hides the Start app button and clears stale aria-label", async () => {
+  let reply = { state: "not-running", address: "localhost:5173", canStart: true }
+  const start = startRoute(() => reply)
+  const d = await multiDesk({ tabs: [tabOn("a", SHOP, { app: SHOP_APP })], active: "a", lists: [[]], url: "http://localhost:3454/", routes: start.route })
+  try {
+    await sleep(10)
+    const btn = d.doc.getElementById("bootAction")
+    assert.equal(btn.hidden, false)
+    reply = { state: "not-running", address: "localhost:5173" }
+    await d.poll()
+    assert.equal(btn.hidden, true)
+    assert.equal(btn.getAttribute("aria-label"), null)
+    assert.equal(d.doc.getElementById("bootText").textContent, "Start the app on localhost:5173, and this tab loads it.")
   } finally {
     d.close()
   }
@@ -3594,13 +3882,13 @@ const sheetSteps = (d, on = () => {}) => {
   return steps
 }
 
-await check("the boot card shows the 160px avatar in place of the mark and the spinner, and its emotion follows the state", async () => {
+await check("the boot card shows the 92px avatar in place of the mark and the spinner, and its emotion follows the state", async () => {
   let up = false
   const d = await multiDesk({ ...homeOnly, lists: [[], null, [], []], url: RELOADED, health: () => ({ startScreen: { ready: up } }) })
   try {
     const avatar = avatarOf(d)
     assert.ok(avatar, "no avatar on the boot card")
-    assert.equal(avatar.getAttribute("width"), "160")
+    assert.equal(avatar.getAttribute("width"), "92")
     assert.equal(avatar.getAttribute("data-form"), "point")
     assert.equal(avatar.getAttribute("aria-hidden"), "true")
     assert.equal(d.doc.querySelector("#boot img"), null, "the 56px mark is still on the card")
@@ -4148,6 +4436,103 @@ await check("a color picked in an editor re-colors the desk with no reload and r
     assert.deepEqual(cursor.a, [], "cursor toggle echoed back to sender")
     assert.deepEqual(cursor.h1, [], "Home was sent a cursor toggle")
     assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+})
+
+await check("a theme switched in an editor switches the desk top bar, Home and sibling tabs together, and stays over OS changes", async () => {
+  const scheme = { light: true, listeners: [] }
+  const media = (query) => {
+    if (query === "(prefers-color-scheme: light)") {
+      return {
+        get matches() { return scheme.light },
+        media: query,
+        addEventListener(_e, fn) { scheme.listeners.push(fn) },
+        removeEventListener() {},
+      }
+    }
+    return { matches: false, media: query, addEventListener() {}, removeEventListener() {} }
+  }
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP), tabOn("b", DOCS)],
+    active: "a",
+    lists: [[SHOP, DOCS]],
+    url: FRESH,
+    media,
+  })
+  try {
+    const themeHeard = (frame) => {
+      const heard = []
+      const orig = frame.contentWindow.postMessage.bind(frame.contentWindow)
+      frame.contentWindow.postMessage = (message, origin) => {
+        if (message && message.type === "dezzi-desk:theme") heard.push([JSON.parse(JSON.stringify(message)), origin])
+        return orig(message, origin)
+      }
+      return heard
+    }
+    const heard = { h1: themeHeard(d.frame("h1")), a: themeHeard(d.frame("a")), b: themeHeard(d.frame("b")) }
+    const root = d.doc.documentElement
+    assert.equal(root.hasAttribute("data-de-theme"), false)
+
+    // Refused from Home, wrong origin, or unknown theme value.
+    d.say("h1", { type: "dezzi-desk:theme", theme: "dark" }, "http://localhost:3455")
+    d.say("a", { type: "dezzi-desk:theme", theme: "dark" }, "http://localhost:9999")
+    d.say("a", { type: "dezzi-desk:theme", theme: "midnight" }, "http://localhost:4101")
+    assert.equal(root.hasAttribute("data-de-theme"), false)
+    assert.deepEqual(heard.b, [])
+
+    // Editor a switches to dark: top bar switches, marks theme-switching, updates theme-color, relays to b and Home, never echoes to a.
+    d.say("a", { type: "dezzi-desk:theme", theme: "dark" }, "http://localhost:4101")
+    assert.equal(root.getAttribute("data-de-theme"), "dark")
+    assert.equal(root.hasAttribute("data-de-theme-switching"), true)
+    assert.equal(d.doc.querySelector('meta[name="theme-color"]').getAttribute("content"), "#1a1a1a")
+    assert.deepEqual(heard.a, [], "the theme echoed back to the editor that sent it")
+    assert.deepEqual(heard.b, [[{ type: "dezzi-desk:theme", theme: "dark", explicit: true }, "http://localhost:4102"]])
+    assert.deepEqual(heard.h1, [[{ type: "dezzi-desk:theme", theme: "dark", explicit: true }, "http://localhost:3455"]])
+
+    // Once explicit, OS appearance changes do not override the desk or its tabs.
+    scheme.light = false
+    for (const listener of scheme.listeners) listener()
+    scheme.light = true
+    for (const listener of scheme.listeners) listener()
+    assert.equal(root.getAttribute("data-de-theme"), "dark")
+    assert.equal(heard.b.length, 1)
+
+    // Sibling editor b switches back to light: top bar, a, and Home follow; never echoes to b.
+    d.say("b", { type: "dezzi-desk:theme", theme: "light" }, "http://localhost:4102")
+    assert.equal(root.getAttribute("data-de-theme"), "light")
+    assert.deepEqual(heard.a, [[{ type: "dezzi-desk:theme", theme: "light", explicit: true }, "http://localhost:4101"]])
+    assert.deepEqual(heard.h1.at(-1), [{ type: "dezzi-desk:theme", theme: "light", explicit: true }, "http://localhost:3455"])
+    assert.equal(heard.b.length, 1, "the theme echoed back to sibling editor b")
+
+    // A stale boot restore from a tab does not override an explicit theme; the desk replies with its own.
+    d.say("a", { type: "dezzi-desk:theme", theme: "dark", restore: true }, "http://localhost:4101")
+    assert.equal(root.getAttribute("data-de-theme"), "light")
+    assert.deepEqual(heard.a.at(-1), [{ type: "dezzi-desk:theme", theme: "light", explicit: true }, "http://localhost:4101"])
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+})
+
+await check("a boot restore adopts a pre-existing per-origin choice from the active tab when the desk has no explicit theme yet", async () => {
+  const scheme = { light: true, listeners: [] }
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP), tabOn("b", DOCS)],
+    active: "a",
+    lists: [[SHOP, DOCS]],
+    url: FRESH,
+    scheme,
+  })
+  try {
+    // Inactive tab restore is ignored while the desk has no explicit choice.
+    d.say("b", { type: "dezzi-desk:theme", theme: "dark", restore: true }, "http://localhost:4102")
+    assert.equal(d.doc.documentElement.hasAttribute("data-de-theme"), false)
+    // Active tab restore heals the mismatch silently (no switching animation).
+    d.say("a", { type: "dezzi-desk:theme", theme: "dark", restore: true }, "http://localhost:4101")
+    assert.equal(d.doc.documentElement.getAttribute("data-de-theme"), "dark")
+    assert.equal(d.doc.documentElement.hasAttribute("data-de-theme-switching"), false)
   } finally {
     d.close()
   }
@@ -5008,7 +5393,25 @@ await check("an accent picked in one window reaches the other windows and their 
     a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:cursor", avatar: false }, origin: "http://localhost:4101", source: frameIn(a, "a").contentWindow }))
     await until(() => bCursor.length === 1)
     assert.deepEqual(bCursor, [[false, "http://localhost:4102"]])
-    assert.deepEqual(echoed, [], "the other window sent the accent or cursor back")
+
+    // Theme switched in window a reaches window b and its frames without echoing back.
+    const bTheme = []
+    const origPost = frameIn(b, "b").contentWindow.postMessage.bind(frameIn(b, "b").contentWindow)
+    frameIn(b, "b").contentWindow.postMessage = (message, origin) => {
+      if (message && message.type === "dezzi-desk:theme") bTheme.push([JSON.parse(JSON.stringify(message)), origin])
+      return origPost(message, origin)
+    }
+    const prevSend = b.win.BroadcastChannel.prototype.postMessage
+    b.win.BroadcastChannel.prototype.postMessage = function (data) {
+      if (data && data.t === "theme") echoed.push(data)
+      return prevSend.call(this, data)
+    }
+    a.win.dispatchEvent(new a.win.MessageEvent("message", { data: { type: "dezzi-desk:theme", theme: "dark" }, origin: "http://localhost:4101", source: frameIn(a, "a").contentWindow }))
+    assert.equal(a.doc.documentElement.getAttribute("data-de-theme"), "dark")
+    await until(() => b.doc.documentElement.getAttribute("data-de-theme") === "dark")
+    await until(() => bTheme.length === 1)
+    assert.deepEqual(bTheme, [[{ type: "dezzi-desk:theme", theme: "dark", explicit: true }, "http://localhost:4102"]])
+    assert.deepEqual(echoed, [], "the other window sent the accent, cursor or theme back")
   } finally {
     app.closeAll()
   }
@@ -5497,7 +5900,8 @@ await check("Restore and the toast wear Home's token paint, and their words clea
   }
   const ground = color("#1a1a1a")
 
-  const action = rule(".card .action"), actionHover = rule(".card .action:hover:not(:disabled)")
+  const action = rule(".card .action"), actionHidden = rule(".card .action[hidden]"), actionHover = rule(".card .action:hover:not(:disabled)")
+  assert.equal(actionHidden("display"), "none", "hidden boot action must override display: inline-flex")
   const ink = color(action("color"))
   const fill = color(action("background")), fillHover = color(actionHover("background"))
   assert.deepEqual(fill, color(tokens.color.accentSurfaceText), "Restore is not Home's accent surface")
@@ -5599,9 +6003,25 @@ await check("the desk renders in the stored accent with no flash, and the defaul
   const rest = (html) => html.replace(/<html[^>]*>/, "").replace(/let accent = "[a-z]+"/, "")
   assert.equal(rest(red), rest(base))
   for (const { id } of ACCENT_COLORS) {
-    const rules = base.split(`:root[data-de-accent="${id}"] {`).length - 1
-    assert.equal(rules, id === "indigo" ? 0 : 2, `${id}: a rule for dark and one for light`)
+    const darkRules = base.split(`:root[data-de-accent="${id}"] {`).length - 1
+    const explicitLightRules = base.split(`:root[data-de-theme="light"][data-de-accent="${id}"] {`).length - 1
+    const mediaLightRules = base.split(`:root[data-de-accent="${id}"]:not([data-de-theme="dark"]) {`).length - 1
+    assert.equal(darkRules, id === "indigo" ? 0 : 1, `${id}: a dark accent rule`)
+    assert.equal(explicitLightRules, id === "indigo" ? 0 : 1, `${id}: an explicit light accent rule`)
+    assert.equal(mediaLightRules, id === "indigo" ? 0 : 1, `${id}: a media light accent rule`)
   }
+  // Desk registers its color properties for the shared 250ms reveal crossfade and suppresses competing descendant color transitions mid-switch.
+  assert.match(base, /@property --ground \{ syntax: "<color>"; inherits: true;/)
+  assert.match(base, /@property --tab \{ syntax: "<color>"; inherits: true;/)
+  assert.match(base, /transition: --ground 250ms cubic-bezier\(0\.32, 0\.72, 0, 1\)/)
+  assert.match(base, /:root\[data-de-theme-switching\] \*/)
+  assert.match(base, /\*::-webkit-scrollbar, html::-webkit-scrollbar \{[^}]*background: transparent/)
+  assert.match(base, /\*::-webkit-scrollbar-track, \*::-webkit-scrollbar-track-piece, \*::-webkit-scrollbar-corner/)
+  assert.match(base, /\*::-webkit-scrollbar-thumb, html::-webkit-scrollbar-thumb \{ background-color: transparent/)
+  assert.match(base, /\*:not\(html\):hover::-webkit-scrollbar-thumb/)
+  assert.match(base, /\[data-scrolling\]::-webkit-scrollbar-thumb/)
+  assert.match(shellPage({ repoRoot: "/r", theme: "dark" }), /<html lang="en" data-de-theme="dark"/)
+  assert.match(shellPage({ repoRoot: "/r", theme: "light" }), /<html lang="en" data-de-theme="light"/)
   // A stylesheet without the token bundle paints as it always did.
   assert.equal(deskAccent("red", null), null)
 })
@@ -5662,7 +6082,7 @@ await check("the offline page shows the avatar in oops above its title, in the s
   assert.ok(svg, "no avatar on the offline page")
   assert.match(svg, /data-form="point"/)
   assert.match(svg, /data-emotion="oops"/)
-  assert.match(svg, /width="96"/)
+  assert.match(svg, /width="92"/)
   assert.ok(page.indexOf(svg) < page.indexOf("<h1>Can’t connect</h1>"), "the avatar is not above the title")
   // Live: its stylesheet is inlined; held: no script plays it back to idle.
   assert.match(page, /\.de-avatar\[data-emotion="oops"\]/)
@@ -5860,6 +6280,31 @@ await check("Home refreshes its running apps when the Mac window regains focus o
   }
 })
 
+await check("Home receives open editor tabs (dezzi-desk:tabs) on load and when tabs close", async () => {
+  const d = await multiDesk({
+    tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { app: SHOP_APP }), tabOn("b", DOCS, { app: "/p/docs|5174" })],
+    active: "h1",
+    lists: [[SHOP, DOCS]],
+    url: "http://localhost:3454/",
+  })
+  try {
+    const homeHeard = []
+    d.frame("h1").contentWindow.postMessage = (message) => homeHeard.push(JSON.parse(JSON.stringify(message)))
+    d.frame("h1").dispatchEvent(new d.win.Event("load"))
+    const tabsMessages = () => homeHeard.filter((m) => m.type === "dezzi-desk:tabs")
+    assert.equal(tabsMessages().length, 1)
+    assert.deepEqual(tabsMessages()[0].editors, ["http://localhost:4101", "http://localhost:4102"])
+    assert.ok(tabsMessages()[0].apps.includes(SHOP_APP))
+    // Closing tab a updates Home's open-tab snapshot immediately.
+    d.doc.querySelector('.tab[data-id="a"] .close').click()
+    assert.equal(tabsMessages().length, 2)
+    assert.deepEqual(tabsMessages()[1].editors, ["http://localhost:4102"])
+    assert.equal(tabsMessages()[1].apps.includes(SHOP_APP), false)
+  } finally {
+    d.close()
+  }
+})
+
 console.log("the launcher's view of the desk")
 
 
@@ -5910,6 +6355,132 @@ await check("the New tab uses balanced no-close inner padding and the grid_view 
     assert.ok(appTab.querySelector(".close"))
   } finally {
     d.close()
+  }
+})
+
+await check("editor tabs capture prototype favicons, reuse decoded images across polls, fall back cleanly on error, and probe /favicon.ico once when undeclared", async () => {
+  const d = await multiDesk({
+    tabs: [{ id: "h", kind: "home" }, tabOn("a", SHOP), tabOn("b", DOCS)],
+    active: "a",
+    lists: [[SHOP, DOCS]],
+  })
+  try {
+    const iconOf = (id) => d.doc.querySelector(`.tab[data-id="${id}"] .glyph img.favicon`)
+    const glyphOf = (id) => d.doc.querySelector(`.tab[data-id="${id}"] .glyph`)
+    assert.equal(iconOf("h"), null)
+    assert.equal(iconOf("a"), null)
+
+    // Foreign origin and mismatched tab origin are ignored.
+    d.say("a", { type: "dezzi-desk:icon", icon: "https://example.com/spoof.svg" }, "https://evil.test")
+    d.say("a", { type: "dezzi-desk:icon", icon: "https://example.com/wrong-tab.svg" }, DOCS.url)
+    d.say("a", { type: "dezzi-desk:icon", icon: "javascript:alert(1)" }, SHOP.url)
+    assert.equal(iconOf("a"), null)
+
+    // Tab a reports its prototype's SVG favicon: rendered as a 16x16 img, hidden behind fallback glyph until load.
+    const adkIcon = "http://localhost:4101/images/logos/adk.svg"
+    d.say("a", { type: "dezzi-desk:icon", icon: adkIcon }, SHOP.url)
+    const imgA = iconOf("a")
+    assert.ok(imgA, "tab favicon img not rendered")
+    assert.equal(imgA.getAttribute("src"), adkIcon)
+    assert.equal(imgA.getAttribute("alt"), "")
+    assert.equal(imgA.width, 16)
+    assert.equal(imgA.height, 16)
+    assert.equal(imgA.draggable, false)
+    assert.equal(glyphOf("a").classList.contains("has-icon"), false, "fallback glyph hidden before img loaded")
+    imgA.dispatchEvent(new d.win.Event("load"))
+    assert.equal(glyphOf("a").classList.contains("has-icon"), true, "loaded favicon did not reveal")
+
+    // Saved to localStorage and desk copy under TAB_FIELDS.
+    assert.equal(d.saved().tabs.find((t) => t.id === "a").icon, adkIcon)
+    assert.equal(d.puts.at(-1).tabs.find((t) => t.id === "a").icon, adkIcon)
+
+    // Subsequent poll rebuilds the strip while reusing the same decoded <img> element (no flicker or re-fetch).
+    await d.poll()
+    assert.equal(iconOf("a"), imgA, "render() recreated the <img> instead of reusing the decoded node")
+    assert.equal(glyphOf("a").classList.contains("has-icon"), true)
+
+    // Tab b reports no declared <link rel="icon"> -> probes /favicon.ico once, falls back on error and does not loop on polls.
+    d.say("b", { type: "dezzi-desk:icon", icon: null }, DOCS.url)
+    const fallbackImg = iconOf("b")
+    assert.ok(fallbackImg)
+    assert.equal(fallbackImg.getAttribute("src"), `${DOCS.url}/favicon.ico`)
+    fallbackImg.dispatchEvent(new d.win.Event("error"))
+    assert.equal(iconOf("b"), null)
+    assert.equal(glyphOf("b").classList.contains("has-icon"), false)
+    await d.poll()
+    assert.equal(iconOf("b"), null, "broken /favicon.ico retried on poll")
+
+    // Reloading tab b clears the broken cache so a fresh favicon can load.
+    d.doc.querySelector('.tab[data-id="b"]').click()
+    d.doc.getElementById("reload").click()
+    d.say("b", { type: "dezzi-desk:icon", icon: null }, DOCS.url)
+    assert.equal(iconOf("b")?.getAttribute("src"), `${DOCS.url}/favicon.ico`, "reload did not clear broken icon cache")
+    iconOf("b").dispatchEvent(new d.win.Event("load"))
+    assert.equal(glyphOf("b").classList.contains("has-icon"), true)
+
+    // Switching tab a to a different editor origin clears the previous editor's favicon.
+    d.say("a", { type: "dezzi-desk:showing", name: "studio", page: "/" }, STUDIO.url)
+    assert.equal(iconOf("a"), null, "previous editor's favicon leaked onto the new editor")
+    assert.equal(d.saved().tabs.find((t) => t.id === "a").icon, undefined)
+  } finally {
+    d.close()
+  }
+})
+
+await check("background tabs adopt GET /api/editors probed favicons while a live frame's dezzi-desk:icon stays authoritative", async () => {
+  const staticIcon = "https://www.gstatic.com/vertexaisearch/images/gmblue_favicon.svg"
+  const liveIcon = "https://www.gstatic.com/vertexaisearch/images/gmblue_dev_favicon.svg"
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP), tabOn("b", DOCS)],
+    active: "a",
+    lists: [[{ ...SHOP, icon: staticIcon }, { ...DOCS, icon: `${DOCS.url}/brand.svg` }]],
+  })
+  try {
+    // Both active and background tabs immediately get the probed static favicon.
+    assert.equal(d.doc.querySelector('.tab[data-id="a"] .glyph img.favicon')?.getAttribute("src"), staticIcon)
+    assert.equal(d.doc.querySelector('.tab[data-id="b"] .glyph img.favicon')?.getAttribute("src"), `${DOCS.url}/brand.svg`)
+    // When tab a's live iframe reports its script-mutated icon, subsequent polls never overwrite it back.
+    d.say("a", { type: "dezzi-desk:icon", icon: liveIcon }, SHOP.url)
+    assert.equal(d.doc.querySelector('.tab[data-id="a"] .glyph img.favicon')?.getAttribute("src"), liveIcon)
+    await d.poll()
+    assert.equal(d.doc.querySelector('.tab[data-id="a"] .glyph img.favicon')?.getAttribute("src"), liveIcon)
+    // When tab a's live iframe explicitly clears its icon (null), polls never resurrect the static probe.
+    d.say("a", { type: "dezzi-desk:icon", icon: null }, SHOP.url)
+    await d.poll()
+    assert.equal(d.doc.querySelector('.tab[data-id="a"] .glyph img.favicon')?.getAttribute("src"), `${SHOP.url}/favicon.ico`)
+  } finally {
+    d.close()
+  }
+})
+
+await check("a tab's favicon survives moving to another window and shows on the incoming drop slot", async () => {
+  const icon = "https://www.gstatic.com/vertexaisearch/images/gmblue_dev_favicon.svg"
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { icon })],
+    active: "a",
+    lists: [[SHOP]],
+  })
+  try {
+    // Saved tab restores with its favicon immediately on load.
+    assert.equal(d.doc.querySelector('.tab[data-id="a"] .glyph img.favicon')?.getAttribute("src"), icon)
+  } finally {
+    d.close()
+  }
+
+  const app = fakeApp()
+  try {
+    const left = await app.open({ tabs: { tabs: [{ id: "h1", kind: "home" }, tabOn("a", SHOP, { icon })], active: "a" }, at: { x: 0, y: 0 } })
+    const right = await app.open({ url: "http://localhost:3454/?window=wright", at: { x: 1100, y: 0 } })
+    await sleep(1100)
+    // Right-click menu Move to window carries the favicon into the destination window.
+    left.tab("shop").dispatchEvent(new left.win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 20 }))
+    const moveBtn = [...left.doc.querySelectorAll("#menu button")].find((btn) => /Move to window with/i.test(btn.textContent))
+    assert.ok(moveBtn, "Move to window menu item missing")
+    moveBtn.click()
+    await until(() => right.doc.querySelector('.tab[data-id="a"] .glyph img.favicon'))
+    assert.equal(right.doc.querySelector('.tab[data-id="a"] .glyph img.favicon').getAttribute("src"), icon)
+  } finally {
+    app.closeAll()
   }
 })
 

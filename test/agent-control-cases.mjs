@@ -423,6 +423,121 @@ await check("GET /agent/agents lists projects and POST /agent forwards valid pro
   assert.deepEqual(applied, [["model", "m/2"], ["thought_level", "high"]])
 })
 
+await check("GET /agent/agents discovers opaque grp_* sections and POST /agent validates & forwards group and items to OpenCode server", async () => {
+  const patches = []
+  const sessions = new Map()
+  let seq = 0
+  let msgSeq = 0
+  const ocServer = http.createServer((req, res) => {
+    const parsed = new URL(req.url, "http://127.0.0.1")
+    const pathname = parsed.pathname
+    const directory = parsed.searchParams.get("directory") ?? ""
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8")
+      const body = raw.trim() ? JSON.parse(raw) : {}
+      const sendJson = (status, data) => {
+        res.writeHead(status, { "content-type": "application/json" })
+        res.end(data === undefined ? "" : JSON.stringify(data))
+      }
+      if (req.method === "GET" && pathname === "/global/health") return sendJson(200, { healthy: true, version: "1.0.0" })
+      if (req.method === "GET" && pathname === "/global/preference/workspaces") return sendJson(200, { list: [{ worktree: root }] })
+      if (req.method === "GET" && pathname === "/project") return sendJson(200, [{ id: "p1", worktree: root, name: "Control Fixture", time: { updated: Date.now() } }])
+      if (req.method === "GET" && pathname === "/group") {
+        if (directory === root) {
+          return sendJson(200, [
+            { id: "real_grp_2", name: "Polish", order: 2 },
+            { id: "real_grp_old", name: "Old", order: 0, timeArchived: 1 },
+            { id: "real_grp_1", name: "Layout", order: 1 },
+          ])
+        }
+        return sendJson(200, [])
+      }
+      if (req.method === "GET" && pathname === "/provider") return sendJson(200, { connected: [], all: [] })
+      if (req.method === "POST" && pathname === "/session") {
+        const id = `ctl_ses_${++seq}`
+        sessions.set(id, { id, directory, groupID: null, messages: [] })
+        return sendJson(200, { id, directory })
+      }
+      const patchMatch = req.method === "PATCH" && /^\/session\/([^/]+)$/.exec(pathname)
+      if (patchMatch) {
+        const sid = decodeURIComponent(patchMatch[1])
+        patches.push({ sid, groupID: body.groupID })
+        if (sessions.has(sid)) sessions.get(sid).groupID = body.groupID
+        return sendJson(200, { id: sid, groupID: body.groupID })
+      }
+      if (req.method === "GET" && pathname === "/session/status") return sendJson(200, {})
+      const msgMatch = req.method === "GET" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+      if (msgMatch) return sendJson(200, sessions.get(decodeURIComponent(msgMatch[1]))?.messages ?? [])
+      const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
+      if (promptMatch) {
+        const sid = decodeURIComponent(promptMatch[1])
+        sessions.get(sid)?.messages.push({
+          info: { id: `m_${++msgSeq}`, role: "assistant", time: { completed: Date.now() } },
+          parts: [{ id: `p_${msgSeq}`, type: "text", text: "Applied via control." }],
+        })
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      if (req.method === "GET" && pathname === "/permission") return sendJson(200, [])
+      sendJson(404, { error: "not found" })
+    })
+  })
+  await new Promise((resolve) => ocServer.listen(0, "127.0.0.1", resolve))
+  const ocPort = ocServer.address().port
+  const sigkillBin = path.join(tmp, "ctl-sigkill.sh")
+  fs.writeFileSync(sigkillBin, "#!/bin/sh\nkill -9 $$\n")
+  fs.chmodSync(sigkillBin, 0o755)
+  try {
+    runControl(root, {
+      service: {
+        agents: [{ id: "cloudcode", name: "CloudCode", command: sigkillBin, args: [] }],
+        openCodeUrl: `http://127.0.0.1:${ocPort}`,
+      },
+    })
+    const listed = (await app.get("/agent/agents")).body
+    const current = listed.projects?.cloudcode?.find((p) => p.id === "current")
+    assert.equal(current?.name, "Control Fixture")
+    assert.deepEqual(current?.groups?.map((g) => g.name), ["Layout", "Polish"])
+    assert.ok(!JSON.stringify(listed.projects).includes("real_grp_"), "no raw group IDs in GET /agent/agents")
+
+    // Bad format and unknown opaque group ID both return 400.
+    const badRaw = await app.post("/agent", { ...SEND, group: "real_grp_1" })
+    assert.equal(badRaw.status, 400)
+    assert.equal(badRaw.body.ok, false)
+    assert.equal(badRaw.body.message, "Dezzi does not know that section.")
+    const badUnknown = await app.post("/agent", { ...SEND, group: "grp_000000000000" })
+    assert.equal(badUnknown.status, 400)
+
+    const ok = await app.post("/agent", {
+      ...SEND,
+      group: current.groups[0].id,
+      items: [
+        { id: "n1", kind: "note", text: "Tighten hero spacing" },
+        { id: "e1", kind: "edit", text: "Header color" },
+      ],
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(ok.body.outcome, "started")
+    const view = await settled(app, ok.body.changeId)
+    assert.equal(view.state, "done")
+    assert.equal(view.run.errorCode, null)
+    assert.equal(view.run.projectName, "Control Fixture")
+    assert.equal(view.run.groupName, "Layout")
+    assert.match(view.run.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(view.run.sessionUrl, `http://localhost:${ocPort}/${Buffer.from(root, "utf8").toString("base64url")}/session/ctl_ses_1`)
+    assert.deepEqual(view.run.sentItems, [
+      { id: "n1", kind: "note", text: "Tighten hero spacing" },
+      { id: "e1", kind: "edit", text: "Header color" },
+    ])
+    assert.deepEqual(patches, [{ sid: "ctl_ses_1", groupID: "real_grp_1" }])
+  } finally {
+    await new Promise((resolve) => ocServer.close(resolve))
+  }
+})
+
 /**
  * An editor process holding a run, wired the way the launcher wires it: the
  * agent control is configured and its immediate shutdown is an exit hook.

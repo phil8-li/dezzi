@@ -390,6 +390,19 @@ await check("avatarCursor defaults to true, toggles cleanly, survives accent pic
     assert.equal(R.avatarCursorEnabled(), false)
     R.setAvatarCursor(true)
     assert.deepEqual(seenCursor, [false, true, false, true])
+
+    // deskTheme shares dezzi.appearance without clobbering accent or avatarCursor.
+    R.setDeskThemePref("dark", false)
+    assert.equal(R.currentDeskTheme(), "dark")
+    assert.equal(stored(), JSON.stringify({ accent: "teal", deskTheme: "dark" }))
+    R.setAccent("red")
+    assert.equal(R.currentDeskTheme(), "dark", "setAccent dropped deskTheme")
+    assert.equal(stored(), JSON.stringify({ accent: "red", deskTheme: "dark" }))
+    R.setAvatarCursor(false)
+    assert.equal(stored(), JSON.stringify({ accent: "red", avatarCursor: false, deskTheme: "dark" }))
+    R.setAvatarCursor(true)
+    assert.equal(stored(), JSON.stringify({ accent: "red", deskTheme: "dark" }))
+    assert.deepEqual(seenCursor, [false, true, false, true, false, true])
   } finally {
     offCursor()
     frameIn(null)

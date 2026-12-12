@@ -135,6 +135,7 @@ function originElement(event: Event): Element | null {
 }
 
 function editorBlocksCanvas(event: Event): boolean {
+  if (isHostAction()) return false
   if (!editorOwnsInput()) return false
   const blocked = getState().annotating ? notesBlocksPage() : selectionBlocksPage()
   if (!blocked) return false
@@ -240,6 +241,26 @@ export function setSelectionCanvasBlockGate(gate: () => boolean): void {
 
 export function setNotesCanvasBlockGate(gate: () => boolean): void {
   notesBlocksPage = gate
+}
+
+let hostActionDepth = 0
+
+/**
+ * Runs a deliberate host-control action (such as clicking a discovered design
+ * option button, radio or checkbox) past Inspect/Notes click blocking and the
+ * vendor's document capture guard, so design options work live in every mode.
+ */
+export function withHostAction<T>(fn: () => T): T {
+  hostActionDepth += 1
+  try {
+    return fn()
+  } finally {
+    hostActionDepth -= 1
+  }
+}
+
+export function isHostAction(): boolean {
+  return hostActionDepth > 0
 }
 
 /**

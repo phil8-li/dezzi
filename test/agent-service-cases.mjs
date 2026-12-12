@@ -140,7 +140,39 @@ await check("a run registers its change born taken (origin run), works, and the 
     assert.deepEqual(view.run.permissions, [])
     assert.equal(typeof view.run.startedAt, "number")
     assert.equal(typeof view.run.endedAt, "number")
-    assert.deepEqual(Object.keys(view.run).sort(), ["activity", "agentId", "agentName", "endedAt", "files", "id", "message", "permissions", "startedAt", "state", "undo", "undoReason", "where", "proof", "question", "sessionUrl"].sort())
+    assert.deepEqual(
+      Object.keys(view.run).sort(),
+      [
+        "activity",
+        "agentId",
+        "agentName",
+        "endedAt",
+        "errorCode",
+        "files",
+        "groupName",
+        "id",
+        "message",
+        "permissions",
+        "projectName",
+        "proof",
+        "question",
+        "recoveryCommand",
+        "sentItems",
+        "sessionKey",
+        "sessionUrl",
+        "startedAt",
+        "state",
+        "undo",
+        "undoReason",
+        "where",
+      ].sort()
+    )
+    assert.equal(view.run.errorCode, null)
+    assert.equal(view.run.recoveryCommand, null)
+    assert.match(view.run.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(view.run.projectName, path.basename(root))
+    assert.equal(view.run.groupName, null)
+    assert.deepEqual(view.run.sentItems, [])
     assert.equal(view.run.question, null, "D8: no Question: line, no question")
     assert.equal(view.run.sessionUrl, null, "no session link without a harness URL")
     // 1.1 and 2.11: read by Dezzi from git and the checkpoint, not from the agent's words.
@@ -1994,6 +2026,451 @@ await check("sidebar projects (named/icon) rank first, closest enclosing sidebar
     await svc.close()
     up = false
     await new Promise((resolve) => mockServer.close(resolve))
+  }
+})
+
+// ── Generic OpenCode-compatible HTTP + Unix peer-socket discovery, goal groups, recoveryCommand, and open-source hygiene ──
+
+function readJson(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8")
+      if (!raw.trim()) return resolve({})
+      try {
+        resolve(JSON.parse(raw))
+      } catch {
+        resolve({})
+      }
+    })
+  })
+}
+
+async function createOpenCodeTestServer({ socketPath = null, workspaces = [], wrapWorkspaces = false, projects = [], groupsByDir = {}, authFailSession = false } = {}) {
+  const sessions = new Map()
+  const patches = []
+  const promptCalls = []
+  const healthHits = []
+  let seq = 0
+  let msgSeq = 0
+
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url, "http://127.0.0.1")
+    const pathname = parsed.pathname
+    const directory = parsed.searchParams.get("directory") ?? ""
+    const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : null
+    const sendJson = (status, data) => {
+      res.writeHead(status, { "content-type": "application/json" })
+      res.end(data === undefined ? "" : JSON.stringify(data))
+    }
+
+    if (req.method === "GET" && pathname === "/global/health") {
+      healthHits.push(Date.now())
+      return sendJson(200, { healthy: true, version: "1.9.0" })
+    }
+    if (req.method === "GET" && pathname === "/global/preference/workspaces") {
+      return sendJson(200, wrapWorkspaces ? { key: "workspaces", data: { list: workspaces } } : { list: workspaces })
+    }
+    if (req.method === "GET" && pathname === "/project") {
+      return sendJson(200, projects)
+    }
+    if (req.method === "GET" && pathname === "/group") {
+      return sendJson(200, groupsByDir[directory] ?? [])
+    }
+    if (req.method === "GET" && pathname === "/provider") {
+      return sendJson(200, { connected: [], all: [] })
+    }
+    if (req.method === "POST" && pathname === "/session") {
+      if (authFailSession) return sendJson(401, { error: "unauthorized" })
+      const id = `srv_ses_${++seq}`
+      sessions.set(id, { id, directory, title: body?.title ?? null, groupID: null, status: "idle", messages: [] })
+      return sendJson(200, { id, directory })
+    }
+    const patchMatch = req.method === "PATCH" && /^\/session\/([^/]+)$/.exec(pathname)
+    if (patchMatch) {
+      const sid = decodeURIComponent(patchMatch[1])
+      const sess = sessions.get(sid)
+      if (!sess) return sendJson(404, { error: "not found" })
+      sess.groupID = body?.groupID ?? null
+      patches.push({ sessionId: sid, directory, body })
+      return sendJson(200, { id: sid, groupID: sess.groupID })
+    }
+    const getSessMatch = req.method === "GET" && /^\/session\/([^/]+)$/.exec(pathname)
+    if (getSessMatch) {
+      const sid = decodeURIComponent(getSessMatch[1])
+      const sess = sessions.get(sid)
+      return sess ? sendJson(200, { id: sess.id, directory: sess.directory }) : sendJson(404, { error: "not found" })
+    }
+    if (req.method === "GET" && pathname === "/session/status") {
+      const out = {}
+      for (const [sid, sess] of sessions) out[sid] = { type: sess.status }
+      return sendJson(200, out)
+    }
+    const msgMatch = req.method === "GET" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+    if (msgMatch) {
+      const sid = decodeURIComponent(msgMatch[1])
+      return sendJson(200, sessions.get(sid)?.messages ?? [])
+    }
+    const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
+    if (promptMatch) {
+      const sid = decodeURIComponent(promptMatch[1])
+      const sess = sessions.get(sid)
+      if (!sess) return sendJson(404, { error: "not found" })
+      promptCalls.push({ sessionId: sid, directory, body })
+      sess.messages.push({
+        info: { id: `m_${++msgSeq}`, role: "assistant", time: { completed: Date.now() } },
+        parts: [{ id: `p_${msgSeq}`, type: "text", text: `Done in ${sess.groupID ?? "ungrouped"} (#${promptCalls.length}).` }],
+      })
+      sess.status = "idle"
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (req.method === "GET" && pathname === "/permission") {
+      return sendJson(200, [])
+    }
+    sendJson(404, { error: "not found" })
+  })
+
+  if (socketPath) {
+    fs.mkdirSync(path.dirname(socketPath), { recursive: true })
+    fs.rmSync(socketPath, { force: true })
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(socketPath, resolve)
+    })
+  } else {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", resolve)
+    })
+  }
+
+  return {
+    server,
+    port: socketPath ? null : server.address().port,
+    baseUrl: socketPath ? null : `http://127.0.0.1:${server.address().port}`,
+    sessions,
+    patches,
+    promptCalls,
+    healthHits,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => {
+          if (socketPath) fs.rmSync(socketPath, { force: true })
+          resolve()
+        })
+      }),
+  }
+}
+
+await check("OpenCode HTTP discovery: exact left-rail workspace order, /project metadata join, sorted non-archived /group discovery with opaque grp_* IDs, and direct execution despite SIGKILL binary", async () => {
+  const fakeHome = path.join(tmp, "oc-http-home")
+  const projZ = path.join(fakeHome, "Projects", "zeta-workspace")
+  const appInsideZ = path.join(projZ, "web")
+  const projA = path.join(fakeHome, "Projects", "alpha-workspace")
+  const nonRail = path.join(fakeHome, "Projects", "extra-nonrail")
+  fs.mkdirSync(appInsideZ, { recursive: true })
+  fs.mkdirSync(projA, { recursive: true })
+  fs.mkdirSync(nonRail, { recursive: true })
+  git(projZ, "init", "-q", "-b", "main")
+  fs.writeFileSync(path.join(appInsideZ, "page.tsx"), "<h1>Z</h1>\n")
+  git(projZ, "add", "-A")
+  git(projZ, "commit", "-q", "-m", "init")
+
+  const sigkillBin = path.join(tmp, "oc-sigkill-http.sh")
+  fs.writeFileSync(sigkillBin, "#!/bin/sh\nkill -9 $$\n")
+  fs.chmodSync(sigkillBin, 0o755)
+
+  const now = Date.now()
+  const mock = await createOpenCodeTestServer({
+    // Exact rail order: Home first, then alpha, then zeta (deliberately different from /project order & updatedAt).
+    workspaces: [{ worktree: fakeHome }, { worktree: projA }, { worktree: projZ }],
+    projects: [
+      { id: "p_non", worktree: nonRail, name: "Extra Non-Rail", time: { updated: now } },
+      { id: "p_z", worktree: projZ, name: "Zeta Custom", icon: { color: "green" }, time: { updated: now - 10 } },
+      { id: "p_a", worktree: projA, name: "Alpha Custom", icon: { color: "blue" }, time: { updated: now - 900 } },
+    ],
+    groupsByDir: {
+      [projZ]: [
+        { id: "raw_grp_late", name: "Launch", order: 20 },
+        { id: "raw_grp_arch1", name: "Archived Camel", order: 1, timeArchived: now - 5 },
+        { id: "raw_grp_arch2", name: "Archived Snake", order: 2, time_archived: now - 4 },
+        { id: "raw_grp_first", name: "Harness", sort_order: 5 },
+      ],
+      [projA]: [{ id: "raw_grp_alpha", name: "Alpha Only", order: 1 }],
+    },
+  })
+
+  const { service: svc } = service({
+    agents: [{ id: "ochttp", name: "OC HTTP", command: sigkillBin, args: [] }],
+    openCodeUrl: mock.baseUrl,
+    env: { ...process.env, HOME: fakeHome },
+  })
+  try {
+    const map = await svc.projects(appInsideZ)
+    const list = map.ochttp
+    const serialized = JSON.stringify(list)
+    assert.ok(!serialized.includes("raw_grp_"), "raw server group IDs must never cross to the browser")
+    assert.ok(!serialized.includes(fakeHome), "raw paths must never cross to the browser")
+
+    // Exact left-rail order preserved: Home, Alpha Custom, Zeta Custom; non-rail after rail.
+    assert.deepEqual(list.slice(0, 3).map((p) => p.name), ["Home", "Alpha Custom", "Zeta Custom"])
+    const zeta = list[2]
+    assert.equal(zeta.isDefault, true, "enclosing left-rail workspace wins as default")
+    assert.deepEqual(zeta.groups.map((g) => g.name), ["Harness", "Launch"], "archived excluded and sorted by order/sort_order")
+    assert.ok(zeta.groups.every((g) => /^grp_[0-9a-f]{12}$/.test(g.id)))
+
+    const alpha = list[1]
+    assert.deepEqual(alpha.groups.map((g) => g.name), ["Alpha Only"])
+
+    // Cross-project group refusal (Alpha's group used with Zeta's project -> 400).
+    const crossRefused = await svc.start({
+      projectRoot: appInsideZ,
+      agentId: "ochttp",
+      project: zeta.id,
+      group: alpha.groups[0].id,
+      prompt: "cross",
+      brief: "cross",
+    })
+    assert.equal(crossRefused.ok, false)
+    assert.equal(crossRefused.status, 400)
+    assert.equal(crossRefused.message, "Dezzi does not know that section.")
+
+    // Raw/invalid group ID refusal -> 400.
+    const rawRefused = await svc.start({
+      projectRoot: appInsideZ,
+      agentId: "ochttp",
+      project: zeta.id,
+      group: "raw_grp_first",
+      prompt: "raw",
+      brief: "raw",
+    })
+    assert.equal(rawRefused.ok, false)
+    assert.equal(rawRefused.status, 400)
+
+    // Valid send against Zeta + Harness group with sentItems succeeds directly over HTTP despite SIGKILL CLI binary.
+    const started = await svc.start({
+      projectRoot: appInsideZ,
+      change: { prompt: "Update header", brief: "### 1. Update header", app: "web" },
+      agentId: "ochttp",
+      project: zeta.id,
+      group: zeta.groups[0].id,
+      session: "current",
+      prompt: "Update header",
+      brief: "### 1. Update header",
+      items: [
+        { id: "note-1", kind: "note", text: `Adjust ${fakeHome}/a.md` },
+        { id: "edit-1", kind: "edit", text: "Padding 16px" },
+      ],
+    })
+    assert.equal(started.ok, true, started.message)
+    const view = await settledChange(svc, started.changeId, appInsideZ)
+    assert.equal(view.state, "done")
+    assert.equal(view.summary, "Done in raw_grp_first (#1).")
+    assert.equal(view.run.projectName, "Zeta Custom")
+    assert.equal(view.run.groupName, "Harness")
+    assert.match(view.run.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(view.run.sessionUrl, `http://localhost:${mock.port}/${Buffer.from(projZ, "utf8").toString("base64url")}/session/srv_ses_1`)
+    assert.deepEqual(view.run.sentItems, [
+      { id: "note-1", kind: "note", text: "Adjust ~/a.md" },
+      { id: "edit-1", kind: "edit", text: "Padding 16px" },
+    ])
+    assert.deepEqual(mock.patches.map((p) => p.body.groupID), ["raw_grp_first"])
+
+    // Same chat reuses srv_ses_1 for same project + group; switching group opens srv_ses_2.
+    const same = await svc.start({
+      projectRoot: appInsideZ,
+      change: { prompt: "Second", brief: "Second" },
+      agentId: "ochttp",
+      project: zeta.id,
+      group: zeta.groups[0].id,
+      session: "current",
+      prompt: "Second",
+      brief: "Second",
+    })
+    const sameView = await settledChange(svc, same.changeId, appInsideZ)
+    assert.equal(sameView.run.sessionKey, view.run.sessionKey)
+    assert.equal(mock.sessions.size, 1)
+
+    const switched = await svc.start({
+      projectRoot: appInsideZ,
+      change: { prompt: "Third", brief: "Third" },
+      agentId: "ochttp",
+      project: zeta.id,
+      group: zeta.groups[1].id,
+      session: "current",
+      prompt: "Third",
+      brief: "Third",
+    })
+    const switchedView = await settledChange(svc, switched.changeId, appInsideZ)
+    assert.notEqual(switchedView.run.sessionKey, view.run.sessionKey)
+    assert.equal(switchedView.run.groupName, "Launch")
+    assert.equal(mock.sessions.size, 2)
+    assert.deepEqual(mock.patches.map((p) => p.body.groupID), ["raw_grp_first", "raw_grp_late"])
+  } finally {
+    await svc.close()
+    await mock.close()
+  }
+})
+
+await check("OpenCode Unix peer socket discovery (peer-<pid>.sock): health, workspaces, projects, groups, and direct execution despite exit 137 binary", async () => {
+  const fakeHome = path.join(tmp, "oc-u-home")
+  const projOne = path.join(fakeHome, "Projects", "sock-one")
+  const projTwo = path.join(fakeHome, "Projects", "sock-two")
+  fs.mkdirSync(projOne, { recursive: true })
+  fs.mkdirSync(projTwo, { recursive: true })
+  git(projOne, "init", "-q", "-b", "main")
+  fs.writeFileSync(path.join(projOne, "page.tsx"), "<h1>Sock</h1>\n")
+  git(projOne, "add", "-A")
+  git(projOne, "commit", "-q", "-m", "init")
+
+  // Keep socket path short (< 104 bytes on macOS) inside os.tmpdir().
+  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "dz-x-"))
+  const sockPath = path.join(stateHome, "oc", "run", `peer-${process.pid}.sock`)
+  const binDir = path.join(tmp, "oc-bin")
+  fs.mkdirSync(binDir, { recursive: true })
+  const blockedBin = path.join(binDir, "oc")
+  fs.writeFileSync(blockedBin, "#!/bin/sh\nexit 137\n")
+  fs.chmodSync(blockedBin, 0o755)
+
+  const mock = await createOpenCodeTestServer({
+    socketPath: sockPath,
+    wrapWorkspaces: true,
+    workspaces: [{ worktree: projTwo }, { worktree: projOne }],
+    projects: [
+      { id: "p1", worktree: projOne, name: "Socket One", time: { updated: Date.now() } },
+      { id: "p2", worktree: projTwo, name: "Socket Two", time: { updated: Date.now() - 100 } },
+    ],
+    groupsByDir: {
+      [projOne]: [
+        { id: "u_grp_b", name: "Beta", order: 2 },
+        { id: "u_grp_arch", name: "Old", order: 0, timeArchived: 12345 },
+        { id: "u_grp_a", name: "Alpha", order: 1 },
+      ],
+    },
+  })
+
+  const { service: svc } = service({
+    agents: [{ id: "oc", name: "OC Peer", command: blockedBin, args: [] }],
+    openCodeUrl: true,
+    env: { ...process.env, HOME: fakeHome, XDG_STATE_HOME: stateHome },
+  })
+  try {
+    const map = await svc.projects(projOne)
+    const list = map.oc
+    assert.ok(mock.healthHits.length >= 1, "GET /global/health was checked on the Unix peer socket")
+    assert.deepEqual(list.slice(0, 2).map((p) => p.name), ["Socket Two", "Socket One"])
+    const one = list.find((p) => p.id === "current")
+    assert.equal(one.isDefault, true)
+    assert.deepEqual(one.groups.map((g) => g.name), ["Alpha", "Beta"])
+
+    const started = await svc.start({
+      projectRoot: projOne,
+      change: { prompt: "Unix run", brief: "Unix run" },
+      agentId: "oc",
+      group: one.groups[0].id,
+      prompt: "Unix run",
+      brief: "Unix run",
+      items: [{ id: "i1", kind: "note", text: "Check socket" }],
+    })
+    assert.equal(started.ok, true, started.message)
+    const view = await settledChange(svc, started.changeId, projOne)
+    assert.equal(view.state, "done")
+    assert.equal(view.summary, "Done in u_grp_a (#1).")
+    assert.equal(view.run.projectName, "Socket One")
+    assert.equal(view.run.groupName, "Alpha")
+    assert.match(view.run.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.deepEqual(view.run.sentItems, [{ id: "i1", kind: "note", text: "Check socket" }])
+    assert.deepEqual(mock.patches.map((p) => p.body.groupID), ["u_grp_a"])
+  } finally {
+    await svc.close()
+    await mock.close()
+    fs.rmSync(stateHome, { recursive: true, force: true })
+  }
+})
+
+await check("runView exposes errorCode and bare recoveryCommand on needs-sign-in, blocked, and server-auth without ever leaking absolute paths", async () => {
+  const root = repo()
+
+  // 1. needs-sign-in on catalog agent -> bare command "cloudcode"
+  const authSvc = service({ mode: "auth" })
+  try {
+    const started = await send(authSvc.service, root)
+    const view = await settledChange(authSvc.service, started.changeId, root)
+    assert.equal(view.run.state, "needs-sign-in")
+    assert.equal(view.run.errorCode, "needs-sign-in")
+    assert.equal(view.run.recoveryCommand, "cloudcode")
+  } finally {
+    await authSvc.service.close()
+  }
+
+  // 2. blocked (SIGKILL) on catalog agent -> bare command "cloudcode"; on custom absolute-path agent -> null
+  const sigkillBin = path.join(tmp, "svc-sigkill.sh")
+  fs.writeFileSync(sigkillBin, "#!/bin/sh\nkill -9 $$\n")
+  fs.chmodSync(sigkillBin, 0o755)
+  const blockedSvc = service({
+    agents: [
+      { id: "cloudcode", name: "CloudCode", command: sigkillBin, args: [] },
+      { id: "custom-abs", name: "Custom Abs", command: sigkillBin, args: [] },
+    ],
+  })
+  try {
+    const a = await send(blockedSvc.service, root, { agentId: "cloudcode" })
+    const aView = await settledChange(blockedSvc.service, a.changeId, root)
+    assert.equal(aView.run.state, "failed")
+    assert.equal(aView.run.errorCode, "blocked")
+    assert.equal(aView.run.recoveryCommand, "cloudcode")
+
+    const b = await send(blockedSvc.service, root, { agentId: "custom-abs" })
+    const bView = await settledChange(blockedSvc.service, b.changeId, root)
+    assert.equal(bView.run.state, "failed")
+    assert.equal(bView.run.errorCode, "blocked")
+    assert.equal(bView.run.recoveryCommand, null, "absolute paths must never be returned as recoveryCommand")
+  } finally {
+    await blockedSvc.service.close()
+  }
+
+  // 3. 401 server-auth on OpenCode session creation -> errorCode "server-auth"
+  const authMock = await createOpenCodeTestServer({ authFailSession: true })
+  const serverAuthSvc = service({
+    agents: [{ id: "ocauth", name: "OC Auth", command: sigkillBin, args: [] }],
+    openCodeUrl: authMock.baseUrl,
+  })
+  try {
+    const started = await send(serverAuthSvc.service, root, { agentId: "ocauth" })
+    const view = await settledChange(serverAuthSvc.service, started.changeId, root)
+    assert.equal(view.run.state, "failed")
+    assert.equal(view.run.errorCode, "server-auth")
+    assert.equal(view.run.recoveryCommand, null)
+  } finally {
+    await serverAuthSvc.service.close()
+    await authMock.close()
+  }
+})
+
+await check("open-source hygiene: only generic /global/ endpoints and no personal paths in backend runtime/server modules", async () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url))
+  const files = [
+    "runtime/acp-client.mjs",
+    "runtime/agent-runs.mjs",
+    "runtime/agent-service.mjs",
+    "server/agent.mjs",
+    "server/agent-control.mjs",
+    "runtime/mcp-hub.mjs",
+  ]
+  const allowedGlobalPaths = new Set(["/global/health", "/global/preference/workspaces"])
+  const personalPathRe = /\/(?:Users|home)\/(?!you\b|someone\b|pat\b)[a-z0-9._-]+\//i
+  const globalPathRe = /\/global\/[a-z0-9/_-]+/gi
+  const externalUrlRe = /https?:\/\/(?!127\.0\.0\.1|localhost|\[::1\]|example\.com)/i
+  for (const rel of files) {
+    const source = fs.readFileSync(path.join(repoRoot, rel), "utf8")
+    assert.equal(personalPathRe.test(source), false, `${rel} contains a personal home path`)
+    assert.equal(externalUrlRe.test(source), false, `${rel} contains a non-loopback external URL`)
+    for (const match of source.matchAll(globalPathRe)) {
+      assert.equal(allowedGlobalPaths.has(match[0]), true, `${rel} references unexpected /global/ endpoint: ${match[0]}`)
+    }
   }
 })
 

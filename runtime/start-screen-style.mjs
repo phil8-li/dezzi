@@ -9,9 +9,9 @@
  * as the editor it launches, and it has to stay that way when the rung moves.
  */
 
-let tokens, themeDeclarations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations
+let tokens, themeDeclarations, themeProperties, themeRegistrations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations
 try {
-  ;({ tokens, themeDeclarations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations } =
+  ;({ tokens, themeDeclarations, themeProperties, themeRegistrations, accentDeclarations, ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclarations } =
     await import("../dist/tokens.mjs"))
 } catch (error) {
   if (error.code !== "ERR_MODULE_NOT_FOUND") throw error
@@ -30,11 +30,29 @@ export { ACCENT_COLORS, DEFAULT_ACCENT, isAccentId, accentHex, avatarToneDeclara
 
 const { color, radius, shadow, font, type, ease, duration, cornerShape } = tokens
 
+function paletteRegistrations() {
+  return typeof themeRegistrations === "function" ? `${themeRegistrations()}\n` : ""
+}
+
+function paletteTransition() {
+  if (typeof themeProperties !== "function") return ""
+  return `  transition: ${themeProperties()
+    .map((property) => `${property} ${duration.reveal} ${ease}`)
+    .join(", ")};\n`
+}
+
 function lightTheme() {
   if (typeof themeDeclarations !== "function") return ""
   return `
+:root[data-de-theme="dark"] {
+  color-scheme: dark;
+}
+:root[data-de-theme="light"] {
+  color-scheme: light;
+${themeDeclarations("light", "  ")}
+}
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-de-theme="dark"]) {
     color-scheme: light;
 ${themeDeclarations("light", "    ")}
   }
@@ -43,19 +61,25 @@ ${themeDeclarations("light", "    ")}
 
 function accentThemes() {
   const others = ACCENT_COLORS.filter(({ id }) => id !== DEFAULT_ACCENT)
-  const rule = (id, theme, indent) => `${indent}:root[data-de-accent="${id}"] {\n${accentDeclarations(id, theme, indent + "  ")}\n${indent}}`
+  const rule = (selector, id, theme, indent) => `${indent}${selector} {\n${accentDeclarations(id, theme, indent + "  ")}\n${indent}}`
   return `
-${others.map(({ id }) => rule(id, "dark", "")).join("\n")}
+${others.map(({ id }) => rule(`:root[data-de-accent="${id}"]`, id, "dark", "")).join("\n")}
+${others.map(({ id }) => rule(`:root[data-de-theme="light"][data-de-accent="${id}"]`, id, "light", "")).join("\n")}
 @media (prefers-color-scheme: light) {
-${others.map(({ id }) => rule(id, "light", "  ")).join("\n")}
+${others.map(({ id }) => rule(`:root[data-de-accent="${id}"]:not([data-de-theme="dark"])`, id, "light", "  ")).join("\n")}
+}
+:root[data-de-theme-switching] *,
+:root[data-de-theme-switching] *::before,
+:root[data-de-theme-switching] *::after {
+  transition-property: transform, opacity !important;
 }`
 }
 
 export function startScreenStyle() {
   return `
-:root {
+${paletteRegistrations()}:root {
   color-scheme: light dark;
-  --bg: ${color.bg};
+${paletteTransition()}  --bg: ${color.bg};
   --bg-sunken: ${color.bgSunken};
   --border: ${color.border};
   --hairline: ${color.hairline};
@@ -82,6 +106,8 @@ export function startScreenStyle() {
   --danger: ${color.danger};
   --danger-wash: ${color.dangerWash};
   --danger-text: ${color.dangerText};
+  --scrollbar-thumb: ${color.scrollbarThumb};
+  --scrollbar-thumb-hover: ${color.scrollbarThumbHover};
   --shadow-popover: ${shadow.popover};
   --shadow: ${shadow.float};
   --shadow-cast-soft: var(--de-shadow-cast-soft, rgba(0, 0, 0, 0.42));
@@ -128,11 +154,48 @@ export function startScreenStyle() {
 ${lightTheme()}
 ${accentThemes()}
 
+/* Blended auto-hiding scrollbars (DESIGN.md, Scrollbars): transparent track
+   across every surface; thumb invisible at rest, shown on hover or scroll. */
+*::-webkit-scrollbar,
+html::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track-piece,
+*::-webkit-scrollbar-corner,
+html::-webkit-scrollbar-track,
+html::-webkit-scrollbar-track-piece,
+html::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb,
+html::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--radius-inset);
+  corner-shape: round;
+}
+@media (hover: hover) and (pointer: fine) {
+  *:not(html):hover::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+}
+[data-scrolling]::-webkit-scrollbar-thumb,
+html[data-scrolling]::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+*::-webkit-scrollbar-thumb:hover,
+html::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 body {
   margin: 0;
   min-height: 100vh;
   display: flex;
-  align-items: center;
   justify-content: center;
   padding: 32px 16px;
   background: var(--bg-sunken);
@@ -149,6 +212,7 @@ body {
 .card-frame {
   width: min(100%, 480px);
   position: relative;
+  margin-block: auto;
 }
 html.de-smooth-fallback .card-frame {
   filter: drop-shadow(0 14px 36px var(--shadow-cast-soft));
@@ -191,13 +255,6 @@ html.de-smooth-fallback :is(button, a.primary, .app, #url, .path, .cmd-input, se
   outline: none;
 }
 
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .title {
   margin: 0;
   font-size: var(--size-title);
@@ -208,27 +265,6 @@ html.de-smooth-fallback :is(button, a.primary, .app, #url, .path, .cmd-input, se
 }
 .title:focus { outline: none; }
 
-/* Local AI harness awareness control at the header's trailing edge. */
-.harness-status {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px;
-  margin-inline-end: -8px;
-  font-size: var(--size-label);
-  font-weight: var(--weight-value);
-  line-height: var(--leading-row);
-  color: var(--text-dim);
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-inset);
-  transition: background-color var(--hover) var(--ease), color var(--hover) var(--ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .harness-status:hover { background: var(--bg-hover); color: var(--text); }
-}
 .harness-dot {
   width: 6px;
   height: 6px;
@@ -236,10 +272,6 @@ html.de-smooth-fallback :is(button, a.primary, .app, #url, .path, .cmd-input, se
   border-radius: 50%;
   border: 1.5px solid var(--lint-warning);
   background: transparent;
-}
-.harness-status[data-state="connected"] .harness-dot {
-  border-color: var(--success);
-  background: var(--success);
 }
 
 form { display: contents; }
@@ -281,8 +313,7 @@ form { display: contents; }
   color: var(--text-dim);
 }
 
-#apps-label, .or { display: none; }
-.has-apps #apps-label { display: block; }
+.or { display: none; }
 .has-apps .or { display: flex; }
 .or {
   margin: 0;
@@ -347,19 +378,32 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-halo);
 }
 
-/* Streamlined list view: borderless rows aligned flush to the modal's text axis via a 10px negative bleed. */
-.lists { display: flex; flex-direction: column; gap: 18px; --row-slot: 28px; }
+/* Streamlined unified app list: running apps first, then stopped recent apps in one container. */
 .apps {
+  --row-slot: 28px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin-inline: -10px;
-  max-height: 292px;
+  max-height: 274px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .apps:empty { display: none; }
 .app-item { position: relative; }
+.app-item[data-kind="running"] + .app-item[data-kind="recent"] {
+  margin-top: 4px;
+  padding-top: 5px;
+}
+.app-item[data-kind="running"] + .app-item[data-kind="recent"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: 10px;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
 
 .app {
   width: 100%;
@@ -397,6 +441,9 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   white-space: nowrap;
   font-weight: var(--weight-value);
 }
+.app-item[data-kind="recent"] .app-name { color: var(--text-muted); }
+.app-item[data-kind="recent"] .app:hover .app-name,
+.app-item[data-kind="recent"] .app[aria-checked="true"] .app-name { color: var(--text); }
 .app-name.renaming { visibility: hidden; }
 
 .app-rename {
@@ -415,13 +462,8 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
 }
 
 /* Status word: plain quiet text, never a bordered pill inside a row. */
-.app-open {
-  flex: none;
-  font-size: var(--size-label);
-  font-weight: var(--weight-body);
-  color: var(--accent-text);
-}
-.app-busy {
+.app-busy,
+.app-idle {
   flex: none;
   font-size: var(--size-label);
   font-weight: var(--weight-body);
@@ -452,7 +494,7 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
 .app-more {
   position: absolute;
   inset-inline-end: 4px;
-  top: 4px;
+  bottom: 4px;
   width: 28px;
   height: 28px;
   display: inline-flex;
@@ -475,9 +517,6 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
   .app-more:hover { color: var(--text); background: var(--bg-hover); }
 }
 .app-more[aria-expanded="true"] { color: var(--text); background: var(--bg-hover); }
-
-.app-idle { flex: none; font-size: var(--size-label); color: var(--text-dim); }
-.archived-item > .app-idle { color: inherit; }
 
 .text-button {
   align-self: flex-start;
@@ -522,49 +561,28 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
 .disclosure[aria-expanded="true"] .disclosure-caret { transform: rotate(45deg) translate(-1px, -1px); }
 .disclosure-count { font-weight: var(--weight-body); color: var(--text-dim); }
 
-.archived {
-  margin: 0 -10px;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 292px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.archived-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--control-height);
-  padding-inline: 10px 4px;
-  color: var(--text-dim);
-  border-radius: var(--radius-row);
-  transition: background-color var(--hover) var(--ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .archived-item:hover { background: var(--bg-hover); }
-}
-.archived-item > .app-name { font-weight: var(--weight-body); }
-
-.row-restore, .row-action {
+.row-action {
   flex: none;
-  min-width: 60px;
+  min-width: 88px;
   height: 28px;
   padding: 0 10px;
   font-size: var(--size-label);
   font-weight: var(--weight-value);
-  color: var(--text);
+  color: var(--text-dim);
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-inset);
-  transition: background-color var(--hover) var(--ease);
+  transition: background-color var(--hover) var(--ease), color var(--hover) var(--ease);
+}
+.row-action[data-action="connect"] {
+  color: var(--text);
+  background: var(--field);
 }
 @media (hover: hover) and (pointer: fine) {
-  .row-restore:hover, .row-action:not([aria-disabled="true"]):hover { background: var(--bg-hover); }
+  .row-action:not([aria-disabled="true"]):hover { color: var(--text); background: var(--bg-hover); }
+  .row-action[data-action="connect"]:not([aria-disabled="true"]):hover { background: var(--field-hover); }
 }
-.row-restore:active, .row-action:not([aria-disabled="true"]):active { transform: scale(0.98); }
+.row-action:not([aria-disabled="true"]):active { transform: scale(0.98); }
 
 /* Agents section: same streamlined list rows as apps. */
 .agents-body { display: flex; flex-direction: column; gap: 8px; }
@@ -591,12 +609,12 @@ button:focus-visible, a.primary:focus-visible, .app:focus-visible {
 }
 .agent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-value); }
 .agent-state { flex: none; font-size: var(--size-label); color: var(--text-dim); }
-.agent-item > .row-action { min-width: 80px; }
+.agent-state[data-state="connected"] { color: var(--success); }
+.agent-state:empty { display: none; }
 .row-action[aria-disabled="true"] { color: var(--text-disabled); cursor: default; }
 .agents-notes { display: flex; flex-direction: column; gap: 6px; }
 .agent-note code { display: inline-block; max-width: 100%; font-family: var(--mono); font-size: var(--size-label); overflow-wrap: anywhere; }
 
-.label-qualifier { font-weight: var(--weight-body); color: var(--text-dim); }
 .sr-only {
   position: absolute;
   width: 1px;

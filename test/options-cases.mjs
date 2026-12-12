@@ -686,6 +686,449 @@ async function inventoryCases() {
     assert.equal(hit[0].controlCount, 1)
   })
 
+  /*
+   * Legacy rename guard: hosts written before the Dezzi rename still publish
+   * stores on `window.__DESIGNLAYER_CONTROLS__`. Keep listing, writing and
+   * subscribing to them alongside `window.__DEZZI_CONTROLS__`.
+   */
+  check("with no config, legacy window.__DESIGNLAYER_CONTROLS__ stores are still listed and written", () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    const page = stubStore(
+      {
+        "App builder options.scenario": {
+          type: "SELECT",
+          label: "CUJs",
+          value: "freestyle",
+          settings: { keys: ["Build mode", "Plan mode"], values: ["freestyle", "plan-first"] },
+        },
+        "App builder options.previewTop": {
+          type: "NUMBER",
+          label: "Preview top",
+          value: 160,
+          min: 40,
+          max: 360,
+          step: 4,
+        },
+      },
+      ["App builder options.scenario", "App builder options.previewTop"]
+    )
+    const app = stubStore(
+      {
+        "Whole app.theme": {
+          type: "SELECT",
+          label: "Theme",
+          value: "system",
+          settings: { keys: ["System", "Light", "Dark"], values: ["system", "light", "dark"] },
+        },
+      },
+      ["Whole app.theme"]
+    )
+    app.scope = "app"
+    dom.window.__DESIGNLAYER_CONTROLS__ = [app, page]
+    try {
+      const result = inventory.readInventory()
+      assert.equal(result.available, true, "legacy __DESIGNLAYER_CONTROLS__ stores were ignored")
+      assert.deepEqual(
+        result.sections.map((section) => section.name),
+        ["App builder options", "Whole app"]
+      )
+      assert.equal(result.controlCount, 3)
+      assert.equal(inventory.setControlValue("App builder options.scenario", "plan-first"), true)
+      assert.deepEqual(page.writes, [["App builder options.scenario", "plan-first"]])
+      assert.equal(inventory.setControlValue("Whole app.theme", "dark"), true)
+      assert.deepEqual(app.writes, [["Whole app.theme", "dark"]])
+    } finally {
+      delete dom.window.__DESIGNLAYER_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
+    }
+  })
+
+  check("when both __DEZZI_CONTROLS__ and legacy __DESIGNLAYER_CONTROLS__ exist, both list and Dezzi wins on collision", () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    const newer = stubStore(
+      { "Shared.mode": { type: "BOOLEAN", label: "New mode", value: true } },
+      ["Shared.mode"]
+    )
+    const legacy = stubStore(
+      {
+        "Shared.mode": { type: "BOOLEAN", label: "Old mode", value: false },
+        "Legacy only.flag": { type: "BOOLEAN", label: "Legacy flag", value: true },
+      },
+      ["Shared.mode", "Legacy only.flag"]
+    )
+    dom.window.__DEZZI_CONTROLS__ = [newer]
+    dom.window.__DESIGNLAYER_CONTROLS__ = [newer, legacy]
+    try {
+      const result = inventory.readInventory()
+      assert.equal(result.available, true)
+      assert.deepEqual(
+        result.sections.map((section) => section.name),
+        ["Shared", "Legacy only"]
+      )
+      assert.equal(result.sections[0].controls[0].label, "New mode")
+      assert.equal(inventory.setControlValue("Legacy only.flag", false), true)
+      assert.deepEqual(legacy.writes, [["Legacy only.flag", false]])
+    } finally {
+      delete dom.window.__DEZZI_CONTROLS__
+      delete dom.window.__DESIGNLAYER_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
+    }
+  })
+
+  await checkAsync("a legacy __DESIGNLAYER_CONTROLS__ store arriving late and an unsubscribed store mutating both notify", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete dom.window.__STORE
+    let calls = 0
+    const unsubscribe = inventory.subscribeToLeva(() => {
+      calls += 1
+    })
+    try {
+      const state = { "Page.flag": { type: "BOOLEAN", label: "Flag", value: false } }
+      dom.window.__DESIGNLAYER_CONTROLS__ = {
+        getData: () => ({ ...state }),
+        getVisiblePaths: () => Object.keys(state),
+        setValueAtPath: (p, v) => {
+          state[p] = { ...state[p], value: v }
+        },
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1150))
+      assert.ok(calls >= 1, "late legacy __DESIGNLAYER_CONTROLS__ store did not notify")
+      const afterAttach = calls
+      // Same store object mutates without useStore.subscribe (e.g. lazy page mount).
+      state["Page.extra"] = { type: "BOOLEAN", label: "Extra", value: true }
+      await new Promise((resolve) => setTimeout(resolve, 1150))
+      assert.ok(calls > afterAttach, "in-place mutation on an unsubscribed store did not notify")
+    } finally {
+      unsubscribe()
+      delete dom.window.__DESIGNLAYER_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
+      dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
+    }
+  })
+
+  /*
+   * Non-React / pure HTML prototype discovery: floating prototype panels
+   * (collapsed or open), tweak forms, and standalone appearance/theme switches.
+   */
+  await checkAsync("DOM discovery captures an HTML prototype control panel with folders, choices, sliders, colors, switches and inert state", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete dom.window.__STORE
+    const panel = dom.window.document.createElement("aside")
+    panel.className = "leva"
+    panel.setAttribute("data-leva", "")
+    panel.setAttribute("data-ctrl-panel", "")
+    panel.setAttribute("data-collapsed", "1")
+    panel.setAttribute("aria-label", "Prototype controls")
+    panel.innerHTML = `
+      <section class="leva-folder" data-folder="design">
+        <button type="button" data-folder-btn="design"><span>Design</span></button>
+        <div class="leva-row">
+          <span class="leva-lbl" id="lbl-theme">Theme</span>
+          <div role="group" aria-labelledby="lbl-theme">
+            <button type="button" data-value="light" aria-pressed="true">Light</button>
+            <button type="button" data-value="dark" aria-pressed="false">Dark</button>
+          </div>
+        </div>
+        <div class="leva-row">
+          <span class="leva-lbl" id="lbl-hero">Hero</span>
+          <div role="group" aria-labelledby="lbl-hero">
+            <button type="button" aria-pressed="true">Classic</button>
+            <button type="button" aria-pressed="false">Grid</button>
+            <button type="button" aria-pressed="false">Prism</button>
+          </div>
+        </div>
+      </section>
+      <section class="leva-folder" data-folder="sections">
+        <button type="button" data-folder-btn="sections"><span>Sections</span></button>
+        <div class="leva-row">
+          <label class="leva-lbl" for="lv-pad">Padding</label>
+          <div class="leva-ctrl">
+            <input id="lv-pad" type="range" min="24" max="240" step="1" value="160">
+            <input type="number" min="24" max="240" step="1" value="160" aria-label="Section padding pixels">
+          </div>
+        </div>
+        <div class="leva-row" inert>
+          <label class="leva-lbl" for="lv-altbg">Alt bg</label>
+          <div class="leva-ctrl">
+            <input id="lv-altbg" type="color" value="#f5f5f5">
+            <input type="text" maxlength="7" value="#f5f5f5" aria-label="Alt bg hex">
+          </div>
+        </div>
+      </section>
+      <section class="leva-folder" data-folder="misc">
+        <button type="button" data-folder-btn="misc"><span>Misc</span></button>
+        <div class="leva-row">
+          <label for="lv-grid">Show grid</label>
+          <input id="lv-grid" type="checkbox" checked>
+        </div>
+        <div class="leva-row">
+          <label for="lv-density">Density</label>
+          <select id="lv-density">
+            <option value="compact">Compact</option>
+            <option value="comfortable" selected>Comfortable</option>
+          </select>
+        </div>
+      </section>
+      <div class="leva-foot">
+        <button type="button">Save</button>
+        <button type="button">Reset</button>
+      </div>
+    `
+    // Wire real DOM handlers to prove Dezzi's writes drive the HTML app live.
+    const events = []
+    panel.querySelectorAll('[role="group"] button').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btn.parentElement.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)))
+        events.push(["group", btn.textContent.trim()])
+      })
+    })
+    const padRange = panel.querySelector("#lv-pad")
+    padRange.addEventListener("input", () => events.push(["pad", Number(padRange.value)]))
+    const colorInput = panel.querySelector("#lv-altbg")
+    colorInput.addEventListener("input", () => events.push(["color", colorInput.value]))
+    const gridCheck = panel.querySelector("#lv-grid")
+    gridCheck.addEventListener("change", () => events.push(["grid", gridCheck.checked]))
+    const densitySelect = panel.querySelector("#lv-density")
+    densitySelect.addEventListener("change", () => events.push(["density", densitySelect.value]))
+
+    dom.window.document.body.append(panel)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    try {
+      const result = inventory.readInventory()
+      assert.equal(result.available, true, "HTML prototype panel was not discovered")
+      assert.deepEqual(
+        result.sections.map((section) => section.name),
+        ["Design", "Sections", "Misc"]
+      )
+      // Companion number & hex text inputs and footer Save/Reset buttons must NOT appear as extra rows.
+      const byPath = Object.fromEntries(
+        result.sections.flatMap((section) => section.controls.map((control) => [control.path, control]))
+      )
+      assert.deepEqual(
+        Object.keys(byPath),
+        ["Design.Theme", "Design.Hero", "Sections.Padding", "Sections.Alt bg", "Misc.Show grid", "Misc.Density"]
+      )
+      assert.deepEqual(byPath["Design.Theme"].variants, ["Light", "Dark"])
+      assert.equal(byPath["Design.Theme"].value, "Light")
+      assert.deepEqual(byPath["Sections.Padding"].bounds, { min: 24, max: 240, step: 1 })
+      assert.equal(byPath["Sections.Padding"].value, 160)
+      assert.equal(byPath["Sections.Alt bg"].type, "COLOR")
+      assert.equal(byPath["Sections.Alt bg"].value, "#f5f5f5")
+      assert.equal(byPath["Sections.Alt bg"].disabled, true, "inert row should be marked disabled")
+      assert.equal(byPath["Misc.Show grid"].type, "BOOLEAN")
+      assert.equal(byPath["Misc.Show grid"].value, true)
+      assert.deepEqual(byPath["Misc.Density"].variants, ["Compact", "Comfortable"])
+      assert.equal(byPath["Misc.Density"].value, "comfortable")
+
+      // Writes drive the real HTML DOM controls.
+      assert.equal(inventory.setControlValue("Design.Theme", "Dark"), true)
+      assert.equal(inventory.setControlValue("Sections.Padding", 96), true)
+      assert.equal(inventory.setControlValue("Sections.Alt bg", "1a2b3c"), true)
+      assert.equal(inventory.setControlValue("Misc.Show grid", false), true)
+      assert.equal(inventory.setControlValue("Misc.Density", "compact"), true)
+      assert.deepEqual(events, [
+        ["group", "Dark"],
+        ["pad", 96],
+        ["color", "#1a2b3c"],
+        ["grid", false],
+        ["density", "compact"],
+      ])
+    } finally {
+      panel.remove()
+      globalThis.__DEZZI_CONFIG__ = config
+      dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  })
+
+  await checkAsync("DOM discovery captures data-tweak forms (ranges + radiogroup) and standalone appearance controls without false positives", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete dom.window.__STORE
+    const host = dom.window.document.createElement("div")
+    host.innerHTML = `
+      <form class="tweak" data-tweak aria-labelledby="tweak-title">
+        <p id="tweak-title">Try it on this page</p>
+        <label><span class="tweak-label">Size <output aria-hidden="true">880</output></span>
+          <input type="range" name="size" aria-label="Size" min="480" max="960" step="10" value="880">
+        </label>
+        <div>
+          <span id="mood-lbl">Mood</span>
+          <div role="radiogroup" aria-labelledby="mood-lbl">
+            <label><input type="radio" name="mood" value="idle" aria-label="Idle" checked></label>
+            <label><input type="radio" name="mood" value="happy" aria-label="Happy"></label>
+          </div>
+        </div>
+      </form>
+      <div role="group" aria-label="Preview appearance">
+        <button type="button" aria-pressed="true">App</button>
+        <button type="button" aria-pressed="false">Light</button>
+        <button type="button" aria-pressed="false">Dark</button>
+      </div>
+      <button type="button" data-theme-toggle aria-label="Switch to dark theme"></button>
+      <!-- Noise that MUST be ignored -->
+      <div role="search"><input type="search" aria-label="Search"><select data-library-filter><option value="">All</option><option value="ui">UI</option></select></div>
+      <div role="tablist" aria-label="Languages"><button role="tab" aria-selected="true">Python</button><button role="tab" aria-selected="false">Go</button></div>
+      <main><input type="checkbox" aria-label="Document task item"><button type="button">Submit form</button></main>
+      <aside data-dezzi aria-label="Prototype controls"><input type="checkbox" aria-label="Dezzi internal"></aside>
+    `
+    dom.window.document.body.append(host)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    try {
+      const result = inventory.readInventory()
+      assert.equal(result.available, true)
+      const pairs = result.sections.flatMap((section) => section.controls.map((control) => [section.name, control.label, control.type]))
+      assert.deepEqual(pairs, [
+        ["Try it on this page", "Size", "NUMBER"],
+        ["Try it on this page", "Mood", "SELECT"],
+        ["Page options", "Preview appearance", "SELECT"],
+      ])
+      // Writing Mood radio checks the radio and dispatches change.
+      let picked = null
+      host.querySelector('input[value="happy"]').addEventListener("change", () => { picked = "happy" })
+      assert.equal(inventory.setControlValue("Try it on this page.Mood", "happy"), true)
+      assert.equal(picked, "happy")
+      assert.equal(host.querySelector('input[value="happy"]').checked, true)
+    } finally {
+      host.remove()
+      globalThis.__DEZZI_CONFIG__ = config
+      dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  })
+
+  await checkAsync("DOM-discovered option writes bypass Inspect/Notes click blocking via withHostAction", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete dom.window.__STORE
+    // Bundle inventory + focus in one module graph so they share `hostActionDepth` the way dist/dezzi.js does.
+    const { build } = await import("esbuild")
+    const combined = await build({
+      stdin: {
+        contents: `
+          export * as inv from "./src/options/inventory.ts"
+          export * as focus from "./src/core/focus.ts"
+        `,
+        resolveDir: PACKAGE_DIR,
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      write: false,
+      logLevel: "silent",
+    })
+    const { inv, focus } = await import(
+      `data:text/javascript;base64,${Buffer.from(combined.outputFiles[0].text).toString("base64")}`
+    )
+
+    const group = dom.window.document.createElement("div")
+    group.setAttribute("role", "group")
+    group.setAttribute("aria-label", "Preview appearance")
+    group.innerHTML = `
+      <button type="button" aria-pressed="true">Light</button>
+      <button type="button" aria-pressed="false">Dark</button>
+    `
+    let hostClicks = 0
+    const darkBtn = group.querySelectorAll("button")[1]
+    darkBtn.addEventListener("click", () => {
+      hostClicks += 1
+      darkBtn.setAttribute("aria-pressed", "true")
+    })
+    // Simulate canvas/notes capture-phase click interceptor gated on the real shared `focus.isHostAction()`.
+    const blocker = (event) => {
+      if (focus.isHostAction()) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    dom.window.addEventListener("click", blocker, true)
+    dom.window.document.body.append(group)
+    try {
+      // Raw host click is blocked while Inspect/Notes intercepts canvas clicks.
+      darkBtn.click()
+      assert.equal(hostClicks, 0, "baseline capture blocker must stop unguarded host clicks")
+      // Writing through Design options passes straight through withHostAction.
+      assert.equal(inv.readInventory().available, true)
+      assert.equal(inv.setControlValue("Page options.Preview appearance", "Dark"), true)
+      assert.equal(hostClicks, 1, "Design options click was swallowed by Inspect/Notes click blocker")
+      assert.equal(darkBtn.getAttribute("aria-pressed"), "true")
+      // Confirm every production click blocker honors isHostAction().
+      for (const rel of ["src/core/focus.ts", "src/shell/shell.ts", "src/canvas/index.ts", "src/annotations/canvas.ts"]) {
+        const text = await fs.readFile(path.join(PACKAGE_DIR, rel), "utf8")
+        assert.match(text, /isHostAction\(\)/, `${rel} must honor isHostAction() for Design options clicks`)
+      }
+      // Static rename guard: inventory.ts must keep reading both Dezzi and legacy DesignLayer globals.
+      const invSrc = await fs.readFile(path.join(PACKAGE_DIR, "src/options/inventory.ts"), "utf8")
+      assert.match(invSrc, /const DEFAULT_CONTROLS_GLOBAL = "__DEZZI_CONTROLS__"/)
+      assert.match(invSrc, /const LEGACY_CONTROLS_GLOBAL = "__DESIGNLAYER_CONTROLS__"/)
+      assert.match(invSrc, /addAll\(win\[LEGACY_CONTROLS_GLOBAL\]\)/)
+    } finally {
+      dom.window.removeEventListener("click", blocker, true)
+      group.remove()
+      globalThis.__DEZZI_CONFIG__ = config
+      dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
+    }
+  })
+
+  await checkAsync("HMR replacement on legacy __DESIGNLAYER_CONTROLS__ routes writes to the new store and late-mounting DOM panels notify", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete dom.window.__STORE
+    const oldStore = stubStore({ "Page.flag": { type: "BOOLEAN", label: "Flag", value: false } }, ["Page.flag"])
+    const newStore = stubStore({ "Page.flag": { type: "BOOLEAN", label: "Flag", value: true } }, ["Page.flag"])
+    dom.window.__DESIGNLAYER_CONTROLS__ = [oldStore]
+    let calls = 0
+    const unsubscribe = inventory.subscribeToLeva(() => {
+      calls += 1
+    })
+    let latePanel = null
+    try {
+      assert.equal(inventory.readInventory().available, true)
+      // Simulate HMR swapping the store in place on the legacy global.
+      dom.window.__DESIGNLAYER_CONTROLS__ = [newStore]
+      assert.equal(inventory.setControlValue("Page.flag", false), true)
+      assert.deepEqual(oldStore.writes, [], "write went to stale pre-HMR store")
+      assert.deepEqual(newStore.writes, [["Page.flag", false]], "write missed post-HMR store")
+
+      // Clear published store, mount an HTML prototype panel late (like deferred boot-rest.js), and confirm notification.
+      delete dom.window.__DESIGNLAYER_CONTROLS__
+      await new Promise((resolve) => setTimeout(resolve, 1150))
+      const beforeLate = calls
+      latePanel = dom.window.document.createElement("aside")
+      latePanel.setAttribute("data-leva", "")
+      latePanel.setAttribute("data-ctrl-panel", "")
+      latePanel.innerHTML = `
+        <section data-folder="design">
+          <button data-folder-btn="design"><span>Design</span></button>
+          <div role="group" aria-label="Theme">
+            <button type="button" aria-pressed="true">Light</button>
+            <button type="button" aria-pressed="false">Dark</button>
+          </div>
+        </section>
+        <div class="leva-foot">
+          <button type="button" data-leva-save>Save</button>
+          <button type="button" data-leva-reset disabled>Reset</button>
+        </div>
+      `
+      dom.window.document.body.append(latePanel)
+      await new Promise((resolve) => setTimeout(resolve, 1150))
+      assert.ok(calls > beforeLate, "late-mounting HTML prototype panel did not notify subscribeToLeva")
+      const after = inventory.readInventory()
+      assert.equal(after.available, true)
+      assert.deepEqual(after.actions.map((a) => a.kind), ["save", "reset"])
+    } finally {
+      unsubscribe()
+      latePanel?.remove()
+      delete dom.window.__DESIGNLAYER_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
+      dom.window.__STORE = stubStore(SAMPLE, SAMPLE_VISIBLE)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  })
+
   return inventory
 }
 
@@ -1591,6 +2034,43 @@ async function controlsPaneCases(surface) {
     const density = row("density")
     assert.equal(density.querySelectorAll(".de-opt-chip").length, 0)
     assert.equal(density.querySelector("select")?.value, "2")
+    assert.ok(density.querySelector(".de-opt-line > .de-select-shell"), "long choice lists render inline beside their label")
+  })
+
+  check("long or 4+ choice labels use an inline select instead of wrapping into a wall of chips", () => {
+    const store = stubStore(
+      {
+        "App.cuj": {
+          type: "SELECT",
+          label: "CUJs",
+          value: "build",
+          settings: {
+            keys: ["Build mode", "Plan mode (post MVP)", "Collaboration: Person B", "Commenting"],
+            values: ["build", "plan", "collab", "comment"],
+          },
+        },
+        "App.theme": {
+          type: "SELECT",
+          label: "Theme",
+          value: "light",
+          settings: { keys: ["System", "Light", "Dark"], values: ["system", "light", "dark"] },
+        },
+      },
+      ["App.cuj", "App.theme"]
+    )
+    window.__STORE = store
+    try {
+      tab.update()
+      openAll()
+      const cuj = row("CUJs")
+      assert.equal(cuj.querySelectorAll(".de-opt-chip").length, 0, "4+ long choices rendered as chips")
+      assert.ok(cuj.querySelector(".de-opt-line > .de-select-shell select"), "4+ long choices did not render as an inline select")
+      const theme = row("Theme")
+      assert.equal(theme.querySelectorAll(".de-opt-chip").length, 3, "3 short choices should stay a segmented rail")
+      assert.equal(theme.querySelector("select"), null)
+    } finally {
+      window.__STORE = stubStore(MANY, MANY_VISIBLE)
+    }
   })
 
   check("a hex color is a well that opens the color popover, and its text writes through", () => {
@@ -1748,7 +2228,209 @@ async function controlsPaneCases(surface) {
       const sections = Array.from(tab.node.querySelectorAll(".de-opt-body > details.de-opt-folder"))
       assert.equal(sections.length, 5)
       assert.ok(sections.every((section) => !section.open), "thirty options opened as one wall")
+      assert.equal(tab.node.querySelector(".de-opt-foot").hidden, true, "footer showed with no host actions")
     } finally {
+      window.__STORE = stubStore(MANY, MANY_VISIBLE)
+    }
+  })
+
+  await checkAsync("host panel Save, Copy, Reset and folder Replay work from Design options and persist across reload", async () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete window.__STORE
+
+    const DEFAULTS = { theme: "light", pad: 160 }
+    const savedStorage = new Map()
+    const log = []
+
+    const mountProtoPanel = () => {
+      const saved = savedStorage.has("proto:saved") ? { ...DEFAULTS, ...savedStorage.get("proto:saved") } : { ...DEFAULTS }
+      let hasSaved = savedStorage.has("proto:saved")
+      const state = { ...saved }
+      const panel = window.document.createElement("aside")
+      panel.setAttribute("data-leva", "")
+      panel.setAttribute("data-ctrl-panel", "")
+      panel.setAttribute("data-collapsed", "1")
+      panel.setAttribute("aria-label", "Prototype controls")
+      panel.innerHTML = `
+        <section data-folder="design">
+          <button type="button" data-folder-btn="design"><span>Design</span></button>
+          <div class="leva-row">
+            <span class="leva-lbl" id="p-theme">Theme</span>
+            <div role="group" aria-labelledby="p-theme">
+              <button type="button" data-theme="light" aria-pressed="${state.theme === "light"}">Light</button>
+              <button type="button" data-theme="dark" aria-pressed="${state.theme === "dark"}">Dark</button>
+            </div>
+          </div>
+        </section>
+        <section data-folder="sections">
+          <button type="button" data-folder-btn="sections"><span>Sections</span></button>
+          <div class="leva-row">
+            <label for="p-pad">Padding</label>
+            <input id="p-pad" type="range" min="24" max="240" step="1" value="${state.pad}">
+          </div>
+        </section>
+        <section data-folder="reveal">
+          <button type="button" data-folder-btn="reveal"><span>Reveal</span></button>
+          <button type="button" data-leva-replay>Replay</button>
+          <div role="group" aria-label="Reveal mode">
+            <button type="button" aria-pressed="true">Blur</button>
+            <button type="button" aria-pressed="false">Skeleton</button>
+          </div>
+        </section>
+        <div class="leva-foot">
+          <button type="button" data-leva-save>Save</button>
+          <button type="button" data-leva-copy aria-label="Copy a link with the current values">Copy</button>
+          <button type="button" data-leva-reset>Reset</button>
+        </div>
+      `
+      const saveBtn = panel.querySelector("[data-leva-save]")
+      const copyBtn = panel.querySelector("[data-leva-copy]")
+      const resetBtn = panel.querySelector("[data-leva-reset]")
+      const padIn = panel.querySelector("#p-pad")
+      const sync = () => {
+        const dirty = state.theme !== saved.theme || state.pad !== saved.pad
+        const atDefault = state.theme === DEFAULTS.theme && state.pad === DEFAULTS.pad && !hasSaved
+        panel.dataset.dirty = dirty ? "1" : "0"
+        resetBtn.disabled = atDefault
+        saveBtn.textContent = dirty ? "Save" : hasSaved ? "Saved" : "Save"
+        panel.querySelectorAll("[data-theme]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.theme === state.theme)))
+        padIn.value = String(state.pad)
+      }
+      panel.querySelectorAll("[data-theme]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.theme = btn.dataset.theme; sync() })
+      })
+      padIn.addEventListener("input", () => { state.pad = Number(padIn.value); sync() })
+      saveBtn.addEventListener("click", () => {
+        Object.assign(saved, state)
+        hasSaved = true
+        savedStorage.set("proto:saved", { ...saved })
+        log.push(["save", { ...saved }])
+        sync()
+      })
+      copyBtn.addEventListener("click", () => {
+        copyBtn.textContent = "Copied"
+        log.push(["copy", { ...state }])
+      })
+      resetBtn.addEventListener("click", () => {
+        Object.assign(state, DEFAULTS)
+        Object.assign(saved, DEFAULTS)
+        hasSaved = false
+        savedStorage.delete("proto:saved")
+        log.push(["reset"])
+        sync()
+      })
+      panel.querySelector("[data-leva-replay]").addEventListener("click", () => log.push(["replay"]))
+      sync()
+      window.document.body.append(panel)
+      return { panel, state }
+    }
+
+    let mounted = mountProtoPanel()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    try {
+      tab.update()
+      const foot = tab.node.querySelector(".de-opt-foot")
+      assert.equal(foot.hidden, false, "host panel actions did not render in footer")
+      const footBtns = () => Array.from(foot.querySelectorAll("button"))
+      assert.deepEqual(footBtns().map((b) => b.textContent.trim()), ["Reset", "Copy", "Save"], "footer order should put Reset first and Save last")
+      assert.equal(footBtns()[0].getAttribute("aria-disabled"), "true", "Reset should be aria-disabled at default")
+      assert.equal(footBtns()[2].dataset.dirty, "false", "Save should start clean")
+
+      // Folder Replay action runs without folding Reveal.
+      const revealFolder = Array.from(tab.node.querySelectorAll("details.de-opt-folder")).find(
+        (d) => d.querySelector(".de-opt-folder-name")?.textContent === "Reveal"
+      )
+      revealFolder.open = true
+      const replayBtn = revealFolder.querySelector(".de-opt-folder-act")
+      assert.equal(replayBtn?.textContent, "Replay")
+      press(replayBtn)
+      assert.deepEqual(log.at(-1), ["replay"])
+      assert.equal(revealFolder.open, true, "clicking folder action collapsed the folder")
+
+      // Change Theme -> Dark and Padding -> 96 in Dezzi's Design options pane.
+      const darkChip = Array.from(row("Theme").querySelectorAll(".de-opt-chip")).find((b) => b.textContent.trim() === "Dark")
+      press(darkChip)
+      const padSlider = row("Padding").querySelector('input[type="range"]')
+      padSlider.value = "96"
+      padSlider.dispatchEvent(new window.Event("input", { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      tab.update()
+      assert.equal(footBtns()[0].getAttribute("aria-disabled"), "false", "Reset did not enable after editing")
+      assert.equal(footBtns()[2].dataset.dirty, "true", "Save did not mark dirty after editing")
+
+      // Click Save in Dezzi's footer -> saves directly into the prototype!
+      press(footBtns()[2])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      tab.update()
+      assert.deepEqual(log.at(-1), ["save", { theme: "dark", pad: 96 }])
+      assert.equal(footBtns()[2].textContent, "Saved")
+      assert.equal(footBtns()[2].dataset.dirty, "false")
+
+      // Click Copy in Dezzi's footer.
+      press(footBtns()[1])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      tab.update()
+      assert.deepEqual(log.at(-1), ["copy", { theme: "dark", pad: 96 }])
+      assert.equal(footBtns()[1].textContent, "Copied")
+
+      // Simulate page reload: remove panel, mount a fresh one reading prototype's saved storage.
+      mounted.panel.remove()
+      mounted = mountProtoPanel()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      tab.update()
+      assert.equal(mounted.state.theme, "dark", "saved theme did not survive prototype reload")
+      assert.equal(mounted.state.pad, 96, "saved padding did not survive prototype reload")
+      assert.equal(row("Padding").querySelector(".de-opt-input--number").value, "96")
+
+      // Click Reset in Dezzi's footer -> clears saved storage and restores defaults.
+      press(footBtns()[0])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      tab.update()
+      assert.deepEqual(log.at(-1), ["reset"])
+      assert.equal(savedStorage.has("proto:saved"), false)
+      assert.equal(row("Padding").querySelector(".de-opt-input--number").value, "160")
+      assert.equal(footBtns()[0].getAttribute("aria-disabled"), "true")
+    } finally {
+      mounted.panel.remove()
+      globalThis.__DEZZI_CONFIG__ = config
+      window.__STORE = stubStore(MANY, MANY_VISIBLE)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  })
+
+  check("a published store Save as default button with onClick and optional store save/reset hooks work from Design options", () => {
+    const config = globalThis.__DEZZI_CONFIG__
+    globalThis.__DEZZI_CONFIG__ = {}
+    delete window.__STORE
+    const fired = []
+    const store = stubStore(
+      {
+        "Card.blur": { type: "NUMBER", label: "Blur", value: 12, min: 0, max: 40, step: 1 },
+        "Card.save": { type: "BUTTON", label: "Save as default", settings: { onClick: () => fired.push("folder-save") } },
+      },
+      ["Card.blur", "Card.save"]
+    )
+    store.save = () => fired.push("store-save")
+    store.reset = () => fired.push("store-reset")
+    window.__DEZZI_CONTROLS__ = store
+    try {
+      tab.update()
+      const cardFolder = tab.node.querySelector("details.de-opt-folder")
+      const saveFolderBtn = cardFolder.querySelector(".de-opt-folder-act")
+      assert.equal(saveFolderBtn?.textContent, "Save default")
+      press(saveFolderBtn)
+      assert.deepEqual(fired, ["folder-save"])
+      const foot = tab.node.querySelector(".de-opt-foot")
+      assert.equal(foot.hidden, false)
+      const btns = Array.from(foot.querySelectorAll("button"))
+      assert.deepEqual(btns.map((b) => b.textContent.trim()), ["Reset", "Save"])
+      press(btns[1])
+      press(btns[0])
+      assert.deepEqual(fired, ["folder-save", "store-save", "store-reset"])
+    } finally {
+      delete window.__DEZZI_CONTROLS__
+      globalThis.__DEZZI_CONFIG__ = config
       window.__STORE = stubStore(MANY, MANY_VISIBLE)
     }
   })

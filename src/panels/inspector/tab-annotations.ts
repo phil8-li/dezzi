@@ -43,11 +43,24 @@ import {
   updateSettings,
 } from "../../annotations/store"
 import { onEditsChange, removeEdit } from "../../annotations/journal"
-import { NOT_FOUND_SENTENCE, NOT_FOUND_WORDS, noteMissing, notFoundReason, onChangeStates, rowFinished, rowView, runLive, startChangeStates } from "../../annotations/change-state"
+import {
+  NOT_FOUND_SENTENCE,
+  NOT_FOUND_WORDS,
+  changeIdsForSession,
+  noteMissing,
+  notFoundReason,
+  onChangeStates,
+  rowFinished,
+  rowView,
+  runLive,
+  startChangeStates,
+} from "../../annotations/change-state"
 import { startLanding } from "../../annotations/landing"
 import { OPTIONS_EVENT } from "../../annotations/options"
 import { clearNotesStep, deleteNote, undoNoteStep } from "../../annotations/actions"
 import {
+  agentGroup,
+  agentGroupKey,
   agentOptionValue,
   agentPolicy,
   agentProject,
@@ -56,6 +69,7 @@ import {
   copyHandover,
   hasUnsent,
   optionChoicesFor,
+  retryLastSend,
   unsentCount,
   needsAgent,
   onSendChange,
@@ -75,6 +89,7 @@ import {
   agentConnected,
   agentConnection,
   agentOptions,
+  agentProjectGroups,
   agentProjects,
   agentsListed,
   availableAgents,
@@ -702,6 +717,46 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   }
 
   /*
+   * WHICH PROJECT SECTION OR GOAL NEW CHATS LAND IN.
+   *
+   * Shown directly under Project when the active workspace project exposes
+   * sections or goals. Stored per app, agent and project.
+   */
+  const groupSelect = selectField({
+    id: "annotations.agent-group",
+    label: "Section",
+    value: "",
+    options: [{ value: "", label: "None" }],
+    onCommit: (value: string) => {
+      const agentId = targetAgent(sendTarget())
+      const projectId = agentId ? agentProject(agentId) : null
+      if (!agentId || !projectId) return
+      const current = annotationSettings().agentGroups
+      const key = agentGroupKey(agentId, projectId)
+      if (value) {
+        updateSettings({ agentGroups: { ...current, [key]: value } })
+      } else {
+        const next = { ...current }
+        delete next[key]
+        updateSettings({ agentGroups: next })
+      }
+    },
+  })
+  const groupControl = groupSelect.querySelector("select") as HTMLSelectElement
+
+  let groupsDrawn = ""
+  function paintGroups(agentId: string | null, projectId: string | null): void {
+    const list = agentId && projectId ? agentProjectGroups(agentId, projectId) : []
+    const key = list.map((item) => `${item.id}=${item.name}`).join("|")
+    if (key === groupsDrawn) return
+    groupsDrawn = key
+    groupControl.replaceChildren(
+      el("option", { value: "" }, ["None"]),
+      ...list.map((item) => el("option", { value: item.id, title: item.name }, [item.name]))
+    )
+  }
+
+  /*
    * STEP 2: HOW EACH SEND INITIATES (Same chat vs New chat).
    *
    * Separate from which agent is connected, so switching between Same chat and
@@ -892,6 +947,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   projectControl.setAttribute("aria-description", PROJECT_HINT)
   const projectRow = el("div", { class: "de-ann-setting de-ann-project" }, [hintedLabel("Project", PROJECT_HINT), projectSelect])
   projectRow.hidden = true
+  const GROUP_HINT = "Place new chats in a project section or goal."
+  groupControl.setAttribute("aria-description", GROUP_HINT)
+  const groupRow = el("div", { class: "de-ann-setting de-ann-section" }, [hintedLabel("Section", GROUP_HINT), groupSelect])
+  groupRow.hidden = true
 
   /*
    * HARNESS SETTINGS (Model, Effort, and every other ACP configOption).
@@ -1028,6 +1087,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
    * the start screen.
    */
   const connectingAgents = new Set<string>()
+  const connectErrors = new Map<string, string>()
   const connectStatus = el("span", { class: "de-ann-setting-label" }, [
     el("span", { class: "de-ann-setting-name" }, ["Not connected"]),
   ])
@@ -1047,15 +1107,19 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   )
   const connectRow = el("div", { class: "de-ann-setting de-agent-connect" }, [connectStatus, connectButton])
   connectRow.hidden = true
+  const connectError = el("div", { class: "de-mcp-error", role: "alert", hidden: true })
 
   async function connectSelectedAgent(agentId: string): Promise<void> {
+    connectErrors.delete(agentId)
     connectingAgents.add(agentId)
     syncSettings()
     const result = await setAgentConnected(editor.apiBase, agentId, true)
     connectingAgents.delete(agentId)
     if (result.ok) {
+      connectErrors.delete(agentId)
       editor.toast(`Connected to ${result.agent.name}.`)
     } else {
+      connectErrors.set(agentId, result.message)
       editor.toast(result.message, "error")
     }
     paintPrimary()
@@ -1252,6 +1316,37 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     paintConnectionStatus()
   }
 
+  const mcpErrorText = el("div", {})
+  const mcpRetryButton = el(
+    "button",
+    {
+      class: "de-run-fix de-run-fix--primary",
+      type: "button",
+      "aria-label": "Retry checking MCP server",
+      onclick: () => {
+        mcpCheckedAt = 0
+        void refreshMcp()
+      },
+    },
+    ["Retry"]
+  )
+  const mcpCopyBriefButton = el(
+    "button",
+    {
+      class: "de-run-fix",
+      type: "button",
+      "aria-label": "Copy brief to clipboard",
+      onclick: () => {
+        copyBriefFallback()
+      },
+    },
+    ["Copy brief"]
+  )
+  const mcpError = el("div", { class: "de-mcp-error", role: "alert", hidden: true }, [
+    mcpErrorText,
+    el("div", { class: "de-mcp-error-actions" }, [mcpRetryButton, mcpCopyBriefButton]),
+  ])
+
   /**
    * ONE unified connection indicator for the Agent section header, matching
    * `sendReachable()` so the section header, the Send button and the composer
@@ -1295,6 +1390,11 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     mcpState.dataset.deState = state
     mcpState.setAttribute("aria-label", `Agent: ${sentence}`)
     mcpState.title = state === "checking" ? "Checking…" : sentence
+    const mcpDown = target === "mcp" && lastMcpView.kind === "off"
+    mcpError.hidden = !mcpDown
+    if (mcpDown && lastMcpView.kind === "off") {
+      mcpErrorText.textContent = lastMcpView.reason
+    }
   }
 
   /*
@@ -1537,12 +1637,15 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     // A field-and-action pair: Copy sits beside the address at its height, and
     // wraps under it only when the panel cannot fit the whole address.
     el("div", { class: "de-mcp-row" }, [mcpAddress, mcpCopy]),
+    mcpError,
     stay.row,
   ])
   const mcpBody = el("div", { class: "de-mcp" }, [
     el("div", { class: "de-ann-setting de-ann-send-to" }, [hintedLabel("Connect to", SEND_TO_HINT), targetSelect]),
     connectRow,
+    connectError,
     projectRow,
+    groupRow,
     harnessOptionsBox,
     mcpDetails,
     el("div", { class: "de-ann-setting de-ann-send-mode" }, [hintedLabel("Each send", SEND_MODE_HINT), modeSelect]),
@@ -1623,20 +1726,34 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     const agentId = targetAgent(target)
     const needsConnect = Boolean(agentId && agentsListed() && !agentConnected(agentId))
     connectRow.hidden = !needsConnect
+    const failedMessage = needsConnect && agentId ? (connectErrors.get(agentId) ?? null) : null
+    connectError.hidden = !failedMessage
+    if (failedMessage) connectError.textContent = failedMessage
     if (needsConnect) {
       const checking = Boolean(agentId && connectingAgents.has(agentId))
-      connectStatusName.textContent = checking ? "Checking…" : "Not connected"
-      connectButton.textContent = "Connect"
+      connectRow.setAttribute("aria-busy", String(checking))
+      connectStatusName.textContent = checking ? "Checking…" : failedMessage ? "Connection failed" : "Not connected"
+      connectButton.textContent = failedMessage && !checking ? "Retry" : "Connect"
       if (checking) connectButton.setAttribute("aria-disabled", "true")
       else connectButton.removeAttribute("aria-disabled")
+    } else {
+      connectRow.setAttribute("aria-busy", "false")
     }
     mcpDetails.hidden = target !== "mcp"
     const projects = agentId ? agentProjects(agentId) : []
     paintProjects(agentId)
     projectRow.hidden = !agentId || projects.length <= 1
+    const activeProjectId = agentId ? agentProject(agentId) : null
     if (!projectRow.hidden && agentId) {
-      const picked = agentProject(agentId) ?? "current"
+      const picked = activeProjectId ?? "current"
       if (projectControl.value !== picked) projectControl.value = picked
+    }
+    const groups = agentId && activeProjectId ? agentProjectGroups(agentId, activeProjectId) : []
+    paintGroups(agentId, activeProjectId)
+    groupRow.hidden = !agentId || groups.length === 0
+    if (!groupRow.hidden && agentId && activeProjectId) {
+      const pickedGroup = agentGroup(agentId, activeProjectId) ?? ""
+      if (groupControl.value !== pickedGroup) groupControl.value = pickedGroup
     }
     if (agentId && agentsListed() && agentConnected(agentId) && agentOptions(agentId).length === 0) {
       void loadAgentOptions(editor.apiBase, agentId)
@@ -1701,10 +1818,68 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     "actions.appearance"
   )
 
+  function openAgentSettings(): void {
+    const headerToggle = mcpSection.querySelector<HTMLButtonElement>(".de-section-toggle")
+    if (headerToggle && headerToggle.getAttribute("aria-expanded") === "false") {
+      headerToggle.click()
+    }
+    mcpSection.scrollIntoView?.({ block: "nearest" })
+    targetControl.focus()
+  }
+
+  function copyBriefFallback(): void {
+    const items = outboxItems()
+    if (items.length > 0) {
+      copyHandover(editor.toast)
+      return
+    }
+    const active = cardRun()
+    if (active?.run.sentItems.length) {
+      const text = active.run.sentItems.map((item, idx) => `${idx + 1}. ${item.text}`).join("\n")
+      void copyText(text).then((copied) => {
+        if (copied) editor.toast(`Copied ${plural(active.run.sentItems.length, "item")}`)
+        else editor.toast(COPY_REFUSED, "error")
+      })
+      return
+    }
+    copyHandover(editor.toast)
+  }
+
+  async function retryFromCard(): Promise<void> {
+    await refreshAgents(editor.apiBase)
+    if (sendTarget() === "mcp") {
+      mcpCheckedAt = 0
+      await refreshMcp()
+    }
+    paintPrimary()
+    syncSettings()
+    if (!sendReachable()) {
+      openAgentSettings()
+      editor.toast("No agent is connected. Connect an agent below, then press Retry.", "error")
+      return
+    }
+    const retried = await retryLastSend({
+      apiBase: editor.apiBase,
+      toast: (message, kind) => editor.toast(message, kind),
+    })
+    if (!retried && sendState().kind !== "sending") {
+      await finish()
+    }
+  }
+
+  function itemChangeId(item: OutboxItem): string | null {
+    const record = item.type === "note" ? item.note : item.edit
+    return record.sentAt && record.sentIn ? record.sentIn : null
+  }
+
+  function renderItemRow(item: OutboxItem, index: number): HTMLElement {
+    return item.type === "note" ? noteRow(item.note, index) : editRow(item.edit, index)
+  }
+
   /*
-   * THE RUN CARD, for the agent Dezzi started: under the list, above
-   * the action row (`run-card.ts`). It stays when the list empties (Clear on
-   * copy or send), because then it is the only place the run is told.
+   * THE RUN SESSION SECTION, for the agent Dezzi started: groups sent notes
+   * and edits in one streamlined section (`run-card.ts`) with inline error
+   * recovery and stays when the list empties (Clear on copy or send).
    */
   const card = runCard({
     apiBase: editor.apiBase,
@@ -1714,6 +1889,57 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
       return state.inspectorOpen && !state.chromeHidden && state.inspectorTab === "annotations"
     },
     showTab: () => editor.setState({ inspectorOpen: true, inspectorTab: "annotations" }),
+    onRetry: () => {
+      void retryFromCard()
+    },
+    onReconnect: async (agentId: string) => {
+      if (!agentId) return
+      await connectSelectedAgent(agentId)
+    },
+    onSwitchAgent: () => {
+      const current = sendTarget()
+      const currentAgent = targetAgent(current)
+      const ready = availableAgents().filter((entry) => entry.state === "connected")
+      const nextReady = ready.find((entry) => entry.id !== currentAgent)
+      if (nextReady) {
+        updateSettings({ sendTarget: `agent:${nextReady.id}` })
+        editor.toast(`Switched to ${nextReady.name}.`)
+        return
+      }
+      if (current !== "mcp" && mcpAgentSeen()) {
+        updateSettings({ sendTarget: "mcp" })
+        mcpCheckedAt = 0
+        refreshMcpSoon()
+        editor.toast("Switched to MCP.")
+        return
+      }
+      if (current !== "mcp") {
+        updateSettings({ sendTarget: "mcp" })
+        mcpCheckedAt = 0
+        refreshMcpSoon()
+      }
+      openAgentSettings()
+    },
+    onAllowAllAndRetry: () => {
+      updateSettings({ agentPolicy: "all" })
+      void retryFromCard()
+    },
+    onCopyBrief: () => {
+      copyBriefFallback()
+    },
+    onOpenAgentSettings: () => {
+      openAgentSettings()
+    },
+    renderSentRows: (changeIds) => {
+      const all = outboxItems()
+      const nums = outboxNumbers(all)
+      return all
+        .filter((item) => {
+          const cid = itemChangeId(item)
+          return Boolean(cid && changeIds.has(cid))
+        })
+        .map((item, idx) => renderItemRow(item, nums.get(item.type === "note" ? item.note.id : item.edit.id) ?? idx + 1))
+    },
   })
 
   const node = el("div", { class: "de-ann" }, [
@@ -2132,20 +2358,29 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     /*
      * ONE RUN OF NUMBERS, in the order things happened. The number is the
      * item's position in `outboxItems()`, so the row, the pin on the canvas and
-     * the brief all call it the same thing.
+     * the brief all call it the same thing. Items carried into the active chat
+     * session render inside the Chat Session section (no duplicates); remaining
+     * drafts or items from outside that session stay in Notes and edits.
      */
     const numbers = outboxNumbers(items)
+    const active = cardRun()
+    const groupedIds = active ? changeIdsForSession(active.run, active.changeId) : null
+    const draftItems = groupedIds
+      ? items.filter((item) => {
+          const cid = itemChangeId(item)
+          return !cid || !groupedIds.has(cid)
+        })
+      : items
     list.append(
-      ...items.map((item, index) =>
-        item.type === "note"
-          ? noteRow(item.note, numbers.get(item.note.id) ?? index + 1)
-          : editRow(item.edit, numbers.get(item.edit.id) ?? index + 1)
+      ...draftItems.map((item, index) =>
+        renderItemRow(item, numbers.get(item.type === "note" ? item.note.id : item.edit.id) ?? index + 1)
       )
     )
 
     /*
-     * WHAT IS ON SCREEN. The section and the buttons appear when the outbox
-     * holds anything; otherwise the tab's own empty state takes the column.
+     * WHAT IS ON SCREEN. Notes and edits appears only for ungrouped items,
+     * the Chat Session holds its grouped sent items, and the empty state
+     * appears only when neither drafts nor an active session exist.
      *
      * A block with nothing to say LEAVES THE DOCUMENT rather than hiding, and
      * is detached rather than rebuilt, so the detail menu and the buttons keep
@@ -2156,9 +2391,9 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     const running = card.update()
     place(ctas, shown, mcpSection)
     place(card.node, running, inColumn(ctas) ? ctas : mcpSection)
-    place(outboxSection, shown, inColumn(card.node) ? card.node : inColumn(ctas) ? ctas : mcpSection)
-    place(empty, !shown, node.firstChild)
-    paintEmptyFace(!shown)
+    place(outboxSection, draftItems.length > 0, inColumn(card.node) ? card.node : inColumn(ctas) ? ctas : mcpSection)
+    place(empty, !shown && !running, node.firstChild)
+    paintEmptyFace(!shown && !running)
     // Last: the release measures the rebuilt column.
     hold.release()
   }

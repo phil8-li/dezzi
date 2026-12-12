@@ -867,6 +867,17 @@ function dezziView(boot) {
       .catch(function () {})
   }
 
+  var scrollTimers = typeof WeakMap === "function" ? new WeakMap() : null
+  doc.addEventListener("scroll", function (event) {
+    var target = event.target === doc ? root : event.target
+    if (!target || typeof target.setAttribute !== "function") return
+    target.setAttribute("data-scrolling", "")
+    if (scrollTimers) {
+      clearTimeout(scrollTimers.get(target))
+      scrollTimers.set(target, setTimeout(function () { target.removeAttribute("data-scrolling") }, 700))
+    }
+  }, { capture: true, passive: true })
+
   connect()
 }
 
@@ -905,9 +916,22 @@ function viewStyle({ color, font, type, radius, cornerShape, ease, duration }) {
   --ground: var(--color-background-primary, ${color.bg});
   --ink: var(--color-text-primary, ${color.text});
   --ink-dim: var(--color-text-secondary, ${color.textDim});
+  --scrollbar-thumb: ${color.scrollbarThumb};
+  --scrollbar-thumb-hover: ${color.scrollbarThumbHover};
   --face: var(--font-sans, ${font.ui});
 }
-:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="light"] {
+  color-scheme: light;
+  --scrollbar-thumb: color-mix(in srgb, #0c1014 26%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, #0c1014 45%, transparent);
+}
+*::-webkit-scrollbar, html::-webkit-scrollbar { width: 12px; height: 12px; background: transparent; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-track-piece, *::-webkit-scrollbar-corner,
+html::-webkit-scrollbar-track, html::-webkit-scrollbar-track-piece, html::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb, html::-webkit-scrollbar-thumb { background-color: transparent; border: 3px solid transparent; background-clip: padding-box; border-radius: ${radius.sm}; corner-shape: round; }
+@media (hover: hover) and (pointer: fine) { *:not(html):hover::-webkit-scrollbar-thumb { background-color: var(--scrollbar-thumb); } }
+[data-scrolling]::-webkit-scrollbar-thumb, html[data-scrolling]::-webkit-scrollbar-thumb { background-color: var(--scrollbar-thumb); }
+*::-webkit-scrollbar-thumb:hover, html::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {

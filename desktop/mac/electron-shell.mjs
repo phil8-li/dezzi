@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url"
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
 import { writeFileAtomic } from "../../runtime/state-dir.mjs"
 import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
-import { readAccent } from "../../runtime/appearance.mjs"
+import { readAccent, readDeskTheme } from "../../runtime/appearance.mjs"
 import { DESK_LIGHT, offlinePage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -257,7 +257,19 @@ export function startShell(electron, options = {}) {
     return entry && !open.includes(id) ? clampToDisplays(entry) : {}
   }
 
-  const ground = () => (nativeTheme?.shouldUseDarkColors === false ? DESK_LIGHT.ground : DARK_GROUND)
+  const storedTheme = () => {
+    try {
+      return readDeskTheme()
+    } catch {
+      return null
+    }
+  }
+  const ground = () => {
+    const theme = storedTheme()
+    if (theme === "light") return DESK_LIGHT.ground
+    if (theme === "dark") return DARK_GROUND
+    return nativeTheme?.shouldUseDarkColors === false ? DESK_LIGHT.ground : DARK_GROUND
+  }
   const titleBar = () => ({
     titleBarStyle: "hidden",
     titleBarOverlay: { height: STRIP_HEIGHT },
@@ -265,9 +277,10 @@ export function startShell(electron, options = {}) {
     backgroundColor: ground(),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   })
-  // In the stored accent, as the desk serves it: the page shows when the desk
-  // does not answer, so it reads the store itself.
-  const offlineUrl = () => `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage({ repoRoot: REPO_ROOT, accent: readAccent() }))}`
+  // In the stored accent and theme, as the desk serves it: the page shows when
+  // the desk does not answer, so it reads the store itself.
+  const offlineUrl = () =>
+    `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage({ repoRoot: REPO_ROOT, accent: readAccent(), theme: storedTheme() }))}`
 
   let lastUsed = null
 

@@ -17,7 +17,7 @@
  */
 
 import { after, CHROME_ATTR, clamp, el, isCanvasElement, isChrome, listen, releaseChromeFocus, unref } from "../core/dom"
-import { installChromeFocusShield, setChromeDragShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
+import { installChromeFocusShield, isHostAction, setChromeDragShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
 import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
@@ -738,6 +738,7 @@ export function installAnnotations(context: EditorContext): () => void {
    * what keeps a selection alive long enough for the gesture to read it.
    */
   const swallow = (event: Event): void => {
+    if (isHostAction()) return
     // The click that ends a stroke lands on whatever the pointer let go over,
     // a link included, so it is never the app's, also with blocking off.
     if (swallowClick && event.type === "click" && !isChrome(event.target)) {

@@ -91,7 +91,7 @@ const bundled = await build({
       export { annotationsCss } from "./src/core/css/annotations"
       export { addAnnotation, annotations, annotationSettings, resetAnnotationsForTest, updateSettings } from "./src/annotations/store"
       export { buildAnnotationBrief, outboxItems } from "./src/annotations/output"
-      export { briefItems, handOver, hasUnsent, resetSendForTest, sendMode, sendReachable, sendTarget } from "./src/annotations/handover"
+      export { agentGroup, agentGroupKey, briefItems, handOver, hasUnsent, resetSendForTest, retryLastSend, sendMode, sendReachable, sendTarget } from "./src/annotations/handover"
       export { edits, recordEdit, resetJournalForTest, editElement } from "./src/annotations/journal"
       export { resetComponentUsageForTest } from "./src/core/component-usage"
       export { elementKey } from "./src/core/store"
@@ -160,6 +160,19 @@ async function reset({ agents = [CLOUDCODE, JETSKI], projects = {}, options = un
   clipboard.length = 0
   changes = {}
   agentsRoute = () => ({ status: 200, body: { agents, projects, ...(options !== undefined ? { options } : {}) } })
+  connectRoute = (body) => ({
+    status: 200,
+    body: {
+      ok: true,
+      agent: {
+        id: body?.id ?? "jetski",
+        name: body?.id === "cloudcode" ? "CloudCode" : "JetSki",
+        state: "connected",
+        version: null,
+        needs: null,
+      },
+    },
+  })
   mcpStatus = { url: "http://127.0.0.1:5747/mcp", listening: true, agents: 0, waiting: 0 }
   agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-run", runId: "run_1", outcome: "started" }
   stopReply = { ok: true }
@@ -1398,8 +1411,9 @@ await check("the run card shows an Open chat link whenever sessionUrl is safe, a
   await reset()
   await withRun("working", { activity: "Searching the project", sessionUrl: null })
   const row = () => card().querySelector(".de-run-session")
-  const link = () => card().querySelector(".de-run-session-link")
+  const link = () => card().querySelector("a.de-run-session-link")
   assert.equal(row().hidden, true, "hidden when sessionUrl is null")
+  assert.equal(link().getAttribute("href"), null, "no href when sessionUrl is absent")
 
   changes["chg-run"] = change("chg-run", "working", {
     run: run("working", { activity: "Searching the project", sessionUrl: "http://localhost:4096/L3JlcG8/session/ses_1" }),
@@ -1407,27 +1421,37 @@ await check("the run card shows an Open chat link whenever sessionUrl is safe, a
   await wait(40)
   tab.update()
   assert.equal(row().hidden, false)
+  assert.equal(link().tagName, "A")
   assert.equal(link().getAttribute("href"), "http://localhost:4096/L3JlcG8/session/ses_1")
   assert.equal(link().getAttribute("target"), "_blank")
   assert.equal(link().getAttribute("rel"), "noopener noreferrer")
   assert.equal(link().getAttribute("aria-label"), "Open chat in CloudCode")
+  assert.equal(link().title, "Open this chat session in CloudCode")
+  assert.ok(link().querySelector("svg"), "Open chat link carries its external-link icon")
   assert.match(link().textContent, /Open chat/)
 
-  // Link stays visible when the run finishes or asks a question.
-  changes["chg-run"] = change("chg-run", "done", {
-    run: run("done", { files: ["src/a.tsx"], sessionUrl: "codex://threads/thr_1", agentId: "codex", agentName: "Codex" }),
-  })
-  await wait(40)
-  tab.update()
-  assert.equal(row().hidden, false)
-  assert.equal(link().getAttribute("href"), "codex://threads/thr_1")
-  assert.equal(link().getAttribute("aria-label"), "Open chat in Codex")
+  // Link stays prominent when the run asks a question, finishes, fails, or stops.
+  for (const [state, changeState, extra] of [
+    ["done", "working", { question: "Keep the border?", sessionUrl: "http://localhost:4096/s/4" }],
+    ["done", "done", { files: ["src/a.tsx"], sessionUrl: "codex://threads/thr_1", agentId: "codex", agentName: "Codex" }],
+    ["failed", "rejected", { message: "Timed out.", errorCode: "timeout", sessionUrl: "http://localhost:4096/s/2" }],
+    ["stopped", "rejected", { message: "Stopped.", sessionUrl: "http://localhost:4096/s/3" }],
+  ]) {
+    await reset()
+    await withRun(state, extra, changeState)
+    assert.equal(row().hidden, false, `link hidden in ${state}`)
+    assert.equal(link().getAttribute("href"), extra.sessionUrl)
+    assert.equal(link().getAttribute("target"), "_blank")
+    assert.equal(link().getAttribute("rel"), "noopener noreferrer")
+    assert.equal(link().getAttribute("aria-label"), `Open chat in ${extra.agentName ?? "CloudCode"}`)
+  }
 
   // Unsafe URLs are stripped by cleanRun and hide the link.
   for (const unsafe of ["javascript:alert(1)", "file:///etc/passwd", "http://evil.example.com/s/1"]) {
     await reset()
     await withRun("working", { sessionUrl: unsafe })
     assert.equal(row().hidden, true, `unsafe url ${unsafe} should be hidden`)
+    assert.equal(link().getAttribute("href"), null)
   }
 })
 
@@ -1659,6 +1683,741 @@ await check("on-demand ?options= probe merges both newly discovered harness opti
   assert.equal(projectRow.hidden, false, "projects returned by ?options= probe reveal the Project picker")
   assert.equal(projectSelect.value, "proj_aaaaaaaaaaaa", "enclosing sidebar default is selected")
   assert.equal(tab.node.querySelector('.de-ann-harness-option[data-de-option="model"] select')?.value, "m/1")
+})
+
+console.log("\nGrouped sent items inside .de-run-sent")
+
+await check("unsent draft notes stay in Notes and edits while sent notes and edits group inside .de-run-sent with no duplicates, shared numbering, state words, and hover-to-pin", async () => {
+  await reset()
+  const element = mount('<button class="btn">Buy</button>')
+  const note1 = pin("Tighter gap above the button")
+  await settle()
+  ui.createWriter(bridge).applyStyles(selectionOf(element), [{ property: "opacity", value: "0.5" }], "Opacity")
+  await settle()
+  const edit2 = ui.edits()[0]
+  await sendNow()
+  changes["chg-run"] = change("chg-run", "working", {
+    run: run("working", { activity: "Editing src/a.tsx", sessionKey: "sess_1" }),
+  })
+  await wait(40)
+  tab.update()
+
+  // With all items sent into the active session: Notes and edits leaves, empty mascot stays away, .de-run-sent holds both.
+  assert.equal(tab.node.querySelector(".de-ann-list"), null, "Notes and edits stayed with no unsent drafts")
+  assert.equal(tab.node.querySelector(".de-ann-empty"), null, "empty mascot appeared while a session is active")
+  const sentSection = () => card().querySelector(".de-run-sent")
+  assert.equal(sentSection().hidden, false)
+  assert.equal(sentSection().querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+
+  // Add an unsent draft note: it stays in Notes and edits with number 3, while 1 and 2 stay in .de-run-sent.
+  const draft3 = pin("Draft note after send")
+  tab.update()
+  const draftRows = [...tab.node.querySelectorAll(".de-ann-list .de-ann-item")]
+  const sentRows = [...sentSection().querySelectorAll(".de-ann-item")]
+  assert.deepEqual(draftRows.map((row) => [Number(row.querySelector(".de-ann-index").textContent), row.getAttribute("data-item")]), [
+    [3, draft3.id],
+  ])
+  assert.deepEqual(sentRows.map((row) => [Number(row.querySelector(".de-ann-index").textContent), row.getAttribute("data-item")]), [
+    [1, note1.id],
+    [2, edit2.id],
+  ])
+  assert.deepEqual(sentRows.map((row) => row.querySelector(".de-ann-state")?.textContent), ["Working", "Working"])
+  assert.equal(draftRows[0].querySelector(".de-ann-state"), null, "unsent draft got a state word")
+
+  // Zero duplicates across the whole tab.
+  const allIds = rows().map((row) => row.getAttribute("data-item"))
+  assert.equal(allIds.length, 3)
+  assert.equal(new Set(allIds).size, 3, `duplicate rows rendered: ${JSON.stringify(allIds)}`)
+
+  // Hover-to-pin works in both directions for rows inside .de-run-sent.
+  const hovered = []
+  const onHover = (event) => hovered.push(event.detail.id)
+  window.addEventListener("dezzi:annotation-hover", onHover)
+  try {
+    sentRows[0].dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }))
+    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), true)
+    assert.equal(hovered.at(-1), note1.id)
+    sentRows[0].dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: false }))
+    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), false)
+    assert.equal(hovered.at(-1), null)
+
+    window.dispatchEvent(new window.CustomEvent("dezzi:marker-hover", { detail: { id: edit2.id } }))
+    assert.equal(sentRows[1].classList.contains("de-ann-item--hover"), true, "marker hover did not light sent row inside .de-run-sent")
+    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), false)
+  } finally {
+    window.removeEventListener("dezzi:annotation-hover", onHover)
+  }
+})
+
+await check("multiple sends to the same chat sessionKey group together in .de-run-sent while a different sessionKey stays separate", async () => {
+  await reset()
+  const note1 = pin("First send note")
+  changes["chg-run"] = change("chg-run", "working", {
+    run: run("working", { id: "run_1", activity: "Editing src/a.tsx", sessionKey: "sess_shared" }),
+  })
+  await sendNow()
+  await wait(40)
+  tab.update()
+
+  const note2 = pin("Second send note in same chat")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-two", runId: "run_2", outcome: "started" }
+  changes["chg-two"] = change("chg-two", "working", {
+    run: run("queued", { id: "run_2", startedAt: null, sessionKey: "sess_shared" }),
+  })
+  await sendNow()
+  await wait(40)
+  tab.update()
+
+  const sentSection = card().querySelector(".de-run-sent")
+  assert.equal(sentSection.hidden, false)
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  const sentRows = [...sentSection.querySelectorAll(".de-ann-item")]
+  assert.deepEqual(sentRows.map((row) => [Number(row.querySelector(".de-ann-index").textContent), row.getAttribute("data-item")]), [
+    [1, note1.id],
+    [2, note2.id],
+  ])
+  assert.deepEqual(sentRows.map((row) => row.querySelector(".de-ann-state")?.textContent), ["Working", "Sent"])
+  assert.equal(tab.node.querySelector(".de-ann-list"), null, "sent items from the same session leaked into Notes and edits")
+
+  // A third send into a different sessionKey becomes the newest active session; earlier session's rows stay outside .de-run-sent.
+  const note3 = pin("Fresh chat note")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-three", runId: "run_3", outcome: "started" }
+  changes["chg-two"] = change("chg-two", "working", {
+    run: run("working", { id: "run_2", startedAt: Date.now() - 10_000, sessionKey: "sess_shared" }),
+  })
+  changes["chg-three"] = change("chg-three", "working", {
+    run: run("queued", { id: "run_3", startedAt: null, sessionKey: "sess_other" }),
+  })
+  await sendNow()
+  await wait(40)
+  tab.update()
+
+  assert.equal(card().querySelector(".de-run-sent-head").textContent, "Sent to chat · 1")
+  assert.deepEqual(
+    [...card().querySelectorAll(".de-run-sent .de-ann-item")].map((row) => row.getAttribute("data-item")),
+    [note3.id]
+  )
+  assert.deepEqual(
+    [...tab.node.querySelectorAll(".de-ann-list .de-ann-item")].map((row) => row.getAttribute("data-item")),
+    [note1.id, note2.id]
+  )
+})
+
+await check("when clearOnCopy empties the outbox, .de-run-sent still renders the session's sentItems and hides the empty mascot", async () => {
+  await reset()
+  ui.updateSettings({ clearOnCopy: true })
+  const element = mount('<button class="btn">Buy</button>')
+  pin("Tighter gap above the button")
+  await settle()
+  ui.createWriter(bridge).applyStyles(selectionOf(element), [{ property: "width", value: "120px" }], "Width")
+  await settle()
+  await sendNow()
+
+  assert.equal(ui.annotations().length, 0)
+  assert.equal(ui.edits().length, 0)
+  assert.equal(tab.node.querySelector(".de-ann-empty"), null, "empty mascot showed while chat session is active")
+  const sentSection = card().querySelector(".de-run-sent")
+  assert.equal(sentSection.hidden, false, ".de-run-sent disappeared when clearOnCopy emptied the outbox")
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  const fallbackTexts = [...sentSection.querySelectorAll(".de-run-sent-row .de-run-sent-row-text")].map((n) => n.textContent)
+  assert.equal(fallbackTexts[0], "Tighter gap above the button")
+  assert.match(fallbackTexts[1], /width to 120px/)
+  assert.deepEqual([...sentSection.querySelectorAll(".de-run-sent-row .de-ann-index")].map((n) => n.textContent), ["1", "2"])
+
+  // A subsequent /changes poll that omits sentItems preserves the client-seeded fallback items.
+  changes["chg-run"] = change("chg-run", "working", {
+    run: run("working", { activity: "Editing src/a.tsx", sessionKey: "sess_clear" }),
+  })
+  await wait(40)
+  tab.update()
+  assert.equal(sentSection.hidden, false)
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+
+  // A second clearOnCopy send into the same sessionKey merges both sends' sentItems into .de-run-sent.
+  pin("Rounder corners")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-two", runId: "run_2", outcome: "started" }
+  changes["chg-two"] = change("chg-two", "working", {
+    run: run("working", { id: "run_2", activity: "Editing src/b.tsx", sessionKey: "sess_clear" }),
+  })
+  await sendNow()
+  await wait(40)
+  tab.update()
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 3")
+  const merged = [...sentSection.querySelectorAll(".de-run-sent-row .de-run-sent-row-text")].map((n) => n.textContent)
+  assert.equal(merged.length, 3)
+  assert.ok(merged.includes("Tighter gap above the button"))
+  assert.ok(merged.includes("Rounder corners"))
+})
+
+console.log("\nActionable recovery bars and unwrapped errors")
+
+const recoveryButtons = () =>
+  [...card().querySelectorAll(".de-run-recovery button.de-run-fix")].map((btn) => ({
+    id: btn.dataset.deFix,
+    label: btn.textContent,
+    primary: btn.classList.contains("de-run-fix--primary"),
+    node: btn,
+  }))
+
+await check("blocked and exited failures offer Retry + Reconnect (alone) or Retry + Switch agent (with another ready agent), and Retry triggers a new send", async () => {
+  // Single installed agent -> Retry + Reconnect.
+  for (const code of ["blocked", "exited"]) {
+    await reset({ agents: [CLOUDCODE] })
+    await withRun("failed", { message: `Agent ${code}.`, errorCode: code, undo: "none" }, "rejected")
+    const btns = recoveryButtons()
+    assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Retry", true], ["Reconnect", false]], code)
+
+    // Clicking Reconnect posts POST /agent/agents for this agent.
+    press(btns[1].node)
+    await wait(20)
+    const connectPosts = calls.filter((c) => c.url.endsWith("/agent/agents") && c.body?.id === "cloudcode")
+    assert.equal(connectPosts.length, 1, `${code}: Reconnect did not post /agent/agents`)
+    assert.deepEqual(connectPosts[0].body, { id: "cloudcode", connected: true })
+
+    // Clicking Retry triggers a new POST /agent send.
+    const sendsBefore = posted("/agent").length
+    agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-retry", runId: "run_retry", outcome: "started" }
+    press(btns[0].node)
+    await wait(30)
+    tab.update()
+    assert.equal(posted("/agent").length, sendsBefore + 1, `${code}: Retry did not trigger a new send`)
+  }
+
+  // Another connected agent available -> Retry + Switch agent.
+  await reset({ agents: [CLOUDCODE, JETSKI] })
+  await withRun("failed", { message: "CloudCode exited.", errorCode: "exited", undo: "none" }, "rejected")
+  const btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Retry", true], ["Switch agent", false]])
+  press(btns[1].node)
+  await settle()
+  tab.update()
+  assert.equal(ui.sendTarget(), "agent:jetski")
+  assert.equal(toasts.at(-1)[0], "Switched to JetSki.")
+})
+
+await check("needs-sign-in offers Retry + Copy command, copies recoveryCommand, and Retry sends again", async () => {
+  for (const [state, extra] of [
+    ["needs-sign-in", { message: "Sign in required.", recoveryCommand: "cloudcode auth login", undo: "none" }],
+    ["failed", { message: "Sign in required.", errorCode: "needs-sign-in", recoveryCommand: "cloudcode login", undo: "none" }],
+  ]) {
+    await reset({ agents: [CLOUDCODE] })
+    await withRun(state, extra, "rejected")
+    const btns = recoveryButtons()
+    assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Retry", true], ["Copy command", false]], state)
+
+    press(btns[1].node)
+    await settle()
+    assert.equal(clipboard.at(-1), extra.recoveryCommand)
+    assert.equal(toasts.at(-1)[0].title, "Copied command")
+
+    const sendsBefore = posted("/agent").length
+    agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-signin-retry", runId: "run_sr", outcome: "started" }
+    press(btns[0].node)
+    await wait(30)
+    assert.equal(posted("/agent").length, sendsBefore + 1)
+  }
+})
+
+await check("missing-binary offers Switch agent (primary) + Copy brief", async () => {
+  await reset({ agents: [CLOUDCODE, JETSKI] })
+  await withRun("failed", { message: "CloudCode binary not found.", errorCode: "missing-binary", undo: "none" }, "rejected")
+  const btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Switch agent", true], ["Copy brief", false]])
+
+  press(btns[1].node)
+  await settle()
+  assert.ok(clipboard.length > 0 && clipboard.at(-1).includes("Tighter gap"), "Copy brief did not copy the brief")
+
+  press(btns[0].node)
+  await settle()
+  assert.equal(ui.sendTarget(), "agent:jetski")
+})
+
+await check("policy-refused offers Allow all & retry + Agent settings, and both actions work", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  ui.updateSettings({ agentPolicy: "edits" })
+  await withRun("failed", { message: "CloudCode refused because policy blocked a command.", errorCode: "policy-refused", undo: "none" }, "rejected")
+  const btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Allow all & retry", true], ["Agent settings", false]])
+
+  // Collapse Agent section, press Agent settings -> expands and focuses Connect to.
+  window.document.body.append(tab.node)
+  try {
+    const agentSection = [...tab.node.querySelectorAll(".de-section")].find(
+      (sec) => sec.querySelector(".de-section-title")?.textContent.trim() === "Agent"
+    )
+    const toggle = agentSection.querySelector(".de-section-toggle")
+    press(toggle)
+    assert.equal(toggle.getAttribute("aria-expanded"), "false")
+    press(btns[1].node)
+    assert.equal(toggle.getAttribute("aria-expanded"), "true")
+    assert.equal(window.document.activeElement, menu())
+
+    // Press Allow all & retry -> updates policy to "all" and posts a new /agent send with policy: "all".
+    const sendsBefore = posted("/agent").length
+    agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-allow-all", runId: "run_all", outcome: "started" }
+    press(btns[0].node)
+    await wait(30)
+    assert.equal(ui.annotationSettings().agentPolicy, "all")
+    assert.equal(posted("/agent").length, sendsBefore + 1)
+    assert.equal(posted("/agent").at(-1).body.policy, "all")
+  } finally {
+    tab.node.remove()
+  }
+})
+
+await check("timeout, rpc-error, and unknown failures offer Retry + Copy brief", async () => {
+  for (const code of ["timeout", "rpc-error", "unknown"]) {
+    await reset({ agents: [CLOUDCODE] })
+    await withRun("failed", { message: `Failed with ${code}.`, errorCode: code, undo: "none" }, "rejected")
+    const btns = recoveryButtons()
+    assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Retry", true], ["Copy brief", false]], code)
+
+    press(btns[1].node)
+    await settle()
+    assert.ok(clipboard.at(-1).includes("Tighter gap"), `${code}: Copy brief did not write to clipboard`)
+
+    const sendsBefore = posted("/agent").length
+    agentReply = { ok: true, message: "Sent to CloudCode.", changeId: `chg-${code}`, runId: `run_${code}`, outcome: "started" }
+    press(btns[0].node)
+    await wait(30)
+    assert.equal(posted("/agent").length, sendsBefore + 1, `${code}: Retry did not send again`)
+  }
+})
+
+await check("stopped run offers Retry alone and hides recovery once undone", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  await withRun("stopped", { message: "Stopped.", files: ["src/a.tsx"] }, "rejected")
+  const btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [["Retry", true]])
+
+  const sendsBefore = posted("/agent").length
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-stop-retry", runId: "run_sr", outcome: "started" }
+  changes["chg-stop-retry"] = change("chg-stop-retry", "working", {
+    run: run("working", { id: "run_sr", activity: "Retrying..." }),
+  })
+  press(btns[0].node)
+  await wait(30)
+  assert.equal(posted("/agent").length, sendsBefore + 1)
+
+  // Once undone, the recovery bar hides.
+  changes["chg-stop-retry"] = change("chg-stop-retry", "rejected", {
+    run: run("stopped", { id: "run_sr", message: "Stopped.", files: ["src/a.tsx"], undo: "done" }),
+  })
+  ui.setChangeStateForTest(changes["chg-stop-retry"])
+  tab.update()
+  assert.equal(card().querySelector(".de-run-recovery").hidden, true)
+})
+
+await check("Agent section offers inline Retry + Copy brief when MCP is offline and inline Retry when local Connect fails", async () => {
+  // MCP offline in Agent section -> .de-mcp-error with Retry + Copy brief.
+  await reset({ agents: [] })
+  mcpStatus = { url: null, listening: false, agents: 0, waiting: 0, reason: "Port 5747 is busy." }
+  tab.update()
+  // Trigger a fresh MCP poll by toggling target to mcp via select.
+  menu().value = "mcp"
+  menu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  await wait(20)
+  tab.update()
+
+  const mcpError = tab.node.querySelector(".de-mcp-details .de-mcp-error")
+  assert.equal(mcpError.hidden, false)
+  assert.equal(mcpError.getAttribute("role"), "alert")
+  assert.match(mcpError.textContent, /Not running\. Port 5747 is busy\./)
+  const mcpBtns = [...mcpError.querySelectorAll("button.de-run-fix")]
+  assert.deepEqual(mcpBtns.map((b) => [b.textContent, b.classList.contains("de-run-fix--primary")]), [
+    ["Retry", true],
+    ["Copy brief", false],
+  ])
+
+  pin("Offline note")
+  tab.update()
+  press(mcpBtns[1])
+  await settle()
+  assert.ok(clipboard.at(-1).includes("Offline note"), "MCP offline Copy brief did not copy the brief")
+
+  // Retry re-checks /mcp/status and hides the error when MCP comes back online.
+  mcpStatus = { url: "http://127.0.0.1:5747/mcp", listening: true, agents: 1, waiting: 1 }
+  press(mcpBtns[0])
+  await wait(20)
+  tab.update()
+  assert.equal(mcpError.hidden, true, "MCP Retry did not clear the offline error once online")
+
+  // Local Connect failure -> inline .de-mcp-error and Retry button.
+  await reset()
+  agentsRoute = () => ({
+    status: 200,
+    body: {
+      agents: [CLOUDCODE],
+      connections: [
+        { id: "cloudcode", name: "CloudCode", state: "connected", version: null, needs: null },
+        { id: "jetski", name: "JetSki", state: "off", version: null, needs: null },
+      ],
+    },
+  })
+  connectRoute = () => ({ status: 500, body: { ok: false, message: "JetSki did not answer the probe." } })
+  await ui.refreshAgents("/__dezzi")
+  ui.updateSettings({ sendTarget: "agent:jetski" })
+  tab.update()
+  const connectRow = tab.node.querySelector(".de-agent-connect")
+  const connectError = tab.node.querySelector(".de-mcp > .de-mcp-error")
+  press(connectRow.querySelector("button"))
+  await wait(20)
+  tab.update()
+  assert.equal(connectRow.querySelector(".de-ann-setting-name").textContent, "Connection failed")
+  assert.equal(connectRow.querySelector("button").textContent, "Retry")
+  assert.equal(connectError.hidden, false)
+  assert.equal(connectError.textContent, "JetSki did not answer the probe.")
+
+  connectRoute = () => ({ status: 200, body: { ok: true, agent: { id: "jetski", name: "JetSki", state: "connected", version: null, needs: null } } })
+  press(connectRow.querySelector("button"))
+  await wait(20)
+  tab.update()
+  assert.equal(connectError.hidden, true)
+  assert.equal(connectRow.hidden, true)
+})
+
+await check("error messages are never clamped or truncated with -webkit-line-clamp", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  const longError =
+    "CloudCode stopped before it finished because the local workspace bridge closed unexpectedly after three retries. Check your terminal session or copy the brief to continue manually without losing any notes."
+  await withRun("failed", { message: longError, errorCode: "rpc-error", undo: "none" }, "rejected")
+  const line = card().querySelector(".de-run-line")
+  assert.equal(line.textContent, longError)
+  assert.equal(line.classList.contains("de-run-line--danger"), true)
+  assert.equal(line.classList.contains("de-run-line--two"), false, "danger errors must never take the 2-line clamp class")
+
+  const dangerRule = cssRule(".de-run-line--danger")
+  assert.match(dangerRule, /display:\s*block/)
+  assert.match(dangerRule, /-webkit-line-clamp:\s*unset/)
+  assert.match(dangerRule, /white-space:\s*normal/)
+  assert.match(dangerRule, /overflow:\s*visible/)
+  assert.match(dangerRule, /text-overflow:\s*clip/)
+  assert.match(dangerRule, /overflow-wrap:\s*anywhere/)
+  assert.doesNotMatch(dangerRule, /-webkit-line-clamp:\s*\d/)
+  assert.doesNotMatch(dangerRule, /text-overflow:\s*ellipsis/)
+
+  const mcpErrRule = cssRule(".de-mcp-error")
+  assert.match(mcpErrRule, /white-space:\s*normal/)
+  assert.match(mcpErrRule, /overflow-wrap:\s*anywhere/)
+  assert.doesNotMatch(mcpErrRule, /-webkit-line-clamp/)
+  assert.doesNotMatch(mcpErrRule, /text-overflow:\s*ellipsis/)
+
+  const twoRule = cssRule(".de-run-line--two")
+  assert.match(twoRule, /display:\s*block/)
+  assert.match(twoRule, /white-space:\s*normal/)
+  assert.match(twoRule, /overflow:\s*visible/)
+  assert.match(twoRule, /text-overflow:\s*clip/)
+  assert.doesNotMatch(twoRule, /-webkit-line-clamp/)
+  assert.doesNotMatch(twoRule, /text-overflow:\s*ellipsis/)
+})
+
+await check("abnormal done message renders unwrapped in danger ink with Retry, and expanded error codes offer expected recovery", async () => {
+  // Done with non-empty message -> danger ink + Retry.
+  await reset({ agents: [CLOUDCODE] })
+  const refusal = "CloudCode hit its turn limit before finishing the last edit."
+  await withRun("done", { message: refusal, files: ["src/a.tsx"], undo: "ready" }, "done")
+  const line = card().querySelector(".de-run-line")
+  assert.equal(line.textContent, refusal)
+  assert.equal(line.classList.contains("de-run-line--danger"), true)
+  assert.deepEqual(recoveryButtons().map((b) => [b.label, b.primary]), [["Retry", true]])
+
+  // needs-sign-in without recoveryCommand falls back to Retry + Copy brief (never agentName.toLowerCase()).
+  await reset({ agents: [{ id: "gemini", name: "Gemini CLI" }] })
+  await withRun("needs-sign-in", { agentId: "gemini", agentName: "Gemini CLI", message: "Sign in required.", recoveryCommand: null, undo: "none" }, "rejected")
+  assert.deepEqual(recoveryButtons().map((b) => [b.label, b.primary]), [["Retry", true], ["Copy brief", false]])
+
+  // missing-binary with recoveryCommand includes Copy install alongside Switch agent.
+  await reset({ agents: [CLOUDCODE, JETSKI] })
+  await withRun("failed", { message: "Adapter missing.", errorCode: "missing-binary", recoveryCommand: "npm install -g @example/acp", undo: "none" }, "rejected")
+  let btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [
+    ["Switch agent", true],
+    ["Copy install", false],
+    ["Copy brief", false],
+  ])
+  press(btns[1].node)
+  await settle()
+  assert.equal(clipboard.at(-1), "npm install -g @example/acp")
+
+  // adapter error code with recoveryCommand offers Retry + Copy install + Switch agent; without, Retry + Switch agent.
+  await reset({ agents: [CLOUDCODE, JETSKI] })
+  await withRun("failed", { message: "Adapter needed.", errorCode: "adapter", recoveryCommand: "npm install -g @example/adapter", undo: "none" }, "rejected")
+  btns = recoveryButtons()
+  assert.deepEqual(btns.map((b) => [b.label, b.primary]), [
+    ["Retry", true],
+    ["Copy install", false],
+    ["Switch agent", false],
+  ])
+  press(btns[1].node)
+  await settle()
+  assert.equal(clipboard.at(-1), "npm install -g @example/adapter")
+
+  await reset({ agents: [CLOUDCODE, JETSKI] })
+  await withRun("failed", { message: "Adapter needed.", errorCode: "adapter", recoveryCommand: null, undo: "none" }, "rejected")
+  assert.deepEqual(recoveryButtons().map((b) => [b.label, b.primary]), [
+    ["Retry", true],
+    ["Switch agent", false],
+  ])
+
+  // not-ready and spawn-failed are recognized error codes.
+  await reset({ agents: [CLOUDCODE] })
+  await withRun("failed", { message: "Not ready.", errorCode: "not-ready", undo: "none" }, "rejected")
+  assert.deepEqual(recoveryButtons().map((b) => [b.label, b.primary]), [["Retry", true], ["Reconnect", false]])
+
+  await reset({ agents: [CLOUDCODE] })
+  await withRun("failed", { message: "Spawn failed.", errorCode: "spawn-failed", undo: "none" }, "rejected")
+  assert.deepEqual(recoveryButtons().map((b) => [b.label, b.primary]), [["Retry", true], ["Copy brief", false]])
+})
+
+await check("run card preserves DOM and focus across polls, restores focus to toggle when hidden, exposes list/region ARIA, and groups Same chat before first poll", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  window.document.body.append(tab.node)
+  try {
+    ui.updateSettings({ sendMode: "current" })
+    const note1 = pin("First item in chat")
+    await sendNow()
+    changes["chg-run"] = change("chg-run", "working", {
+      run: run("working", { id: "run_1", sessionKey: "sess_keep", sessionUrl: "http://127.0.0.1:3000/chat/1", activity: "Working" }),
+    })
+    await wait(40)
+    tab.update()
+
+    // Accessibility attributes on sent list, head, log region.
+    const sentHead = card().querySelector(".de-run-sent-head")
+    const sentList = card().querySelector(".de-run-sent-list")
+    const logRegion = card().querySelector(".de-run-log")
+    assert.equal(sentHead.id, "de-run-sent-head")
+    assert.equal(sentList.getAttribute("role"), "list")
+    assert.equal(sentList.getAttribute("aria-labelledby"), "de-run-sent-head")
+    assert.equal(sentList.querySelector(".de-ann-item").getAttribute("role"), "listitem")
+    assert.equal(logRegion.getAttribute("aria-label"), "Run details")
+
+    // Unchanged poll keeps exact DOM nodes in .de-run-sent-list.
+    const firstRowBefore = sentList.firstElementChild
+    tab.update()
+    assert.equal(sentList.firstElementChild, firstRowBefore, "paintSent replaced unchanged live rows")
+
+    // Second send in Same chat seeds sessionKey from run_1 so note1 stays grouped in .de-run-sent before first poll.
+    const note2 = pin("Second item in same chat")
+    agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-two", runId: "run_2", outcome: "started" }
+    changes["chg-two"] = change("chg-two", "working", {
+      run: run("starting", { id: "run_2", sessionKey: null }),
+    })
+    await ui.handOver({ apiBase: "/__dezzi", toast: (message, kind) => toasts.push([message, kind]) })
+    tab.update()
+    const groupedIds = [...card().querySelectorAll(".de-run-sent .de-ann-item")].map((row) => row.getAttribute("data-item"))
+    assert.deepEqual(groupedIds, [note1.id, note2.id], "Same chat flickered earlier items out before first poll")
+
+    // Focus inside sessionRow restores to toggle when sessionUrl disappears.
+    const toggle = card().querySelector(".de-run-toggle")
+    const sessionLink = card().querySelector(".de-run-session-link")
+    const now = Date.now()
+    changes["chg-two"] = change("chg-two", "working", {
+      run: run("working", { id: "run_2", startedAt: now, sessionKey: "sess_keep", sessionUrl: "http://127.0.0.1:3000/chat/2" }),
+    })
+    await wait(40)
+    tab.update()
+    sessionLink.focus()
+    assert.equal(window.document.activeElement, sessionLink)
+    changes["chg-two"] = change("chg-two", "working", {
+      run: run("working", { id: "run_2", startedAt: now, sessionKey: "sess_keep", sessionUrl: null }),
+    })
+    await wait(40)
+    tab.update()
+    assert.equal(window.document.activeElement, toggle, "hiding sessionRow dropped focus from toggle")
+
+    // Unchanged recovery bar keeps exact button node identity and focus restores when recovery hides.
+    changes["chg-run"] = change("chg-run", "done", {
+      run: run("done", { id: "run_1", startedAt: now - 10_000, sessionKey: "sess_keep", undo: "ready", files: ["src/a.tsx"] }),
+    })
+    changes["chg-two"] = change("chg-two", "rejected", {
+      run: run("failed", { id: "run_2", startedAt: now, sessionKey: "sess_keep", errorCode: "rpc-error", message: "Error", undo: "none" }),
+    })
+    await wait(40)
+    tab.update()
+    const retryBtnBefore = card().querySelector(".de-run-recovery button[data-de-fix='retry']")
+    retryBtnBefore.focus()
+    tab.update()
+    assert.equal(card().querySelector(".de-run-recovery button[data-de-fix='retry']"), retryBtnBefore, "paintRecovery replaced unchanged buttons")
+    assert.equal(window.document.activeElement, retryBtnBefore)
+    changes["chg-two"] = change("chg-two", "done", {
+      run: run("done", { id: "run_2", startedAt: now, sessionKey: "sess_keep", undo: "ready", files: ["src/a.tsx"] }),
+    })
+    ui.setChangeStateForTest(changes["chg-two"])
+    tab.update()
+    assert.equal(window.document.activeElement, toggle, "hiding recoveryRow dropped focus from toggle")
+
+    // Connect row sets aria-busy="true" while checking and "false" when settled.
+    agentsRoute = () => ({
+      status: 200,
+      body: {
+        agents: [CLOUDCODE],
+        connections: [
+          { id: "cloudcode", name: "CloudCode", state: "connected", version: null, needs: null },
+          { id: "jetski", name: "JetSki", state: "off", version: null, needs: null },
+        ],
+      },
+    })
+    let resolveConnect
+    connectRoute = () => {
+      throw new Error("should not reach sync")
+    }
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (input, init = {}) => {
+      if (String(input).endsWith("/agent/agents") && init.method === "POST") {
+        return await new Promise((resolve) => {
+          resolveConnect = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, agent: { id: "jetski", name: "JetSki", state: "connected", version: null, needs: null } }) })
+        })
+      }
+      return origFetch(input, init)
+    }
+    try {
+      await ui.refreshAgents("/__dezzi")
+      ui.updateSettings({ sendTarget: "agent:jetski" })
+      tab.update()
+      const connectRow = tab.node.querySelector(".de-agent-connect")
+      assert.equal(connectRow.getAttribute("aria-busy"), "false")
+      press(connectRow.querySelector("button"))
+      await wait(1)
+      assert.equal(connectRow.getAttribute("aria-busy"), "true")
+      resolveConnect()
+      await settle()
+      tab.update()
+      assert.equal(connectRow.getAttribute("aria-busy"), "false")
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  } finally {
+    tab.node.remove()
+  }
+})
+
+console.log("\nSection / goal picker (.de-ann-section)")
+
+await check("Section picker appears under Project when groups exist, persists per (app, agent, project), hides when empty, and forwards group in POST /agent", async () => {
+  const projectRow = () => tab.node.querySelector(".de-ann-project")
+  const projectMenu = () => tab.node.querySelector(".de-ann-project select")
+  const groupRow = () => tab.node.querySelector(".de-ann-section")
+  const groupMenu = () => tab.node.querySelector(".de-ann-section select")
+
+  await reset({
+    agents: [
+      { id: "cloudcode", name: "CloudCode" },
+      { id: "codex", name: "Codex" },
+    ],
+    projects: {
+      cloudcode: [
+        {
+          id: "proj_alpha",
+          name: "Design Layer",
+          detail: null,
+          isDefault: true,
+          groups: [
+            { id: "grp_harness", name: "Harness" },
+            { id: "grp_polish", name: "Polish" },
+          ],
+        },
+        {
+          id: "proj_beta",
+          name: "Docs Site",
+          detail: null,
+          isDefault: false,
+          groups: [],
+        },
+      ],
+      codex: [
+        {
+          id: "proj_alpha",
+          name: "Design Layer",
+          detail: null,
+          isDefault: true,
+          groups: [
+            { id: "grp_harness", name: "Harness" },
+            { id: "grp_release", name: "Release" },
+          ],
+        },
+      ],
+    },
+  })
+
+  // Section row sits directly after Project row inside .de-mcp.
+  assert.equal(projectRow().nextElementSibling, groupRow(), "Section picker must sit directly under Project")
+  assert.equal(groupRow().hidden, false)
+  assert.deepEqual([...groupMenu().options].map((o) => [o.value, o.textContent]), [
+    ["", "None"],
+    ["grp_harness", "Harness"],
+    ["grp_polish", "Polish"],
+  ])
+  assert.equal(groupMenu().value, "")
+
+  // Send with None picked -> POST /agent omits `group`.
+  pin("Without group")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-nogrp", runId: "run_ng", outcome: "started" }
+  await sendNow()
+  assert.equal("group" in posted("/agent").at(-1).body, false, "None should omit group from POST /agent")
+  assert.equal(card().querySelector(".de-run-meta").textContent, "Design Layer")
+
+  // Pick a section -> persists under (app, agent, project), forwards `group` in POST /agent, and renders project · section subtitle.
+  groupMenu().value = "grp_harness"
+  groupMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  const key = ui.agentGroupKey("cloudcode", "proj_alpha")
+  assert.equal(ui.annotationSettings().agentGroups[key], "grp_harness")
+  assert.equal(ui.agentGroup("cloudcode", "proj_alpha"), "grp_harness")
+
+  pin("With group")
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-grp", runId: "run_g", outcome: "started" }
+  await sendNow()
+  assert.equal(posted("/agent").at(-1).body.project, "proj_alpha")
+  assert.equal(posted("/agent").at(-1).body.group, "grp_harness")
+  assert.equal(card().querySelector(".de-run-meta").hidden, false)
+  assert.equal(card().querySelector(".de-run-meta").textContent, "Design Layer · Harness")
+
+  // Switch to another project with empty groups -> Section picker hides.
+  projectMenu().value = "proj_beta"
+  projectMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(groupRow().hidden, true, "Section picker must hide when groups is empty")
+
+  // Switch back to proj_alpha -> restores CloudCode's stored section.
+  projectMenu().value = "proj_alpha"
+  projectMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(groupRow().hidden, false)
+  assert.equal(groupMenu().value, "grp_harness")
+
+  // Switch to Codex (same project id, different agent) -> independent per-agent pick (starts at None).
+  menu().value = "agent:codex"
+  menu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(groupRow().hidden, false)
+  assert.equal(groupMenu().value, "")
+  groupMenu().value = "grp_release"
+  groupMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(ui.annotationSettings().agentGroups[ui.agentGroupKey("codex", "proj_alpha")], "grp_release")
+  assert.equal(ui.annotationSettings().agentGroups[key], "grp_harness")
+
+  // Persists across store reload from localStorage.
+  ui.resetAnnotationsForTest()
+  assert.equal(ui.agentGroup("cloudcode", "proj_alpha"), "grp_harness")
+  assert.equal(ui.agentGroup("codex", "proj_alpha"), "grp_release")
+
+  // Switch to MCP -> Section picker hides.
+  menu().value = "mcp"
+  menu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(groupRow().hidden, true)
+
+  // Picking None removes the stored key.
+  menu().value = "agent:cloudcode"
+  menu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  groupMenu().value = ""
+  groupMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
+  tab.update()
+  assert.equal(key in ui.annotationSettings().agentGroups, false)
 })
 
 ui.resetChangeStatesForTest()

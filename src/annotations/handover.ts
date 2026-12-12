@@ -63,8 +63,9 @@ import { recordChatSend, requestAgent } from "../ai/transport"
 import type { AgentOutcome, AgentRequest } from "../core/types"
 import { canSendToChat, hostName, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
 import { removeNotesStep } from "./actions"
-import { agentConnected, agentConnection, agentName, agentOptions, agentProjects, agentsListed, installedAgents, mcpAgentSeen, type AgentConfigChoice, type AgentConfigOption } from "./agent-run"
-import { rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent } from "./change-state"
+import { agentConnected, agentConnection, agentName, agentOptions, agentProjectGroups, agentProjects, agentsListed, installedAgents, mcpAgentSeen, type AgentConfigChoice, type AgentConfigOption } from "./agent-run"
+import { knownRuns, rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent, type RunSentItem } from "./change-state"
+import { editNoteText } from "./edit-words"
 import { edits, markEditsSent, removeEdit } from "./journal"
 import { buildAnnotationBrief, outboxId, outboxItems, outboxSummary } from "./output"
 import { annotationSettings, annotationsAt, markNotesSent, notesPageKey, removeAnnotations } from "./store"
@@ -189,6 +190,21 @@ export function agentProject(agentId: string): string | null {
   const picked = annotationSettings().agentProjects[agentProjectKey(agentId)]
   if (picked && list.some((entry) => entry.id === picked)) return picked
   return list.find((entry) => entry.isDefault)?.id ?? list[0].id
+}
+
+/** Storage key for the chosen section/group of this app, agent, and project. */
+export function agentGroupKey(agentId: string, projectId: string): string {
+  return `${appScope()}:${agentId}:${projectId}`
+}
+
+/** Active section/group id for local agent `agentId` and `projectId`, or null when none is chosen or available. */
+export function agentGroup(agentId: string, projectId: string | null): string | null {
+  if (!agentId || !projectId) return null
+  const groups = agentProjectGroups(agentId, projectId)
+  if (!groups.length) return null
+  const picked = annotationSettings().agentGroups[agentGroupKey(agentId, projectId)]
+  if (picked && groups.some((entry) => entry.id === picked)) return picked
+  return null
 }
 
 /** Choices available for one ACP config option, accounting for per-model effort variants. */
@@ -540,14 +556,35 @@ function moveSend(next: SendState): void {
   }
 }
 
+/** Short plain summary of one outbox item, capped at 120 chars, for the run session UI. */
+function itemSummaryText(item: OutboxItem): string {
+  const raw = item.type === "note" ? item.note.comment : editNoteText(item.edit)
+  const flat = raw.replace(/\s+/g, " ").trim()
+  if (!flat) return item.type === "note" ? "Note" : "Edit"
+  return flat.length > 120 ? `${flat.slice(0, 119).trimEnd()}…` : flat
+}
+
+interface LastSendSnapshot {
+  request: AgentRequest
+  brief: string
+  itemIds: string[]
+  words: Map<string, string>
+  numbers: Map<string, number>
+  page: string
+  sentItems: RunSentItem[]
+}
+
+let lastSent: LastSendSnapshot | null = null
+
 /** Test seam: back to idle, so a reply still in flight is stale. */
 export function resetSendForTest(): void {
   send = { kind: "idle" }
   toldNoAgent = false
+  lastSent = null
 }
 
 /** What one press of "Send to agent" came to. */
-interface HandoverResult {
+export interface HandoverResult {
   /** The brief went to the agent route. False when nothing was sent. */
   sent: boolean
   ok: boolean
@@ -597,29 +634,13 @@ function stampSent(
   trackSent(changeId)
 }
 
-/**
- * Send the whole session to the agent: into its chat from its own panel, else
- * to the queue with the same prompt on the clipboard.
- */
-export async function handOver(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> {
+async function executeSend(
+  options: { apiBase: string; toast: Toast },
+  snapshot: LastSendSnapshot
+): Promise<HandoverResult> {
   const { apiBase, toast } = options
   const nothing: HandoverResult = { sent: false, ok: true, outcome: null, changeId: null, itemIds: [], stale: false }
-  if (send.kind === "sending") return nothing
-  const items = briefItems()
-  // The page these notes are filed under. The reply can land after a router's
-  // `pushState` moved the document, and the notes to stamp are this page's.
-  const page = notesPageKey()
-  if (!needsAgent(items)) {
-    toast(nothingToSend(items))
-    return nothing
-  }
-  const detail = annotationSettings().outputDetail
-  const brief = buildAnnotationBrief(items, detail === "compact" ? "standard" : detail)
-  const itemIds = items.map(outboxId)
-  const numbers = briefNumbers(items)
-  // What each item said when the brief was built. An edit record is mutated
-  // in place by a collapse, so its words are copied now, not read later.
-  const words = new Map(items.map((item) => [outboxId(item), itemWords(item)]))
+  const { request, brief, itemIds, words, numbers, page, sentItems } = snapshot
   // Read once, at the press: the setting and the panel can both change while
   // the send is out, and a send goes where it was aimed.
   const target = sendTarget()
@@ -639,21 +660,13 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
   let notice: [ToastMessage] | [ToastMessage, "info" | "error"] | null = null
   let finalResult: HandoverResult
   try {
-    const request: AgentRequest = {
-      // The outbox IS the request; this line is the subject, not the ask.
-      prompt: `${outboxSummary(items)} from Dezzi`,
-      brief,
-      origin: "prompts",
-      files: filesInOutbox(items),
-      selection: null,
-      ancestry: [],
-      url: window.location.href,
-      app: appDisplayName(),
-    }
-
     const agentId = targetAgent(target)
     if (agentId) {
       const project = agentProject(agentId)
+      const group = agentGroup(agentId, project)
+      const projectEntry = project ? (agentProjects(agentId).find((entry) => entry.id === project) ?? null) : null
+      const projectName = projectEntry?.name ?? null
+      const groupName = group ? (projectEntry?.groups.find((entry) => entry.id === group)?.name ?? null) : null
       const agentConfig = agentConfigValues(agentId)
       const response = await requestAgent(apiBase, {
         ...request,
@@ -662,6 +675,7 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
         policy: agentPolicy(),
         session: mode,
         ...(project && project !== "current" ? { project } : {}),
+        ...(group ? { group } : {}),
         ...(Object.keys(agentConfig).length ? { agentConfig } : {}),
       })
       const started = response.ok && response.outcome === "started"
@@ -685,7 +699,19 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
       } else {
         const at = new Date().toISOString()
         if (changeId && response.runId) {
-          seedRun(changeId, { id: response.runId, agentId, agentName: agentName(agentId) ?? "Your agent" })
+          const priorSessionKey =
+            mode === "current"
+              ? (knownRuns().find((entry) => entry.run.agentId === agentId && Boolean(entry.run.sessionKey))?.run.sessionKey ?? null)
+              : null
+          seedRun(changeId, {
+            id: response.runId,
+            agentId,
+            agentName: agentName(agentId) ?? "Your agent",
+            projectName,
+            groupName,
+            sessionKey: priorSessionKey,
+            sentItems,
+          })
         }
         stampSent(words, numbers, page, at, changeId)
         moveSend({ kind: "sent", at, outcome: "started", changeId })
@@ -755,4 +781,59 @@ export async function handOver(options: { apiBase: string; toast: Toast }): Prom
     else toast(notice[0])
   }
   return finalResult
+}
+
+/**
+ * Send the whole session to the agent: into its chat from its own panel, else
+ * to the queue with the same prompt on the clipboard.
+ */
+export async function handOver(options: { apiBase: string; toast: Toast }): Promise<HandoverResult> {
+  const nothing: HandoverResult = { sent: false, ok: true, outcome: null, changeId: null, itemIds: [], stale: false }
+  if (send.kind === "sending") return nothing
+  const items = briefItems()
+  // The page these notes are filed under. The reply can land after a router's
+  // `pushState` moved the document, and the notes to stamp are this page's.
+  const page = notesPageKey()
+  if (!needsAgent(items)) {
+    options.toast(nothingToSend(items))
+    return nothing
+  }
+  const detail = annotationSettings().outputDetail
+  const brief = buildAnnotationBrief(items, detail === "compact" ? "standard" : detail)
+  const itemIds = items.map(outboxId)
+  const numbers = briefNumbers(items)
+  // What each item said when the brief was built. An edit record is mutated
+  // in place by a collapse, so its words are copied now, not read later.
+  const words = new Map(items.map((item) => [outboxId(item), itemWords(item)]))
+  const sentItems: RunSentItem[] = items.map((item) => ({
+    id: outboxId(item),
+    kind: item.type,
+    text: itemSummaryText(item),
+  }))
+  const request: AgentRequest = {
+    // The outbox IS the request; this line is the subject, not the ask.
+    prompt: `${outboxSummary(items)} from Dezzi`,
+    brief,
+    origin: "prompts",
+    files: filesInOutbox(items),
+    items: sentItems,
+    selection: null,
+    ancestry: [],
+    url: window.location.href,
+    app: appDisplayName(),
+  }
+  const snapshot: LastSendSnapshot = { request, brief, itemIds, words, numbers, page, sentItems }
+  lastSent = snapshot
+  return executeSend(options, snapshot)
+}
+
+/**
+ * Retry a failed or stopped send immediately, even if `clearOnCopy` already
+ * emptied the outbox after the first send.
+ */
+export async function retryLastSend(options: { apiBase: string; toast: Toast }): Promise<HandoverResult | null> {
+  if (send.kind === "sending") return null
+  if (hasUnsent()) return handOver(options)
+  if (!lastSent) return null
+  return executeSend(options, lastSent)
 }

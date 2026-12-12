@@ -19,6 +19,8 @@
  */
 
 import { after, el, listen } from "../core/dom"
+import { getState, subscribe } from "../core/store"
+import { appInsets, onInsetsChange } from "./insets"
 
 const MIN_THUMB = 24
 /** The thumb's box across its bar: a 6px bar inside a 3px clear border. */
@@ -199,5 +201,152 @@ export function mountOverlayScrollbar(panel: HTMLElement, idleMs: number): () =>
     for (const stop of stops) stop()
     thumbs.y.remove()
     thumbs.x.remove()
+  }
+}
+
+/**
+ * Zero-width blended overlay scrollbar for the host document viewport while
+ * Dezzi chrome is visible (`html.dezzi-active:not(.dezzi-chrome-hidden)` hides
+ * the native gutter so no white/grey track sits outside the right panel).
+ * Invisible and pointer-transparent at rest; reveals only on scroll or when
+ * hovering the canvas's right scrollbar edge, and supports thumb dragging.
+ */
+export function mountViewportScrollbar(root: HTMLElement, idleMs: number): () => void {
+  const thumb = el("div", { class: "de-scroll-thumb de-scroll-thumb--viewport", "aria-hidden": "true", hidden: true })
+  const rail = el("div", { class: "de-viewport-scroll", "aria-hidden": "true" }, [thumb])
+  root.append(rail)
+
+  let thumbSize = 0
+  let trackHeight = 0
+  let inkTimer: ReturnType<typeof setTimeout> | null = null
+  let drag: { pointerId: number; stop: () => void } | null = null
+
+  const scroller = (): HTMLElement =>
+    (document.scrollingElement as HTMLElement | null) ?? document.documentElement
+
+  const place = (): void => {
+    const { chromeHidden, canvasView } = getState()
+    if (chromeHidden || canvasView) {
+      thumb.hidden = true
+      thumb.removeAttribute("data-hovered")
+      return
+    }
+    const target = scroller()
+    const viewportHeight = window.innerHeight || target.clientHeight
+    const scrollHeight = target.scrollHeight
+    if (scrollHeight <= viewportHeight + 1) {
+      thumb.hidden = true
+      thumb.removeAttribute("data-hovered")
+      return
+    }
+    const { top } = appInsets()
+    const height = Math.max(1, viewportHeight - top)
+    trackHeight = height
+    const size = (thumbSize = Math.max(MIN_THUMB, (height * viewportHeight) / scrollHeight))
+    const range = Math.max(1, scrollHeight - viewportHeight)
+    const offset = Math.max(0, Math.min(1, window.scrollY / range)) * (height - size)
+    thumb.hidden = false
+    thumb.style.height = `${size}px`
+    thumb.style.transform = `translateY(${offset}px)`
+  }
+
+  const ink = (): void => {
+    place()
+    if (thumb.hidden) return
+    thumb.setAttribute("data-scrolling", "")
+    if (inkTimer !== null) clearTimeout(inkTimer)
+    inkTimer = after(idleMs, () => {
+      inkTimer = null
+      thumb.removeAttribute("data-scrolling")
+    })
+  }
+
+  const onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") return
+    const { chromeHidden, canvasView } = getState()
+    if (chromeHidden || canvasView) return
+    const { right, top } = appInsets()
+    const seamClear = right > 0 ? 4 : 0
+    const edgeRight = window.innerWidth - right - seamClear
+    const inStrip =
+      event.clientY >= top &&
+      event.clientX >= edgeRight - THUMB_BOX &&
+      event.clientX <= edgeRight
+    if (inStrip) {
+      place()
+      if (!thumb.hidden) thumb.setAttribute("data-hovered", "")
+    } else if (!drag) {
+      thumb.removeAttribute("data-hovered")
+    }
+  }
+
+  const onPointerLeave = (): void => {
+    if (!drag) thumb.removeAttribute("data-hovered")
+  }
+
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0 || thumb.hidden) return
+    drag?.stop()
+    event.preventDefault()
+    const target = scroller()
+    const from = event.clientY
+    const startScroll = window.scrollY
+    const viewportHeight = window.innerHeight || target.clientHeight
+    const range = Math.max(0, target.scrollHeight - viewportHeight)
+    const ratio = range / Math.max(1, trackHeight - thumbSize)
+    try {
+      thumb.setPointerCapture(event.pointerId)
+    } catch {
+      // Synthetic events or detached thumbs may refuse capture.
+    }
+    thumb.setAttribute("data-dragging", "")
+    const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== event.pointerId) return
+      window.scrollTo(window.scrollX, Math.max(0, Math.min(range, startScroll + (move.clientY - from) * ratio)))
+    }
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"] as const
+    const stop = () => {
+      if (drag?.stop === stop) drag = null
+      thumb.removeAttribute("data-dragging")
+      thumb.removeEventListener("pointermove", onMove)
+      for (const type of ends) thumb.removeEventListener(type, onEnd)
+      try {
+        if (thumb.hasPointerCapture?.(event.pointerId)) thumb.releasePointerCapture(event.pointerId)
+      } catch {
+        // Capture already released.
+      }
+    }
+    const onEnd = (end: PointerEvent) => {
+      if (end.pointerId !== event.pointerId) return
+      stop()
+    }
+    drag = { pointerId: event.pointerId, stop }
+    thumb.addEventListener("pointermove", onMove)
+    for (const type of ends) thumb.addEventListener(type, onEnd)
+  }
+
+  const resized = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null
+  resized?.observe(document.documentElement)
+  if (document.body) resized?.observe(document.body)
+  const stops = [
+    listen(window, "scroll", ink, { passive: true }),
+    listen(window, "resize", place, { passive: true }),
+    listen(window, "pointermove", onPointerMove as EventListener, { passive: true }),
+    listen(document.documentElement, "pointerleave", onPointerLeave),
+    listen(thumb, "pointerdown", onPointerDown as EventListener),
+    onInsetsChange(place),
+    subscribe((next, previous) => {
+      if (next.chromeHidden !== previous.chromeHidden || next.canvasView !== previous.canvasView) place()
+    }),
+  ]
+  place()
+
+  return () => {
+    drag?.stop()
+    if (inkTimer !== null) clearTimeout(inkTimer)
+    inkTimer = null
+    resized?.disconnect()
+    for (const stop of stops) stop()
+    rail.remove()
   }
 }

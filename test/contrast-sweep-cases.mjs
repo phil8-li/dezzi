@@ -429,28 +429,68 @@ check("a finished pin reads on a light and a dark page, and reads quieter than a
 })
 
 /*
- * The run card (roadmap phase 2): every ink it sets reads on the card, and the
- * log's inks read in the log's well. These rules inherit their ground, so the
- * sweep above cannot pair them on its own.
+ * The run session section: a flush panel section (`background: transparent` on
+ * the panel ground), its status dot, metadata subtitle, inline recovery bar
+ * and fix buttons, grouped sent list, prominent Open chat link, Agent section
+ * inline errors, and the log well. Many of these inherit their ground, so the
+ * single-rule sweep above cannot pair them on its own.
  */
-check("every ink on the run card reads on the card, and the log's inks read in its well", () => {
-  const ruleInk = (selector) => {
-    const found = shellCss.indexOf(`\n${selector} {`)
-    assert.ok(found !== -1, `no rule for ${selector}`)
-    const body = shellCss.slice(found + 1, shellCss.indexOf("}", found + 1))
-    const color = /(?:^|[;{\s])color:\s*([^;]+);/.exec(body)
-    assert.ok(color, `${selector} sets no ink`)
-    return color[1].trim()
+check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) in both themes", () => {
+  const ruleBody = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(shellCss)
+    assert.ok(match, `no rule for ${selector}`)
+    return match[1]
   }
-  const onCard = {
+  const ruleProp = (selector, prop) => {
+    const found = new RegExp(`(?:^|[;{\\s])${prop}:\\s*([^;]+);`).exec(ruleBody(selector))
+    assert.ok(found, `${selector} sets no ${prop}`)
+    return found[1].trim()
+  }
+  const ruleInk = (selector) => ruleProp(selector, "color")
+
+  // `.de-run`, `.de-run-recovery` and `.de-run-sent` sit flush on the panel ground.
+  assert.equal(ruleProp(".de-run", "background"), "transparent", ".de-run should sit flush on the panel ground")
+  assert.doesNotMatch(ruleBody(".de-run-recovery"), /(?:^|[;\s])background\s*:/, ".de-run-recovery paints its own ground")
+  assert.doesNotMatch(ruleBody(".de-run-sent"), /(?:^|[;\s])background\s*:/, ".de-run-sent paints its own ground")
+
+  const onPanel = {
     word: ruleInk(".de-run-dot,\n.de-run-state"),
     done: ruleInk('.de-run[data-de-run-state="done"] .de-run-state'),
+    asking: ruleInk('.de-run[data-de-run-state="permission"] .de-run-state,\n.de-run[data-de-run-state="asking"] .de-run-state'),
     time: ruleInk(".de-run-time"),
+    meta: ruleInk(".de-run-meta"),
     line: ruleInk(".de-run-line"),
     danger: ruleInk(".de-run-line--danger"),
-    armed: ruleInk(".de-run .de-run-btn.de-run-undo--armed"),
+    sentHead: ruleInk(".de-run-sent-head"),
+    sessionLink: ruleInk(".de-run-session-link"),
+    mcpError: ruleInk(".de-mcp-error"),
+  }
+  const indicators = {
+    base: ruleProp(".de-run-indicator", "background"),
+    live: ruleProp(
+      '.de-run[data-de-run-state="queued"] .de-run-indicator,\n.de-run[data-de-run-state="starting"] .de-run-indicator,\n.de-run[data-de-run-state="working"] .de-run-indicator',
+      "background"
+    ),
+    done: ruleProp('.de-run[data-de-run-state="done"] .de-run-indicator', "background"),
+    failed: ruleProp(
+      '.de-run[data-de-run-state="failed"] .de-run-indicator,\n.de-run[data-de-run-state="needs-sign-in"] .de-run-indicator',
+      "background"
+    ),
+    asking: ruleProp(
+      '.de-run[data-de-run-state="permission"] .de-run-indicator,\n.de-run[data-de-run-state="asking"] .de-run-indicator',
+      "background"
+    ),
+    stopped: ruleProp(
+      '.de-run[data-de-run-state="stopped"] .de-run-indicator,\n.de-run[data-de-run-state="undone"] .de-run-indicator',
+      "background"
+    ),
   }
   const inWell = {
+    armed: ruleInk(".de-run .de-run-btn.de-run-undo--armed"),
+    fix: ruleInk(".de-run-fix"),
+    fixDisabled: ruleInk(".de-run-fix[disabled]"),
+    sentRow: ruleInk(".de-run-sent-row"),
     step: ruleInk(".de-run-step-title"),
     failed: ruleInk('.de-run-step[data-de-status="failed"] .de-run-step-mark'),
     words: ruleInk(".de-run-words"),
@@ -460,20 +500,55 @@ check("every ink on the run card reads on the card, and the log's inks read in i
     value: ruleInk(".de-run-proof-change"),
     more: ruleInk(".de-run-proof-more"),
   }
+  const fixHoverInk = ruleInk(".de-run-fix:not([disabled]):not(.de-run-fix--primary):hover")
+  const fixHoverBg = ruleProp(".de-run-fix:not([disabled]):not(.de-run-fix--primary):hover", "background")
+  const primaryFixInk = ruleInk(".de-run-fix--primary")
+  const primaryFixBg = ruleProp(".de-run-fix--primary", "background")
+  const primaryFixHoverInk = ruleInk(".de-run-fix--primary:not([disabled]):hover")
+  const primaryFixHoverBg = ruleProp(".de-run-fix--primary:not([disabled]):hover", "background")
+
   for (const [theme, selector] of THEMES) {
     const palette = themeBlock(shellCss, selector)
     const panel = parseColor("var(--de-color-bg)", palette)
     const solid = (value, under = panel) => over(parseColor(value, palette), under)
-    const card = solid("var(--de-color-bg-raised)")
-    for (const [name, ink] of Object.entries(onCard)) {
-      const measured = ratio(over(parseColor(ink, palette), card), card)
-      assert.ok(measured >= 4.5, `${theme}: the run card's ${name} ink is ${measured}:1`)
+    for (const [name, ink] of Object.entries(onPanel)) {
+      const measured = ratio(over(parseColor(ink, palette), panel), panel)
+      assert.ok(measured >= 4.5, `${theme}: the run section's ${name} ink is ${measured}:1 on panel bg`)
     }
-    const well = solid("var(--de-color-field)", card)
-    for (const [name, ink] of Object.entries({ ...inWell, armed: onCard.armed })) {
+    for (const [state, fill] of Object.entries(indicators)) {
+      const measured = ratio(solid(fill, panel), panel)
+      assert.ok(measured >= 4.5, `${theme}: .de-run-indicator (${state}) is ${measured}:1 on panel bg`)
+    }
+    const well = solid("var(--de-color-field)", panel)
+    for (const [name, ink] of Object.entries(inWell)) {
       const measured = ratio(over(parseColor(ink, palette), well), well)
-      assert.ok(measured >= 4.5, `${theme}: the ${name} ink is ${measured}:1 in the field well`)
+      assert.ok(measured >= 4.5, `${theme}: ${name} ink is ${measured}:1 in the field well`)
     }
+    const hoverWell = solid(fixHoverBg, panel)
+    assert.ok(
+      ratio(over(parseColor(fixHoverInk, palette), hoverWell), hoverWell) >= 4.5,
+      `${theme}: .de-run-fix:hover is under 4.5:1`
+    )
+    const primaryBg = solid(primaryFixBg, panel)
+    assert.ok(
+      ratio(over(parseColor(primaryFixInk, palette), primaryBg), primaryBg) >= 4.5,
+      `${theme}: .de-run-fix--primary is under 4.5:1`
+    )
+    const primaryHoverBg = solid(primaryFixHoverBg, panel)
+    assert.ok(
+      ratio(over(parseColor(primaryFixHoverInk, palette), primaryHoverBg), primaryHoverBg) >= 4.5,
+      `${theme}: .de-run-fix--primary:hover is under 4.5:1`
+    )
+  }
+
+  // Accent-driven link and live indicator hold >= 4.5:1 across every accent in both themes.
+  for (const [theme, selector, accent] of ACCENTED) {
+    const palette = accentPalette(selector, theme, accent)
+    const panel = parseColor("var(--de-color-bg)", palette)
+    const linkRatio = ratio(over(parseColor(onPanel.sessionLink, palette), panel), panel)
+    assert.ok(linkRatio >= 4.5, `${theme} ${accent}: .de-run-session-link is ${linkRatio}:1 on panel bg`)
+    const dotRatio = ratio(over(parseColor(indicators.live, palette), panel), panel)
+    assert.ok(dotRatio >= 4.5, `${theme} ${accent}: .de-run-indicator (live) is ${dotRatio}:1 on panel bg`)
   }
 })
 

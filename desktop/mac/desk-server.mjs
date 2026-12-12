@@ -23,7 +23,7 @@ import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath } from "node:url"
 
-import { readAccent } from "../../runtime/appearance.mjs"
+import { readAccent, readDeskTheme } from "../../runtime/appearance.mjs"
 import { listEditors } from "../../runtime/editor-registry.mjs"
 import { DEFAULT_DESK_PORT, ensureSystemPath, readDeskNames, updateDeskNames } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
@@ -46,8 +46,8 @@ import {
   shimOpenArgs,
 } from "./chrome-pipe.mjs"
 import { appKey, callJson, startEditor } from "./editor-start.mjs"
-import { electronActivateCommand, electronInstalled, electronWindowCommand } from "./electron-app.mjs"
-import { TAB_FIELDS, offlinePage, shellPage } from "./shell-page.mjs"
+import { electronActivateCommand, electronInstalled, electronWindowCommand, isTempHome } from "./electron-app.mjs"
+import { MAX_SAVED_TAB_ICON_DATA, TAB_FIELDS, cleanTabIcon, offlinePage, shellPage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -97,21 +97,265 @@ self.addEventListener("fetch", (event) => {
 })
 `
 
+const MAX_HEAD_BYTES = 64 * 1024
+const ICON_PROBE_TIMEOUT_MS = 1500
+const ICON_PROBE_RETRY_MS = 15_000
+const MAX_ICON_CACHE = 64
+
+function parseTagAttrs(tag) {
+  const attrs = {}
+  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g
+  let m
+  while ((m = re.exec(tag))) {
+    attrs[m[1].toLowerCase()] = (m[2] ?? m[3] ?? m[4] ?? "")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+  }
+  return attrs
+}
+
+function scoreHtmlIcon(attrs, href) {
+  const type = (attrs.type ?? "").trim().toLowerCase()
+  const sizes = (attrs.sizes ?? "").trim().toLowerCase()
+  const isSvg =
+    type === "image/svg+xml" ||
+    href.toLowerCase().startsWith("data:image/svg+xml") ||
+    /\.svg(?:[?#]|$)/i.test(href)
+  if (isSvg) return 100
+  const isIco =
+    type === "image/x-icon" ||
+    type === "image/vnd.microsoft.icon" ||
+    /\.ico(?:[?#]|$)/i.test(href)
+  if (sizes === "any") return isIco ? 65 : 95
+  if (sizes) {
+    let best = 0
+    for (const m of sizes.matchAll(/(\d+)x(\d+)/g)) {
+      const w = Number(m[1])
+      const s = w === 32 ? 90 : w >= 24 && w <= 64 ? 85 : w === 16 ? 80 : w > 64 && w <= 256 ? 75 : w > 256 ? 70 : 65
+      if (s > best) best = s
+    }
+    if (best > 0) return best
+  }
+  return isIco ? 60 : 72
+}
+
+/**
+ * Extracts the best favicon URL from an HTML `<head>` so background/stale tabs
+ * show their prototype's mark before their iframe is loaded. Live iframes still
+ * override this via `dezzi-desk:icon` (for script-mutated, media-matched, and
+ * `blob:` favicons).
+ */
+export function parseHtmlIcon(html, baseUrl, deskOrigin = null) {
+  if (typeof html !== "string" || !html) return null
+  const clean = html.replace(/<!--[\s\S]*?-->/g, "")
+  let base = baseUrl
+  const baseTag = clean.match(/<base\b[^>]*>/i)
+  if (baseTag) {
+    const rawBase = (parseTagAttrs(baseTag[0]).href ?? "").trim()
+    if (rawBase) {
+      try {
+        base = new URL(rawBase, baseUrl).href
+      } catch {}
+    }
+  }
+  let bestIcon = null
+  let bestIconScore = -1
+  let bestTouch = null
+  let bestTouchScore = -1
+  for (const match of clean.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(match[0])
+    const rels = (attrs.rel ?? "").trim().toLowerCase().split(/\s+/)
+    const isIcon = rels.includes("icon")
+    const isTouch = !isIcon && (rels.includes("apple-touch-icon") || rels.includes("apple-touch-icon-precomposed"))
+    if (!isIcon && !isTouch) continue
+    const rawHref = (attrs.href ?? "").trim()
+    if (!rawHref) continue
+    let resolved
+    try {
+      resolved = new URL(rawHref, base).href
+    } catch {
+      continue
+    }
+    const icon = cleanTabIcon(resolved, { deskOrigin })
+    if (!icon) continue
+    // Prefer unconditional links over media-gated links on the server; the live
+    // iframe overrides with the active matchMedia() result once loaded.
+    const media = (attrs.media ?? "").trim().toLowerCase()
+    const mediaPenalty = media && media !== "all" && media !== "screen" ? -5 : 0
+    const score = scoreHtmlIcon(attrs, icon) + mediaPenalty
+    if (isIcon) {
+      if (score >= bestIconScore) {
+        bestIconScore = score
+        bestIcon = icon
+      }
+    } else if (score >= bestTouchScore) {
+      bestTouchScore = score
+      bestTouch = icon
+    }
+  }
+  return bestIcon ?? bestTouch
+}
+
+function createIconProbe({ deskOrigin = () => null } = {}) {
+  // cacheKey -> { icon: string | null, retryAt: number | null }
+  const cache = new Map()
+  const inflight = new Set()
+  const requests = new Set()
+  let closed = false
+
+  function fetchLoopback(rawUrl, { maxBytes = MAX_HEAD_BYTES, stopAtHead = false, redirects = 3 } = {}) {
+    return new Promise((resolve) => {
+      if (closed) return resolve(null)
+      let target
+      try {
+        target = new URL(rawUrl)
+      } catch {
+        return resolve(null)
+      }
+      if (target.protocol !== "http:" || !isLoopbackHost(target.host)) return resolve(null)
+      const req = http.get(
+        {
+          host: LOOPBACK,
+          port: target.port || 80,
+          path: target.pathname + target.search,
+          headers: { host: target.host, accept: stopAtHead ? "text/html,*/*;q=0.1" : "image/*,*/*;q=0.1" },
+          timeout: ICON_PROBE_TIMEOUT_MS,
+        },
+        (res) => {
+          const status = res.statusCode ?? 0
+          const loc = res.headers.location
+          if (status >= 300 && status < 400 && loc && redirects > 0) {
+            res.resume()
+            requests.delete(req)
+            try {
+              const next = new URL(loc, target.href).href
+              return resolve(fetchLoopback(next, { maxBytes, stopAtHead, redirects: redirects - 1 }))
+            } catch {
+              return resolve(null)
+            }
+          }
+          const type = String(res.headers["content-type"] ?? "").toLowerCase()
+          if (status < 200 || status >= 300) {
+            res.resume()
+            requests.delete(req)
+            return resolve({ status, type, body: Buffer.alloc(0), finalUrl: target.href })
+          }
+          const chunks = []
+          let size = 0
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            requests.delete(req)
+            resolve({ status, type, body: Buffer.concat(chunks), finalUrl: target.href })
+          }
+          res.on("data", (chunk) => {
+            chunks.push(chunk)
+            size += chunk.length
+            if (size >= maxBytes || (stopAtHead && Buffer.concat(chunks).toString("utf8").toLowerCase().includes("</head>"))) {
+              res.destroy()
+              finish()
+            }
+          })
+          res.on("end", finish)
+          res.on("close", finish)
+          res.on("error", () => finish())
+        }
+      )
+      requests.add(req)
+      req.on("timeout", () => req.destroy())
+      req.on("error", () => {
+        requests.delete(req)
+        resolve(null)
+      })
+    })
+  }
+
+  function remember(key, icon, retryable) {
+    if (cache.size >= MAX_ICON_CACHE && !cache.has(key)) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(key, { icon, retryAt: retryable ? Date.now() + ICON_PROBE_RETRY_MS : null })
+  }
+
+  async function probe(entry, key) {
+    try {
+      const pagePath = typeof entry.page === "string" && entry.page.startsWith("/") ? entry.page.split("#")[0] : "/"
+      const pageUrl = `${entry.url}${pagePath}`
+      const res = await fetchLoopback(pageUrl, { maxBytes: MAX_HEAD_BYTES, stopAtHead: true })
+      if (!res) {
+        remember(key, null, true)
+        return
+      }
+      if (res.status >= 200 && res.status < 300 && res.type.includes("html")) {
+        const parsed = parseHtmlIcon(res.body.toString("utf8"), res.finalUrl, deskOrigin())
+        if (parsed) {
+          remember(key, parsed, false)
+          return
+        }
+      }
+      const icoUrl = `${entry.url}/favicon.ico`
+      const ico = await fetchLoopback(icoUrl, { maxBytes: 64, stopAtHead: false })
+      const isImage =
+        ico &&
+        ico.status >= 200 &&
+        ico.status < 300 &&
+        ico.body.length > 0 &&
+        (ico.type.startsWith("image/") || ico.type.startsWith("application/octet-stream"))
+      const validIco = isImage ? cleanTabIcon(icoUrl, { deskOrigin: deskOrigin() }) ?? null : null
+      remember(key, validIco, !ico)
+    } finally {
+      inflight.delete(key)
+    }
+  }
+
+  return {
+    peek(entry) {
+      if (closed || !entry?.url) return undefined
+      const pagePath = typeof entry.page === "string" && entry.page.startsWith("/") ? entry.page.split("#")[0] : "/"
+      const key = `${entry.url}#${entry.pid ?? ""}|${pagePath}`
+      const hit = cache.get(key)
+      if (hit && (!hit.retryAt || Date.now() < hit.retryAt)) return hit.icon
+      if (!inflight.has(key)) {
+        inflight.add(key)
+        void probe(entry, key)
+      }
+      return hit ? hit.icon : undefined
+    },
+    close() {
+      closed = true
+      for (const req of [...requests]) {
+        try {
+          req.destroy()
+        } catch {}
+      }
+      requests.clear()
+    },
+  }
+}
+
 /** Registry entries in the shape the shell uses. The registry already swept dead pids. */
-function normalizeEditors(entries) {
-  return entries.map((entry) => ({
-    // The folder first: copies of one template share a package name, and the
-    // folder is the name a person gave each copy.
-    name: appName(entry) ?? `Editor on ${entry.proxyPort}`,
-    // Editors are opened on localhost (runtime/launcher.mjs, BROWSER_HOST); an
-    // entry from an older editor may still say 127.0.0.1.
-    url: entry.url ? entry.url.replace(/^http:\/\/127\.0\.0\.1:/, "http://localhost:") : `http://localhost:${entry.proxyPort}`,
-    projectRoot: entry.projectRoot ?? null,
-    appUrl: entry.appUrl ?? null,
-    // The page that app was last used on, so a tab opened here lands there.
-    page: lastPage({ port: entry.appPort, projectRoot: entry.projectRoot ?? null }),
-    pid: entry.pid,
-  }))
+function normalizeEditors(entries, iconProbe = null) {
+  return entries.map((entry) => {
+    const row = {
+      // The folder first: copies of one template share a package name, and the
+      // folder is the name a person gave each copy.
+      name: appName(entry) ?? `Editor on ${entry.proxyPort}`,
+      // Editors are opened on localhost (runtime/launcher.mjs, BROWSER_HOST); an
+      // entry from an older editor may still say 127.0.0.1.
+      url: entry.url ? entry.url.replace(/^http:\/\/127\.0\.0\.1:/, "http://localhost:") : `http://localhost:${entry.proxyPort}`,
+      projectRoot: entry.projectRoot ?? null,
+      appUrl: entry.appUrl ?? null,
+      // The page that app was last used on, so a tab opened here lands there.
+      page: lastPage({ port: entry.appPort, projectRoot: entry.projectRoot ?? null }),
+      pid: entry.pid,
+    }
+    const icon = iconProbe ? iconProbe.peek(row) : undefined
+    if (icon !== undefined) row.icon = icon
+    return row
+  })
 }
 
 /** Pure supervisor phase reducer: clears stale editors/update on backoff/stopped. */
@@ -384,28 +628,41 @@ function openableUrl(value, deskPort) {
 
 const defaultLaunchState = { lastLaunch: 0 }
 
-export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launchState = defaultLaunchState } = {}) {
+/**
+ * Blocks real OS app/Chrome launches in tests (`DEZZI_NO_BROWSER=1`) and
+ * isolated temp-HOME runs, so a test that exercises `/api/open` or
+ * `/api/windows/open` without stubbing launch hooks never leaves orphaned
+ * Chrome instances in the Dock.
+ */
+function realLaunchBlocked(home = os.homedir(), env = process.env) {
+  return env.DEZZI_NO_BROWSER === "1" || isTempHome(home)
+}
+
+export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launch = spawn, env = process.env, launchState = defaultLaunchState } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
   }
   if (electronInstalled(home)) {
+    if (exec === execFile && realLaunchBlocked(home, env)) return false
     const [cmd, argv] = electronActivateCommand(home)
     exec(cmd, argv, done)
     return true
   }
   if (shimInstalled()) {
-    execFile("/usr/bin/open", shimOpenArgs(), done)
+    if (exec === execFile && realLaunchBlocked(home, env)) return false
+    exec("/usr/bin/open", shimOpenArgs(), done)
     return true
   }
   if (listening > 0 || Date.now() - launchState.lastLaunch < 15_000) return false
+  if (launch === spawn && realLaunchBlocked(home, env)) return false
   launchState.lastLaunch = Date.now()
   // The same command line as install.mjs --app-window.
-  const child = spawn(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
-  child.on("error", (error) => {
+  const child = launch(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
+  child.on?.("error", (error) => {
     launchState.lastLaunch = 0
     done(error)
   })
-  child.unref()
+  child.unref?.()
   return true
 }
 
@@ -428,6 +685,7 @@ const shimRunning = () => {
  * arguments dropped.
  */
 async function relaunchApp() {
+  if (realLaunchBlocked()) return false
   if (!(await quitProfileChrome(chromeProfileDir()))) return false
   for (let waited = 0; waited < 5000 && shimRunning(); waited += 250) await sleep(250)
   return new Promise((resolve) => {
@@ -575,7 +833,7 @@ function writeJsonAtomic(file, value) {
   writeFileAtomic(file, JSON.stringify(value), { mode: 0o600 })
 }
 
-function createTabStore(file) {
+function createTabStore(file, { deskOrigin = () => null } = {}) {
   const isExpiredTombstone = (entry, now) => entry?.gone === true && !(now - Number(entry.goneAt) < TOMBSTONE_TTL_MS)
 
   // Every active entry and fresh tombstone; expired tombstones are pruned on every read.
@@ -661,7 +919,18 @@ function createTabStore(file) {
       const tabs = saved.tabs.filter((t) => t && typeof t === "object" && typeof t.id === "string" && (t.kind === "home" || t.kind === "editor"))
       const clean = {
         // The fields the page saves (shell-page.mjs TAB_FIELDS), and no others.
-        tabs: tabs.map((t) => Object.fromEntries(TAB_FIELDS.map((field) => [field, t[field]]))),
+        tabs: tabs.map((t) =>
+          Object.fromEntries(
+            TAB_FIELDS.map((field) => [
+              field,
+              field === "icon"
+                ? t.kind === "editor"
+                  ? cleanTabIcon(t[field], { maxData: MAX_SAVED_TAB_ICON_DATA, deskOrigin: deskOrigin() })
+                  : undefined
+                : t[field],
+            ])
+          )
+        ),
         active: typeof saved.active === "string" ? saved.active : null,
         // When the page saved this copy, so a page whose own storage lost its
         // last write can tell this copy is newer (see the page's restore).
@@ -705,14 +974,16 @@ function createNameStore(file) {
  * window on the URL instead. The Electron window works the same way: a second
  * run of its binary hands `--window=<url>` to the one running.
  */
-export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {}) {
+export function openAppWindow(url, { home = os.homedir(), launch = spawn, env = process.env } = {}) {
   if (electronInstalled(home)) {
+    if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
     const [cmd, argv] = electronWindowCommand(url, home)
     const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
     child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
     child.unref?.()
     return { ok: true }
   }
+  if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
   if (!CHROME_BINARY || !fs.existsSync(CHROME_BINARY)) return { ok: false, error: "Chrome is not installed" }
   let args
   if (shimInstalled()) {
@@ -725,9 +996,9 @@ export function openAppWindow(url, { home = os.homedir(), launch = spawn } = {})
   } else {
     args = [`--app=${url}`]
   }
-  const child = spawn(CHROME_BINARY, appWindowArgs(args), { detached: true, stdio: "ignore" })
-  child.on("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
-  child.unref()
+  const child = launch(CHROME_BINARY, appWindowArgs(args), { detached: true, stdio: "ignore" })
+  child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
+  child.unref?.()
   return { ok: true }
 }
 
@@ -761,7 +1032,8 @@ export async function createDeskServer({
 } = {}) {
   const supervisor = createSupervisor({ repoRoot, port: startScreenPort, logDir, enabled: supervise, log })
   const openQueue = createOpenQueue()
-  const tabStore = createTabStore(path.join(stateDir, "desk-tabs.json"))
+  const tabStore = createTabStore(path.join(stateDir, "desk-tabs.json"), { deskOrigin: () => (server?.address() ? origin() : null) })
+  const iconProbe = createIconProbe({ deskOrigin: () => (server?.address() ? origin() : null) })
   const nameStore = createNameStore(path.join(stateDir, "desk-names.json"))
   const folderPicker = createFolderPicker()
   const picker = customPicker ?? (() => folderPicker.pick())
@@ -847,9 +1119,8 @@ export async function createDeskServer({
     sendJson(res, answer.status, { ...answer.body, apps })
   }
 
-  // The accent the start screen stored, read at each render so a page loaded
-  // after a pick comes out in it with no flash. The desk never writes it: the
-  // start screen stored it before it told the desk. shellPage checks the id.
+  // The accent and Mac-app theme stored in the machine appearance store, read
+  // at each render so reloads and new windows paint with no flash.
   const storedAccent = () => {
     try {
       return readAccent()
@@ -857,14 +1128,22 @@ export async function createDeskServer({
       return null
     }
   }
+  const storedTheme = () => {
+    try {
+      return readDeskTheme()
+    } catch {
+      return null
+    }
+  }
 
   const routes = {
     "GET /": (_req, res) =>
-      send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version, accent: storedAccent() }), {
+      send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version, accent: storedAccent(), theme: storedTheme() }), {
         "content-security-policy": "frame-ancestors 'none'",
         "x-frame-options": "DENY",
       }),
-    "GET /offline.html": (_req, res) => send(res, 200, "text/html; charset=utf-8", offlinePage({ repoRoot, accent: storedAccent() })),
+    "GET /offline.html": (_req, res) =>
+      send(res, 200, "text/html; charset=utf-8", offlinePage({ repoRoot, accent: storedAccent(), theme: storedTheme() })),
     "GET /manifest.webmanifest": (_req, res) =>
       send(res, 200, "application/manifest+json; charset=utf-8", JSON.stringify(manifest(), null, 2)),
     "GET /sw.js": (_req, res) =>
@@ -886,7 +1165,7 @@ export async function createDeskServer({
         appWindows: openQueue.appWindows,
       })
     },
-    "GET /api/editors": (_req, res) => sendJson(res, 200, { editors: normalizeEditors(listEditors()) }),
+    "GET /api/editors": (_req, res) => sendJson(res, 200, { editors: normalizeEditors(listEditors(), iconProbe) }),
     // One window's tabs (?window=<id>, the main window's by default), or
     // every window's (?all=1) for the first window to reopen the others.
     "GET /api/tabs": (_req, res, url) => {
@@ -938,8 +1217,8 @@ export async function createDeskServer({
       // other stopped tab could be the one that moved (runtime/port-rebind.mjs).
       const tabApps = [...savedTabApps()]
       const answer = await startEditor(body, { screenUrl: screen.ready ? screen.url : null, liveEditors, tabApps, wait: editorStartWait, timeoutMs: editorStartTimeoutMs, appLists })
-      // Only what settles an ask: a window asks every 2 s while an app is down.
-      if (answer.body.state === "ready" || answer.body.state === "failed" || answer.body.state === "moved") log(`[desk] start editor ${body?.app}: ${answer.body.state}${answer.body.message ? ` (${answer.body.message})` : ""}${answer.body.app ? ` -> ${answer.body.app}` : ""}`)
+      // Only what settles an ask (or an explicit start-app click): a window asks every 2 s while an app is down.
+      if (body?.startApp || answer.body.state === "ready" || answer.body.state === "failed" || answer.body.state === "start-failed" || answer.body.state === "moved") log(`[desk] start editor ${body?.app}: ${answer.body.state}${answer.body.message ? ` (${answer.body.message})` : ""}${answer.body.app ? ` -> ${answer.body.app}` : ""}`)
       sendJson(res, answer.status, answer.body)
     },
     /*
@@ -1087,6 +1366,7 @@ export async function createDeskServer({
     port: server.address().port,
     supervisor,
     close() {
+      iconProbe.close()
       folderPicker.close()
       supervisor.stop()
       server.closeAllConnections()

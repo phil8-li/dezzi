@@ -118,7 +118,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { safeSessionUrl } from "./acp-client.mjs"
+import { requestOpenCodeJson, safeSessionUrl } from "./acp-client.mjs"
 import { FINAL_STATES, PERMISSION_POLICIES, SESSION_MODES, cleanConfigMap, createAgentRuns, isAutoMode, listAgents } from "./agent-runs.mjs"
 import { KNOWN_AGENTS } from "./agent-catalog.mjs"
 import { connectionRows, connectionsFile as defaultConnectionsFile, readAgentPreferences, readConnections, setConnected } from "./agent-connections.mjs"
@@ -148,6 +148,7 @@ const LIMIT_STOPS = new Set(["refusal", "max_tokens", "max_turn_requests", "canc
 const LIVE_CALL = new Set(["pending", "in_progress"])
 const UNKNOWN_AGENT = "Dezzi does not know that agent."
 const UNKNOWN_PROJECT = "Dezzi does not know that project."
+const UNKNOWN_GROUP = "Dezzi does not know that section."
 const BAD_CONFIG = "Choose valid agent settings."
 const CLOSING_CHECK = "Dezzi is closing, so the agent was not checked."
 const CLOSING_CHANGE = "Dezzi is closing, so nothing was changed."
@@ -155,9 +156,18 @@ const VERSION_LIMIT = 80
 const OPTIONS_TTL_MS = 24 * 60 * 60 * 1000
 const EFFORT_ID_RE = /^(thought_level|effort|reasoning_effort|thinking|variant|__variant)$/i
 const PROJECT_ID_RE = /^proj_[0-9a-f]{12}$/
+const GROUP_ID_RE = /^grp_[0-9a-f]{12}$/
+const SAFE_PKG_RE = /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i
 const MAX_PROJECTS = 30
 const MAX_CACHED_PROJECTS = 60
+const MAX_CACHED_GROUPS = 40
+const MAX_GROUP_FETCH_PROJECTS = 16
+const GROUP_FETCH_CONCURRENCY = 8
+const MAX_SENT_ITEMS = 50
+const MAX_SENT_ITEM_CHARS = 120
+const SENT_ITEM_KINDS = new Set(["note", "edit"])
 const OPENCODE_SESSION_TIMEOUT_MS = 800
+const OPENCODE_GROUPS_TIMEOUT_MS = 700
 const OPENCODE_PROJECTS_TIMEOUT_MS = 3_000
 const OPENCODE_PROJECTS_TTL_MS = 60_000
 const OPENCODE_MISS_TTL_MS = 15_000
@@ -203,22 +213,42 @@ export function loginShellPath(env = process.env, { timeoutMs = LOGIN_SHELL_TIME
   loginPathPromise ??= new Promise((resolve) => {
     const shell = typeof env.SHELL === "string" && path.isAbsolute(env.SHELL) ? env.SHELL : "/bin/zsh"
     const marker = "__DEZZI_PATH__"
+    let settled = false
+    let timer = null
+    const done = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
     try {
-      execFile(
+      const child = execFile(
         shell,
         ["-ilc", `printf '%s%s%s' '${marker}' "$PATH" '${marker}'`],
         // In the person's home, not this process's folder (the project): an
         // interactive shell's hooks (direnv, autoenv, dotenv plugins) read
         // and run files from where it starts. SIGKILL on timeout, because an
         // interactive shell ignores SIGTERM and would outlive it.
-        { timeout: timeoutMs, killSignal: "SIGKILL", cwd: shellHome(env), env: { ...env, TERM: "dumb" }, encoding: "utf8", maxBuffer: 1024 * 1024 },
+        { cwd: shellHome(env), env: { ...env, TERM: "dumb" }, encoding: "utf8", maxBuffer: 1024 * 1024 },
         (error, stdout) => {
           const match = typeof stdout === "string" ? stdout.match(new RegExp(`${marker}(.*?)${marker}`, "s")) : null
-          resolve(!error && match ? match[1].trim() : null)
+          done(!error && match ? match[1].trim() : null)
         }
-      ).stdin?.end()
+      )
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL")
+          } catch {
+            /* already gone */
+          }
+          done(null)
+        }, timeoutMs)
+        timer.unref?.()
+      }
+      child.stdin?.end()
     } catch {
-      resolve(null)
+      done(null)
     }
   })
   return loginPathPromise
@@ -399,6 +429,61 @@ function projectOpaqueId(realPath) {
   return `proj_${crypto.createHash("sha256").update(realPath).digest("hex").slice(0, 12)}`
 }
 
+/** Opaque stable id for a discovered project section/group, so raw internal IDs never cross to the browser. */
+function groupOpaqueId(projectPath, realGroupId) {
+  return `grp_${crypto.createHash("sha256").update(`${projectPath}\0${realGroupId}`).digest("hex").slice(0, 12)}`
+}
+
+function normalizeWorktree(raw) {
+  if (typeof raw !== "string") return ""
+  const trimmed = raw.trim()
+  if (!trimmed || !path.isAbsolute(trimmed) || trimmed.includes("\0")) return ""
+  return trimmed.replace(/\/+$/, "") || "/"
+}
+
+function safeNativeRoot(dir) {
+  try {
+    return nativeRoot(dir)
+  } catch {
+    return dir
+  }
+}
+
+function safeBareCommand(cmd) {
+  if (typeof cmd !== "string") return null
+  const trimmed = cmd.trim()
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\")) return null
+  return trimmed
+}
+
+function sanitizeSentItems(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const item of raw) {
+    if (out.length >= MAX_SENT_ITEMS) break
+    if (!item || typeof item !== "object") continue
+    const text = typeof item.text === "string" ? item.text.replace(/\s+/g, " ").trim().slice(0, MAX_SENT_ITEM_CHARS) : ""
+    if (!text) continue
+    const kind = SENT_ITEM_KINDS.has(item.kind) ? item.kind : "note"
+    const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 80) : null
+    out.push({ ...(id ? { id } : {}), kind, text })
+  }
+  return out
+}
+
+async function mapWithConcurrency(list, limit, fn) {
+  const results = new Array(list.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (next < list.length) {
+      const idx = next++
+      results[idx] = await fn(list[idx], idx)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 function expandSessionUrlTemplate(template, { sessionId, cwd }, { allowCustomSchemes = false } = {}) {
   if (typeof template !== "string" || !template.trim() || !sessionId) return null
   const dir = typeof cwd === "string" ? cwd : ""
@@ -482,37 +567,108 @@ function runGit(root, args) {
   })
 }
 
-/** Finds listening TCP ports owned by a local process matching `commandName` (best-effort, bounded). */
-function listeningPortsForCommand(commandName) {
-  if (!commandName || process.platform === "win32") return Promise.resolve([])
+/**
+ * Finds listening TCP ports and PIDs owned by a local process matching
+ * `commandName`, plus a PID → ports index for every listening TCP process in
+ * one bounded `lsof` call.
+ */
+function listeningProcessesForCommand(commandName) {
+  const empty = { pids: [], ports: [], portsByPid: new Map(), pidByPort: new Map() }
+  if (!commandName || process.platform === "win32") return Promise.resolve(empty)
   const wanted = path.basename(commandName).toLowerCase()
   return new Promise((resolve) => {
     try {
-      execFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], { timeout: 600, encoding: "utf8", maxBuffer: 512 * 1024 }, (error, stdout) => {
+      execFile("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], { timeout: 600, encoding: "utf8", maxBuffer: 512 * 1024 }, (error, stdout) => {
         if (error && !stdout) {
-          resolve([])
+          resolve(empty)
           return
         }
+        const pids = new Set()
         const ports = new Set()
+        const portsByPid = new Map()
+        const pidByPort = new Map()
+        let currentPid = null
         let matched = false
         for (const line of String(stdout ?? "").split(/\r?\n/)) {
-          if (line.startsWith("c")) {
+          if (line.startsWith("p")) {
+            const parsed = Number(line.slice(1))
+            currentPid = Number.isInteger(parsed) && parsed > 0 ? parsed : null
+            matched = false
+          } else if (line.startsWith("c")) {
             const proc = line.slice(1).toLowerCase()
             matched = proc === wanted || proc.startsWith(`${wanted}-`)
-          } else if (matched && line.startsWith("n")) {
+            if (matched && currentPid) pids.add(currentPid)
+          } else if (line.startsWith("n")) {
             const port = Number(/:(\d+)$/.exec(line.slice(1))?.[1])
             if (Number.isInteger(port) && port > 0 && port < 65536) {
-              ports.add(port)
-              if (ports.size >= 8) break
+              if (currentPid) {
+                let list = portsByPid.get(currentPid)
+                if (!list) {
+                  list = []
+                  portsByPid.set(currentPid, list)
+                }
+                if (!list.includes(port)) list.push(port)
+                if (!pidByPort.has(port)) pidByPort.set(port, currentPid)
+              }
+              if (matched && ports.size < 8) {
+                ports.add(port)
+              }
             }
           }
         }
-        resolve([...ports])
+        resolve({ pids: [...pids], ports: [...ports], portsByPid, pidByPort })
       })
     } catch {
-      resolve([])
+      resolve(empty)
     }
   })
+}
+
+/**
+ * Scans `${XDG_STATE_HOME || ~/.local/state}/<cmd>/run/` for live Unix peer
+ * sockets (`peer-<pid>.sock`) where `<pid>` is alive and the entry is a socket.
+ */
+function peerSocketsForCommand(commandName, env, primaryHome) {
+  if (!commandName || process.platform === "win32") return []
+  const cmd = path.basename(commandName)
+  if (!cmd || cmd === "." || cmd === "..") return []
+  const stateHome =
+    typeof env?.XDG_STATE_HOME === "string" && path.isAbsolute(env.XDG_STATE_HOME)
+      ? env.XDG_STATE_HOME
+      : primaryHome
+        ? path.join(primaryHome, ".local", "state")
+        : null
+  if (!stateHome) return []
+  const runDir = path.join(stateHome, cmd, "run")
+  let entries
+  try {
+    entries = fs.readdirSync(runDir)
+  } catch {
+    return []
+  }
+  const found = []
+  for (const name of entries) {
+    const match = /^peer-(\d+)\.sock$/.exec(name)
+    if (!match) continue
+    const pid = Number(match[1])
+    if (!Number.isInteger(pid) || pid <= 0) continue
+    try {
+      process.kill(pid, 0)
+    } catch {
+      continue
+    }
+    const socketPath = path.join(runDir, name)
+    let stat
+    try {
+      stat = fs.statSync(socketPath)
+    } catch {
+      continue
+    }
+    if (!stat.isSocket()) continue
+    found.push({ pid, socketPath, mtimeMs: stat.mtimeMs || 0 })
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return found.slice(0, 12).map(({ pid, socketPath }) => ({ pid, socketPath }))
 }
 
 /** Finds listening TCP ports owned by `pid` or its direct child processes (handles shell-wrapped CLIs). */
@@ -849,17 +1005,23 @@ export function createAgentService({ queue, endpoint = () => null, env = process
   }
   /** The home folders a view writes as "~", longest first, so a nested one wins. */
   const homes = [...new Set([env.DEZZI_AGENT_HOME, env.HOME, os.homedir()].filter((dir) => typeof dir === "string" && path.isAbsolute(dir) && dir.length > 1).map((dir) => dir.replace(/[\\/]+$/, "")))].sort((a, b) => b.length - a.length)
-  const primaryHome = homes[0] ?? os.homedir()
+  const primaryHome = shellHome(env).replace(/[\\/]+$/, "") || os.homedir()
+  const isolatedHome = isTempPath(primaryHome)
   const explicitOpenCodeBase =
     openCodeUrl === false || openCodeUrl === null
       ? false
-      : loopbackHttpBase(openCodeUrl) ?? loopbackHttpBase(env.OPENCODE_URL) ?? null
-  const openCodeDiscoveryAllowed = explicitOpenCodeBase !== false && (explicitOpenCodeBase !== null || !agents)
-  /** Cached OpenCode-compatible `/project` entries per cache key: `{ at, ttl, allowTemp, items }`. */
+      : openCodeUrl === true
+        ? null
+        : loopbackHttpBase(openCodeUrl) ?? loopbackHttpBase(env.OPENCODE_URL) ?? null
+  const openCodeDiscoveryAllowed =
+    explicitOpenCodeBase !== false && (openCodeUrl === true || explicitOpenCodeBase !== null || !agents)
+  /** Cached OpenCode-compatible `/project` entries per cache key: `{ at, ttl, items, groupsByPath }`. */
   const openCodeProjectsCache = new Map()
   const openCodeProjectsPending = new Map()
   /** Server-side allowlist of discovered project folders per editor root: `root → Map<id, { path, name }>`. */
   const knownProjects = new Map()
+  /** Server-side allowlist of discovered project sections/groups per editor root: `root → Map<id, { realId, projectPath, name }>`. */
+  const knownGroups = new Map()
 
   function readProjectsStore() {
     try {
@@ -871,13 +1033,35 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     }
   }
 
+  function sanitizeCachedGroups(raw) {
+    if (!Array.isArray(raw)) return []
+    const out = []
+    for (const g of raw) {
+      if (out.length >= MAX_CACHED_GROUPS) break
+      if (!g || typeof g !== "object") continue
+      const realId = typeof g.realId === "string" ? g.realId.trim() : ""
+      const name = typeof g.name === "string" ? g.name.trim() : ""
+      if (!realId || !name) continue
+      out.push({ realId: realId.slice(0, 120), name: cut(name, 80) })
+    }
+    return out
+  }
+
   function saveCachedProjects(agentId, items) {
     if (!agentId || !Array.isArray(items) || items.length === 0) return
     const kept = []
     for (const item of items) {
       if (kept.length >= MAX_CACHED_PROJECTS) break
       if (typeof item.path !== "string" || !item.path || !isExistingDir(item.path)) continue
-      kept.push({ path: item.path, name: item.name ?? null, hasMeta: Boolean(item.hasMeta), updatedAt: Number(item.updatedAt ?? 0) || 0 })
+      kept.push({
+        path: item.path,
+        name: item.name ?? null,
+        hasMeta: Boolean(item.hasMeta),
+        onRail: Boolean(item.onRail),
+        railIndex: Number.isInteger(item.railIndex) ? item.railIndex : null,
+        updatedAt: Number(item.updatedAt ?? 0) || 0,
+        groups: sanitizeCachedGroups(item.groups),
+      })
     }
     if (!kept.length) return
     try {
@@ -895,75 +1079,284 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     const entry = readProjectsStore()[agentId]
     if (!entry || !Array.isArray(entry.items) || Date.now() - Number(entry.updatedAt ?? 0) >= OPTIONS_TTL_MS) return []
     return entry.items
-      .filter((item) => item && typeof item.path === "string" && isUsableProjectDir(item.path, primaryHome, { allowTemp, allowHome: Boolean(item.hasMeta) }))
-      .map((item) => ({ path: item.path, name: typeof item.name === "string" ? item.name : null, detail: null, hasMeta: Boolean(item.hasMeta), updatedAt: Number(item.updatedAt ?? 0) || 0 }))
+      .filter((item) => item && typeof item.path === "string" && isUsableProjectDir(item.path, primaryHome, { allowTemp, allowHome: Boolean(item.hasMeta || item.onRail) }))
+      .map((item) => ({
+        path: item.path,
+        name: typeof item.name === "string" ? item.name : null,
+        detail: null,
+        hasMeta: Boolean(item.hasMeta || item.onRail),
+        onRail: Boolean(item.onRail),
+        railIndex: Number.isInteger(item.railIndex) ? item.railIndex : null,
+        updatedAt: Number(item.updatedAt ?? 0) || 0,
+        groups: sanitizeCachedGroups(item.groups),
+      }))
   }
 
-  async function isHealthyOpenCode(baseUrl) {
-    try {
-      const res = await fetch(`${baseUrl}/global/health`, {
-        headers: openCodeHeaders(env),
-        signal: AbortSignal.timeout(400),
-      })
-      if (!res.ok) return false
-      const body = await res.json().catch(() => null)
-      return Boolean(body && typeof body === "object" && body.healthy === true)
-    } catch {
-      return false
-    }
+  async function isHealthyOpenCodeTarget(target) {
+    const res = await requestOpenCodeJson({
+      socketPath: target.socketPath,
+      baseUrl: target.baseUrl,
+      pathname: "/global/health",
+      headers: target.headers,
+      timeoutMs: 400,
+    })
+    return Boolean(res.ok && res.status === 200 && res.data && typeof res.data === "object" && res.data.healthy === true)
   }
 
-  /** Every healthy OpenCode-compatible loopback URL for `agentId`, ordered: explicit / 4096 / agentPid / command ports. */
-  async function healthyOpenCodeUrls({ agentId = null, agentPid = null } = {}) {
+  /**
+   * Every healthy OpenCode-compatible target for `agentId` (Unix peer sockets
+   * and loopback TCP listeners), ordered: explicit / peer sockets / 4096 / agentPid / command ports.
+   */
+  async function healthyOpenCodeTargets({ agentId = null, command = null, agentPid = null, requireHealth = true } = {}) {
     if (!openCodeDiscoveryAllowed) return []
-    if (typeof explicitOpenCodeBase === "string") return [explicitOpenCodeBase]
-    const cmd = KNOWN_AGENTS.find((agent) => agent.id === agentId)?.command ?? null
-    const [pidPorts, cmdPorts] = await Promise.all([
-      agentPid ? listeningPortsForPid(agentPid) : Promise.resolve([]),
-      cmd ? listeningPortsForCommand(cmd) : Promise.resolve([]),
-    ])
-    const orderedPorts = [...new Set([4096, ...pidPorts, ...cmdPorts])]
-    const candidates = orderedPorts.map((port) => `http://127.0.0.1:${port}`)
-    const checks = await Promise.all(candidates.map(async (url) => ((await isHealthyOpenCode(url)) ? url : null)))
-    return checks.filter(Boolean)
-  }
-
-  function parseOpenCodeProjects(payload, { allowTemp = false } = {}) {
-    const raw = Array.isArray(payload) ? payload : []
-    const items = []
-    for (const entry of raw) {
-      if (!entry || typeof entry !== "object") continue
-      const worktree = typeof entry.worktree === "string" ? entry.worktree.trim() : ""
-      const customName = typeof entry.name === "string" && entry.name.trim() ? cut(entry.name.trim(), 80) : null
-      const hasMeta = Boolean(customName || entry.icon)
-      if (!isUsableProjectDir(worktree, primaryHome, { allowTemp, allowHome: hasMeta })) continue
-      const name = customName || (primaryHome && worktree.replace(/\/+$/, "") === primaryHome ? "Home" : null)
-      const updatedAt = Number(entry.time?.updated ?? entry.time?.created ?? 0) || 0
-      items.push({ path: worktree, name, detail: null, hasMeta, updatedAt })
+    const headers = openCodeHeaders(env)
+    if (typeof explicitOpenCodeBase === "string") {
+      const target = {
+        key: `http:${explicitOpenCodeBase}`,
+        socketPath: null,
+        baseUrl: explicitOpenCodeBase,
+        webBaseUrl: browserOrigin(explicitOpenCodeBase),
+        headers,
+        pid: null,
+      }
+      if (!requireHealth) return [target]
+      return (await isHealthyOpenCodeTarget(target)) ? [target] : []
     }
-    // Named/icon sidebar projects first (newest first), then other projects by recency.
-    items.sort((a, b) => Number(b.hasMeta) - Number(a.hasMeta) || b.updatedAt - a.updatedAt)
-    return items
+    const cmd =
+      command ||
+      KNOWN_AGENTS.find((agent) => agent.id === agentId)?.command ||
+      agents?.find((agent) => agent.id === agentId)?.command ||
+      null
+    const [pidPorts, cmdProc] = await Promise.all([
+      agentPid ? listeningPortsForPid(agentPid) : Promise.resolve([]),
+      cmd ? listeningProcessesForCommand(cmd) : Promise.resolve({ pids: [], ports: [], portsByPid: new Map(), pidByPort: new Map() }),
+    ])
+    const sockets = cmd ? peerSocketsForCommand(cmd, env, primaryHome) : []
+    const candidates = []
+    const seenKeys = new Set()
+    const push = (target) => {
+      if (seenKeys.has(target.key)) return
+      seenKeys.add(target.key)
+      candidates.push(target)
+    }
+
+    for (const sock of sockets) {
+      const ports = cmdProc.portsByPid.get(sock.pid) ?? []
+      const webBaseUrl = ports[0] ? `http://localhost:${ports[0]}` : null
+      push({
+        key: `unix:${sock.socketPath}`,
+        socketPath: sock.socketPath,
+        baseUrl: null,
+        webBaseUrl,
+        headers,
+        pid: sock.pid,
+      })
+    }
+
+    const orderedPorts = isolatedHome ? [...new Set(pidPorts)] : [...new Set([4096, ...pidPorts, ...cmdProc.ports])]
+    for (const port of orderedPorts) {
+      const baseUrl = `http://127.0.0.1:${port}`
+      push({
+        key: `http:${baseUrl}`,
+        socketPath: null,
+        baseUrl,
+        webBaseUrl: browserOrigin(baseUrl),
+        headers,
+        pid: cmdProc.pidByPort.get(port) ?? null,
+      })
+    }
+
+    const checks = await Promise.all(candidates.map(async (target) => ((await isHealthyOpenCodeTarget(target)) ? target : null)))
+    const healthy = checks.filter(Boolean)
+    const socketPids = new Set(healthy.filter((t) => t.socketPath && t.pid).map((t) => t.pid))
+    const socketWebUrls = new Set(healthy.filter((t) => t.socketPath && t.webBaseUrl).map((t) => t.webBaseUrl))
+    return healthy.filter((t) => {
+      if (t.socketPath) return true
+      if (t.pid && socketPids.has(t.pid)) return false
+      if (t.webBaseUrl && socketWebUrls.has(t.webBaseUrl)) return false
+      return true
+    })
   }
 
-  async function readProjectsFromServer(baseUrl, { allowTemp = false } = {}) {
-    try {
-      const response = await fetch(`${baseUrl}/project`, {
-        headers: openCodeHeaders(env),
-        signal: AbortSignal.timeout(OPENCODE_PROJECTS_TIMEOUT_MS),
+  async function fetchProjectGroups(target, dir) {
+    const res = await requestOpenCodeJson({
+      socketPath: target.socketPath,
+      baseUrl: target.baseUrl,
+      pathname: `/group?directory=${encodeURIComponent(dir)}`,
+      headers: target.headers,
+      timeoutMs: OPENCODE_GROUPS_TIMEOUT_MS,
+    })
+    if (!res.ok || !Array.isArray(res.data)) return []
+    return res.data
+      .filter((g) => g && typeof g === "object" && !g.timeArchived && !g.time_archived && typeof g.id === "string" && g.id.trim() && typeof g.name === "string" && g.name.trim())
+      .map((g, index) => {
+        const rawOrder = g.order ?? g.sort_order
+        const order = rawOrder !== undefined && rawOrder !== null && Number.isFinite(Number(rawOrder)) ? Number(rawOrder) : index
+        return { realId: g.id.trim(), name: cut(g.name.trim(), 80), order, index }
       })
-      if (!response.ok) return null
-      const payload = await response.json().catch(() => null)
-      if (!Array.isArray(payload)) return null
-      const items = parseOpenCodeProjects(payload, { allowTemp })
-      // Score prefers servers with real sidebar projects (named/icon) so an orphan temp-dir server never wins.
+      .sort((a, b) => a.order - b.order || a.index - b.index)
+      .map(({ realId, name }) => ({ realId, name }))
+  }
+
+  async function attachGroupsFromServer(target, items, extraDirs = []) {
+    const selected = []
+    const seen = new Set()
+    const pickItem = (item) => {
+      if (selected.length >= MAX_GROUP_FETCH_PROJECTS) return
+      const key = safeNativeRoot(item.path)
+      if (seen.has(key) || !isExistingDir(item.path)) return
+      seen.add(key)
+      selected.push({ dir: item.path, key, item })
+    }
+    // 1. All left-rail projects first
+    for (const item of items) {
+      if (item.onRail) pickItem(item)
+    }
+    // 2. Projects matching or enclosing the current app
+    const normExtra = extraDirs.map((dir) => safeNativeRoot(normalizeWorktree(dir))).filter(Boolean)
+    for (const item of items) {
+      const norm = safeNativeRoot(item.path)
+      if (normExtra.some((dir) => dir === norm || dir.startsWith(`${norm}${path.sep}`))) pickItem(item)
+    }
+    // 3. Remaining top discovered projects (named/icon first)
+    for (const item of items) pickItem(item)
+    // 4. Current app itself if not already listed
+    for (const dir of normExtra) {
+      if (selected.length >= MAX_GROUP_FETCH_PROJECTS) break
+      if (seen.has(dir) || !isExistingDir(dir)) continue
+      seen.add(dir)
+      selected.push({ dir, key: dir, item: null })
+    }
+
+    const groupsByPath = new Map()
+    await mapWithConcurrency(selected, GROUP_FETCH_CONCURRENCY, async (entry) => {
+      const groups = await fetchProjectGroups(target, entry.dir)
+      if (entry.item) entry.item.groups = groups
+      if (groups.length > 0) groupsByPath.set(entry.key, groups)
+    })
+    return groupsByPath
+  }
+
+  async function readProjectsFromServer(target, { allowTemp = false, includeGroups = false, extraDirs = [], timeoutMs = OPENCODE_PROJECTS_TIMEOUT_MS } = {}) {
+    try {
+      const [workspacesRes, projectsRes] = await Promise.all([
+        requestOpenCodeJson({
+          socketPath: target.socketPath,
+          baseUrl: target.baseUrl,
+          pathname: "/global/preference/workspaces",
+          headers: target.headers,
+          timeoutMs,
+        }),
+        requestOpenCodeJson({
+          socketPath: target.socketPath,
+          baseUrl: target.baseUrl,
+          pathname: "/project",
+          headers: target.headers,
+          timeoutMs,
+        }),
+      ])
+
+      const projectList = projectsRes.ok && Array.isArray(projectsRes.data) ? projectsRes.data : null
+      const rawWorkspaceList = Array.isArray(workspacesRes.data?.data?.list)
+        ? workspacesRes.data.data.list
+        : Array.isArray(workspacesRes.data?.list)
+          ? workspacesRes.data.list
+          : null
+      const workspaceList = workspacesRes.ok && rawWorkspaceList && rawWorkspaceList.length > 0 ? rawWorkspaceList : null
+
+      if (!projectList && !workspaceList) return null
+
+      // Index `/project` entries by normalized worktree (and resolved nativeRoot when present on disk).
+      const byWorktree = new Map()
+      const parsedProjects = []
+      for (const entry of projectList ?? []) {
+        if (!entry || typeof entry !== "object") continue
+        const worktree = normalizeWorktree(entry.worktree)
+        if (!worktree) continue
+        const customName = typeof entry.name === "string" && entry.name.trim() ? cut(entry.name.trim(), 80) : null
+        const icon = entry.icon ?? null
+        const sandboxes = Array.isArray(entry.sandboxes) ? entry.sandboxes.filter((s) => typeof s === "string" && s.trim()) : []
+        const hasMeta = Boolean(customName || icon)
+        const updatedAt = Number(entry.time?.updated ?? entry.time?.created ?? 0) || 0
+        const record = { worktree, customName, icon, sandboxes, hasMeta, updatedAt }
+        parsedProjects.push(record)
+        if (!byWorktree.has(worktree)) byWorktree.set(worktree, record)
+        if (isExistingDir(worktree)) {
+          const real = safeNativeRoot(worktree)
+          if (!byWorktree.has(real)) byWorktree.set(real, record)
+        }
+      }
+
+      const seenPaths = new Set()
+      const markSeen = (dir) => {
+        seenPaths.add(dir)
+        if (isExistingDir(dir)) seenPaths.add(safeNativeRoot(dir))
+      }
+      const isSeen = (dir) => seenPaths.has(dir) || (isExistingDir(dir) && seenPaths.has(safeNativeRoot(dir)))
+
+      const railItems = []
+      if (workspaceList) {
+        let railIndex = 0
+        for (const ws of workspaceList) {
+          const rawPath = typeof ws === "string" ? ws : typeof ws?.worktree === "string" ? ws.worktree : ""
+          const worktree = normalizeWorktree(rawPath)
+          if (!worktree || isSeen(worktree)) continue
+          if (!isUsableProjectDir(worktree, primaryHome, { allowTemp, allowHome: true })) continue
+          const matched = byWorktree.get(worktree) ?? (isExistingDir(worktree) ? byWorktree.get(safeNativeRoot(worktree)) : null) ?? null
+          const wsName = typeof ws?.name === "string" && ws.name.trim() ? cut(ws.name.trim(), 80) : null
+          const name = matched?.customName || wsName || (primaryHome && worktree === primaryHome ? "Home" : null)
+          markSeen(worktree)
+          railItems.push({
+            path: worktree,
+            name,
+            detail: null,
+            icon: matched?.icon ?? null,
+            sandboxes: matched?.sandboxes ?? [],
+            hasMeta: true,
+            onRail: true,
+            railIndex: railIndex++,
+            updatedAt: matched?.updatedAt ?? 0,
+            groups: [],
+          })
+        }
+      }
+
+      const otherItems = []
+      for (const entry of parsedProjects) {
+        if (isSeen(entry.worktree)) continue
+        if (!isUsableProjectDir(entry.worktree, primaryHome, { allowTemp, allowHome: entry.hasMeta })) continue
+        const name = entry.customName || (primaryHome && entry.worktree === primaryHome ? "Home" : null)
+        markSeen(entry.worktree)
+        otherItems.push({
+          path: entry.worktree,
+          name,
+          detail: null,
+          icon: entry.icon,
+          sandboxes: entry.sandboxes,
+          hasMeta: entry.hasMeta,
+          onRail: false,
+          railIndex: null,
+          updatedAt: entry.updatedAt,
+          groups: [],
+        })
+      }
+      // Named/icon sidebar projects first (newest first), then remaining projects by recency.
+      otherItems.sort((a, b) => Number(b.hasMeta) - Number(a.hasMeta) || b.updatedAt - a.updatedAt)
+
+      const items = [...railItems, ...otherItems]
+      let railExisting = 0
       let metaExisting = 0
       for (const item of items) {
-        if (!item.hasMeta) break
-        if (isExistingDir(item.path)) metaExisting += 1
-        if (metaExisting >= 20) break
+        if (item.onRail) {
+          if (railExisting < 20 && isExistingDir(item.path)) railExisting += 1
+        } else if (item.hasMeta) {
+          if (metaExisting < 20 && isExistingDir(item.path)) metaExisting += 1
+        }
       }
-      return { baseUrl, items, score: metaExisting * 1000 + Math.min(items.length, 500) }
+      // Prefer targets with left-rail workspaces or named/icon existing projects over orphan temp-folder servers.
+      const score = (railExisting > 0 ? 100_000 + railExisting * 1_000 : 0) + metaExisting * 1_000 + Math.min(items.length, 500) + (target.socketPath ? 1 : 0)
+      const groupsByPath = includeGroups && items.length > 0 ? await attachGroupsFromServer(target, items, extraDirs) : new Map()
+      return { target, items, groupsByPath, score }
     } catch {
       return null
     }
@@ -979,35 +1372,83 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     map.set(id, entry)
   }
 
-  async function fetchOpenCodeProjects({ allowTemp = false, agentId = null, agentPid = null, force = false } = {}) {
-    if (!openCodeDiscoveryAllowed) return []
+  function rememberGroup(root, id, entry) {
+    let map = knownGroups.get(root)
+    if (!map) {
+      if (knownGroups.size >= 50) knownGroups.delete(knownGroups.keys().next().value)
+      map = new Map()
+      knownGroups.set(root, map)
+    }
+    map.set(id, entry)
+  }
+
+  async function resolveLocalServer({ agentId, command } = {}) {
+    if (!openCodeDiscoveryAllowed) return null
+    if (SEPARATE_STORE_AGENTS.has(agentId) && typeof explicitOpenCodeBase !== "string") return null
+    const targets = await healthyOpenCodeTargets({ agentId, command, requireHealth: true })
+    if (targets.length === 0) return null
+    if (targets.length === 1) {
+      const target = targets[0]
+      return { socketPath: target.socketPath, baseUrl: target.baseUrl, webBaseUrl: target.webBaseUrl, headers: target.headers, pid: target.pid }
+    }
+    const scored = await Promise.all(
+      targets.map(async (target) => {
+        const info = await readProjectsFromServer(target, { allowTemp: false, includeGroups: false, timeoutMs: 1_200 })
+        return { target, score: info ? info.score : target.socketPath ? 1 : 0 }
+      })
+    )
+    scored.sort((a, b) => b.score - a.score)
+    const best = scored[0].target
+    return { socketPath: best.socketPath, baseUrl: best.baseUrl, webBaseUrl: best.webBaseUrl, headers: best.headers, pid: best.pid }
+  }
+
+  async function fetchOpenCodeProjects({ allowTemp = false, agentId = null, agentPid = null, extraDirs = [], force = false } = {}) {
+    if (!openCodeDiscoveryAllowed) return { items: [], groupsByPath: new Map() }
     const cacheKey = typeof explicitOpenCodeBase === "string" ? explicitOpenCodeBase : `${agentId ?? ""}:${allowTemp}`
     const now = Date.now()
     const cached = openCodeProjectsCache.get(cacheKey)
     if (!force && cached && now - cached.at < cached.ttl) {
-      return cached.items
+      const groupsByPath = cached.groupsByPath ?? new Map()
+      if (cached.target && extraDirs.length > 0) {
+        const missing = extraDirs
+          .map((dir) => safeNativeRoot(normalizeWorktree(dir)))
+          .filter((dir) => dir && !groupsByPath.has(dir) && !cached.checkedExtra?.has(dir) && isExistingDir(dir))
+        if (missing.length > 0) {
+          cached.checkedExtra ??= new Set()
+          await Promise.all(
+            missing.map(async (dir) => {
+              cached.checkedExtra.add(dir)
+              const groups = await fetchProjectGroups(cached.target, dir)
+              if (groups.length > 0) groupsByPath.set(dir, groups)
+            })
+          )
+        }
+      }
+      return { items: cached.items, groupsByPath }
     }
     if (!force && openCodeProjectsPending.has(cacheKey)) {
       return openCodeProjectsPending.get(cacheKey)
     }
     const task = (async () => {
       try {
-        const urls = await healthyOpenCodeUrls({ agentId, agentPid })
-        const results = (await Promise.all(urls.map((url) => readProjectsFromServer(url, { allowTemp })))).filter(Boolean)
+        const targets = await healthyOpenCodeTargets({ agentId, agentPid, requireHealth: typeof explicitOpenCodeBase !== "string" })
+        const results = (await Promise.all(targets.map((target) => readProjectsFromServer(target, { allowTemp, includeGroups: false })))).filter(Boolean)
         results.sort((a, b) => b.score - a.score)
         const best = results[0]
         if (best && best.items.length > 0) {
-          openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_PROJECTS_TTL_MS, items: best.items })
+          const groupsByPath = await attachGroupsFromServer(best.target, best.items, extraDirs)
+          const checkedExtra = new Set(extraDirs.map((dir) => safeNativeRoot(normalizeWorktree(dir))).filter(Boolean))
+          openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_PROJECTS_TTL_MS, items: best.items, groupsByPath, target: best.target, checkedExtra })
           if (agentId && !allowTemp) saveCachedProjects(agentId, best.items)
-          return best.items
+          return { items: best.items, groupsByPath }
         }
         const fromDisk = agentId ? readCachedProjects(agentId, { allowTemp }) : []
-        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk })
-        return fromDisk
+        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk, groupsByPath: new Map() })
+        return { items: fromDisk, groupsByPath: new Map() }
       } catch {
         const fromDisk = agentId ? readCachedProjects(agentId, { allowTemp }) : []
-        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk })
-        return fromDisk
+        openCodeProjectsCache.set(cacheKey, { at: Date.now(), ttl: OPENCODE_MISS_TTL_MS, items: fromDisk, groupsByPath: new Map() })
+        return { items: fromDisk, groupsByPath: new Map() }
       } finally {
         openCodeProjectsPending.delete(cacheKey)
       }
@@ -1018,22 +1459,21 @@ export function createAgentService({ queue, endpoint = () => null, env = process
 
   async function probeOpenCodeSession(sessionId, cwd, agentId = null, agentPid = null) {
     if (!openCodeDiscoveryAllowed || !sessionId) return null
-    const urls = await healthyOpenCodeUrls({ agentId, agentPid })
-    for (const baseUrl of urls) {
-      try {
-        const response = await fetch(`${baseUrl}/session/${encodeURIComponent(sessionId)}`, {
-          headers: openCodeHeaders(env),
-          signal: AbortSignal.timeout(OPENCODE_SESSION_TIMEOUT_MS),
-        })
-        if (!response.ok) continue
-        const data = await response.json().catch(() => null)
-        if (!data || typeof data !== "object" || data.id !== sessionId) continue
-        const dir = typeof data.directory === "string" && data.directory.trim() ? data.directory.trim() : cwd
-        const encodedDir = Buffer.from(dir, "utf8").toString("base64url")
-        return safeSessionUrl(`${browserOrigin(baseUrl)}/${encodedDir}/session/${encodeURIComponent(sessionId)}`)
-      } catch {
-        /* try next healthy server */
-      }
+    const targets = await healthyOpenCodeTargets({ agentId, agentPid, requireHealth: typeof explicitOpenCodeBase !== "string" })
+    for (const target of targets) {
+      const res = await requestOpenCodeJson({
+        socketPath: target.socketPath,
+        baseUrl: target.baseUrl,
+        pathname: `/session/${encodeURIComponent(sessionId)}`,
+        headers: target.headers,
+        timeoutMs: OPENCODE_SESSION_TIMEOUT_MS,
+      })
+      if (!res.ok || !res.data || typeof res.data !== "object" || res.data.id !== sessionId) continue
+      const webOrigin = target.webBaseUrl || target.baseUrl
+      if (!webOrigin) continue
+      const dir = typeof res.data.directory === "string" && res.data.directory.trim() ? res.data.directory.trim() : cwd
+      const encodedDir = Buffer.from(dir, "utf8").toString("base64url")
+      return safeSessionUrl(`${browserOrigin(webOrigin)}/${encodedDir}/session/${encodeURIComponent(sessionId)}`)
     }
     return null
   }
@@ -1089,9 +1529,9 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     if (!isExistingDir(root)) return []
     const git = shared?.git ?? (await readGitWorkspaces(root))
     const custom = shared?.custom ?? userConfiguredProjects()
-    const raw = [{ path: root, name: null, detail: "Current app", isDefault: true, tier: 0, updatedAt: Number.MAX_SAFE_INTEGER }]
+    const raw = [{ path: root, name: null, detail: "Current app", isDefault: true, tier: 0, updatedAt: Number.MAX_SAFE_INTEGER, onRail: false, railIndex: null, groups: [] }]
     if (git.repoRoot && git.repoRoot !== root) {
-      raw.push({ path: git.repoRoot, name: null, detail: "Repository root", isDefault: false, tier: 1, updatedAt: 0 })
+      raw.push({ path: git.repoRoot, name: null, detail: "Repository root", isDefault: false, tier: 1, updatedAt: 0, onRail: false, railIndex: null, groups: [] })
     }
     for (const wt of git.worktrees) {
       if (wt.path === root || wt.path === git.repoRoot) continue
@@ -1102,22 +1542,32 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         isDefault: false,
         tier: 1,
         updatedAt: 0,
+        onRail: false,
+        railIndex: null,
+        groups: [],
       })
     }
     for (const entry of custom) {
-      raw.push({ ...entry, isDefault: false, tier: 2 })
+      raw.push({ ...entry, isDefault: false, tier: 2, onRail: false, railIndex: null, groups: [] })
     }
     const allowTemp = isTempPath(root)
     const harnessCandidates = []
+    let extraGroupsByPath = null
     if (agentId === "claude") {
       harnessCandidates.push(...readClaudeProjects(env, primaryHome, { allowTemp }))
     } else if (agentId === "codex") {
       harnessCandidates.push(...readCodexProjects(env, primaryHome, { allowTemp }))
     } else if (!SEPARATE_STORE_AGENTS.has(agentId) || openCodeUrl) {
-      const fromServer = shared?.openCode ?? (await fetchOpenCodeProjects({ allowTemp, agentId }))
-      // Sidebar projects (named or with an icon) lead so they match the harness's left rail,
-      // then folders related to the current app, then most recently updated.
+      const oc = shared?.openCode ?? (await fetchOpenCodeProjects({ allowTemp, agentId, extraDirs: [root] }))
+      const fromServer = Array.isArray(oc) ? oc : Array.isArray(oc?.items) ? oc.items : []
+      extraGroupsByPath = oc?.groupsByPath instanceof Map ? oc.groupsByPath : null
+      // Left-rail projects stay in their exact rail order; remaining projects
+      // sort named/icon first, then related to current app, then recency.
       const prioritized = [...fromServer].sort((a, b) => {
+        const oa = a.onRail ? 0 : 1
+        const ob = b.onRail ? 0 : 1
+        if (oa !== ob) return oa - ob
+        if (a.onRail && b.onRail) return (a.railIndex ?? 0) - (b.railIndex ?? 0)
         const ma = a.hasMeta ? 0 : 1
         const mb = b.hasMeta ? 0 : 1
         if (ma !== mb) return ma - mb
@@ -1129,38 +1579,81 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       for (const entry of prioritized) {
         if (harnessCandidates.length >= MAX_PROJECTS) break
         if (!isExistingDir(entry.path)) continue
-        harnessCandidates.push({ ...entry, path: nativeRoot(entry.path) })
+        harnessCandidates.push({
+          ...entry,
+          path: nativeRoot(entry.path),
+          groups: Array.isArray(entry.groups) ? entry.groups : [],
+        })
       }
     }
     for (const entry of harnessCandidates) {
       raw.push({
         ...entry,
         isDefault: false,
-        tier: entry.hasMeta ? 1 : relationRank(entry.path, root) <= 2 ? 2 : 3,
+        tier: entry.onRail || entry.hasMeta ? 1 : relationRank(entry.path, root) <= 2 ? 2 : 3,
+        onRail: Boolean(entry.onRail),
+        railIndex: Number.isInteger(entry.railIndex) ? entry.railIndex : null,
+        groups: Array.isArray(entry.groups) ? entry.groups : [],
       })
     }
 
-    // Deduplicate by real path, keeping the highest-priority role while adopting a harness custom name & sidebar flag.
+    // Deduplicate by real path, keeping the highest-priority role while adopting
+    // harness custom name, left-rail position, sidebar flag, and goal groups.
     const byPath = new Map()
     for (const item of raw) {
       const existing = byPath.get(item.path)
       if (!existing) {
-        byPath.set(item.path, { ...item })
+        byPath.set(item.path, { ...item, groups: Array.isArray(item.groups) ? [...item.groups] : [] })
       } else {
         if (!existing.name && item.name) existing.name = item.name
         if (!existing.detail && item.detail) existing.detail = item.detail
         if (item.hasMeta) existing.hasMeta = true
+        if (item.onRail) {
+          existing.onRail = true
+          if (existing.railIndex === null || existing.railIndex === undefined || (Number.isInteger(item.railIndex) && item.railIndex < existing.railIndex)) {
+            existing.railIndex = item.railIndex
+          }
+        }
+        if (Array.isArray(item.groups) && item.groups.length > 0 && existing.groups.length === 0) {
+          existing.groups = [...item.groups]
+        }
         if (item.tier < existing.tier) existing.tier = item.tier
       }
     }
 
-    // Smart default: if the current app folder itself is not a named/sidebar project,
-    // pick the closest enclosing sidebar project (deeper than 1 level under $HOME) so
-    // sessions started from Dezzi appear in that sidebar project instead of an unlisted subfolder.
+    if (extraGroupsByPath) {
+      for (const [dir, groups] of extraGroupsByPath) {
+        const existing = byPath.get(dir)
+        if (existing && existing.groups.length === 0 && Array.isArray(groups) && groups.length > 0) {
+          existing.groups = [...groups]
+        }
+      }
+    }
+
+    const allItems = [...byPath.values()]
+    const hasRail = allItems.some((item) => item.onRail)
+
+    // Smart default:
+    //   1. Exact match to `root` if it is on the rail (or a named/sidebar project when no rail exists),
+    //   2. Else closest enclosing rail/sidebar project containing `root`,
+    //   3. Else `root` itself.
     const currentItem = byPath.get(root)
     let defaultPath = root
-    if (currentItem && !currentItem.hasMeta) {
-      const enclosing = [...byPath.values()]
+    if (hasRail) {
+      if (!currentItem?.onRail) {
+        const enclosingRail = allItems
+          .filter(
+            (item) =>
+              item.onRail &&
+              item.path !== root &&
+              item.path !== primaryHome &&
+              root.startsWith(`${item.path}${path.sep}`)
+          )
+          .sort((a, b) => b.path.length - a.path.length)
+        if (enclosingRail[0]) defaultPath = enclosingRail[0].path
+      }
+    } else if (currentItem && !currentItem.hasMeta) {
+      const enclosing = allItems
         .filter(
           (item) =>
             item.hasMeta &&
@@ -1173,7 +1666,13 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (enclosing[0]) defaultPath = enclosing[0].path
     }
 
-    const ordered = [...byPath.values()].sort((a, b) => {
+    const ordered = allItems.sort((a, b) => {
+      if (hasRail) {
+        const oa = a.onRail ? 0 : 1
+        const ob = b.onRail ? 0 : 1
+        if (oa !== ob) return oa - ob
+        if (a.onRail && b.onRail) return (a.railIndex ?? 0) - (b.railIndex ?? 0)
+      }
       const da = a.path === defaultPath ? 0 : 1
       const db = b.path === defaultPath ? 0 : 1
       if (da !== db) return da - db
@@ -1184,13 +1683,39 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
     })
 
-    const list = ordered.slice(0, MAX_PROJECTS).map((item) => ({
-      id: item.path === root ? "current" : projectOpaqueId(item.path),
-      path: item.path,
-      name: cut(item.name || path.basename(item.path) || "Project", 80),
-      detail: item.detail ? cut(item.detail, 80) : null,
-      isDefault: item.path === defaultPath,
-    }))
+    const capped = ordered.slice(0, MAX_PROJECTS)
+    // Always keep `Current app` accessible even if a user has > MAX_PROJECTS rail entries.
+    if (currentItem && !capped.some((item) => item.path === root)) {
+      capped[capped.length - 1] = currentItem
+    }
+
+    const looksLikeAbsPath = (value) => typeof value === "string" && (path.isAbsolute(value) || /^(\/|[A-Za-z]:[\\/])/.test(value))
+    const list = capped.map((item) => {
+      const rawGroups = Array.isArray(item.groups) ? item.groups : []
+      const groups = []
+      const seenGroupIds = new Set()
+      for (const g of rawGroups) {
+        if (!g || typeof g.realId !== "string" || !g.realId.trim() || typeof g.name !== "string" || !g.name.trim()) continue
+        const realId = g.realId.trim()
+        const rawGroupName = g.name.trim()
+        const name = cut(looksLikeAbsPath(rawGroupName) ? "Section" : rawGroupName, 80)
+        const gid = groupOpaqueId(item.path, realId)
+        if (seenGroupIds.has(gid)) continue
+        seenGroupIds.add(gid)
+        rememberGroup(root, gid, { realId, projectPath: item.path, name })
+        groups.push({ id: gid, name })
+      }
+      const rawItemName = typeof item.name === "string" ? item.name.trim() : ""
+      const safeItemName = rawItemName && !looksLikeAbsPath(rawItemName) ? rawItemName : path.basename(item.path) || "Project"
+      return {
+        id: item.path === root ? "current" : projectOpaqueId(item.path),
+        path: item.path,
+        name: cut(safeItemName, 80),
+        detail: item.detail ? cut(item.detail, 80) : null,
+        isDefault: item.path === defaultPath,
+        groups,
+      }
+    })
 
     // Disambiguate colliding basenames with one parent folder segment (never an absolute path).
     const nameCounts = new Map()
@@ -1207,13 +1732,14 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       }
       rememberProject(root, item.id, { path: item.path, name: item.name })
     }
-    return list.map(({ id, name, detail, isDefault }) => ({ id, name, detail, isDefault }))
+    return list.map(({ id, name, detail, isDefault, groups }) => ({ id, name, detail, isDefault, groups }))
   }
 
   async function resolveWorkspace(projectRoot, agentId, projectId) {
     const root = nativeRoot(projectRoot)
     if (projectId === undefined || projectId === null || projectId === "" || projectId === "current") {
-      return { ok: true, workspaceRoot: root }
+      const known = knownProjects.get(root)?.get("current")
+      return { ok: true, workspaceRoot: root, projectName: known?.name ?? (cut(path.basename(root) || "", 80) || null) }
     }
     if (typeof projectId !== "string" || !PROJECT_ID_RE.test(projectId)) {
       return { ok: false, status: 400, message: UNKNOWN_PROJECT }
@@ -1226,7 +1752,26 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     if (!found || !isExistingDir(found.path)) {
       return { ok: false, status: 400, message: UNKNOWN_PROJECT }
     }
-    return { ok: true, workspaceRoot: found.path }
+    return { ok: true, workspaceRoot: found.path, projectName: found.name ?? (cut(path.basename(found.path) || "", 80) || null) }
+  }
+
+  async function resolveGroup(projectRoot, workspaceRoot, agentId, groupId) {
+    if (groupId === undefined || groupId === null || groupId === "") {
+      return { ok: true, groupId: null, groupName: null }
+    }
+    if (typeof groupId !== "string" || !GROUP_ID_RE.test(groupId)) {
+      return { ok: false, status: 400, message: UNKNOWN_GROUP }
+    }
+    const root = nativeRoot(projectRoot)
+    let found = knownGroups.get(root)?.get(groupId)
+    if (!found) {
+      await discoverProjects(root, agentId)
+      found = knownGroups.get(root)?.get(groupId)
+    }
+    if (!found || found.projectPath !== workspaceRoot) {
+      return { ok: false, status: 400, message: UNKNOWN_GROUP }
+    }
+    return { ok: true, groupId: found.realId, groupName: found.name }
   }
 
   function ensureRegistry() {
@@ -1240,6 +1785,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           env: agentEnv,
           extraDirs: [],
           resolveSessionUrl,
+          resolveLocalServer,
           onConfigOptions: (agentId, configOptions) => saveAgentOptions(agentId, configOptions),
         })
         registry.subscribe(onRun)
@@ -1568,16 +2114,54 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     return { where, proof: earlier ?? proof }
   }
 
+  /** Safe, bare recovery command for actionable failure states; never an absolute path. */
+  function recoveryCommandOf(view) {
+    const code = typeof view.errorCode === "string" ? view.errorCode : null
+    const catalogAgent = KNOWN_AGENTS.find((agent) => agent.id === view.agentId) ?? null
+    const row = registry?.agents().find((agent) => agent.id === view.agentId) ?? null
+    if (view.state === "needs-sign-in" || code === "needs-sign-in") {
+      return safeBareCommand(catalogAgent?.cli || catalogAgent?.command || row?.command)
+    }
+    if (code === "blocked") {
+      return safeBareCommand(catalogAgent?.command || row?.command)
+    }
+    if (code === "adapter" || (code === "missing-binary" && catalogAgent?.package && row?.adapter?.cliFound)) {
+      const pkg = typeof catalogAgent?.package === "string" ? catalogAgent.package.trim() : ""
+      return pkg && SAFE_PKG_RE.test(pkg) ? `npm install -g ${pkg}` : null
+    }
+    return null
+  }
+
   /** The `run` of a change, contract 3.3. */
   function runView(view) {
     const roots = rootsOf(view)
     const chain = chainOf(view)
     const files = chain.length === 1 ? filesOf(view, roots) : [...new Set(chain.flatMap((one) => filesOf(one, roots)))].slice(0, MAX_FILES)
+    const sentItems = Array.isArray(view.sentItems)
+      ? view.sentItems
+          .slice(0, MAX_SENT_ITEMS)
+          .map((item) => {
+            if (!item || typeof item !== "object") return null
+            const text = cut(relativeText(roots, typeof item.text === "string" ? item.text : "", homes).replace(/\s+/g, " ").trim(), MAX_SENT_ITEM_CHARS)
+            if (!text) return null
+            const kind = SENT_ITEM_KINDS.has(item.kind) ? item.kind : "note"
+            const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 80) : null
+            return { ...(id ? { id } : {}), kind, text }
+          })
+          .filter(Boolean)
+      : []
+    const projectName =
+      typeof view.projectName === "string" && view.projectName.trim() && !path.isAbsolute(view.projectName.trim())
+        ? cut(view.projectName.trim(), 80)
+        : null
+    const groupName = typeof view.groupName === "string" && view.groupName.trim() ? cut(view.groupName.trim(), 80) : null
     return {
       id: view.id,
       agentId: view.agentId,
       agentName: view.agentName,
       state: view.state,
+      errorCode: typeof view.errorCode === "string" ? view.errorCode : null,
+      recoveryCommand: recoveryCommandOf(view),
       message: cut(view.message, MESSAGE_LIMIT),
       activity: activityOf(view, roots),
       startedAt: view.startedAt ?? null,
@@ -1588,6 +2172,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       ...chainProof(chain, view, roots),
       question: questionOf(view),
       sessionUrl: typeof view.sessionUrl === "string" ? view.sessionUrl : null,
+      sessionKey: typeof view.sessionKey === "string" ? view.sessionKey : null,
+      projectName,
+      groupName,
+      sentItems,
     }
   }
 
@@ -1707,15 +2295,12 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         ? agentIds.filter((id) => typeof id === "string" && id)
         : (await detectedNow()).filter((agent) => agent.installed).map((agent) => agent.id)
       if (ids.length === 0) return {}
-      const openCodeAgentId = ids.find((id) => !SEPARATE_STORE_AGENTS.has(id) || Boolean(openCodeUrl)) ?? null
-      const [git, openCode] = await Promise.all([
-        readGitWorkspaces(root),
-        openCodeAgentId ? fetchOpenCodeProjects({ allowTemp: isTempPath(root), agentId: openCodeAgentId }) : Promise.resolve([]),
-      ])
-      const shared = { git, custom: userConfiguredProjects(), openCode }
+      const git = await readGitWorkspaces(root)
+      const shared = { git, custom: userConfiguredProjects() }
       const out = {}
-      for (const id of ids) {
-        out[id] = await discoverProjects(root, id, shared)
+      const discovered = await Promise.all(ids.map((id) => discoverProjects(root, id, shared)))
+      for (let index = 0; index < ids.length; index += 1) {
+        out[ids[index]] = discovered[index]
       }
       return out
     },
@@ -1759,7 +2344,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       return out
     },
 
-    async start({ projectRoot, change = {}, agentId, policy = "edits", session = "new", project = null, configOptions = null, prompt = "", brief = "" } = {}) {
+    async start({ projectRoot, change = {}, agentId, policy = "edits", session = "new", project = null, group = null, configOptions = null, prompt = "", brief = "", items = [] } = {}) {
       if (closed) return { ok: false, message: "Dezzi is closing, so the agent was not started." }
       if (!PERMISSION_POLICIES.includes(policy)) return { ok: false, status: 400, message: "Choose what the agent may do: ask, edits or all." }
       if (!SESSION_MODES.includes(session)) return { ok: false, status: 400, message: "Choose how each send starts: new or current." }
@@ -1781,6 +2366,9 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (!resolvedWorkspace.ok) return resolvedWorkspace
       const root = nativeRoot(projectRoot)
       const workspaceRoot = resolvedWorkspace.workspaceRoot
+      const resolvedGroup = await resolveGroup(projectRoot, workspaceRoot, agentId, group)
+      if (!resolvedGroup.ok) return resolvedGroup
+      const sentItems = sanitizeSentItems(items)
       const appDir =
         workspaceRoot === root
           ? null
@@ -1818,6 +2406,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           permission: policy,
           continueSession: session === "current",
           configOptions: cleanedConfig,
+          groupId: resolvedGroup.groupId,
+          projectName: resolvedWorkspace.projectName,
+          groupName: resolvedGroup.groupName,
+          sentItems,
         })
       } catch (error) {
         queue.resolve(entry.id, { resolution: "rejected", summary: `${name} was not started.` })
@@ -1825,7 +2417,18 @@ export function createAgentService({ queue, endpoint = () => null, env = process
         return { ok: false, message: `${name} was not started: ${String(error?.message ?? error).replace(/^start: /, "")}.` }
       }
       const roots = [...new Set([root, path.resolve(projectRoot), workspaceRoot])].sort((a, b) => b.length - a.length)
-      byChange.set(entry.id, { phase: "running", runId, root, roots, ask: { request: prompt, brief: cappedBrief, appDir }, chain: [runId], views: new Map(), question: null, exchanges: [] })
+      byChange.set(entry.id, {
+        phase: "running",
+        runId,
+        root,
+        roots,
+        groupId: resolvedGroup.groupId,
+        ask: { request: prompt, brief: cappedBrief, appDir },
+        chain: [runId],
+        views: new Map(),
+        question: null,
+        exchanges: [],
+      })
       byRun.set(runId, entry.id)
       // A run that turned final before it was in the maps (an agent that
       // vanished between the check and the start) is settled now.
@@ -1967,6 +2570,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
           permission: view.policy,
           configOptions: view.configOptions ?? null,
+          groupId: owned.groupId ?? null,
+          projectName: view.projectName ?? null,
+          groupName: view.groupName ?? null,
+          sentItems: view.sentItems ?? [],
           resume: view.sessionId ? { sessionId: view.sessionId, runId: view.id, prompt: runReplyPrompt({ question, answer, changeId, mcpServer: view.mcp && url ? RUN_MCP_SERVER : null }) } : null,
         })
       } catch (error) {

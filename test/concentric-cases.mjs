@@ -229,7 +229,8 @@ const EXPECTED = [
   [".de-ann-composer", "16px", 8, 0, "8px", "8px"],
   /* A note row is a kit card (16) whose top-right `.de-mini` draws 8. */
   [".de-ann-item", "16px", 8, 1, "7px", "8px"],
-  [".de-run", "16px", 8, 1, "7px", "8px"],
+  /* `.de-run` is a flush panel section (transparent ground, top hairline, no
+     outer border-radius), so it is no longer a rounded card nest. */
   /* The ignored row's corner child is an 8px `.de-button`: 12 − 4 = 8. */
   [".de-lint-ignored-row", "12px", 4, 0, "4px", "8px"],
   /* The local-file drawer: its candidate rows and path field draw 8. */
@@ -327,7 +328,6 @@ check("the radius a nest computed is the radius its children are given", () => {
        padding was corrected to make that true rather than the button's radius,
        for the reason the `.de-lint-ignored-row` note gives below. */
     ".de-ann-item": [".de-mini"],
-    ".de-run": [".de-button", ".de-run-log"],
     ".de-layer-menu": [".de-layer-menu-row"],
     ".de-agent-options": [".de-agent-option"],
     /* The drawer holds a rounded thing in all four of its corners, and two of
@@ -397,6 +397,42 @@ check("a rail and the cell riding flush inside it draw one corner", () => {
     assert.ok(
       RAMP.includes(railRadius),
       `${rail} draws ${railRadius}, which is not on the ramp (${RAMP.join(", ")})`
+    )
+  }
+})
+
+check("the run session is a flush panel section with rounded internal controls on the ramp", () => {
+  const runRule = ALL.find((rule) => rule.selector === ".de-run")
+  assert.ok(runRule, "no .de-run rule in the stylesheet")
+  assert.equal(declaration(runRule.body, "background"), "transparent", ".de-run should be flush with no card fill")
+  assert.equal(declaration(runRule.body, "margin"), "0", ".de-run should sit flush edge to edge")
+  assert.equal(declaration(runRule.body, "border-radius"), null, ".de-run should draw no outer card radius")
+  assert.match(declaration(runRule.body, "border-top") ?? "", /^1px solid /, ".de-run separates with a 1px top hairline")
+  const firstChild = ALL.find((rule) => rule.selector === ".de-run:first-child")
+  assert.ok(firstChild && declaration(firstChild.body, "border-top") === "0", ".de-run:first-child drops its top hairline")
+
+  const dot = ALL.find((rule) => rule.selector === ".de-run-indicator")
+  assert.ok(dot, "no .de-run-indicator rule in the stylesheet")
+  assert.equal(declaration(dot.body, "width"), "6px")
+  assert.equal(declaration(dot.body, "height"), "6px")
+  assert.equal(declaration(dot.body, "border-radius"), "50%")
+  assert.equal(declaration(dot.body, "corner-shape"), "round")
+
+  const fix = cornerRule(".de-run-fix")
+  assert.equal(declaration(fix.body, "border-radius"), tokens.radius.sm)
+  assert.equal(declaration(fix.body, "min-height"), "24px")
+
+  for (const [selector, expectedRadius] of [
+    [".de-run-sent-list", tokens.radius.md],
+    [".de-run-sent-list .de-ann-item", "0"],
+    [".de-run-sent-row", "0"],
+    [".de-run-log", tokens.radius.md],
+    [".de-run-session-link", tokens.radius.xs],
+  ]) {
+    assert.equal(
+      declaration(cornerRule(selector).body, "border-radius"),
+      expectedRadius,
+      `${selector} must draw ${expectedRadius}`
     )
   }
 })

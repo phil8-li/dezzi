@@ -93,9 +93,11 @@ export async function requestAgent(apiBase: string, request: AgentRequest): Prom
     }
 
     const ok = response.ok && payload.ok !== false
+    const code = typeof payload.code === "string" && payload.code.trim() ? payload.code.trim() : undefined
     return {
       ok,
       message: payload.message,
+      ...(code ? { code } : {}),
       handoffPath: payload.handoffPath,
       changeId: payload.changeId ?? null,
       runId: typeof payload.runId === "string" && payload.runId ? payload.runId : null,

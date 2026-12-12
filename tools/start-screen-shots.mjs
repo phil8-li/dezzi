@@ -183,17 +183,10 @@ async function measure(page, label) {
         clipped: name.scrollWidth > name.clientWidth,
       }
     })
-    // Every visible port, running, recent and archived: one column means one right edge.
+    // Every visible port, running and stopped: one column means one right edge.
     const portRights = [...document.querySelectorAll(".app-port")]
       .filter((node) => node.getClientRects().length)
-      .map((node) => ({ kind: node.closest(".archived-item") ? "archived" : node.closest("#recent") ? "recent" : "running", right: Math.round(node.getBoundingClientRect().right) }))
-    const restores = [...document.querySelectorAll(".row-restore")].filter((node) => node.getClientRects().length).map((node) => {
-      const r = node.getBoundingClientRect()
-      const row = node.closest(".archived-item").getBoundingClientRect()
-      const ink = document.createRange()
-      ink.selectNodeContents(node)
-      return { width: Math.round(r.width), height: Math.round(r.height), endInset: Math.round(row.right - r.right), textWidth: Math.round(ink.getBoundingClientRect().width) }
-    })
+      .map((node) => ({ kind: node.closest(".app-item")?.dataset.kind || "running", right: Math.round(node.getBoundingClientRect().right) }))
     const mores = [...document.querySelectorAll(".app-more")].slice(0, 1).map((node) => {
       const r = node.getBoundingClientRect()
       return { width: Math.round(r.width), height: Math.round(r.height), endInset: Math.round(node.closest(".app-item").getBoundingClientRect().right - r.right) }
@@ -208,7 +201,6 @@ async function measure(page, label) {
       const undo = inkOf(toastNode.querySelector(".toast-action"))
       toastGaps = { start: Math.round(words.left - card.left), between: Math.round(undo.left - words.right), end: Math.round(card.right - undo.right) }
     }
-    const qualifier = document.querySelector(".label-qualifier")
     const menu = document.getElementById("row-menu")
     const menuBox = menu.hidden ? null : box(menu)
     const toast = document.querySelector(".toast")
@@ -221,9 +213,7 @@ async function measure(page, label) {
       toastGaps,
       portRights,
       portColumnOne: new Set(portRights.map((p) => p.right)).size <= 1,
-      restores,
       mores,
-      recentHeader: qualifier ? { text: qualifier.parentElement.textContent, oneLine: qualifier.parentElement.getClientRects().length === 1 && qualifier.parentElement.getBoundingClientRect().height < 24 } : null,
       focused: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.id ?? null,
     }
   })
@@ -301,12 +291,12 @@ async function measureAgents(page, label) {
       return {
         id: item.dataset.id,
         height: Math.round(box.height),
-        wordRight: Math.round(word.getBoundingClientRect().right),
+        wordRight: word.textContent ? Math.round(word.getBoundingClientRect().right) : null,
         buttonLeft: button ? Math.round(button.getBoundingClientRect().left) : null,
         buttonEndInset: button ? Math.round(box.right - button.getBoundingClientRect().right) : null,
         nameClipped: name.scrollWidth > name.clientWidth,
         nameContrast: ratio(name),
-        wordContrast: ratio(word),
+        wordContrast: word.textContent ? ratio(word) : null,
         buttonContrast: button ? ratio(button) : null,
       }
     })
@@ -314,23 +304,20 @@ async function measureAgents(page, label) {
     const section = document.getElementById("agents-section")
     const overflow = [...section.querySelectorAll("*")].filter((node) => node.getClientRects().length && node.getBoundingClientRect().right > cardBox.right + 0.5).map((node) => node.className || node.tagName)
     const error = document.getElementById("agents-error")
-    const help = document.getElementById("agents-help")
     const note = document.querySelector(".agent-note")
     // The body's visible parts, each note line on its own, top to bottom.
-    const parts = [document.getElementById("agents"), error, ...document.getElementById("agents-notes").children, help]
+    const parts = [document.getElementById("agents"), error, ...document.getElementById("agents-notes").children]
       .filter((node) => node.getClientRects().length)
       .map((node) => ({ id: node.id || node.textContent.slice(0, 24), box: node.getBoundingClientRect() }))
     const lefts = parts.map((part) => Math.round(part.box.left))
     const gaps = parts.slice(1).map((part, index) => Math.round(part.box.top - parts[index].box.bottom))
-    const missingLine = [...document.querySelectorAll("#agents-notes .note")].find((node) => node.textContent.startsWith("Not installed on this Mac"))
     return {
       rows,
       oneHeight: new Set(rows.map((row) => row.height)).size === 1,
-      wordColumnOne: new Set(rows.map((row) => row.wordRight)).size === 1,
+      wordColumnOne: new Set(rows.filter((row) => row.wordRight !== null).map((row) => row.wordRight)).size <= 1,
       buttonColumnOne: new Set(rows.filter((row) => row.buttonLeft !== null).map((row) => row.buttonLeft)).size === 1,
       overflow,
       error: error.hidden ? null : { text: error.textContent, contrast: ratio(error) },
-      helpContrast: ratio(help),
       noteContrast: note ? ratio(note) : null,
       parts: parts.map((part) => part.id),
       // The disclosure: its words and whether they hold one line.
@@ -343,7 +330,6 @@ async function measureAgents(page, label) {
       status: document.getElementById("agents-status").textContent,
       partsLeftOne: new Set(lefts).size === 1,
       partGaps: gaps,
-      missingLine: missingLine ? { lines: Math.round(missingLine.getBoundingClientRect().height / parseFloat(getComputedStyle(missingLine).lineHeight)), contrast: ratio(missingLine), overflows: missingLine.scrollWidth > missingLine.clientWidth } : null,
       focused: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.id ?? null,
     }
   })
@@ -356,13 +342,13 @@ for (const [width, height] of [[1280, 860], [620, 860]]) {
   const page = await context.newPage()
   const agentRows = await stubAgents(page)
   await page.goto(`http://localhost:${new URL(screen.url).port}/`)
-  await page.waitForSelector("#recent .app-item")
+  await page.waitForSelector('#apps .app-item[data-kind="recent"]')
   await page.waitForTimeout(300)
   await shoot(page, `${size}-lists`)
   await measure(page, `${size}-lists`)
   await measureAgents(page, `${size}-agents-closed`)
 
-  // Agents, open: every state, the adapter's note and the help line.
+  // Agents, open: every state and the adapter's note.
   await page.click("#agents-toggle")
   await page.waitForTimeout(150)
   await page.mouse.move(0, 0)
@@ -395,14 +381,8 @@ for (const [width, height] of [[1280, 860], [620, 860]]) {
   await measureAgents(page, `${size}-agents-none`)
   // Closed again, so the pictures below are of the lists alone.
   await page.click("#agents-toggle")
-  await page.waitForSelector("#recent .app-item")
+  await page.waitForSelector('#apps .app-item[data-kind="recent"]')
   await page.mouse.move(0, 0)
-
-  await page.click("#archived-toggle")
-  await page.waitForTimeout(100)
-  await shoot(page, `${size}-archived-open`)
-  await measure(page, `${size}-archived-open`)
-  await page.click("#archived-toggle")
 
   // Hover a row: its More button shows.
   const second = page.locator("#apps .app-item").nth(1)
@@ -417,7 +397,7 @@ for (const [width, height] of [[1280, 860], [620, 860]]) {
   await page.keyboard.press("Escape")
 
   // The last recent row's menu, the one nearest the card's foot.
-  const lastRecent = page.locator("#recent .app-item").last()
+  const lastRecent = page.locator('#apps .app-item[data-kind="recent"]').last()
   await lastRecent.hover()
   await lastRecent.locator(".app-more").click()
   await page.waitForTimeout(100)

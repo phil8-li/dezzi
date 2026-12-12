@@ -55,12 +55,19 @@ interface AgentConnectionEntry {
   needs?: { cli: string; package: string } | null
 }
 
+/** One section/group under a workspace project (e.g. a goal or folder group). */
+export interface AgentProjectGroup {
+  id: string
+  name: string
+}
+
 /** One workspace/project folder a local harness offers for new sessions (opaque id, no raw path). */
-interface AgentProjectEntry {
+export interface AgentProjectEntry {
   id: string
   name: string
   detail: string | null
   isDefault: boolean
+  groups: AgentProjectGroup[]
 }
 
 export interface AgentConfigChoice {
@@ -82,8 +89,8 @@ export interface AgentConfigOption {
   variantsByModel?: Record<string, AgentConfigChoice[]>
 }
 
-/** How long a read may take: a loopback route, and the hub bounds its own. */
-const READ_TIMEOUT_MS = 4500
+/** How long a read may take: cold project/section discovery across local harnesses can take several seconds. */
+const READ_TIMEOUT_MS = 10_000
 /** How long an action may take before the card stops saying it is busy. */
 const ACT_TIMEOUT_MS = 8000
 /** Connect probes the agent binary (up to 15 s), so the request waits past that. */
@@ -140,6 +147,13 @@ export function agentProjects(id: string): readonly AgentProjectEntry[] {
   return projectsByAgent[id] ?? []
 }
 
+/** Section/group choices discovered under `projectId` for local agent `agentId`. */
+export function agentProjectGroups(agentId: string, projectId: string | null): readonly AgentProjectGroup[] {
+  if (!agentId || !projectId) return []
+  const project = agentProjects(agentId).find((entry) => entry.id === projectId)
+  return project?.groups ?? []
+}
+
 /** ACP session settings (model, effort, mode, etc.) advertised by local agent `id`. */
 export function agentOptions(id: string): readonly AgentConfigOption[] {
   return optionsByAgent[id] ?? []
@@ -178,14 +192,32 @@ function parseConnection(entry: unknown): AgentConnectionEntry | null {
   }
 }
 
+function parseProjectGroup(entry: unknown): AgentProjectGroup | null {
+  const one = entry as Record<string, unknown> | null
+  if (!one || typeof one.id !== "string" || !one.id.trim() || typeof one.name !== "string" || !one.name.trim()) return null
+  return {
+    id: one.id.trim().slice(0, 80),
+    name: one.name.trim().slice(0, 80),
+  }
+}
+
 function parseProject(entry: unknown): AgentProjectEntry | null {
   const one = entry as Record<string, unknown> | null
   if (!one || typeof one.id !== "string" || !one.id || typeof one.name !== "string" || !one.name) return null
+  const groups = Array.isArray(one.groups)
+    ? one.groups
+        .flatMap((group) => {
+          const parsed = parseProjectGroup(group)
+          return parsed ? [parsed] : []
+        })
+        .slice(0, 50)
+    : []
   return {
     id: one.id,
     name: one.name.slice(0, 80),
     detail: typeof one.detail === "string" && one.detail.trim() ? one.detail.trim().slice(0, 80) : null,
     isDefault: one.isDefault === true,
+    groups,
   }
 }
 
@@ -362,7 +394,7 @@ export async function loadAgentOptions(apiBase: string, id: string): Promise<rea
 
 type ConnectResult =
   | { ok: true; agent: AgentConnectionEntry }
-  | { ok: false; message: string; agent?: AgentConnectionEntry }
+  | { ok: false; message: string; code?: string; agent?: AgentConnectionEntry }
 
 /**
  * Connects (probing the CLI first) or disconnects a local harness agent from
@@ -379,6 +411,7 @@ export async function setAgentConnected(apiBase: string, id: string, connected: 
   )
   const body = (answer?.body ?? null) as Record<string, unknown> | null
   const row = parseConnection(body?.agent)
+  let updated = false
   if (row) {
     agentsAsked += 1
     if (row.state === "connected") optionsProbed.delete(row.id)
@@ -386,11 +419,40 @@ export async function setAgentConnected(apiBase: string, id: string, connected: 
     connections = exists ? connections.map((entry) => (entry.id === row.id ? row : entry)) : [...connections, row]
     agents = connections.filter((entry) => entry.state === "connected").map((entry) => ({ id: entry.id, name: entry.name }))
     agentsKnown = true
-    announce()
+    updated = true
   }
+  if (body?.projects !== undefined) {
+    if (Array.isArray(body.projects)) {
+      const targetId = row?.id ?? id
+      const list = body.projects.flatMap((entry) => {
+        const parsed = parseProject(entry)
+        return parsed ? [parsed] : []
+      })
+      if (targetId && list.length) {
+        projectsByAgent = { ...projectsByAgent, [targetId]: list }
+        updated = true
+      }
+    } else {
+      const parsedProjects = parseProjectsMap(body.projects)
+      if (Object.keys(parsedProjects).length > 0) {
+        projectsByAgent = { ...projectsByAgent, ...parsedProjects }
+        updated = true
+      }
+    }
+  }
+  if (body?.options && typeof body.options === "object" && !Array.isArray(body.options)) {
+    serverSupportsOptions = true
+    const parsedOptions = parseOptionsMap(body.options)
+    if (Object.keys(parsedOptions).length > 0) {
+      optionsByAgent = { ...optionsByAgent, ...parsedOptions }
+      updated = true
+    }
+  }
+  if (updated) announce()
   if (answer && answer.status === 200 && body?.ok === true && row) {
     return { ok: true, agent: row }
   }
+  const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : undefined
   const message =
     typeof body?.error === "string" && body.error.trim()
       ? body.error.trim()
@@ -399,7 +461,17 @@ export async function setAgentConnected(apiBase: string, id: string, connected: 
         : connected
           ? "Could not connect that agent."
           : "Could not disconnect that agent."
-  return row ? { ok: false, message, agent: row } : { ok: false, message }
+  return {
+    ok: false,
+    message,
+    ...(code ? { code } : {}),
+    ...(row ? { agent: row } : {}),
+  }
+}
+
+/** Connects (or disconnects) a local harness agent; alias for `setAgentConnected`. */
+export function connectAgent(apiBase: string, id: string, connected = true): Promise<ConnectResult> {
+  return setAgentConnected(apiBase, id, connected)
 }
 
 /* ---------- an agent attached over MCP ---------- */

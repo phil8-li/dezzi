@@ -60,7 +60,7 @@ import {
   resolveDevScript,
   resolveProject,
 } from "./start-choice.mjs"
-import { isPlainHtmlProject } from "./project-facts.mjs"
+import { isPlainHtmlProject, readManifest } from "./project-facts.mjs"
 import {
   COMMAND_KEYS,
   archivePrototype,
@@ -72,7 +72,7 @@ import {
   restorePrototype,
   setPrototypeCommands,
 } from "./prototypes.mjs"
-import { readAccent } from "./appearance.mjs"
+import { readAccent, readDeskTheme } from "./appearance.mjs"
 import { pageAccent, startScreenPage } from "./start-screen-page.mjs"
 
 /*
@@ -784,11 +784,15 @@ export async function createStartScreen({
   const STANDALONE_SERVER_WAIT_MS = 60_000
   const COMMAND_TIMEOUT_MS = 60_000
 
-  function isServerStarting(key) {
+  function runningStartJob(key) {
     for (const job of jobs.values()) {
-      if (job.kind === "startServer" && job.key === key && job.state === "running") return true
+      if (job.kind === "startServer" && job.key === key && job.state === "running") return job
     }
-    return false
+    return null
+  }
+
+  function isServerStarting(key) {
+    return Boolean(runningStartJob(key))
   }
 
   function stopStartedServer(key) {
@@ -829,6 +833,61 @@ export async function createStartScreen({
   }
 
   const activeHarness = () => choreRunner ?? mcpHub
+
+  /** The npm dev script `startServer` runs when no custom `startServer` command is saved, or null. */
+  function startScriptFor(projectRoot, savedDevScript = null) {
+    if (savedDevScript) {
+      const scripts = readManifest(projectRoot)?.scripts
+      if (scripts && typeof scripts[savedDevScript] === "string") return savedDevScript
+    }
+    return describeProject(projectRoot).devScripts[0] ?? null
+  }
+
+  /** Whether a local AI harness is currently connected, plus its display name when known. */
+  async function connectedHarness() {
+    if (choreRunner?.runChore) return { connected: true, name: typeof choreRunner.agentName === "string" && choreRunner.agentName ? choreRunner.agentName : null }
+    if (!mcpHub) return { connected: false, name: null }
+    const { agents } = await mcpHub.agentConnections().catch(() => ({ agents: [] }))
+    const first = Array.isArray(agents) ? agents.find((agent) => agent?.state === "connected") : null
+    return first ? { connected: true, name: first.name || first.id || null } : { connected: false, name: null }
+  }
+
+  /**
+   * Whether Dezzi can start this app's dev server on demand (saved `startServer`
+   * command, detected package.json dev script, or connected local AI harness),
+   * plus a concise one-line hint explaining how Dezzi starts it.
+   * Single authoritative check shared by the desk's stopped-tab CTA and the
+   * start screen's `startServer` action.
+   */
+  async function startCapabilityFor(key, { projectRoot = null, port = null } = {}) {
+    const found = knownPrototype(key)
+    let root = found ? (found.record?.projectRoot ?? found.listed?.projectRoot ?? null) : null
+    if (!root && typeof projectRoot === "string" && projectRoot && Number.isInteger(port) && port > 0 && port < 65536) {
+      const resolved = realFolder(projectRoot)
+      if (resolved && prototypeKey(resolved, port) === key) root = resolved
+    }
+    if (!root) return { canStart: false, mode: null, hint: null }
+    const project = describeProject(root)
+    if (!project.isDirectory) return { canStart: false, mode: null, hint: null }
+    if (!found && !project.hostFramework) return { canStart: false, mode: null, hint: null }
+    const savedCmd = found ? normalizeCommands(found.record?.commands).startServer : null
+    if (savedCmd) {
+      const compact = savedCmd.replace(/\s+/g, " ").trim()
+      const shown = compact.length > 52 ? `${compact.slice(0, 51)}…` : compact
+      return { canStart: true, mode: "command", hint: `Runs ${shown}` }
+    }
+    const script = startScriptFor(root, found?.record?.devScript ?? null)
+    if (script) return { canStart: true, mode: "script", hint: `Runs npm run ${script}` }
+    const harness = await connectedHarness()
+    if (harness.connected) {
+      return {
+        canStart: true,
+        mode: "harness",
+        hint: harness.name ? `Asks ${harness.name} to find and run the start command` : "Uses your connected agent to start the app",
+      }
+    }
+    return { canStart: false, mode: null, hint: null }
+  }
 
   function jobView(job) {
     if (job.choreRunId && job.state === "running") {
@@ -1013,7 +1072,7 @@ export async function createStartScreen({
     const quoted = /^[A-Za-z0-9:_-]+$/.test(script) ? script : JSON.stringify(script)
     if (info.hostFramework === "angular") return `npm run ${quoted} -- --host 127.0.0.1 --port ${port}`
     if (info.framework === "vite") return `npm run ${quoted} -- --host 127.0.0.1 --port ${port}`
-    if (info.framework === "next") return `npm run ${quoted} -- -H 127.0.0.1 -p ${port}`
+    if (info.framework === "nextjs" || info.framework === "next") return `npm run ${quoted} -- -H 127.0.0.1 -p ${port}`
     return `npm run ${quoted}`
   }
 
@@ -1207,9 +1266,10 @@ export async function createStartScreen({
   // a large template on every load. The accent is read on every load: another
   // window or an editor may have changed it.
   const pages = new Map()
-  const pageFor = (accent) => {
-    if (!pages.has(accent)) pages.set(accent, startScreenPage({ accent }))
-    return pages.get(accent)
+  const pageFor = (accent, theme = null) => {
+    const key = `${accent}:${theme ?? ""}`
+    if (!pages.has(key)) pages.set(key, startScreenPage({ accent, theme }))
+    return pages.get(key)
   }
 
   /** The project folder behind a typed address, matching the page, the scan, or the listening process. */
@@ -1242,7 +1302,7 @@ export async function createStartScreen({
   // — which are the point — `POST /api/agents`, the update, and the MCP
   // routes at the end, which only an editor can call.
   const routes = {
-    "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(readAccent()))),
+    "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(readAccent()), readDeskTheme())),
     /*
      * Each row also says whether that app already has an editor, so opening it
      * goes to that editor instead of starting another. Worked out per answer,
@@ -1541,7 +1601,22 @@ export async function createStartScreen({
       const body = (await readJsonBody(req)) ?? {}
       const key = keyOf(body)
       const action = typeof body.action === "string" ? body.action : ""
-      const found = knownPrototype(key)
+      let found = knownPrototype(key)
+      if (!found && action === "startServer" && typeof body.projectRoot === "string" && Number.isInteger(body.port) && body.port > 0 && body.port < 65536) {
+        const resolved = resolveProject(body.projectRoot)
+        if (prototypeKey(resolved.projectRoot, body.port) === key) {
+          const appUrl = `http://${LOOPBACK}:${body.port}`
+          const remembered = rememberPrototype({
+            projectRoot: resolved.projectRoot,
+            appPort: body.port,
+            appUrl,
+            packageName: resolved.packageName,
+          })
+          found = remembered
+            ? { record: remembered, listed: null }
+            : { record: null, listed: { projectRoot: resolved.projectRoot, port: body.port, url: appUrl, packageName: resolved.packageName } }
+        }
+      }
       if (!found) throw unknownKey()
       const info = prototypeDetails(found)
       const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null
@@ -1570,10 +1645,26 @@ export async function createStartScreen({
       }
 
       if (action === "startServer") {
+        if (!describeProject(info.projectRoot).isDirectory) {
+          throw badRequest(`There is no folder at ${info.projectRoot}.`, 400)
+        }
         const up = await loopbackHostFor(info.port, 350).catch(() => null)
         if (up) {
           invalidateScan()
           sendJson(res, 200, { ok: true, alreadyRunning: true, key, port: info.port, name: info.name })
+          return
+        }
+        const existingJob = runningStartJob(key)
+        if (existingJob) {
+          sendJson(res, 200, {
+            ok: true,
+            pending: true,
+            existing: true,
+            jobId: existingJob.id,
+            mode: existingJob.choreRunId ? "harness" : "command",
+            statusText: existingJob.statusText,
+            agentName: existingJob.agentName,
+          })
           return
         }
         const savedCmd = info.commands.startServer
@@ -1583,7 +1674,7 @@ export async function createStartScreen({
           sendJson(res, 200, { ok: true, pending: true, jobId: job.id, mode: "command", command: savedCmd })
           return
         }
-        const script = info.devScript ?? describeProject(info.projectRoot).devScripts[0] ?? null
+        const script = startScriptFor(info.projectRoot, info.devScript)
         if (script) {
           const cmd = defaultScriptCommand(info.projectRoot, script, info.port)
           const job = createJob({ kind: "startServer", key, name: info.name, port: info.port, command: cmd })
@@ -1753,11 +1844,30 @@ export async function createStartScreen({
 
       throw badRequest("Choose an action: startServer, archiveBranch, or renameApp.")
     },
-    "GET /api/prototypes/action": (_req, res, url) => {
-      const id = url.searchParams.get("id") ?? ""
-      const job = jobs.get(id)
-      if (!job) throw badRequest("No prototype action with that id.", 404)
-      sendJson(res, 200, jobView(job))
+    "GET /api/prototypes/action": async (_req, res, url) => {
+      const id = url.searchParams.get("id")
+      if (id !== null && id !== "") {
+        const job = jobs.get(id)
+        if (!job) throw badRequest("No prototype action with that id.", 404)
+        sendJson(res, 200, jobView(job))
+        return
+      }
+      const key = url.searchParams.get("key")
+      if (key) {
+        const active = runningStartJob(key)
+        const projectRoot = url.searchParams.get("projectRoot")
+        const rawPort = url.searchParams.get("port")
+        const port = rawPort && /^\d{1,5}$/.test(rawPort) ? Number(rawPort) : null
+        const cap = await startCapabilityFor(key, { projectRoot, port })
+        sendJson(res, 200, {
+          job: active ? jobView(active) : null,
+          canStart: cap.canStart,
+          mode: cap.mode,
+          ...(cap.hint ? { startHint: cap.hint } : {}),
+        })
+        return
+      }
+      throw badRequest("No prototype action with that id.", 404)
     },
     /*
      * The page's Agents section: which local agents Dezzi may start,

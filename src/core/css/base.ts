@@ -158,10 +158,25 @@ ${themeRegistrations()}
  * \`:root\` in the blanket below, which it originally did not: this selector is
  * \`<html>\`, and \`<html>\` is not \`[data-dezzi]\`.
  */
-:root {
+:root,
+[data-dezzi][data-de-theme] {
   transition: ${themeProperties()
     .map((property) => `${property} ${t.duration.reveal} ${t.ease}`)
     .join(",\n    ")};
+}
+
+/*
+ * While the palette crossfades on :root and .de-root, suppress per-element
+ * colour/background/border/shadow hover transitions on chrome descendants so
+ * buttons, tabs, fields and rows do not compound a 150ms lag onto the 250ms
+ * palette dissolve. Transform and opacity stay live so the Sun/Moon icon swap
+ * crossfades at the same pace as the surfaces.
+ */
+:root[data-de-theme-switching] [data-dezzi]:not([data-de-theme]),
+:root[data-de-theme-switching] [data-dezzi] *:not([data-de-theme]),
+:root[data-de-theme-switching] [data-dezzi] *::before,
+:root[data-de-theme-switching] [data-dezzi] *::after {
+  transition-property: transform, opacity !important;
 }
 
 /*
@@ -288,6 +303,21 @@ export const baseCss = `${paletteCss}
 html.dezzi-active {
   box-sizing: border-box;
   padding: var(--de-top) var(--de-right) 0 var(--de-left);
+}
+/*
+ * Hide the host document's classic scrollbar gutter while Dezzi chrome is up
+ * so no opaque white/grey track sticks out beside the right panel (e.g. macOS
+ * legacy/expanded scrollbars on a light host page beside a dark inspector).
+ * \`shell/overlay-scrollbar.ts\` (\`mountViewportScrollbar\`) draws a zero-width
+ * blended overlay thumb with no track background instead, visible only on
+ * hover or while scrolling. Hiding the editor (\`⌘.\`) restores the native bar.
+ */
+html.dezzi-active:not(.dezzi-chrome-hidden) {
+  scrollbar-width: none !important;
+  scrollbar-gutter: auto !important;
+}
+html.dezzi-active:not(.dezzi-chrome-hidden)::-webkit-scrollbar {
+  display: none !important;
 }
 /*
  * Where a sticky box sticks (\`--de-sticky-top\`, see \`shell/app-viewport.ts\`):
@@ -657,7 +687,6 @@ html.dezzi-inspecting svg {
  * silently incomplete.
  */
 .de-lint-dot,
-.de-opt-chip,
 .de-pad-cell::before,
 .de-layer-drop,
 .de-mcp-state,
@@ -737,26 +766,29 @@ html.dezzi-inspecting svg {
 :where([data-dezzi]):focus:not(:focus-visible) { outline: none; }
 
 /*
- * AUTO-HIDING SCROLLBARS (MICRO-INTERACTIONS § 13), as the chrome-wide default.
+ * BLENDED AUTO-HIDING SCROLLBARS (DESIGN.md, Scrollbars), chrome-wide default.
  *
- * The track is always reserved, so a thumb appearing reflows nothing. The thumb
- * is a 12px track with a 3px transparent border — a slim floating pill — clear
- * at rest, inked while its scroller is scrolling (\`data-scrolling\`, written by
- * \`shell/shell.ts\`), and — darker — while the pointer is on the bar itself.
- * Pointing at the panel does not ink it: a bar that lights whenever the cursor
- * is anywhere in a panel is furniture again. A pill, so it opts out of the
- * squircle.
+ * Zero track background — scrollbar, track, track-piece and corner are all
+ * transparent so the bar always blends into the surface behind it in both
+ * light and dark themes. The thumb is clear at rest and appears only while
+ * scrolling (\`data-scrolling\`, written by \`shell/shell.ts\`) or on hover
+ * (\`scrollbarThumb\` on container hover, \`scrollbarThumbHover\` on thumb hover).
  *
- * \`:where()\` so a surface that draws its own scrollbar (the panel body, the tab
- * pane) still wins with a plain class. \`-webkit-\` only, deliberately: in
- * Chromium, setting the standard \`scrollbar-width\` / \`scrollbar-color\` on an
- * element switches its \`::-webkit-scrollbar\` rules off, so declaring them here
- * at zero specificity would silently erase every per-surface scrollbar in the
- * chrome. Firefox keeps its native overlay bar, which already auto-hides.
+ * \`:where()\` so a surface that draws its own overlay thumb (the panel body, the
+ * tab pane) wins cleanly with a plain class. \`-webkit-\` only, deliberately:
+ * in Chromium, declaring standard \`scrollbar-width\` / \`scrollbar-color\` turns
+ * \`::-webkit-scrollbar\` rules off.
  */
-:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar { width: 12px; height: 12px; }
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
 :where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-track,
-:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-corner { background: transparent; }
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-track-piece,
+:where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-corner {
+  background: transparent;
+}
 :where([data-dezzi], [data-dezzi] *)::-webkit-scrollbar-thumb {
   background-color: transparent;
   border: 3px solid transparent;
@@ -765,6 +797,11 @@ html.dezzi-inspecting svg {
      6px thumb, so the ends are fully round without leaving the ramp. */
   border-radius: ${t.radius.sm};
   corner-shape: round;
+}
+@media (hover: hover) and (pointer: fine) {
+  :where([data-dezzi], [data-dezzi] *):hover::-webkit-scrollbar-thumb {
+    background-color: ${t.color.scrollbarThumb};
+  }
 }
 :where([data-dezzi][data-scrolling], [data-dezzi] [data-scrolling])::-webkit-scrollbar-thumb {
   background-color: ${t.color.scrollbarThumb};

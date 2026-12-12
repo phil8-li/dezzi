@@ -514,6 +514,124 @@ await check("GET /api/agent/agents?root= returns discovered projects and POST /a
   assert.equal(withProjects.body.projects?.cloudcode?.[0]?.id, "current")
   const bad = await asA("POST", "api/agent/start", { projectRoot: ownA, agentId: "cloudcode", project: "proj_000000000000", change: SEND })
   assert.equal(bad.status, 400)
+  const badGroup = await asA("POST", "api/agent/start", { projectRoot: ownA, agentId: "cloudcode", group: "grp_000000000000", change: SEND })
+  assert.equal(badGroup.status, 400)
+})
+
+await check("hub relays group and items end-to-end from editor POST /agent through mcp-hub to OpenCode-compatible server", async () => {
+  const hubRoot = repo()
+  const patches = []
+  const sessions = new Map()
+  let seq = 0
+  let msgSeq = 0
+  const ocServer = http.createServer((req, res) => {
+    const parsed = new URL(req.url, "http://127.0.0.1")
+    const pathname = parsed.pathname
+    const directory = parsed.searchParams.get("directory") ?? ""
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8")
+      const body = raw.trim() ? JSON.parse(raw) : {}
+      const sendJson = (status, data) => {
+        res.writeHead(status, { "content-type": "application/json" })
+        res.end(data === undefined ? "" : JSON.stringify(data))
+      }
+      if (req.method === "GET" && pathname === "/global/health") return sendJson(200, { healthy: true, version: "1.0.0" })
+      if (req.method === "GET" && pathname === "/global/preference/workspaces") return sendJson(200, { list: [{ worktree: hubRoot }] })
+      if (req.method === "GET" && pathname === "/project") return sendJson(200, [{ id: "p1", worktree: hubRoot, name: "Hub Workspace", time: { updated: Date.now() } }])
+      if (req.method === "GET" && pathname === "/group") {
+        return sendJson(200, directory === hubRoot ? [{ id: "hub_real_grp", name: "Goals", order: 1 }] : [])
+      }
+      if (req.method === "GET" && pathname === "/provider") return sendJson(200, { connected: [], all: [] })
+      if (req.method === "POST" && pathname === "/session") {
+        const id = `hub_ses_${++seq}`
+        sessions.set(id, { id, directory, groupID: null, messages: [] })
+        return sendJson(200, { id, directory })
+      }
+      const patchMatch = req.method === "PATCH" && /^\/session\/([^/]+)$/.exec(pathname)
+      if (patchMatch) {
+        const sid = decodeURIComponent(patchMatch[1])
+        patches.push({ sid, groupID: body.groupID })
+        if (sessions.has(sid)) sessions.get(sid).groupID = body.groupID
+        return sendJson(200, { id: sid, groupID: body.groupID })
+      }
+      if (req.method === "GET" && pathname === "/session/status") return sendJson(200, {})
+      const msgMatch = req.method === "GET" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+      if (msgMatch) return sendJson(200, sessions.get(decodeURIComponent(msgMatch[1]))?.messages ?? [])
+      const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
+      if (promptMatch) {
+        const sid = decodeURIComponent(promptMatch[1])
+        sessions.get(sid)?.messages.push({
+          info: { id: `m_${++msgSeq}`, role: "assistant", time: { completed: Date.now() } },
+          parts: [{ id: `p_${msgSeq}`, type: "text", text: "Done via hub." }],
+        })
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      if (req.method === "GET" && pathname === "/permission") return sendJson(200, [])
+      sendJson(404, { error: "not found" })
+    })
+  })
+  await new Promise((resolve) => ocServer.listen(0, "127.0.0.1", resolve))
+  const ocPort = ocServer.address().port
+  const sigkillBin = path.join(tmp, "hub-sigkill.sh")
+  fs.writeFileSync(sigkillBin, "#!/bin/sh\nkill -9 $$\n")
+  fs.chmodSync(sigkillBin, 0o755)
+  const ocSettingFile = path.join(tmp, "oc-hub-mcp.json")
+  fs.writeFileSync(ocSettingFile, JSON.stringify({ stayBetweenApps: false }))
+  const ocScreenPort = await freePort()
+  const ocScreen = await createStartScreen({
+    host: "127.0.0.1",
+    port: ocScreenPort,
+    preferredPort: ocScreenPort,
+    log: () => {},
+    deskNames: () => ({}),
+    mcp: {
+      file: ocSettingFile,
+      port: await freePort(),
+      agents: [{ id: "cloudcode", name: "CloudCode", command: sigkillBin, args: [] }],
+      agentEnv: { ...process.env, OPENCODE_URL: `http://127.0.0.1:${ocPort}` },
+      agentRuns: { stopGraceMs: 1_000, killGraceMs: 500 },
+    },
+  })
+  const ocHubUrl = `${ocScreen.url}/`
+  const ocEditorToken = ocScreen.editorToken({ projectRoot: hubRoot })
+  const ocRelay = configureMcpControl({ port: null, hubUrl: ocHubUrl, token: ocEditorToken, isLocalRequest: () => true })
+  await ocRelay.boot()
+  configureAgentControl({ hubUrl: ocHubUrl, token: ocEditorToken, projectRoot: hubRoot })
+  const hubApp = await serve(hubRoot)
+  try {
+    const listed = (await hubApp.get("/agent/agents")).body
+    const current = listed.projects?.cloudcode?.find((p) => p.id === "current")
+    assert.equal(current?.name, "Hub Workspace")
+    assert.deepEqual(current?.groups?.map((g) => g.name), ["Goals"])
+
+    const sent = await hubApp.post("/agent", {
+      ...SEND,
+      group: current.groups[0].id,
+      items: [{ id: "h1", kind: "note", text: "Align card footer" }],
+    })
+    assert.equal(sent.status, 200)
+    assert.equal(sent.body.outcome, "started")
+    const view = await settled(hubApp, sent.body.changeId)
+    assert.equal(view.state, "done")
+    assert.equal(view.run.projectName, "Hub Workspace")
+    assert.equal(view.run.groupName, "Goals")
+    assert.match(view.run.sessionKey, /^ses_[0-9a-f]{12}$/)
+    assert.equal(view.run.sessionUrl, `http://localhost:${ocPort}/${Buffer.from(hubRoot, "utf8").toString("base64url")}/session/hub_ses_1`)
+    assert.deepEqual(view.run.sentItems, [{ id: "h1", kind: "note", text: "Align card footer" }])
+    assert.deepEqual(patches, [{ sid: "hub_ses_1", groupID: "hub_real_grp" }])
+  } finally {
+    await hubApp.close()
+    await ocRelay.close()
+    ocScreen.close()
+    await new Promise((resolve) => ocServer.close(resolve))
+    const back = configureMcpControl({ port: null, hubUrl, token, isLocalRequest: () => true })
+    await back.boot()
+    configureAgentControl({ hubUrl, token, projectRoot: root })
+  }
 })
 
 await app.close()
