@@ -146,6 +146,8 @@ export const launcherCss = `/* ---------- launcher ---------- */
 .de-launcher-avatar { pointer-events: none; }
 html:not(.dezzi-chrome-hidden) .de-launcher .de-av-body { animation: none; }
 html.dezzi-chrome-hidden .de-launcher .de-av-body { animation-iteration-count: 2; }
+/* The launcher never sets data-blink, so it has no float or hair sway; this keeps it so if a caller ever does. */
+.de-launcher :is(.de-av-hover, .de-av-fur) { animation: none; }
 
 /*
  * It is not in the DOM only while the editor is up — it is in the DOM the whole

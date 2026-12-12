@@ -50,14 +50,14 @@ export const MOMENTS = [
 
 /** What each emotion is, with the values the code sets (`POSES`, `avatarCss`, `AVATAR_ONE_SHOT` in src/core/avatar.ts). */
 const EMOTIONS = {
-  idle: { means: "Ready.", eyes: "Open. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it, a blink every 5.6s, the first one about 6.5s after the avatar appears.", time: "No end.", loop: "The blink only, and only with data-blink." },
-  look: { means: "Attention.", eyes: "Open. The pupils turn toward a target: the pointer, a field or an element.", body: "At rest.", time: "The pupils move in 150ms on easeReveal.", loop: "No." },
-  press: { means: "The person acts.", eyes: "Closed by the top lid in 110ms, with one flat ink stroke.", body: "Squash to 105% wide and 92% high in 80ms, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
-  think: { means: "Dezzi works or waits.", eyes: "Open. The pupils look up and away, a little smaller, and circle there once every 1.4s.", body: "At rest.", time: "While the wait lasts.", loop: "Yes, while the state is set." },
-  happy: { means: "It worked.", eyes: "Closed, with one ink arc that curves up: smiling eyes.", body: "One hop of 7% of its size, with a small stretch and squash, in 600ms.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
-  oops: { means: "It failed, or a surprise.", eyes: "Wide: eye scale 1.13, pupil scale 0.6, top lid 0.16, and a worry tilt of −11 degrees.", body: "A puff to 106%, then a shake of 3% to each side, in 500ms.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
-  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed, with one ink arc that curves down.", body: "A slow breath: 102.5% wide and 97.5% high at the middle of each 4s.", time: "While the state is set.", loop: "Yes. On the launcher it breathes two times, then it holds still." },
-  greet: { means: "The launch.", eyes: "Open. The pupils look at the person. Two blinks from 460ms; the eyes are open again by 780ms.", body: "It arrives from 60% scale and fades in, in 520ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
+  idle: { means: "Ready.", eyes: "Open, with soft resting lids that differ a little from eye to eye. The pupils rest toward the tip (`point`) or the tail (`talk`).", body: "At rest. Where a surface allows it (data-blink): a blink every 5.6s (the right eye 18ms after the left), a slow float of two soft bobs per 9.6s, and hair that sways behind each bob.", time: "No end.", loop: "The blink, the float and the hair sway, only with data-blink." },
+  look: { means: "Attention.", eyes: "Open and wide on the leading eye, with bigger pupils, bright glints and perked cheeks. The pupils turn toward a target: the pointer, a field or an element. With no target (a still frame), they glance aside and down.", body: "At rest. The crown of fur leans toward the target after the eyes.", time: "The pupils move in 140ms on easeReveal; the fur follows in 420ms.", loop: "No." },
+  press: { means: "The person acts.", eyes: "Shut by the top lid in 110ms, the cheeks pushed up, with a pinched ink crease on each eye, sharp at its vertex, and two crow's feet from 96px up (one chevron line below 40px).", body: "Squash to 106% wide and 91% high in 80ms while the fur splays, then back on easeSpring in 250ms.", time: "A one-shot of 180ms.", loop: "No." },
+  think: { means: "Dezzi works or waits.", eyes: "Open. The left eye squints and the right one lifts, both look up and away in parallel, with small pupils: hold-and-dart saccades every 3.2s.", body: "At rest. The crown of fur tilts, as a head does in thought.", time: "While the wait lasts.", loop: "Yes, the saccades, while the state is set." },
+  happy: { means: "It worked.", eyes: "Closed in smiling crescents on plump lids. The cheeks push up and lift, and a light crescent under each crease shows the raised cheek.", body: "A crouch, a hop of 10% of its size, a cushion and a fluffy settle, in 600ms. The cheeks pop 60ms after the body, and the fur fluffs after that.", time: "A one-shot of 900ms, then the emotion before it.", loop: "No." },
+  oops: { means: "It failed, or a surprise.", eyes: "Wide and uneven (eye scale 1.16 and 1.09), worried lids with both inner corners up, tilted −17 and −15 degrees, and pinpoint pupils in a wide, lit iris ring, with wet glints.", body: "A flinch and a puff, then a damped shake, in 540ms. The fur bristles.", time: "A one-shot of 1600ms, or held while the failure shows.", loop: "No." },
+  sleep: { means: "The editor is hidden, or there is nothing to do.", eyes: "Closed in peaceful crescents that curve down, with slack cheeks.", body: "A slow, uneven breath every 4s. The fur droops.", time: "While the state is set.", loop: "Yes. On the launcher it breathes two times, then it holds still." },
+  greet: { means: "The launch.", eyes: "Wide, with smiling lower lids that arch up, big pupils and direct contact. Two blinks from 430ms; the eyes are open again by 770ms.", body: "It arrives from 62% scale and fades in, in 520ms, with its coat and fringe from the first frame. The fur settles from 97% by 800ms, and the cheeks lift into a smile by 900ms.", time: "A one-shot of 1600ms, then idle.", loop: "No." },
 }
 
 /**
@@ -245,7 +245,7 @@ ${script}
 // ────────────────────────────────────────────────── the design system ─────
 
 function systemPage(m, date) {
-  const { avatarSvg, avatarCursor, avatarGlyph, avatarHotSpot, ACCENT_COLORS, AVATAR_TONES, AVATAR_ONE_SHOT, accentRamp, avatarToneDeclarations } = m
+  const { avatarSvg, avatarCoatSprite, avatarCursor, avatarGlyph, avatarHotSpot, ACCENT_COLORS, AVATAR_TONES, AVATAR_ONE_SHOT, accentRamp, avatarToneDeclarations } = m
   let serial = 0
   // Each live drawing gets its own id, so a `<use>` can repeat it without a second copy of its coat.
   const live = (options) => {
@@ -264,7 +264,7 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "What it is", text: "The avatar is Dezzi's pointer as one small furry creature in the accent color. It looks at the thing that it points at." },
     { label: "point", text: "The point form selects and moves, and it is the logo. Its tip points up and to the left, and its hot spot is the tip." },
     { label: "talk", text: "The talk form takes a note. It is a speech bubble with a short tail down and to the left, and its hot spot is the end of the tail. Its eye line is level, because it faces you and listens." },
-    { label: "Anatomy", text: "The avatar has a fur body, two eyes and fur lids. It has no mouth, no limbs, no brows and no text." },
+    { label: "Anatomy", text: "The avatar has a fur body, two eyes and fur lids, with tufts of its own coat over each brow and cheek. It has no mouth, no limbs, no drawn brows and no text." },
     { label: "Feeling", text: "The eyes show the feeling first. The body adds one move at most." },
     { label: "On this page", text: "Move the pointer over the two avatars above. The pupils follow the pointer. Click to see the press emotion." },
   ]
@@ -276,9 +276,9 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     `<div class="band${light ? " light" : " dark"}">${SIZES.map((size) => figure(`<span class="av">${light || size === 160 ? use(levelId(form, size), size) : live({ form, size, id: levelId(form, size) })}</span>`, `${size}`)).join("")}</div>`
   const s2 = `<div class="stack">${levelBand("point", false)}${levelBand("talk", false)}${levelBand("point", true)}${levelBand("talk", true)}</div>`
   const r2rows = [
-    { label: "hero", text: "256px and up. Full strands, a soft sclera gradient, glints and lids. Use it for the app icon." },
-    { label: "standard", text: "40px to 255px. Fewer, wider strands and a dark ring of fur around each eye. Use it for the launch at 160px, on this page, on the start screen, and in empty and waiting states." },
-    { label: "small", text: "20px to 39px. Few, bold strands and larger eyes in proportion, so the eyes stay readable. Use it for the note composer, the launcher and the accent color setting." },
+    { label: "hero", text: "256px and up. Thousands of separate fine hairs in soft micro-clumps, needle guard hairs, a faint crown sheen and backlit wisps on the rim, and the full eye: a layered iris with striations, a caustic, three glints, a feathered lash and lid shadows. Use it for the app icon." },
+    { label: "standard", text: "40px to 255px. The same fine hair, fewer of it, each about a pixel wide, the same eye, and a soft shadow around each eye. Use it for the launch and offline sheets at 92px, on this page, on the start screen, and in empty and waiting states." },
+    { label: "small", text: "20px to 39px. Soft fine tufts that follow the coat's flow, and larger eyes in proportion: a near-solid iris, bigger glints and a tight rim around each eye, so the eyes stay readable. Use it for the note composer, the launcher and the accent color setting." },
     { label: "glyph", text: "12px to 19px. One silhouette in currentColor with two cut-out eyes and no coat. Use it in an icon slot. Section 07 shows it." },
     { label: "cursor", text: "A 32px image with a dark hairline and no white band. Section 07 shows it." },
     { label: "Pick by size", html: `Pick the level by the rendered size, and do not scale a drawing outside the range of its level. ${code("avatarSvg({ size })")} picks the coat, and ${code("avatarLevel(size)")} gives the name.` },
@@ -289,10 +289,12 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { prop: "--av-lx", label: "Look x", min: -1, max: 1, step: 0.05, value: -0.33, unit: "" },
     { prop: "--av-ly", label: "Look y", min: -1, max: 1, step: 0.05, value: -0.59, unit: "" },
     { prop: "--av-lt", label: "Top lid", min: 0, max: 1, step: 0.05, value: 0, unit: "" },
-    { prop: "--av-lb", label: "Bottom lid", min: 0, max: 1, step: 0.05, value: 0, unit: "" },
+    { prop: "--av-lt-x", label: "Lid asymmetry", min: -0.3, max: 0.3, step: 0.01, value: 0, unit: "" },
+    { prop: "--av-lb", label: "Bottom lid", min: 0, max: 0.5, step: 0.05, value: 0, unit: "" },
     { prop: "--av-tilt", label: "Lid tilt", min: -20, max: 20, step: 1, value: 0, unit: "deg" },
     { prop: "--av-es", label: "Eye scale", min: 0.8, max: 1.2, step: 0.01, value: 1, unit: "" },
-    { prop: "--av-ps", label: "Pupil scale", min: 0.5, max: 1.2, step: 0.01, value: 1, unit: "" },
+    { prop: "--av-ps", label: "Iris scale", min: 0.8, max: 1.1, step: 0.01, value: 1, unit: "" },
+    { prop: "--av-pd", label: "Pupil size", min: 0.5, max: 1.3, step: 0.01, value: 1, unit: "" },
   ]
   const controls = RIG.map(
     (c) =>
@@ -300,14 +302,15 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
   ).join("")
   const s3 = `${figure(`<span class="av">${live({ form: "point", size: 200, id: "rig-avatar", label: "The avatar with the eye rig values set by the controls" })}</span>`, "")}<div class="rig">${controls}<div class="rig-row"><span></span><button type="button" id="rig-reset">Reset</button></div></div>`
   const r3rows = [
-    { label: "Look x, y", text: "From −1 to 1 each. The pupil moves inside the sclera and never leaves it." },
-    { label: "Top lid", text: "0 is open and 1 is closed from above." },
-    { label: "Bottom lid", text: "0 is open and 1 is closed from below." },
+    { label: "Look x, y", text: "From −1 to 1 each. The pupil moves inside the sclera and never leaves it. The lids follow the gaze: looking up opens them, looking down lowers them, and the eye on the side of the gaze widens a little." },
+    { label: "Top lid", text: "0 is open and 1 is shut. The lid is a curved fur hood with a lash line and a soft shadow on the eye, never a straight bar." },
+    { label: "Lid asymmetry", text: "Half the difference between the left and the right top lid. Every pose sets the two eyes a little apart, so the face never looks mechanical." },
+    { label: "Bottom lid", text: "0 is open; 0.5 pushes the cheek up into the eye, as a real smile does." },
     { label: "Lid tilt", text: "In degrees. A positive value lowers the inner corners, for focus. A negative value lowers the outer corners, for worry." },
-    { label: "Eye scale", text: "From 0.8 to 1.2. It scales the whole eye." },
-    { label: "Pupil scale", text: "From 0.5 to 1.2. It scales the pupil only." },
-    { label: "Closed eye", text: "A closed eye is the lid's fur and one short stroke in ink: flat for press, curved up for happy, curved down for sleep. The white, the pupil, the lid's dark edge and the ring go while the eye is closed." },
-    { label: "Properties", html: `The stylesheet reads ${code("--av-lx")}, ${code("--av-ly")}, ${code("--av-lt")}, ${code("--av-lb")}, ${code("--av-tilt")}, ${code("--av-es")} and ${code("--av-ps")}. ${code("avatarCss()")} sets them for each emotion, and the controls above set them on this avatar.` },
+    { label: "Eye scale", text: "From 0.8 to 1.2. It scales the whole eye; the brow fur moves up as the eye grows." },
+    { label: "Iris and pupil", text: "Iris scale sizes the colored ring. Pupil size dilates or contracts the ink pupil inside it, so a surprise shows pinpoint pupils and attention shows big ones. The glints sit on the cornea and keep their size." },
+    { label: "Closed eye", text: "A closed eye is the lid's fur and one tapered ink crease: a smiling crescent for happy, a falling one for sleep, a pinch for press (one chevron line below 40px). The white, the iris, the lid's edges and the socket go while the eye is closed; the brow and cheek fur stay." },
+    { label: "Properties", html: `Each value is shared plus a signed half-difference: ${code("--av-lt")} and ${code("--av-lt-x")} give ${code("--av-lt-l")} and ${code("--av-lt-r")}, and the same holds for ${code("--av-lb")}, ${code("--av-tilt")} and ${code("--av-es")}. The others are ${code("--av-lx")}, ${code("--av-ly")}, ${code("--av-ps")}, ${code("--av-pd")}, ${code("--av-conv")}, ${code("--av-glint")}, ${code("--av-gs")} and ${code("--av-gf")}. ${code("avatarCss()")} sets them for each emotion, and the controls above set them on this avatar.` },
   ]
 
   // 04 Emotions
@@ -315,7 +318,8 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
   const s4 = `<div class="emotions">${emotions
     .map((e) => {
       const loop = e === "idle" || e === "think" || e === "sleep"
-      const pair = ["point", "talk"].map((form) => `<span class="av em-av">${live({ form, size: 112, emotion: e }).replace("<svg ", e === "idle" ? "<svg data-blink " : "<svg ")}</span>`).join("")
+      // The sixteen cards share one coat per form (avatarCoatSprite); each keeps its own face and motion.
+      const pair = ["point", "talk"].map((form) => `<span class="av em-av">${live({ form, size: 112, emotion: e, coatRef: `coat-${form}-112` }).replace("<svg ", e === "idle" ? "<svg data-blink " : "<svg ")}</span>`).join("")
       return `<figure class="em" data-emotion-card="${e}" data-still><div class="em-pair">${pair}</div><figcaption><span class="em-name">${e}</span><button type="button" data-play="${e}"${loop ? ' data-loop=""' : ""}>Play ${e}</button></figcaption></figure>`
     })
     .join("")}</div>`
@@ -343,13 +347,13 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
 
   // 06 Motion rules
   const r6rows = [
-    { label: "1. React, do not perform", text: "Move only for a cause that the person can name: a press, a save, a send, a wait, a failure or a launch. The idle blink is the one exception, and only where section 05 allows it." },
+    { label: "1. React, do not perform", text: "Move only for a cause that the person can name: a press, a save, a send, a wait, a failure or a launch. The idle life (the blink, a slow float and the hair sway behind it) is the one exception, and only where section 05 allows it." },
     { label: "2. Eyes first", text: "Change the eyes in the first 100ms. Let the body follow with one move at most." },
     { label: "3. Keep it short", text: "Keep a reaction to 250ms or less, a one-shot move to 600ms or less, and the launch to 1.6s or less. Run a loop only during a real wait, and stop it when the wait ends." },
     { label: "4. Use the motion tokens", text: "Take every duration and easing from the editor's motion tokens: hover 150ms, exit 150ms, reveal 250ms, resize 320ms. Use easeSpring only for a direct-manipulation payoff. Write the reason next to any other value." },
     { label: "5. Stay out of the way", text: "Do not move on a keyboard action or a frequent action: typing, arrow nudges, scrubs, hover over rows. Do not move or cover data. Do not delay a save, a send or a tool switch: the action finishes first, and the avatar follows." },
-    { label: "6. Reduced motion", text: "When reduced motion is on, show the still frame of the new emotion at once. Remove travel, squash, hop, puff, shake, breathe, loops and the idle blink. Show the launch as the still avatar, with no greeting, no hold and no fade." },
-    { label: "7. Clean up", text: "Animate transform and opacity only. Leave no node and no timer after a state ends or a surface closes." },
+    { label: "6. Reduced motion", text: "When reduced motion is on, show the still frame of the new emotion at once. Remove travel, squash, hop, puff, shake, breathe, loops, the float, the hair sway and the idle blink. Show the launch as the still avatar, with no greeting, no hold and no fade." },
+    { label: "7. Clean up", text: "Animate transform and opacity only. Leave no node and no timer after a state ends or a surface closes. A loop pauses while the avatar is off screen or the page is hidden." },
   ]
 
   // 07 Cursor and glyph. Cursor images hold literal tones, so each accent gets its own four, as custom properties.
@@ -415,12 +419,12 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
   const tones = AVATAR_TONES.map((tone) => `<span class="tone"><span class="chip" style="background:var(--de-av-${tone})"></span><span class="tone-name">${tone}</span><span class="tone-hex" data-tone="${tone}">${ramps.indigo[tone]}</span></span>`).join("")
   const s8 = `<div class="stack">${figure(`<span class="av">${use("c-point", 160)}</span>`, "")}<div class="tones">${tones}</div></div>`
   const r8rows = [
-    { label: "Body", text: "A solid shape under the coat in k600 at the hero level, k500 at larger standard sizes and k400 below. Strands from k700 to k100 take their tone from a light above and to the left." },
-    { label: "Shade", text: "k700 and k600 strands lie away from the light and in the fold above the notch." },
-    { label: "Highlight", text: "k300 to k100 tips lie on the lit edge, at the top left." },
-    { label: "Lids", text: "The lids are fur: k500 at larger sizes and k400 at small sizes, with a k800 line at the edge. A closed eye sinks into the coat, and the line goes with the white." },
-    { label: "Ring", text: "A ring of k600 fur sits around each eye below the hero level, so a white eye reads on a light accent. It goes while the eye is closed." },
-    { label: "Pupil", text: "The pupil and the closed-eye stroke are ink. The sclera and the glints are white. The tile glow of the app icon is k400." },
+    { label: "Body", text: "An undercoat that shades from k300 at the lit top left to k800 at the rim, under fine hair from k800 to k200 that takes its tone from a light above and to the left. Hair between two micro-clumps sits a rung darker." },
+    { label: "Shade", text: "k800 to k600 hair lies away from the light, in the fold above the notch and around the eyes, over dark under-fuzz among the roots." },
+    { label: "Highlight", text: "A faint sheen of k300 to k100 hairs lies on the lit crown, and backlit wisps lie on the rim, k100 to k400, never lighter than k100. k100 and k50 appear only in faint hairlines. The lower right rim of a light accent stays k500 or darker, so it holds its outline on a light ground." },
+    { label: "Lids", text: "The lids are coat fur: dense rows laid the way the coat lies, lit as the coat is lit, stopping short of the lid's edge under a whisper-fine fringe, in a feathered mask, with a feathered lash crescent over the fur and a velvety shadow on the eye. A blink lowers the top lid to meet the lower lid, which rises, so the lash shows as a closed-eye line. A closed eye melts into the coat, and the lash goes with the white. A raised lower lid arches into a smile." },
+    { label: "Socket", text: "A soft k900 shadow lies around each eye, tighter below 40px so a white eye reads on a light accent. It goes while the eye is closed." },
+    { label: "Eye", text: "The iris is the accent: k700 to k400 with a k900 ring and a light caustic at the lower right. The pupil and the closed-eye crease are ink. The sclera is white with a tint of the ramp at its rim, and the glints are white. The tile glow of the app icon is k400." },
     { label: "No hue in a drawing", html: `Take every color from ${code("accentRamp(hex)")}. A live avatar reads ${code("--de-av-k50")} to ${code("--de-av-k900")} and ${code("--de-av-ink")} from an ancestor, set by ${code("avatarToneDeclarations(hex)")}. A file with no stylesheet gets the same ramp as literals through the ${code("tones")} option.` },
   ]
 
@@ -432,14 +436,16 @@ ${figure(`<span class="av">${live({ form: "talk", size: 160, id: "c-talk", label
     { label: "Do not", text: "Do not show the avatar in rows of data, in toasts, in the tab strip or next to a status word." },
     { label: "Do not", text: "Do not draw a mouth, a limb, a brow or an accessory. Do not give an emotion its own artwork." },
     { label: "Do not", text: "Do not use the talk form as the logo." },
-    { label: "Do not", text: "Do not run a loop without a wait. Do not start the idle blink in the toolbar, the cursor, the tab strip or a row." },
+    { label: "Do not", text: "Do not run a loop without a wait. Do not start the idle life (data-blink) in the toolbar, the cursor, the tab strip or a row." },
     { label: "Do not", text: "Do not move the avatar on a keystroke or on a frequent action." },
   ]
 
+  const sprites = ["point", "talk"].map((form) => avatarCoatSprite({ form, size: 112 }, `coat-${form}-112`)).join("")
   const body = [
+    sprites,
     section(0, SYSTEM_SECTIONS[0], "The avatar is Dezzi's pointer as a small furry creature, with one form for each job.", r1rows, s1),
     section(1, SYSTEM_SECTIONS[1], "One generator draws the same coat at every size, and the rendered size picks how dense it is.", r2rows, s2),
-    section(2, SYSTEM_SECTIONS[2], "Every emotion sets the same seven eye values, and no emotion has its own artwork.", r3rows, s3),
+    section(2, SYSTEM_SECTIONS[2], "Every emotion sets the same eye values, one pair per eye, and no emotion has its own artwork.", r3rows, s3),
     section(3, SYSTEM_SECTIONS[3], "The avatar has eight emotions, and each one has a still frame that reads without motion.", r4rows, s4),
     section(4, SYSTEM_SECTIONS[4], "The avatar appears only where Dezzi acts or waits for the person, at eleven moments.", r5rows, s5),
     section(5, SYSTEM_SECTIONS[5], "The avatar moves only for a cause that the person can name, and never delays an action.", r6rows),
@@ -541,7 +547,7 @@ document.addEventListener("gallery:accent",function(ev){var ramp=RAMPS[ev.detail
 // ──────────────────────────────────────────────────── the brand guide ─────
 
 function brandPage(m, date) {
-  const { avatarSvg, avatarView, avatarHotSpot, ACCENT_COLORS, avatarToneDeclarations } = m
+  const { avatarSvg, avatarCoatSprite, avatarView, avatarHotSpot, ACCENT_COLORS, avatarToneDeclarations } = m
   const k = sourceConstants()
   let serial = 0
   const live = (options) => {
@@ -602,7 +608,9 @@ ${[eyeL, eyeR].map((e) => `<ellipse cx="${r1(e.x)}" cy="${r1(e.y)}" rx="${r1(k.e
 </svg>`
 
   // 01 The mark
-  const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The Dezzi app icon" }), 256), "App icon, 256px")}
+  // Every hero-level point drawing on this page shares one coat: the app icon, the construction and the eight accent tiles.
+  const HERO_COAT = "coat-point-hero"
+  const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The Dezzi app icon", coatRef: HERO_COAT }), 256), "App icon, 256px")}
 ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", label: "The avatar without the tile" })}</span>`, "The bare avatar, 160px")}`
   const r1rows = [
     { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. The face is on the middle of the tile. macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
@@ -616,7 +624,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   ]
 
   // 03 Construction
-  const s3 = figure(`<span class="construct-wrap" style="width:${S}px;height:${S}px">${live({ form: "point", size: S, id: "construct-avatar" })}${overlay}</span>`, "Axis, lean, eye line, optical middle and hot spot, at 320px")
+  const s3 = figure(`<span class="construct-wrap" style="width:${S}px;height:${S}px">${live({ form: "point", size: S, id: "construct-avatar", coatRef: HERO_COAT })}${overlay}</span>`, "Axis, lean, eye line, optical middle and hot spot, at 320px")
   const r3rows = [
     { label: "Silhouette", text: "A pointer: the tip up and to the left, two round feet at the back, and a round notch between the feet." },
     { label: "Lean", html: `The body leans ${Math.abs(k.angle)} degrees to the left of upright (${code(`POINT.angle = ${k.angle}`)} in src/core/avatar.ts). The solid line is the axis, and the thin line is upright.` },
@@ -639,7 +647,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   ]
 
   // 05 Color: each tile wears its own accent, so each is its own drawing.
-  const s5 = `<div class="band dark">${ACCENT_COLORS.map((a) => figure(`<span style="${decls[a.id]}">${tile(live({ tile: true, size: 88, label: `The app icon in ${a.name}` }), 88)}</span>`, `${esc(a.name)}<br><code>${a.hex}</code>`)).join("")}</div>`
+  const s5 = `<div class="band dark">${ACCENT_COLORS.map((a) => figure(`<span style="${decls[a.id]}">${tile(live({ tile: true, size: 88, label: `The app icon in ${a.name}`, coatRef: HERO_COAT }), 88)}</span>`, `${esc(a.name)}<br><code>${a.hex}</code>`)).join("")}</div>`
   const r5rows = [
     { label: "Accent colors", text: ACCENT_COLORS.map((a) => `${a.name} ${a.hex}`).join(", ") + "." },
     { label: "Default", text: "Indigo is the default accent color. The app icon file is drawn in Indigo." },
@@ -708,6 +716,7 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   ]
 
   const body = [
+    avatarCoatSprite({ form: "point", tile: true, size: 256 }, HERO_COAT),
     section(0, BRAND_SECTIONS[0], "The app icon is the point form of the avatar on a dark tile.", r1rows, s1),
     section(1, BRAND_SECTIONS[1], "The mark says that Dezzi's pointer is alive and helps the person.", r2rows),
     section(2, BRAND_SECTIONS[2], `The mark is a pointer that leans ${Math.abs(k.angle)} degrees to the left, with an eye line that leans with it.`, r3rows, s3),
