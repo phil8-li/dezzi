@@ -63,9 +63,11 @@ the launcher's `endpoint.json`.
 
 ### Agent runs
 
-The run suites (`agent-runs`, `agent-service`, `agent-control`, `agent-hub`)
-start `test/fixtures/fake-acp-agent.mjs`, a scripted ACP agent, through the
-`agents` table that the registry and the service accept. They use free ports
+The run suites (`agent-runs`, `agent-service`, `agent-control`, `agent-hub`,
+`local-agents`) start `test/fixtures/fake-acp-agent.mjs`, a scripted ACP agent,
+through the `agents` table that the registry and the service accept.
+`local-agents` also runs a mock OpenCode-compatible server on a free port (and
+a Unix socket in a temp folder) for the HTTP fallback. They use free ports
 and a temporary `HOME`, and they start no real agent.
 
 `tools/agent-run-smoke.mjs` checks the whole contract over HTTP with the fake

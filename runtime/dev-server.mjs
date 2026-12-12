@@ -38,7 +38,7 @@
 import net from "node:net"
 import { execFileSync, spawn } from "node:child_process"
 
-import { agentEnv } from "./agent-runs.mjs"
+import { agentEnv } from "./local-agents/env.mjs"
 import { onExit } from "./exit-hooks.mjs"
 
 /** How often the port is re-probed while the app boots. */

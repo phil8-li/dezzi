@@ -321,7 +321,7 @@ in the Changes tab to the agent, then press **Send to agent**. Dezzi
 starts the agent itself and gives it the brief.
 
 **What starts.** Dezzi starts the program that you installed, from a
-fixed list (`runtime/agent-catalog.mjs`): `cloudcode acp`, `jetski acp`, and
+fixed list (`runtime/local-agents/catalog.mjs`): `cloudcode acp`, `jetski acp`, and
 some others. A request names an agent only by its id; Dezzi never runs a
 command from a request. Dezzi finds the program on `PATH`, then in
 `~/.cloudcode/bin`, `~/.local/bin`, `~/bin`, `/opt/homebrew/bin`,

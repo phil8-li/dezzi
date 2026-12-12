@@ -328,8 +328,8 @@ const C = await import(
 // Dynamic imports of real backend / runtime / server / desktop modules AFTER temp HOME is set.
 const cliMod = await import("../cli.mjs")
 const configMod = await import("../config.mjs")
-const acpMod = await import("../runtime/acp-client.mjs")
-const agentRunsMod = await import("../runtime/agent-runs.mjs")
+const acpMod = await import("../runtime/local-agents/acp-client.mjs")
+const agentRunsMod = await import("../runtime/local-agents/index.mjs")
 const checkpointMod = await import("../runtime/run-checkpoint.mjs")
 const hubMod = await import("../runtime/mcp-hub.mjs")
 const startScreenMod = await import("../runtime/start-screen.mjs")

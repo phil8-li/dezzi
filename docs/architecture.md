@@ -99,7 +99,7 @@ coding agent you are already running, over MCP on `127.0.0.1`, or posting the
 brief in that agent's chat when the editor is in its panel.
 
 With **Send to** set to an agent (CloudCode, JetSki, and the others in
-`runtime/agent-catalog.mjs`), Dezzi starts that agent's own program in
+`runtime/local-agents/catalog.mjs`), Dezzi starts that agent's own program in
 the project folder, over the Agent Client Protocol on stdio. That program
 talks to its own service with its own sign-in. Dezzi still holds no key
 and calls no model. It gives the agent the brief, and the loopback address of
@@ -204,11 +204,15 @@ runtime/prototypes.mjs      the start screen's list of apps: recent, archived an
 runtime/chooser-url.mjs     where the start screen is, for the launcher and server/apps.mjs
 runtime/mac-desk.mjs        where Dezzi.app's desk is, when this Mac has one
 runtime/mcp-hub.mjs         the start screen's MCP endpoint, for "Stay on between apps", and the agent runs of its editors
-runtime/acp-client.mjs      an Agent Client Protocol (v1) client over stdio: starts an agent, prompts it, cancels, answers its permission requests
-runtime/agent-catalog.mjs   which agents this machine can start in ACP mode, and the exact command for each
-runtime/agent-connections.mjs   which agents the designer lets Dezzi start (agents.json), and the start screen's Agents rows
-runtime/agent-runs.mjs      the run registry: one live run per project, stop, policies, warm agents with a new session per run, undo
-runtime/run-checkpoint.mjs  what a run changed (a tree through a throwaway git index) and the way back
+runtime/local-agents/       the canonical local-agent runtime: imports nothing outside its folder, so another app copies it byte for byte (index.mjs, typed by index.d.ts)
+  catalog.mjs               which agents this machine can start in ACP mode, the exact command for each, and an optional --help identity check
+  env.mjs                   where agents are found (AGENT_DIRS, the login shell's PATH) and the environment an agent starts with
+  acp-client.mjs            an Agent Client Protocol (v1) client over stdio: starts an agent, prompts it, cancels, answers its permission requests; reads a binary the system kills as blocked-by-os
+  http-client.mjs           the same client over an agent's running OpenCode-compatible local server, its health probe (healthy, needs-auth, not-running), and its projects and sections
+  connections.mjs           which agents the designer lets Dezzi start (agents.json, or an app's own storage), and the Agents rows
+  runs.mjs                  the run registry: one live run per project, stop, policies, warm agents, a pluggable checkpoint, the local-server fallback, a recovery on every error state
+  helpers.mjs               session links, config options, the words a run card shows, atomic writes
+runtime/run-checkpoint.mjs  what a run changed (a tree through a throwaway git index) and the way back; the checkpoint adapter agent-service.mjs gives the run registry
 runtime/agent-service.mjs   one object over the run registry and a change queue: starts a run for a send, settles its change, the run views
 runtime/updater.mjs         checks GitHub for a newer main, updates this copy, restarts it
 runtime/payload.mjs         the files a copy without .git runs from (the Mac download, an update)

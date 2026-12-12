@@ -5,7 +5,7 @@
  * Five stores share the folder: the editor registry (`editors/`), the port pair
  * each app was given (`ports.json`), the page each app was last on (`pages/`),
  * the editor's cross-origin storage (`storage/`) and the agents the designer
- * lets Dezzi start (`agents.json`, runtime/agent-connections.mjs). Each
+ * lets Dezzi start (`agents.json`, runtime/local-agents/connections.mjs). Each
  * of the first four used to derive the folder from the registry's path and to
  * carry its own copy of the temp-and-rename write, with two different rules
  * for the temp name. One root and one writer keep the five agreeing about

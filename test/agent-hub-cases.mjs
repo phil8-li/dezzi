@@ -559,6 +559,23 @@ await check("hub relays group and items end-to-end from editor POST /agent throu
       if (req.method === "GET" && pathname === "/session/status") return sendJson(200, {})
       const msgMatch = req.method === "GET" && /^\/session\/([^/]+)\/message$/.exec(pathname)
       if (msgMatch) return sendJson(200, sessions.get(decodeURIComponent(msgMatch[1]))?.messages ?? [])
+      if (req.method === "GET" && pathname === "/event") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+        res.write("data: {\"type\":\"server.connected\"}\n\n")
+        req.on("close", () => res.end())
+        return
+      }
+      const syncMsgMatch = req.method === "POST" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+      if (syncMsgMatch) {
+        const sid = decodeURIComponent(syncMsgMatch[1])
+        const msgId = `m_${++msgSeq}`
+        const msg = {
+          info: { id: msgId, sessionID: sid, role: "assistant", finish: "stop", time: { completed: Date.now() } },
+          parts: [{ id: `p_${msgSeq}`, messageID: msgId, sessionID: sid, type: "text", text: "Done via hub." }],
+        }
+        sessions.get(sid)?.messages.push(msg)
+        return sendJson(200, msg)
+      }
       const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
       if (promptMatch) {
         const sid = decodeURIComponent(promptMatch[1])

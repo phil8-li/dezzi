@@ -93,6 +93,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { isGitSegment, nativeRoot } from "./local-agents/helpers.mjs"
 import { stateRoot, writeFileAtomic } from "./state-dir.mjs"
 
 const DEFAULT_LIMITS = Object.freeze({
@@ -132,24 +133,13 @@ export function checkpointDir(runId) {
 }
 
 /*
- * The project's identity. `fs.realpathSync` keeps the caller's spelling of a
- * folder on a case-insensitive volume, so `/x/Proj` and `/x/proj` would be two
- * projects; the native call answers the case on disk.
+ * The project's identity (`nativeRoot`) and the repository-folder segment
+ * test (`isGitSegment`) live in the local-agent runtime, which the run
+ * registry also reads them from: `fs.realpathSync` keeps the caller's
+ * spelling of a folder on a case-insensitive volume, so `/x/Proj` and
+ * `/x/proj` would be two projects; the native call answers the case on disk.
  */
-export function nativeRoot(projectRoot) {
-  if (typeof projectRoot !== "string" || projectRoot.length === 0) return ""
-  try {
-    return fs.realpathSync.native(projectRoot)
-  } catch {
-    return path.resolve(projectRoot)
-  }
-}
-
-/** True for a path segment that names the repository folder, in any case. */
-export function isGitSegment(segment) {
-  const lower = String(segment).toLowerCase()
-  return lower === ".git" || /^git~\d+$/.test(lower)
-}
+export { isGitSegment, nativeRoot }
 
 /** Git with none of the caller's GIT_* variables, so a hook's GIT_DIR cannot redirect it. */
 function gitEnv(extra = {}) {
