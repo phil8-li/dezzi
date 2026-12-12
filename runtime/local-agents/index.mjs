@@ -90,6 +90,7 @@ export {
   probeServerSession,
   readServerGroups,
   readServerProjects,
+  readServerWorkspaceEntries,
   readServerWorkspaces,
   serverHeaders,
   serverRecovery,
