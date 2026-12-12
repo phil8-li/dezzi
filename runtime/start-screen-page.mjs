@@ -637,7 +637,7 @@ el.recentAll.addEventListener("click", () => {
 
 /*
  * AGENTS: the local CLI agents Dezzi may start for Send to agent
- * (runtime/agent-catalog.mjs), from GET /api/agents. A disclosure built as
+ * (runtime/local-agents/catalog.mjs), from GET /api/agents. A disclosure built as
  * Archived apps is: closed on arrival, open or closed for the session, its
  * count the connected agents so a closed section still says something. It is
  * not a list of apps, so it stands after the form. The server answered no

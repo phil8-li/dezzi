@@ -1,14 +1,16 @@
 /**
- * An Agent Client Protocol (ACP) v1 client over stdio: Dezzi starts a
- * coding agent the person already installed (`cloudcode acp`, `jetski acp`, …)
- * as a child process and drives one conversation with it.
+ * An Agent Client Protocol (ACP) v1 client over stdio: the app (Dezzi, or any
+ * app that embeds this runtime) starts a coding agent the person already
+ * installed (`cloudcode acp`, `jetski acp`, …) as a child process and drives
+ * one conversation with it. http-client.mjs answers the same contract for an
+ * agent's already-running local HTTP server.
  *
  * Hand-rolled rather than `@agentclientprotocol/sdk`: the client half of v1
  * that this package needs is a dozen messages, and a dependency here would be
  * one more thing for a company npm mirror to lag on. Protocol version 1 is
  * pinned; v2 renames methods (`authenticate` → `auth/login`) and is in beta.
  *
- * Dezzi holds no credentials and calls no model. The agent signs in with
+ * This client holds no credentials and calls no model. The agent signs in with
  * its own account; when it has not, this client reports "needs sign-in" with
  * the agent's `authMethods` and does not try to sign in for it.
  *
@@ -60,6 +62,9 @@
  *   missing-binary    the command is not on disk / not executable         —
  *   spawn-failed      any other spawn error                               —
  *   exited            the child exited before answering                   code, signal
+ *   blocked-by-os     the system killed the child as it ran (SIGKILL,     code, signal
+ *                     a wrapper's exit 137, "Killed: 9" on stderr, or
+ *                     EPERM at spawn), and this client never signalled it
  *   closed            close() was called before the answer came           —
  *   timeout           no answer within the call's timeout                 —
  *   needs-sign-in     the agent answered JSON-RPC -32000 (auth required)  authMethods
@@ -68,7 +73,13 @@
  *   protocol          the agent picked a protocol version other than 1    —
  *
  * `message` is the agent's or the OS's own words plus the stderr tail; the run
- * registry turns a reason into a sentence for a designer.
+ * registry turns a reason into a sentence for a person, and a recovery.
+ *
+ * `blocked-by-os` is how a security tool (an allow-list such as Santa, or
+ * Gatekeeper) refusing a new or updated binary looks from here: the spawn
+ * succeeds, then the process dies of SIGKILL before it answers, or a shell
+ * wrapper around it prints "Killed: 9" and exits 137. A SIGKILL this client
+ * sent itself (close(), a stuck child) is never read as one.
  *
  * ## Events (`onEvent(event)`), normalized from `session/update`
  *
@@ -107,10 +118,15 @@
  */
 
 import { spawn } from "node:child_process"
-import { isLoopbackHost } from "./chooser-url.mjs"
 
-const PROTOCOL_VERSION = 1
-const AUTH_REQUIRED = -32000
+import { isBlockedExit } from "./catalog.mjs"
+import { SAFE_APP_SCHEMES, safeSessionUrl } from "./helpers.mjs"
+
+export { SAFE_APP_SCHEMES, isBlockedExit, safeSessionUrl }
+
+export const PROTOCOL_VERSION = 1
+/** The JSON-RPC error code an ACP agent answers when it needs its own sign-in. */
+export const AUTH_REQUIRED = -32000
 const METHOD_NOT_FOUND = -32601
 
 /** Per-call timeouts. A prompt has none by default: the run registry bounds a whole run. */
@@ -146,59 +162,7 @@ const COMMAND_LIMIT = 200
 const MAX_PLAN_ENTRIES = 50
 const MAX_PLAN_TEXT = 500
 const RAW_MAX_NODES = 1_000
-const MAX_SESSION_URL_CHARS = 2_048
-const SAFE_APP_SCHEMES = new Set(["codex:", "claude:", "claude-cli:", "cursor:", "opencode:", "vscode:", "zed:", "antigravity:"])
-const BLOCKED_SCHEMES = new Set([
-  "javascript:",
-  "data:",
-  "vbscript:",
-  "file:",
-  "blob:",
-  "about:",
-  "chrome:",
-  "chrome-extension:",
-  "view-source:",
-  "smb:",
-  "afp:",
-  "nfs:",
-  "ssh:",
-  "ftp:",
-  "ms-msdt:",
-  "shortcuts:",
-  "applescript:",
-  "devtools:",
-])
 const SESSION_URL_KEYS = ["sessionUrl", "session_url", "chatUrl", "chat_url", "webUrl", "web_url", "deepLink", "deep_link", "url"]
-
-/**
- * Validates a chat session link before it can cross to the browser.
- * Allows https:, loopback http:, and known desktop app URI schemes (or any
- * non-blocked custom scheme when `allowCustomSchemes` is set for an explicit
- * user template). Returns the normalized URL string, or null when unsafe.
- */
-export function safeSessionUrl(value, { allowCustomSchemes = false } = {}) {
-  if (typeof value !== "string") return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > MAX_SESSION_URL_CHARS || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
-  let parsed
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return null
-  }
-  const protocol = parsed.protocol.toLowerCase()
-  if (BLOCKED_SCHEMES.has(protocol)) return null
-  if (protocol === "https:") {
-    return parsed.hostname ? parsed.href : null
-  }
-  if (protocol === "http:") {
-    return isLoopbackHost(parsed.hostname) ? parsed.href : null
-  }
-  if (SAFE_APP_SCHEMES.has(protocol) || (allowCustomSchemes && /^[a-z][a-z0-9+.-]*:$/.test(protocol))) {
-    return parsed.hostname || parsed.pathname.replace(/^\/+/, "") ? parsed.href : null
-  }
-  return null
-}
 
 function readUrlField(object) {
   if (!isPlainObject(object)) return null
@@ -542,6 +506,8 @@ export function createAcpClient({
   let conn = { phase: "idle", child: null, info: null, exitInfo: null }
   let closePromise = null
   let eofTimer = null
+  // Set once this client signals the child itself, so its own SIGKILL is never read as the system's.
+  let signalled = false
   let resolveExited
   const exited = new Promise((resolve) => (resolveExited = resolve))
 
@@ -585,6 +551,9 @@ export function createAcpClient({
       return { ok: false, reason: "exited", code: null, signal: null, message: `The agent closed its output.${detail()}` }
     }
     const exit = conn.exitInfo ?? { code: null, signal: null }
+    if (!signalled && isBlockedExit(exit, stderr.tail(RING_LINES))) {
+      return { ok: false, reason: "blocked-by-os", code: exit.code, signal: exit.signal, message: `The system stopped ${command} as it ran (${describeExit(exit)}).${detail()}` }
+    }
     return { ok: false, reason: "exited", code: exit.code, signal: exit.signal, message: `The agent exited (${describeExit(exit)}).${detail()}` }
   }
 
@@ -776,6 +745,7 @@ export function createAcpClient({
    */
   function sweepGroup() {
     if (!conn.child?.pid || process.platform === "win32") return
+    signalled = true
     try {
       process.kill(-conn.child.pid, "SIGKILL")
     } catch {
@@ -785,6 +755,7 @@ export function createAcpClient({
 
   function signal(name) {
     if (!conn.child || conn.exitInfo || conn.phase === "exited") return
+    signalled = true
     try {
       if (process.platform !== "win32" && conn.child.pid) process.kill(-conn.child.pid, name)
       else conn.child.kill(name)
@@ -842,6 +813,13 @@ export function createAcpClient({
     })
   }
 
+  /** A spawn error as an answer: not there, refused by the system, or anything else. */
+  function spawnFailure(error) {
+    if (error?.code === "ENOENT" || error?.code === "EACCES") return { ok: false, reason: "missing-binary", message: `${command} is not installed or not executable.` }
+    if (error?.code === "EPERM") return { ok: false, reason: "blocked-by-os", code: null, signal: null, message: `The system refused to start ${command}: ${error.message}` }
+    return { ok: false, reason: "spawn-failed", message: `Could not start ${command}: ${error?.message ?? error}` }
+  }
+
   async function start() {
     if (conn.phase !== "idle") return { ok: false, reason: "spawn-failed", message: "start() was already called." }
     let child
@@ -858,12 +836,7 @@ export function createAcpClient({
       })
     } catch (error) {
       finish(null, null, { emitExit: false })
-      const missing = error.code === "ENOENT" || error.code === "EACCES"
-      return {
-        ok: false,
-        reason: missing ? "missing-binary" : "spawn-failed",
-        message: missing ? `${command} is not installed or not executable.` : `Could not start ${command}: ${error.message}`,
-      }
+      return spawnFailure(error)
     }
 
     conn = { phase: "spawning", child, info: null, exitInfo: null }
@@ -925,12 +898,7 @@ export function createAcpClient({
       child.off("exit", onChildExit)
       child.off("close", onChildClose)
       finish(null, null, { emitExit: false })
-      const missing = spawned.error.code === "ENOENT" || spawned.error.code === "EACCES"
-      return {
-        ok: false,
-        reason: missing ? "missing-binary" : "spawn-failed",
-        message: missing ? `${command} is not installed or not executable.` : `Could not start ${command}: ${spawned.error.message}`,
-      }
+      return spawnFailure(spawned.error)
     }
     if (conn.phase !== "spawning") return gone()
     conn = { phase: "initializing", child, info: null, exitInfo: null }
@@ -951,7 +919,7 @@ export function createAcpClient({
     const result = answer.result
     if (result.protocolVersion !== PROTOCOL_VERSION) {
       await closeClient()
-      return { ok: false, reason: "protocol", message: `The agent speaks ACP version ${result.protocolVersion}; Dezzi speaks version ${PROTOCOL_VERSION}.` }
+      return { ok: false, reason: "protocol", message: `The agent speaks ACP version ${result.protocolVersion}; ${clientInfo?.title ?? "this app"} speaks version ${PROTOCOL_VERSION}.` }
     }
     if (conn.phase !== "initializing") return gone()
     const info = {
@@ -1087,6 +1055,9 @@ export function createAcpClient({
      * for an exit hook that cannot wait.
      */
     close: closeClient,
+
+    /** Which kind of client this is; the HTTP client (http-client.mjs) answers "http". */
+    transport: "acp",
 
     get pid() {
       return conn.child?.pid ?? null

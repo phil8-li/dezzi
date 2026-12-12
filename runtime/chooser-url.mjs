@@ -10,21 +10,14 @@
  * environment read and the loopback check, and two copies is how one of them
  * comes to accept an origin the other refuses.
  *
- * It imports nothing, so the loopback rule here is the Node side's only one:
+ * The loopback rule is the Node side's only one. It lives in the local-agent
+ * runtime (`runtime/local-agents/helpers.mjs`), which must import nothing
+ * outside its own folder, and this module hands it on:
  * `runtime/loopback.mjs` (the request guard every server applies), the start
  * screen and the Mac app's desk all import it from here.
  */
 
-/** Whether a full origin or URL names a loopback host. */
-function isLoopbackOrigin(value) {
-  if (typeof value !== "string" || value.length === 0) return false
-  try {
-    const host = new URL(value).hostname.replace(/^\[|\]$/g, "")
-    return host === "localhost" || host === "127.0.0.1" || host === "::1"
-  } catch {
-    return false
-  }
-}
+import { isLoopbackHost, isLoopbackOrigin } from "./local-agents/helpers.mjs"
 
 /**
  * The chooser screen this editor was started from, or null when there is none.
@@ -50,20 +43,10 @@ export function chooserUrlFromEnv(env = process.env) {
 }
 
 /**
- * Whether a `Host` header (`localhost:3000`, no scheme) or an origin names a
- * loopback host. The same rule as `isLoopbackOrigin`, for the header that
- * arrives without a scheme.
- */
-export function isLoopbackHost(value) {
-  if (typeof value !== "string" || value.length === 0) return false
-  return isLoopbackOrigin(value.includes("://") ? value : `http://${value}`)
-}
-
-/**
  * Exported for the launcher's WebSocket handshake guard, which asks the same
  * question of a browser-supplied Origin. It travels with `chooserUrlFromEnv`
  * rather than staying behind because that function is the reason the rule is
  * written down, and a guard reading a second definition of "loopback" is the
  * disagreement this module exists to prevent.
  */
-export { isLoopbackOrigin }
+export { isLoopbackHost, isLoopbackOrigin }

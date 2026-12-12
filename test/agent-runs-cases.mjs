@@ -1,5 +1,6 @@
 /**
- * The run registry (runtime/agent-runs.mjs) driving a scripted fake ACP agent
+ * The run registry (runtime/local-agents/runs.mjs, with runtime/run-checkpoint.mjs as its
+ * checkpoint adapter) driving a scripted fake ACP agent
  * (test/fixtures/fake-acp-agent.mjs) in temporary git repositories.
  *
  * The claim: one live run per project root, in order, while other roots run
@@ -25,7 +26,10 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-r
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { agentEnv, createAgentRuns, failureSentence, isInsideRoot } = await import("../runtime/agent-runs.mjs")
+const { agentEnv, createAgentRuns: createRegistry, failureSentence, isInsideRoot } = await import("../runtime/local-agents/index.mjs")
+const runCheckpoint = await import("../runtime/run-checkpoint.mjs")
+/** Every registry here undoes through Dezzi's checkpoint, as the agent service makes it. */
+const createAgentRuns = (options = {}) => createRegistry({ checkpoint: runCheckpoint, ...options })
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))
 const WAIT_MS = 20_000
@@ -1651,7 +1655,7 @@ await check("probe: an agent that quits at once, and one that speaks another pro
 await check("probe: an agent that is not installed or not known starts nothing", async () => {
   const runs = createAgentRuns({ agents: [{ id: "gone", name: "Gone", command: "gone-acp", installed: false }], env: process.env })
   try {
-    assert.deepEqual(await runs.probe("gone"), { ok: false, reason: "missing-binary", message: "Gone could not start: gone-acp is not installed on this Mac." })
+    assert.deepEqual(await runs.probe("gone"), { ok: false, reason: "missing-binary", message: "Gone could not start: gone-acp is not installed on this Mac.", recovery: { kind: "install", label: "Install Gone, then connect again" } })
     assert.equal((await runs.probe("rm -rf /")).reason, "unknown")
     assert.deepEqual(checkFolders(), [])
   } finally {

@@ -29,7 +29,8 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-s
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { AGENT_DIRS, agentEnvironment, createAgentService, formatUiConfigOptions, loginShellPath, plainText, resetLoginShellPath, RUN_MCP_SERVER, toolCallWords } = await import("../runtime/agent-service.mjs")
+const { createAgentService, RUN_MCP_SERVER } = await import("../runtime/agent-service.mjs")
+const { AGENT_DIRS, agentEnvironment, formatUiConfigOptions, loginShellPath, plainText, resetLoginShellPath, toolCallWords } = await import("../runtime/local-agents/index.mjs")
 const { createHandoffQueue } = await import("../server/handoff.mjs")
 const { createMcpEndpoint } = await import("../server/mcp.mjs")
 
@@ -738,7 +739,9 @@ function cloudCodeCalls(root, pause = 250) {
     u("tool_call", "e1", "edit", "edit", "pending", { locations: [], rawInput: {} }), wait,
     u("tool_call_update", "e1", "edit", "edit", "in_progress", { locations: [{ path: file }], rawInput: { filePath: file, oldString: "Hello", newString: "Bye" } }), wait,
     u("tool_call_update", "e1", "page.tsx", "edit", "completed", { locations: null, rawInput: { filePath: file } }),
-    u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }),
+    // Held, not back to back: the two lines can reach the run in separate
+    // reads on a busy Mac, and a poll between them saw this step only sometimes.
+    u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }), wait,
     u("tool_call_update", "b1", "bash", "execute", "in_progress", { locations: [], rawInput: bash }), wait,
     u("tool_call_update", "b1", bash.description, "execute", "completed", { locations: null, rawInput: bash }),
     u("tool_call", "m1", "dezzi-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
@@ -817,7 +820,7 @@ await check("CloudCode's real tool calls read in words: the run's activity and t
       if (activity && seen.at(-1) !== activity) seen.push(activity)
       return view && FINAL.includes(view.run?.state) ? view : null
     }, "the replayed run to end")
-    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running git status --short", "Reporting the result to Dezzi"])
+    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running a command", "Running git status --short", "Reporting the result to Dezzi"])
     const log = svc.runLog(started.runId, root)
     assert.deepEqual(log.steps.map((step) => step.title), ["Read page.tsx", "Loaded 14 tools", "Loaded skill: portable-content-design", "Edit page.tsx", "Check short git status in project folder", "Report the result to Dezzi"])
     assert.ok(log.steps.every((step) => step.status === "completed"))
