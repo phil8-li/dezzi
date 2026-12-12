@@ -2,12 +2,54 @@
  * The run registry: "Send to agent" starts a coding agent at once, the person
  * can stop it, and can undo exactly what that run changed.
  *
- * It lives in the start screen's hub process, beside the MCP hub, and speaks
- * the Agent Client Protocol to agents the person already installed
- * (`runtime/acp-client.mjs`, commands from `runtime/agent-catalog.mjs`). It
- * holds no credentials and calls no model. What a run changed comes from a
- * checkpoint of the project's tree before and after
- * (`runtime/run-checkpoint.mjs`); nothing else goes to disk.
+ * In Dezzi it lives in the start screen's hub process, beside the MCP hub,
+ * and speaks the Agent Client Protocol to agents the person already installed
+ * (acp-client.mjs, commands from catalog.mjs). It holds no credentials and
+ * calls no model. What a run changed comes from the optional `checkpoint`
+ * adapter (Dezzi passes runtime/run-checkpoint.mjs: a tree before and after);
+ * without one nothing goes to disk and runs cannot be undone.
+ *
+ * ## Options an embedding app plugs in
+ *
+ *   checkpoint     { repoOf, takeSnapshot, discardSnapshot, finishCheckpoint,
+ *                  pruneCheckpoints, readCheckpoint, undoRun, undoCheckpointChain,
+ *                  ignoredPaths }, any subset; each missing one is NO_CHECKPOINT's
+ *                  (no snapshot, nothing to undo, no git: `edits` then asks for
+ *                  every write). Omitted or null: NO_CHECKPOINT.
+ *   httpFallback   when the agent's CLI cannot start (`blocked-by-os`, or it
+ *                  `exited` before `initialize`), a healthy OpenCode-compatible
+ *                  local server the agent's app already runs takes the run
+ *                  (http-client.mjs). `async ({ agentId, agent, cwd, reason, env })
+ *                  → { baseUrl | socketPath, headers?, state? } | null`; false
+ *                  turns it off. By default it looks for a catalog agent with
+ *                  `localServer` (explicit OPENCODE_URL, port 4096, the command's
+ *                  ports and peer sockets), and is off for a fixed `agents` table.
+ *                  A run that falls back says so: `transport` "http", `fallback`
+ *                  the reason. A probe falls back the same way.
+ *   onBlocked      `({ agentId, command, path, reason, message })`, called when the
+ *                  system kills an agent's binary as it starts (`blocked-by-os`),
+ *                  so the app can remember it or tell the person.
+ *   appName        the app's name in sentences ("Dezzi").
+ *
+ * ## Recovery
+ *
+ * Every final state that is an error (`failed`, `needs-sign-in`, `stopped`)
+ * carries `recovery: { kind, label, command? }`: one action a person can
+ * take, as a button or a command to copy (`recoveryFor`). A failed probe
+ * carries one too, and so does start()'s queue-full error.
+ *
+ *   kind                  when
+ *   --------------------  ------------------------------------------------------
+ *   install               not installed (command: the adapter's npm install)
+ *   allow-binary          the system killed the binary as it started
+ *   sign-in               the agent wants its own sign-in
+ *   set-server-password   the fallback server asks for a password (HTTP 401)
+ *   start-server          the fallback server is not running
+ *   run-in-terminal       it quit before it started (command: its command line)
+ *   update                it speaks another protocol version
+ *   change-policy         its mode makes changes without asking
+ *   wait                  too many runs wait already
+ *   retry                 anything else, and a stop
  *
  * ## A run, as a machine
  *
@@ -61,17 +103,10 @@
  *     keep that mode under `ask` and `edits`. The same holds when the check
  *     gives the agent a mode that asks: an agent that names a mode that does
  *     not ask in the answer's chunk is told once more, then refused.
- *   - The agent's environment is the registry's `env` without `GIT_*` (which
- *     would point its git elsewhere), `DEZZI_*` (Dezzi's own
- *     tokens), `CLAUDECODE`, and the parent CloudCode session's
- *     `CLOUDCODE_SERVER_*`, `CLOUDCODE_SESSION`, `CLOUDCODE_PID` and
- *     `CLOUDCODE_CONVERSATION_ID`. Its `PATH` (and `Path`) keeps only the
- *     entries the catalog may search (`isSearchableDir`): no empty or
- *     relative entry, none with a `node_modules` segment. `npx dezzi`
- *     puts `<project>/node_modules/.bin` first, and the agent's own
- *     `#!/usr/bin/env node` line, and every tool it starts by name, would
- *     resolve there before the real one. Runs and the check both start
- *     through `agentEnv`.
+ *   - The agent's environment is `agentEnv(env)` (env.mjs): no `GIT_*`,
+ *     `DEZZI_*` tokens, `CLAUDECODE` or parent agent-session variables, and
+ *     no `PATH` entry a project could plant. Runs and the check both start
+ *     through it.
  *   - stop(): `session/cancel`, wait `stopGraceMs` for the turn to end as
  *     cancelled, then kill the process.
  *   - A run lasts at most `maxDurationMs` (15 minutes), then stops and says so.
@@ -130,7 +165,7 @@
  *   registry.stop(runId)                          → boolean (false when final/unknown)
  *   registry.answerPermission(runId, requestId, optionId | null) → boolean
  *                                                   (null answers "cancelled")
- *   registry.undo(runId, { partial?, projectRoot? }) → Promise<undo result of run-checkpoint>
+ *   registry.undo(runId, { partial?, projectRoot? }) → Promise<undo result of the checkpoint adapter>
  *                                                   (projectRoot: required for a run no
  *                                                    longer in memory)
  *   registry.undoChain(runIds, { partial?, projectRoot? }) → the same, plus `undone` ids
@@ -146,7 +181,8 @@
  *                                                   SIGKILLs synchronously (exit hooks)
  *
  * A view: { id, projectRoot, agentId, agentName, changeId, app, policy, state,
- * message, detail, stopReason, text (tail), thought (tail), toolCalls, plan,
+ * message, detail, recovery, transport ("acp" | "http"), fallback (null, or the
+ * reason the CLI could not start), stopReason, text (tail), thought (tail), toolCalls, plan,
  * mode, mcp, permissions, permissionLog (what each request was answered, bounded),
  * authMethods, filesTouched, filesSource, checkpoint
  * { status, reason, files, restored }, repo { name, branch } | null (read at
@@ -175,10 +211,13 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { createAcpClient, safeSessionUrl } from "./acp-client.mjs"
-import { detectAgents, findAgent, isSearchableDir } from "./agent-catalog.mjs"
-import { isLoopbackHost } from "./chooser-url.mjs"
-import { discardSnapshot, finishCheckpoint, ignoredPaths, isGitSegment, nativeRoot, pruneCheckpoints, readCheckpoint, repoOf, takeSnapshot, undoCheckpointChain, undoRun } from "./run-checkpoint.mjs"
+import { createAcpClient } from "./acp-client.mjs"
+import { KNOWN_AGENTS, detectAgents, findAgent, localServerOf } from "./catalog.mjs"
+import { agentEnv } from "./env.mjs"
+import { isAutoMode, isGitSegment, isLoopbackHost, nativeRoot, safeSessionUrl } from "./helpers.mjs"
+import { createHttpAgentClient, findLocalHttpServer, probeLocalHttpServer, serverRecovery } from "./http-client.mjs"
+
+export { agentEnv, isAutoMode }
 
 export const FINAL_STATES = Object.freeze(["done", "failed", "stopped", "needs-sign-in"])
 export const PERMISSION_POLICIES = Object.freeze(["ask", "edits", "all"])
@@ -225,8 +264,6 @@ const PROTECTED_NAME = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|
 const CONFIG_NAME = /\.config(\.|$)/i
 const DOT_NAME = /^\./
 const RAW_CSS_SNIPPET = /^\.[A-Za-z_-][\w-]*\s*[{}:;]/
-const AUTO_MODE = /accept|bypass|yolo|auto|dangerous|full[-_ ]?access|dont[-_ ]?ask|no[-_ ]?ask/i
-const PRIVATE_ENV = /^(GIT_|DEZZI_)|^CLAUDECODE$|^CLOUDCODE_(SERVER_|SESSION$|PID$|CONVERSATION_ID$)/
 /** Checks (probe) that may run at once; each starts a whole agent. */
 const MAX_PROBES = 2
 /** Updates held while a run's session opens (ensureSession): the newest of them, and the last mode of this many sessions. */
@@ -253,12 +290,91 @@ function anyRootOverlap(candidates, lockedSet) {
   return false
 }
 
-/** The refusal start() throws when the line of waiting runs is full: `code` "queue-full" and a `next` step. */
+/** The refusal start() throws when the line of waiting runs is full: `code` "queue-full", a `next` step and its `recovery`. */
 function queueFull(message, next) {
   const error = new Error(message)
   error.code = "queue-full"
   error.next = next
+  error.recovery = { kind: "wait", label: next }
   return error
+}
+
+const NO_UNDO = "Undo is not set up for these runs."
+
+/**
+ * The checkpoint adapter of a registry made without one: no snapshot, so no
+ * files to show from it and nothing to undo, and no git, so `edits` reads
+ * inside the project without asking and asks for every write.
+ */
+export const NO_CHECKPOINT = Object.freeze({
+  async repoOf() {
+    return null
+  },
+  async takeSnapshot() {
+    return { available: false, reason: NO_UNDO }
+  },
+  discardSnapshot() {},
+  async finishCheckpoint() {
+    return { available: false, reason: NO_UNDO }
+  },
+  pruneCheckpoints() {
+    return []
+  },
+  readCheckpoint() {
+    return null
+  },
+  async undoRun() {
+    return { ok: false, reason: "no-checkpoint", message: NO_UNDO, restored: [] }
+  },
+  async undoCheckpointChain() {
+    return { ok: false, reason: "no-checkpoint", message: NO_UNDO, restored: [] }
+  },
+  async ignoredPaths() {
+    return { ok: true, ignored: [], git: false }
+  },
+})
+
+/** Start failures after which a healthy local server of the same agent may take the run. */
+const FALLBACK_REASONS = new Set(["blocked-by-os", "exited"])
+
+/** The binaries' words for one agent: its own CLI for sign-in, the command line to run in a terminal. */
+const commandLine = (agent) => [agent?.command, ...(agent?.args ?? [])].filter((part) => typeof part === "string" && part).join(" ")
+
+/**
+ * The one action a person can take after `failure` (an ACP or HTTP client
+ * failure, `{ reason }`), at `stage` "turn", "start" or "check":
+ * `{ kind, label, command? }`. See "Recovery" at the top of this file.
+ */
+export function recoveryFor(failure, agent, stage = "turn") {
+  const name = agent?.name ?? "the agent"
+  const again = stage === "check" ? "connect again" : "send again"
+  const Again = stage === "check" ? "Connect again" : "Send again"
+  const line = commandLine(agent)
+  switch (failure?.reason) {
+    case "missing-binary": {
+      const pkg = agent?.adapter?.package ?? agent?.package ?? KNOWN_AGENTS.find((known) => known.id === agent?.id)?.package ?? null
+      return pkg ? { kind: "install", label: `Install ${name}'s adapter, then ${again}`, command: `npm install -g ${pkg}` } : { kind: "install", label: `Install ${name}, then ${again}` }
+    }
+    case "blocked-by-os":
+      return { kind: "allow-binary", label: `Allow ${name} to run on this Mac, or open its app so its local server runs, then ${again}`, ...(line ? { command: line } : {}) }
+    case "needs-sign-in": {
+      const cli = agent?.adapter?.cli ?? agent?.cli ?? agent?.command ?? null
+      return { kind: "sign-in", label: `Sign in to ${name} in a terminal, then ${again}`, ...(cli ? { command: cli } : {}) }
+    }
+    case "needs-auth":
+      return { ...serverRecovery("needs-auth", { name }), label: `Set OPENCODE_SERVER_PASSWORD to ${name}'s local server password, then ${again}` }
+    case "not-running":
+      return { kind: "start-server", label: `Start ${name}'s local server, then ${again}` }
+    case "exited":
+      if (stage === "turn") return { kind: "retry", label: Again }
+      return { kind: "run-in-terminal", label: `Run ${line || name} in a terminal to see why it quits`, ...(line ? { command: line } : {}) }
+    case "protocol":
+      return { kind: "update", label: `Update ${name} to its newest version, then ${again}` }
+    case "mode":
+      return { kind: "change-policy", label: `Choose “Do anything”, or switch ${name} to a mode that asks first, then ${again}` }
+    default:
+      return { kind: "retry", label: Again }
+  }
 }
 
 function duration(ms) {
@@ -286,7 +402,7 @@ export function listAgents({ agents = null, env = process.env, extraDirs = [] } 
  * it says "could not start" where a run says it could not finish, names the
  * sign-in, and with `timeoutMs` names the seconds.
  */
-export function failureSentence(failure, agent, stage = "turn", { timeoutMs = null } = {}) {
+export function failureSentence(failure, agent, stage = "turn", { timeoutMs = null, appName = "Dezzi" } = {}) {
   const name = agent?.name ?? "The agent"
   const starting = stage === "start" || stage === "check"
   switch (failure?.reason) {
@@ -294,13 +410,20 @@ export function failureSentence(failure, agent, stage = "turn", { timeoutMs = nu
       return `${name} could not start: ${agent?.command ?? "its command"} is not installed on this Mac.`
     case "spawn-failed":
       return `${name} could not start.`
+    case "blocked-by-os":
+      if (starting) return `${name} could not start: this Mac stopped ${agent?.command ?? "its program"} as it opened.`
+      return `${name} was stopped by this Mac in the middle of the run.`
+    case "needs-auth":
+      return `${name}'s local server asks for a password, so ${appName} could not use it.`
+    case "not-running":
+      return `${name}'s local server is not running.`
     case "exited":
       if (starting) return `${name} quit before it could start. Run ${agent?.command ?? "it"} in a terminal to see why.`
       return `${name} quit in the middle of the run.`
     case "timeout":
       return timeoutMs ? `${name} did not answer in ${duration(timeoutMs)}.` : `${name} did not answer in time.`
     case "protocol":
-      return `${name} speaks a different version of the agent protocol than Dezzi.`
+      return `${name} speaks a different version of the agent protocol than ${appName}.`
     case "rpc-error":
       return `${name} reported an error: ${firstLine(failure.message) || "no details"}.`
     case "closed":
@@ -395,19 +518,6 @@ export function isInsideRoot(root, file) {
   return resolveInside(nativeRoot(root), file) !== null
 }
 
-/**
- * The agent's environment: the registry's, without what belongs to Dezzi
- * or its parent, and with no `PATH` entry a project could plant (see Rules).
- */
-export function agentEnv(env) {
-  const out = {}
-  for (const [key, value] of Object.entries(env ?? {})) {
-    if (typeof value !== "string" || PRIVATE_ENV.test(key)) continue
-    out[key] = key === "PATH" || key === "Path" ? value.split(path.delimiter).filter(isSearchableDir).join(path.delimiter) : value
-  }
-  return out
-}
-
 /** Copies of loopback http/sse MCP servers; throws on anything else. */
 function checkMcpServers(list) {
   if (!Array.isArray(list)) throw new TypeError("start: mcpServers must be an array")
@@ -454,7 +564,6 @@ function allowOption(options) {
   return options.find((option) => option.kind === "allow_once")?.optionId ?? null
 }
 
-export const isAutoMode = (mode) => AUTO_MODE.test(mode.id) || AUTO_MODE.test(mode.name ?? "")
 const MAX_CONFIG_ENTRIES = 20
 
 /** Validates a map of ACP session config overrides (`{ [configId]: string | boolean }`). */
@@ -523,7 +632,26 @@ export function createAgentRuns({
   probeTimeoutMs = 15_000,
   resolveSessionUrl = null,
   onConfigOptions = null,
+  checkpoint = null,
+  httpFallback = undefined,
+  onBlocked = null,
+  appName = "Dezzi",
+  clientInfo = null,
 } = {}) {
+  /** The checkpoint adapter: the caller's functions over NO_CHECKPOINT's. */
+  const cp = { ...NO_CHECKPOINT, ...(checkpoint && typeof checkpoint === "object" ? checkpoint : {}) }
+  /*
+   * Who names a local server to fall back to. A fixed table (tests) names its
+   * own programs and never reaches the servers this machine runs.
+   */
+  const fallbackResolver =
+    httpFallback === false || httpFallback === null
+      ? null
+      : typeof httpFallback === "function"
+        ? httpFallback
+        : agents
+          ? null
+          : async ({ agent }) => (localServerOf(agent.id) === "opencode" ? findLocalHttpServer({ command: agent.command, env }) : null)
   const runs = new Map()
   const inner = new Map()
   const queue = []
@@ -565,6 +693,7 @@ export function createAgentRuns({
       permissionLog: run.permissionLog.map((entry) => ({ ...entry })),
       filesTouched: run.filesTouched ? run.filesTouched.map((file) => ({ ...file })) : null,
       checkpoint: { ...run.checkpoint, files: run.checkpoint.files ? run.checkpoint.files.map((f) => ({ ...f })) : null },
+      recovery: run.recovery ? { ...run.recovery } : null,
       durationMs: run.startedAt ? (run.endedAt ?? Date.now()) - run.startedAt : null,
     }
   }
@@ -851,7 +980,7 @@ export function createAgentRuns({
       verified.push({ root: matched.root, candidate, resolved: matched.resolved })
     }
     for (const [root, real] of byRoot) {
-      const ignored = await ignoredPaths(root, real)
+      const ignored = await cp.ignoredPaths(root, real)
       if (!ignored.ok || ignored.ignored.length > 0) return null
       // A folder with no git repository has no checkpoint to undo from and no
       // ignore list to consult, so a write there waits for the person.
@@ -970,6 +1099,123 @@ export function createAgentRuns({
     }
   }
 
+  function blankEntry(key, run, transport) {
+    return {
+      phase: "starting",
+      key,
+      transport,
+      fallback: null,
+      runId: run.id,
+      lastRunId: null,
+      client: null,
+      sessionId: null,
+      sessionUrl: null,
+      configOptions: [],
+      opening: null,
+      mcpKey: null,
+      policy: null,
+      modes: null,
+      currentModeId: null,
+      modeSaid: null,
+      idleTimer: null,
+    }
+  }
+
+  /** The client callbacks of one warm entry, whichever transport it has. */
+  function entryHandlers(holder) {
+    return {
+      onEvent: (event) => onAgentEvent(holder, event),
+      onPermission: (request) => onAgentPermission(holder, request),
+      onExit: () => {
+        holder.phase = "closing"
+        clearTimeout(holder.idleTimer)
+        holder.idleTimer = null
+        if (warm.get(holder.key) === holder) warm.delete(holder.key)
+        // Whatever it left running in its group goes with it.
+        holder.client.close()
+      },
+    }
+  }
+
+  /** Tells the app (onBlocked) that the system killed an agent's binary as it started. */
+  function tellBlocked(agent, failure) {
+    if (failure?.reason !== "blocked-by-os" || typeof onBlocked !== "function") return
+    try {
+      onBlocked({ agentId: agent.id, command: agent.command, path: agent.path ?? null, reason: failure.reason, message: failure.message ?? null })
+    } catch {
+      /* the app's problem, not the run's */
+    }
+  }
+
+  /** The fallback resolver's target for `agent`, or null; never throws. */
+  async function fallbackTarget(agent, cwd, reason) {
+    if (!fallbackResolver) return null
+    try {
+      return (await fallbackResolver({ agentId: agent.id, agent: { ...agent }, cwd, reason, env })) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The agent's warm entry over its CLI (ACP on stdio). When the CLI cannot
+   * start (killed by the system, or quit before `initialize`), the agent's
+   * own running local server takes the run when one is healthy.
+   */
+  async function openEntry(run, agent, state, key) {
+    const entry = blankEntry(key, run, "acp")
+    entry.client = createAcpClient({
+      command: agent.path,
+      args: agent.args,
+      cwd: run.workspaceRoot,
+      env: agentEnv(env),
+      timeouts: clientTimeouts,
+      graceMs: killGraceMs,
+      ...(clientInfo ? { clientInfo } : {}),
+      ...entryHandlers(entry),
+    })
+    state.entry = entry
+    const started = entry.client.start()
+    run.agentPid = entry.client.pid
+    emit(run)
+    const init = await started
+    if (init.ok) return { ok: true, entry }
+    await endEntry(entry)
+    tellBlocked(agent, init)
+    if (!FALLBACK_REASONS.has(init.reason) || state.abort) return init
+    return (await openHttpEntry(run, agent, state, key, init)) ?? init
+  }
+
+  /** A warm entry over the agent's local HTTP server, or null when none takes the run. */
+  async function openHttpEntry(run, agent, state, key, cause) {
+    const target = await fallbackTarget(agent, run.workspaceRoot, cause.reason)
+    if (!target || state.abort) return null
+    if (target.state === "needs-auth") return { ok: false, reason: "needs-auth", message: target.message ?? "The local server asks for a password.", cause: cause.reason }
+    const entry = blankEntry(key, run, "http")
+    entry.fallback = cause.reason
+    try {
+      entry.client = createHttpAgentClient({
+        baseUrl: target.baseUrl ?? null,
+        socketPath: target.socketPath ?? null,
+        webUrl: target.webUrl ?? null,
+        headers: target.headers ?? null,
+        env,
+        cwd: run.workspaceRoot,
+        timeouts: clientTimeouts,
+        ...(clientInfo ? { clientInfo } : {}),
+        ...entryHandlers(entry),
+      })
+    } catch {
+      return null
+    }
+    state.entry = entry
+    run.agentPid = null
+    const init = await entry.client.start()
+    if (init.ok) return { ok: true, entry }
+    await endEntry(entry)
+    return init.reason === "needs-auth" ? { ...init, cause: cause.reason } : null
+  }
+
   async function ensureSession(run, agent, state) {
     const key = warmKey(run.workspaceRoot, agent.id)
     let entry = warm.get(key)
@@ -978,54 +1224,14 @@ export function createAgentRuns({
       entry = null
     }
     if (!entry) {
-      entry = {
-        phase: "starting",
-        key,
-        runId: run.id,
-        lastRunId: null,
-        client: null,
-        sessionId: null,
-        sessionUrl: null,
-        configOptions: [],
-        opening: null,
-        mcpKey: null,
-        policy: null,
-        modes: null,
-        currentModeId: null,
-        modeSaid: null,
-        idleTimer: null,
-      }
-      const holder = entry
-      entry.client = createAcpClient({
-        command: agent.path,
-        args: agent.args,
-        cwd: run.workspaceRoot,
-        env: agentEnv(env),
-        timeouts: clientTimeouts,
-        graceMs: killGraceMs,
-        onEvent: (event) => onAgentEvent(holder, event),
-        onPermission: (request) => onAgentPermission(holder, request),
-        onExit: () => {
-          holder.phase = "closing"
-          clearTimeout(holder.idleTimer)
-          holder.idleTimer = null
-          if (warm.get(holder.key) === holder) warm.delete(holder.key)
-          // Whatever it left running in its group goes with it.
-          holder.client.close()
-        },
-      })
-      state.entry = entry
-      const started = entry.client.start()
-      run.agentPid = entry.client.pid
-      emit(run)
-      const init = await started
-      if (!init.ok) {
-        await endEntry(entry)
-        return init
-      }
+      const opened = await openEntry(run, agent, state, key)
+      if (!opened.ok) return opened
+      entry = opened.entry
       evictIdleWarm()
       warm.set(key, entry)
     }
+    run.transport = entry.transport
+    run.fallback = entry.fallback ?? null
     clearTimeout(entry.idleTimer)
     entry.idleTimer = null
     entry.phase = "active"
@@ -1209,7 +1415,7 @@ export function createAgentRuns({
     const current = modeOf(entry, entry.currentModeId)
     if (!isAutoMode(current)) return { ok: true }
     const target = available.find((mode) => mode.id === "default" && !isAutoMode(mode)) ?? available.find((mode) => !isAutoMode(mode))
-    const refusal = `${agent.name} is set to make changes without asking and offers no mode that asks first, so Dezzi did not start the run.`
+    const refusal = `${agent.name} is set to make changes without asking and offers no mode that asks first, so ${appName} did not start the run.`
     if (!target) return { ok: false, message: refusal, detail: `Current mode: ${current.id}` }
     // The agent's own word about its mode can share the answer's chunk, and
     // which of the two is the newer one is not known here. An agent that
@@ -1226,14 +1432,14 @@ export function createAgentRuns({
         return { ok: true }
       }
     }
-    return { ok: false, message: `${agent.name} did not stay in a mode that asks before it makes changes, so Dezzi did not start the run.`, detail: `After session/set_mode it named mode ${entry.modeSaid}` }
+    return { ok: false, message: `${agent.name} did not stay in a mode that asks before it makes changes, so ${appName} did not start the run.`, detail: `After session/set_mode it named mode ${entry.modeSaid}` }
   }
 
   // ── Running ──────────────────────────────────────────────────────────────
 
   function stopMessage(cause, run) {
     if (cause === "timeout") return `Stopped after ${duration(maxDurationMs)}, the longest one run may take.`
-    if (cause === "closing") return "Stopped because Dezzi is closing."
+    if (cause === "closing") return `Stopped because ${appName} is closing.`
     if (cause === "silent") return `Stopped: ${run.agentName} said nothing for ${duration(silenceMs)}.`
     if (cause === "mode") return `Stopped: ${run.agentName} switched to a mode that makes changes without asking.`
     return "Stopped."
@@ -1252,6 +1458,15 @@ export function createAgentRuns({
     return run.workspaceRoot && run.workspaceRoot !== run.projectRoot ? [run.projectRoot, run.workspaceRoot] : [run.projectRoot]
   }
 
+  /** The recovery of a final state no caller named one for; null for done. */
+  function defaultRecovery(run, state, internal) {
+    if (state === "done") return null
+    const agent = agentRow(run.agentId) ?? { id: run.agentId, name: run.agentName }
+    if (state === "needs-sign-in") return recoveryFor({ reason: "needs-sign-in" }, agent, "turn")
+    if (state === "stopped" && internal?.abort === "mode") return recoveryFor({ reason: "mode" }, agent, "turn")
+    return { kind: "retry", label: "Send again" }
+  }
+
   function finalize(run, state, fields) {
     const internal = inner.get(run.id)
     if (internal.phase !== "final") transitionPhase(internal, "final")
@@ -1263,7 +1478,8 @@ export function createAgentRuns({
       for (const locked of lockRoots(run)) activeRoots.delete(locked)
       queueMicrotask(pump)
     }
-    setState(run, state, { ...fields, endedAt: Date.now(), stopping: false, permissions: [] })
+    const recovery = fields.recovery !== undefined ? fields.recovery : defaultRecovery(run, state, internal)
+    setState(run, state, { ...fields, recovery, endedAt: Date.now(), stopping: false, permissions: [] })
     remember(run)
   }
 
@@ -1275,20 +1491,20 @@ export function createAgentRuns({
     setState(run, "starting", { startedAt: Date.now() })
     const agent = agentRow(run.agentId)
     if (!agent || !agent.installed) {
-      finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, checkpoint: { ...run.checkpoint, status: "none" } })
+      finalize(run, "failed", { message: `${agent?.name ?? run.agentId} is not installed on this Mac.`, recovery: recoveryFor({ reason: "missing-binary" }, agent ?? { id: run.agentId, name: run.agentName }, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     // A binary inside the project or chosen workspace is the repo's, not the person's install.
     // A fixed table (`agents`, tests) names its own commands and is trusted.
     if (!agents && (isInsideFolder(run.projectRoot, agent.path) || isInsideFolder(run.workspaceRoot, agent.path))) {
-      finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so Dezzi did not start it.`, detail: agent.path, checkpoint: { ...run.checkpoint, status: "none" } })
+      finalize(run, "failed", { message: `${agent.name} was found inside this project folder, not where it is installed, so ${appName} did not start it.`, detail: agent.path, recovery: { kind: "install", label: `Install ${agent.name} outside this project folder, then send again` }, checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
 
     let checkpointRoot = run.projectRoot
     let repo
     if (run.workspaceRoot !== run.projectRoot) {
-      const [workspaceRepo, projectRepo] = await Promise.all([repoOf(run.workspaceRoot), repoOf(run.projectRoot)])
+      const [workspaceRepo, projectRepo] = await Promise.all([cp.repoOf(run.workspaceRoot), cp.repoOf(run.projectRoot)])
       if (workspaceRepo && (isInsideFolder(run.workspaceRoot, run.projectRoot) || !projectRepo)) {
         checkpointRoot = run.workspaceRoot
         repo = workspaceRepo
@@ -1297,19 +1513,19 @@ export function createAgentRuns({
         repo = projectRepo
       }
     } else {
-      repo = await repoOf(run.projectRoot)
+      repo = await cp.repoOf(run.projectRoot)
     }
     run.checkpointRoot = checkpointRoot
 
     const [before, session] = await Promise.all([
-      takeSnapshot(checkpointRoot, { timeoutMs: snapshotTimeoutMs }),
+      cp.takeSnapshot(checkpointRoot, { timeoutMs: snapshotTimeoutMs }),
       ensureSession(run, agent, state),
     ])
     run.repo = repo
     run.checkpoint = before.available ? { status: "pending", reason: null, files: null } : { status: "unavailable", reason: before.reason, files: null }
 
     if (state.abort || !session.ok) {
-      discardSnapshot(before)
+      cp.discardSnapshot(before)
       if (state.entry) await endEntry(state.entry)
       if (state.abort) {
         finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
@@ -1321,7 +1537,7 @@ export function createAgentRuns({
           checkpoint: { ...run.checkpoint, status: "none" },
         })
       } else {
-        finalize(run, "failed", { message: failureSentence(session, agent, "start"), detail: session.message, checkpoint: { ...run.checkpoint, status: "none" } })
+        finalize(run, "failed", { message: failureSentence(session, agent, "start", { appName }), detail: session.message, recovery: recoveryFor(session, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       }
       return
     }
@@ -1329,19 +1545,19 @@ export function createAgentRuns({
     const entry = session.entry
     const configured = await applyConfigOptions(run, entry, state)
     if (state.abort || !configured.ok) {
-      discardSnapshot(before)
+      cp.discardSnapshot(before)
       await endEntry(entry)
       if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: failureSentence(configured, agent, "start"), detail: configured.message ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: failureSentence(configured, agent, "start", { appName }), detail: configured.message ?? null, recovery: recoveryFor(configured, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     const mode = await applyPolicyMode(run, entry, agent)
     if (state.abort || !mode.ok) {
-      discardSnapshot(before)
+      cp.discardSnapshot(before)
       // A session left in a mode that does not ask is not kept for a later run.
       if (!mode.ok || state.abort) await endEntry(entry)
       if (state.abort) finalize(run, "stopped", { message: stopMessage(state.abort, run), checkpoint: { ...run.checkpoint, status: "none" } })
-      else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, checkpoint: { ...run.checkpoint, status: "none" } })
+      else finalize(run, "failed", { message: mode.message, detail: mode.detail ?? null, recovery: recoveryFor({ reason: "mode" }, agent, "start"), checkpoint: { ...run.checkpoint, status: "none" } })
       return
     }
     transitionPhase(state, "running_turn")
@@ -1389,14 +1605,15 @@ export function createAgentRuns({
       fields.detail = turn.message
     } else {
       finalState = "failed"
-      fields.message = failureSentence(turn, agent)
+      fields.message = failureSentence(turn, agent, "turn", { appName })
       fields.detail = turn.message
+      fields.recovery = recoveryFor(turn, agent, "turn")
     }
 
     if (before.available) {
       run.checkpoint = { status: "saving", reason: null, files: null }
       emit(run)
-      const saved = await finishCheckpoint({ runId: run.id, before, limits: checkpointLimits, timeoutMs: snapshotTimeoutMs, reported: reportedPaths(run) })
+      const saved = await cp.finishCheckpoint({ runId: run.id, before, limits: checkpointLimits, timeoutMs: snapshotTimeoutMs, reported: reportedPaths(run) })
       if (saved.available) {
         fields.checkpoint = { status: "ready", reason: null, files: saved.files }
         fields.filesTouched = saved.files.map((file) => ({ path: file.path, change: file.change }))
@@ -1406,13 +1623,13 @@ export function createAgentRuns({
       } else {
         fields.checkpoint = { status: "unavailable", reason: saved.reason, files: null }
       }
-      for (const prunedId of pruneCheckpoints(checkpointRoot, { keep: keepCheckpoints })) {
+      for (const prunedId of cp.pruneCheckpoints(checkpointRoot, { keep: keepCheckpoints })) {
         const old = runs.get(prunedId)
         if (!old || old === run || old.checkpoint.status !== "ready") continue
         old.checkpoint = { ...old.checkpoint, status: "unavailable", reason: `Only the newest ${keepCheckpoints} runs in a project can be undone.` }
         emit(old)
       }
-    } else discardSnapshot(before)
+    } else cp.discardSnapshot(before)
 
     // Give an in-flight session URL lookup a brief moment to settle on a fast turn.
     if (state.sessionUrlPromise && !run.sessionUrl) {
@@ -1488,14 +1705,32 @@ export function createAgentRuns({
     }
   }
 
+  /**
+   * The check's answer from the agent's own local server, when its CLI could
+   * not start and such a server answers: healthy passes (`transport` "http"),
+   * one that asks for a password fails with that recovery; else null.
+   */
+  async function probeFallback(agent, cwd, cause, timeoutMs, withOptions) {
+    const target = await fallbackTarget(agent, cwd, cause.reason)
+    if (!target) return null
+    const probe = target.state === "needs-auth" || target.state === "healthy" ? target : await probeLocalHttpServer(target, { env, timeoutMs: Math.min(timeoutMs, 5_000), name: agent.name })
+    if (probe.state === "healthy") {
+      return { ok: true, agentInfo: { name: "local-server", title: "Local server", version: probe.version ?? null }, transport: "http", fallback: cause.reason, ...(withOptions ? { configOptions: [] } : {}) }
+    }
+    if (probe.state === "needs-auth") {
+      return { ok: false, reason: "needs-auth", message: failureSentence({ reason: "needs-auth" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "needs-auth" }, agent, "check"), fallback: cause.reason }
+    }
+    return null
+  }
+
   async function runProbe(agentId, timeoutMs, { withOptions = false, onProbed = null } = {}) {
     const agent = agentRow(agentId)
-    if (!agent) return { ok: false, reason: "unknown", message: "Dezzi does not know that agent." }
-    if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check") }
+    if (!agent) return { ok: false, reason: "unknown", message: `${appName} does not know that agent.`, recovery: { kind: "retry", label: "Choose an agent from the list" } }
+    if (!agent.installed) return { ok: false, reason: "missing-binary", message: failureSentence({ reason: "missing-binary" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "missing-binary" }, agent, "check") }
     await takeProbeSlot()
     let record = null
     try {
-      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check") }
+      if (closed) return { ok: false, reason: "closed", message: failureSentence({ reason: "closed" }, agent, "check", { appName }), recovery: recoveryFor({ reason: "closed" }, agent, "check") }
       // Not a project and not the home folder: an agent reads settings and
       // instructions from where it starts, and a check must read none.
       record = { client: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-check-")) }
@@ -1508,10 +1743,18 @@ export function createAgentRuns({
         env: agentEnv(env),
         timeouts: { ...clientTimeouts, initialize: timeoutMs, sessionNew: timeoutMs },
         graceMs: killGraceMs,
+        ...(clientInfo ? { clientInfo } : {}),
         onExit: () => holder.client?.close(),
       })
       const init = await record.client.start()
-      if (!init.ok) return { ok: false, reason: init.reason, message: failureSentence(init, agent, "check", { timeoutMs }) }
+      if (!init.ok) {
+        tellBlocked(agent, init)
+        if (FALLBACK_REASONS.has(init.reason) && !closed) {
+          const fell = await probeFallback(agent, record.dir, init, timeoutMs, withOptions)
+          if (fell) return fell
+        }
+        return { ok: false, reason: init.reason, message: failureSentence(init, agent, "check", { timeoutMs, appName }), recovery: recoveryFor(init, agent, "check") }
+      }
       if (!withOptions) return { ok: true, agentInfo: init.agentInfo ?? null }
       const session = await record.client.newSession({ cwd: record.dir, mcpServers: [] })
       if (typeof onProbed === "function" && record.client.pid) {
@@ -1542,7 +1785,7 @@ export function createAgentRuns({
     const startEntry = (key, agentId, ms, withOptions, onProbed) => {
       const record = { withOptions, promise: null, follow: null }
       const p = runProbe(agentId, ms, { withOptions, onProbed })
-        .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error) }))
+        .catch((error) => ({ ok: false, reason: "failed", message: `${agentRow(agentId)?.name ?? "The agent"} could not be checked.`, detail: error?.message ?? String(error), recovery: { kind: "retry", label: "Connect again" } }))
         .finally(() => {
           inFlight.delete(p)
           if (active.get(key) === record && !record.follow) active.delete(key)
@@ -1555,7 +1798,7 @@ export function createAgentRuns({
 
     return {
       run(agentId, { timeoutMs = probeTimeoutMs, withOptions = false, onProbed = null } = {}) {
-        if (closed) return Promise.resolve({ ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." })
+        if (closed) return Promise.resolve({ ok: false, reason: "closed", message: `${appName} is closing, so the agent was not checked.`, recovery: { kind: "retry", label: "Connect again" } })
         const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : probeTimeoutMs
         const key = String(agentId)
         const existing = active.get(key)
@@ -1570,7 +1813,7 @@ export function createAgentRuns({
                 }
                 if (closed) {
                   if (active.get(key) === existing) active.delete(key)
-                  return { ok: false, reason: "closed", message: "Dezzi is closing, so the agent was not checked." }
+                  return { ok: false, reason: "closed", message: `${appName} is closing, so the agent was not checked.`, recovery: { kind: "retry", label: "Connect again" } }
                 }
                 return startEntry(key, agentId, ms, true, onProbed)
               })
@@ -1701,6 +1944,9 @@ export function createAgentRuns({
         state: "queued",
         message: null,
         detail: null,
+        recovery: null,
+        transport: "acp",
+        fallback: null,
         stopReason: null,
         text: "",
         lastWords: "",
@@ -1778,7 +2024,7 @@ export function createAgentRuns({
       if (run && named && named !== run.projectRoot) return { ok: false, reason: "project-missing", message: "This run belongs to another project folder.", restored: [] }
       const root = run?.checkpointRoot ?? run?.projectRoot ?? named
       if (!root) return { ok: false, reason: "no-checkpoint", message: "This run is not known here; name its project folder to undo it.", restored: [] }
-      const record = readCheckpoint(runId)
+      const record = cp.readCheckpoint(runId)
       if (!record) return { ok: false, reason: "no-checkpoint", message: run?.checkpoint.reason ?? "There is nothing saved for this run.", restored: [] }
       if (record.projectRoot !== root) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
       const locked = [...new Set([run?.projectRoot, run?.workspaceRoot, root].filter(Boolean))]
@@ -1787,7 +2033,7 @@ export function createAgentRuns({
       }
       for (const entry of locked) undoingRoots.add(entry)
       try {
-        const result = await undoRun(runId, { partial, projectRoot: root })
+        const result = await cp.undoRun(runId, { partial, projectRoot: root })
         if (run && result.ok) {
           const fullyUndone = !result.skipped?.length
           run.checkpoint = { ...run.checkpoint, status: fullyUndone ? "undone" : "ready", restored: result.restored }
@@ -1804,9 +2050,9 @@ export function createAgentRuns({
      * Undo of several runs of one change (decision set D8), `runIds` oldest
      * first, put back newest first. The project stays locked for the whole
      * chain, so no queued run starts on a half-undone tree, and the queue
-     * moves once, at the end. The chain is folded into one checkpoint in
-     * `run-checkpoint.mjs` (`undoCheckpointChain`), so a strict undo makes every
-     * check undoRun makes, for every run, before it writes anything. Runs the
+     * moves once, at the end. The chain is folded into one checkpoint by the
+     * adapter's `undoCheckpointChain`, so a strict undo makes every check
+     * undoRun makes, for every run, before it writes anything. Runs the
      * registry no longer holds are read from their checkpoints.
      */
     async undoChain(runIds, { partial = false, projectRoot = null } = {}) {
@@ -1821,7 +2067,7 @@ export function createAgentRuns({
       const newest = runs.get(ids.at(-1))
       const root = newest?.checkpointRoot ?? newest?.projectRoot ?? named
       if (!root) return { ok: false, reason: "no-checkpoint", message: "This run is not known here; name its project folder to undo it.", restored: [] }
-      const records = ids.map((id) => ({ id, record: readCheckpoint(id) }))
+      const records = ids.map((id) => ({ id, record: cp.readCheckpoint(id) }))
       if (records.some(({ record }) => !record)) return { ok: false, reason: "no-checkpoint", message: "The saved checkpoint of a run of this change is gone, so nothing was undone.", restored: [] }
       if (records.some(({ record }) => record.projectRoot !== root)) return { ok: false, reason: "project-missing", message: "The saved checkpoint belongs to another project folder.", restored: [] }
       const locked = [...new Set([newest?.projectRoot, newest?.workspaceRoot, root].filter(Boolean))]
@@ -1840,7 +2086,7 @@ export function createAgentRuns({
       try {
         if (open.length <= 1) {
           if (!open.length) return { ok: true, restored: [], skipped: [], undone: [] }
-          const result = await undoRun(open[0].id, { partial, projectRoot: root })
+          const result = await cp.undoRun(open[0].id, { partial, projectRoot: root })
           if (!result.ok) return { ...result, undone: [] }
           if (!result.skipped?.length) {
             settle(open[0].id, result.restored)
@@ -1848,7 +2094,7 @@ export function createAgentRuns({
           }
           return { ...result, undone: [] }
         }
-        const result = await undoCheckpointChain(open, { partial, projectRoot: root })
+        const result = await cp.undoCheckpointChain(open, { partial, projectRoot: root })
         if (!result.ok) return result
         const undoneSet = new Set(result.undone ?? [])
         for (const { id, record } of open) {

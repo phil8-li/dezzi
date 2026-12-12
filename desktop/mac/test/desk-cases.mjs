@@ -731,9 +731,14 @@ async function editorStartRig({ folder = { project: null }, start = () => [200, 
   }
 }
 
-/** A port an app answers on, as a dev server would. */
+/*
+ * A port an app answers on, as a dev server would. Each caller is let go at
+ * once, not half-closed: a running start screen probes every listening
+ * loopback port, and a probe socket that never hangs up its side kept a
+ * half-closed one, and this server's close, open past the suite's timeout.
+ */
 async function appListening() {
-  const app = net.createServer((socket) => socket.end())
+  const app = net.createServer((socket) => socket.destroy())
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve))
   return { port: app.address().port, close: () => new Promise((resolve) => app.close(resolve)) }
 }

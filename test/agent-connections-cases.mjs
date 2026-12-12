@@ -1,5 +1,5 @@
 /**
- * Connected agents: the record (runtime/agent-connections.mjs), the rows the
+ * Connected agents: the record (runtime/local-agents/connections.mjs), the rows the
  * start screen's Agents section shows, and the two page routes of the start
  * screen (`GET /api/agents`, `POST /api/agents`) through createStartScreen's
  * real route table and hub, with test/fixtures/fake-acp-agent.mjs as every
@@ -29,8 +29,9 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-c
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { CONNECTION_STATES, connectionRow, connectionRows, connectionsFile, readAgentPreferences, readConnections, setConnected, writeConnections } = await import("../runtime/agent-connections.mjs")
-const { KNOWN_AGENTS, detectAgents } = await import("../runtime/agent-catalog.mjs")
+const { CONNECTION_STATES, connectionRow, connectionRows, readAgentPreferences, readConnections, setConnected, writeConnections } = await import("../runtime/local-agents/connections.mjs")
+const { KNOWN_AGENTS, detectAgents } = await import("../runtime/local-agents/catalog.mjs")
+const { connectionsFile } = await import("../runtime/agent-service.mjs")
 const { createStartScreen } = await import("../runtime/start-screen.mjs")
 const { createAgentControl } = await import("../server/agent-control.mjs")
 

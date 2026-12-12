@@ -63,7 +63,7 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-import { agentEnv } from "../runtime/agent-runs.mjs"
+import { agentEnv } from "../runtime/local-agents/env.mjs"
 import { onExit } from "../runtime/exit-hooks.mjs"
 import { httpError as badRequest } from "../runtime/http-error.mjs"
 import { resolveInsideProject } from "../runtime/source-guard.mjs"

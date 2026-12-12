@@ -151,9 +151,9 @@ const { JSDOM, VirtualConsole } = await import("jsdom")
 
 const cliMod = await import("../cli.mjs")
 const configMod = await import("../config.mjs")
-const acpMod = await import("../runtime/acp-client.mjs")
-const agentCatalogMod = await import("../runtime/agent-catalog.mjs")
-const agentRunsMod = await import("../runtime/agent-runs.mjs")
+const acpMod = await import("../runtime/local-agents/acp-client.mjs")
+const agentCatalogMod = await import("../runtime/local-agents/catalog.mjs")
+const agentRunsMod = await import("../runtime/local-agents/index.mjs")
 const appNameMod = await import("../runtime/app-name.mjs")
 const appStorageMod = await import("../runtime/app-storage.mjs")
 const boardFrameMod = await import("../runtime/board-frame.mjs")
@@ -938,6 +938,7 @@ try {
     fs.mkdirSync(childApp, { recursive: true })
     const fakeAgent = path.join(REPO_ROOT, "test/fixtures/fake-acp-agent.mjs")
     const runs = agentRunsMod.createAgentRuns({
+      checkpoint: checkpointMod,
       agents: [{ id: "fake", name: "Fake", command: process.execPath, args: [fakeAgent] }],
       env: process.env,
       maxConcurrent: 3,
@@ -1097,6 +1098,7 @@ try {
 
     // Test 1: late-updates + mode-shuffle (LRU > 8 sessions) under permission "ask" must call set_mode away from auto and leak 0 LATE-OLD text.
     const runs = agentRunsMod.createAgentRuns({
+      checkpoint: checkpointMod,
       agents: [{ id: "fake", name: "Fake", command: process.execPath, args: [fakeAgent] }],
       env: { ...process.env, FAKE_ACP_MODE: "modes,late-updates,mode-shuffle", FAKE_ACP_LOG: logFile },
       maxConcurrent: 2,
@@ -1136,6 +1138,7 @@ try {
 
     // Test 2: failed session/new (new-fails) nulls sessionId and receives zero LATE-OLD / LATE-UNNAMED leakage.
     const runs2 = agentRunsMod.createAgentRuns({
+      checkpoint: checkpointMod,
       agents: [{ id: "fake2", name: "Fake2", command: process.execPath, args: [fakeAgent] }],
       env: { ...process.env, FAKE_ACP_MODE: "new-fails" },
       stopGraceMs: 250,
