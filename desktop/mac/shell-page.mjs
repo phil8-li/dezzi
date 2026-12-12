@@ -349,11 +349,33 @@ function bootAvatarCss(kit) {
   return `  ${kit.avatarCss()}
   .card.av { align-self: start; margin-top: max(32px, calc((100vh - var(--strip-h) - 1px) * 0.45 - 125px)); }
   .av-stage { position: relative; display: inline-flex; flex-direction: column; align-items: center; margin: 0 auto 24px; }
-  .card .de-avatar { display: block; position: relative; z-index: 1; margin: 0; }
+  .card .de-avatar { display: block; position: relative; z-index: 1; margin: 0; pointer-events: bounding-box; }
+  #boot .de-avatar:not([data-emotion="press"]) .de-av-body { transition: transform 280ms cubic-bezier(.22,1,.36,1); }
+  #boot .de-avatar:not([data-emotion="press"]) .de-av-fx { transition: transform 300ms cubic-bezier(.22,1,.36,1); }
+  #boot .de-avatar[data-av-settled][data-emotion="oops"] :is(.de-av-body, .de-av-fx) { animation: none; }
+  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-a .de-av-fx { transform: rotate(var(--av-fx-a, 0deg)) scale(var(--av-fxs-a, 1)); transition: none; }
+  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-b .de-av-fx { transform: rotate(var(--av-fx-b, 0deg)) scale(var(--av-fxs-b, 1)); transition: none; }
+  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-c .de-av-fx { transform: rotate(var(--av-fx-c, 0deg)) scale(var(--av-fxs-c, 1)); transition: none; }
+  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-d .de-av-fx { transform: rotate(var(--av-fx-d, 0deg)) scale(var(--av-fxs-d, 1)); transition: none; }
+  #boot .de-avatar[data-av-aim="avatar"][data-emotion="look"] {
+    --av-lt: var(--av-h-lt, -0.04); --av-lt-x: var(--av-h-lt-x, -0.01);
+    --av-lb: var(--av-h-lb, 0.16);
+    --av-tilt: var(--av-h-tilt, -2deg); --av-tilt-x: var(--av-h-tilt-x, -1.6deg);
+    --av-conv: var(--av-h-conv, 2.2); --av-pd: var(--av-h-pd, 1.26);
+    --av-bl: var(--av-h-bl, 2.5); --av-glint: 1; --av-gs: 1.12;
+  }
+  #boot .de-avatar[data-av-aim="action"][data-emotion="look"] {
+    --av-lt: -0.05; --av-lt-x: -0.01; --av-lb: 0.14;
+    --av-tilt: -2.2deg; --av-tilt-x: -1.4deg;
+    --av-conv: 1.8; --av-pd: 1.26; --av-bl: 2.5; --av-glint: .98; --av-gs: 1.1;
+  }
+  #boot .de-avatar[data-av-aim="sheet"]:is([data-emotion="oops"], [data-emotion="idle"]) {
+    --av-lx: var(--av-h-lx, 0); --av-ly: var(--av-h-ly, 0);
+  }
   .av-shadow { width: 54px; height: 10px; margin-top: 4px; border-radius: 50%; corner-shape: round; pointer-events: none;
     background: radial-gradient(closest-side, var(--cast), color-mix(in srgb, var(--cast) 32%, transparent) 60%, transparent);
-    transition: transform 250ms cubic-bezier(.34,1.2,.64,1), opacity 250ms cubic-bezier(.34,1.2,.64,1); }
-  .av-stage.perked .av-shadow { transform: scale(.9); opacity: .72; }
+    transition: transform 280ms cubic-bezier(.22,1,.36,1), opacity 280ms cubic-bezier(.22,1,.36,1); }
+  .av-stage.perked .av-shadow { transform: scale(.97); opacity: .88; }
   @media (prefers-reduced-motion: reduce) { .av-shadow { transition: none; } .av-stage.perked .av-shadow { transform: none; opacity: 1; } }
   .sheet.leaving { opacity: 0; pointer-events: none; transition: opacity 150ms cubic-bezier(.4,0,1,1); }`
 }
@@ -2415,9 +2437,28 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // A new window's arrival still plays: the emotion it swaps to waits for it.
   let arriving = false, arrivingAbort = null, arrivingTimer = 0
   const AV_TURN = 32 * Math.PI / 180
+  const AV_COS = Math.cos(AV_TURN), AV_SIN = Math.sin(AV_TURN)
+  // Fur zone pivots relative to the 92px centered avatar box, with outward unit
+  // axes and distinct smoothing time constants (ms) for cascading hair ripple.
+  const AV_ZONES = [
+    { key: "a", rx: -0.20, ry: -0.27, px: -0.595, py: -0.804, sd: -1, tau: 62 },
+    { key: "b", rx: -0.11, ry:  0.13, px: -0.646, py:  0.763, sd: -1, tau: 88 },
+    { key: "c", rx:  0.12, ry: -0.01, px:  0.996, py: -0.083, sd:  1, tau: 98 },
+    { key: "d", rx:  0.05, ry:  0.12, px:  0.385, py:  0.923, sd:  1, tau: 122 },
+  ]
+  const AV_FACE_PROPS = [
+    "--av-h-lx", "--av-h-ly", "--de-av-look-x", "--de-av-look-y",
+    "--av-h-lt", "--av-h-lt-x", "--av-h-lb", "--av-h-tilt", "--av-h-tilt-x",
+    "--av-h-conv", "--av-h-pd", "--av-h-bl",
+  ]
+  const AV_FUR_PROPS = [
+    "--av-fx-a", "--av-fx-b", "--av-fx-c", "--av-fx-d",
+    "--av-fxs-a", "--av-fxs-b", "--av-fxs-c", "--av-fxs-d",
+  ]
+  const avFur = AV_ZONES.map(() => ({ deg: 0, sc: 1, tDeg: 0, tSc: 1 }))
   const avStageEl = $("bootStage")
   const avBodyEl = avatarEl ? avatarEl.querySelector(".de-av-body") : null
-  let avPerk = false, avRaf = 0, avPending = null
+  let avPerk = false, avRaf = 0, avPending = null, avFurRaf = 0, avFurLast = 0, avLastPt = null, avCurPt = null, avVx = 0, avVy = 0, oopsSettleTimer = 0
   function clearArriving() {
     clearTimeout(arrivingTimer)
     arrivingTimer = 0
@@ -2450,7 +2491,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
     }
   }
-  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(themeSwitchTimer); cancelGreeting(); clearArriving(); clearAvatarHover(); clearTimeout(homeActionTimer) })
+  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(themeSwitchTimer); clearTimeout(oopsSettleTimer); cancelGreeting(); clearArriving(); clearAvatarHover(true); clearTimeout(homeActionTimer) })
   // The hold ends by its clock, by the person (the tab then shows at once,
   // with no fade), or because this window is not the launch (notLaunched).
   function endHold(atOnce) {
@@ -2503,6 +2544,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     endHold(true)
   }
   function showEmotion(emotion) {
+    const prev = wantEmotion
     wantEmotion = emotion
     if (!avatarEl || !window.deAvatar) return
     if (greeting || arriving) {
@@ -2510,7 +2552,18 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       cancelGreeting()
       clearArriving()
     }
-    if (emotion !== "oops" && emotion !== "idle") clearAvatarHover()
+    if (prev !== emotion) {
+      clearTimeout(oopsSettleTimer)
+      oopsSettleTimer = 0
+      avatarEl.removeAttribute("data-av-settled")
+      if (emotion === "oops") {
+        oopsSettleTimer = setTimeout(() => {
+          oopsSettleTimer = 0
+          if (avatarEl && wantEmotion === "oops") avatarEl.setAttribute("data-av-settled", "")
+        }, 560)
+      }
+    }
+    if (emotion !== "oops" && emotion !== "idle") clearAvatarHover(true)
     if (!avPerk && avatarEl.getAttribute("data-emotion") !== emotion) window.deAvatar.set(avatarEl, emotion)
     syncAvatarBlink()
   }
@@ -2518,12 +2571,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function stillLids(on) {
     for (const lid of avatarEl.querySelectorAll(".de-av-blink")) lid.style.animation = on ? "none" : ""
   }
-  // Subtle micro-animation on the resting boot sheet: idle blink while waiting,
-  // smooth pupil tracking as the pointer moves around the sheet, and a bright
-  // hopeful perk toward Start app (or on hovering the avatar directly). Never
-  // runs under prefers-reduced-motion, on touch, or while greeting/thinking.
+  // Resting boot-sheet expression and plush hair interaction: grounded body
+  // (no bounce or shake replay on unhover), smooth gaze/lid/brow/cheek
+  // expressions, and localized 4-zone fur parting on hover. Never runs under
+  // prefers-reduced-motion, on touch, or while greeting/thinking.
   const avInteractive = () => Boolean(
-    avatarEl && !reducedMotion && !$("boot").hidden && !$("boot").classList.contains("leaving") &&
+    typeof document !== "undefined" && document && avatarEl && avatarEl.isConnected && !reducedMotion &&
+    $("boot") && !$("boot").hidden && !$("boot").classList.contains("leaving") &&
     !greeting && !arriving && (wantEmotion === "oops" || wantEmotion === "idle")
   )
   function syncAvatarBlink() {
@@ -2531,84 +2585,213 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (avInteractive()) avatarEl.setAttribute("data-blink", "")
     else avatarEl.removeAttribute("data-blink")
   }
-  function clearAvatarHover() {
+  function settleOops() {
+    clearTimeout(oopsSettleTimer)
+    oopsSettleTimer = 0
+    if (avatarEl && wantEmotion === "oops") avatarEl.setAttribute("data-av-settled", "")
+  }
+  function updateFurTargets(dx, dy, rx, ry, w, mode) {
+    const R = w * 0.58
+    for (let i = 0; i < AV_ZONES.length; i++) {
+      const z = AV_ZONES[i]
+      const zx = z.rx * w, zy = z.ry * w
+      const ddx = dx - zx, ddy = dy - zy
+      const near = Math.exp(-(ddx * ddx + ddy * ddy) / (2 * R * R))
+      const cross = (z.px * ddy - z.py * ddx) / R
+      const part = Math.tanh(cross * 1.25) * near
+      const sweep = Math.tanh((-z.py * avVx + z.px * avVy) / 14) * near
+      let deg = 0, sc = 1
+      if (mode === "avatar") {
+        deg = Math.max(-10.5, Math.min(10.5, part * 8.2 + sweep * 4.2 + rx * 2.8 + z.sd * 1.8 * near))
+        sc = 1 + 0.036 * near
+      } else if (mode === "action") {
+        deg = Math.max(-7.5, Math.min(7.5, rx * 3.5 + ry * z.sd * 1.6 + z.sd * 1.8))
+        sc = 1.018
+      } else {
+        deg = Math.max(-6.5, Math.min(6.5, rx * 2.4 + part * 3.0 + sweep * 1.6))
+        sc = 1 + 0.014 * near
+      }
+      avFur[i].tDeg = deg
+      avFur[i].tSc = sc
+    }
+  }
+  function writeFur() {
+    if (!avatarEl) return
+    for (let i = 0; i < AV_ZONES.length; i++) {
+      const z = AV_ZONES[i], st = avFur[i]
+      avatarEl.style.setProperty("--av-fx-" + z.key, st.deg.toFixed(2) + "deg")
+      avatarEl.style.setProperty("--av-fxs-" + z.key, st.sc.toFixed(4))
+    }
+  }
+  function stepFur(dt) {
+    const vDecay = Math.exp(-dt / 95)
+    avVx *= vDecay
+    avVy *= vDecay
+    if (Math.abs(avVx) < 0.04) avVx = 0
+    if (Math.abs(avVy) < 0.04) avVy = 0
+    if (avCurPt && avInteractive() && avatarEl.getAttribute("data-emotion") !== "press") {
+      updateFurTargets(avCurPt.dx, avCurPt.dy, avCurPt.rx, avCurPt.ry, avCurPt.w, avCurPt.mode)
+    } else if (!avCurPt) {
+      for (const st of avFur) { st.tDeg = 0; st.tSc = 1 }
+    }
+    let moving = Boolean(avVx || avVy)
+    for (let i = 0; i < AV_ZONES.length; i++) {
+      const st = avFur[i]
+      const k = 1 - Math.exp(-dt / AV_ZONES[i].tau)
+      st.deg += (st.tDeg - st.deg) * k
+      st.sc += (st.tSc - st.sc) * k
+      if (Math.abs(st.tDeg - st.deg) > 0.03 || Math.abs(st.tSc - st.sc) > 0.0003) moving = true
+      else { st.deg = st.tDeg; st.sc = st.tSc }
+    }
+    writeFur()
+    return moving
+  }
+  function startFurLoop() {
+    if (avFurRaf) return
+    avFurLast = performance.now()
+    avFurRaf = requestAnimationFrame(function tick(now) {
+      avFurRaf = 0
+      const dt = Math.min(48, Math.max(4, now - avFurLast))
+      avFurLast = now
+      if (!avInteractive()) {
+        for (const st of avFur) { st.deg = 0; st.sc = 1; st.tDeg = 0; st.tSc = 1 }
+        if (avatarEl && avatarEl.isConnected) {
+          avatarEl.removeAttribute("data-av-aim")
+          for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+        }
+        return
+      }
+      if (stepFur(dt)) {
+        avFurRaf = requestAnimationFrame(tick)
+      } else if (!avCurPt) {
+        avatarEl.removeAttribute("data-av-aim")
+        for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+      }
+    })
+  }
+  function clearAvatarHover(immediate) {
     if (avRaf) { cancelAnimationFrame(avRaf); avRaf = 0 }
     avPending = null
+    avLastPt = null
+    avCurPt = null
+    avVx = 0
+    avVy = 0
     const wasPerk = avPerk
     avPerk = false
     if (!avatarEl) return
-    avatarEl.style.removeProperty("--av-lx")
-    avatarEl.style.removeProperty("--av-ly")
-    avatarEl.style.removeProperty("--de-av-look-x")
-    avatarEl.style.removeProperty("--de-av-look-y")
+    for (const p of AV_FACE_PROPS) avatarEl.style.removeProperty(p)
     if (avBodyEl) avBodyEl.style.transform = ""
     if (avStageEl) avStageEl.classList.remove("perked")
     if (wasPerk && !greeting && !arriving && avatarEl.getAttribute("data-emotion") !== wantEmotion) {
+      settleOops()
       if (window.deAvatar) window.deAvatar.set(avatarEl, wantEmotion)
       else avatarEl.setAttribute("data-emotion", wantEmotion)
     }
+    const needEase = !immediate && avInteractive() && avFur.some((st) => Math.abs(st.deg) > 0.03 || Math.abs(st.sc - 1) > 0.0003)
+    if (needEase) {
+      avatarEl.setAttribute("data-av-aim", "rest")
+      for (const st of avFur) { st.tDeg = 0; st.tSc = 1 }
+      startFurLoop()
+    } else {
+      if (avFurRaf) { cancelAnimationFrame(avFurRaf); avFurRaf = 0 }
+      for (const st of avFur) { st.deg = 0; st.sc = 1; st.tDeg = 0; st.tSc = 1 }
+      avatarEl.removeAttribute("data-av-aim")
+      for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+    }
   }
-  function aimAvatar(x, y, perk) {
+  function aimAvatar(x, y, mode) {
     if (!avInteractive()) return
+    if (avatarEl.getAttribute("data-emotion") === "press") return
     const b = avatarEl.getBoundingClientRect()
     if (!b.width) return
+    settleOops()
     const cx = b.left + b.width / 2, cy = b.top + b.height / 2
     const dx = x - cx, dy = y - cy
-    const dist = Math.hypot(dx, dy) || 1
-    const ux = dx / dist, uy = dy / dist
-    const reach = Math.max(b.width, 24) * 2.2
-    const far = Math.min(1, dist / reach)
-    const rx = (ux * Math.cos(AV_TURN) - uy * Math.sin(AV_TURN)) * far
-    const ry = (ux * Math.sin(AV_TURN) + uy * Math.cos(AV_TURN)) * far
-    const prox = Math.max(0.25, 1 - Math.min(dist, 420) / 560)
-    avPerk = Boolean(perk)
-    if (avStageEl) avStageEl.classList.toggle("perked", avPerk)
-    if (perk) {
-      avatarEl.style.removeProperty("--av-lx")
-      avatarEl.style.removeProperty("--av-ly")
+    const dist = Math.hypot(dx, dy)
+    const w = Math.max(b.width, 24)
+    const reach = w * 1.25
+    const gx = dx / reach, gy = dy / reach
+    const gLen = Math.hypot(gx, gy)
+    const gScale = gLen > 1 ? 1 / gLen : 1
+    const sx = gx * gScale, sy = gy * gScale
+    const rx = sx * AV_COS - sy * AV_SIN
+    const ry = sx * AV_SIN + sy * AV_COS
+    if (avLastPt) {
+      const vx = Math.max(-24, Math.min(24, x - avLastPt.x))
+      const vy = Math.max(-24, Math.min(24, y - avLastPt.y))
+      avVx = avVx * 0.4 + vx * 0.6
+      avVy = avVy * 0.4 + vy * 0.6
+    }
+    avLastPt = { x, y }
+    avCurPt = { dx, dy, rx, ry, w, mode }
+    const perk = mode === "avatar" || mode === "action"
+    avPerk = perk
+    avatarEl.setAttribute("data-av-aim", mode)
+    if (avStageEl) avStageEl.classList.toggle("perked", perk)
+    const bodyReach = w * 2.4
+    const bx = Math.tanh(dx / bodyReach), by = Math.tanh(dy / bodyReach)
+    if (avBodyEl) {
+      const tx = (bx * 4).toFixed(1), ty = (by * 2.5).toFixed(1), deg = (bx * (mode === "action" ? 0.8 : 0.7)).toFixed(2)
+      avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg)"
+    }
+    if (mode === "avatar") {
+      const close = Math.max(0, 1 - dist / (w * 0.85))
+      const sideBias = Math.tanh(dx / (w * 0.55))
+      avatarEl.style.setProperty("--de-av-look-x", (rx * 0.95).toFixed(2))
+      avatarEl.style.setProperty("--de-av-look-y", (ry * 0.95).toFixed(2))
+      avatarEl.style.setProperty("--av-h-lt", (-0.04 + close * 0.03 + Math.max(0, ry) * 0.04).toFixed(3))
+      avatarEl.style.setProperty("--av-h-lt-x", (-0.01 + sideBias * 0.055).toFixed(3))
+      avatarEl.style.setProperty("--av-h-lb", (0.15 + close * 0.07).toFixed(3))
+      avatarEl.style.setProperty("--av-h-tilt", (-2.0 - close * 1.8).toFixed(2) + "deg")
+      avatarEl.style.setProperty("--av-h-tilt-x", (-1.2 + sideBias * 4.2).toFixed(2) + "deg")
+      avatarEl.style.setProperty("--av-h-conv", (1.6 + close * 2.2).toFixed(2))
+      avatarEl.style.setProperty("--av-h-pd", (1.22 + close * 0.10).toFixed(2))
+      avatarEl.style.setProperty("--av-h-bl", (2.2 + close * 2.8 + Math.max(0, -ry) * 2.0).toFixed(2))
+      if (avatarEl.getAttribute("data-emotion") !== "look") avatarEl.setAttribute("data-emotion", "look")
+    } else if (mode === "action") {
       avatarEl.style.setProperty("--de-av-look-x", rx.toFixed(2))
       avatarEl.style.setProperty("--de-av-look-y", ry.toFixed(2))
       if (avatarEl.getAttribute("data-emotion") !== "look") avatarEl.setAttribute("data-emotion", "look")
-      if (avBodyEl) {
-        const tx = (ux * 2.5).toFixed(1), ty = (Math.min(0, uy * 2) - 3).toFixed(1), deg = (ux * 3.5).toFixed(1)
-        avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg) scale(1.03)"
-      }
     } else {
       avatarEl.style.removeProperty("--de-av-look-x")
       avatarEl.style.removeProperty("--de-av-look-y")
+      avatarEl.style.setProperty("--av-h-lx", rx.toFixed(2))
+      avatarEl.style.setProperty("--av-h-ly", ry.toFixed(2))
       if (avatarEl.getAttribute("data-emotion") !== wantEmotion) avatarEl.setAttribute("data-emotion", wantEmotion)
-      avatarEl.style.setProperty("--av-lx", rx.toFixed(2))
-      avatarEl.style.setProperty("--av-ly", ry.toFixed(2))
-      if (avBodyEl) {
-        const tx = (ux * 2.2 * prox).toFixed(1), ty = (uy * 1.6 * prox).toFixed(1), deg = (ux * 2.4 * prox).toFixed(1)
-        avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg)"
-      }
+    }
+    updateFurTargets(dx, dy, rx, ry, w, mode)
+    if (!avFurRaf) {
+      stepFur(16)
+      startFurLoop()
     }
   }
   function perkTowardAction(action) {
     if (!avInteractive() || !action || action.hidden) return
     const r = action.getBoundingClientRect()
-    aimAvatar(r.left + r.width / 2, r.top + r.height / 2, true)
+    aimAvatar(r.left + r.width / 2, r.top + r.height / 2, "action")
   }
   if (avatarEl) {
     const bootEl = $("boot")
     const actionEl = $("bootAction")
     bootEl.addEventListener("pointermove", (ev) => {
       if (ev.pointerType === "touch" || !avInteractive()) return
-      const overTarget = Boolean(ev.target && ev.target.closest && ev.target.closest("#bootAction, #boot .de-avatar"))
-      avPending = { x: ev.clientX, y: ev.clientY, perk: overTarget }
+      const overAction = Boolean(ev.target && ev.target.closest && ev.target.closest("#bootAction"))
+      const overAvatar = !overAction && Boolean(ev.target && ev.target.closest && ev.target.closest("#bootStage, #boot .de-avatar"))
+      avPending = { x: ev.clientX, y: ev.clientY, mode: overAction ? "action" : overAvatar ? "avatar" : "sheet" }
       if (!avRaf) {
         avRaf = requestAnimationFrame(() => {
           avRaf = 0
           const pt = avPending
           avPending = null
-          if (pt) aimAvatar(pt.x, pt.y, pt.perk)
+          if (pt) aimAvatar(pt.x, pt.y, pt.mode)
         })
       }
     })
-    bootEl.addEventListener("pointerleave", clearAvatarHover)
+    bootEl.addEventListener("pointerleave", () => clearAvatarHover(false))
     avatarEl.addEventListener("pointerdown", (ev) => {
       if (ev.pointerType === "touch" || !avInteractive() || !window.deAvatar) return
+      settleOops()
+      avatarEl.__avR = avPerk ? "look" : wantEmotion
       window.deAvatar.play(avatarEl, "press", 180)
     })
     actionEl.addEventListener("pointerenter", (ev) => {
@@ -2618,19 +2801,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     })
     actionEl.addEventListener("pointerleave", () => {
       if (tipFor === "bootAction") hideTip()
-      if (avPerk) {
-        avPerk = false
-        if (avBodyEl) avBodyEl.style.transform = ""
-        if (avStageEl) avStageEl.classList.remove("perked")
-        if (!greeting && !arriving && avatarEl.getAttribute("data-emotion") !== wantEmotion) {
-          if (window.deAvatar) window.deAvatar.set(avatarEl, wantEmotion)
-          else avatarEl.setAttribute("data-emotion", wantEmotion)
-        }
-      }
+      if (avPerk) clearAvatarHover(false)
     })
     actionEl.addEventListener("pointerdown", () => {
       if (tipFor === "bootAction") hideTip()
-      clearAvatarHover()
+      clearAvatarHover(true)
     })
     actionEl.addEventListener("focus", () => {
       if (byKeyboard(actionEl)) showActionTip(actionEl)
@@ -2638,7 +2813,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     })
     actionEl.addEventListener("blur", () => {
       if (tipFor === "bootAction") hideTip()
-      clearAvatarHover()
+      clearAvatarHover(false)
     })
   } else {
     const actionEl = $("bootAction")
@@ -2651,7 +2826,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function hideBootSheet() {
     const sheet = $("boot")
     cancelGreeting()
-    clearAvatarHover()
+    clearAvatarHover(true)
     if (tipFor === "bootAction") hideTip()
     sheet.classList.remove("leaving")
     sheet.inert = false

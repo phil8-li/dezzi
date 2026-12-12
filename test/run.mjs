@@ -82,6 +82,8 @@ const PARALLEL_SAFE = new Set([
   "test/acp-client-cases",
   "test/agent-catalog-cases",
   "test/agent-runs-cases",
+  // The same, plus a mock local server on port 0 and a Unix socket in a temp folder.
+  "test/local-agents-cases",
   "test/run-checkpoint-cases",
   "test/run-proof-cases",
   "test/source-locate-cases",

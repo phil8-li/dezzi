@@ -133,7 +133,7 @@ export function createAgentControl({ hubUrl = null, token = null, projectRoot = 
       return { agents, projects, options }
     },
 
-    /** Full catalog connection rows (`runtime/agent-connections.mjs`); `[]` when none or hub silent. */
+    /** Full catalog connection rows (`runtime/local-agents/connections.mjs`); `[]` when none or hub silent. */
     async connections() {
       if (!viaHub) {
         try {

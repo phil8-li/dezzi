@@ -1,28 +1,41 @@
 /**
- * Which agents the designer lets Dezzi start: the record behind the
- * start screen's Agents section, and the rows that section shows.
+ * Which agents the person lets the app start: the record behind an Agents
+ * list, and the rows that list shows.
  *
- * An installed agent is connected until the designer disconnects it, so
+ * An installed agent is connected until the person disconnects it, so
  * "Send to agent" still needs no setup. The record keeps only the exceptions:
  *
- *   ~/.local/state/dezzi/agents.json   { "version": 1, "disconnected": ["jetski"] }
+ *   agents.json   { "version": 1, "disconnected": ["jetski"] }
  *
- * A missing, unreadable or malformed file reads as nothing disconnected,
+ * plus two optional preferences the same record may hold: `sessionUrls`
+ * (`{ [agentId]: template }`, see helpers.mjs `expandSessionUrlTemplate`) and
+ * `projects` (extra absolute project folders).
+ *
+ * A missing, unreadable or malformed record reads as nothing disconnected,
  * never a throw: a lost record must not take Send to away. Only catalog ids
- * are read or written (`runtime/agent-catalog.mjs`), in catalog order, so the
- * file can never name a program. It is written whole, atomically, 0600 in a
- * private folder. This module starts no process; the check behind Connect is
- * the run registry's `probe`, and the service (`runtime/agent-service.mjs`)
- * puts the two together.
+ * are read or written (catalog.mjs), in catalog order, so the record can
+ * never name a program. This module starts no process; the check behind
+ * Connect is the run registry's `probe`.
  *
- * A row, as the start screen's `GET /api/agents` answers it:
+ * ## Storage (pluggable)
+ *
+ * Every record function takes `where`: a file path (written whole,
+ * atomically, 0600 in a 0700 folder) or a storage object
+ *
+ *   { read(): object | null, write(payload: object): void }
+ *
+ * whose `read` answers the raw record (or null) and whose `write` stores the
+ * whole payload, so an app can keep the record in its own settings file.
+ * `fileConnectionStorage(file)` is the file form as such an object.
+ *
+ * A row:
  *
  *   { id, name, state, command, version, needs }
  *
  *   state      when
  *   ---------  ------------------------------------------------------------
  *   connected  installed, and not disconnected
- *   off        installed, and disconnected by the designer
+ *   off        installed, and disconnected by the person
  *   adapter    the agent's own CLI is found, its ACP adapter command is not
  *   missing    its command is not found
  *
@@ -34,26 +47,20 @@
 import fs from "node:fs"
 import path from "node:path"
 
-import { KNOWN_AGENTS } from "./agent-catalog.mjs"
-import { PRIVATE_FILE_MODE, makePrivateDir, stateRoot, writeFileAtomic } from "./state-dir.mjs"
+import { KNOWN_AGENTS } from "./catalog.mjs"
+import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, writeFileAtomic } from "./helpers.mjs"
 
 export const CONNECTION_STATES = Object.freeze(["connected", "off", "missing", "adapter"])
 
 const CATALOG_IDS = KNOWN_AGENTS.map((agent) => agent.id)
-
-/** Resolved per call: tests point HOME at a temp folder after this module loads. */
-export function connectionsFile() {
-  return path.join(stateRoot(), "agents.json")
-}
+const MAX_SESSION_TEMPLATE = 512
+const MAX_CUSTOM_PROJECTS = 50
 
 /** Known catalog ids among `ids`, once each, in catalog order. */
 function catalogIds(ids) {
   const wanted = new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [])
   return CATALOG_IDS.filter((id) => wanted.has(id))
 }
-
-const MAX_SESSION_TEMPLATE = 512
-const MAX_CUSTOM_PROJECTS = 50
 
 function cleanSessionUrls(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
@@ -81,19 +88,39 @@ function cleanProjects(raw) {
   return out
 }
 
-function readRawRecord(file) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.version !== 1) return null
-    return parsed
-  } catch {
-    return null
+/** The record file as a storage object: `read` never throws, `write` throws what the file system threw. */
+export function fileConnectionStorage(file) {
+  return {
+    read() {
+      try {
+        return JSON.parse(fs.readFileSync(file, "utf8"))
+      } catch {
+        return null
+      }
+    },
+    write(payload) {
+      // The folder a caller names may sit outside any private root, so it is made 0700 here and the file 0600.
+      writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`, { mode: PRIVATE_FILE_MODE, dirMode: PRIVATE_DIR_MODE })
+    },
   }
 }
 
-/** Optional user-configured session URL templates and extra project folders from `agents.json`. Never throws. */
-export function readAgentPreferences(file = connectionsFile()) {
-  const parsed = readRawRecord(file)
+const storageOf = (where) => (where && typeof where === "object" && typeof where.read === "function" ? where : fileConnectionStorage(where))
+
+function readRawRecord(where) {
+  let parsed
+  try {
+    parsed = storageOf(where).read()
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.version !== 1) return null
+  return parsed
+}
+
+/** Optional session URL templates and extra project folders from the record. Never throws. */
+export function readAgentPreferences(where) {
+  const parsed = readRawRecord(where)
   if (!parsed) return { sessionUrls: {}, projects: [] }
   return {
     sessionUrls: cleanSessionUrls(parsed.sessionUrls),
@@ -102,35 +129,32 @@ export function readAgentPreferences(file = connectionsFile()) {
 }
 
 /** The record, `{ disconnected: [id, …] }`. Never throws. */
-export function readConnections(file = connectionsFile()) {
-  const parsed = readRawRecord(file)
+export function readConnections(where) {
+  const parsed = readRawRecord(where)
   if (!parsed) return { disconnected: [] }
   return { disconnected: catalogIds(parsed.disconnected) }
 }
 
-/** Writes the record; ids outside the catalog are dropped. Preserves optional preferences if present. Throws what the file system threw. */
-export function writeConnections(file, { disconnected = [], sessionUrls = null, projects = null } = {}) {
+/** Writes the record; ids outside the catalog are dropped; kept preferences stay. Throws what the storage threw. */
+export function writeConnections(where, { disconnected = [], sessionUrls = null, projects = null } = {}) {
   const record = { disconnected: catalogIds(disconnected) }
   const payload = { version: 1, ...record }
-  const existing = sessionUrls === null || projects === null ? readAgentPreferences(file) : null
+  const existing = sessionUrls === null || projects === null ? readAgentPreferences(where) : null
   const urls = cleanSessionUrls(sessionUrls === null ? existing?.sessionUrls : sessionUrls)
   const folders = cleanProjects(projects === null ? existing?.projects : projects)
   if (Object.keys(urls).length > 0) payload.sessionUrls = urls
   if (folders.length > 0) payload.projects = folders
-  // The seam a test names may sit outside the state root, where the writer
-  // would not make the folder private or the file 0600 by itself.
-  makePrivateDir(path.dirname(file))
-  writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`, { mode: PRIVATE_FILE_MODE })
+  storageOf(where).write(payload)
   return record
 }
 
 /** Connects or disconnects one catalog agent in the record; answers the record. Throws on an id outside the catalog. */
-export function setConnected(file, id, connected) {
+export function setConnected(where, id, connected) {
   if (!CATALOG_IDS.includes(id)) throw new TypeError(`setConnected: unknown agent ${id}`)
-  const now = readConnections(file)
+  const now = readConnections(where)
   const has = now.disconnected.includes(id)
   if (connected ? !has : has) return now
-  return writeConnections(file, { disconnected: connected ? now.disconnected.filter((other) => other !== id) : [...now.disconnected, id] })
+  return writeConnections(where, { disconnected: connected ? now.disconnected.filter((other) => other !== id) : [...now.disconnected, id] })
 }
 
 /** The row of one detected agent (a `detectAgents` row, or a test table's). */

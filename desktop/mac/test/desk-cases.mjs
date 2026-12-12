@@ -830,9 +830,14 @@ async function editorStartRig({ folder = { project: null }, start = () => [200, 
   }
 }
 
-/** A port an app answers on, as a dev server would. */
+/*
+ * A port an app answers on, as a dev server would. Each caller is let go at
+ * once, not half-closed: a running start screen probes every listening
+ * loopback port, and a probe socket that never hangs up its side kept a
+ * half-closed one, and this server's close, open past the suite's timeout.
+ */
 async function appListening() {
-  const app = net.createServer((socket) => socket.end())
+  const app = net.createServer((socket) => socket.destroy())
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve))
   return { port: app.address().port, close: () => new Promise((resolve) => app.close(resolve)) }
 }
@@ -4342,6 +4347,113 @@ await check("a new window lets the arrival finish before it thinks, its lids sti
     assert.equal(still.doc.querySelector("#boot .de-avatar").getAttribute("data-emotion"), "think", "reduced motion waited for an arrival")
   } finally {
     app.closeAll()
+  }
+})
+
+await check("hovering the not-running boot avatar focuses on hair and facial expressions without bouncing the body or replaying oops shake", async () => {
+  const { shellPage } = await import("../shell-page.mjs")
+  const html = shellPage({ repoRoot: "/r" })
+  assert.match(html, /#boot \.de-avatar:not\(\[data-emotion="press"\]\) \.de-av-body \{ transition: transform 280ms cubic-bezier\(\.22,1,\.36,1\); \}/)
+  assert.match(html, /#boot \.de-avatar\[data-av-settled\]\[data-emotion="oops"\] :is\(\.de-av-body, \.de-av-fx\) \{ animation: none; \}/)
+
+  const start = startRoute({ state: "not-running", address: "localhost:3000", canStart: true, startHint: "Runs npm run dev" })
+  const d = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP })],
+    active: "a",
+    lists: [[]],
+    url: RELOADED,
+    media: motion,
+    routes: start.route,
+    setup: (win) => {
+      win.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 0)
+      win.cancelAnimationFrame = (id) => clearTimeout(id)
+    },
+  })
+  try {
+    await sleep(25)
+    const boot = d.doc.getElementById("boot")
+    const stage = d.doc.getElementById("bootStage")
+    const avatar = avatarOf(d)
+    const body = avatar.querySelector(".de-av-body")
+    const btn = d.doc.getElementById("bootAction")
+    avatar.getBoundingClientRect = () => ({ left: 200, top: 100, width: 92, height: 92, right: 292, bottom: 192 })
+    btn.getBoundingClientRect = () => ({ left: 190, top: 260, width: 112, height: 36, right: 302, bottom: 296 })
+    assert.equal(emotionOf(d), "oops")
+
+    const move = (target, clientX, clientY) => {
+      const ev = new d.win.MouseEvent("pointermove", { bubbles: true, clientX, clientY })
+      Object.defineProperty(ev, "pointerType", { value: "mouse" })
+      target.dispatchEvent(ev)
+    }
+    const degOf = (el) => Number(/rotate\(([-\d.]+)deg\)/.exec(el.style.transform)?.[1] ?? "0")
+
+    // Hover just left of center, then just right of center: zero scale pop, tiny continuous lean, vivid face + 4-zone fur.
+    move(stage, 242, 146)
+    await sleep(20)
+    assert.equal(emotionOf(d), "look")
+    assert.equal(avatar.getAttribute("data-av-aim"), "avatar")
+    assert.equal(avatar.hasAttribute("data-av-settled"), true, "hover did not mark oops settled before unhover")
+    assert.doesNotMatch(body.style.transform, /scale\(/, "body still bounces with scale() on hover")
+    const leftDeg = degOf(body)
+    const leftTiltX = parseFloat(avatar.style.getPropertyValue("--av-h-tilt-x"))
+    assert.ok(parseFloat(avatar.style.getPropertyValue("--av-h-lb")) > 0.12, "avatar hover did not lift cheeks into smile range")
+    assert.ok(parseFloat(avatar.style.getPropertyValue("--av-h-pd")) > 1.2, "avatar hover did not dilate pupils")
+    assert.ok(parseFloat(avatar.style.getPropertyValue("--av-h-conv")) > 1.5, "avatar hover did not engage close focus")
+    for (const k of ["a", "b", "c", "d"]) {
+      const rot = parseFloat(avatar.style.getPropertyValue(`--av-fx-${k}`))
+      const sc = parseFloat(avatar.style.getPropertyValue(`--av-fxs-${k}`))
+      assert.ok(Number.isFinite(rot) && Math.abs(rot) <= 10.5, `zone ${k} rotation out of range: ${rot}`)
+      assert.ok(sc >= 1 && sc < 1.045, `zone ${k} fluff scale out of safe coat ceiling: ${sc}`)
+    }
+
+    move(stage, 250, 146)
+    await sleep(20)
+    const rightDeg = degOf(body)
+    assert.ok(Math.abs(rightDeg - leftDeg) < 0.25 && Math.abs(leftDeg) < 0.5 && Math.abs(rightDeg) < 0.5, `body jumped across center: ${leftDeg}deg -> ${rightDeg}deg`)
+    assert.notEqual(parseFloat(avatar.style.getPropertyValue("--av-h-tilt-x")), leftTiltX, "asymmetric brow tilt did not follow cursor side")
+
+    // Moving off the avatar back to the sheet returns to oops WITH data-av-settled so de-av-shake never replays.
+    move(boot, 360, 146)
+    await sleep(20)
+    assert.equal(emotionOf(d), "oops")
+    assert.equal(avatar.hasAttribute("data-av-settled"), true, "leaving avatar cleared settled state and would replay oops shake")
+
+    // Hovering and leaving Start app also returns calmly without clearing settled oops.
+    btn.dispatchEvent(new d.win.MouseEvent("pointerenter", { bubbles: false }))
+    assert.equal(emotionOf(d), "look")
+    assert.equal(avatar.getAttribute("data-av-aim"), "action")
+    assert.doesNotMatch(body.style.transform, /scale\(/)
+    btn.dispatchEvent(new d.win.MouseEvent("pointerleave", { bubbles: false }))
+    assert.equal(emotionOf(d), "oops")
+    assert.equal(avatar.hasAttribute("data-av-settled"), true)
+    assert.deepEqual(d.errors, [])
+  } finally {
+    d.close()
+  }
+
+  // Reduced motion keeps the avatar still on hover.
+  const still = await multiDesk({
+    tabs: [tabOn("a", SHOP, { app: SHOP_APP })],
+    active: "a",
+    lists: [[]],
+    url: RELOADED,
+    media: stillMotion,
+    routes: start.route,
+  })
+  try {
+    await sleep(25)
+    const avatar = avatarOf(still)
+    const body = avatar.querySelector(".de-av-body")
+    avatar.getBoundingClientRect = () => ({ left: 200, top: 100, width: 92, height: 92, right: 292, bottom: 192 })
+    const ev = new still.win.MouseEvent("pointermove", { bubbles: true, clientX: 246, clientY: 146 })
+    Object.defineProperty(ev, "pointerType", { value: "mouse" })
+    still.doc.getElementById("bootStage").dispatchEvent(ev)
+    await sleep(20)
+    assert.equal(emotionOf(still), "oops")
+    assert.equal(avatar.getAttribute("data-av-aim"), null)
+    assert.equal(body.style.transform, "")
+  } finally {
+    still.close()
   }
 })
 

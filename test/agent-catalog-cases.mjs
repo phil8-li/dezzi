@@ -1,5 +1,5 @@
 /**
- * Which agents this machine can embed (runtime/agent-catalog.mjs).
+ * Which agents this machine can embed (runtime/local-agents/catalog.mjs).
  *
  * The claim: detection finds an executable on the given PATH without running
  * it, skips empty and relative PATH entries, ignores files that are not
@@ -13,7 +13,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { KNOWN_AGENTS, detectAgents, findAgent, resolveOnPath } from "../runtime/agent-catalog.mjs"
+import { KNOWN_AGENTS, detectAgents, findAgent, resolveOnPath } from "../runtime/local-agents/catalog.mjs"
 
 let passed = 0
 let failed = 0

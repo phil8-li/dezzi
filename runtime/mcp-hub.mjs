@@ -120,7 +120,7 @@ export function createMcpHub({
   agents = null,
   agentRuns = {},
   agentEnv = process.env,
-  /** For tests: the connected-agents record (runtime/agent-connections.mjs); by default the state folder's. */
+  /** For tests: the connected-agents record (runtime/local-agents/connections.mjs); by default the state folder's. */
   agentConnectionsFile = null,
   /**
    * The start screen's own app operations (list, archive, restore), which
@@ -731,7 +731,7 @@ export function createMcpHub({
       }
     },
 
-    /** `GET /api/agents` of the start screen page: a row per catalog agent (runtime/agent-connections.mjs). */
+    /** `GET /api/agents` of the start screen page: a row per catalog agent (runtime/local-agents/connections.mjs). */
     async agentConnections() {
       return { agents: await service.connections().catch(() => []) }
     },

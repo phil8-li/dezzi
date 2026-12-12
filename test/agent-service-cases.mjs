@@ -29,7 +29,8 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-agent-s
 process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
-const { AGENT_DIRS, agentEnvironment, createAgentService, formatUiConfigOptions, loginShellPath, plainText, resetLoginShellPath, RUN_MCP_SERVER, toolCallWords } = await import("../runtime/agent-service.mjs")
+const { createAgentService, RUN_MCP_SERVER } = await import("../runtime/agent-service.mjs")
+const { AGENT_DIRS, agentEnvironment, formatUiConfigOptions, loginShellPath, plainText, resetLoginShellPath, toolCallWords } = await import("../runtime/local-agents/index.mjs")
 const { createHandoffQueue } = await import("../server/handoff.mjs")
 const { createMcpEndpoint } = await import("../server/mcp.mjs")
 
@@ -770,7 +771,9 @@ function cloudCodeCalls(root, pause = 250) {
     u("tool_call", "e1", "edit", "edit", "pending", { locations: [], rawInput: {} }), wait,
     u("tool_call_update", "e1", "edit", "edit", "in_progress", { locations: [{ path: file }], rawInput: { filePath: file, oldString: "Hello", newString: "Bye" } }), wait,
     u("tool_call_update", "e1", "page.tsx", "edit", "completed", { locations: null, rawInput: { filePath: file } }),
-    u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }),
+    // Held, not back to back: the two lines can reach the run in separate
+    // reads on a busy Mac, and a poll between them saw this step only sometimes.
+    u("tool_call", "b1", "bash", "execute", "pending", { locations: [], rawInput: {} }), wait,
     u("tool_call_update", "b1", "bash", "execute", "in_progress", { locations: [], rawInput: bash }), wait,
     u("tool_call_update", "b1", bash.description, "execute", "completed", { locations: null, rawInput: bash }),
     u("tool_call", "m1", "dezzi-run_resolve_change", "other", "pending", { locations: [], rawInput: {} }),
@@ -849,7 +852,7 @@ await check("CloudCode's real tool calls read in words: the run's activity and t
       if (activity && seen.at(-1) !== activity) seen.push(activity)
       return view && FINAL.includes(view.run?.state) ? view : null
     }, "the replayed run to end")
-    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running git status --short", "Reporting the result to Dezzi"])
+    assert.deepEqual(seen, ["Reading page.tsx", "Loading tools", "Loading a skill", "Editing page.tsx", "Running a command", "Running git status --short", "Reporting the result to Dezzi"])
     const log = svc.runLog(started.runId, root)
     assert.deepEqual(log.steps.map((step) => step.title), ["Read page.tsx", "Loaded 14 tools", "Loaded skill: portable-content-design", "Edit page.tsx", "Check short git status in project folder", "Report the result to Dezzi"])
     assert.ok(log.steps.every((step) => step.status === "completed"))
@@ -2112,6 +2115,27 @@ async function createOpenCodeTestServer({ socketPath = null, workspaces = [], wr
       const sid = decodeURIComponent(msgMatch[1])
       return sendJson(200, sessions.get(sid)?.messages ?? [])
     }
+    if (req.method === "GET" && pathname === "/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      res.write("data: {\"type\":\"server.connected\"}\n\n")
+      req.on("close", () => res.end())
+      return
+    }
+    const syncMsgMatch = req.method === "POST" && /^\/session\/([^/]+)\/message$/.exec(pathname)
+    if (syncMsgMatch) {
+      const sid = decodeURIComponent(syncMsgMatch[1])
+      const sess = sessions.get(sid)
+      if (!sess) return sendJson(404, { error: "not found" })
+      promptCalls.push({ sessionId: sid, directory, body })
+      const msgId = `m_${++msgSeq}`
+      const msg = {
+        info: { id: msgId, sessionID: sid, role: "assistant", finish: "stop", time: { completed: Date.now() } },
+        parts: [{ id: `p_${msgSeq}`, messageID: msgId, sessionID: sid, type: "text", text: `Done in ${sess.groupID ?? "ungrouped"} (#${promptCalls.length}).` }],
+      }
+      sess.messages.push(msg)
+      sess.status = "idle"
+      return sendJson(200, msg)
+    }
     const promptMatch = req.method === "POST" && /^\/session\/([^/]+)\/prompt_async$/.exec(pathname)
     if (promptMatch) {
       const sid = decodeURIComponent(promptMatch[1])
@@ -2453,8 +2477,9 @@ await check("runView exposes errorCode and bare recoveryCommand on needs-sign-in
 await check("open-source hygiene: only generic /global/ endpoints and no personal paths in backend runtime/server modules", async () => {
   const repoRoot = fileURLToPath(new URL("..", import.meta.url))
   const files = [
-    "runtime/acp-client.mjs",
-    "runtime/agent-runs.mjs",
+    "runtime/local-agents/acp-client.mjs",
+    "runtime/local-agents/http-client.mjs",
+    "runtime/local-agents/runs.mjs",
     "runtime/agent-service.mjs",
     "server/agent.mjs",
     "server/agent-control.mjs",

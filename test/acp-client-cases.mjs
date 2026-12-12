@@ -1,5 +1,5 @@
 /**
- * The ACP v1 client (runtime/acp-client.mjs) against a scripted fake agent on
+ * The ACP v1 client (runtime/local-agents/acp-client.mjs) against a scripted fake agent on
  * stdio (test/fixtures/fake-acp-agent.mjs). No network, no real agent.
  *
  * The claim: a full turn works and its updates arrive normalized; a permission
@@ -17,7 +17,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { createAcpClient, extractSessionUrl, normalizeConfigOptions, normalizeToolCall, normalizeUpdate, rawPathsOf, safeSessionUrl } from "../runtime/acp-client.mjs"
+import { createAcpClient, extractSessionUrl, normalizeConfigOptions, normalizeToolCall, normalizeUpdate, rawPathsOf, safeSessionUrl } from "../runtime/local-agents/acp-client.mjs"
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url))
 

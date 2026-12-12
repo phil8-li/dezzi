@@ -120,6 +120,23 @@ const portIsOpen = (port) =>
     socket.once("error", () => resolve(false))
   })
 
+/*
+ * Another program holding `port`. It hangs up on every caller. A server's
+ * close waits for each connection it accepted, and a port scanner elsewhere on
+ * the Mac connects to every listening loopback port: a running start screen
+ * does, and on Node 26 its aborted probe can keep the socket open for minutes.
+ * A holder that kept such a caller held its close, and the case, past the
+ * deadline.
+ */
+async function holdPort(port) {
+  const holder = net.createServer((socket) => socket.destroy())
+  await new Promise((resolve, reject) => {
+    holder.once("error", reject)
+    holder.listen(port, "127.0.0.1", resolve)
+  })
+  return holder
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "de-mcp-hub-"))
 // A Start on this screen remembers its prototype and its ports under HOME
 // (runtime/prototypes.mjs, runtime/editor-ports.mjs): keep that out of the
@@ -280,8 +297,7 @@ await check("the setting is saved, and a new start screen serves from boot", asy
 })
 
 await check("with another program on the port, turning it on fails with a reason and changes nothing", async () => {
-  const squatter = net.createServer().listen(MCP_PORT, "127.0.0.1")
-  await new Promise((resolve) => squatter.once("listening", resolve))
+  const squatter = await holdPort(MCP_PORT)
   try {
     const stuck = createMcpControl({ port: MCP_PORT, hubUrl: screen.url, token: screen.mcpToken })
     assert.equal((await stuck.boot()).mode, "off")
@@ -414,8 +430,7 @@ await check("an editor that boots while the start screen is binding waits for it
   const racePort = await freePort()
   const race = await hubScreen({ port: racePort, file: manyFile })
   // An editor from before is still letting the port go.
-  const leaving = net.createServer().listen(racePort, "127.0.0.1")
-  await new Promise((resolve) => leaving.once("listening", resolve))
+  const leaving = await holdPort(racePort)
   try {
     const hosting = race.hub.editorsChanged(1)
     assert.equal(race.hub.status().starting, true)
@@ -440,8 +455,7 @@ console.log("\nOne owner when the first bind fails")
 await check("a supervised editor never binds the port, and reports the start screen's reason", async () => {
   const busyPort = await freePort()
   const busy = await hubScreen({ port: busyPort, file: manyFile })
-  const squatter = net.createServer().listen(busyPort, "127.0.0.1")
-  await new Promise((resolve) => squatter.once("listening", resolve))
+  const squatter = await holdPort(busyPort)
   try {
     await busy.hub.editorsChanged(1)
     assert.equal(busy.hub.status().hosting, false)
@@ -465,8 +479,7 @@ await check("a supervised editor never binds the port, and reports the start scr
 await check("once the port frees, a status read makes the start screen host and both editors relay", async () => {
   const busyPort = await freePort()
   const busy = await hubScreen({ port: busyPort, file: manyFile })
-  const squatter = net.createServer().listen(busyPort, "127.0.0.1")
-  await new Promise((resolve) => squatter.once("listening", resolve))
+  const squatter = await holdPort(busyPort)
   try {
     await busy.hub.editorsChanged(1)
     const first = createMcpControl({ port: busyPort, hubUrl: busy.url, token: busy.hub.token })
@@ -494,8 +507,7 @@ await check("once the port frees, a status read makes the start screen host and 
 await check("a send alone is enough to rejoin the start screen", async () => {
   const busyPort = await freePort()
   const busy = await hubScreen({ port: busyPort, file: manyFile })
-  const squatter = net.createServer().listen(busyPort, "127.0.0.1")
-  await new Promise((resolve) => squatter.once("listening", resolve))
+  const squatter = await holdPort(busyPort)
   try {
     await busy.hub.editorsChanged(1)
     const first = createMcpControl({ port: busyPort, hubUrl: busy.url, token: busy.hub.token })
@@ -663,8 +675,7 @@ console.log("\nA bind in flight cannot outlive an off")
 await check("closing the start screen during a bind leaves the port closed", async () => {
   const racePort = await freePort()
   const closing = await hubScreen({ port: racePort, file: path.join(dir, "closing.json") })
-  const leaving = net.createServer().listen(racePort, "127.0.0.1")
-  await new Promise((resolve) => leaving.once("listening", resolve))
+  const leaving = await holdPort(racePort)
   const hosting = closing.hub.editorsChanged(1)
   assert.equal(closing.hub.status().starting, true)
   await closing.close()
@@ -679,8 +690,7 @@ await check("turning the setting off during a bind leaves the port closed", asyn
   const racePort = await freePort()
   const offFile = path.join(dir, "off.json")
   const screenOff = await hubScreen({ port: racePort, file: offFile })
-  const leaving = net.createServer().listen(racePort, "127.0.0.1")
-  await new Promise((resolve) => leaving.once("listening", resolve))
+  const leaving = await holdPort(racePort)
   try {
     const on = screenOff.hub.stay(true).catch((error) => error)
     await new Promise((resolve) => setTimeout(resolve, 100))
@@ -772,8 +782,7 @@ await check("relayed, start screen gone: every id is unknown and away, at once, 
 await check("awaiting the start screen: every id is unknown and a chat's send gets no id", async () => {
   const busyPort = await freePort()
   const busy = await hubScreen({ port: busyPort, file: path.join(dir, "await.json") })
-  const squatter = net.createServer().listen(busyPort, "127.0.0.1")
-  await new Promise((resolve) => squatter.once("listening", resolve))
+  const squatter = await holdPort(busyPort)
   try {
     await busy.hub.editorsChanged(1)
     const editor = createMcpControl({ port: busyPort, hubUrl: busy.url, token: busy.hub.token })
