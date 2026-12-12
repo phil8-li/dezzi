@@ -54,8 +54,9 @@
   "scripts": {
     "build": "node build.mjs",
     "prepare": "node build.mjs",
-    "verify": "node tools/build-icons.mjs --check && node tools/build-avatar.mjs --check && node tools/build-sonner-css.mjs --check && node tools/build-notices.mjs --check && node build.mjs --check && node cli.mjs --verify && node tools/check-registry.mjs",
+    "verify": "node tools/build-icons.mjs --check && node tools/build-avatar.mjs --check && node tools/build-sonner-css.mjs --check && node tools/build-notices.mjs --check && node build.mjs --check && node cli.mjs --verify && node tools/check-registry.mjs && node tools/check-local-agents-sync.mjs",
     "test": "node test/run.mjs",
+    "sync:ave": "node tools/check-local-agents-sync.mjs --sync",
     "test:standalone-next": "node test/standalone-next-cases.mjs"
   },
   "dependencies": {

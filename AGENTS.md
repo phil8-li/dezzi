@@ -30,7 +30,8 @@ npm run build        # rebuild dist/ after any change under src/
 npm test             # full suite, no host app needed; a bare clone is green
 node test/run.mjs mcp board --skip library-signin-live   # filter by substring
 node test/mcp-handoff-cases.mjs                          # one suite alone
-npm run verify       # generated files are fresh + vendor patch still applies + registry serves the lockfile
+npm run verify       # generated files are fresh + vendor patch still applies + registry serves the lockfile + AVE local-agents copy matches
+npm run sync:ave     # copy runtime/local-agents/ into the Agentic Video Editor checkout
 npx tsc --noEmit     # typecheck src/
 ```
 
@@ -60,7 +61,7 @@ browser tab before you say it works.
 | `plugin/` | the Agent Plugins package: `plugin.json`, `mcp.json`, the `dezzi` skill, client shims; `test/plugin-cases.mjs` pins it to `package.json` and the tool list |
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
-| `tools/` | generators (`build-icons`, `build-avatar`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the motion budget and contrast sweep used by tests, perf and e2e harnesses |
+| `tools/` | generators (`build-icons`, `build-avatar`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the local-agents sync check (`check-local-agents-sync`), the motion budget and contrast sweep used by tests, perf and e2e harnesses |
 | `desktop/mac/` | the Mac Dock app (LaunchAgent + Chrome web app, or the optional Electron window: `electron-app.mjs`, `electron-shell.mjs`) |
 | `launch/` | double-click launcher for a remote dev box |
 | `docs/` | user documentation |
@@ -90,6 +91,14 @@ File list (`src/` by folder): [docs/architecture.md](docs/architecture.md#layout
   update there. `npm run verify` checks each changed lockfile entry against
   the registry npm uses; when one is missing, pin the newest version it has.
   Keep lockfile URLs on registry.npmjs.org.
+- **`runtime/local-agents/` is canonical for two apps.** The Agentic Video
+  Editor (AVE) embeds it byte for byte as `packages/local-agents/src/upstream/`.
+  Make every change here, run `npm run sync:ave` (AVE checkout:
+  `DEZZI_AVE_ROOT`, else `../../explainer-videos/agentic-video-editor`), and
+  commit `packages/local-agents` in AVE. That copy is never edited by hand.
+  `npm run verify` and `test/local-agents-sync-cases.mjs` fail on one changed
+  byte, and skip when no AVE checkout is on disk. Keep the folder importing
+  only `node:` modules and its own files.
 - **`runtime/vendor-patch.mjs`** splices a minified bundle at pinned anchors. Do
   not bump `react-rewrite-cli` unless the task is to redo those patches.
 - **UI copy is asserted by tests and tools.** Changing a label or message means
