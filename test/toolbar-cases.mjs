@@ -3160,8 +3160,25 @@ await withWaapi(async ({ calls, setReduced }) => {
           assert.doesNotMatch(String(frame.transform ?? ""), /\bscale\(/, `${label} scaled a stroked glyph`)
           if (label === "Hide editor") {
             assert.doesNotMatch(String(frame.transform ?? ""), /\brotate\(/, "Hide editor rotated its cross into a plus")
+            if (frame.strokeDashoffset !== undefined) {
+              assert.ok(Number(frame.strokeDashoffset) <= 3.0, `Hide editor over-pinched X (${frame.strokeDashoffset})`)
+            }
           }
         }
+      }
+      if (label === "Undo" || label === "Redo") {
+        assert.equal(calls.slice(before).length, 1, `${label} must animate as one seamless rigid group`)
+      }
+      if (label === "Undo" || label === "Redo" || label === "Hide editor") {
+        for (const anim of calls.slice(before)) {
+          const endTime = Number(anim.options.duration ?? 0) + Number(anim.options.delay ?? 0)
+          assert.ok(endTime <= 500, `${label} one-shot duration (${endTime}ms) exceeds 500ms settle budget`)
+        }
+      }
+      if (label === "Rulers") {
+        const fx = Array.from(btn.querySelectorAll("[data-de-fx]"))
+        assert.equal(fx.filter((el) => el.tagName.toLowerCase() === "path").length, 2, "Rulers must draw two uniform guides")
+        assert.equal(fx.filter((el) => el.tagName.toLowerCase() === "circle").length, 1, "Rulers must draw one flat registration dot")
       }
       hover(btn, "pointerleave")
       for (const anim of calls.slice(before)) anim.finish()
@@ -3340,6 +3357,221 @@ await withWaapi(async ({ calls, setReduced }) => {
       editor.setAvatarCursor(true)
       context.setMode("inspecting")
     }
+  })
+
+  const withRaf = async (run) => {
+    const prevGlobalRaf = globalThis.requestAnimationFrame
+    const prevGlobalCancel = globalThis.cancelAnimationFrame
+    const prevWinRaf = window.requestAnimationFrame
+    const prevWinCancel = window.cancelAnimationFrame
+    let nextId = 10000
+    const pending = new Map()
+    const mockRaf = (cb) => {
+      const id = ++nextId
+      pending.set(id, cb)
+      return id
+    }
+    const mockCancel = (id) => {
+      if (pending.has(id)) {
+        pending.delete(id)
+      } else {
+        prevGlobalCancel?.(id)
+      }
+    }
+    const step = (now) => {
+      const batch = Array.from(pending.entries())
+      pending.clear()
+      for (const [, cb] of batch) cb(now)
+    }
+    globalThis.requestAnimationFrame = mockRaf
+    globalThis.cancelAnimationFrame = mockCancel
+    window.requestAnimationFrame = mockRaf
+    window.cancelAnimationFrame = mockCancel
+    try {
+      await run({ pending, step })
+    } finally {
+      for (const id of Array.from(pending.keys())) pending.delete(id)
+      globalThis.requestAnimationFrame = prevGlobalRaf
+      globalThis.cancelAnimationFrame = prevGlobalCancel
+      window.requestAnimationFrame = prevWinRaf
+      window.cancelAnimationFrame = prevWinCancel
+    }
+  }
+
+  await moves("theme toggle plays bidirectional Solar Eclipse Metamorphosis without scaling and lands on exact Moon / Sun", async () => {
+    await withRaf(async ({ step }) => {
+      if (documentTheme() !== "dark") {
+        setReduced(true)
+        themeToggle().click()
+        setReduced(false)
+      }
+      const btn = themeToggle()
+      const swap = btn.querySelector(".de-swap")
+
+      // dark -> light (Sun -> Moon)
+      btn.click()
+      const toLight = btn.querySelector("[data-de-eclipse]")
+      assert.ok(toLight, "dark -> light did not mount [data-de-eclipse]")
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 1, "mounted multiple eclipse overlays")
+      assert.equal(toLight.getAttribute("data-de-eclipse"), "light")
+      assert.equal(swap.style.visibility, "hidden", "resting swapMark was not hidden during eclipse")
+      assert.equal(toLight.querySelectorAll("path").length, 0, "eclipse overlay must not attach rim glint paths")
+      assert.ok(toLight.querySelector("mask circle[r='6']"), "eclipse occluder must match Lucide Moon r=6")
+      assert.ok(toLight.querySelector("clipPath circle"), "eclipse inner shadow edge must clip to outer circle")
+      for (const now of [0, 30, 90, 185, 310, 440]) {
+        step(now)
+        assert.doesNotMatch(toLight.outerHTML, /\bscale\(/, `dark -> light scaled a stroked shape at ${now}ms`)
+        assert.equal(
+          toLight.querySelectorAll("linearGradient, radialGradient, filter").length,
+          0,
+          "eclipse overlay must stay pure flat monochrome ink"
+        )
+        if (now === 90) {
+          const ringR = Number(toLight.querySelector("circle[mask]")?.getAttribute("r") ?? 0)
+          assert.ok(ringR > 3.6 && ringR < 6.5, `dark -> light at 90ms must still be pre-totality (got r=${ringR})`)
+        }
+        if (now === 310) {
+          const innerArc = toLight.querySelector("circle[clip-path]")
+          assert.equal(innerArc?.getAttribute("opacity"), "1", "dark -> light must show progressive crescent carve at 310ms")
+        }
+      }
+      step(520)
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 0, "dark -> light left [data-de-eclipse] behind")
+      assert.equal(swap.style.visibility, "", "dark -> light did not restore resting swapMark visibility")
+      for (const glyph of btn.querySelectorAll("svg[data-de-glyph]")) {
+        assert.equal(glyph.style.visibility, "", "dark -> light left resting glyph hidden")
+      }
+      assert.equal(drawing(btn), drawing(editor.icon("Moon", 16)), "dark -> light did not land on exact resting Moon")
+      assert.equal(btn.getAttribute("aria-label"), "Switch to dark mode")
+
+      // light -> dark (Moon -> Sun)
+      btn.click()
+      const toDark = btn.querySelector("[data-de-eclipse]")
+      assert.ok(toDark, "light -> dark did not mount [data-de-eclipse]")
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 1, "mounted multiple eclipse overlays on reverse")
+      assert.equal(toDark.getAttribute("data-de-eclipse"), "dark")
+      assert.equal(swap.style.visibility, "hidden", "resting swapMark was not hidden during reverse eclipse")
+      for (const now of [1000, 1030, 1090, 1215, 1310, 1440]) {
+        step(now)
+        assert.doesNotMatch(toDark.outerHTML, /\bscale\(/, `light -> dark scaled a stroked shape at ${now}ms`)
+        assert.equal(
+          toDark.querySelectorAll("linearGradient, radialGradient, filter").length,
+          0,
+          "reverse eclipse overlay must stay pure flat monochrome ink"
+        )
+        if (now === 1090) {
+          const innerArc = toDark.querySelector("circle[clip-path]")
+          const ringR = Number(toDark.querySelector("circle[mask]")?.getAttribute("r") ?? 0)
+          const occX = Number(innerArc?.getAttribute("cx") ?? 0)
+          const occY = Number(innerArc?.getAttribute("cy") ?? 0)
+          const dist = Math.hypot(occX - 12, occY - 12)
+          assert.equal(innerArc?.getAttribute("opacity"), "1", "light -> dark must show crescent un-carve at 90ms")
+          assert.ok(dist < ringR + 6 - 1.5, `light -> dark crescent un-carve too faint at 90ms (d=${dist}, r=${ringR})`)
+        }
+        if (now === 1310) {
+          const ringR = Number(toDark.querySelector("circle[mask]")?.getAttribute("r") ?? 0)
+          const strokeW = Number(toDark.getAttribute("stroke-width") ?? 1.85)
+          const visibleRays = Array.from(toDark.querySelectorAll("line")).filter(
+            (line) => Number(line.getAttribute("opacity") ?? 0) > 0
+          )
+          assert.ok(visibleRays.length > 0, "light -> dark cardinal rays should be emerging at 310ms")
+          for (const ray of visibleRays) {
+            const r1 = Math.hypot(Number(ray.getAttribute("x1")) - 12, Number(ray.getAttribute("y1")) - 12)
+            assert.ok(r1 >= ringR + strokeW + 0.99, `ray fused to ring at 310ms (r1=${r1}, ringR=${ringR}, strokeW=${strokeW})`)
+          }
+        }
+      }
+      step(1520)
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 0, "light -> dark left [data-de-eclipse] behind")
+      assert.equal(swap.style.visibility, "", "light -> dark did not restore resting swapMark visibility")
+      for (const glyph of btn.querySelectorAll("svg[data-de-glyph]")) {
+        assert.equal(glyph.style.visibility, "", "light -> dark left resting glyph hidden")
+      }
+      assert.equal(drawing(btn), drawing(editor.icon("Sun", 16)), "light -> dark did not land on exact resting Sun")
+      assert.equal(btn.getAttribute("aria-label"), "Switch to light mode")
+    })
+  })
+
+  await moves("rapid double-click interrupts the eclipse cleanly with zero leftover [data-de-eclipse] nodes", async () => {
+    await withRaf(async ({ pending, step }) => {
+      if (documentTheme() !== "dark") {
+        setReduced(true)
+        themeToggle().click()
+        setReduced(false)
+      }
+      const btn = themeToggle()
+      const swap = btn.querySelector(".de-swap")
+
+      // First click starts dark -> light; advance partway into the eclipse.
+      btn.click()
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 1)
+      step(0)
+      step(160)
+
+      // Immediate second click cancels dark -> light and starts light -> dark.
+      btn.click()
+      const overlays = btn.querySelectorAll("[data-de-eclipse]")
+      assert.equal(overlays.length, 1, "rapid double-click left multiple [data-de-eclipse] nodes")
+      assert.equal(overlays[0].getAttribute("data-de-eclipse"), "dark")
+      assert.equal(swap.style.visibility, "hidden")
+
+      step(200)
+      step(580)
+      step(1060)
+      assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 0, "rapid double-click left [data-de-eclipse] behind")
+      assert.equal(swap.style.visibility, "", "rapid double-click left swapMark hidden")
+      assert.equal(drawing(btn), drawing(editor.icon("Sun", 16)), "rapid double-click landed on wrong resting glyph")
+      assert.equal(documentTheme(), "dark")
+      assert.equal(pending.size, 0, "completed eclipse left pending rAF callbacks")
+
+      // Unmounting the toolbar mid-eclipse also cancels rAF and removes [data-de-eclipse].
+      const freshCtx = editor.createContext(bridge, {
+        overlay: slot(),
+        toolbar: slot(),
+        left: slot(),
+        right: slot(),
+      })
+      const unmount = editor.installToolbar(freshCtx)
+      const freshBtn =
+        freshCtx.slots.toolbar.querySelector('[aria-label="Switch to light mode"]') ??
+        freshCtx.slots.toolbar.querySelector('[aria-label="Switch to dark mode"]')
+      freshBtn.click()
+      assert.equal(freshBtn.querySelectorAll("[data-de-eclipse]").length, 1)
+      unmount()
+      assert.equal(freshCtx.slots.toolbar.querySelectorAll("[data-de-eclipse]").length, 0, "unmount left [data-de-eclipse]")
+      assert.equal(pending.size, 0, "unmount left pending eclipse rAF callbacks")
+      // Restore document theme back to dark for clean test end state.
+      if (documentTheme() !== "dark") {
+        setReduced(true)
+        themeToggle().click()
+        setReduced(false)
+      }
+    })
+  })
+
+  await moves("reduced motion skips [data-de-eclipse] and swaps the theme glyph immediately", async () => {
+    await withRaf(async ({ pending }) => {
+      try {
+        setReduced(true)
+        if (documentTheme() !== "dark") themeToggle().click()
+        const btn = themeToggle()
+        const swap = btn.querySelector(".de-swap")
+
+        btn.click()
+        assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 0, "reduced motion mounted [data-de-eclipse]")
+        assert.equal(pending.size, 0, "reduced motion scheduled eclipse rAF")
+        assert.equal(swap.style.visibility, "", "reduced motion hid resting swapMark")
+        assert.equal(drawing(btn), drawing(editor.icon("Moon", 16)), "reduced motion did not swap to Moon immediately")
+
+        btn.click()
+        assert.equal(btn.querySelectorAll("[data-de-eclipse]").length, 0, "reduced motion mounted [data-de-eclipse] on reverse")
+        assert.equal(pending.size, 0, "reduced motion scheduled reverse eclipse rAF")
+        assert.equal(swap.style.visibility, "", "reduced motion hid resting swapMark on reverse")
+        assert.equal(drawing(btn), drawing(editor.icon("Sun", 16)), "reduced motion did not swap to Sun immediately")
+      } finally {
+        setReduced(false)
+      }
+    })
   })
 })
 

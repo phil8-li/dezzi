@@ -458,7 +458,7 @@ await check("a failure is Stopped with the run's sentence, a toast says it as an
   assert.equal(ui.briefItems().length, 1, "a stopped row is not settled")
   assert.ok(ui.hasUnsent(), "a stopped row is work for the next send")
   assert.equal(primary().textContent, "Start new chat")
-  assert.match(ui.buildAnnotationBrief(ui.briefItems()), /\*\*Sent before:\*\* in change chg-run/)
+  assert.match(ui.buildAnnotationBrief(ui.briefItems()), /\*\*Sent before:\*\* change chg-run/)
 })
 
 await check("a needed sign-in is Stopped and toasts the run's sentence as an error", async () => {
@@ -1707,7 +1707,7 @@ await check("unsent draft notes stay in Notes and edits while sent notes and edi
   assert.equal(tab.node.querySelector(".de-ann-empty"), null, "empty mascot appeared while a session is active")
   const sentSection = () => card().querySelector(".de-run-sent")
   assert.equal(sentSection().hidden, false)
-  assert.equal(sentSection().querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  assert.equal(sentSection().querySelector(".de-run-sent-head").textContent, "2 sent")
 
   // Add an unsent draft note: it stays in Notes and edits with number 3, while 1 and 2 stay in .de-run-sent.
   const draft3 = pin("Draft note after send")
@@ -1770,7 +1770,7 @@ await check("multiple sends to the same chat sessionKey group together in .de-ru
 
   const sentSection = card().querySelector(".de-run-sent")
   assert.equal(sentSection.hidden, false)
-  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "2 sent")
   const sentRows = [...sentSection.querySelectorAll(".de-ann-item")]
   assert.deepEqual(sentRows.map((row) => [Number(row.querySelector(".de-ann-index").textContent), row.getAttribute("data-item")]), [
     [1, note1.id],
@@ -1792,7 +1792,7 @@ await check("multiple sends to the same chat sessionKey group together in .de-ru
   await wait(40)
   tab.update()
 
-  assert.equal(card().querySelector(".de-run-sent-head").textContent, "Sent to chat · 1")
+  assert.equal(card().querySelector(".de-run-sent-head").textContent, "1 sent")
   assert.deepEqual(
     [...card().querySelectorAll(".de-run-sent .de-ann-item")].map((row) => row.getAttribute("data-item")),
     [note3.id]
@@ -1818,7 +1818,7 @@ await check("when clearOnCopy empties the outbox, .de-run-sent still renders the
   assert.equal(tab.node.querySelector(".de-ann-empty"), null, "empty mascot showed while chat session is active")
   const sentSection = card().querySelector(".de-run-sent")
   assert.equal(sentSection.hidden, false, ".de-run-sent disappeared when clearOnCopy emptied the outbox")
-  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "2 sent")
   const fallbackTexts = [...sentSection.querySelectorAll(".de-run-sent-row .de-run-sent-row-text")].map((n) => n.textContent)
   assert.equal(fallbackTexts[0], "Tighter gap above the button")
   assert.match(fallbackTexts[1], /width to 120px/)
@@ -1831,7 +1831,7 @@ await check("when clearOnCopy empties the outbox, .de-run-sent still renders the
   await wait(40)
   tab.update()
   assert.equal(sentSection.hidden, false)
-  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 2")
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "2 sent")
 
   // A second clearOnCopy send into the same sessionKey merges both sends' sentItems into .de-run-sent.
   pin("Rounder corners")
@@ -1842,7 +1842,7 @@ await check("when clearOnCopy empties the outbox, .de-run-sent still renders the
   await sendNow()
   await wait(40)
   tab.update()
-  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "Sent to chat · 3")
+  assert.equal(sentSection.querySelector(".de-run-sent-head").textContent, "3 sent")
   const merged = [...sentSection.querySelectorAll(".de-run-sent-row .de-run-sent-row-text")].map((n) => n.textContent)
   assert.equal(merged.length, 3)
   assert.ok(merged.includes("Tighter gap above the button"))
@@ -2351,12 +2351,13 @@ await check("Section picker appears under Project when groups exist, persists pe
   ])
   assert.equal(groupMenu().value, "")
 
-  // Send with None picked -> POST /agent omits `group`.
+  // Send with None picked -> POST /agent omits `group`, and .de-run-meta stays hidden when only projectName is set.
   pin("Without group")
   agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-nogrp", runId: "run_ng", outcome: "started" }
   await sendNow()
   assert.equal("group" in posted("/agent").at(-1).body, false, "None should omit group from POST /agent")
-  assert.equal(card().querySelector(".de-run-meta").textContent, "Design Layer")
+  assert.equal(card().querySelector(".de-run-meta").hidden, true)
+  assert.equal(card().querySelector(".de-run-meta").textContent, "")
 
   // Pick a section -> persists under (app, agent, project), forwards `group` in POST /agent, and renders project · section subtitle.
   groupMenu().value = "grp_harness"
@@ -2418,6 +2419,64 @@ await check("Section picker appears under Project when groups exist, persists pe
   groupMenu().dispatchEvent(new window.Event("change", { bubbles: true }))
   tab.update()
   assert.equal(key in ui.annotationSettings().agentGroups, false)
+})
+
+await check("streamlined run card aligns dot first + trailing chevron, merges sent + Open chat on one bar, and normalizes trailing double dots", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  await withRun("failed", { message: "Could not connect..", errorCode: "exited", sessionUrl: "http://localhost:4096/s/bar", undo: "none" }, "rejected")
+  const toggleChildren = [...card().querySelector(".de-run-toggle").children].map((n) => n.className)
+  assert.deepEqual(toggleChildren, ["de-run-indicator", "de-run-name", "de-run-dot", "de-run-state", "de-run-chevron"])
+  assert.equal(card().querySelector(".de-run-line").textContent, "Could not connect.")
+  const bar = card().querySelector(".de-run-bar")
+  assert.ok(bar, "missing .de-run-bar")
+  assert.equal(bar.hidden, false)
+  assert.equal(bar.querySelector(".de-run-sent-head").hidden, false)
+  assert.equal(bar.querySelector(".de-run-sent-head").textContent, "1 sent")
+  assert.equal(bar.querySelector(".de-run-session").hidden, false)
+  assert.equal(card().querySelector(".de-run-sent-list").hidden, false)
+
+  // With 0 sent items and sessionUrl present: sent-head and sent-list hide while .de-run-bar keeps Open chat visible.
+  await reset({ agents: [CLOUDCODE] })
+  changes["chg-empty"] = change("chg-empty", "working", {
+    run: run("working", { id: "run_empty", sessionUrl: "http://localhost:4096/s/empty", sentItems: [] }),
+  })
+  ui.setChangeStateForTest(changes["chg-empty"])
+  tab.update()
+  assert.equal(card().querySelector(".de-run-sent").hidden, false)
+  assert.equal(card().querySelector(".de-run-bar .de-run-sent-head").hidden, true, "0 sent items hides .de-run-sent-head")
+  assert.equal(card().querySelector(".de-run-bar .de-run-session").hidden, false, "Open chat stays visible on .de-run-bar with 0 sent items")
+  assert.equal(card().querySelector(".de-run-sent-list").hidden, true)
+
+  await reset({ agents: [CLOUDCODE] })
+  await withRun("failed", { message: "Still trying...", errorCode: "timeout", undo: "none" }, "rejected")
+  assert.equal(card().querySelector(".de-run-line").textContent, "Still trying...", "ellipsis must stay intact")
+})
+
+await check("clearOnCopy automatically restores cleared notes if the run fails, and keeps them cleared when done", async () => {
+  await reset({ agents: [CLOUDCODE] })
+  ui.updateSettings({ clearOnCopy: true })
+  pin("Switching to this state, the avatar jumps too much")
+  await sendNow()
+  assert.equal(ui.annotations().length, 0, "clearOnCopy clears the note while the run is in flight")
+
+  // Run fails -> note is automatically restored to durable storage so it is never lost on reload or restart.
+  changes["chg-run"] = change("chg-run", "rejected", {
+    run: run("failed", { message: "Could not reach server.", errorCode: "exited", undo: "none" }),
+  })
+  await wait(40)
+  tab.update()
+  assert.equal(ui.annotations().length, 1, "failed run must restore clearOnCopy note to storage")
+  assert.equal(ui.annotations()[0].comment, "Switching to this state, the avatar jumps too much")
+
+  // A subsequent run that finishes cleanly keeps clearOnCopy notes cleared.
+  agentReply = { ok: true, message: "Sent to CloudCode.", changeId: "chg-ok", runId: "run_ok", outcome: "started" }
+  changes["chg-ok"] = change("chg-ok", "working", { run: run("working", { id: "run_ok" }) })
+  await sendNow()
+  assert.equal(ui.annotations().length, 0)
+  changes["chg-ok"] = change("chg-ok", "done", { run: run("done", { id: "run_ok", files: ["src/a.tsx"] }) })
+  await wait(40)
+  tab.update()
+  assert.equal(ui.annotations().length, 0, "clean done run keeps clearOnCopy note cleared")
 })
 
 ui.resetChangeStatesForTest()

@@ -20,7 +20,7 @@
  */
 
 import { accentFillText, accentFillTextHover, accentOnPaper, tokens as t, nest } from "../tokens"
-import { FOCUS_SHADOW as FOCUS_RING } from "./panels"
+import { FOCUS_OUTLINE, FOCUS_SHADOW as FOCUS_RING } from "./panels"
 
 /**
  * The pin, in px, and the disc that stands for it in a panel row.
@@ -1069,51 +1069,16 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   }
 }
 
-/*
- * THE RUN SESSION SECTION: a streamlined, flush panel-native section matching
- * Notes and edits, Agent and Settings — no heavy rounded outer card box.
- *
- * The head line is a 24px disclosure aligned to the 12px panel axis: chevron,
- * a subtle 6px status indicator dot, section-weight agent name, middot, state
- * word, tabular elapsed time, and trailing control slot (Stop / Undo).
- */
-.de-run {
-  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
-  margin: 0;
-  padding: ${t.space.sm}px ${GUTTER}px ${t.space.md}px;
-  border-top: 1px solid ${t.color.border};
-  background: transparent;
-  font-size: ${t.type.body};
-  line-height: ${t.type.leadingRow};
-  color: ${t.color.text};
-  /* The head line answers its own width (below). */
-  container: de-run / inline-size;
-}
+/* Run session: 3 flush panel-native bands aligned to the 12px axis (dot, name, state, trailing chevron, time, Stop/Undo). */
+.de-run { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; margin: 0; padding: ${t.space.sm}px ${GUTTER}px ${t.space.md}px; border-top: 1px solid ${t.color.border}; background: transparent; font-size: ${t.type.body}; line-height: ${t.type.leadingRow}; color: ${t.color.text}; container: de-run / inline-size; }
 .de-run:first-child { border-top: 0; }
 .de-run[hidden],
 .de-run [hidden] { display: none; }
 .de-run-head { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; min-width: 0; }
-.de-run-toggle {
-  flex: 1 1 auto; min-width: 0;
-  display: flex; align-items: center; gap: ${t.space["2xs"]}px;
-  height: ${TARGET}px; margin: 0; padding: 0;
-  border: none; border-radius: ${t.radius.sm};
-  background: none; color: ${t.color.text};
-  font: inherit; text-align: start;
-  cursor: pointer;
-}
-.de-run-toggle:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
-.de-run-chevron {
-  flex: none;
-  width: ${INDEX}px; height: ${INDEX}px;
-  display: inline-flex; align-items: center; justify-content: center;
-  color: ${t.color.textDim};
-  transition: transform ${t.duration.reveal} ${t.easeReveal}, color ${t.duration.hover} ${t.ease};
-}
+.de-run-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: ${t.space["2xs"]}px; height: ${TARGET}px; margin: 0; padding: 0; border: none; border-radius: ${t.radius.sm}; background: none; color: ${t.color.text}; font: inherit; cursor: pointer; }
+:is(.de-run-toggle, .de-run-fix, .de-run-session-link):focus-visible { ${FOCUS_OUTLINE} }
+.de-run-chevron { flex: none; margin-inline-start: auto; width: ${INDEX}px; height: ${INDEX}px; display: inline-flex; align-items: center; justify-content: center; color: ${t.color.textDim}; transition: transform ${t.duration.reveal} ${t.easeReveal}, color ${t.duration.hover} ${t.ease}; }
 .de-run--open .de-run-chevron { transform: rotate(90deg); }
-@media (hover: hover) and (pointer: fine) {
-  .de-run-toggle:hover .de-run-chevron { color: ${t.color.text}; }
-}
 /* Subtle 6px status indicator dot: semantic color by run state, zero pill/badge. */
 .de-run-indicator {
   flex: none;
@@ -1133,7 +1098,12 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run[data-de-run-state="stopped"] .de-run-indicator,
 .de-run[data-de-run-state="undone"] .de-run-indicator { background: ${t.color.textDim}; }
 /* Four characters at least: at the inspector's 200px floor the name stays legible. */
-.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; font-weight: ${t.type.weightSection}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; font-weight: ${t.type.weightSection}; }
+.de-run-name,
+.de-run-where,
+.de-run-meta,
+.de-run-line,
+.de-run-sent-row-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-run-dot,
 .de-run-state { flex: none; color: ${t.color.textDim}; }
 .de-run[data-de-run-state="done"] .de-run-state { color: ${t.color.success}; }
@@ -1146,12 +1116,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run[data-de-run-state="asking"] .de-run-state { color: ${t.color.text}; }
 .de-run-time { flex: none; color: ${t.color.textDim}; }
 /* Optional quiet 1-line subtitle showing workspace project and section/group. */
-.de-run-meta {
-  color: ${t.color.textDim};
-  font-size: ${t.type.body};
-  line-height: ${t.type.leadingRow};
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.de-run-meta { color: ${t.color.textDim}; }
 /*
  * Short of room the elapsed time goes first: a section under 220px wide.
  * The name and the state word say more, and Send to names the agent as well.
@@ -1173,9 +1138,6 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  */
 .de-run .de-button { padding: 0 ${t.space.sm}px; }
 .de-run .de-run-btn:not([disabled]) { background: ${t.color.field}; color: ${t.color.text}; }
-@media (hover: hover) and (pointer: fine) {
-  .de-run .de-run-btn:not([disabled]):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
-}
 .de-run .de-run-btn[disabled] { background: ${t.color.field}; }
 /* Armed says what the next press costs in words, and in the danger ink. */
 .de-run .de-run-btn.de-run-undo--armed { color: ${t.color.dangerText}; }
@@ -1183,116 +1145,42 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   /* One line of the section's text (12px at row leading), kept when empty. */
   min-height: ${t.type.leadingRow}em;
   color: ${t.color.textMuted};
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* Permission or stop detail wraps cleanly without clipping or ellipsis. */
-.de-run-line--two {
-  display: block;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-  line-height: ${t.type.leadingBody};
-}
+.de-run-line--two { display: block; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: ${t.type.leadingBody}; }
 /* Errors wrap cleanly in full with no line-clamp or ellipsis truncation. */
-.de-run-line--danger {
-  display: block;
-  -webkit-line-clamp: unset;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-  line-height: ${t.type.leadingBody};
-  color: ${t.color.dangerText};
-}
+.de-run-line--danger { display: block; -webkit-line-clamp: unset; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: ${t.type.leadingBody}; color: ${t.color.dangerText}; }
 /* The agent's question is what the person must read: full ink. */
 .de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
 /* Compact inline recovery bar directly under error or stopped text. */
-.de-run-recovery {
-  display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px;
-  padding-top: ${t.space["2xs"]}px;
-}
-.de-run-fix {
-  display: inline-flex; align-items: center; justify-content: center; gap: ${t.space["2xs"]}px;
-  min-height: ${TARGET}px;
-  padding: 0 ${t.space.sm}px;
-  border: none; border-radius: ${t.radius.sm};
-  background: ${t.color.field};
-  color: ${t.color.text};
-  font-family: inherit; font-size: ${t.type.body}; font-weight: ${t.type.weightValue};
-  line-height: ${t.type.leadingRow};
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease};
-}
-@media (hover: hover) and (pointer: fine) {
-  .de-run-fix:not([disabled]):not(.de-run-fix--primary):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
-}
-.de-run-fix--primary { ${accentFillText} }
-@media (hover: hover) and (pointer: fine) {
-  .de-run-fix--primary:not([disabled]):hover { ${accentFillTextHover} }
-}
+.de-run-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px; padding-top: ${t.space["2xs"]}px; }
+.de-run-fix { display: inline-flex; align-items: center; justify-content: center; min-height: ${TARGET}px; padding: 0 ${t.space.xs}px; border: none; border-radius: ${t.radius.sm}; background: transparent; color: ${t.color.textMuted}; font: inherit; font-weight: ${t.type.weightValue}; white-space: nowrap; cursor: pointer; transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease}; }
+.de-run-fix--primary { padding: 0 ${t.space.sm}px; ${accentFillText} }
 .de-run-fix:active:not([disabled]) { transform: scale(0.98); }
-.de-run-fix:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
-.de-run-fix[disabled] { background: ${t.color.field}; color: ${t.color.textDisabled}; cursor: default; }
+.de-run-fix[disabled] { background: transparent; color: ${t.color.textDisabled}; cursor: default; }
 .de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
 /* Grouped container for all notes and edits carried into this chat session. */
-.de-run-sent {
-  display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
-  margin-top: ${t.space.xs}px;
-}
-.de-run-sent-head {
-  color: ${t.color.textDim};
-  font-size: ${t.type.body};
-  line-height: ${t.type.leadingRow};
-}
-.de-run-sent-list {
-  display: flex; flex-direction: column; gap: 0;
-  border-radius: ${t.radius.md};
-  background: ${t.color.field};
-  overflow: hidden;
-}
-.de-run-sent-list .de-ann-item {
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  padding: ${t.space.xs}px ${t.space.sm}px;
-}
-.de-run-sent-list .de-ann-item + .de-ann-item,
-.de-run-sent-list .de-run-sent-row + .de-run-sent-row {
-  border-top: 1px solid ${t.color.border};
-}
-.de-run-sent-list .de-ann-item.de-ann-item--hover {
-  background: ${t.color.fieldHover};
-}
-.de-run-sent-row {
-  display: flex; align-items: baseline; gap: ${t.space.xs}px;
-  min-height: ${TARGET}px;
-  padding: ${t.space["2xs"]}px ${t.space.sm}px;
-  border-radius: 0;
-  background: transparent;
-  color: ${t.color.textMuted};
-  font-size: ${t.type.body};
-  line-height: ${t.type.leadingBody};
-}
-.de-run-sent-row-text {
-  flex: 1 1 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.de-run-session { display: flex; align-items: center; padding-top: ${t.space["2xs"]}px; }
-.de-run-session-link {
-  display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px;
-  min-height: ${TARGET}px; max-width: 100%;
-  border-radius: ${t.radius.xs};
-  color: ${t.color.accentText};
-  font-weight: ${t.type.weightValue};
-  text-decoration: none;
-}
+.de-run-sent { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; margin-top: ${t.space.xs}px; }
+.de-run-bar { display: flex; align-items: center; justify-content: space-between; gap: ${t.space.sm}px; min-height: ${TARGET}px; }
+.de-run-sent-head { color: ${t.color.textDim}; }
+.de-run-sent-list { display: flex; flex-direction: column; border-radius: 0; background: transparent; }
+.de-run-sent-list .de-ann-item { border: none; border-radius: 0; background: transparent; padding: ${t.space["2xs"]}px 0; }
+.de-run-sent-list > * + * { border-top: 1px solid ${t.color.border}; }
+.de-run-sent-list .de-ann-item:is(:focus-within, .de-ann-item--hover) { background: ${t.color.bgHoverQuiet}; border-color: ${t.color.border}; }
+.de-run:is([data-de-run-state="failed"], [data-de-run-state="needs-sign-in"]) .de-run-sent-list .de-ann-state-detail { display: none; }
+.de-run-sent-row { display: flex; align-items: baseline; gap: ${t.space.xs}px; min-height: ${TARGET}px; padding: ${t.space["2xs"]}px 0; border-radius: 0; background: transparent; color: ${t.color.text}; line-height: ${t.type.leadingBody}; }
+.de-run-sent-row-text { flex: 1 1 auto; min-width: 0; }
+.de-run-session { flex: none; display: flex; align-items: center; }
+.de-run-session-link { display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; max-width: 100%; border-radius: ${t.radius.xs}; color: ${t.color.accentText}; font-weight: ${t.type.weightValue}; text-decoration: none; }
 .de-run-session-link svg { flex: none; }
 @media (hover: hover) and (pointer: fine) {
+  .de-run-toggle:hover .de-run-chevron { color: ${t.color.text}; }
+  .de-run .de-run-btn:not([disabled]):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
+  .de-run-fix:not([disabled]):not(.de-run-fix--primary):hover { background: ${t.color.bgHoverQuiet}; color: ${t.color.text}; }
+  .de-run-fix--primary:not([disabled]):hover { ${accentFillTextHover} }
+  .de-run-sent-list .de-ann-item:hover { background: ${t.color.bgHoverQuiet}; border-color: ${t.color.border}; }
   .de-run-session-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
-.de-run-session-link:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 /*
  * The agent's closing question (decision set D8): full ink like a permission
  * question and whole (the server caps it at 300 characters), because it is
@@ -1344,7 +1232,6 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   flex: none;
   padding: ${t.space["2xs"]}px 0;
   color: ${t.color.textDim};
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /*
  * Proof Dezzi read from the checkpoint, one row per changed line, all
@@ -1419,10 +1306,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
    under itself rather than as two items with the gap between them. */
 .de-run-proof:focus .de-run-proof-at { display: block; flex: 0 1 auto; min-width: 0; max-width: calc(100% + 2ch); margin-inline-start: -2ch; padding-inline-start: 2ch; text-indent: -2ch; white-space: normal; overflow-wrap: anywhere; }
 .de-run-proof:focus .de-run-proof-at > * { display: inline; margin: 0; }
-.de-run-proof:focus .de-run-proof-dir,
-.de-run-proof:focus .de-run-proof-old,
-.de-run-proof:focus .de-run-proof-new,
-.de-run-proof:focus .de-run-proof-one { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.de-run-proof:focus :is(.de-run-proof-dir, .de-run-proof-old, .de-run-proof-new, .de-run-proof-one) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .de-run-proof-more { line-height: ${TARGET}px; color: ${t.color.textDim}; }
 
 /* Generous vertical padding around the 40px empty-state avatar and caption. */
@@ -1967,14 +1851,12 @@ html.dezzi-chrome-hidden .de-ann-empty-face :is(.de-av-hover,.de-av-fur) { anima
   transform: translateX(0);
   transition: transform ${t.duration.reveal} ${t.ease}, background-color ${t.duration.hover} ${t.ease};
 }
-@media (hover: hover) and (pointer: fine) {
-  .de-ann-toggle:hover { background: ${t.color.fieldHover}; }
-}
 .de-ann-toggle[aria-checked="true"] {
   background: ${t.color.accentSurface};
   border-color: ${t.color.accentSurface};
 }
 @media (hover: hover) and (pointer: fine) {
+  .de-ann-toggle:hover { background: ${t.color.fieldHover}; }
   .de-ann-toggle[aria-checked="true"]:hover {
     background: ${t.color.accentSurfaceHover};
     border-color: ${t.color.accentSurfaceHover};
