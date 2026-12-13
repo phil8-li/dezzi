@@ -74,6 +74,7 @@ export {
 export {
   DEFAULT_SERVER_PORT,
   SERVER_STATES,
+  assignHttpSessionGroup,
   browserOrigin,
   createHttpAgentClient,
   discoverServerProjects,

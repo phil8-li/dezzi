@@ -37,7 +37,7 @@ process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
 const agents = await import("../runtime/local-agents/index.mjs")
-const { createAcpClient, createAgentRuns, createHttpAgentClient, discoverServerProjects, findLocalHttpServers, isBlockedExit, NO_CHECKPOINT, probeLocalHttpServer, readServerGroups, readServerWorkspaceEntries, readServerWorkspaces, recoveryFor } = agents
+const { assignHttpSessionGroup, createAcpClient, createAgentRuns, createHttpAgentClient, discoverServerProjects, failureSentence, findLocalHttpServer, findLocalHttpServers, isBlockedExit, NO_CHECKPOINT, probeLocalHttpServer, readServerGroups, readServerWorkspaceEntries, readServerWorkspaces, recoveryFor } = agents
 const runCheckpoint = await import("../runtime/run-checkpoint.mjs")
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -818,7 +818,7 @@ await check("one app answers once: a peer socket replaces the TCP port of the sa
     await viaPort.close()
     fs.rmSync(stateHome, { recursive: true, force: true })
   }
-  // A fallback over that socket gives its sessions a link a browser can open.
+  // A fallback over an explicit socketPath still gives its sessions a link a browser can open.
   const socketHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
   const linkSocket = path.join(socketHome, "peer.sock")
   const server = await startMock({ socketPath: linkSocket, onMessage: editTurn() })
@@ -832,6 +832,77 @@ await check("one app answers once: a peer socket replaces the TCP port of the sa
     await runs.close()
     await server.close()
     fs.rmSync(socketHome, { recursive: true, force: true })
+  }
+})
+
+await check("findLocalHttpServer skips peer-<pid>.sock by default, while findLocalHttpServers and assignHttpSessionGroup still use it", async () => {
+  const stateHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
+  const runDir = path.join(stateHome, "dezzi-test-default-skip", "run")
+  fs.mkdirSync(runDir, { recursive: true })
+  const socketPath = path.join(runDir, `peer-${process.pid}.sock`)
+  const mock = await startMock({ socketPath })
+  const root = project()
+  try {
+    const env = { XDG_STATE_HOME: stateHome }
+    // Default findLocalHttpServer skips peer sockets so prompt turns never hit 409 PeerMoved.
+    assert.equal(await findLocalHttpServer({ command: "dezzi-test-default-skip", env, ports: [] }), null)
+    // Discovery with findLocalHttpServers (default sockets: true) and explicit sockets: true still sees it.
+    const discovered = await findLocalHttpServers({ command: "dezzi-test-default-skip", env, ports: [] })
+    assert.equal(discovered.length, 1)
+    assert.equal(discovered[0].socketPath, socketPath)
+    const explicit = await findLocalHttpServer({ command: "dezzi-test-default-skip", env, ports: [], sockets: true })
+    assert.equal(explicit?.socketPath, socketPath)
+    // assignHttpSessionGroup sends PATCH /session/:id?directory=... { groupID } over the peer socket and never throws.
+    const client = createHttpAgentClient({ socketPath, env: {}, cwd: root })
+    await client.start()
+    const created = await client.newSession({ cwd: root })
+    assert.equal(created.ok, true)
+    assert.equal(await assignHttpSessionGroup({ socketPath }, created.sessionId, root, "grp_peer", { env: {} }), true)
+    assert.equal(await assignHttpSessionGroup(null, created.sessionId, root, "grp_peer"), false)
+    const patch = mock.log.find((entry) => entry.method === "PATCH" && entry.path === `/session/${created.sessionId}`)
+    assert.deepEqual(patch?.body, { groupID: "grp_peer" })
+    assert.equal(patch?.query.directory, root)
+    await client.close()
+  } finally {
+    await mock.close()
+    fs.rmSync(stateHome, { recursive: true, force: true })
+  }
+})
+
+await check("HTTP 409 PeerMoved returns a plain-English error with a single trailing period", async () => {
+  const peerServer = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://mock")
+    const json = (status, value) => {
+      res.writeHead(status, { "content-type": "application/json" })
+      res.end(JSON.stringify(value))
+    }
+    if (req.method === "GET" && url.pathname === "/global/health") return json(200, { healthy: true, version: "1.0.0" })
+    if (req.method === "GET" && url.pathname === "/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      res.write('data: {"type":"server.connected","properties":{}}\n\n')
+      req.on("close", () => res.end())
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/session") return json(200, { id: "ses_peer_1", directory: url.searchParams.get("directory") })
+    if (req.method === "POST" && url.pathname === "/session/ses_peer_1/message") {
+      return json(409, { name: "PeerMoved", data: { message: "Not running here" } })
+    }
+    json(404, {})
+  })
+  await new Promise((resolve) => peerServer.listen(0, "127.0.0.1", resolve))
+  const baseUrl = `http://127.0.0.1:${peerServer.address().port}`
+  const runs = createAgentRuns({ agents: [BLOCKED], env: process.env, killGraceMs: 500, httpFallback: async () => ({ baseUrl }) })
+  try {
+    const view = await settled(runs, runs.start({ projectRoot: project(), agentId: "blocked", prompt: "hi" }))
+    assert.equal(view.state, "failed")
+    assert.equal(view.message, "Blocked reported an error: This local server socket cannot start new chats. Run the CLI or use a localhost HTTP server.")
+    assert.equal(view.message.endsWith(".."), false)
+    assert.doesNotMatch(view.message, /HTTP 409|prompt_async/i)
+    assert.equal(failureSentence({ reason: "rpc-error", message: "Something failed." }, { name: "Blocked" }), "Blocked reported an error: Something failed.")
+  } finally {
+    await runs.close()
+    peerServer.closeAllConnections?.()
+    await new Promise((resolve) => peerServer.close(resolve))
   }
 })
 

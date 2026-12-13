@@ -430,8 +430,10 @@ export function failureSentence(failure, agent, stage = "turn", { timeoutMs = nu
       return timeoutMs ? `${name} did not answer in ${duration(timeoutMs)}.` : `${name} did not answer in time.`
     case "protocol":
       return `${name} speaks a different version of the agent protocol than ${appName}.`
-    case "rpc-error":
-      return `${name} reported an error: ${firstLine(failure.message) || "no details"}.`
+    case "rpc-error": {
+      const detail = firstLine(failure.message).replace(/\.+$/, "")
+      return `${name} reported an error: ${detail || "no details"}.`
+    }
     case "closed":
       return `${name} was closed.`
     case "needs-sign-in":
@@ -637,6 +639,7 @@ export function createAgentRuns({
   maxWarm = 3,
   probeTimeoutMs = 15_000,
   resolveSessionUrl = null,
+  assignSessionGroup = null,
   onConfigOptions = null,
   checkpoint = null,
   httpFallback = undefined,
@@ -1319,6 +1322,15 @@ export function createAgentRuns({
       if (answered && entry.currentModeId !== answered && isAutoMode(modeOf(entry, answered))) entry.currentModeId = answered
       // The view names the mode the registry acts on.
       if (run.mode !== null) run.mode = entry.currentModeId
+      if (state.groupId && !session.grouped && typeof assignSessionGroup === "function" && entry.sessionId) {
+        const sid = entry.sessionId
+        const sessionCwd = run.workspaceRoot
+        const gid = state.groupId
+        const agentPid = entry.client.pid
+        state.groupPromise = Promise.resolve()
+          .then(() => assignSessionGroup({ agentId: run.agentId, sessionId: sid, cwd: sessionCwd, groupId: gid, agentPid }))
+          .catch(() => {})
+      }
     }
     // A session opened here (a restarted agent may reuse an id) is not it.
     if (resumable && !opened) {
@@ -1649,16 +1661,19 @@ export function createAgentRuns({
       }
     } else cp.discardSnapshot(before)
 
-    // Give an in-flight session URL lookup a brief moment to settle on a fast turn.
-    if (state.sessionUrlPromise && !run.sessionUrl) {
-      let urlTimer
+    // Give in-flight session URL and section assignment calls a brief moment to settle on a fast turn.
+    const pendingMeta = []
+    if (state.sessionUrlPromise && !run.sessionUrl) pendingMeta.push(state.sessionUrlPromise)
+    if (state.groupPromise) pendingMeta.push(state.groupPromise)
+    if (!state.abort && pendingMeta.length > 0) {
+      let metaTimer
       await Promise.race([
-        state.sessionUrlPromise,
+        Promise.allSettled(pendingMeta),
         new Promise((resolve) => {
-          urlTimer = setTimeout(resolve, 500)
-          urlTimer.unref?.()
+          metaTimer = setTimeout(resolve, state.groupPromise ? 1_500 : 500)
+          metaTimer.unref?.()
         }),
-      ]).finally(() => clearTimeout(urlTimer))
+      ]).finally(() => clearTimeout(metaTimer))
     }
 
     // A failed or cancelled turn may have left the agent's session unusable;
@@ -2008,6 +2023,7 @@ export function createAgentRuns({
         abort: null,
         entry: null,
         sessionUrlPromise: null,
+        groupPromise: null,
         maxTimer: null,
         killTimer: null,
         forceTimer: null,

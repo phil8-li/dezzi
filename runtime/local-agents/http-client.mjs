@@ -561,9 +561,9 @@ export async function findLocalHttpServers({ command = null, pid = null, explici
   return out
 }
 
-/** The server a run may fall back to: the first healthy one, else the first that needs a password, else null. */
+/** The server a run may fall back to: the first healthy one, else the first that needs a password, else null. Peer sockets are skipped because they forward UI calls and cannot run new prompt turns. */
 export async function findLocalHttpServer(options = {}) {
-  const found = await findLocalHttpServers(options)
+  const found = await findLocalHttpServers({ sockets: false, ...options })
   return found.find((probe) => probe.state === "healthy") ?? found.find((probe) => probe.state === "needs-auth") ?? null
 }
 
@@ -781,14 +781,46 @@ export function serverSessionUrl(baseUrl, sessionId, directory) {
   return safeSessionUrl(`${browserOrigin(base)}/${encodedDir}/session/${encodeURIComponent(sessionId)}`)
 }
 
-/** The browser link of `sessionId` when the server at `baseUrl` knows that session; else null. */
-export async function probeServerSession(baseUrl, sessionId, cwd, { env = process.env, timeoutMs = SESSION_TIMEOUT_MS } = {}) {
-  const base = loopbackHttpBase(baseUrl)
-  if (!base || typeof sessionId !== "string" || !sessionId) return null
-  const answer = await request(base, { pathname: `/session/${encodeURIComponent(sessionId)}`, headers: serverHeaders(env), timeoutMs })
+/** The browser link of `sessionId` when the server at `rawTarget` knows that session; else null. */
+export async function probeServerSession(rawTarget, sessionId, cwd, { env = process.env, timeoutMs = SESSION_TIMEOUT_MS, webUrl = null } = {}) {
+  const target = serverTarget(rawTarget)
+  const origin = loopbackHttpBase(webUrl ?? (rawTarget && typeof rawTarget === "object" ? rawTarget.webUrl : null) ?? target?.baseUrl)
+  if (!target || !origin || typeof sessionId !== "string" || !sessionId) return null
+  const answer = await request(target, { pathname: `/session/${encodeURIComponent(sessionId)}`, headers: serverHeaders(env), timeoutMs })
   if (answer.status < 200 || answer.status >= 300 || !answer.json || typeof answer.json !== "object" || answer.json.id !== sessionId) return null
   const dir = typeof answer.json.directory === "string" && answer.json.directory.trim() ? answer.json.directory.trim() : cwd
-  return serverSessionUrl(base, sessionId, dir)
+  return serverSessionUrl(origin, sessionId, dir)
+}
+
+/**
+ * Places `sessionId` into `groupId` on an OpenCode-compatible server via
+ * `PATCH /session/:id?directory=... { groupID }`. Best effort: returns
+ * whether the server accepted it, and never throws.
+ */
+export async function assignHttpSessionGroup(rawTarget, sessionId, directory, groupId, { env = process.env, headers: extraHeaders = null, timeoutMs = SESSION_GROUP_TIMEOUT_MS } = {}) {
+  try {
+    const target = serverTarget(rawTarget)
+    if (!target || typeof sessionId !== "string" || !sessionId || sessionId.includes("\0")) return false
+    const group = typeof groupId === "string" && groupId.trim() && !groupId.includes("\0") ? groupId.trim().slice(0, 200) : null
+    if (!group) return false
+    const dir = typeof directory === "string" && directory && !directory.includes("\0") ? directory : null
+    const reqHeaders = {
+      ...serverHeaders(env),
+      ...(extraHeaders ?? {}),
+      ...(dir ? { "x-opencode-directory": encodeURIComponent(dir) } : {}),
+    }
+    const answer = await request(target, {
+      method: "PATCH",
+      pathname: `/session/${encodeURIComponent(sessionId)}`,
+      query: dir ? { directory: dir } : null,
+      headers: reqHeaders,
+      body: { groupID: group },
+      timeoutMs,
+    })
+    return answer.status >= 200 && answer.status < 300
+  } catch {
+    return false
+  }
 }
 
 // ── The client ─────────────────────────────────────────────────────────────
@@ -919,6 +951,9 @@ export function createHttpAgentClient({
       if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
       if (answer.error === "timeout") return { ok: false, reason: "timeout", message: `No answer to ${what} within ${Math.round((limits.sessionNew || CALL_TIMEOUT_MS) / 1000)} s.` }
       return { ok: false, reason: "exited", code: null, signal: null, message: `The local server at ${describeTarget(target)} stopped answering (${answer.error ?? "no answer"}).` }
+    }
+    if (answer.status === 409 && answer.json?.name === "PeerMoved") {
+      return { ok: false, reason: "rpc-error", code: 409, data: null, message: "This local server socket cannot start new chats. Run the CLI or use a localhost HTTP server" }
     }
     const said = answer.json && typeof answer.json === "object" ? answer.json.data?.message ?? answer.json.message ?? answer.json.error ?? null : null
     return { ok: false, reason: "rpc-error", code: answer.status, data: null, message: `The local server answered ${what} with HTTP ${answer.status}${typeof said === "string" && said ? `: ${said.slice(0, 300)}` : "."}` }
@@ -1174,15 +1209,7 @@ export function createHttpAgentClient({
       let grouped = false
       const group = typeof groupId === "string" && groupId.trim() && !groupId.includes("\0") ? groupId.trim().slice(0, 200) : null
       if (group && phase === "ready") {
-        const placed = await request(target, {
-          method: "PATCH",
-          pathname: `/session/${encodeURIComponent(sessionId)}`,
-          query: { directory: dir },
-          headers: { ...headers(), "x-opencode-directory": encodeURIComponent(dir) },
-          body: { groupID: group },
-          timeoutMs: SESSION_GROUP_TIMEOUT_MS,
-        })
-        grouped = placed.status >= 200 && placed.status < 300
+        grouped = await assignHttpSessionGroup(target, sessionId, dir, group, { env, headers: extraHeaders })
       }
       return { ok: true, sessionId, sessionUrl: webBase ? serverSessionUrl(webBase, sessionId, dir) : null, configOptions: [], modes: null, grouped }
     },
