@@ -392,12 +392,10 @@ function where(edit: EditRecord): string {
   const owner = target?.owner
   if (owner) {
     const exact = target?.sourceConfidence === "exact" && target.filePath
-    return exact
-      ? `the JSX of <${owner}> that renders this element, in \`${placeLabel(target.filePath as string, target.lineNumber)}\``
-      : `the JSX of <${owner}> that renders this element`
+    return exact ? `<${owner}> (\`${placeLabel(target.filePath as string, target.lineNumber)}\`)` : `<${owner}>`
   }
   const component = target?.componentName
-  return component ? `the JSX or template of <${component}> that renders this element` : "the source that renders this element"
+  return component ? `<${component}>` : "the source that renders this element"
 }
 
 /**
@@ -537,17 +535,18 @@ function usesTailwind(): boolean {
  */
 function tokenInstructions(edit: EditRecord, token: NonNullable<EditRecord["token"]>): string[] {
   const { property, from } = edit
-  const spelled = [token.cssVar ? `\`${token.cssVar}\`` : null, token.value || null].filter(Boolean).join(", ")
-  const lines = [
-    from
-      ? `Set \`${property}\` on this element to the design token ${token.name}. It is \`${from}\` now.`
-      : `Set \`${property}\` on this element to the design token ${token.name}. It is not set now.`,
-    `The designer picked the token ${token.name}${spelled ? ` (${spelled})` : ""}. Use that token the way this project writes it${
-      token.cssVar ? `, as its utility class or \`var(${token.cssVar})\`` : ""
-    }, not the literal value.`,
+  const details = [
+    token.cssVar ? `\`${token.cssVar}\`` : null,
+    token.value || null,
+    token.utility ? `utility \`${token.utility}\`` : null,
   ]
-  if (token.utility) lines.push(`Its utility class is \`${token.utility}\`.`)
-  return lines
+    .filter(Boolean)
+    .join(", ")
+  return [
+    `Set \`${property}\` to token ${token.name}${details ? ` (${details})` : ""}${from ? ` (was \`${from}\`)` : ""}; use the project's token${
+      token.cssVar ? ` or \`var(${token.cssVar})\`` : ""
+    }, not a literal.`,
+  ]
 }
 
 /** What the token line calls the catalog group an axis binds to. */
@@ -637,9 +636,9 @@ function styleInstructions(edit: EditRecord): string[] {
   const { property, from, to } = edit
   if (edit.token && to) return tokenInstructions(edit, edit.token)
   const lines: string[] = []
-  if (!to) lines.push(`Remove \`${property}\` from this element. It is \`${from}\` now.`)
-  else if (!from) lines.push(`Set \`${property}: ${to}\` on this element. It is not set now.`)
-  else lines.push(`Set \`${property}: ${to}\` on this element. It is \`${from}\` now.`)
+  if (!to) lines.push(`Remove \`${property}\` (was \`${from}\`).`)
+  else if (!from) lines.push(`Set \`${property}: ${to}\`.`)
+  else lines.push(`Set \`${property}: ${to}\` (was \`${from}\`).`)
 
   if (property === "transform" && translateWords(to)) {
     lines.push(
@@ -678,7 +677,7 @@ function styleInstructions(edit: EditRecord): string[] {
     const hint = next?.includes("[") ? tokenHint(property, to) : null
     if (hint) lines.push(hint)
   } else {
-    lines.push("Write it the way this project already styles the element (its stylesheet, class or token), not as an inline style.")
+    lines.push("Match the project's existing styling (stylesheet, class, or token), not inline styles.")
     const hint = to ? tokenHint(property, to, true) : null
     if (hint) lines.push(hint)
   }

@@ -390,7 +390,7 @@ await check("Send to agent posts every note and edit, and sends no commit to the
     assert.equal(posted.length, 1, "nothing reached the agent route")
     assert.match(posted[0].prompt, /^1 note and 1 edit from Dezzi$/)
     assert.match(posted[0].brief, /\*\*Change:\*\* (Change|Set) the opacity to 50%/)
-    assert.match(posted[0].brief, /^- Set `opacity: 0\.5` on this element\./m)
+    assert.match(posted[0].brief, /^- Set `opacity: 0\.5` \(was `1`\)\.$/m)
     assert.match(posted[0].brief, /\*\*Feedback:\*\* Tighten this/)
     assert.deepEqual(sent, [], "the send also wrote source")
   } finally {
@@ -467,7 +467,7 @@ await check("a queued send stamps every item, and the button then has nothing ne
     assert.equal(primary().disabled, false)
     const brief = ui.buildAnnotationBrief()
     assert.match(brief, /\*\*Earlier changes:\*\* chg-1/, "the header does not name the earlier change")
-    assert.match(brief, /### 1\. [^\n]*\n(?:[^\n]*\n)*?\*\*Sent before:\*\* in change chg-1/, "the sent item is not marked")
+    assert.match(brief, /### 1\. [^\n]*\n(?:[^\n]*\n)*?\*\*Sent before:\*\* change chg-1/, "the sent item is not marked")
     assert.equal((brief.match(/\*\*Sent before:\*\*/g) ?? []).length, 2, "the lead plus one marked item")
   } finally {
     agent.restore()

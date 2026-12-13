@@ -633,7 +633,7 @@ function probableSourceLine(target: AnnotationTarget | null): string | null {
     .map((candidate) => `\`${sourceLabel(candidate.file, candidate.line, null)}\``)
   if (!places.length) return null
   const list = places.length === 1 ? places[0] : `${places.slice(0, -1).join(", ")} or ${places[places.length - 1]}`
-  return `**Probable source:** ${list} (not certain: check which one writes this element)`
+  return `**Probable source:** ${list} (unverified — check which writes this element)`
 }
 
 /*
@@ -691,7 +691,7 @@ function sourceLine(target: AnnotationTarget | null): string | null {
   if (!source) return null
   return sourceChecked(target)
     ? `**Source:** ${source}`
-    : `**Source:** ${source} (from the component stack, not checked: confirm before you edit there)`
+    : `**Source:** ${source} (unverified — confirm before editing)`
 }
 
 function stringFact(value: unknown): string {
@@ -872,8 +872,7 @@ interface BriefItem {
  * editor writes nothing now. Every edit is still only in the browser, so one
  * sentence under the header says it once for all of them.
  */
-const EDITS_LEAD =
-  "Items with a **Change:** line are edits the designer made in the browser with Dezzi. None of them is in the source yet. Make each one in code, as its **Instructions:** say."
+const EDITS_LEAD = "**Change:** items are browser previews not yet in source; apply each in code."
 
 /*
  * An item an earlier send carried is marked, because a send after the first
@@ -882,12 +881,12 @@ const EDITS_LEAD =
  * sibling. These lines appear only when such an item is in the brief.
  */
 const EDITS_LEAD_AFTER_SEND =
-  "Items with a **Change:** line are edits the designer made in the browser with Dezzi. Unless an item is marked **Sent before:**, it is not in the source yet. Make each one in code, as its **Instructions:** say."
+  "**Change:** items are browser previews not yet in source (unless marked **Sent before:**); apply each in code."
 const SENT_LEAD =
-  "Items marked **Sent before:** went to an agent in an earlier change and may already be in the source. Check the code first, and do not make a move or a delete again if it is already done."
+  "**Sent before:** items may already be in source — check code before repeating edits, moves, or deletes."
 
 function sentLine(sent: { changeId: string | null }): string {
-  return `**Sent before:** ${sent.changeId ? `in change ${sent.changeId}` : "yes"}, so check the code before you make it`
+  return `**Sent before:** ${sent.changeId ? `change ${sent.changeId}` : "yes"} (check code first)`
 }
 
 /** "Drawing on section "Pricing"", or "Drawing on the page" for a drawing whose anchor climbed to `body`. */
@@ -959,7 +958,7 @@ function editItem(edit: EditRecord): BriefItem {
  * because "circles" is easy to read as "change this one" and the comment is
  * what says the change. No point data: an agent cannot act on coordinates.
  */
-const SKETCH_LEAD = "**Sketch:** shapes the designer drew; the Feedback line says what to do"
+const SKETCH_LEAD = "**Sketch:** drawn marks (see **Feedback:** for intent)"
 
 /** One mark as a bullet, each element's path after its name. */
 function markLine(mark: Mark): string {

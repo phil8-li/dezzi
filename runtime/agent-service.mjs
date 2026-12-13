@@ -122,6 +122,7 @@ import {
   QUESTION_LINE,
   SESSION_MODES,
   agentEnvironment,
+  assignHttpSessionGroup,
   browserOrigin,
   capRunText,
   cleanConfigMap,
@@ -156,6 +157,18 @@ import { changeStateView } from "../server/handoff.mjs"
 import { fenceAfter, replyBrief, runPromptFor, runReplyPrompt } from "../server/mcp.mjs"
 
 export const RUN_MCP_SERVER = "dezzi-run"
+
+/** Append `?scope=run` to the MCP endpoint URL so a Dezzi-started run sees only `resolve_change`. */
+function runMcpUrl(base) {
+  if (typeof base !== "string" || !base) return null
+  try {
+    const parsed = new URL(base)
+    parsed.searchParams.set("scope", "run")
+    return parsed.toString()
+  } catch {
+    return base
+  }
+}
 
 /** The connected-agents record: agents.json in the state folder, resolved per call (tests move HOME). */
 function defaultConnectionsFile() {
@@ -807,7 +820,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       agents?.find((agent) => agent.id === agentId)?.command ||
       null
     const cmd = rawCmd ? path.basename(rawCmd) : null
-    const found = await findLocalHttpServers({ command: cmd, env, ports: isolatedHome ? [] : [4096], sockets: true })
+    const found = await findLocalHttpServers({ command: cmd, env, ports: isolatedHome ? [] : [4096], sockets: false })
     const healthy = found.filter((probe) => probe.state === "healthy")
     if (healthy.length === 0) return found.find((probe) => probe.state === "needs-auth") ?? null
     if (healthy.length === 1) return healthy[0]
@@ -878,12 +891,22 @@ export function createAgentService({ queue, endpoint = () => null, env = process
 
   async function probeOpenCodeSession(sessionId, cwd, agentId = null, agentPid = null) {
     if (!openCodeDiscoveryAllowed || !sessionId) return null
-    const targets = await healthyOpenCodeTargets({ agentId, agentPid, requireHealth: typeof explicitOpenCodeBase !== "string" })
-    for (const target of targets) {
-      const origin = target.baseUrl || target.webUrl
-      if (!origin) continue
-      const url = await probeServerSession(origin, sessionId, cwd, { env, timeoutMs: OPENCODE_SESSION_TIMEOUT_MS })
-      if (url) return url
+    // Try long-lived web servers for the command first (so Open chat opens in the
+    // person's already-running web app rather than an ephemeral ACP child port
+    // that closes when idle), then fall back to the agent child's own ports.
+    const groups = [await healthyOpenCodeTargets({ agentId, agentPid: null, requireHealth: typeof explicitOpenCodeBase !== "string" })]
+    if (agentPid) {
+      groups.push(await healthyOpenCodeTargets({ agentId, agentPid, requireHealth: typeof explicitOpenCodeBase !== "string" }))
+    }
+    const seen = new Set()
+    for (const targets of groups) {
+      for (const target of targets) {
+        const key = target.socketPath ? `unix:${target.socketPath}` : `http:${target.baseUrl}`
+        if (seen.has(key) || (!target.baseUrl && !target.webUrl)) continue
+        seen.add(key)
+        const url = await probeServerSession(target, sessionId, cwd, { env, timeoutMs: OPENCODE_SESSION_TIMEOUT_MS })
+        if (url) return url
+      }
     }
     return null
   }
@@ -900,6 +923,16 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     const userTemplate = prefs.sessionUrls[agentId] ?? (typeof env.DEZZI_AGENT_SESSION_URL === "string" ? env.DEZZI_AGENT_SESSION_URL : "")
     const probeServer = !SEPARATE_STORE_AGENTS.has(agentId) || openCodeUrl ? () => probeOpenCodeSession(sessionId, cwd, agentId, agentPid) : null
     return resolveSessionLink({ agentId, sessionId, cwd, userTemplate, probeServer })
+  }
+
+  async function assignSessionGroup({ agentId, sessionId, cwd, groupId, agentPid = null } = {}) {
+    if (!openCodeDiscoveryAllowed || !sessionId || !groupId) return false
+    if (SEPARATE_STORE_AGENTS.has(agentId) && !openCodeUrl) return false
+    const targets = await healthyOpenCodeTargets({ agentId, agentPid, requireHealth: typeof explicitOpenCodeBase !== "string" })
+    for (const target of targets) {
+      if (await assignHttpSessionGroup(target, sessionId, cwd, groupId, { env })) return true
+    }
+    return false
   }
 
   function userConfiguredProjects() {
@@ -1196,6 +1229,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           env: agentEnv,
           extraDirs: [],
           resolveSessionUrl,
+          assignSessionGroup,
           onConfigOptions: (agentId, configOptions) => saveAgentOptions(agentId, configOptions),
         })
         registry.subscribe(onRun)
@@ -1798,7 +1832,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       const entry = queue.register({ ...change, origin: "run", projectRoot: change.projectRoot ?? projectRoot })
       const url = (() => {
         try {
-          return endpoint() || null
+          return runMcpUrl(endpoint())
         } catch {
           return null
         }
@@ -1960,7 +1994,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       if (answer.length > REPLY_LIMIT) return { ok: false, status: 400, message: `Keep the answer under ${REPLY_LIMIT} characters.` }
       const url = (() => {
         try {
-          return endpoint() || null
+          return runMcpUrl(endpoint())
         } catch {
           return null
         }
@@ -2046,13 +2080,6 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       }
       const root = nativeRoot(projectRoot)
       const cappedPrompt = capRunText(prompt, "request")
-      const url = (() => {
-        try {
-          return endpoint() || null
-        } catch {
-          return null
-        }
-      })()
       let runId
       try {
         runId = runs.start({
@@ -2060,7 +2087,7 @@ export function createAgentService({ queue, endpoint = () => null, env = process
           workspaceRoot: root,
           agentId: chosen.id,
           prompt: cappedPrompt,
-          mcpServers: url ? [{ type: "http", name: RUN_MCP_SERVER, url, headers: [] }] : [],
+          mcpServers: [],
           permission: policy,
           continueSession: false,
         })

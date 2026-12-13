@@ -510,10 +510,10 @@ changes, the item carries `**Sent before:**`, and the header adds
 **React:** <App>
 **Change:** Change the corner radius to 20px (was 12px)
 **Instructions:**
-- Set `border-radius: 20px` on this element. It is `12px` now.
+- Set `border-radius: 20px` (was `12px`).
 - Tailwind: replace `rounded-xl` with `rounded-[20px]`.
 - The design token radius/xl (`--radius-xl`) has this value. Use it in place of the arbitrary value.
-- Edit the JSX or template of <App> that renders this element.
+- Edit <App>.
 ```
 
 On a React host in development, an item also says **where the element is
@@ -527,7 +527,7 @@ second later; an item copied or sent before then goes without it.
   written element in one file matches, or on an Angular host, whose own
   resolver gives the path. The path is relative to the project root. A path
   read from the component stack that nothing checked ends with
-  `(from the component stack, not checked: confirm before you edit there)`.
+  `(unverified — confirm before editing)`.
   Compact detail adds `, not checked` after the path.
 - `**Probable source:**` lists up to three ranked places when more than one
   could match, and says it is not certain. Check which one renders the element.

@@ -176,9 +176,9 @@ console.log("\nThe brief: instructions for the agent")
 await check("a style edit names the declaration, the Tailwind swap and where to make it", () => {
   const lines = ui.editInstructions(edit("border-radius", "12px", "20px", { className: "box rounded-xl bg-blue" }))
   assert.deepEqual(lines, [
-    "Set `border-radius: 20px` on this element. It is `12px` now.",
+    "Set `border-radius: 20px` (was `12px`).",
     "Tailwind: replace `rounded-xl` with `rounded-[20px]`.",
-    "Edit the JSX or template of <PlanCard> that renders this element.",
+    "Edit <PlanCard>.",
   ])
 })
 
@@ -217,10 +217,8 @@ await check("a picked token is named to the agent, and the generic token line is
   const token = { name: "radius/lg", cssVar: "--radius-lg", value: "20px", utility: "rounded-lg" }
   const bound = { ...edit("border-radius", "12px", "var(--radius-lg, 20px)", { className: "box rounded-xl" }), token }
   assert.deepEqual(ui.editInstructions(bound), [
-    "Set `border-radius` on this element to the design token radius/lg. It is `12px` now.",
-    "The designer picked the token radius/lg (`--radius-lg`, 20px). Use that token the way this project writes it, as its utility class or `var(--radius-lg)`, not the literal value.",
-    "Its utility class is `rounded-lg`.",
-    "Edit the JSX or template of <PlanCard> that renders this element.",
+    "Set `border-radius` to token radius/lg (`--radius-lg`, 20px, utility `rounded-lg`) (was `12px`); use the project's token or `var(--radius-lg)`, not a literal.",
+    "Edit <PlanCard>.",
   ])
   assert.equal(ui.editNoteText(bound), "Change the corner radius to radius/lg (was 12px)")
 })
@@ -303,7 +301,7 @@ await check("a host without Tailwind is told to use its own styling, not a class
   const plain = await load({ framework: "angular", tailwind: false })
   const lines = plain.editInstructions(edit("border-radius", "12px", "20px", { className: "card" }))
   assert.ok(!lines.some((line) => line.startsWith("Tailwind")), lines.join("\n"))
-  assert.match(lines[1], /the way this project already styles the element/)
+  assert.match(lines[1], /Match the project's existing styling/)
 })
 
 console.log("\nText typed on the page")
@@ -410,9 +408,9 @@ await check("an owner that is not the nearest component is named, with the file 
     sourceConfidence: "exact",
   }))
   assert.deepEqual(lines, [
-    "Set `padding-bottom: 16px` on this element. It is `8px` now.",
+    "Set `padding-bottom: 16px` (was `8px`).",
     "Tailwind: replace `pb-2` with `pb-4`.",
-    "Edit the JSX of <InvoiceSummaryCard> that renders this element, in `src/cards/BillingCards.tsx:93`.",
+    "Edit <InvoiceSummaryCard> (`src/cards/BillingCards.tsx:93`).",
     "<InvoiceSummaryCard> passes this element into <CardFrame>. Change it where <InvoiceSummaryCard> writes it, not in <CardFrame>, which other elements share.",
   ])
 })
@@ -424,7 +422,7 @@ await check("a likely answer names its guesses as guesses, and no file as fact",
     sourceConfidence: "likely",
     sourceCandidates: [{ file: "src/a/Card.tsx", line: 4 }, { file: "src/b/Card.tsx", line: 9 }],
   }))
-  assert.ok(lines.includes("Edit the JSX of <PlanCard> that renders this element."), lines.join("\n"))
+  assert.ok(lines.includes("Edit <PlanCard>."), lines.join("\n"))
   assert.ok(lines.includes("It is probably at one of `src/a/Card.tsx:4`, `src/b/Card.tsx:9`; check which one before you edit."), lines.join("\n"))
   assert.ok(!lines.some((line) => line.includes("passes this element")), "owner and nearest are the same component")
 })
@@ -443,7 +441,7 @@ await check("a text edit says where the words are written when the locator found
 
 await check("a delete names the owner too", () => {
   const lines = ui.editInstructions(edit("remove", "<div>", "", { owner: "Hero", componentName: "Section" }))
-  assert.equal(lines[0], "Delete this element from the JSX of <Hero> that renders this element.")
+  assert.equal(lines[0], "Delete this element from <Hero>.")
   assert.ok(lines.some((line) => line.startsWith("<Hero> passes this element into <Section>.")), lines.join("\n"))
 })
 
@@ -513,12 +511,12 @@ await check("a non-Tailwind host: a matched token is named after the generic lin
   const plain = await load({ framework: "react", tailwind: false }, SPACING)
   const lines = plain.editInstructions(edit("gap", "8px", "22px"))
   assert.deepEqual(lines.slice(0, 3), [
-    "Set `gap: 22px` on this element. It is `8px` now.",
-    "Write it the way this project already styles the element (its stylesheet, class or token), not as an inline style.",
+    "Set `gap: 22px` (was `8px`).",
+    "Match the project's existing styling (stylesheet, class, or token), not inline styles.",
     "The design token space/6 (`--space-6`) has this value. Use it in place of the raw value.",
   ])
   const none = plain.editInstructions(edit("gap", "8px", "20px"))
-  assert.ok(!none.some((text) => /token/i.test(text.replace("class or token", ""))), none.join("\n"))
+  assert.ok(!none.some((text) => /token/i.test(text.replace("class, or token", ""))), none.join("\n"))
 })
 
 console.log("\nA shared component")
