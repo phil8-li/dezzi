@@ -449,10 +449,13 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
   }
   const ruleInk = (selector) => ruleProp(selector, "color")
 
-  // `.de-run`, `.de-run-recovery` and `.de-run-sent` sit flush on the panel ground.
+  // `.de-run`, `.de-run-recovery`, `.de-run-sent`, `.de-run-sent-list`, `.de-run-sent-row`, and `.de-run-fix` sit flush on the panel ground.
   assert.equal(ruleProp(".de-run", "background"), "transparent", ".de-run should sit flush on the panel ground")
   assert.doesNotMatch(ruleBody(".de-run-recovery"), /(?:^|[;\s])background\s*:/, ".de-run-recovery paints its own ground")
   assert.doesNotMatch(ruleBody(".de-run-sent"), /(?:^|[;\s])background\s*:/, ".de-run-sent paints its own ground")
+  assert.equal(ruleProp(".de-run-sent-list", "background"), "transparent", ".de-run-sent-list should sit flush on the panel ground")
+  assert.equal(ruleProp(".de-run-sent-row", "background"), "transparent", ".de-run-sent-row should sit flush on the panel ground")
+  assert.equal(ruleProp(".de-run-fix", "background"), "transparent", "secondary .de-run-fix should sit flush on the panel ground")
 
   const onPanel = {
     word: ruleInk(".de-run-dot,\n.de-run-state"),
@@ -463,6 +466,9 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
     line: ruleInk(".de-run-line"),
     danger: ruleInk(".de-run-line--danger"),
     sentHead: ruleInk(".de-run-sent-head"),
+    sentRow: ruleInk(".de-run-sent-row"),
+    fix: ruleInk(".de-run-fix"),
+    fixDisabled: ruleInk(".de-run-fix[disabled]"),
     sessionLink: ruleInk(".de-run-session-link"),
     mcpError: ruleInk(".de-mcp-error"),
   }
@@ -488,9 +494,6 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
   }
   const inWell = {
     armed: ruleInk(".de-run .de-run-btn.de-run-undo--armed"),
-    fix: ruleInk(".de-run-fix"),
-    fixDisabled: ruleInk(".de-run-fix[disabled]"),
-    sentRow: ruleInk(".de-run-sent-row"),
     step: ruleInk(".de-run-step-title"),
     failed: ruleInk('.de-run-step[data-de-status="failed"] .de-run-step-mark'),
     words: ruleInk(".de-run-words"),

@@ -965,9 +965,9 @@ check("every edit in the brief is a request: no status line, one lead under the 
   const icon = briefItem(brief, 3)
   // The note's plain sentence, then the exact instructions an agent needs.
   assert.match(padding, /\*\*Change:\*\* Change the padding to 24px \(was 16px\)\n\*\*Instructions:\*\*\n/)
-  assert.match(padding, /^- Set `padding: 24px` on this element\. It is `16px` now\.$/m)
+  assert.match(padding, /^- Set `padding: 24px` \(was `16px`\)\.$/m)
   assert.match(padding, /^- Tailwind: add `p-6`\.$/m)
-  assert.match(padding, /^- Edit the JSX or template of <Lede> that renders this element\.$/m)
+  assert.match(padding, /^- Edit <Lede>\.$/m)
   assert.match(icon, /\*\*Change:\*\* Swap the icon to Heart \(was Star\)/)
   assert.match(icon, /^- Swap the icon `Star` for `Heart`, from the icon set the project already uses\.$/m)
   // The editor writes nothing, so even an edit the old codemod "wrote" is
@@ -975,7 +975,7 @@ check("every edit in the brief is a request: no status line, one lead under the 
   assert.ok(!/\*\*Status:\*\*/.test(brief), "an edit still carries a status line")
   assert.ok(!/Already written|Queued in Dezzi|do not apply/i.test(brief), "an edit told the agent to skip it")
   const header = brief.slice(0, brief.indexOf("### 1."))
-  assert.match(header, /None of them is in the source yet\. Make each one in code, as its \*\*Instructions:\*\* say\./)
+  assert.match(header, /\*\*Change:\*\* items are browser previews not yet in source; apply each in code\./)
 })
 
 check("the brief numbers notes and edits as one list, in the order they happened", () => {
@@ -1145,7 +1145,7 @@ check("a note reads exactly as Agentation would copy it", () => {
       '### 1. button "Save"',
       "**Location:** #app > .panel > .row > .btn",
       // The path came off the component stack and no locator checked it.
-      "**Source:** src/components/card.tsx:42:1 (from the component stack, not checked: confirm before you edit there)",
+      "**Source:** src/components/card.tsx:42:1 (unverified — confirm before editing)",
       "**React:** <Toolbar> <SaveButton>",
       "**Feedback:** This button is doing too much",
     ].join("\n")
@@ -1391,7 +1391,7 @@ check("a drawing's brief: its anchor in the heading, then the marks under Sketch
     [
       "### 1. Drawing on panel",
       "**Location:** #app > .panel",
-      "**Sketch:** shapes the designer drew; the Feedback line says what to do",
+      "**Sketch:** drawn marks (see **Feedback:** for intent)",
       '- circles button "Save" (`#app > .panel > .row > button.btn:nth-of-type(1)`)',
       '- draws an arrow from button "Go to cart" (`#cart`) to button "Save" (`#app > .panel > .row > button.btn:nth-of-type(1)`)',
       '- draws a line from link to /plans (`#plans-link`) to paragraph: "Invoices" (`#lede`)',
@@ -1411,7 +1411,7 @@ check("a drawing's brief in compact is one line, the comment then the marks with
   )
   editor.updateSettings({ outputDetail: "detailed" })
   const detailed = briefItem(editor.buildAnnotationBrief(), 1)
-  assert.match(detailed, /^\*\*Position:\*\* 12px, 301px \(160×90px\)\n[\s\S]*\*\*Sketch:\*\* shapes the designer drew; the Feedback line says what to do\n- circles button "Save"/m)
+  assert.match(detailed, /^\*\*Position:\*\* 12px, 301px \(160×90px\)\n[\s\S]*\*\*Sketch:\*\* drawn marks \(see \*\*Feedback:\*\* for intent\)\n- circles button "Save"/m)
 })
 
 check("a drawing on <body> is a drawing on the page, and one with no marks prints no Sketch line", () => {
@@ -1432,7 +1432,7 @@ check("edits read like notes, in the same numbered list", () => {
   const brief = editor.buildAnnotationBrief()
   assert.match(
     brief,
-    /^### 2\. paragraph: "Invoices and orders in one place\."\n\*\*Location:\*\* #app > \.panel > #lede\n\*\*React:\*\* <Lede>\n\*\*Change:\*\* Change the padding to 24px \(was 16px\)\n\*\*Instructions:\*\*\n- Set `padding: 24px` on this element\. It is `16px` now\.$/m
+    /^### 2\. paragraph: "Invoices and orders in one place\."\n\*\*Location:\*\* #app > \.panel > #lede\n\*\*React:\*\* <Lede>\n\*\*Change:\*\* Change the padding to 24px \(was 16px\)\n\*\*Instructions:\*\*\n- Set `padding: 24px` \(was `16px`\)\.$/m
   )
   assert.match(brief, /^### 3\. button "Save"\n[\s\S]*?\*\*Change:\*\* Swap the icon to Heart/m)
 })
@@ -1443,7 +1443,7 @@ check("forensic opens with Agentation's environment block and rule", () => {
   const brief = editor.buildAnnotationBrief()
   assert.match(
     brief,
-    /^## Page Feedback: \/\n\*\*App:\*\* app on localhost\n\n\*\*Environment:\*\*\n- Viewport: \d+×\d+\n- Window: \d+×\d+\n- URL: http:\/\/localhost\/\n- User Agent: .+\n- Timestamp: .+\n- Device Pixel Ratio: \d+(\.\d+)?\n\n---\n\nItems with a \*\*Change:\*\* line are edits [^\n]+\n\n### 1\. button "Save"\n\*\*Full DOM Path:\*\* body > main#app > section\.panel > div\.row > button\.btn\n/
+    /^## Page Feedback: \/\n\*\*App:\*\* app on localhost\n\n\*\*Environment:\*\*\n- Viewport: \d+×\d+\n- Window: \d+×\d+\n- URL: http:\/\/localhost\/\n- User Agent: .+\n- Timestamp: .+\n- Device Pixel Ratio: \d+(\.\d+)?\n\n---\n\n\*\*Change:\*\* items are browser previews [^\n]+\n\n### 1\. button "Save"\n\*\*Full DOM Path:\*\* body > main#app > section\.panel > div\.row > button\.btn\n/
   )
   assert.ok(!brief.includes("**Viewport:**"), "forensic printed the viewport twice")
   assert.ok(!brief.includes("**URL:**"), "forensic printed the URL twice")
@@ -2600,6 +2600,12 @@ check("the run session sits as a flush panel section with a top hairline and tra
   assert.equal(read(card, "border"), undefined)
   // Its log box sits on the medium radius rung.
   assert.match(editor.annotationsCss, /\.de-run-log \{[^}]*border-radius: 10px/)
+  // Streamlined 3-band rules: merged bar, flat hairline sent list, quiet secondary recovery, outline focus ring.
+  assert.match(editor.annotationsCss, /\.de-run-bar \{[^}]*display: flex; align-items: center; justify-content: space-between;/)
+  assert.match(editor.annotationsCss, /\.de-run-sent-list \{[^}]*border-radius: 0;[^}]*background: transparent;/)
+  assert.match(editor.annotationsCss, /\.de-run-fix \{[^}]*background: transparent;/)
+  assert.match(editor.annotationsCss, /\.de-run-fix--primary \{[^}]*padding: 0 8px;/)
+  assert.match(editor.annotationsCss, /:is\(\.de-run-toggle, \.de-run-fix, \.de-run-session-link\):focus-visible \{[^}]*outline: 1px solid /)
 })
 
 check("the copy mark crossfades in a box the row never learns about", () => {
@@ -3535,9 +3541,9 @@ await checkAsync("an edit's brief names the owner and its file, says the shell i
         "**React:** <CardFrame>, written in <InvoiceCard>",
         "**Change:** Change the bottom padding to 16px (was 8px)",
         "**Instructions:**",
-        "- Set `padding-bottom: 16px` on this element. It is `8px` now.",
+        "- Set `padding-bottom: 16px` (was `8px`).",
         "- Tailwind: replace `pb-2` with `pb-4`.",
-        "- Edit the JSX of <InvoiceCard> that renders this element, in `src/cards/BillingCards.tsx:93`.",
+        "- Edit <InvoiceCard> (`src/cards/BillingCards.tsx:93`).",
         "- <InvoiceCard> passes this element into <CardFrame>. Change it where <InvoiceCard> writes it, not in <CardFrame>, which other elements share.",
       ].join("\n")
     )
@@ -3567,7 +3573,7 @@ await checkAsync("a likely answer prints a probable source, never a Source line"
     const brief = editor.buildAnnotationBrief()
     assert.ok(!brief.includes("**Source:**"), brief)
     assert.ok(
-      brief.includes("**Probable source:** `src/a/Card.tsx:4` or `src/b/Card.tsx:9` (not certain: check which one writes this element)"),
+      brief.includes("**Probable source:** `src/a/Card.tsx:4` or `src/b/Card.tsx:9` (unverified — check which writes this element)"),
       brief
     )
   } finally {
@@ -3594,7 +3600,7 @@ await checkAsync("a stack-frame path the locator did not confirm is marked not c
     const brief = editor.buildAnnotationBrief()
     assert.match(
       brief,
-      /^\*\*Source:\*\* src\/components\/card\.tsx:42:1 \(from the component stack, not checked: confirm before you edit there\)$/m,
+      /^\*\*Source:\*\* src\/components\/card\.tsx:42:1 \(unverified — confirm before editing\)$/m,
       brief
     )
     assert.ok(!/^\*\*Source:\*\* src\/components\/card\.tsx:42:1$/m.test(brief), "an unchecked path printed as the source")

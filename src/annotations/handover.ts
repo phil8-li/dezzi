@@ -64,12 +64,12 @@ import type { AgentOutcome, AgentRequest } from "../core/types"
 import { canSendToChat, hostName, inAgentPanel, sendToChat, type ChatSend } from "../shell/agent-host"
 import { removeNotesStep } from "./actions"
 import { agentConnected, agentConnection, agentName, agentOptions, agentProjectGroups, agentProjects, agentsListed, installedAgents, mcpAgentSeen, type AgentConfigChoice, type AgentConfigOption } from "./agent-run"
-import { knownRuns, rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent, type RunSentItem } from "./change-state"
+import { changeInfo, knownRuns, onChangeStates, rowFinished, rowInLiveRun, rowOpen, rowSettled, seedRun, trackSent, type RunSentItem } from "./change-state"
 import { editNoteText } from "./edit-words"
 import { edits, markEditsSent, removeEdit } from "./journal"
 import { buildAnnotationBrief, outboxId, outboxItems, outboxSummary } from "./output"
-import { annotationSettings, annotationsAt, markNotesSent, notesPageKey, removeAnnotations } from "./store"
-import { AGENT_POLICIES, type AgentPolicy, type OutboxItem, type SendMode, type SendTarget } from "./types"
+import { annotationSettings, annotationsAt, markNotesSent, notesPageKey, removeAnnotations, restoreAnnotation } from "./store"
+import { AGENT_POLICIES, type AgentPolicy, type AnnotationRecord, type OutboxItem, type SendMode, type SendTarget } from "./types"
 
 type Toast = (message: ToastMessage, kind?: "info" | "error") => void
 
@@ -575,12 +575,38 @@ interface LastSendSnapshot {
 }
 
 let lastSent: LastSendSnapshot | null = null
+const clearedRunNotes = new Map<string, { page: string; notes: Array<{ note: AnnotationRecord; index: number }> }>()
+let watchingClearedRuns = false
+
+function watchClearedRuns(): void {
+  if (watchingClearedRuns) return
+  watchingClearedRuns = true
+  onChangeStates(() => {
+    if (!clearedRunNotes.size) return
+    for (const [changeId, saved] of [...clearedRunNotes]) {
+      const run = changeInfo(changeId)?.run
+      if (!run) continue
+      const abnormalDone = run.state === "done" && Boolean(run.errorCode || run.message)
+      if (run.state === "done" && !abnormalDone) {
+        clearedRunNotes.delete(changeId)
+        continue
+      }
+      if (run.state === "failed" || run.state === "needs-sign-in" || run.state === "stopped" || abnormalDone) {
+        clearedRunNotes.delete(changeId)
+        for (const { note, index } of saved.notes) {
+          restoreAnnotation(note, index, saved.page)
+        }
+      }
+    }
+  })
+}
 
 /** Test seam: back to idle, so a reply still in flight is stale. */
 export function resetSendForTest(): void {
   send = { kind: "idle" }
   toldNoAgent = false
   lastSent = null
+  clearedRunNotes.clear()
 }
 
 /** What one press of "Send to agent" came to. */
@@ -630,6 +656,16 @@ function stampSent(
   markEditsSent(carriedIds, at, changeId, numbers)
   removeAnnotations(finished.filter((item) => item.type === "note").map(outboxId), page)
   for (const item of finished) if (item.type === "edit") removeEdit(item.edit.id)
+  if (changeId && annotationSettings().clearOnCopy) {
+    const carriedSet = new Set(carriedIds)
+    const snapshot = annotationsAt(page)
+      .map((note, index) => ({ note, index }))
+      .filter(({ note }) => carriedSet.has(note.id))
+    if (snapshot.length) {
+      clearedRunNotes.set(changeId, { page, notes: snapshot })
+      watchClearedRuns()
+    }
+  }
   clearIfAsked(carried, page)
   trackSent(changeId)
 }
