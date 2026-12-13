@@ -613,7 +613,7 @@ ${[eyeL, eyeR].map((e) => `<ellipse cx="${r1(e.x)}" cy="${r1(e.y)}" rx="${r1(k.e
   const s1 = `${figure(tile(live({ tile: true, size: 256, id: "mark-tile", label: "The Dezzi app icon", coatRef: HERO_COAT }), 256), "App icon, 256px")}
 ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", label: "The avatar without the tile" })}</span>`, "The bare avatar, 160px")}`
   const r1rows = [
-    { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. The face is on the middle of the tile. macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
+    { label: "App icon", html: `The app icon is the point form of the avatar at the hero level on a dark tile: ${code("avatarSvg({ tile: true })")}. The animal and its floor shadow sit optically balanced in the squircle (${code("POINT.tileSeat")}). macOS rounds the corners. On this page the corner radius is 22.37% of the side.` },
     { label: "Bare avatar", text: "The tab icon uses the avatar without the tile. The coat is drawn for the size, and the colors follow the accent color." },
   ]
 

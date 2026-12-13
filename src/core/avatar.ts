@@ -368,6 +368,14 @@ interface FormSpec {
    * bounding box, which is right for a shape as full as its box.
    */
   middle?: Vec
+  /**
+   * Translation in 1024-tile units for the framed app-icon tile (`tile: true`),
+   * overriding `512 - at.middle`. The hero coat and floor shadow add visual
+   * weight below and right of the bare SDF silhouette inside the squircle wall,
+   * so the tile can pull back from the bare optical middle without moving the
+   * monochrome glyph or bare views.
+   */
+  tileSeat?: Vec
   seed: number
   /**
    * The part of the tile the coat is grown over. Roots sit on a grid that
@@ -508,6 +516,15 @@ const POINT: FormSpec = (() => {
     // smallest circle around it, within 1% of the body's height of each
     // (`test/avatar-cases.mjs` measures both).
     middle: V(0, 44),
+    // Inside the 1024 app-icon squircle, the hero coat hangs lower below the
+    // bottom foot than above the tip and carries a floor shadow, and the
+    // squircle walls sit close to the fur. Seating the bare SDF `middle` on
+    // (512, 512) pushed the icon +61 right and +20 down (2.1:1 left/right
+    // margin and a low shadow; Phil, 2026-12-12). Pulling the tile seat to
+    // (+28, 0) keeps rightward triangle compensation (+38 right of the painted
+    // bounding box, -23 left of painted mass, ~1.47:1 margins) while lifting
+    // the creature and floor shadow back to optical vertical middle.
+    tileSeat: V(28, 0),
     seed: 11,
     box: { x0: 120, y0: 100, x1: 920, y1: 920 },
     // Hair grows from a whorl below the eyes on the axis, so it runs up into
@@ -1926,7 +1943,7 @@ interface AvatarOptions {
   emotion?: AvatarEmotion
   /** The accessible name. Without one the drawing is hidden from assistive technology. */
   label?: string
-  /** Draw the app icon: the whole 1024 tile with its dark ground and a floor shadow, the animal's optical middle on the tile's. */
+  /** Draw the app icon: the whole 1024 tile with its dark ground and a floor shadow, optically balanced inside the squircle (`tileSeat`, else `middle`). */
   tile?: boolean
   /**
    * Paint with these literal tones and write each rig value as an attribute,
@@ -2360,10 +2377,12 @@ export function avatarSvg(options: AvatarOptions = {}): string {
       `<feMerge><feMergeNode in="l"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`
     : ""
 
-  // The tile seats the animal by its optical middle, not by its box, and the
-  // floor shadow moves with it: the pair is one drawing.
+  // The tile seats the animal and its floor shadow as one drawing, using
+  // `tileSeat` when the framed hero coat needs a gentler optical nudge than
+  // the bare SDF `middle`.
   const tile = options.tile ? tileGround(id, tones) : null
-  const seat = tile ? `<g transform="translate(${n1(512 - at.middle.x)} ${n1(512 - at.middle.y)})">${tile.shadow}` : ""
+  const seatAt = spec.tileSeat ?? V(512 - at.middle.x, 512 - at.middle.y)
+  const seat = tile ? `<g transform="translate(${n1(seatAt.x)} ${n1(seatAt.y)})">${tile.shadow}` : ""
   const name = options.label ? ` role="img" aria-label="${escapeAttribute(options.label)}"` : ` aria-hidden="true"`
   const className = ["de-avatar", options.className].filter(Boolean).join(" ")
   return (

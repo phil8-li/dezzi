@@ -196,11 +196,17 @@ check("every box centers the same point: a live drawing's view, the app icon's t
     x: face[0] + (local.x * Math.cos(turn) - local.y * Math.sin(turn)) * face[3],
     y: face[1] + (local.x * Math.sin(turn) + local.y * Math.cos(turn)) * face[3],
   }
-  // The tile moves the animal and its floor shadow as one, so the face is on the tile's middle.
+  // The tile moves the animal and its floor shadow as one, optically balanced
+  // inside the squircle between the bounding box and the bare SDF eye-line
+  // middle (Phil, 2026-12-12): keeps rightward wedge compensation without
+  // pushing the furry silhouette and floor shadow into the right or bottom edge.
   const seat = /<g transform="translate\(([-\d.]+) ([-\d.]+)\)"><ellipse cx="512" cy="884"/.exec(tile)
   assert.ok(seat, "the tile does not seat the animal with its shadow")
-  assert.ok(Math.hypot(middle.x + Number(seat[1]) - 512, middle.y + Number(seat[2]) - 512) < 1, `the face is at ${(middle.x + Number(seat[1])).toFixed(1)}, ${(middle.y + Number(seat[2])).toFixed(1)} on the tile, not 512, 512`)
-  assert.ok(Number(seat[1]) > 40 && Number(seat[2]) > 0, "the animal did not move right and down from its box's place")
+  const [sx, sy] = [Number(seat[1]), Number(seat[2])]
+  assert.equal(sx, 28, `the tile's horizontal optical seat is ${sx}, expected 28`)
+  assert.equal(sy, 0, `the tile's vertical optical seat is ${sy}, expected 0`)
+  assert.ok(sx > 0 && sx < 512 - middle.x - 20, "the tile seat does not pull back between bounding box and eye-line middle")
+  assert.ok(sy < 512 - middle.y - 10, "the tile seat still pushes the silhouette and shadow too far down")
   // A live drawing's view has the same point in its middle, at any size.
   const view = avatarView("point")
   assert.ok(Math.hypot(view.x + view.size / 2 - middle.x, view.y + view.size / 2 - middle.y) < 1, "the view's middle is not the face")
