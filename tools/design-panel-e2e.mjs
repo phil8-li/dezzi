@@ -417,7 +417,7 @@ async function main() {
     fs.writeFileSync(path.join(SHOTS, "brief.md"), brief)
     for (const needle of [
       "**Change:** Change the corner radius to 20px (was 12px)",
-      "- Set `border-radius: 20px` on this element. It is `12px` now.",
+      "- Set `border-radius: 20px` (was `12px`).",
       "- Tailwind: replace `rounded-xl` with `rounded-[20px]`.",
       "**Change:** Change the text to “Team plan” (was “Pro plan”)",
       "- Replace the text “Pro plan” with “Team plan”.",

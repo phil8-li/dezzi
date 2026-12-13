@@ -450,7 +450,7 @@ await check("SW-14 Copy writes the brief for the rows on screen, and writes it s
   // makes reading either of them worthless.
   assert.equal(copied, buildAnnotationBrief())
   assert.match(copied, /transform/, "the row is on screen and the brief does not mention it")
-  assert.match(copied, /None of them is in the source yet/, "an edit is the work, and must read as it")
+  assert.match(copied, /browser previews not yet in source/, "an edit is the work, and must read as it")
 })
 
 await check("SW-15 a row whose run stopped says Stopped, and its cross takes it off the list without writing the old value back", async () => {
