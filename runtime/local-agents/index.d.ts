@@ -371,7 +371,8 @@ export declare function readServerWorkspaceEntries(target: ServerTarget, options
 export declare function readServerGroups(target: ServerTarget, directory: string, options?: { env?: Env; timeoutMs?: number }): Promise<Array<{ id: string; name: string }> | null>
 export declare function discoverServerProjects(target: ServerTarget, options?: { env?: Env; home?: string; allowTemp?: boolean; withGroups?: boolean; limit?: number }): Promise<ServerProject[]>
 export declare function serverSessionUrl(baseUrl: string, sessionId: string, directory: string): string | null
-export declare function probeServerSession(baseUrl: string, sessionId: string, cwd: string, options?: { env?: Env; timeoutMs?: number }): Promise<string | null>
+export declare function probeServerSession(target: string | (ServerTarget & { webUrl?: string | null }), sessionId: string, cwd: string, options?: { env?: Env; timeoutMs?: number; webUrl?: string | null }): Promise<string | null>
+export declare function assignHttpSessionGroup(target: ServerTarget, sessionId: string, directory: string | null | undefined, groupId: string, options?: { env?: Env; headers?: Record<string, string> | null; timeoutMs?: number }): Promise<boolean>
 export declare function createHttpAgentClient(options: HttpClientOptions): HttpAgentClient
 
 // ── connections.mjs ────────────────────────────────────────────────────────
@@ -511,6 +512,7 @@ export interface AgentRunsOptions {
   maxWarm?: number
   probeTimeoutMs?: number
   resolveSessionUrl?: ((info: { agentId: string; sessionId: string; cwd: string; agentPid: number | null }) => Promise<string | null> | string | null) | null
+  assignSessionGroup?: ((info: { agentId: string; sessionId: string; cwd: string; groupId: string; agentPid: number | null }) => Promise<boolean> | boolean | void) | null
   onConfigOptions?: ((agentId: string, configOptions: ConfigOption[]) => void) | null
   checkpoint?: Partial<CheckpointAdapter> | null
   httpFallback?: HttpFallback | false | null

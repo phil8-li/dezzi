@@ -1860,6 +1860,48 @@ await check("workspaceRoot runs the session in the chosen project, isolates warm
   }
 })
 
+await check("failureSentence strips trailing periods in rpc-error and never emits double periods", () => {
+  const agent = { name: "Fake Agent", command: "fake" }
+  assert.equal(failureSentence({ reason: "rpc-error", message: "Already ended." }, agent), "Fake Agent reported an error: Already ended.")
+  assert.equal(failureSentence({ reason: "rpc-error", message: "Already ended.." }, agent), "Fake Agent reported an error: Already ended.")
+  assert.equal(failureSentence({ reason: "rpc-error", message: "No period" }, agent), "Fake Agent reported an error: No period.")
+  assert.equal(failureSentence({ reason: "rpc-error", message: "..." }, agent), "Fake Agent reported an error: no details.")
+  assert.equal(failureSentence({ reason: "rpc-error", message: "" }, agent), "Fake Agent reported an error: no details.")
+})
+
+await check("ACP run with groupId invokes assignSessionGroup once per new session and tolerates rejection", async () => {
+  const root = repo()
+  const calls = []
+  const runs = registry({
+    assignSessionGroup: async (info) => {
+      calls.push(info)
+      if (info.groupId === "grp_reject") throw new Error("boom")
+      return true
+    },
+  })
+  try {
+    const first = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "one", groupId: "grp_alpha" }))
+    assert.equal(first.state, "done")
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], { agentId: "fake", sessionId: first.sessionId, cwd: root, groupId: "grp_alpha", agentPid: first.agentPid })
+
+    // Continuing in the same session + groupId does not re-open a session or re-call assignSessionGroup.
+    const same = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "two", groupId: "grp_alpha", continueSession: true }))
+    assert.equal(same.state, "done")
+    assert.equal(same.sessionId, first.sessionId)
+    assert.equal(calls.length, 1)
+
+    // Switching groupId opens a new session and invokes assignSessionGroup again; a throw does not fail the run.
+    const switched = await settled(runs, runs.start({ projectRoot: root, agentId: "fake", prompt: "three", groupId: "grp_reject", continueSession: true }))
+    assert.equal(switched.state, "done")
+    assert.notEqual(switched.sessionId, first.sessionId)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].groupId, "grp_reject")
+  } finally {
+    await runs.close()
+  }
+})
+
 if (previousTmpdir === undefined) delete process.env.TMPDIR
 else process.env.TMPDIR = previousTmpdir
 
