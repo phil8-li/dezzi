@@ -105,17 +105,10 @@ interface Size {
  * With them uncoupled, "remember the position" means the obvious thing and each
  * surface answers it for itself: the drag holds the box it last resolved, which
  * outlives every collapse and expand of the session because the element and its
- * gesture both do. `fallback` is only the seed for a surface that has a
- * position from somewhere else before it has one of its own — the disc's saved
- * corner, and nothing else uses it.
- *
- * A dragged bar is deliberately NOT written to storage. It survives every
- * collapse, which is what was asked for; it does not survive a reload, because
- * a 600px pill that reappears in the middle of a freshly loaded page reads as a
- * layout that has broken rather than as a preference being honoured, and there
- * is nothing on screen at that moment to explain it. The disc does persist: it
- * is 40px, it rests in a corner by design, and that memory is Agentation's
- * contract with the user.
+ * gesture both do. `fallback` seeds a surface from a position stored before
+ * this page load: the disc's corner in `localStorage` across sessions, and the
+ * bar's dragged spot in `sessionStorage` per prototype for the active app
+ * session (Phil, 2026-12-13). The two stay completely separate.
  */
 
 interface Bounds {
@@ -238,6 +231,8 @@ interface DragOptions {
   grabbable?(event: PointerEvent): boolean
   /** The gesture's final box, for a surface that records where it landed. */
   landed?(box: Point): void
+  /** Called when an already-placed surface is re-clamped to a new box (e.g. a panel opened over it). */
+  settled?(box: Point): void
 }
 
 interface Drag {
@@ -398,6 +393,13 @@ export function installDrag(options: DragOptions): Drag {
     try {
       const wanted = position.kind === "placed" ? position.box : (options.fallback?.() ?? null)
       if (wanted) {
+        const size = options.size()
+        // Wait for layout when a surface with an anchor has no box yet (e.g.
+        // while the arriving shell is still `display: none`) or a zero viewport,
+        // so a restored position is never painted half-width off or crushed.
+        if (options.anchor && (size.width <= 0 || size.height <= 0 || window.innerWidth <= 0 || window.innerHeight <= 0)) {
+          return
+        }
         /*
          * The clamp is WRITTEN BACK, and that is the "does not move back out"
          * rule in one line: a bar shoved aside by a panel keeps the shoved
@@ -405,7 +407,10 @@ export function installDrag(options: DragOptions): Drag {
          * wider bounds and leaves it at 602 rather than springing to the 862
          * the drag originally chose.
          */
-        setPosition({ kind: "placed", box: settle(wanted, bounds()) }, true)
+        const box = settle(wanted, boundsFor(size, options.inset, options.sides))
+        const moved = position.kind === "placed" && (box.x !== position.box.x || box.y !== position.box.y)
+        setPosition({ kind: "placed", box }, true)
+        if (moved) options.settled?.(box)
         return
       }
       /*

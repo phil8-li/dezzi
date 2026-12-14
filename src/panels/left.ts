@@ -253,6 +253,10 @@ export function installLeftPanel(context: EditorContext): void {
   /** The tab the store names, or Layers when it names none of these. */
   const chosen = (state = context.getState()): TabDefinition =>
     tabs.find((definition) => definition.id === state.leftTab) ?? tabs[0]
+  const initialTab = chosen()
+  if (context.getState().leftTab !== initialTab.id) {
+    context.setState({ leftTab: initialTab.id })
+  }
   const buttons = new Map<string, HTMLElement>()
 
   for (const definition of tabs) {
@@ -418,9 +422,9 @@ export function installLeftPanel(context: EditorContext): void {
     )
   })
 
-  // Only the tab on screen is built at boot; the other is built by `show` the
-  // moment it is chosen, before that frame paints — the inspector's rule.
-  // Building Design options here read the host's whole control inventory on
-  // every page load, for a pane most sessions never open.
-  chosen().update()
+  // Only the tab on screen is built at boot; a hidden tab or closed panel waits
+  // until it is shown — the inspector's rule. Building Design options while the
+  // left panel is closed would read the host's control inventory needlessly.
+  if (offScreen()) owedOnShow = true
+  else chosen().update()
 }

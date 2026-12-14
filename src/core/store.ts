@@ -33,6 +33,7 @@
  */
 
 import { DELETED_ATTRIBUTE } from "./dom"
+import { readChromeSession, writeChromeSession } from "./prefs"
 import type { ElementOptionSet, LayerElement, Selection, SpacingPeek, ToolId } from "./types"
 
 export interface EditorState {
@@ -215,6 +216,8 @@ export interface EditorState {
 
 type Listener = (state: EditorState, previous: EditorState) => void
 
+const restoredChrome = readChromeSession()
+
 const state: EditorState = {
   tool: "move",
   interactive: false,
@@ -223,20 +226,19 @@ const state: EditorState = {
   scope: null,
   hovered: null,
   locked: new Set<Element>(),
-  // The editor opens with the inspector alone. The left panel is one press
-  // away (its toolbar button, or the key), and until it is asked for the
-  // canvas keeps its room: an agent's side panel is a narrow place to edit in,
-  // and the app is what a session opens to look at. Source: Phil, 2026-11-24.
-  layersOpen: false,
-  inspectorOpen: true,
-  // Design, the same tab `installInspector` has always landed on. Named here
-  // rather than left empty so the panel has an answer before it first paints.
-  inspectorTab: "design",
-  // Layers, which is the tab `installLeftPanel` has always landed on — the tree
-  // answers "what is on this page", and that is the question a session opens
-  // with. Named here for the same reason `inspectorTab` is: the panel has an
-  // answer before it first paints.
-  leftTab: "layers",
+  // A fresh app session opens with the inspector alone (Phil, 2026-11-24).
+  // Within an app session, refreshes for the same prototype restore which side
+  // panels were open and which tabs were selected (Phil, 2026-12-13).
+  layersOpen: restoredChrome.layersOpen ?? false,
+  inspectorOpen: restoredChrome.inspectorOpen ?? true,
+  // Design, the same tab `installInspector` has always landed on in a fresh
+  // session. Named here rather than left empty so the panel has an answer
+  // before it first paints.
+  inspectorTab: restoredChrome.inspectorTab ?? "design",
+  // Layers, the tab `installLeftPanel` lands on in a fresh session — the tree
+  // answers "what is on this page". Named here for the same reason
+  // `inspectorTab` is: the panel has an answer before it first paints.
+  leftTab: restoredChrome.leftTab ?? "layers",
   // Everything, because on a cold load there is no selection to scope to and a
   // pane that opened on "this element" would open empty.
   controlsScope: "all",
@@ -320,6 +322,20 @@ function apply(patch: Partial<EditorState>): EditorState | null {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(state as any)[key] = value
     changed = true
+  }
+  if (
+    changed &&
+    (state.layersOpen !== previous.layersOpen ||
+      state.inspectorOpen !== previous.inspectorOpen ||
+      state.leftTab !== previous.leftTab ||
+      state.inspectorTab !== previous.inspectorTab)
+  ) {
+    writeChromeSession({
+      layersOpen: state.layersOpen,
+      inspectorOpen: state.inspectorOpen,
+      leftTab: state.leftTab,
+      inspectorTab: state.inspectorTab,
+    })
   }
   return changed ? previous : null
 }

@@ -107,11 +107,11 @@ import { prefersReducedMotion } from "../core/motion"
 import { swapMark, type SwapMark } from "../core/swap-mark"
 import { chordLabel, SHORTCUTS } from "../core/keymap"
 import { registerCommand, runCommand } from "../core/commands"
-import { readPref, writePref } from "../core/prefs"
+import { readChromeSession, readPref, writeChromeSession, writePref } from "../core/prefs"
 import { tipAttrs } from "../core/tooltip"
 import { tokens, type ThemeName } from "../core/tokens"
 import type { EditorContext } from "../core/context"
-import { DRAG_SLACK, installDrag } from "./drag"
+import { DRAG_SLACK, installDrag, type Point } from "./drag"
 import { hostTheme, inAgentPanel, onHostBridgeChange } from "./agent-host"
 import { deskTheme, deskThemeExplicit, isInDesk, onDeskThemeChange, tellDeskTheme } from "./desk"
 import { onInsetsChange } from "./insets"
@@ -275,14 +275,10 @@ const THEMES = {
 } as const satisfies Record<ThemeName, { label: string; glyph: IconName }>
 
 /**
- * Where the choice is kept, and it IS kept — unlike the bar's drag position.
- *
- * `shell/drag.ts` argues the bar's position out of storage on the grounds that a
- * 600px pill reappearing mid-page reads as a broken layout rather than as a
- * preference. A theme is the opposite case: it is a preference in the plainest
- * sense, there is nothing surprising about the editor looking the way you left
- * it, and a designer who picked light and found dark again tomorrow would have
- * to re-pick it every single morning.
+ * Where the theme choice is kept: `localStorage`, across sessions, because a
+ * designer who picked light should not have to re-pick it every morning. (The
+ * bar's drag position lives separately in `sessionStorage` per prototype for
+ * the active app session.)
  */
 const THEME_KEY = "dezzi:theme"
 
@@ -1044,7 +1040,9 @@ export function installToolbar(context: EditorContext): () => void {
   if (typeof ResizeObserver === "function") {
     sizeObserver = new ResizeObserver(([entry]) => {
       const box = entry.borderBoxSize?.[0]
-      size = box ? { width: box.inlineSize, height: box.blockSize } : null
+      size = box && box.inlineSize > 0 && box.blockSize > 0
+        ? { width: box.inlineSize, height: box.blockSize }
+        : null
     })
     sizeObserver.observe(slots.toolbar)
     cleanups.push(() => sizeObserver?.disconnect())
@@ -1061,6 +1059,12 @@ export function installToolbar(context: EditorContext): () => void {
     }
   }
 
+  let savedPosition: Point | null = readChromeSession().toolbarPosition ?? null
+  const rememberPosition = (box: Point): void => {
+    savedPosition = box
+    writeChromeSession({ toolbarPosition: box })
+  }
+
   const drag = installDrag({
     element: slots.toolbar,
     dragging: "de-toolbar--dragging",
@@ -1068,6 +1072,7 @@ export function installToolbar(context: EditorContext): () => void {
     inset: TOOLBAR_INSET,
     sides: ["--de-bar-left", "--de-bar-right"],
     size: measure,
+    fallback: () => savedPosition,
     grabbable: (event) =>
       !(event.target instanceof Element) || event.target.closest(CONTROLS) === null,
     paint(box) {
@@ -1113,6 +1118,8 @@ export function installToolbar(context: EditorContext): () => void {
         y: window.innerHeight - height - TOOLBAR_INSET,
       }
     },
+    landed: rememberPosition,
+    settled: rememberPosition,
   })
 
   /*
