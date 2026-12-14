@@ -356,9 +356,12 @@ export function installInspector(editor: EditorContext): void {
    */
   const activeTab = (): TabDefinition =>
     tabs.find((definition) => definition.id === editor.getState().inspectorTab) ?? tabs[0]
-  // A panel mounts on its first tab, as it always has; the store is told so
-  // before anything reads it, so the record and the strip start in step.
-  if (editor.getState().inspectorTab !== tabs[0].id) editor.setState({ inspectorTab: tabs[0].id })
+  // Keep any valid restored tab; only normalize an unknown tab id to Design so
+  // the record and the strip start in step.
+  const initialTab = activeTab()
+  if (editor.getState().inspectorTab !== initialTab.id) {
+    editor.setState({ inspectorTab: initialTab.id })
+  }
   const buttons = new Map<string, HTMLElement>()
   const panels = new Map<string, HTMLElement>()
   /** Asks for a tab. The panes change when the store does, in `show`. */
@@ -809,7 +812,9 @@ export function installInspector(editor: EditorContext): void {
    */
   for (const definition of tabs) {
     if (definition.id !== activeTab().id) definition.tab.boot?.()
-    else if (offScreen()) stale = true
-    else definition.tab.update()
+    else if (offScreen()) {
+      stale = true
+      definition.tab.boot?.()
+    } else definition.tab.update()
   }
 }
