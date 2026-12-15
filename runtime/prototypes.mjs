@@ -444,6 +444,52 @@ export function restorePrototype(key, { at = Date.now() } = {}) {
   }, { must: true })
 }
 
+/**
+ * Updates an unarchived prototype's port when its project folder moves to
+ * `appPort`, preserving its history (`firstSeenAt`), `devScript`, and saved
+ * `commands` while removing the stale `oldKey` entry. Returns the updated
+ * record, or null when `oldKey` is missing/archived or `appPort` is invalid.
+ */
+export function movePrototypePort(
+  oldKey,
+  { appPort, appUrl = null, packageName = null, devScript = null, usedAt = null, must = false } = {}
+) {
+  if (!text(oldKey) || !validPort(appPort)) return null
+  const before = findPrototype(oldKey)
+  if (!before || before.archivedAt !== null) return null
+  const nextKey = prototypeKey(before.projectRoot, appPort)
+  if (nextKey === oldKey) return before
+  return update((records) => {
+    const old = records.get(oldKey)
+    if (!old || old.archivedAt !== null) return null
+    const targetKey = prototypeKey(old.projectRoot, appPort)
+    if (targetKey === oldKey) return old
+    const existing = records.get(targetKey)
+    if (existing && existing.archivedAt !== null) return null
+    const oldCmds = normalizeCommands(old.commands)
+    const existingCmds = normalizeCommands(existing?.commands)
+    const mergedCmds = {}
+    for (const field of COMMAND_KEYS) mergedCmds[field] = existingCmds[field] ?? oldCmds[field] ?? null
+    const stamp = finite(usedAt) ?? 0
+    const moved = {
+      key: targetKey,
+      projectRoot: old.projectRoot,
+      appPort,
+      appUrl: originOf(appUrl) ?? existing?.appUrl ?? `http://127.0.0.1:${appPort}`,
+      packageName: text(packageName) ?? existing?.packageName ?? old.packageName,
+      devScript: text(devScript) ?? existing?.devScript ?? old.devScript,
+      commands: mergedCmds,
+      firstSeenAt: existing ? Math.min(old.firstSeenAt, existing.firstSeenAt) : old.firstSeenAt,
+      lastUsedAt: Math.max(old.lastUsedAt, existing?.lastUsedAt ?? 0, stamp),
+      archivedAt: null,
+    }
+    records.delete(oldKey)
+    records.delete(targetKey)
+    records.set(targetKey, moved)
+    return moved
+  }, { must })
+}
+
 /** Whether a prototype is archived. False for one never remembered. */
 export function isArchived(key) {
   return findPrototype(key)?.archivedAt != null

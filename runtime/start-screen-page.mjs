@@ -310,7 +310,13 @@ function portOf(value) {
 
 const matchedApp = () => {
   const port = portOf(el.url.value.trim())
-  return port === null ? null : allApps.find((app) => app.port === port) ?? null
+  if (port === null) return null
+  if (chosenKey !== null) {
+    const chosen = allApps.find((app) => app.key === chosenKey && app.port === port)
+    if (chosen) return chosen
+    if (recent.some((app) => app.key === chosenKey && app.port === port)) return null
+  }
+  return allApps.find((app) => app.port === port) ?? null
 }
 
 function normalizeOrigin(url) {
@@ -341,9 +347,10 @@ function isOpenElsewhere(app) {
 }
 
 const visibleApps = () => allApps.filter((app) => !isOpenElsewhere(app))
+const visibleRecent = () => recent.filter((app) => !isOpenElsewhere(app))
 
 function idleAppsNote() {
-  if (visibleApps().length > 0 || recent.length > 0) return ""
+  if (visibleApps().length > 0 || visibleRecent().length > 0) return ""
   if (!scannedApps) return "Could not check what is running."
   if (allApps.length > 0) return IN_DESK ? "All running apps are open in tabs." : "All running apps are already open."
   return "No dev server is running."
@@ -611,9 +618,10 @@ function adoptProject(token, project) {
  */
 function drawApps() {
   const live = visibleApps()
+  const stopped = visibleRecent()
   renderedRows = [
     ...live.map((app) => ({ app, kind: "running" })),
-    ...recent.map((app) => ({ app, kind: "recent" })),
+    ...stopped.map((app) => ({ app, kind: "recent" })),
   ]
   el.apps.replaceChildren(...renderedRows.map(({ app, kind }) => appRow(app, kind)))
   el.form.classList.toggle("has-apps", renderedRows.length > 0)
@@ -1654,6 +1662,19 @@ async function refreshLists(busy = () => false) {
   allApps = data.apps || []
   recent = data.recent || []
   drawApps()
+  let movedFocusKey = null
+  if (chosenKey !== null && rootFor !== null && !hasExplicitPath(el.url.value.trim()) && !renderedRows.some((row) => row.app.key === chosenKey)) {
+    const cut = chosenKey.lastIndexOf("|")
+    const chosenRoot = cut > 0 ? chosenKey.slice(0, cut) : ""
+    const moved = chosenRoot ? renderedRows.find((row) => row.app.projectRoot === chosenRoot) : null
+    if (moved) {
+      if (keepKey === chosenKey) movedFocusKey = moved.app.key
+      chosenKey = moved.app.key
+      el.url.value = moved.app.url
+      rootFor = portOf(moved.app.url)
+      if (moved.kind === "running") upFor = moved.app.port
+    }
+  }
   if (renderedRows.length) {
     if (
       el.appsNote.textContent === "No dev server is running." ||
@@ -1667,7 +1688,8 @@ async function refreshLists(busy = () => false) {
   }
   render()
   if (keepKey !== null) {
-    const again = listedRows().find((row) => row.item.dataset.key === keepKey)
+    const targetKey = movedFocusKey ?? keepKey
+    const again = listedRows().find((row) => row.item.dataset.key === targetKey)
     if (again) again.item.querySelector(keepMore ? ".app-more" : ".app").focus()
   }
   return true
@@ -2462,7 +2484,8 @@ async function submit() {
   }
   // An app whose editor already runs gets that editor back, not a second one,
   // and the wait below is then only as long as one status read.
-  const name = (app && appLabel(app)) || folderOf({ projectRoot: root.path }) || "your app"
+  const picked = app ?? (chosenKey !== null ? recent.find((entry) => entry.key === chosenKey) : null)
+  const name = (picked && appLabel(picked)) || folderOf({ projectRoot: root.path }) || "your app"
   waitForEditor(data && data.id, name, Boolean(data && data.existing), script, navigate)
 }
 

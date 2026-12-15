@@ -354,6 +354,55 @@ async function cwdsOf(pids) {
 const STATIC_SERVER_TOKEN = /(?:^|[\s/])(http-server|live-server|miniserve|browser-sync|sirv|serve|httpd)(?:\/[^\s]+|\.[a-z]+)?(?=\s|$)/
 const NON_DIR_VALUE_FLAGS = new Set(["-p", "-l", "-a", "-b", "-c", "-o", "--port", "--listen", "--host", "--bind", "--config"])
 
+/*
+ * Desktop/Mac app wrapper shells (such as `desktop/mac/desk-server.mjs`,
+ * `desktop/mac/electron-shell.mjs`, or an Electron app binary) run from a
+ * repository whose package.json names React and proxy a real dev server behind
+ * a macOS Window Controls Overlay shell. They are native app wrappers, never
+ * web prototypes to open inside Dezzi.
+ */
+const DESKTOP_WRAPPER_SCRIPT =
+  /(?:^|[\s"'=/\\])(?:desktop[/\\](?:mac|macos|electron)[/\\][^/\s"']+\.(?:m?js|cjs|ts)|desk-server\.(?:m?js|cjs|js|ts))(?=[\s"']|$)/i
+const ELECTRON_APP_BINARY = /(?:^|[\s"'=/\\])Electron\.app[/\\]Contents[/\\]MacOS[/\\]/
+const DESKTOP_WRAPPER_PAGE = /\/__(?:acc|dezzi)_desk\/|data-(?:acc|dezzi)-mac-desk\b|id=["'](?:acc|dezzi)-desk-theme-color["']/i
+const DEFAULT_DESK_PORT_PATTERN = /\bDEFAULT_DESK_PORT\s*=\s*(\d{1,5})\b/
+
+/** Whether a process command line is a desktop/Mac app wrapper server rather than a web app dev server. */
+export function isDesktopAppWrapperCommand(args) {
+  if (typeof args !== "string" || args.trim() === "") return false
+  return DESKTOP_WRAPPER_SCRIPT.test(args) || ELECTRON_APP_BINARY.test(args)
+}
+
+/** Whether served HTML carries the markers of a macOS desk wrapper shell. */
+export function isDesktopAppWrapperPage(html) {
+  return typeof html === "string" && html.length > 0 && DESKTOP_WRAPPER_PAGE.test(html)
+}
+
+/** The configured Mac desk wrapper port declared under `<projectRoot>/desktop/mac/`, or null. */
+export function configuredDesktopWrapperPort(projectRoot) {
+  if (typeof projectRoot !== "string" || !projectRoot) return null
+  const dir = path.join(path.resolve(projectRoot), "desktop", "mac")
+  if (!isDirectory(dir)) return null
+  for (const name of ["launch-agent.mjs", "desk-server.mjs"]) {
+    try {
+      const source = fs.readFileSync(path.join(dir, name), "utf8")
+      const match = DEFAULT_DESK_PORT_PATTERN.exec(source)
+      const port = match ? Number(match[1]) : NaN
+      if (Number.isInteger(port) && port > 0 && port < 65536) return port
+    } catch {
+      /* file absent or unreadable */
+    }
+  }
+  return null
+}
+
+/** Whether `(projectRoot, port)` is that project's own Mac desktop app wrapper port. */
+export function isDesktopAppWrapperProjectPort(projectRoot, port) {
+  if (!Number.isInteger(port) || port <= 0) return false
+  const configured = configuredDesktopWrapperPort(projectRoot)
+  return configured !== null && configured === port
+}
+
 /** Resolves the longest existing directory prefix of `tail`, handling unquoted spaces from `ps`. */
 function resolveDirectoryPrefix(tail, cwd = null) {
   if (typeof tail !== "string") return null
@@ -495,13 +544,14 @@ function commandsOf(pids) {
 }
 
 /**
- * Project roots for `pids`, pid -> root (or null). Runs `lsof -d cwd` and `ps`
- * together: an explicit static-server directory flag (`--directory`, `-d`) wins
- * over `cwd`, then a project `cwd`, then `/node_modules/` in the command line,
- * and finally a `cwd` holding prototype subfolders with HTML pages.
+ * Project roots and command lines for `pids`: `{ roots, commands }`. Runs
+ * `lsof -d cwd` and `ps` together: an explicit static-server directory flag
+ * (`--directory`, `-d`) wins over `cwd`, then a project `cwd`, then
+ * `/node_modules/` in the command line, and finally a `cwd` holding prototype
+ * subfolders with HTML pages.
  */
-async function rootsOfPids(pids) {
-  if (pids.length === 0) return new Map()
+async function inspectPids(pids) {
+  if (pids.length === 0) return { roots: new Map(), commands: new Map() }
   const [cwds, commands] = await Promise.all([cwdsOf(pids), commandsOf(pids)])
   const roots = new Map()
   for (const pid of pids) {
@@ -525,7 +575,11 @@ async function rootsOfPids(pids) {
     const nested = cwd ? projectRootOfCwd(cwd, { allowNestedHtml: true }) : null
     roots.set(pid, nested ?? fromCwd)
   }
-  return roots
+  return { roots, commands }
+}
+
+async function rootsOfPids(pids) {
+  return (await inspectPids(pids)).roots
 }
 
 /**
@@ -542,7 +596,8 @@ async function lookAhead(ports, skip = null, netstat = runNetstat) {
   const table = (await listenerTable(netstat)) ?? (skip ? await listenerTableFromLsof() : null)
   const extra = skip && table ? unlistedPorts(table, ports, skip) : []
   const asked = [...new Set([...ports, ...extra].flatMap((port) => table?.get(port) ?? []))]
-  return { table, asked: new Set(asked), roots: await rootsOfPids(asked), extra }
+  const { roots, commands } = await inspectPids(asked)
+  return { table, asked: new Set(asked), roots, commands, extra }
 }
 
 /**
@@ -571,6 +626,12 @@ function isOwnPort(table, port, skip) {
   return skip.ports.has(port) || (table?.get(port) ?? []).some((pid) => skip.pids.has(pid))
 }
 
+/** Whether any listener on `port` is a desktop/Mac app wrapper server. */
+function isDesktopWrapperPort(table, commands, port) {
+  const pids = table?.get(port) ?? []
+  return pids.length > 0 && pids.some((pid) => isDesktopAppWrapperCommand(commands?.get(pid)))
+}
+
 /**
  * The project the process on an unlisted port runs from, `{ root,
  * hostFramework }`, when the editor can open it; else null. This is the filter
@@ -581,10 +642,12 @@ function isOwnPort(table, port, skip) {
  * what the port serves (see `scanLocalApps`), since any process can be started
  * in one.
  */
-function editableProjectOn(port, { table, roots }) {
+function editableProjectOn(port, { table, roots, commands }) {
+  if (isDesktopWrapperPort(table, commands, port)) return null
   for (const pid of table?.get(port) ?? []) {
     const root = roots.get(pid)
     if (!root || path.resolve(root) === OWN_ROOT) continue
+    if (isDesktopAppWrapperProjectPort(root, port)) continue
     const { hostFramework } = describeProject(root)
     if (hostFramework) return { root, hostFramework }
   }
@@ -1066,6 +1129,12 @@ export async function scanLocalApps({
    * `recallPages`.
    */
   remembered = [],
+  /**
+   * Optional Set filled with any port found to be a desktop/Mac app wrapper
+   * server during this scan, so callers can keep wrapper records out of recent
+   * lists without an extra subprocess fork.
+   */
+  wrapperPorts = null,
 } = {}) {
   // Which processes listen on these ports, and where each was started, looked
   // up beside the probes rather than after them. See `lookAhead`.
@@ -1123,11 +1192,24 @@ export async function scanLocalApps({
     known.then(probeUnlisted),
     recallPages(remembered, { hosts, timeoutMs }),
   ])
-  const { table } = await known
-  const probed = [...listed, ...unlisted].filter((hit) => hit === null || !isOwnPort(table, hit.port, skip))
+  const { table, commands } = await known
+  const detectedWrappers = new Set()
+  if (table) {
+    for (const port of table.keys()) {
+      if (isDesktopWrapperPort(table, commands, port)) detectedWrappers.add(port)
+    }
+  }
+  const isWrapperHit = (hit) => {
+    if (detectedWrappers.has(hit.port) || isDesktopAppWrapperPage(hit.page) || (hit.said && isDesktopAppWrapperProjectPort(hit.said, hit.port))) {
+      detectedWrappers.add(hit.port)
+      return true
+    }
+    return false
+  }
+  const probed = [...listed, ...unlisted].filter((hit) => hit === null || (!isOwnPort(table, hit.port, skip) && !isWrapperHit(hit)))
   const found = probed.filter((hit) => hit !== null)
   const recalled = remembers.filter(
-    (row) => !found.some((hit) => hit.port === row.port) && !isOwnPort(table, row.port, skip)
+    (row) => !found.some((hit) => hit.port === row.port) && !isOwnPort(table, row.port, skip) && !detectedWrappers.has(row.port)
   )
 
   // Folders are resolved only for apps whose page named none, all of them from
@@ -1135,18 +1217,27 @@ export async function scanLocalApps({
   const hits = [...found, ...recalled].map(({ page, complete, ...hit }) => hit).sort((a, b) => a.port - b.port)
   const unnamed = hits.filter((hit) => hit.said === null).map((hit) => hit.port)
   const roots = unnamed.length ? await projectRootsForPorts(unnamed, known) : new Map()
-  return hits.map(({ said, ...hit }) => {
+  const apps = []
+  for (const { said, ...hit } of hits) {
     // What the page said first: those paths are the app's own build output,
     // so they name the project being served. A cwd is only where the command
     // was typed, which `npm --prefix` and a monorepo root both get wrong —
     // it is the fallback, for servers that write no path into their page.
     const projectRoot = said ?? roots.get(hit.port) ?? null
-    return {
+    if (projectRoot && isDesktopAppWrapperProjectPort(projectRoot, hit.port)) {
+      detectedWrappers.add(hit.port)
+      continue
+    }
+    apps.push({
       ...hit,
       projectRoot,
       packageName: projectRoot ? describeProject(projectRoot).packageName : null,
-    }
-  })
+    })
+  }
+  if (wrapperPorts && typeof wrapperPorts.add === "function") {
+    for (const port of detectedWrappers) wrapperPorts.add(port)
+  }
+  return apps
 }
 
 /**

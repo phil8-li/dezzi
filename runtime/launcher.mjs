@@ -37,6 +37,8 @@ import { chooserUrlFromEnv, isLoopbackHost, isLoopbackOrigin } from "./chooser-u
 import { probePort, urlHost } from "./dev-server.mjs"
 import { publishEditor, withdrawEditor } from "./editor-registry.mjs"
 import { onExit } from "./exit-hooks.mjs"
+import { isDesktopAppWrapperProjectPort } from "./local-apps.mjs"
+import { rememberPrototype } from "./prototypes.mjs"
 import { deskUrlFromHost, readDeskNames } from "./mac-desk.mjs"
 import { openBrowser } from "./open-browser.mjs"
 import { createOverlayResponder } from "./overlay-responder.mjs"
@@ -620,6 +622,16 @@ function publishEndpoint(config, runtime) {
   })
   if (!endpointPublished) {
     endpointPublished = true
+    // Remember prototypes opened from the CLI too, not only from the start screen.
+    if (config.projectRoot && runtime.appPort && !isDesktopAppWrapperProjectPort(config.projectRoot, runtime.appPort)) {
+      rememberPrototype({
+        projectRoot: config.projectRoot,
+        appPort: runtime.appPort,
+        appUrl: `http://${LOOPBACK}:${runtime.appPort}`,
+        packageName: runtime.packageName,
+        restore: true,
+      })
+    }
     const port = runtime.proxyPort
     onExit(() => {
       withdrawEditor(port)

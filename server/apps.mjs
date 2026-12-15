@@ -21,6 +21,7 @@ import { chooserUrlFromEnv } from "../runtime/chooser-url.mjs"
 import { listEditors } from "../runtime/editor-registry.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { lastPage, portOfUrl, rememberPage } from "../runtime/last-pages.mjs"
+import { isDesktopAppWrapperProjectPort } from "../runtime/local-apps.mjs"
 import { readDeskNames } from "../runtime/mac-desk.mjs"
 import { archiveFilter } from "../runtime/prototypes.mjs"
 import { isPlainObject } from "./library-common.mjs"
@@ -146,7 +147,7 @@ export function createAppSwitcher({
     const names = deskNames()
     const hidden = hiddenBy()
     return running
-      .filter((entry) => entry && entry.pid !== self && !hidden(entry))
+      .filter((entry) => entry && entry.pid !== self && !hidden(entry) && !isDesktopAppWrapperProjectPort(entry.projectRoot, entry.appPort))
       .map((entry) => editorRow(entry, names))
       .filter((row) => row.target)
   }

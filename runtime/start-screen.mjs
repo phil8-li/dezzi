@@ -32,22 +32,25 @@ import fs from "node:fs"
 import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 import { AGENT_DIRS, agentEnv } from "./local-agents/env.mjs"
 import { appName, givenAppName } from "./app-name.mjs"
 import { LOOPBACK_ADDRESSES, loopbackHostFor, probePort, stopOrphanDevServer } from "./dev-server.mjs"
+import { portsFile, rememberedApps as rememberedPortApps } from "./editor-ports.mjs"
 import { forgetOrphanDevServer, listEditors, listOrphanDevServers } from "./editor-registry.mjs"
 import { onExit } from "./exit-hooks.mjs"
-import { lastPage, rememberPage } from "./last-pages.mjs"
+import { lastPage, rememberPage, rememberedPages } from "./last-pages.mjs"
 import { isLocalRequest } from "./loopback.mjs"
 import {
   DEFAULT_SCAN_PORTS,
   describeProject,
+  isDesktopAppWrapperProjectPort,
   projectRootForPage,
   projectRootForPort,
   scanLocalApps,
 } from "./local-apps.mjs"
-import { ensureSystemPath, readDeskNames, writeDeskName } from "./mac-desk.mjs"
+import { deskNamesPath, ensureSystemPath, readDeskNames, writeDeskName } from "./mac-desk.mjs"
 import {
   badRequest,
   inBrowser,
@@ -65,14 +68,18 @@ import {
   archivePrototype,
   findPrototype,
   listPrototypes,
+  movePrototypePort,
   normalizeCommands,
   prototypeKey,
   rememberPrototype,
   restorePrototype,
   setPrototypeCommands,
 } from "./prototypes.mjs"
+import { realRoot } from "./state-dir.mjs"
 import { readAccent, readDeskTheme } from "./appearance.mjs"
 import { pageAccent, startScreenPage } from "./start-screen-page.mjs"
+
+const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 /*
  * Required, not imported. An ES module import of `node:http` copies every one
@@ -473,11 +480,13 @@ export async function createStartScreen({
 
   /** The editors to start again after a restart, in start order, as `resume` takes them. */
   function resumable() {
-    return liveRecords().map((record) => ({
-      url: record.appUrl + (record.path ?? ""),
-      projectRoot: record.projectRoot,
-      devScript: record.devScript ?? null,
-    }))
+    return liveRecords()
+      .filter((record) => !isDesktopWrapper(record.projectRoot, record.appPort))
+      .map((record) => ({
+        url: record.appUrl + (record.path ?? ""),
+        projectRoot: record.projectRoot,
+        devScript: record.devScript ?? null,
+      }))
   }
 
   function editorRow(record, names) {
@@ -547,11 +556,16 @@ export async function createStartScreen({
    * the next time anyone looks.
    */
   let lastScan = null
+  let lastHistorical = new Map()
   let scanning = null
   let scanGen = 0
   function invalidateScan() {
     scanGen += 1
     lastScan = null
+  }
+  function isDesktopWrapper(projectRoot, port) {
+    if (lastScan?.wrapperPorts?.has(port)) return true
+    return isDesktopAppWrapperProjectPort(projectRoot, port)
   }
   function readRegistry() {
     try {
@@ -641,9 +655,10 @@ export async function createStartScreen({
     if (scanning && scanning.gen === scanGen && scanning.rememberedSig === rememberedSig) return scanning.promise
     const gen = scanGen
     const scanPorts = [...new Set([...DEFAULT_SCAN_PORTS, ...extraPorts])]
-    const promise = scan({ ports: scanPorts, discover: ownProcesses(editors), remembered })
+    const wrapperPorts = new Set()
+    const promise = scan({ ports: scanPorts, discover: ownProcesses(editors), remembered, wrapperPorts })
       .then((apps) => {
-        if (gen === scanGen) lastScan = { at: Date.now(), ports: new Set(scanPorts), rememberedSig, apps }
+        if (gen === scanGen) lastScan = { at: Date.now(), ports: new Set(scanPorts), rememberedSig, apps, wrapperPorts }
         return apps
       })
       .finally(() => {
@@ -660,6 +675,7 @@ export async function createStartScreen({
    */
   function rememberRegistry(registry) {
     for (const entry of registry) {
+      if (isDesktopWrapper(entry.projectRoot, entry.appPort)) continue
       rememberPrototype({
         projectRoot: entry.projectRoot,
         appPort: entry.appPort,
@@ -669,6 +685,179 @@ export async function createStartScreen({
         usedAt: Date.now(),
       })
     }
+  }
+
+  /** Carries a prototype's display name across a port change when the new port has none yet. */
+  function migratePrototypeMeta(projectRoot, oldPort, newPort, names = null) {
+    const root = realRoot(projectRoot)
+    if (!root || !Number.isInteger(oldPort) || !Number.isInteger(newPort) || oldPort === newPort) return
+    const map = names ?? deskNames()
+    if (!givenAppName(map, root, newPort)) {
+      const oldName = givenAppName(map, root, oldPort)
+      if (oldName) {
+        try {
+          saveDeskName(`${root}|${newPort}`, oldName)
+          if (names && typeof names === "object") names[`${root}|${newPort}`] = oldName
+        } catch {
+          /* name store busy: best effort */
+        }
+      }
+    }
+  }
+
+  /** Parses `<folder>|<port>` keys from `desk-names.json`, skipping invalid entries. */
+  function parseAppKey(rawKey) {
+    if (typeof rawKey !== "string") return null
+    const cut = rawKey.lastIndexOf("|")
+    if (cut <= 0) return null
+    const folder = rawKey.slice(0, cut)
+    const port = Number(rawKey.slice(cut + 1))
+    if (!path.isAbsolute(folder) || !Number.isInteger(port) || port <= 0 || port >= 65536) return null
+    return { folder, port }
+  }
+
+  function fileMtime(file) {
+    try {
+      return fs.statSync(file).mtimeMs
+    } catch {
+      return 0
+    }
+  }
+
+  /*
+   * When a remembered prototype's project folder is now running on a different
+   * port (and its old port is not active), update the stored prototype record,
+   * given name, and last page to the latest port so neither `apps` nor `recent`
+   * lags behind on stale ports. A folder running multiple servers side by side
+   * keeps each active port untouched.
+   */
+  function syncMovedPorts(runningApps, registry, names) {
+    const byRoot = new Map()
+    const activeKeys = new Set()
+    for (const app of runningApps) {
+      if (!app.projectRoot || !Number.isInteger(app.port)) continue
+      const root = realRoot(app.projectRoot)
+      activeKeys.add(prototypeKey(root, app.port))
+      const list = byRoot.get(root) ?? []
+      list.push(app)
+      byRoot.set(root, list)
+    }
+    for (const record of liveRecords()) activeKeys.add(prototypeKey(record.projectRoot, record.appPort))
+    for (const entry of registry) {
+      if (entry.projectRoot && Number.isInteger(entry.appPort)) activeKeys.add(prototypeKey(entry.projectRoot, entry.appPort))
+    }
+
+    const stored = listPrototypes()
+
+    for (const [root, group] of byRoot) {
+      if (group.length !== 1) continue
+      const liveApp = group[0]
+      const stale = stored
+        .filter(
+          (record) =>
+            record.archivedAt === null &&
+            realRoot(record.projectRoot) === root &&
+            record.appPort !== liveApp.port &&
+            !activeKeys.has(record.key) &&
+            !isDesktopWrapper(record.projectRoot, record.appPort)
+        )
+        // Oldest first so newer metadata wins when several stale ports collapse into liveApp.port.
+        .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+      for (const old of stale) {
+        movePrototypePort(old.key, {
+          appPort: liveApp.port,
+          appUrl: liveApp.url,
+          packageName: liveApp.packageName,
+        })
+        migratePrototypeMeta(root, old.appPort, liveApp.port, names)
+      }
+      // If the app was only named in desk-names.json on an old port before
+      // prototypes.json existed, carry that name over when there is one match.
+      if (!givenAppName(names, root, liveApp.port)) {
+        const nameCandidates = []
+        for (const [rawKey, value] of Object.entries(names)) {
+          if (!value) continue
+          const parsed = parseAppKey(rawKey)
+          if (!parsed || parsed.port < 1024 || parsed.port === liveApp.port) continue
+          if (realRoot(parsed.folder) !== root) continue
+          if (activeKeys.has(prototypeKey(root, parsed.port)) || isDesktopWrapper(root, parsed.port)) continue
+          nameCandidates.push(parsed.port)
+        }
+        const uniquePorts = [...new Set(nameCandidates)]
+        if (uniquePorts.length === 1) migratePrototypeMeta(root, uniquePorts[0], liveApp.port, names)
+      }
+    }
+  }
+
+  /*
+   * Prototypes opened previously that never made it into `prototypes.json`
+   * (opened before `prototypes.json` existed, started directly from a terminal,
+   * or renamed in the Mac app). Recovered from `pages/`, `ports.json`, and
+   * `desk-names.json`, deduplicated to the latest port per folder, and never
+   * resurrecting folders already known (or archived) in `prototypes.json`.
+   */
+  function historicalRecent(prototypes, names, runningRoots) {
+    const knownRoots = new Set()
+    for (const record of prototypes.values()) {
+      if (isDesktopWrapper(record.projectRoot, record.appPort)) continue
+      knownRoots.add(realRoot(record.projectRoot))
+    }
+
+    const byRoot = new Map()
+    const consider = (projectRoot, port, lastUsedAt, priority) => {
+      if (!projectRoot || !Number.isInteger(port) || port <= 0 || port >= 65536) return
+      const root = realRoot(projectRoot)
+      if (!root || path.resolve(root) === OWN_ROOT) return
+      if (knownRoots.has(root) || runningRoots.has(root)) return
+      if (isDesktopWrapper(root, port)) return
+      const prev = byRoot.get(root)
+      // Higher priority wins (timestamped pages > ports.json order > desk-names order);
+      // within the same priority, the newer timestamp/order wins.
+      if (prev && (prev.priority > priority || (prev.priority === priority && prev.lastUsedAt > lastUsedAt))) return
+      byRoot.set(root, { projectRoot: root, appPort: port, lastUsedAt, priority })
+    }
+
+    for (const entry of rememberedPages({ withTime: true })) {
+      consider(entry.projectRoot, entry.port, entry.lastUsedAt, 3)
+    }
+    const portApps = rememberedPortApps()
+    const portsMtime = fileMtime(portsFile())
+    portApps.forEach((entry, index) => {
+      // ports.json keeps keys in last-use insertion order, newest at the end.
+      const stamp = portsMtime > 0 ? Math.max(1, portsMtime - (portApps.length - index)) : index + 1
+      consider(entry.folder, entry.port, stamp, 2)
+    })
+    const nameEntries = Object.entries(names ?? {})
+    const namesMtime = deskNames === readDeskNames ? fileMtime(deskNamesPath()) : 0
+    nameEntries.forEach(([rawKey, value], index) => {
+      if (!value) return
+      const parsed = parseAppKey(rawKey)
+      // Skip privileged ports (< 1024) in name-only fallback so synthetic entries never surface.
+      if (!parsed || parsed.port < 1024) return
+      const stamp = namesMtime > 0 ? Math.max(1, namesMtime - (nameEntries.length - index)) : index + 1
+      consider(parsed.folder, parsed.port, stamp, 1)
+    })
+
+    const recovered = []
+    for (const candidate of byRoot.values()) {
+      if (!fs.existsSync(candidate.projectRoot)) continue
+      const project = describeProject(candidate.projectRoot)
+      if (!project.hostFramework) continue
+      const key = prototypeKey(candidate.projectRoot, candidate.appPort)
+      recovered.push({
+        key,
+        projectRoot: candidate.projectRoot,
+        appPort: candidate.appPort,
+        appUrl: `http://${LOOPBACK}:${candidate.appPort}`,
+        packageName: project.packageName,
+        devScript: null,
+        commands: normalizeCommands(null),
+        firstSeenAt: candidate.lastUsedAt,
+        lastUsedAt: candidate.lastUsedAt,
+        archivedAt: null,
+      })
+    }
+    return recovered
   }
 
   /** A remembered prototype as `recent` and `archived` send it, named as a running row is. */
@@ -1120,8 +1309,9 @@ export async function createStartScreen({
   }
 
   /*
-   * The prototype a key names: remembered, or a running app on the last list
-   * that was never edited (archiving it is the first thing anyone did to it).
+   * The prototype a key names: remembered, a running app on the last list that
+   * was never edited (archiving it is the first thing anyone did to it), or a
+   * historical recent app recovered from ports/pages/desk-names.
    */
   function knownPrototype(key) {
     const remembered = findPrototype(key)
@@ -1130,7 +1320,19 @@ export async function createStartScreen({
     const listed = (lastScan?.apps ?? [])
       .map((raw) => projectFromEditor(raw, registry))
       .find((app) => app.projectRoot && prototypeKey(app.projectRoot, app.port) === key)
-    return listed ? { record: null, listed } : null
+    if (listed) return { record: null, listed }
+    const historical = lastHistorical.get(key)
+    return historical
+      ? {
+          record: null,
+          listed: {
+            projectRoot: historical.projectRoot,
+            port: historical.appPort,
+            url: historical.appUrl,
+            packageName: historical.packageName,
+          },
+        }
+      : null
   }
 
   const keyOf = (body) => (typeof body?.key === "string" ? body.key : "")
@@ -1144,6 +1346,36 @@ export async function createStartScreen({
     const { appUrl, appPort, appPath } = parseAppUrl(body.url)
     const { projectRoot, manifest, packageName } = resolveProject(body.projectRoot)
     const devScript = resolveDevScript(body.devScript, projectRoot, manifest)
+    const live = liveRecords()
+    /*
+     * When a remembered prototype is started on a new port while its old port
+     * is not running, move its record, given name, and last page to the new
+     * port so the latest port replaces the stale one in Recent.
+     */
+    const root = realRoot(projectRoot)
+    if (!isDesktopWrapper(root, appPort)) {
+      const activeKeys = new Set([
+        ...live.map((record) => prototypeKey(record.projectRoot, record.appPort)),
+        ...readRegistry()
+          .filter((entry) => entry.projectRoot && Number.isInteger(entry.appPort))
+          .map((entry) => prototypeKey(entry.projectRoot, entry.appPort)),
+      ])
+      const stale = listPrototypes()
+        .filter(
+          (record) =>
+            record.archivedAt === null &&
+            realRoot(record.projectRoot) === root &&
+            record.appPort !== appPort &&
+            !activeKeys.has(record.key) &&
+            !isDesktopWrapper(record.projectRoot, record.appPort)
+        )
+        .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+      for (const old of stale) {
+        movePrototypePort(old.key, { appPort, appUrl, packageName, devScript, usedAt: Date.now(), must: true })
+        migratePrototypeMeta(root, old.appPort, appPort)
+      }
+      if (stale.length > 0) invalidateScan()
+    }
     /*
      * A bare address — a row click, or an origin typed alone — opens the page
      * that app was last used on. Copies of one template share a home page,
@@ -1154,13 +1386,16 @@ export async function createStartScreen({
     // local-apps.mjs), so the page asked for is filed now. The editor files a
     // page only once the person has used it, and an app the person started
     // and stopped unused would drop off the list.
-    if (appPath && isPlainHtmlProject(projectRoot, manifest)) rememberPage({ port: appPort, projectRoot, page: appPath })
+    const isHtml = isPlainHtmlProject(projectRoot, manifest)
+    if (appPath && isHtml) rememberPage({ port: appPort, projectRoot, page: appPath })
     /*
      * Every start is a use of the prototype (runtime/prototypes.mjs), and a use
      * takes it out of the archive, whichever surface asked: this page, the
      * editor's app menu, the desk, an Undo, a resume after an update.
      */
-    rememberPrototype({ projectRoot, appPort, appUrl, packageName, devScript, restore: true })
+    if (!isDesktopWrapper(projectRoot, appPort)) {
+      rememberPrototype({ projectRoot, appPort, appUrl, packageName, devScript, restore: true })
+    }
 
     /*
      * One app, one editor. A second press for an app already starting or
@@ -1171,7 +1406,6 @@ export async function createStartScreen({
      * editor's address with its landing page once it is up, else null; a
      * caller handed `id: null` has no editor here to poll, and goes to `url`.
      */
-    const live = liveRecords()
     const sameApp = live.find(
       (record) => record.appPort === appPort && realFolder(record.projectRoot) === realFolder(projectRoot)
     )
@@ -1202,8 +1436,11 @@ export async function createStartScreen({
     }
 
     // The same port from another folder is another app, and the port can only
-    // be proxied for one of them: the old editor is replaced, and only it.
-    const displaced = live.find((record) => record.appPort === appPort)
+    // be proxied for one of them: the old editor is replaced, and only it —
+    // except plain-HTML folders sharing one static server port (e.g. :4099).
+    const sharedStatic = (record) =>
+      isHtml && isPlainHtmlProject(record.projectRoot, readManifest(record.projectRoot))
+    const displaced = live.find((record) => record.appPort === appPort && !sharedStatic(record))
     if (displaced) {
       const queued = displaced.state === "starting"
       transition(displaced.id, "stop", {
@@ -1216,7 +1453,14 @@ export async function createStartScreen({
     }
     // Else an editor of this app's port may still be on its way out (Stop,
     // then Start again before it exited). The new one waits for it.
-    const stopping = displaced ? null : [...records.values()].findLast((record) => record.state === "stopping" && record.appPort === appPort)
+    const stopping = displaced
+      ? null
+      : [...records.values()].findLast(
+          (record) =>
+            record.state === "stopping" &&
+            record.appPort === appPort &&
+            !(sharedStatic(record) && realFolder(record.projectRoot) !== realFolder(projectRoot))
+        )
 
     const id = String(nextId++)
     const choice = { id, appUrl, appPort, projectRoot, devScript, packageName, replaces: (displaced ?? stopping)?.id ?? null }
@@ -1310,11 +1554,14 @@ export async function createStartScreen({
     "GET /api/apps": async (_req, res) => {
       const apps = await scanApps()
       const registry = readRegistry()
-      const names = deskNames()
+      const names = { ...deskNames() }
       rememberRegistry(registry)
+      const resolvedApps = apps
+        .map((raw) => projectFromEditor(raw, registry))
+        .filter((app) => !isDesktopWrapper(app.projectRoot, app.port))
+      syncMovedPorts(resolvedApps, registry, names)
       const prototypes = new Map(listPrototypes().map((record) => [record.key, record]))
-      const rows = apps.map((raw) => {
-        const app = projectFromEditor(raw, registry)
+      const rows = resolvedApps.map((app) => {
         const key = prototypeKey(app.projectRoot, app.port)
         const saved = prototypes.get(key)
         return {
@@ -1328,21 +1575,50 @@ export async function createStartScreen({
       })
       const shown = rows.filter((row) => prototypes.get(row.key)?.archivedAt == null)
       const running = new Set(rows.map((row) => row.key))
+      const runningRoots = new Set(rows.filter((row) => row.projectRoot).map((row) => realRoot(row.projectRoot)))
       const busyPorts = new Set(rows.map((row) => row.port))
+      const nonHtmlBusyPorts = new Set(
+        rows
+          .filter((row) => !row.projectRoot || describeProject(row.projectRoot).hostFramework !== "html")
+          .map((row) => row.port)
+      )
       const records = [...prototypes.values()]
+      const historical = historicalRecent(prototypes, names, runningRoots)
+      lastHistorical = new Map(historical.map((record) => [record.key, record]))
+      const canShowRecentPort = (record) =>
+        !busyPorts.has(record.appPort) ||
+        (!nonHtmlBusyPorts.has(record.appPort) &&
+          describeProject(record.projectRoot).hostFramework === "html" &&
+          Boolean(lastPage({ port: record.appPort, projectRoot: record.projectRoot })))
+      const seenRecentRoots = new Set()
+      const recentRecords = [...records, ...historical]
+        .filter(
+          (record) =>
+            record.archivedAt === null &&
+            !isDesktopWrapper(record.projectRoot, record.appPort) &&
+            !running.has(record.key) &&
+            canShowRecentPort(record)
+        )
+        .filter((record) => fs.existsSync(record.projectRoot))
+        .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+        .filter((record) => {
+          // One stopped row per project folder, showing its latest port.
+          const root = realRoot(record.projectRoot)
+          if (seenRecentRoots.has(root)) return false
+          seenRecentRoots.add(root)
+          return true
+        })
       sendJson(res, 200, {
         apps: shown,
         /*
-         * Not running, so a row can start it again. A port another app answers
-         * on now is left out: its dev server could not bind there, and choosing
-         * the row would put this folder's editor in front of that app. A
-         * folder that is gone has nothing to start, and stays in the file.
+         * Not running, so a row can start it again. A port another non-HTML
+         * app answers on now is left out: its dev server could not bind there,
+         * and choosing the row would put this folder's editor in front of that
+         * app. Plain-HTML prototypes sharing a static server port stay visible
+         * with their remembered page. A folder that is gone has nothing to
+         * start, and stays in the file.
          */
-        recent: records
-          .filter((record) => record.archivedAt === null && !running.has(record.key) && !busyPorts.has(record.appPort))
-          .filter((record) => fs.existsSync(record.projectRoot))
-          .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-          .map((record) => rememberedRow(record, names)),
+        recent: recentRecords.map((record) => rememberedRow(record, names)),
         archived: records
           .filter((record) => record.archivedAt !== null)
           .sort((a, b) => b.archivedAt - a.archivedAt)
@@ -2067,6 +2343,8 @@ export async function createStartScreen({
     resume(entries) {
       for (const entry of entries) {
         try {
+          const { appPort } = parseAppUrl(entry.url)
+          if (isDesktopAppWrapperProjectPort(entry.projectRoot, appPort)) continue
           startChoice(entry)
         } catch (error) {
           log(`[dezzi] could not reopen ${entry.url} after the restart: ${error.message}`)
