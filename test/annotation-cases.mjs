@@ -2589,20 +2589,29 @@ check("the action row keeps both pills whole at 260px: tight side padding, Copy 
   assert.match(editor.annotationsCss, /\.de-ann-ctas \{[^}]*gap: 4px/)
 })
 
-check("the run session sits as a flush panel section with a top hairline and transparent ground", () => {
+check("the run session sits as a flush panel section with a tight header and dedicated sent-annotations container", () => {
   const rule = (selector) => new RegExp(`\\n${selector.replace(/[.[\]]/g, "\\$&")} \\{([^}]*)\\}`).exec(editor.annotationsCss)?.[1] ?? ""
   const card = rule(".de-run")
   const read = (body, property) => new RegExp(`(?:^|\\s|;)${property}: ([^;]+);`).exec(body)?.[1]
-  assert.equal(read(card, "padding"), "8px 12px 12px")
+  assert.equal(read(card, "padding"), "12px 12px 16px")
   assert.equal(read(card, "background"), "transparent")
   assert.match(read(card, "border-top") ?? "", /^1px solid /)
   assert.equal(read(card, "border-radius"), undefined)
   assert.equal(read(card, "border"), undefined)
+  // Chevron sits directly beside the state word rather than colliding with the clock/action on the right.
+  const chevron = rule(".de-run-chevron")
+  assert.equal(read(chevron, "margin-inline-start"), undefined)
+  // Sent annotations live in their own grounded container with a divided header bar and hairline row separators.
+  const sent = rule(".de-run-sent")
+  assert.equal(read(sent, "border-radius"), "12px")
+  assert.match(read(sent, "border") ?? "", /^1px solid /)
+  assert.match(read(sent, "background") ?? "", /^var\(--de-color-field\b/)
   // Its log box sits on the medium radius rung.
   assert.match(editor.annotationsCss, /\.de-run-log \{[^}]*border-radius: 10px/)
-  // Streamlined 3-band rules: merged bar, flat hairline sent list, quiet secondary recovery, outline focus ring.
   assert.match(editor.annotationsCss, /\.de-run-bar \{[^}]*display: flex; align-items: center; justify-content: space-between;/)
+  assert.match(editor.annotationsCss, /\.de-run-bar \{[^}]*border-bottom: 1px solid /)
   assert.match(editor.annotationsCss, /\.de-run-sent-list \{[^}]*border-radius: 0;[^}]*background: transparent;/)
+  assert.match(editor.annotationsCss, /\.de-run-sent-list > \.de-ann-item \+ \.de-ann-item,\n\.de-run-sent-list > \.de-run-sent-row \+ \.de-run-sent-row \{ border-top: 1px solid /)
   assert.match(editor.annotationsCss, /\.de-run-fix \{[^}]*background: transparent;/)
   assert.match(editor.annotationsCss, /\.de-run-fix--primary \{[^}]*padding: 0 8px;/)
   assert.match(editor.annotationsCss, /:is\(\.de-run-toggle, \.de-run-fix, \.de-run-session-link\):focus-visible \{[^}]*outline: 1px solid /)

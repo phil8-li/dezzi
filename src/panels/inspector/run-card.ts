@@ -377,7 +377,7 @@ export function runCard(options: RunCardOptions): RunCard {
    */
   const announcer = el("div", { class: "de-announcer", role: "status", "aria-live": "polite", "aria-atomic": "true" })
 
-  const node = el("div", { class: "de-run", hidden: true }, [
+  const top = el("div", { class: "de-run-top" }, [
     head,
     meta,
     line,
@@ -385,8 +385,12 @@ export function runCard(options: RunCardOptions): RunCard {
     reply,
     ask,
     conflictFoot,
-    sentSection,
+  ])
+
+  const node = el("div", { class: "de-run", hidden: true }, [
+    top,
     log,
+    sentSection,
     announcer,
   ])
 
@@ -1019,6 +1023,7 @@ export function runCard(options: RunCardOptions): RunCard {
     const hasSent = !sentList.hidden
     sentHead.hidden = !hasSent
     sentSection.hidden = !hasSent && sessionRow.hidden
+    sentSection.classList.toggle("de-run-sent--link-only", !hasSent && !sessionRow.hidden)
   }
 
   function paintSent(): void {

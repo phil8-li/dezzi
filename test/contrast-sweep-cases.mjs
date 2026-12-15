@@ -449,12 +449,14 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
   }
   const ruleInk = (selector) => ruleProp(selector, "color")
 
-  // `.de-run`, `.de-run-recovery`, `.de-run-sent`, `.de-run-sent-list`, `.de-run-sent-row`, and `.de-run-fix` sit flush on the panel ground.
+  // `.de-run`, `.de-run-recovery`, `.de-run-sent--link-only`, and `.de-run-fix` sit flush on the panel ground;
+  // `.de-run-sent` holds sent annotations in a recessed `field` container with transparent rows inside.
   assert.equal(ruleProp(".de-run", "background"), "transparent", ".de-run should sit flush on the panel ground")
   assert.doesNotMatch(ruleBody(".de-run-recovery"), /(?:^|[;\s])background\s*:/, ".de-run-recovery paints its own ground")
-  assert.doesNotMatch(ruleBody(".de-run-sent"), /(?:^|[;\s])background\s*:/, ".de-run-sent paints its own ground")
-  assert.equal(ruleProp(".de-run-sent-list", "background"), "transparent", ".de-run-sent-list should sit flush on the panel ground")
-  assert.equal(ruleProp(".de-run-sent-row", "background"), "transparent", ".de-run-sent-row should sit flush on the panel ground")
+  assert.match(ruleProp(".de-run-sent", "background"), /^var\(--de-color-field\b/, ".de-run-sent should paint the recessed field container")
+  assert.equal(ruleProp(".de-run-sent--link-only", "background"), "transparent", ".de-run-sent--link-only should sit flush on the panel ground")
+  assert.equal(ruleProp(".de-run-sent-list", "background"), "transparent", ".de-run-sent-list should inherit .de-run-sent's ground")
+  assert.equal(ruleProp(".de-run-sent-row", "background"), "transparent", ".de-run-sent-row should inherit .de-run-sent's ground")
   assert.equal(ruleProp(".de-run-fix", "background"), "transparent", "secondary .de-run-fix should sit flush on the panel ground")
 
   const onPanel = {
@@ -465,8 +467,6 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
     meta: ruleInk(".de-run-meta"),
     line: ruleInk(".de-run-line"),
     danger: ruleInk(".de-run-line--danger"),
-    sentHead: ruleInk(".de-run-sent-head"),
-    sentRow: ruleInk(".de-run-sent-row"),
     fix: ruleInk(".de-run-fix"),
     fixDisabled: ruleInk(".de-run-fix[disabled]"),
     sessionLink: ruleInk(".de-run-session-link"),
@@ -494,6 +494,9 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
   }
   const inWell = {
     armed: ruleInk(".de-run .de-run-btn.de-run-undo--armed"),
+    sentHead: ruleInk(".de-run-sent-head"),
+    sentRow: ruleInk(".de-run-sent-row"),
+    sessionLink: ruleInk(".de-run-session-link"),
     step: ruleInk(".de-run-step-title"),
     failed: ruleInk('.de-run-step[data-de-status="failed"] .de-run-step-mark'),
     words: ruleInk(".de-run-words"),
@@ -544,12 +547,16 @@ check("every run-session and inline-error selector reads at WCAG AA (>= 4.5:1) i
     )
   }
 
-  // Accent-driven link and live indicator hold >= 4.5:1 across every accent in both themes.
+  // Accent-driven link and live indicator hold >= 4.5:1 across every accent in both themes
+  // (on both panel ground for link-only mode and the field well inside .de-run-sent).
   for (const [theme, selector, accent] of ACCENTED) {
     const palette = accentPalette(selector, theme, accent)
     const panel = parseColor("var(--de-color-bg)", palette)
+    const well = over(parseColor("var(--de-color-field)", palette), panel)
     const linkRatio = ratio(over(parseColor(onPanel.sessionLink, palette), panel), panel)
     assert.ok(linkRatio >= 4.5, `${theme} ${accent}: .de-run-session-link is ${linkRatio}:1 on panel bg`)
+    const linkWellRatio = ratio(over(parseColor(inWell.sessionLink, palette), well), well)
+    assert.ok(linkWellRatio >= 4.5, `${theme} ${accent}: .de-run-session-link is ${linkWellRatio}:1 in .de-run-sent well`)
     const dotRatio = ratio(over(parseColor(indicators.live, palette), panel), panel)
     assert.ok(dotRatio >= 4.5, `${theme} ${accent}: .de-run-indicator (live) is ${dotRatio}:1 on panel bg`)
   }

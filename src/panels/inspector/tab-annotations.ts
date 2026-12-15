@@ -2378,21 +2378,32 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     )
 
     /*
-     * WHAT IS ON SCREEN. Notes and edits appears only for ungrouped items,
-     * the Chat Session holds its grouped sent items, and the empty state
-     * appears only when neither drafts nor an active session exist.
+     * WHAT IS ON SCREEN. When unsent drafts exist, Notes and edits and its
+     * controls (`.de-ann-ctas`: visibility, clear, Start new chat / Send, Copy)
+     * stay grouped together at the top, above any active Chat Session section.
+     * When all outbox items belong to the active session (no unsent drafts),
+     * the Chat Session leads the tab and `.de-ann-ctas` sits directly below it
+     * while outbox items remain. The empty state appears only when neither
+     * outbox items nor an active session exist.
      *
      * A block with nothing to say LEAVES THE DOCUMENT rather than hiding, and
      * is detached rather than rebuilt, so the detail menu and the buttons keep
      * their listeners and whoever's focus was on them. Placed bottom-up,
      * because each block goes in before a sibling already in the column.
      */
+    const hasDrafts = draftItems.length > 0
     const shown = filled
     const running = card.update()
-    place(ctas, shown, mcpSection)
-    place(card.node, running, inColumn(ctas) ? ctas : mcpSection)
-    place(outboxSection, draftItems.length > 0, inColumn(card.node) ? card.node : inColumn(ctas) ? ctas : mcpSection)
-    place(empty, !shown && !running, node.firstChild)
+    if (hasDrafts) {
+      place(card.node, running, mcpSection)
+      place(ctas, shown, inColumn(card.node) ? card.node : mcpSection)
+      place(outboxSection, true, inColumn(ctas) ? ctas : inColumn(card.node) ? card.node : mcpSection)
+    } else {
+      place(outboxSection, false, null)
+      place(ctas, shown, mcpSection)
+      place(card.node, running, inColumn(ctas) ? ctas : mcpSection)
+    }
+    place(empty, !shown && !running, mcpSection)
     paintEmptyFace(!shown && !running)
     // Last: the release measures the rebuilt column.
     hold.release()
@@ -2418,13 +2429,16 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     return block.parentNode === node
   }
 
-  /** In the column at `before`, or out of it entirely. */
+  /** In the column right before `before`, or out of it entirely. */
   function place(block: HTMLElement, wanted: boolean, before: Node | null): void {
     if (!wanted) {
       block.remove()
       return
     }
-    if (!inColumn(block)) node.insertBefore(block, before)
+    if (block === before) return
+    if (block.parentNode !== node || block.nextSibling !== before) {
+      node.insertBefore(block, before)
+    }
   }
 
   /*
