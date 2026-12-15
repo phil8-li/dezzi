@@ -62,7 +62,7 @@ import path from "node:path"
 import { loopbackHostFor } from "../../runtime/dev-server.mjs"
 import { rememberedApps } from "../../runtime/editor-ports.mjs"
 import { matchMovedApp } from "../../runtime/port-rebind.mjs"
-import { listPrototypes, prototypeKey } from "../../runtime/prototypes.mjs"
+import { listPrototypes, movePrototypePort, prototypeKey } from "../../runtime/prototypes.mjs"
 import { portOfOrigin, realFolder } from "../../runtime/start-choice.mjs"
 
 const LOOPBACK = "127.0.0.1"
@@ -333,6 +333,9 @@ export async function startEditor(
     const tabs = [...new Set(tabApps)].map(parseApp).filter((t) => !t.error).map((t) => describe(realFolder(t.folder), t.port))
     const match = matchMovedApp({ tab: { ...describe(folder, app.port), folderExists: fs.existsSync(folder) }, candidates, tabs, known: records })
     if (!match.automatic || !(await probe(match.port))) return null
+    if (match.folder === folder) {
+      movePrototypePort(prototypeKey(folder, app.port), { appPort: match.port, usedAt: Date.now() })
+    }
     // The tab's own spelling of its folder when it is the same folder.
     const movedFolder = match.folder === folder ? app.folder : match.folder
     return answer({ state: "moved", app: `${movedFolder}|${match.port}`, address: `localhost:${match.port}` })

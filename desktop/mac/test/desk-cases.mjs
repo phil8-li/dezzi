@@ -896,17 +896,21 @@ await check("an app that is not running starts no editor and says where to start
  * template on another port is never followed.
  */
 await check("a stopped tab whose app moved to another port is told its app on the new port; a copy of the same template is not followed", async () => {
+  const { findPrototype, prototypeKey, rememberPrototype } = await import("../../../runtime/prototypes.mjs")
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-moved-")))
   const copy = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desk-copy-")))
   fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "shop" }))
   fs.writeFileSync(path.join(copy, "package.json"), JSON.stringify({ name: "shop" }))
   const app = await appListening()
   const free = await freePort()
+  rememberPrototype({ projectRoot: folder, appPort: free, packageName: "shop", usedAt: 1000 })
   let rows = [{ port: app.port, projectRoot: folder, packageName: "shop", url: `http://127.0.0.1:${app.port}` }]
   const rig = await editorStartRig({ other: (p) => (p === "/api/apps" ? [200, { apps: rows, recent: [], archived: [] }] : undefined) })
   try {
     const res = await rig.ask({ app: `${folder}|${free}` })
     assert.deepEqual(res.json, { state: "moved", app: `${folder}|${app.port}`, address: `localhost:${app.port}` })
+    assert.equal(findPrototype(prototypeKey(folder, free)), null, "old port record stayed in prototypes.json after move")
+    assert.equal(findPrototype(prototypeKey(folder, app.port))?.appPort, app.port, "new port was not saved in prototypes.json after move")
     assert.equal(rig.asks().includes("POST /api/start"), false, "an editor was started before the window took the new port")
     // The window asks again with the app it was told, and that one starts.
     const next = await rig.ask({ app: res.json.app })

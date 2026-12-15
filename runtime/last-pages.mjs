@@ -133,11 +133,12 @@ export function lastPage({ port, projectRoot }) {
 }
 
 /**
- * Every remembered app, `[{ port, projectRoot, page }]`, the most recently used
- * first. The start screen asks for these pages to list an app whose server it
- * cannot otherwise recognise (runtime/local-apps.mjs `recallPages`).
+ * Every remembered app, `[{ port, projectRoot, page }]` (plus `lastUsedAt` when
+ * `withTime` is set), the most recently used first. The start screen asks for
+ * these pages to list an app whose server it cannot otherwise recognise
+ * (runtime/local-apps.mjs `recallPages`) and to recover historical recent apps.
  */
-export function rememberedPages() {
+export function rememberedPages({ withTime = false } = {}) {
   let names
   try {
     names = fs.readdirSync(pagesDir()).filter((name) => name.endsWith(".json"))
@@ -157,7 +158,10 @@ export function rememberedPages() {
       // Unreadable or half-written: one app fewer to recall.
     }
   }
-  return entries.sort((a, b) => b.at - a.at).map(({ at, ...entry }) => entry)
+  entries.sort((a, b) => b.at - a.at)
+  return withTime
+    ? entries.map(({ at, ...entry }) => ({ ...entry, lastUsedAt: at }))
+    : entries.map(({ at, ...entry }) => entry)
 }
 
 // The page in one key's file; undefined when there is no file for it.

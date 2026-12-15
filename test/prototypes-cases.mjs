@@ -32,10 +32,12 @@ const {
   findPrototype,
   isArchived,
   listPrototypes,
+  movePrototypePort,
   prototypeKey,
   prototypesFile,
   rememberPrototype,
   restorePrototype,
+  setPrototypeCommands,
 } = await import("../runtime/prototypes.mjs")
 
 let passed = 0
@@ -193,6 +195,29 @@ await check("the lists of running editors hide an archived one, unless it starte
   assert.equal(hidden({ projectRoot: dir, appPort: 3057 }), true, "a scanned row has no start time and is hidden")
   assert.equal(hidden({ projectRoot: dir, appPort: 9999 }), false)
   assert.equal(hidden(null), false)
+})
+
+await check("movePrototypePort updates the port, preserves history and commands, and removes the stale key", () => {
+  fresh()
+  const dir = folder("moved")
+  const old = rememberPrototype({ projectRoot: dir, appPort: 3052, appUrl: "http://127.0.0.1:3052", packageName: "acc", devScript: "dev", usedAt: 1000 })
+  setPrototypeCommands(old.key, { startServer: "pnpm dev", archiveBranch: "git branch -d feat" })
+  const moved = movePrototypePort(old.key, { appPort: 3058, appUrl: "http://localhost:3058/sample", usedAt: 5000, must: true })
+  assert.equal(moved.key, `${dir}|3058`)
+  assert.equal(moved.appPort, 3058)
+  assert.equal(moved.appUrl, "http://localhost:3058")
+  assert.equal(moved.firstSeenAt, 1000)
+  assert.equal(moved.lastUsedAt, 5000)
+  assert.equal(moved.devScript, "dev")
+  assert.equal(moved.packageName, "acc")
+  assert.deepEqual(moved.commands, { startServer: "pnpm dev", archiveBranch: "git branch -d feat", renameApp: null })
+  assert.equal(findPrototype(old.key), null, "stale port key stayed in prototypes.json")
+  assert.equal(listPrototypes().length, 1)
+
+  // Archived prototypes are never silently moved.
+  archivePrototype(moved.key, null, { at: 6000 })
+  assert.equal(movePrototypePort(moved.key, { appPort: 3059 }), null)
+  assert.equal(findPrototype(moved.key).appPort, 3058)
 })
 
 console.log("\nThe file")

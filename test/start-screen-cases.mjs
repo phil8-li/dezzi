@@ -35,6 +35,9 @@ import { JSDOM, VirtualConsole } from "jsdom"
 import {
   DEFAULT_SCAN_PORTS,
   describeProject,
+  isDesktopAppWrapperCommand,
+  isDesktopAppWrapperPage,
+  isDesktopAppWrapperProjectPort,
   projectRootForPort,
   projectRootFromCommand,
   projectRootFromPage,
@@ -5363,6 +5366,320 @@ await check("the modal header omits the agents pill and Harness commands reflect
     $("agents").querySelector('[data-id="cloudcode"] button').click()
     await settle()
     assert.equal($("agents-count").textContent, "0 connected")
+  } finally {
+    dom.window.close()
+  }
+})
+
+console.log("\nDesktop app wrapper exclusion, historical recent apps, and port changes")
+
+await check("desktop/Mac app wrapper commands, pages, and configured desk ports are excluded from discovery and /api/apps", async () => {
+  assert.equal(isDesktopAppWrapperCommand("/opt/homebrew/bin/node /Users/me/Projects/acc-oct22/desktop/mac/desk-server.mjs"), true)
+  assert.equal(isDesktopAppWrapperCommand("/Applications/Dezzi.app/Contents/MacOS/Electron --app"), false)
+  assert.equal(isDesktopAppWrapperCommand("/tmp/Electron.app/Contents/MacOS/Electron /tmp/app"), true)
+  assert.equal(isDesktopAppWrapperCommand("node /repo/desktop/mac/electron-shell.mjs"), true)
+  assert.equal(isDesktopAppWrapperCommand("node /repo/node_modules/.bin/vite --port 3051"), false)
+  assert.equal(
+    isDesktopAppWrapperCommand("/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python -m http.server 8094"),
+    false
+  )
+  assert.equal(isDesktopAppWrapperPage('<link rel="icon" href="/__acc_desk/icons/mark.svg"><h1>Starting Agent Command Center…</h1>'), true)
+  assert.equal(isDesktopAppWrapperPage("<!doctype html><title>Command Center</title><div id=root></div>"), false)
+
+  // Project with a desktop/mac wrapper on DEFAULT_DESK_PORT = 3084 beside a regular web port 3080.
+  const accRepo = reactProject({ name: "agent-command-center-proto" })
+  const macDir = path.join(accRepo, "desktop", "mac")
+  fs.mkdirSync(macDir, { recursive: true })
+  fs.writeFileSync(path.join(macDir, "launch-agent.mjs"), "export const DEFAULT_DESK_PORT = 3084\nexport const DEFAULT_APP_PORT = 3051\n")
+  const deskScript = path.join(macDir, "desk-server.mjs")
+  fs.writeFileSync(
+    deskScript,
+    [
+      'import http from "node:http"',
+      'const server = http.createServer((_req, res) => {',
+      '  res.writeHead(200, { "content-type": "text/html; charset=utf-8" })',
+      '  res.end("<!doctype html><title>Agent Command Center</title><h1>Starting Agent Command Center…</h1>")',
+      "})",
+      'server.listen(0, "127.0.0.1", () => console.log(server.address().port))',
+    ].join("\n")
+  )
+  assert.equal(isDesktopAppWrapperProjectPort(accRepo, 3084), true)
+  assert.equal(isDesktopAppWrapperProjectPort(accRepo, 3080), false)
+
+  const mainRepo = reactProject({ name: "agent-command-center" })
+  const { spawn } = await import("node:child_process")
+  const wrapperChild = spawn(process.execPath, [deskScript], { cwd: accRepo, stdio: ["ignore", "pipe", "ignore"] })
+  const wrapperPort = await new Promise((resolve, reject) => {
+    let buf = ""
+    wrapperChild.stdout.on("data", (c) => {
+      buf += String(c)
+      const m = /^(\d+)/.exec(buf.trim())
+      if (m) resolve(Number(m[1]))
+    })
+    wrapperChild.once("exit", (code) => reject(new Error(`wrapper exited ${code}`)))
+  })
+  const mainServer = await childServer(mainRepo, "Command Center")
+  try {
+    const wrappers = new Set()
+    const scanned = await scanLocalApps({
+      ports: [wrapperPort, mainServer.port],
+      discover: { pids: [process.pid], ports: [] },
+      wrapperPorts: wrappers,
+    })
+    assert.equal(scanned.some((row) => row.port === wrapperPort), false, "Mac desk wrapper showed up in scanLocalApps")
+    assert.equal(scanned.some((row) => row.port === mainServer.port), true, "real sibling dev server was dropped")
+    assert.equal(wrappers.has(wrapperPort), true, "wrapper port was not reported to caller")
+
+    // Even if a stale wrapper entry already existed in prototypes.json or desk-names.json, /api/apps excludes it from apps and recent.
+    const before = process.env.HOME
+    process.env.HOME = fixture("home")
+    const screen = await createStartScreen({
+      host: "127.0.0.1",
+      port: 0,
+      log: () => {},
+      deskNames: () => ({ [`${accRepo}|3084`]: "ACC Mac app (wraps main)" }),
+      scan: async (opts) => {
+        opts?.wrapperPorts?.add(wrapperPort)
+        return [listed(mainRepo, mainServer.port), listed(accRepo, 3084)]
+      },
+    })
+    try {
+      rememberPrototype({ projectRoot: accRepo, appPort: 3084, usedAt: 9000 })
+      rememberPrototype({ projectRoot: accRepo, appPort: wrapperPort, usedAt: 8000 })
+      const res = await (await fetch(`${screen.url}/api/apps`)).json()
+      assert.equal(res.apps.some((row) => row.port === 3084 || row.port === wrapperPort), false, "wrapper stayed in apps")
+      assert.equal(res.recent.some((row) => row.port === 3084 || row.port === wrapperPort), false, "wrapper leaked into recent")
+      assert.equal(res.apps.some((row) => row.port === mainServer.port), true)
+    } finally {
+      screen.close()
+      process.env.HOME = before
+    }
+  } finally {
+    wrapperChild.kill("SIGTERM")
+    mainServer.close()
+  }
+})
+
+await check("previously opened apps in ports.json, pages/, and desk-names.json recover into recent on their latest port and support actions", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const { rememberPage } = await import("../runtime/last-pages.mjs")
+  const { portsFile } = await import("../runtime/editor-ports.mjs")
+  const fromPorts = reactProject({ name: "from-ports" })
+  const fromPages = reactProject({ name: "from-pages" })
+  const fromNames = reactProject({ name: "from-names" })
+  const archivedDir = reactProject({ name: "archived-old" })
+  const nonProject = fixture("not-a-proto")
+  const runningDir = reactProject({ name: "running-now" })
+
+  // ports.json has two historical ports for fromPorts: 3310 (older) then 3315 (latest).
+  fs.mkdirSync(path.dirname(portsFile()), { recursive: true })
+  fs.writeFileSync(
+    portsFile(),
+    JSON.stringify({
+      [`${fromPorts}|3310`]: { proxyPort: 3600, wsPort: 3601 },
+      [`${fromPorts}|3315`]: { proxyPort: 3602, wsPort: 3603 },
+      [`${archivedDir}|3319`]: { proxyPort: 3604, wsPort: 3605 },
+      [`${nonProject}|3320`]: { proxyPort: 3606, wsPort: 3607 },
+    })
+  )
+  rememberPage({ port: 3325, projectRoot: fromPages, page: "/#/playground" })
+  archivePrototype(prototypeKey(archivedDir, 3319), { projectRoot: archivedDir, appPort: 3319 })
+
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({
+      [`${fromNames}|3330`]: "ACC · card stack",
+      [`${runningDir}|3331`]: "Old port for running",
+    }),
+    scan: async () => [listed(runningDir, 3340)],
+  })
+  try {
+    const res = await (await fetch(`${screen.url}/api/apps`)).json()
+    const recentByRoot = new Map(res.recent.map((row) => [row.projectRoot, row]))
+    assert.equal(recentByRoot.get(fromPorts)?.port, 3315, "fromPorts did not reflect its latest port from ports.json")
+    assert.equal(recentByRoot.get(fromPages)?.port, 3325, "fromPages was not recovered from pages/")
+    assert.equal(recentByRoot.get(fromNames)?.port, 3330, "fromNames was not recovered from desk-names.json")
+    assert.equal(recentByRoot.get(fromNames)?.givenName, "ACC · card stack")
+    assert.equal(recentByRoot.has(archivedDir), false, "archived prototype was resurrected from ports.json")
+    assert.equal(recentByRoot.has(nonProject), false, "non-project folder leaked into recent")
+    assert.equal(recentByRoot.has(runningDir), false, "running project's stale name port leaked into recent")
+    // Live app inherited its unique stale desk-name from 3331 -> 3340.
+    assert.equal(res.apps.find((row) => row.projectRoot === runningDir)?.givenName, "Old port for running")
+
+    // Overflow actions (Archive) work on recovered historical apps and keep them archived.
+    const arch = await json(`${screen.url}/api/prototypes/archive`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: prototypeKey(fromNames, 3330) }),
+    })
+    assert.equal(arch.status, 200)
+    const afterArch = await (await fetch(`${screen.url}/api/apps`)).json()
+    assert.equal(afterArch.recent.some((row) => row.projectRoot === fromNames), false, "archived historical app reappeared")
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+})
+
+await check("plain HTML prototypes sharing a static server port stay visible in recent and do not displace each other", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const { rememberPage } = await import("../runtime/last-pages.mjs")
+  const siteA = fixture("html-site-a")
+  const siteB = fixture("html-site-b")
+  fs.writeFileSync(path.join(siteA, "index.html"), "<!doctype html><title>Site A</title>")
+  fs.writeFileSync(path.join(siteB, "index.html"), "<!doctype html><title>Site B</title>")
+  rememberPrototype({ projectRoot: siteA, appPort: 4099, usedAt: 2000 })
+  rememberPrototype({ projectRoot: siteB, appPort: 4099, usedAt: 1000 })
+  rememberPage({ port: 4099, projectRoot: siteA, page: "/p/site-a/index.html" })
+  rememberPage({ port: 4099, projectRoot: siteB, page: "/p/site-b/index.html" })
+
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({ [`${siteB}|4099`]: "Phil's skills & agents" }),
+    scan: async () => [{ port: 4099, url: "http://127.0.0.1:4099", title: "Site A", projectRoot: siteA, packageName: null }],
+  })
+  try {
+    const res = await (await fetch(`${screen.url}/api/apps`)).json()
+    assert.equal(res.apps.some((row) => row.projectRoot === siteA && row.port === 4099), true)
+    assert.equal(res.recent.some((row) => row.projectRoot === siteB && row.port === 4099), true, "sibling plain-HTML prototype on :4099 was dropped by busyPorts")
+
+    // Starting both on :4099 runs two editors side by side without displacing the first.
+    const startA = await json(`${screen.url}/api/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "http://127.0.0.1:4099", projectRoot: siteA }),
+    })
+    assert.equal(startA.status, 200)
+    const choiceA = await screen.nextChoice()
+    screen.reportReady("http://127.0.0.1:3498", null, choiceA.id)
+
+    const startB = await json(`${screen.url}/api/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "http://127.0.0.1:4099", projectRoot: siteB }),
+    })
+    assert.equal(startB.status, 200)
+    assert.equal(startB.body.replaced, null, "starting sibling plain-HTML site displaced the first editor on :4099")
+    const choiceB = await screen.nextChoice()
+    assert.equal(choiceB.replaces, null)
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+})
+
+await check("a prototype whose port changes updates its record, given name, and commands to the latest port without leaving a stale row", async () => {
+  const before = process.env.HOME
+  process.env.HOME = fixture("home")
+  const { setPrototypeCommands } = await import("../runtime/prototypes.mjs")
+  const dir = reactProject({ name: "movable" })
+  const multiDir = reactProject({ name: "multi-server" })
+  const storedNames = { [`${dir}|3120`]: "ACC · view architecture" }
+  const old = rememberPrototype({ projectRoot: dir, appPort: 3120, devScript: "dev", usedAt: 1000 })
+  setPrototypeCommands(old.key, { startServer: "npm run dev" })
+  rememberPrototype({ projectRoot: multiDir, appPort: 3130, usedAt: 1000 })
+  rememberPrototype({ projectRoot: multiDir, appPort: 3131, usedAt: 2000 })
+
+  let scannedRows = [listed(dir, 3125), listed(multiDir, 3130), listed(multiDir, 3131)]
+  const screen = await createStartScreen({
+    host: "127.0.0.1",
+    port: 0,
+    log: () => {},
+    deskNames: () => ({ ...storedNames }),
+    saveDeskName: (k, v) => {
+      if (v) storedNames[k] = v
+      else delete storedNames[k]
+    },
+    scan: async () => scannedRows,
+  })
+  try {
+    // 1. Live scan sees `dir` moved from 3120 -> 3125.
+    const live = await (await fetch(`${screen.url}/api/apps`)).json()
+    const movedRow = live.apps.find((row) => row.projectRoot === dir)
+    assert.equal(movedRow?.port, 3125)
+    assert.equal(movedRow?.givenName, "ACC · view architecture", "given name did not follow port change")
+    assert.equal(movedRow?.commands?.startServer, "npm run dev", "saved commands did not follow port change")
+    assert.equal(live.recent.some((row) => row.projectRoot === dir), false, "stale old port remained in recent while app ran on new port")
+    // Multi-server folder keeps both live ports untouched.
+    assert.equal(live.apps.filter((row) => row.projectRoot === multiDir).length, 2)
+
+    // 2. Starting on new port 3128 moves the record again; once stopped, recent reflects ONLY 3128.
+    scannedRows = []
+    const started = await json(`${screen.url}/api/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "http://127.0.0.1:3128", projectRoot: dir }),
+    })
+    assert.equal(started.status, 200)
+    const choice = await screen.nextChoice()
+    screen.reportStopped("stopped", choice.id)
+
+    const afterStop = await (await fetch(`${screen.url}/api/apps`)).json()
+    const recentForDir = afterStop.recent.filter((row) => row.projectRoot === dir)
+    assert.equal(recentForDir.length, 1, "multiple ports stayed in recent for one prototype")
+    assert.equal(recentForDir[0].port, 3128, "recent did not reflect the latest port after start")
+    assert.equal(recentForDir[0].givenName, "ACC · view architecture")
+    assert.equal(recentForDir[0].commands.startServer, "npm run dev")
+    assert.equal(findPrototype(`${dir}|3120`), null)
+    assert.equal(findPrototype(`${dir}|3125`), null)
+  } finally {
+    screen.close()
+    process.env.HOME = before
+  }
+})
+
+await check("on the page, shared-port HTML recent rows keep their own selection/name, deduplicate open desk tabs, and follow moved ports on refresh", async () => {
+  const siteA = { port: 4099, url: "http://127.0.0.1:4099", title: "One Pager", projectRoot: "/p/one-pager", key: "/p/one-pager|4099", packageName: null, editor: null }
+  const siteB = { ...recentRow(2), port: 4099, url: "http://127.0.0.1:4099", projectRoot: "/p/skills", name: "skills", givenName: "Phil's skills & agents", devScript: null, key: "/p/skills|4099" }
+  const htmlSaidA = brokenProject("/p/one-pager", { hasPackageJson: false, packageName: null, devScripts: [], hasReact: false, framework: "html", hostFramework: "html" })
+  const htmlSaidB = brokenProject("/p/skills", { hasPackageJson: false, packageName: null, devScripts: [], hasReact: false, framework: "html", hostFramework: "html" })
+  let currentApps = [siteA]
+  let currentRecent = [siteB]
+  const dom = await mountPage([siteA], { "/p/one-pager": htmlSaidA, "/p/skills": htmlSaidB }, {}, {
+    "/api/apps": () => ({ apps: currentApps, recent: currentRecent, archived: [] }),
+    "/api/app-folder": () => ({ project: null, running: true }),
+    "/api/start": () => ({ ok: true, id: "e99", existing: false, replaced: null, url: null }),
+    "/api/status": (url) => (url.searchParams.get("id") ? { ready: false, editing: null, stopped: null } : statusOf([])),
+  }, deskFrame([]))
+  try {
+    const { window } = dom
+    const $ = (id) => window.document.getElementById(id)
+    const keys = () => [...$("apps").children].map((item) => item.dataset.key)
+    assert.deepEqual(keys(), ["/p/one-pager|4099", "/p/skills|4099"])
+
+    // Open desk tab hides siteB from recent; closing it restores siteB.
+    window.dispatchEvent(new window.MessageEvent("message", {
+      data: { type: "dezzi-desk:tabs", editors: [], apps: ["/p/skills|4099"] },
+      origin: DESK,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(keys(), ["/p/one-pager|4099"], "open desk tab stayed duplicated in recent")
+
+    window.dispatchEvent(new window.MessageEvent("message", {
+      data: { type: "dezzi-desk:tabs", editors: [], apps: [] },
+      origin: DESK,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(keys(), ["/p/one-pager|4099", "/p/skills|4099"])
+
+    // Clicking siteB selects siteB (not siteA) and keeps siteB's folder.
+    $("apps").children[1].click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal($("apps").children[1].querySelector(".app").getAttribute("aria-checked"), "true")
+    assert.equal($("folder-path").value, "/p/skills")
+
+    // When a refresh reports that the chosen prototype moved ports, #url and selection follow it.
+    currentRecent = [{ ...siteB, port: 4105, url: "http://127.0.0.1:4105", key: "/p/skills|4105" }]
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "dezzi-desk:apps" }, origin: DESK }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal($("url").value, "http://127.0.0.1:4105")
+    assert.equal($("apps").children[1].querySelector(".app").getAttribute("aria-checked"), "true")
   } finally {
     dom.window.close()
   }
