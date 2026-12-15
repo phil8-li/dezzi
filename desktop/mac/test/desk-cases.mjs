@@ -3542,6 +3542,61 @@ await check("a key typed in the shell is handed to the editor in the active tab,
   }
 })
 
+await check("Find commands (window.__dezziFind and ⌘F/⌘G/⇧⌘G/⌘E) reach only the active editor frame and focus it on open", async () => {
+  const d = await keyDesk([
+    { id: "h1", kind: "home" },
+    { id: "e1", kind: "editor", url: "http://127.0.0.1:4100", name: "shop-web" },
+  ])
+  try {
+    const editorSide = fs.readFileSync(path.join(MAC, "..", "..", "src", "shell", "desk.ts"), "utf8")
+    assert.match(editorSide, /DESK_FIND_MESSAGE = "dezzi-desk:find"/, "the editor listens for another find message type")
+    const posted = []
+    const frame = d.doc.querySelector('iframe[data-id="e1"]')
+    const cw = frame.contentWindow
+    const realPost = cw.postMessage.bind(cw)
+    cw.postMessage = (data, origin) => {
+      if (data?.type === "dezzi-desk:find") posted.push([data, origin])
+      return realPost(data, origin)
+    }
+    let focused = 0
+    const realFocus = frame.focus.bind(frame)
+    frame.focus = (...args) => {
+      focused += 1
+      return realFocus(...args)
+    }
+
+    assert.equal(d.win.__dezziFind("open"), true)
+    assert.equal(d.win.__dezziFind("next"), true)
+    assert.equal(d.win.__dezziFind("prev"), true)
+    assert.equal(d.win.__dezziFind("use-selection"), true)
+    assert.equal(d.win.__dezziFind("bogus"), false)
+    assert.equal(focused, 1, "open should focus the active editor frame once")
+    assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+      [{ type: "dezzi-desk:find", action: "open" }, "http://localhost:4100"],
+      [{ type: "dezzi-desk:find", action: "next" }, "http://localhost:4100"],
+      [{ type: "dezzi-desk:find", action: "prev" }, "http://localhost:4100"],
+      [{ type: "dezzi-desk:find", action: "use-selection" }, "http://localhost:4100"],
+    ])
+
+    posted.length = 0
+    d.press({ key: "f", code: "KeyF", metaKey: true })
+    d.press({ key: "g", code: "KeyG", metaKey: true })
+    d.press({ key: "g", code: "KeyG", metaKey: true, shiftKey: true })
+    d.press({ key: "e", code: "KeyE", metaKey: true })
+    assert.deepEqual(posted.map(([m]) => m.action), ["open", "next", "prev", "use-selection"])
+
+    // Home tab is not a prototype editor: Find does not post to any frame.
+    posted.length = 0
+    d.press({ key: "1", code: "Digit1", metaKey: true })
+    assert.equal(d.selected(), "h1")
+    assert.equal(d.win.__dezziFind("open"), false)
+    d.press({ key: "f", code: "KeyF", metaKey: true })
+    assert.deepEqual(posted, [])
+  } finally {
+    d.close()
+  }
+})
+
 /*
  * The shell puts focus in the editor's frame, and a key typed in a
  * cross-origin frame never reaches the page around it. So the editor hands

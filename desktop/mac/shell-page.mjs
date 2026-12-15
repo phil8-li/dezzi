@@ -4006,7 +4006,41 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     else return false
     return true
   }
-  addEventListener("keydown", (ev) => { if (!ev.defaultPrevented && !tabKey(ev)) relayToEditor(ev) })
+  function triggerFind(action) {
+    if (action !== "open" && action !== "next" && action !== "prev" && action !== "use-selection") return false
+    const t = tabs.find((x) => x.id === active)
+    const f = t && t.kind === "editor" && frameOf(t.id)
+    const origin = frameOrigin(f)
+    if (!origin || f.hidden) return false
+    endHold(true)
+    if (!menuEl.hidden) closeMenu()
+    if (!$("updatePanel").hidden) closeUpdatePanel()
+    if (action === "open") f.focus({ preventScroll: true })
+    f.contentWindow.postMessage({ type: "dezzi-desk:find", action }, origin)
+    return true
+  }
+  window.__dezziFind = triggerFind
+  function findKey(ev) {
+    if (ev.isComposing || renaming || !(ev.metaKey || ev.ctrlKey) || ev.altKey) return false
+    const k = String(ev.key || "").toLowerCase()
+    if (k === "f" && !ev.shiftKey) {
+      if (!triggerFind("open")) return false
+      ev.preventDefault()
+      return true
+    }
+    if (k === "g") {
+      if (!triggerFind(ev.shiftKey ? "prev" : "next")) return false
+      ev.preventDefault()
+      return true
+    }
+    if (k === "e" && !ev.shiftKey) {
+      if (!triggerFind("use-selection")) return false
+      ev.preventDefault()
+      return true
+    }
+    return false
+  }
+  addEventListener("keydown", (ev) => { if (!ev.defaultPrevented && !tabKey(ev) && !findKey(ev)) relayToEditor(ev) })
   // Every other key belongs to the editor in the active tab: ⌘. above all,
   // which is how a hidden editor comes back, and A, C and its other keys.
   // Typed while focus is in this page, on a tab the keyboard is on or before

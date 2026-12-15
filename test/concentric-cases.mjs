@@ -240,6 +240,8 @@ const EXPECTED = [
   /* The shortcuts sheet: the kit's 18px dialog, with the close button in its
      top-right corner at 18 − 8 = 10. */
   [".de-shortcuts", "18px", 8, 1, "7px", "10px"],
+  /* The floating Find bar: a 16px card with 24px action buttons 8px in at 8. */
+  [".de-find", "16px", 8, 1, "7px", "8px"],
   /* A colour token in the grid: the cell's 8 frames its swatch 4px out, at 4. */
   ['.de-token-list[data-de-view="grid"] .de-token-row', "8px", 4, 0, "4px", "4px"],
 ]
@@ -348,6 +350,8 @@ check("the radius a nest computed is the radius its children are given", () => {
        occupies the top edge and the body scrolls, so nothing else can reach
        one. */
     ".de-shortcuts": [".de-shortcut-close"],
+    /* The 24px Prev/Next/Close buttons sit 8px inside the 16px Find bar. */
+    ".de-find": [".de-find-btn"],
     /* The swatch fills the cell inside its 4px frame. */
     '.de-token-list[data-de-view="grid"] .de-token-row': ['.de-token-list[data-de-view="grid"] .de-token-swatch'],
   }
