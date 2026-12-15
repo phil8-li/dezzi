@@ -950,14 +950,18 @@ export function installAnnotations(context: EditorContext): () => void {
     text.value = initial
 
     /**
-     * The field follows the note without forcing redundant layouts per keystroke.
+     * Hold the field at its CSS default height (`min-height`, 3 lines) until
+     * text exceeds it, grow smoothly up to `max-height`, and switch to a scroll
+     * view past `max-height`.
      *
-     * Forward typing checks `scrollHeight` in place (never collapsing to `auto`)
-     * and short-circuits completely once at `max-height` so long notes never jump
-     * `scrollTop`. Deletions and replacements collapse only when the field is
-     * taller than its floor, restoring `scrollTop` around the probe. Returns
-     * whether the applied height changed so `settle` and `face.follow` run only
-     * on actual line-count transitions.
+     * Forward typing checks `scrollHeight` in place (never collapsing height),
+     * ignores non-overflowing frames (`scrollHeight <= clientHeight`) so
+     * fractional browser zoom never drifts height by +1px per keystroke, and
+     * short-circuits once scrolling at `max-height`. Deletions and replacements
+     * while still overflowing `max-height` also short-circuit in place so long
+     * notes never collapse or jump `scrollTop`. Below `max-height`, inline
+     * `overflow-y: hidden` keeps a transient scrollbar from stealing width and
+     * oscillating line wraps; past `max-height`, `overflow-y: auto` scrolls.
      */
     const PLAIN_INSERTS = new Set(["insertText", "insertLineBreak", "insertCompositionText"])
     let hasLayout = false
@@ -965,20 +969,40 @@ export function installAnnotations(context: EditorContext): () => void {
     let maxH = Number.POSITIVE_INFINITY
     let borderY = 0
     let lastHeight = 0
+    let atCeiling = false
     let lastLength = initial.length
     let metricsRead = false
 
-    const readMetrics = (): void => {
-      if (metricsRead) return
-      metricsRead = true
+    const readBounds = (): CSSStyleDeclaration => {
       const cs = getComputedStyle(text)
       const parsedMin = Number.parseFloat(cs.minHeight)
       const parsedMax = Number.parseFloat(cs.maxHeight)
       minH = Number.isFinite(parsedMin) && parsedMin > 0 ? parsedMin : 0
       maxH = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : Number.POSITIVE_INFINITY
+      return cs
+    }
+
+    const readMetrics = (): void => {
+      if (metricsRead) return
+      metricsRead = true
+      const cs = readBounds()
       const oh = text.offsetHeight
       const ch = text.clientHeight
-      borderY = oh > ch ? oh - ch : 0
+      const cssBorder = Math.round(
+        (Number.parseFloat(cs.borderTopWidth) || 0) + (Number.parseFloat(cs.borderBottomWidth) || 0)
+      )
+      borderY = oh > ch ? (cssBorder > 0 ? Math.min(oh - ch, cssBorder) : oh - ch) : 0
+    }
+
+    const applyBox = (needed: number, overflowing: boolean): boolean => {
+      const nextHeight = `${needed}px`
+      const nextOverflow = overflowing ? "auto" : "hidden"
+      const changed = needed !== lastHeight
+      if (text.style.height !== nextHeight) text.style.height = nextHeight
+      if (text.style.overflowY !== nextOverflow) text.style.overflowY = nextOverflow
+      lastHeight = needed
+      atCeiling = overflowing
+      return changed
     }
 
     const grow = (event?: Event): boolean => {
@@ -986,26 +1010,47 @@ export function installAnnotations(context: EditorContext): () => void {
       const prevLength = lastLength
       lastLength = nextLength
       const inputType = event && "inputType" in event ? String((event as InputEvent).inputType || "") : ""
-      const canOnlyGrow = Boolean(event) && (PLAIN_INSERTS.has(inputType) || (!inputType && nextLength > prevLength))
+      // Selecting a long passage and typing one character still fires
+      // `insertText`, so only strictly-growing inserts may skip the shrink check.
+      const canOnlyGrow = Boolean(event) && nextLength > prevLength && (PLAIN_INSERTS.has(inputType) || !inputType)
 
       if (hasLayout) {
         readMetrics()
-        if (canOnlyGrow && lastHeight >= maxH) return false
+        if (canOnlyGrow && atCeiling) return false
         if (!canOnlyGrow && lastHeight > 0 && lastHeight <= minH && nextLength <= prevLength) return false
       }
 
       if (canOnlyGrow && hasLayout && lastHeight > 0) {
         const content = text.scrollHeight
         if (!content) return false
-        const needed = Math.min(maxH, Math.max(minH, content + borderY))
-        if (needed <= lastHeight) return false
-        text.style.height = `${needed}px`
-        lastHeight = needed
-        return true
+        const ch = text.clientHeight
+        const oh = text.offsetHeight
+        if (ch > 0 && content <= ch && oh <= lastHeight) return false
+        const rawNeeded =
+          ch > 0 && content > ch && oh <= lastHeight + 1
+            ? Math.max(minH, lastHeight + (content - ch))
+            : Math.max(minH, content + borderY)
+        const overflowing = rawNeeded > maxH
+        const needed = Math.min(maxH, rawNeeded)
+        if (needed <= lastHeight && !overflowing) return false
+        return applyBox(needed, overflowing)
       }
 
+      if (!canOnlyGrow && hasLayout && lastHeight >= maxH) {
+        const content = text.scrollHeight
+        const ch = text.clientHeight
+        if (content > 0 && ((ch > 0 && content > ch) || (ch === 0 && content + borderY > maxH))) {
+          if (text.style.overflowY !== "auto") text.style.overflowY = "auto"
+          atCeiling = true
+          return false
+        }
+      }
+
+      if (!metricsRead) readBounds()
       const savedScroll = text.scrollTop
-      text.style.height = minH > 0 ? `${minH}px` : "auto"
+      const probe = minH > 0 ? `${minH}px` : "auto"
+      if (text.style.overflowY === "auto") text.style.overflowY = "hidden"
+      if (text.style.height !== probe) text.style.height = probe
       const content = text.scrollHeight
       if (!content) {
         if (minH > 0) text.style.height = ""
@@ -1013,12 +1058,14 @@ export function installAnnotations(context: EditorContext): () => void {
       }
       hasLayout = true
       readMetrics()
-      const needed = Math.min(maxH, Math.max(minH, content + borderY))
-      const next = `${needed}px`
-      const changed = needed !== lastHeight
-      if (text.style.height !== next) text.style.height = next
+      const ch = text.clientHeight
+      const oh = text.offsetHeight
+      const rawNeeded =
+        minH > 0 && ch > 0 && content <= ch && oh <= minH ? minH : Math.max(minH, content + borderY)
+      const overflowing = rawNeeded > maxH
+      const needed = Math.min(maxH, rawNeeded)
+      const changed = applyBox(needed, overflowing)
       if (savedScroll && text.scrollTop !== savedScroll) text.scrollTop = savedScroll
-      lastHeight = needed
       return changed
     }
 

@@ -194,6 +194,9 @@ await check("CSS isolates composer text selection and disables pretty-wrapping i
   assert.match(fieldRule, /user-select:\s*text/, ".de-ann-composer-text must override inherited host user-select: none")
   assert.match(fieldRule, /-webkit-user-select:\s*text/, ".de-ann-composer-text must set -webkit-user-select: text")
   assert.match(fieldRule, /text-wrap-style:\s*auto/, ".de-ann-composer-text must disable text-wrap-style: pretty")
+  assert.match(fieldRule, /min-height:\s*80px/, ".de-ann-composer-text must set a 3-line default min-height of 80px")
+  assert.match(fieldRule, /max-height:\s*200px/, ".de-ann-composer-text must cap growth at 200px max-height")
+  assert.match(fieldRule, /overscroll-behavior:\s*contain/, ".de-ann-composer-text must contain scroll chaining")
 
   const cardRule = /\.de-ann-composer \{([^}]*)\}/.exec(mod.annotationsCss)?.[1] ?? ""
   assert.doesNotMatch(cardRule, /contain:\s*[^;]*layout/, "contain: layout on .de-ann-composer breaks Chromium drag-selection inside framed apps")
@@ -266,6 +269,7 @@ await check("typing forward without changing line height avoids height-auto refl
     field.value += "\n".repeat(10) + "long note"
     field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "long note" }))
     assert.equal(field.style.height, "200px", "height must clamp at max-height ceiling instead of growing unboundedly")
+    assert.equal(field.style.overflowY, "auto", "field must switch to scroll view once past max-height")
 
     field.scrollTop = 85
     heightWrites = []
@@ -282,15 +286,106 @@ await check("typing forward without changing line height avoids height-auto refl
     assert.equal(cardRectReads, 0, "typing past max-height must not read card rect")
     assert.equal(field.scrollTop, 85, "typing past max-height must not jump scrollTop")
 
-    // Deleting back down shrinks cleanly again.
+    // Deleting back down shrinks cleanly to the 80px default height and leaves scroll mode.
     contentHeight = 56
     field.value = "short"
     field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }))
-    assert.equal(field.style.height, "58px", "deleting text must shrink textarea back down")
+    assert.equal(field.style.height, "80px", "deleting text must shrink textarea back to its default min-height")
+    assert.equal(field.style.overflowY, "hidden", "field must hide overflow once back below max-height")
 
     mo.disconnect()
     document.querySelectorAll = origQsa
     card.getBoundingClientRect = origGetRect
+  } finally {
+    closeComposer()
+  }
+})
+
+await check("default height holds across 1-3 lines, autocorrect, and fractional zoom, and scroll view stays stable on backspace", () => {
+  mod.setMode("annotating")
+  const { field } = openComposerOn(target)
+  try {
+    // Simulate a real browser box where offsetHeight follows style.height (default 80px),
+    // clientHeight is box minus border (and 3px at fractional zoom during initial measure),
+    // and scrollHeight is max(clientHeight, actualTextHeight).
+    let textContentHeight = 36
+    let simulatedBorder = 3 // mimics Blink 0.9x zoom integer rounding (oh - ch = 3 for 1px borders)
+    const boxHeight = () => {
+      const parsed = Number.parseFloat(field.style.height)
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 80
+    }
+    Object.defineProperty(field, "offsetHeight", { configurable: true, get: () => boxHeight() })
+    Object.defineProperty(field, "clientHeight", { configurable: true, get: () => Math.max(0, boxHeight() - simulatedBorder) })
+    Object.defineProperty(field, "scrollHeight", {
+      configurable: true,
+      get: () => Math.max(Math.max(0, boxHeight() - simulatedBorder), textContentHeight),
+    })
+
+    // First input initializes layout at the 80px default floor with overflow hidden.
+    field.value = "Make the buttn"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "Make the buttn" }))
+    assert.equal(field.style.height, "80px", "short text must stay at 80px default height")
+    assert.equal(field.style.overflowY, "hidden", "non-overflowing field must keep overflow-y hidden")
+
+    // Fractional zoom: border rounding drops back to 2px once at integer height; typing 15 chars on line 1 must not drift +1px/keystroke.
+    simulatedBorder = 2
+    for (const ch of " spacing tighter") {
+      field.value += ch
+      field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: ch }))
+      assert.equal(field.style.height, "80px", `typing '${ch}' at fractional zoom drifted height to ${field.style.height}`)
+    }
+
+    // Backspace and macOS autocorrect (insertReplacementText) within 1-3 lines keep 80px default height.
+    textContentHeight = 55 // 2 lines
+    field.value = "Make the button"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: "button" }))
+    assert.equal(field.style.height, "80px", "autocorrect within 3 lines must keep 80px default height")
+
+    textContentHeight = 75 // 3 full lines (<= 78px clientHeight)
+    field.value += "\nline 2\nline 3"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "\nline 2\nline 3" }))
+    assert.equal(field.style.height, "80px", "3 full lines must fit inside the 80px default height without growing")
+    assert.equal(field.style.overflowY, "hidden")
+
+    // Exceeding default height (line 4 = 94px) grows smoothly while keeping overflow hidden.
+    textContentHeight = 94
+    field.value += "\nline 4"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "\nline 4" }))
+    assert.equal(field.style.height, "96px", "exceeding default height must grow cleanly to fit line 4")
+    assert.equal(field.style.overflowY, "hidden", "growing below max-height must keep overflow-y hidden")
+
+    // Reaching max-height (200px) locks height and enters scroll view.
+    textContentHeight = 320
+    field.value += "\n".repeat(10) + "long note"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "long note" }))
+    assert.equal(field.style.height, "200px")
+    assert.equal(field.style.overflowY, "auto")
+
+    // Backspacing while content STILL exceeds max-height must NOT collapse style.height or jump scrollTop.
+    field.scrollTop = 90
+    const heightMutations = []
+    const mo = new window.MutationObserver((recs) => {
+      for (const r of recs) if (r.attributeName === "style") heightMutations.push(field.style.height)
+    })
+    mo.observe(field, { attributes: true, attributeFilter: ["style"] })
+
+    textContentHeight = 280
+    field.value = field.value.slice(0, -1)
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }))
+    mo.takeRecords()
+    assert.equal(heightMutations.length, 0, "backspacing while still past max-height must not collapse or mutate height")
+    assert.equal(field.style.height, "200px")
+    assert.equal(field.style.overflowY, "auto")
+    assert.equal(field.scrollTop, 90, "backspacing while past max-height must preserve scrollTop")
+    mo.disconnect()
+
+    // Cutting text back under 3 lines via select-all + typing a replacement char (`insertText` with shorter length)
+    // must shrink back to the 80px default height and exit scroll mode.
+    textContentHeight = 36
+    field.value = "S"
+    field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "S" }))
+    assert.equal(field.style.height, "80px", "select-all + typing shorter text must shrink back to 80px")
+    assert.equal(field.style.overflowY, "hidden", "select-all + typing shorter text must leave scroll mode")
   } finally {
     closeComposer()
   }

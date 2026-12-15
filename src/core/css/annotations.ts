@@ -457,11 +457,14 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
  * the only other way out being Escape. Dragging a field also reads as dragging
  * the card, which this popover does not do.
  *
- * Height is still the axis a note needs, so \`openComposer\` grows the field on
- * input up to this ceiling and the field scrolls past it. The ceiling is what
- * keeps the growth bounded where the grip was not: roughly eight lines, longer
- * than any note in the journal, and short enough that the card still fits
- * beside the pin it belongs to.
+ * Height is still the axis a note needs, so \`openComposer\` holds the field at
+ * its 80px default height (3 full lines of 12px/1.625 prose + padding + border,
+ * with headroom so subpixel metrics never twitch) and grows it only once text
+ * exceeds that floor, up to the 200px ceiling (~9.3 lines, leaving a partial-line
+ * peek cue). Below the ceiling \`openComposer\` keeps \`overflow-y: hidden\` so no
+ * transient scrollbar steals width mid-wrap; past the ceiling it switches to
+ * \`overflow-y: auto\` and \`overscroll-behavior: contain\` keeps scrolling inside
+ * the note instead of moving the host page underneath.
  */
 /*
  * The avatar the note is spoken to (\`annotations/composer-avatar.ts\`): on the
@@ -477,10 +480,11 @@ export const annotationsCss = `/* ---------- annotation overlay ---------- */
   pointer-events: none;
 }
 .de-ann-composer-text {
-  min-width: 180px;
-  min-height: 56px;
+  min-width: 264px;
+  min-height: 80px;
   max-height: 200px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   resize: none;
   padding: ${t.space.sm}px;
   /* Read off the card's nest: the same 14 as the Save button in the opposite
