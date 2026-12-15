@@ -821,7 +821,7 @@ export function createDezziRoutes(config = resolveConfig(), overrides = {}) {
     { fetchCommand: config.libraries?.fetchCommand ?? [] },
     auth
   )
-  const lint = createDesignLint(config)
+  const lint = createDesignLint(config, { libraries })
   // The checkers asked about once, off the request path, so the Audit panel's
   // first question finds the package lookups and the module's own code warm:
   // that first answer cost twice every later one (~3ms against ~1.5ms), all of

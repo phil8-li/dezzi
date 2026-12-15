@@ -86,6 +86,8 @@ const CONVENTIONAL_STYLESHEETS = [
   "src/app.css",
   "src/styles.css",
   "src/styles.scss",
+  "index.css",
+  "styles.css",
 ]
 
 /**
@@ -103,7 +105,7 @@ const CONVENTIONAL_STYLESHEETS = [
  * which is what keeps a per-component stylesheet from being nominated on the
  * strength of the folder it sits in.
  */
-const STYLE_DIRECTORIES = ["src/styles", "styles", "src/css", "app/styles"]
+const STYLE_DIRECTORIES = ["src/styles", "styles", "css", "src/css", "app/styles"]
 
 /**
  * `.scss` is read for the same reason `.css` is, and reading it is honest.
@@ -199,6 +201,10 @@ const PACKAGE_STYLESHEETS = [
   "theme.css",
   "styles.css",
   "index.css",
+  "css/index.css",
+  "css/tokens.css",
+  "css/theme.css",
+  "css/styles.css",
   "dist/tokens.css",
   "dist/theme.css",
   "dist/styles.css",
@@ -392,7 +398,14 @@ function conventionalEntries(projectRoot) {
     } catch {
       continue
     }
-    listing.sort((first, second) => first.name.localeCompare(second.name))
+    // Entry and token-named files beat alphabetical neighbours (so `css/index.css`
+    // and `css/tokens.css` are tried before `css/base.css` or `css/fig-elevate.css`).
+    const entryRank = (name) => {
+      const stem = path.basename(name, path.extname(name)).toLowerCase()
+      const idx = ["index", "tokens", "design-tokens", "theme", "variables", "palette", "globals", "global", "styles"].indexOf(stem)
+      return idx === -1 ? 99 : idx
+    }
+    listing.sort((first, second) => entryRank(first.name) - entryRank(second.name) || first.name.localeCompare(second.name))
     let taken = 0
     for (const entry of listing) {
       if (taken >= MAX_DIRECTORY_ENTRIES) break

@@ -84,6 +84,7 @@ import { smoothScroll } from "../core/motion"
 import { holdScroll } from "../core/scroll"
 import { icon } from "../core/icons"
 import { tokens } from "../core/tokens"
+import { libraryList, libraryListState, subscribeToLibraries } from "../libraries/store"
 import { section, setSectionHint } from "../panels/inspector/field"
 import type { EditorContext } from "../core/context"
 import {
@@ -648,7 +649,7 @@ export function dsLintSection(editor: EditorContext): { node: HTMLElement; updat
      */
     const why =
       auditButton.disabled && !running
-        ? "No checker fits this project. The info icon lists what was tried."
+        ? "No checker fits this project. Hover DS lint to see what was tried."
         : ""
     auditButton.title = why
     if (why) auditButton.setAttribute("aria-description", why)
@@ -1006,6 +1007,31 @@ export function dsLintSection(editor: EditorContext): { node: HTMLElement; updat
   })
 
   subscribeToLint(() => render())
+
+  // Re-probe available checkers when the user adds, removes or toggles a
+  // library above, so the built-in checker enables immediately without a reload.
+  const enabledLibrariesKey = (): string =>
+    libraryListState().status === "ready"
+      ? libraryList()
+          .filter((entry) => entry.enabled)
+          .map((entry) => entry.id)
+          .sort()
+          .join(",")
+      : ""
+  let librariesReady = libraryListState().status === "ready"
+  let seenLibraries = enabledLibrariesKey()
+  subscribeToLibraries(() => {
+    if (libraryListState().status !== "ready") return
+    const next = enabledLibrariesKey()
+    if (!librariesReady) {
+      librariesReady = true
+      seenLibraries = next
+      return
+    }
+    if (next === seenLibraries) return
+    seenLibraries = next
+    if (requested) void loadLintTools(editor.apiBase, { force: true }).then(() => render())
+  })
 
   function update(): void {
     // The tool list is asked for on first paint rather than at boot, for the

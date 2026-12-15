@@ -78,6 +78,7 @@ import path from "node:path"
 
 import { resolveConfig } from "../config.mjs"
 import { createDesignLint } from "../server/design-lint.mjs"
+import { createLibraryStore } from "../server/libraries.mjs"
 import { createDezziRoutes } from "../server/routes.mjs"
 
 let passed = 0
@@ -659,7 +660,7 @@ await withProject("stylelint is available on a project configured for it", {}, a
   const tools = toolList(answer)
   assert.deepEqual(
     tools.map((tool) => tool.id).sort(),
-    ["ds-lint", "shadcn", "stylelint"],
+    ["ds-lint", "shadcn", "stylelint", "tokens"],
     "a checker was left out of the list rather than reported unavailable"
   )
   for (const tool of tools) {
@@ -677,6 +678,12 @@ await withProject("stylelint is available on a project configured for it", {}, a
   const stylelint = toolNamed(answer, "stylelint")
   assert.equal(stylelint.available, true, `stylelint was refused: ${stylelint.reason}`)
   assert.match(stylelint.configFile ?? "", /\.stylelintrc\.json$/)
+
+  // When an external token checker is configured, the built-in checker steps
+  // aside so default runs never duplicate findings.
+  const builtIn = toolNamed(answer, "tokens")
+  assert.equal(builtIn.available, false, "built-in tokens should step aside when Stylelint runs")
+  assert.match(builtIn.reason, /Stylelint/i)
 })
 
 /*
@@ -723,17 +730,37 @@ await withProject(
 )
 
 await withProject(
-  "a project with none of them installed reports three reasons, not an empty list",
+  "a project with CSS tokens and no external linters activates the built-in tokens checker",
   { stylelint: false, shadcn: false },
   async ({ lint }) => {
     const tools = toolList(await lint.tools())
-    assert.equal(tools.length, 3, `${tools.length} checkers were reported`)
-    for (const tool of tools) {
+    assert.equal(tools.length, 4, `${tools.length} checkers were reported`)
+    const builtIn = toolNamed(tools, "tokens")
+    assert.equal(builtIn.available, true, `built-in tokens stayed off: ${builtIn.reason}`)
+    for (const tool of tools.filter((entry) => entry.id !== "tokens")) {
       assert.equal(tool.available, false, `${tool.id} claims it can run with nothing installed`)
       assert.ok(tool.reason.length > 0, `${tool.id} is unavailable for no stated reason`)
     }
   }
 )
+
+await check("a bare project with no tokens and no linters reports four unavailable reasons", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "dezzi-audit-empty-"))
+  try {
+    await fs.writeFile(path.join(root, "index.html"), "<!doctype html><html><body><h1>Hello</h1></body></html>\n")
+    const config = resolveConfig({}, { cwd: root })
+    const lint = createDesignLint(config)
+    const tools = toolList(await lint.tools())
+    assert.equal(tools.length, 4, `${tools.length} checkers were reported`)
+    for (const tool of tools) {
+      assert.equal(tool.available, false, `${tool.id} claimed availability on a token-less project`)
+      assert.ok(tool.reason.length > 0, `${tool.id} has no reason`)
+    }
+    assert.match(toolNamed(tools, "tokens").reason, /library|custom properties/i)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
 
 /*
  * The configuration spellings are probed all at once, and the answer must still
@@ -1212,7 +1239,7 @@ await withProject("every lint endpoint answers over loopback", {}, async (contex
     const tools = await api.json(`${api.base}/tools`)
     assert.equal(tools.status, 200)
     assert.ok(Array.isArray(tools.body.tools), "GET /lint/tools is not a list of tools")
-    assert.equal(tools.body.tools.length, 3)
+    assert.equal(tools.body.tools.length, 4)
 
     const run = await api.json(`${api.base}/run`, api.send("POST", { tools: ["stylelint"] }))
     assert.equal(run.status, 200)
@@ -1253,6 +1280,334 @@ await withProject("a fix with no ids is a 400, not a 500", {}, async (context) =
     await api.close()
   }
 })
+
+// ── Built-in token audit across prototype types ────────────────────────────
+
+console.log("\nBuilt-in token audit across prototype types (no external linter installed)")
+
+async function withPrototype(name, files, fn) {
+  await check(name, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "dezzi-proto-audit-"))
+    const write = async (relative, content) => {
+      const target = path.join(root, relative)
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`)
+    }
+    const read = (relative) => fs.readFile(path.join(root, relative), "utf8")
+    try {
+      for (const [relative, content] of Object.entries(files)) await write(relative, content)
+      const config = resolveConfig({}, { cwd: root })
+      const libraries = createLibraryStore(config)
+      const lint = createDesignLint(config, { libraries })
+      await fn({ root, config, libraries, lint, write, read })
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+}
+
+await withPrototype(
+  "static HTML + multi-file CSS (no node_modules, no postcss) audits, enriches selectors and fixes byte-for-byte",
+  {
+    "index.html": `<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body><footer class="site-footer">hi</footer></body></html>\n`,
+    "styles.css": `@property --reveal-pct {
+  syntax: "<percentage>";
+  initial-value: 0%;
+  inherits: false;
+}
+:root {
+  --bg: #000000;
+  --raised: #111111;
+  --text: #fafafa;
+  --line: rgb(255 255 255 / 0.08);
+  --accent: #4a5df9;
+}
+`,
+    "css/footer.css": `/* Footer styles */
+.site-footer {
+  background: #111;
+  color: #111;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+  background-image: linear-gradient(180deg, rgb(0 0 0 / 0) 0%, #9933ff 100%);
+  mask-image: linear-gradient(90deg, transparent, #000 10%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, transparent);
+  outline-color: var(--accent, #4a5df9);
+  width: var(--reveal-pct);
+  opacity: var(--custom-override, 1);
+}
+.site-footer__link:hover {
+  color: var(--acccnt);
+}
+`,
+  },
+  async ({ lint, read }) => {
+    const tools = toolList(await lint.tools())
+    assert.equal(toolNamed(tools, "tokens").available, true)
+    const answer = await lint.run()
+    assert.deepEqual(answer.tools, ["tokens"])
+    assert.deepEqual(answer.errors, [])
+
+    const findings = findingList(answer)
+    // mask-image `#000`, zero-alpha `rgb(0 0 0 / 0)`, `var(--accent, #4a5df9)` fallback,
+    // `@property --reveal-pct`, and intentional `--custom-override` with fallback are all skipped.
+    assert.equal(findings.some((f) => f.property === "mask-image" || f.property === "-webkit-mask-image"), false)
+    assert.equal(findings.some((f) => f.snippet === "rgb(0 0 0 / 0)"), false)
+    assert.equal(findings.some((f) => f.snippet === "#4a5df9"), false)
+    assert.equal(findings.some((f) => f.snippet === "--reveal-pct"), false)
+    assert.equal(findings.some((f) => f.snippet === "--custom-override"), false)
+
+    // `background: #111` matches `--raised` cleanly (role-compatible) -> auto-fixable.
+    const bgFix = findings.find((f) => f.property === "background" && f.snippet === "#111")
+    assert.ok(bgFix, "missed background: #111")
+    assert.equal(bgFix.selector, ".site-footer")
+    assert.equal(bgFix.fix?.replacement, "var(--raised)")
+
+    // `color: #111` matches `--raised`, which is a background role -> NOT auto-fixed.
+    const crossRole = findings.find((f) => f.property === "color" && f.snippet === "#111")
+    assert.ok(crossRole, "missed color: #111")
+    assert.equal(crossRole.fix, null, "auto-fixed a text color to a background token")
+
+    // `border-top: 1px solid rgb(255 255 255 / 0.08)` matches `--line` -> auto-fixable.
+    const borderFix = findings.find((f) => f.property === "border-top")
+    assert.ok(borderFix, "missed modern rgb(255 255 255 / 0.08)")
+    assert.equal(borderFix.fix?.replacement, "var(--line)")
+
+    // `var(--acccnt)` is a 1-char typo of `--accent` -> auto-fixable with nested pseudo selector preserved.
+    const typo = findings.find((f) => f.rule === "tokens/no-undeclared-token" && f.snippet === "--acccnt")
+    assert.ok(typo, "missed typo var(--acccnt)")
+    assert.equal(typo.selector, ".site-footer__link:hover")
+    assert.equal(typo.fix?.replacement, "--accent")
+
+    // Exact byte splice on the three fixable findings leaves comments and everything else intact.
+    const before = await read("css/footer.css")
+    const fixed = await lint.fix({ ids: [bgFix.id, borderFix.id, typo.id] })
+    assert.deepEqual(fixed.failed, [])
+    assert.equal(fixed.fixed.length, 3)
+    const expected = before
+      .replace("background: #111;", "background: var(--raised);")
+      .replace("rgb(255 255 255 / 0.08)", "var(--line)")
+      .replace("var(--acccnt)", "var(--accent)")
+    assert.equal(await read("css/footer.css"), expected)
+  }
+)
+
+await withPrototype(
+  "libraries enabled in the Design system tab drive the built-in audit",
+  {
+    "index.html": `<!doctype html><html><body><div class="hero">Hello</div></body></html>\n`,
+    "page.css": `.hero { background: #1e3a8a; }\n`,
+    "tokens/brand.css": `:root {\n  --brand-primary: #1e3a8a;\n  --brand-surface: #ffffff;\n  --brand-ink: #0f172a;\n  --brand-line: #e2e8f0;\n}\n`,
+  },
+  async ({ libraries, lint }) => {
+    // Move the token file into a folder outside conventional detection and test
+    // adding/toggling it via the Libraries store.
+    const added = await libraries.add({ kind: "css", path: "tokens/brand.css" })
+    const toolsOn = toolList(await lint.tools())
+    assert.equal(toolNamed(toolsOn, "tokens").available, true)
+    assert.match(toolNamed(toolsOn, "tokens").reason, /enabled library/i)
+
+    const findings = findingList(await lint.run())
+    const hit = findings.find((f) => f.file === "page.css" && f.snippet === "#1e3a8a")
+    assert.ok(hit, "library token did not match raw color in page.css")
+    assert.equal(hit.fix?.replacement, "var(--brand-primary)")
+
+    // Disabling the library removes it from the enabled library reason.
+    await libraries.update(added.library.id, { enabled: false })
+    const toolsOff = toolList(await lint.tools())
+    assert.doesNotMatch(toolNamed(toolsOff, "tokens").reason, /enabled library/i)
+  }
+)
+
+await withPrototype(
+  "React + Vite + Tailwind v3 TSX audits arbitrary colors, off-scale radii, JSX inline styles, and skips comments",
+  {
+    "package.json": { name: "tw-proto", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^3.4.0" } },
+    "tailwind.config.cjs": `module.exports = {
+  theme: {
+    extend: {
+      borderRadius: {
+        small: "8px",
+        medium: "12px",
+        large: "16px",
+      },
+    },
+  },
+}\n`,
+    "index.css": `@tailwind base;
+@tailwind components;
+:root {
+  --color-primary: #0065B0;
+  --color-surface: #FCFBFA;
+  --color-on-surface: #1C1C1C;
+  --color-outline: #757575;
+}\n`,
+    "src/Card.tsx": `// Overrides the default bg-[#123456] in a comment — must be ignored.
+/* Also ignore text-[#abcdef] in a block comment */
+export function Card({ active }: { active: boolean }) {
+  const cls = \`flex rounded-[12px] \${active ? "bg-[#0065B0]" : "rounded-[14px]"} border-[#757575]\`
+  return <div id="hero-card" className={cls} style={{ color: "#1C1C1C" }}>Card</div>
+}\n`,
+  },
+  async ({ lint, read }) => {
+    const tools = toolList(await lint.tools())
+    assert.equal(toolNamed(tools, "tokens").available, true)
+    const findings = findingList(await lint.run())
+
+    // Comments are never flagged.
+    assert.equal(findings.some((f) => f.snippet === "#123456" || f.snippet === "#abcdef"), false)
+
+    // Exact Tailwind arbitrary color inside template interpolation gets `[class~="..."]` selector + auto-fix.
+    const bgHit = findings.find((f) => f.snippet === "#0065B0")
+    assert.ok(bgHit, "missed bg-[#0065B0] inside template interpolation")
+    assert.equal(bgHit.selector, '[class~="bg-[#0065B0]"]')
+    assert.equal(bgHit.fix?.replacement, "var(--color-primary)")
+
+    // Static tail AFTER `${...}` in the template literal is scanned too.
+    const borderHit = findings.find((f) => f.snippet === "#757575")
+    assert.ok(borderHit, "missed border-[#757575] after template interpolation")
+    assert.equal(borderHit.fix?.replacement, "var(--color-outline)")
+
+    // Exact Tailwind scale radius `rounded-[12px]` auto-fixes to `rounded-medium`; `rounded-[14px]` stays unfixable.
+    const exactRadius = findings.find((f) => f.snippet === "rounded-[12px]")
+    assert.ok(exactRadius, "missed rounded-[12px]")
+    assert.equal(exactRadius.selector, '[class~="rounded-[12px]"]')
+    assert.equal(exactRadius.fix?.replacement, "rounded-medium")
+
+    const offScaleRadius = findings.find((f) => f.snippet === "rounded-[14px]")
+    assert.ok(offScaleRadius, "missed off-scale rounded-[14px]")
+    assert.equal(offScaleRadius.fix, null)
+    assert.match(offScaleRadius.message, /Nearest:.*rounded-medium/)
+
+    // JSX inline `style={{ color: "#1C1C1C" }}` gets `#hero-card` selector + auto-fix.
+    const jsxInline = findings.find((f) => f.snippet === "#1C1C1C")
+    assert.ok(jsxInline, "missed JSX inline style color")
+    assert.equal(jsxInline.selector, "#hero-card")
+    assert.equal(jsxInline.fix?.replacement, "var(--color-on-surface)")
+
+    // Byte-exact fix writes valid Tailwind + valid JSX.
+    const fixed = await lint.fix({ ids: [bgHit.id, exactRadius.id, jsxInline.id] })
+    assert.deepEqual(fixed.failed, [])
+    const after = await read("src/Card.tsx")
+    assert.ok(after.includes("rounded-medium"), "did not replace rounded-[12px] with rounded-medium")
+    assert.ok(after.includes("bg-[var(--color-primary)]"), "did not replace bg-[#0065B0]")
+    assert.ok(after.includes('color: "var(--color-on-surface)"'), "did not replace JSX inline color")
+  }
+)
+
+await withPrototype(
+  "Tailwind v4 / design-system library with @import and CSS Modules produces zero false positives on token files",
+  {
+    "css/palette.css": `:root {\n  --base-ink: #111827;\n  --base-paper: #ffffff;\n  --base-brand: #2563eb;\n  --base-line: #d1d5db;\n}\n`,
+    "css/tokens.css": `:root {\n  --background: var(--base-paper);\n  --foreground: var(--base-ink);\n  --accent: var(--base-brand);\n  --border: var(--base-line);\n}\n`,
+    "css/index.css": `@import "./palette.css";\n@import "./tokens.css";\n`,
+    "src/button.module.css": `.btn {\n  background: var(--accent);\n  color: #111827;\n}\n`,
+  },
+  async ({ lint }) => {
+    const findings = findingList(await lint.run())
+    // Token definition files have zero findings.
+    assert.equal(findings.some((f) => f.file.startsWith("css/")), false, "token definition file was flagged")
+    assert.equal(findings.length, 1)
+    assert.equal(findings[0].file, "src/button.module.css")
+    assert.equal(findings[0].selector, ".btn")
+    assert.equal(findings[0].snippet, "#111827")
+    assert.equal(findings[0].fix?.replacement, "var(--foreground)")
+  }
+)
+
+await withPrototype(
+  "app consuming an npm design-system package discovers its tokens and audits app CSS",
+  {
+    "package.json": { name: "consumer-app", dependencies: { "@acme/design-system": "^1.0.0" } },
+    "node_modules/@acme/design-system/package.json": { name: "@acme/design-system", version: "1.0.0" },
+    "node_modules/@acme/design-system/css/index.css": `@import "./tokens.css";\n`,
+    "node_modules/@acme/design-system/css/tokens.css": `:root {\n  --surface: #f8fafc;\n  --ink: #0f172a;\n  --link: #1d4ed8;\n  --hairline: #cbd5e1;\n}\n`,
+    "src/editor.css": `.editor {\n  background: var(--surface);\n  color: #0f172a;\n  border-color: var(--hairline);\n}\n`,
+  },
+  async ({ lint }) => {
+    const tools = toolList(await lint.tools())
+    assert.equal(toolNamed(tools, "tokens").available, true)
+    assert.match(toolNamed(tools, "tokens").reason, /@acme\/design-system/)
+    const findings = findingList(await lint.run())
+    assert.equal(findings.length, 1)
+    assert.equal(findings[0].file, "src/editor.css")
+    assert.equal(findings[0].fix?.replacement, "var(--ink)")
+  }
+)
+
+await withPrototype(
+  "single-file HTML prototype with <style>, inline style, Tailwind CDN, and <svg> artwork",
+  {
+    "index.html": `<!doctype html>
+<html data-palette="ochre">
+<head>
+  <script src="https://example.invalid/tailwindcss.min.js"></script>
+  <style>
+    html[data-palette="ochre"] {
+      --hero-bg: #fff8f1;
+      --accent: #ea580c;
+      --ink: #1c1917;
+      --border: #fed7aa;
+    }
+    .cta { background: #ea580c; color: var(--ink); }
+  </style>
+</head>
+<body>
+  <section id="hero" style="background: #fff8f1">
+    <a class="cta bg-[#ea580c]">Start</a>
+    <svg viewBox="0 0 10 10"><rect style="fill: #ff00ff" width="10" height="10"/></svg>
+  </section>
+  <script>const raw = "#deadbe";</script>
+</body>
+</html>\n`,
+  },
+  async ({ lint, read }) => {
+    const findings = findingList(await lint.run())
+    // Neither `<svg>` artwork nor `<script>` strings are flagged.
+    assert.equal(findings.some((f) => f.snippet === "#ff00ff" || f.snippet === "#deadbe"), false)
+    assert.equal(findings.length, 3, `expected 3 HTML findings, got ${findings.length}`)
+
+    const styleRule = findings.find((f) => f.selector === ".cta")
+    const inlineAttr = findings.find((f) => f.selector === "#hero")
+    const twAttr = findings.find((f) => f.selector === '[class~="bg-[#ea580c]"]')
+    assert.equal(styleRule?.fix?.replacement, "var(--accent)")
+    assert.equal(inlineAttr?.fix?.replacement, "var(--hero-bg)")
+    assert.equal(twAttr?.fix?.replacement, "var(--accent)")
+
+    const fixed = await lint.fix({ ids: [styleRule.id, inlineAttr.id, twAttr.id] })
+    assert.deepEqual(fixed.failed, [])
+    const after = await read("index.html")
+    assert.ok(after.includes(".cta { background: var(--accent);"))
+    assert.ok(after.includes('style="background: var(--hero-bg)"'))
+    assert.ok(after.includes('class="cta bg-[var(--accent)]"'))
+  }
+)
+
+await withPrototype(
+  "wrapper-class palette and dynamically set JS custom properties are recognized",
+  {
+    "src/site.css": `.app-shell {
+  --surface: #faf9f9;
+  --surface-bright: #ffffff;
+  --on-surface: #000000;
+  --accent: #3186ff;
+}
+body {
+  background: #faf9f9;
+  color: var(--dyn-ink);
+}
+`,
+    "src/theme.ts": `export function applyTheme(el: HTMLElement) { el.style.setProperty("--dyn-ink", "#000000") }\n`,
+  },
+  async ({ lint }) => {
+    const findings = findingList(await lint.run())
+    // `--dyn-ink` set via `setProperty` is NOT flagged as undefined.
+    assert.equal(findings.some((f) => f.rule === "tokens/no-undeclared-token"), false)
+    // `#faf9f9` matches `--surface` from the `.app-shell` wrapper palette.
+    assert.equal(findings.length, 1)
+    assert.equal(findings[0].selector, "body")
+    assert.equal(findings[0].fix?.replacement, "var(--surface)")
+  }
+)
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
