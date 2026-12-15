@@ -34,7 +34,27 @@ The start screen the desk runs checks GitHub for new commits on `main` (`runtime
 
 ## Download package
 
-The landing page installs from a git clone (`git clone`, `npm install`, `node desktop/mac/install.mjs`). A clone carries no quarantine flag, so macOS shows no security prompt, and there is no `curl | bash`, which managed Macs warn about. For people without git, `node desktop/mac/package.mjs` builds `Dezzi-for-Mac.zip` into `dist/`, and CI publishes it at https://phil8-li.github.io/dezzi/downloads/Dezzi-for-Mac.zip on every push to `main`. Double-clicking its `Install Dezzi.command` makes macOS 15+ show "Apple could not verify … is free of malware": the file is quarantined and unsigned, and right-click › Open no longer bypasses that. The user clicks Open Anyway in System Settings › Privacy & Security once, or runs it with `bash`; the zip's README.txt says both. The zip has no uninstaller to double-click, since that copy would be refused the same way. The installer writes it with `cat` (a new file has no quarantine flag) to `~/Library/Application Support/Dezzi/Uninstall Dezzi.command`, which opens on a double-click or with `bash`.
+The landing page installs from a git clone (`git clone`, `npm install`, `node desktop/mac/install.mjs`). A clone carries no quarantine flag, so macOS shows no security prompt, and there is no `curl | bash`, which managed Macs warn about.
+
+For downloadable installers without git, `desktop/mac/package.mjs` builds:
+
+- `Dezzi-for-Mac.zip` — built by `node desktop/mac/package.mjs --out <dir>` on both macOS and Linux, and published by CI at https://phil8-li.github.io/dezzi/downloads/Dezzi-for-Mac.zip on every push to `main`.
+- `Dezzi-for-Mac.dmg` — compressed UDZO disk image built on macOS via `/usr/bin/hdiutil` when `--dmg` (or `--all`) is passed.
+- `latest-mac.json` — release manifest containing `product`, `version`, `commit`, `shortCommit`, `date`, `builtAt`, `repository`, and each built asset's `name`, `size`, and `sha256` (written with `--manifest`, `--dmg`, or `--all`).
+
+Build all three locally into `dist/release/`:
+
+```sh
+npm run package:mac
+# equivalent to:
+node desktop/mac/package.mjs --out dist/release --dmg --manifest
+```
+
+Tagging a release (`v*`) runs `.github/workflows/release-mac.yml` on `macos-latest`, checks `npm run verify`, builds `Dezzi-for-Mac.dmg`, `Dezzi-for-Mac.zip`, and `latest-mac.json`, and publishes them to the GitHub Release.
+
+Inside the download, `Install Dezzi.command` installs the standalone Electron Mac app (`/Applications/Dezzi.app`) by default so users with Safari, Arc, or Firefox do not need Chrome. If Electron cannot run (for example, a managed Mac blocks it) and Google Chrome is installed, `Install Dezzi.command` prints a note and falls back automatically to the Chrome app window (`node desktop/mac/install.mjs`). Pass `--chrome` or `--electron` to force either window kind, or `--dry-run` / `--yes` to forward those flags to `install.mjs`.
+
+Double-clicking `Install Dezzi.command` from a browser download makes macOS 15+ show "Apple could not verify … is free of malware": the file is quarantined and unsigned, and right-click › Open no longer bypasses that. The user clicks Open Anyway in System Settings › Privacy & Security once, or runs it with `bash`; the package's `README.txt` says both. The package has no uninstaller to double-click, since that copy would be refused the same way. The installer writes it with `cat` (a new file has no quarantine flag) to `~/Library/Application Support/Dezzi/Uninstall Dezzi.command`, which opens on a double-click or with `bash`.
 
 ## Why it is built this way
 

@@ -513,16 +513,30 @@ function fakeElectron({ lock = true, dark = true } = {}) {
   const log = []
   const windows = []
   const appHandlers = {}
+  const powerHandlers = {}
   const fake = { log, windows, menu: null, permission: null }
   const on = (store) => (event, fn) => ((store[event] ??= []).push(fn), undefined)
+  const off = (store) => (event, fn) => {
+    const list = store[event]
+    if (!list) return
+    const i = list.indexOf(fn)
+    if (i >= 0) list.splice(i, 1)
+  }
   const emit = (store) => (event, ...a) => {
-    for (const fn of store[event] ?? []) fn(...a)
+    for (const fn of (store[event] ?? []).slice()) fn(...a)
   }
   class Contents {
     constructor() {
       this.handlers = {}
       this.url = ""
       this.on = on(this.handlers)
+      this.once = (event, fn) => {
+        const wrap = (...a) => {
+          off(this.handlers)(event, wrap)
+          fn(...a)
+        }
+        on(this.handlers)(event, wrap)
+      }
       this.emit = emit(this.handlers)
       this.session = fake.defaultSession
     }
@@ -604,6 +618,11 @@ function fakeElectron({ lock = true, dark = true } = {}) {
     setSpellCheckerEnabled: (enabled) => log.push(["spellChecker", enabled]),
     addWordToSpellCheckerDictionary: (word) => log.push(["addWord", word]),
   }
+  fake.powerMonitor = {
+    on: on(powerHandlers),
+    removeListener: off(powerHandlers),
+    emit: emit(powerHandlers),
+  }
   fake.electron = {
     app: fake.app,
     BrowserWindow,
@@ -614,13 +633,14 @@ function fakeElectron({ lock = true, dark = true } = {}) {
     shell: { openExternal: (url) => log.push(["external", url]) },
     session: { defaultSession: fake.defaultSession },
     nativeTheme: { shouldUseDarkColors: dark },
+    powerMonitor: fake.powerMonitor,
   }
   fake.loads = () => log.filter((e) => e[0] === "load").map((e) => e[1])
   return fake
 }
 
 /** Starts the shell on a fake, the desk answering unless `desk` says otherwise. */
-async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(), desk = () => true, exists = () => false, resourcesPath, retryMs = 3000, onFake = () => {}, slow = false } = {}) {
+async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(), desk = () => true, exists = () => false, resourcesPath, retryMs = 3000, resumeCheckDelayMs = 15_000, onFake = () => {}, slow = false } = {}) {
   const fake = fakeElectron({ lock, dark })
   onFake(fake)
   const runs = []
@@ -629,8 +649,8 @@ async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(),
     home,
     argv,
     uid: 501,
-    fetch: async (url) => {
-      fake.log.push(["fetch", url])
+    fetch: async (url, init) => {
+      fake.log.push(["fetch", url, init?.method ?? "GET"])
       if (!desk()) throw new Error("ECONNREFUSED")
       return { ok: true }
     },
@@ -641,6 +661,7 @@ async function shellOn({ lock, dark, argv = ["/A/Electron"], home = freshHome(),
     upWaitMs: 20000,
     upStepMs: 500,
     retryMs,
+    resumeCheckDelayMs,
   })
   const first = await ready
   return { fake, runs, first, home }
@@ -1233,6 +1254,46 @@ await check("the Electron window enables spellcheck and pops up spelling suggest
   })
   assert.equal(fake.popups.length, 2, "selected text should open a Copy menu")
   assert.ok(fake.popups[1].template.some((i) => i.role === "copy"))
+})
+
+await check("Dezzi › Check for Updates… opens the Auto-Update Inspector and triggers a check", async () => {
+  const { fake, first } = await shellOn()
+  const dezzi = fake.menu.find((top) => top.label === "Dezzi").submenu
+  assert.equal(dezzi[0].role, "about")
+  assert.equal(dezzi[1].label, "Check for Updates…")
+  dezzi[1].click()
+  const execs = () => fake.log.filter(([kind, code]) => kind === "exec" && code === "window.__dezziUpdateInspector?.open({ check: true })")
+  assert.equal(execs().length, 1, "Check for Updates… did not open the update inspector with { check: true }")
+
+  // When no window is open, Check for Updates… opens a window and waits for did-finish-load before invoking the inspector.
+  first.close()
+  assert.equal(fake.windows.length, 0)
+  dezzi[1].click()
+  assert.equal(fake.windows.length, 1, "Check for Updates… should open a new desk window when none is open")
+  assert.equal(execs().length, 1, "must wait for did-finish-load before calling __dezziUpdateInspector.open")
+  fake.windows[0].webContents.emit("did-finish-load")
+  assert.equal(execs().length, 2, "must invoke __dezziUpdateInspector.open once did-finish-load fires")
+  fake.windows[0].webContents.emit("did-finish-load")
+  assert.equal(execs().length, 2, "did-finish-load handler must run only once")
+})
+
+await check("powerMonitor resume triggers a delayed POST /api/update/check and cleans up on will-quit", async () => {
+  const { fake } = await shellOn({ resumeCheckDelayMs: 20 })
+  const checks = () => fake.log.filter(([kind, url, method]) => kind === "fetch" && url === `${DESK}/api/update/check` && method === "POST")
+  assert.equal(checks().length, 0)
+  fake.powerMonitor.emit("resume")
+  assert.equal(checks().length, 0, "should wait for resumeCheckDelayMs")
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(checks().length, 1, "resume should trigger POST /api/update/check")
+
+  // will-quit cancels any pending resume timer and removes the listener.
+  fake.powerMonitor.emit("resume")
+  fake.app.emit("will-quit")
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(checks().length, 1, "will-quit must cancel pending resume check")
+  fake.powerMonitor.emit("resume")
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(checks().length, 1, "will-quit must remove resume listener")
 })
 
 await check("the Electron window's user agent makes the page an app window; a browser tab stays a tab", async () => {

@@ -399,6 +399,8 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
 
   const child = () => (phase.kind === "starting" || phase.kind === "running" ? phase.child : null)
   const answering = () => phase.kind === "running" || phase.kind === "external"
+  const fastUpdate = () => update?.state === "updating" || update?.state === "updated"
+  const nextPollMs = () => (answering() ? (fastUpdate() ? 1000 : 5000) : 700)
   const probeUrl = () => child()?.url ?? `http://${LOOPBACK}:${port}`
   const logFile = () => path.join(logDir, "start-screen.log")
 
@@ -535,7 +537,7 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
       if (at !== generation) return
       observe(ok)
       if (phase.kind === "checking") spawnStartScreen()
-      schedule(answering() ? 5000 : 700)
+      schedule(nextPollMs())
     })()
       .catch((error) => {
         // A start screen that cannot even be spawned (its log folder cannot be
@@ -580,6 +582,10 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
       if (at !== generation) return
       observe(ok)
       if (phase.kind === "checking") schedule(0)
+    },
+    setUpdate(next) {
+      update = next && next.state && next.state !== "off" ? next : null
+      if (answering() && fastUpdate()) schedule(1000)
     },
     stop() {
       const own = child()
@@ -1261,6 +1267,37 @@ export async function createDeskServer({
       const reopen = body?.reopen
       const valid = reopen && typeof reopen === "object" && typeof reopen.url === "string" && typeof reopen.projectRoot === "string"
       await askScreen(res, "restore", body?.key, valid ? { reopen: { url: reopen.url, projectRoot: reopen.projectRoot } } : {})
+    },
+    // Auto-update relays for the Mac app title-bar inspector and wake-from-sleep check.
+    "POST /api/update/check": async (req, res) => {
+      if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page checks for updates" })
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().includes("application/json")) {
+        return sendJson(res, 415, { error: "Content-Type must be application/json" })
+      }
+      await readBody(req)
+      await supervisor.refresh()
+      const screen = supervisor.snapshot()
+      if (!screen.ready || !screen.url) return sendJson(res, 503, { error: "The start screen is not answering yet. Try again in a moment." })
+      const answer = await callJson(`${screen.url}/api/update/check`, { method: "POST", body: {}, timeoutMs: 30_000, reportTimeout: true })
+      if (answer?.timedOut) return sendJson(res, 504, { error: "The update check did not finish in time." })
+      if (!answer || !answer.body) return sendJson(res, 503, { error: "The start screen is not answering yet. Try again in a moment." })
+      if (answer.status === 200) supervisor.setUpdate(answer.body)
+      sendJson(res, answer.status, answer.body)
+    },
+    "POST /api/update/apply": async (req, res) => {
+      if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page applies updates" })
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().includes("application/json")) {
+        return sendJson(res, 415, { error: "Content-Type must be application/json" })
+      }
+      await readBody(req)
+      await supervisor.refresh()
+      const screen = supervisor.snapshot()
+      if (!screen.ready || !screen.url) return sendJson(res, 503, { error: "The start screen is not answering yet. Try again in a moment." })
+      const answer = await callJson(`${screen.url}/api/update/apply`, { method: "POST", body: {}, timeoutMs: 10_000, reportTimeout: true })
+      if (answer?.timedOut) return sendJson(res, 504, { error: "The start screen did not answer in time." })
+      if (!answer || !answer.body) return sendJson(res, 503, { error: "The start screen is not answering yet. Try again in a moment." })
+      if (answer.status === 200 || answer.status === 202) supervisor.setUpdate(answer.body)
+      sendJson(res, answer.status, answer.body)
     },
     // A native dialog: only the desk page may raise it, not any loopback page.
     "POST /api/pick-folder": async (req, res) => {

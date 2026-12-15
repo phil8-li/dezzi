@@ -1,0 +1,73 @@
+name: Release Mac
+
+# Builds Dezzi-for-Mac.dmg, Dezzi-for-Mac.zip and latest-mac.json on macOS and
+# attaches them to the GitHub Release for every v* tag.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-mac:
+    name: package and publish (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify repository and bundle
+        run: npm run verify
+
+      - name: Package Mac release assets
+        run: node desktop/mac/package.mjs --out dist/release --dmg --manifest
+
+      - name: Verify built release assets
+        run: |
+          ls -lh dist/release/Dezzi-for-Mac.dmg dist/release/Dezzi-for-Mac.zip dist/release/latest-mac.json
+          /usr/bin/hdiutil verify dist/release/Dezzi-for-Mac.dmg
+          cat dist/release/latest-mac.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dezzi-mac-release
+          path: |
+            dist/release/Dezzi-for-Mac.dmg
+            dist/release/Dezzi-for-Mac.zip
+            dist/release/latest-mac.json
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/release/Dezzi-for-Mac.dmg \
+              dist/release/Dezzi-for-Mac.zip \
+              dist/release/latest-mac.json \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/release/Dezzi-for-Mac.dmg \
+              dist/release/Dezzi-for-Mac.zip \
+              dist/release/latest-mac.json \
+              --title "Dezzi $TAG" \
+              --generate-notes
+          fi

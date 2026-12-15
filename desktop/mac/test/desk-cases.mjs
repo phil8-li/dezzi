@@ -6086,11 +6086,21 @@ await check("the desk follows the Mac's light or dark appearance, and its words 
       const pill = over(c(wash), ground)
       assert.ok(on("var(--accent-ink)", pill) >= 4.5, `${name}: Update available is ${on("var(--accent-ink)", pill)}:1 on ${wash}`)
     }
-    // Home's paints: the toast's Undo and the sheet's Restore.
+    for (const wash of ["var(--wash)", "var(--wash-2)"]) {
+      const pill = over(c(wash), ground)
+      assert.ok(on("var(--ink-2)", pill) >= 4.5, `${name}: Update blocked is ${on("var(--ink-2)", pill)}:1 on ${wash}`)
+    }
+    for (const wash of ["var(--danger-wash)", "var(--danger-wash-2)"]) {
+      const pill = over(c(wash), ground)
+      assert.ok(on("var(--danger-ink)", pill) >= 4.5, `${name}: Update failed is ${on("var(--danger-ink)", pill)}:1 on ${wash}`)
+    }
+    // Home's paints: the toast's Undo, the sheet's Restore, and the update inspector.
     const card = over(c(tokens.color.bgRaised), page), cardHover = over(c(tokens.color.bgRaisedHover), card)
     assert.ok(on(tokens.color.accentText, card) >= 4.5, `${name}: Undo is ${on(tokens.color.accentText, card)}:1`)
     assert.ok(on(tokens.color.accentText, cardHover) >= 4.5, `${name}: Undo on hover is ${on(tokens.color.accentText, cardHover)}:1`)
     assert.ok(on("var(--ink)", card) >= 4.5, `${name}: the toast's words are ${on("var(--ink)", card)}:1`)
+    assert.ok(on("var(--ink-2)", card) >= 4.5, `${name}: inspector secondary text is ${on("var(--ink-2)", card)}:1`)
+    assert.ok(on("var(--danger-ink)", card) >= 4.5, `${name}: inspector alert text is ${on("var(--danger-ink)", card)}:1`)
     for (const fill of [tokens.color.accentSurfaceText, tokens.color.accentSurfaceTextHover]) {
       assert.ok(on(tokens.color.onAccent, c(fill)) >= 4.5, `${name}: Restore is ${on(tokens.color.onAccent, c(fill))}:1`)
     }
@@ -6173,7 +6183,14 @@ await check("every accent keeps the desk's contrast floors in dark and light", a
         const pill = over(c(wash), ground)
         assert.ok(on("var(--accent-ink)", pill) >= 4.5, `${id} ${name}: Update available is ${on("var(--accent-ink)", pill)}:1 on ${wash}`)
       }
+      for (const wash of ["var(--danger-wash)", "var(--danger-wash-2)"]) {
+        const pill = over(c(wash), ground)
+        assert.ok(on("var(--danger-ink)", pill) >= 4.5, `${id} ${name}: Update failed is ${on("var(--danger-ink)", pill)}:1 on ${wash}`)
+      }
       const card = over(c(tokens.color.bgRaised), page), cardHover = over(c(tokens.color.bgRaisedHover), card)
+      assert.ok(on("var(--ink)", card) >= 4.5, `${id} ${name}: inspector primary text is ${on("var(--ink)", card)}:1`)
+      assert.ok(on("var(--ink-2)", card) >= 4.5, `${id} ${name}: inspector secondary text is ${on("var(--ink-2)", card)}:1`)
+      assert.ok(on("var(--danger-ink)", card) >= 4.5, `${id} ${name}: inspector alert text is ${on("var(--danger-ink)", card)}:1`)
       assert.ok(on(tokens.color.accentText, card) >= 4.5, `${id} ${name}: Undo is ${on(tokens.color.accentText, card)}:1`)
       const hover = on(tokens.color.accentText, cardHover)
       assert.ok(hover >= 4.5, `${id} ${name}: Undo on hover is ${hover}:1`)
@@ -6424,33 +6441,324 @@ await check("Home receives open editor tabs (dezzi-desk:tabs) on load and when t
 console.log("the launcher's view of the desk")
 
 
-await check("an update on offer shows in the title bar, and opens Home", async () => {
+await check("shellPage scripts parse cleanly with new Function", () => {
+  const html = shellPage({ repoRoot: path.resolve(MAC, "..", ".."), version: "dev" })
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+  assert.ok(scripts.length >= 1, "expected at least one inline script in shellPage")
+  for (const script of scripts) {
+    assert.doesNotThrow(() => new Function(script), "shellPage inline script must parse cleanly")
+  }
+})
+
+await check("desk relays POST /api/update/check and /api/update/apply, caches status, and speeds up polling while updating", async () => {
+  let currentStatus = { state: "current", version: "0.1.0" }
+  let updateReads = 0
+  let checkCalls = 0
+  let applyCalls = 0
+  const screen = http.createServer((req, res) => {
+    res.setHeader("content-type", "application/json")
+    if (req.url === "/api/status") return res.end(JSON.stringify({ ready: true, url: null, editing: null, stopped: null, editors: [] }))
+    if (req.url === "/api/update") {
+      updateReads += 1
+      if (currentStatus.state === "updating" && updateReads > 3) {
+        currentStatus = { ...currentStatus, step: "Building the editor", progress: { step: "Building the editor", index: 3, total: 4, percent: 85 } }
+      }
+      return res.end(JSON.stringify(currentStatus))
+    }
+    if (req.url === "/api/update/check" && req.method === "POST") {
+      checkCalls += 1
+      currentStatus = { state: "available", version: "0.1.0", behind: 2, changes: [{ commit: "b1c2d3e", subject: "Faster inspector" }] }
+      return res.end(JSON.stringify(currentStatus))
+    }
+    if (req.url === "/api/update/apply" && req.method === "POST") {
+      applyCalls += 1
+      currentStatus = { state: "updating", step: "Starting", progress: { step: "Starting", index: 1, total: 4, percent: 5 } }
+      res.statusCode = 202
+      return res.end(JSON.stringify(currentStatus))
+    }
+    res.statusCode = 404
+    res.end(JSON.stringify({ error: "not found" }))
+  })
+  await new Promise((resolve) => screen.listen(0, "127.0.0.1", resolve))
+  const desk = await createDeskServer({ port: 0, startScreenPort: screen.address().port, logDir: path.join(tempHome, "logs"), log: () => {} })
+  try {
+    // Reject non-JSON content-type and non-desk origins.
+    const badType = await request(desk.port, { method: "POST", pathname: "/api/update/check", headers: { "content-type": "text/plain" }, body: "{}" })
+    assert.equal(badType.status, 415)
+    const badOrigin = await request(desk.port, {
+      method: "POST",
+      pathname: "/api/update/apply",
+      headers: { "content-type": "application/json", origin: "http://localhost:9999" },
+      body: "{}",
+    })
+    assert.equal(badOrigin.status, 403)
+
+    // Check relay returns 200 and updates cached snapshot immediately.
+    const checked = await request(desk.port, { method: "POST", pathname: "/api/update/check", headers: { "content-type": "application/json" }, body: "{}" })
+    assert.equal(checked.status, 200)
+    assert.equal(checkCalls, 1)
+    assert.equal(checked.json.state, "available")
+    assert.equal(desk.supervisor.snapshot().update.state, "available")
+
+    // Apply relay returns 202, caches updating status, and accelerates background poll to ~1s.
+    const readsBeforeApply = updateReads
+    const applied = await request(desk.port, { method: "POST", pathname: "/api/update/apply", headers: { "content-type": "application/json" }, body: "{}" })
+    assert.equal(applied.status, 202)
+    assert.equal(applyCalls, 1)
+    assert.equal(applied.json.state, "updating")
+    assert.equal(desk.supervisor.snapshot().update.state, "updating")
+    await sleep(1300)
+    assert.ok(updateReads > readsBeforeApply, "background supervisor should fast-poll /api/update while updating")
+  } finally {
+    await desk.close()
+    await new Promise((resolve) => screen.close(resolve))
+  }
+
+  // Returns 503 when start screen is not running.
+  const downDesk = await createDeskServer({ port: 0, supervise: false, logDir: path.join(tempHome, "logs"), log: () => {} })
+  try {
+    const res = await request(downDesk.port, { method: "POST", pathname: "/api/update/check", headers: { "content-type": "application/json" }, body: "{}" })
+    assert.equal(res.status, 503)
+    const resApply = await request(downDesk.port, { method: "POST", pathname: "/api/update/apply", headers: { "content-type": "application/json" }, body: "{}" })
+    assert.equal(resApply.status, 503)
+  } finally {
+    await downDesk.close()
+  }
+})
+
+await check("Auto-Update Inspector renders all states, opens without switching tabs, applies in one click, dismisses cleanly, and toasts after restart", async () => {
   let update = null
+  const posted = []
+  let nextCheckResponse = null
+  let nextApplyResponse = null
   const d = await multiDesk({
     tabs: [tabOn("a", SHOP)],
     active: "a",
     lists: [[SHOP]],
     url: "http://localhost:3454/",
     health: () => ({ startScreen: { update } }),
+    routes: (url, init) => {
+      if (url.includes("/api/update/check")) {
+        posted.push({ url, method: init?.method })
+        if (nextCheckResponse) {
+          update = nextCheckResponse
+          return { ok: true, status: 200, json: async () => nextCheckResponse }
+        }
+        return { ok: true, status: 200, json: async () => update }
+      }
+      if (url.includes("/api/update/apply")) {
+        posted.push({ url, method: init?.method })
+        const body = nextApplyResponse || { ...update, state: "updating", step: "Downloading", progress: { step: "Downloading", index: 2, total: 4, percent: 35 } }
+        update = body
+        return { ok: true, status: 202, json: async () => body }
+      }
+    },
   })
   try {
-    const button = d.doc.getElementById("update")
-    assert.equal(button.hidden, true, "nothing to offer yet")
-    update = { state: "available", behind: 2 }
+    const btn = d.doc.getElementById("update")
+    const panel = d.doc.getElementById("updatePanel")
+    const title = d.doc.getElementById("updatePanelTitle")
+    const versionEl = d.doc.getElementById("updatePanelVersion")
+    const kindEl = d.doc.getElementById("updatePanelKind")
+    const progressWrap = d.doc.getElementById("updatePanelProgress")
+    const progressBar = d.doc.getElementById("updateProgressBar")
+    const progressFill = d.doc.getElementById("updateProgressFill")
+    const progressStep = d.doc.getElementById("updateProgressStep")
+    const changesEl = d.doc.getElementById("updatePanelChanges")
+    const moreEl = d.doc.getElementById("updatePanelMore")
+    const diffEl = d.doc.getElementById("updatePanelDiff")
+    const alertEl = d.doc.getElementById("updatePanelAlert")
+    const noteEl = d.doc.getElementById("updatePanelNote")
+    const actionBtn = d.doc.getElementById("updatePanelAction")
+    const checkNowBtn = d.doc.getElementById("updateCheckNow")
+
+    // Hidden when update is null or state === "off".
+    assert.equal(btn.hidden, true, "hidden before updater reports")
+    update = { state: "off" }
     await d.poll()
-    assert.equal(button.hidden, false)
-    assert.equal(button.textContent, "Update available")
-    button.click()
-    assert.equal(d.selected(), "New", "the button opens a Home tab, where the update is")
-    assert.deepEqual(d.labels(), ["shop", "New"])
-    update = { state: "updating", step: "Installing dependencies" }
+    assert.equal(btn.hidden, true, "hidden when updater is off")
+
+    // Current state shows quiet icon button with update glyph (and refresh glyph for checking spin).
+    const html = shellPage({ repoRoot: path.resolve(MAC, "..", ".."), version: "dev" })
+    assert.match(html, /\.update\.is-quiet\s*\{[^}]*margin-right:\s*12px;/, "quiet update button matches .tools 12px gap")
+    assert.match(html, /\.update\.is-quiet\.is-checking\s+\.update-icon-spin\s+svg\s*\{\s*animation:\s*spin\b/, "checking spins the refresh glyph, not the up-arrow")
+    assert.equal(panel.getAttribute("tabindex"), "-1", "update panel must accept programmatic focus when all buttons are disabled")
+
+    update = { state: "current", kind: "git", version: "0.1.0", current: { short: "48a3722" }, checkedAt: new Date().toISOString() }
     await d.poll()
-    assert.equal(button.textContent, "Updating…")
-    button.click()
-    assert.deepEqual(d.labels(), ["shop", "New"], "an open Home tab is reused")
-    update = { state: "current" }
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains("is-quiet"), true)
+    assert.equal(btn.getAttribute("aria-label"), "Updates — up to date")
+    assert.ok(btn.innerHTML.includes(GLYPHS.update), "renders update symbol")
+    assert.ok(btn.innerHTML.includes(GLYPHS.refresh), "carries refresh symbol for checking spin")
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 1 }))
+    assert.equal(checkNowBtn.hidden, true, "inline Check now hides when the footer button already checks for updates")
+    assert.equal(actionBtn.textContent, "Check for updates")
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 1 }))
+
+    // Checking state spins quiet icon; keyboard open focuses the panel itself while every button is disabled.
+    update = { ...update, state: "checking" }
     await d.poll()
-    assert.equal(button.hidden, true)
+    assert.equal(btn.classList.contains("is-checking"), true)
+    assert.equal(btn.getAttribute("aria-label"), "Checking for updates")
+    btn.focus()
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 0 }))
+    assert.equal(panel.hidden, false)
+    assert.equal(d.doc.activeElement, panel, "keyboard open while checking must focus #updatePanel when all buttons are disabled")
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 0 }))
+    assert.equal(panel.hidden, true)
+    assert.equal(d.doc.activeElement, btn, "closing via toggle must restore focus to #update")
+
+    // Available state shows accent pill; clicking opens inspector WITHOUT leaving the shop tab.
+    update = {
+      state: "available",
+      kind: "package",
+      version: "0.1.0",
+      current: { commit: "48a3722".padEnd(40, "0"), short: "48a3722" },
+      latest: { commit: "a1b2c3d".padEnd(40, "1"), short: "a1b2c3d", subject: "Faster inspector" },
+      behind: 4,
+      changes: [
+        { commit: "a1b2c3d", subject: "Faster inspector" },
+        { commit: "9988776", subject: "Cleaner tab strip" },
+      ],
+      compareUrl: "https://github.com/phil8-li/dezzi/compare/48a3722...a1b2c3d",
+      checkedAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+      openEditors: 2,
+    }
+    await d.poll()
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains("is-pill"), true)
+    assert.equal(btn.textContent, "Update available")
+
+    // Pointer click opens without moving focus into the dialog; keyboard activation moves focus in.
+    btn.focus()
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 1 }))
+    assert.equal(panel.hidden, false)
+    assert.equal(d.doc.activeElement, btn, "pointer click keeps focus on #update")
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 1 }))
+    assert.equal(panel.hidden, true)
+
+    btn.dispatchEvent(new d.win.MouseEvent("click", { bubbles: true, detail: 0 }))
+    assert.equal(panel.hidden, false)
+    assert.equal(btn.getAttribute("aria-expanded"), "true")
+    assert.equal(d.doc.activeElement, checkNowBtn, "keyboard open focuses the first enabled control inside #updatePanel")
+    assert.equal(d.selected(), "shop", "opening inspector must not switch away from the active editor tab")
+    assert.deepEqual(d.labels(), ["shop"], "opening inspector must not open a Home tab")
+    assert.equal(title.textContent, "Update available")
+    assert.equal(versionEl.textContent, "v0.1.0 · 48a3722 → a1b2c3d")
+    assert.equal(kindEl.textContent, "Mac download")
+    assert.equal(changesEl.children.length, 2)
+    assert.equal(moreEl.textContent, "and 2 more changes")
+    assert.equal(diffEl.hidden, false)
+    assert.equal(diffEl.href, "https://github.com/phil8-li/dezzi/compare/48a3722...a1b2c3d")
+    assert.equal(noteEl.textContent, "Reopens 2 open editors after restart. Send unsent edits first.")
+    assert.equal(actionBtn.textContent, "Update and restart")
+    assert.equal(actionBtn.className, "update-primary")
+
+    // One-button apply triggers POST /api/update/apply directly from inspector and shows live progress bar.
+    actionBtn.click()
+    await sleep(30)
+    assert.ok(posted.some((p) => p.url.includes("/api/update/apply") && p.method === "POST"))
+    assert.equal(btn.textContent, "Updating…")
+    assert.equal(title.textContent, "Updating Dezzi")
+    assert.equal(progressWrap.hidden, false)
+    assert.equal(progressBar.getAttribute("aria-valuenow"), "35")
+    assert.equal(progressFill.style.width, "35%")
+    assert.equal(progressStep.textContent, "Downloading…")
+    assert.equal(actionBtn.disabled, true)
+    assert.equal(actionBtn.textContent, "Updating…")
+
+    // Updated state shows Restarting… and 100% bar.
+    update = { ...update, state: "updated", updatedTo: "a1b2c3d", progress: { step: "Restarting", index: 4, total: 4, percent: 100 } }
+    await d.poll()
+    assert.equal(btn.textContent, "Restarting…")
+    assert.equal(title.textContent, "Restarting Dezzi")
+    assert.equal(progressBar.getAttribute("aria-valuenow"), "100")
+    assert.equal(progressFill.style.width, "100%")
+
+    // If the restart comes back on the same commit (no VERSION reload), updated -> available + notApplied
+    // must clear updateRestarting and show Update failed / Try again instead of sticking on Restarting….
+    update = { ...update, state: "available", notApplied: { expected: "a1b2c3d", running: "48a3722" } }
+    await d.poll()
+    assert.equal(btn.classList.contains("is-danger"), true)
+    assert.equal(btn.textContent, "Update failed")
+    assert.equal(title.textContent, "Update failed")
+    assert.match(alertEl.textContent, /Update a1b2c3d did not apply \(still on 48a3722\)/)
+    assert.equal(actionBtn.textContent, "Try again")
+    assert.equal(actionBtn.disabled, false)
+
+    // Failed update shows danger pill, alert, and Try again.
+    update = { ...update, notApplied: null, state: "error", failed: "update", error: "npm ci failed" }
+    await d.poll()
+    assert.equal(btn.classList.contains("is-danger"), true)
+    assert.equal(btn.textContent, "Update failed")
+    assert.equal(alertEl.hidden, false)
+    assert.equal(alertEl.textContent, "npm ci failed")
+    assert.equal(actionBtn.textContent, "Try again")
+    assert.equal(actionBtn.disabled, false)
+
+    // Blocked state shows muted pill, reason, and secondary Check for updates.
+    update = { state: "blocked", kind: "git", reason: "Uncommitted changes in checkout." }
+    await d.poll()
+    assert.equal(btn.classList.contains("is-muted"), true)
+    assert.equal(btn.textContent, "Update blocked")
+    assert.equal(noteEl.textContent, "Uncommitted changes in checkout.")
+    assert.equal(actionBtn.textContent, "Check for updates")
+    assert.equal(actionBtn.className, "update-secondary")
+
+    // notApplied shows danger pill, alert naming expected/running, and Try again.
+    update = { state: "current", notApplied: { expected: "a1b2c3d", running: "48a3722" } }
+    await d.poll()
+    assert.equal(btn.classList.contains("is-danger"), true)
+    assert.equal(btn.textContent, "Update failed")
+    assert.match(alertEl.textContent, /Update a1b2c3d did not apply \(still on 48a3722\)/)
+    assert.equal(actionBtn.textContent, "Try again")
+
+    // Escape closes inspector and returns focus to #update.
+    d.win.dispatchEvent(new d.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    assert.equal(panel.hidden, true)
+    assert.equal(btn.getAttribute("aria-expanded"), "false")
+    assert.equal(d.doc.activeElement, btn)
+
+    // Global Electron menu hook opens panel and runs POST /api/update/check.
+    nextCheckResponse = { state: "current", kind: "git", version: "0.1.0", current: { short: "a1b2c3d" }, checkedAt: new Date().toISOString() }
+    const checksBefore = posted.filter((p) => p.url.includes("/api/update/check")).length
+    d.win.__dezziUpdateInspector.open({ check: true })
+    await sleep(30)
+    assert.equal(panel.hidden, false)
+    assert.equal(posted.filter((p) => p.url.includes("/api/update/check")).length, checksBefore + 1)
+
+    // Check now button also triggers POST /api/update/check.
+    checkNowBtn.click()
+    await sleep(30)
+    assert.equal(posted.filter((p) => p.url.includes("/api/update/check")).length, checksBefore + 2)
+
+    // Outside click dismisses panel.
+    d.doc.body.dispatchEvent(new d.win.Event("pointerdown", { bubbles: true }))
+    assert.equal(panel.hidden, true)
+
+    // Blur dismisses panel.
+    btn.click()
+    assert.equal(panel.hidden, false)
+    d.win.dispatchEvent(new d.win.Event("blur"))
+    assert.equal(panel.hidden, true)
+
+    // Post-update confirmation toast shows once (persisted in localStorage across windows/relaunches) with View changes action.
+    update = {
+      state: "current",
+      justUpdated: { from: "48a3722", to: "a1b2c3d", subject: "Faster inspector", compareUrl: "https://github.com/phil8-li/dezzi/compare/48a3722...a1b2c3d" },
+    }
+    await d.poll()
+    assert.equal(d.doc.getElementById("toast").hidden, false)
+    assert.equal(d.doc.getElementById("toastText").textContent, "Updated Dezzi to a1b2c3d.")
+    assert.equal(d.doc.getElementById("toastAction").hidden, false)
+    assert.equal(d.doc.getElementById("toastAction").textContent, "View changes")
+    assert.equal(d.win.localStorage.getItem("dezzi:toasted-update"), "a1b2c3d")
+    // Dismissing and polling again (even if sessionStorage is empty) must not replay the toast.
+    d.doc.getElementById("toast").hidden = true
+    d.win.sessionStorage.clear()
+    await d.poll()
+    assert.equal(d.doc.getElementById("toast").hidden, true, "one-shot update toast must stay deduplicated in localStorage")
   } finally {
     d.close()
   }

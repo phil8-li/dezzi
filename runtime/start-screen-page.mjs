@@ -2712,7 +2712,9 @@ async function boot() {
  * five seconds until the server's first check is in, else every ten minutes.
  */
 const update = {
-  root: $("update"), pulse: $("update-pulse"), title: $("update-title-text"), changes: $("update-changes"),
+  root: $("update"), pulse: $("update-pulse"), title: $("update-title-text"),
+  progress: $("update-progress"), progressBar: $("update-progress-bar"), progressFill: $("update-progress-fill"),
+  changes: $("update-changes"), diff: $("update-diff"),
   note: $("update-note"), error: $("update-error"), actions: $("update-actions"), apply: $("update-apply"),
 }
 const CHANGES_LISTED = 3
@@ -2766,6 +2768,9 @@ function nextUpdateBanner(prev, status) {
     }
     nextApplying = false
   }
+  if (status && status.notApplied && status.notApplied.expected && status.notApplied.running) {
+    return { banner: "failed", applying: false, restarting: false, updateFrom: nextFrom }
+  }
   const banner = state === "available" || state === "blocked" ? "offered" : "hidden"
   return { banner, applying: nextApplying, restarting: nextRestarting, updateFrom: nextFrom }
 }
@@ -2779,22 +2784,41 @@ function bannerOf(status) {
   return next.banner
 }
 
+function safeUpdateUrl(value) {
+  if (typeof value !== "string" || !value) return null
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
 function showUpdate(banner, status) {
   update.root.hidden = banner === "hidden"
   if (update.root.hidden) return
   const working = banner === "updating" || banner === "restarting"
   const state = status && status.state
   update.pulse.hidden = !working
+  update.progress.hidden = !working
   update.actions.hidden = working || state === "blocked"
   update.apply.disabled = applying
-  show(update.error, banner === "failed" ? status.error : "")
+  const notAppliedMsg =
+    status && status.notApplied && status.notApplied.expected && status.notApplied.running
+      ? "Update " + status.notApplied.expected + " did not apply (still on " + status.notApplied.running + "). Try again."
+      : ""
+  show(update.error, banner === "failed" ? (notAppliedMsg || (status && status.error) || "") : "")
   update.changes.replaceChildren()
   if (working) {
+    update.diff.hidden = true
+    const pct = banner === "restarting" ? 100 : Math.max(0, Math.min(100, Number(status && status.progress && status.progress.percent) || 5))
+    update.progressBar.setAttribute("aria-valuenow", String(Math.round(pct)))
+    update.progressFill.style.width = pct + "%"
     update.title.textContent = banner === "updating" ? "Updating Dezzi" : "Restarting Dezzi"
     show(update.note, banner === "updating" ? ((status && status.step) || "Updating") + "…" : "This page reloads when Dezzi is back.")
     return
   }
-  update.title.textContent = "Update available"
+  update.title.textContent = banner === "failed" && notAppliedMsg ? "Update failed" : "Update available"
   const changes = Array.isArray(status.changes) ? status.changes : []
   for (const change of changes.slice(0, CHANGES_LISTED)) {
     const item = document.createElement("li")
@@ -2808,15 +2832,20 @@ function showUpdate(banner, status) {
     item.textContent = "and " + plural(more, "more change", "more changes")
     update.changes.append(item)
   }
+  const diffUrl = safeUpdateUrl(status && status.compareUrl)
+  update.diff.hidden = !diffUrl
+  if (diffUrl) update.diff.href = diffUrl
   update.apply.textContent = banner === "failed" ? "Try again" : "Update and restart"
   const open = Number(status.openEditors) || 0
   show(
     update.note,
     state === "blocked"
       ? status.reason
-      : open
-        ? "Restarts Dezzi and " + plural(open, "open editor", "open editors") + ". Send their changes first."
-        : "Restarts Dezzi. It takes about a minute."
+      : notAppliedMsg && state !== "available"
+        ? ""
+        : open
+          ? "Restarts Dezzi and " + plural(open, "open editor", "open editors") + ". Send their changes first."
+          : "Restarts Dezzi. It takes about a minute."
   )
 }
 
@@ -3177,7 +3206,13 @@ export function startScreenPage({ accent, theme } = {}) {
     <h2 class="update-title" id="update-title">
       <span class="pulse" id="update-pulse" aria-hidden="true" hidden></span><span id="update-title-text"></span>
     </h2>
+    <div class="update-progress" id="update-progress" hidden>
+      <div class="update-progress-track" role="progressbar" id="update-progress-bar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="update-progress-fill" id="update-progress-fill"></div>
+      </div>
+    </div>
     <ul class="update-changes" id="update-changes"></ul>
+    <a class="update-diff" id="update-diff" target="_blank" rel="noopener" hidden>View diff</a>
     <p class="note" id="update-note" role="status"></p>
     <p class="error" id="update-error" role="alert" hidden></p>
     <div class="actions" id="update-actions" hidden>

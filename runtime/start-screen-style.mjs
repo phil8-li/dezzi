@@ -926,6 +926,31 @@ a.primary { text-decoration: none; }
 }
 .update-changes:empty { display: none; }
 .update-more { color: var(--text-dim); list-style: none; }
+.update-progress { width: 100%; }
+.update-progress[hidden] { display: none; }
+.update-progress-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 250ms var(--ease);
+}
+.update-diff {
+  align-self: flex-start;
+  font-size: var(--size-label);
+  font-weight: var(--weight-value);
+  color: var(--accent-text);
+  text-decoration: none;
+}
+.update-diff:hover { text-decoration: underline; }
+.update-diff:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.update-diff[hidden] { display: none; }
 .update > .actions { margin-top: 0; }
 
 ${avatar.avatarCss()}

@@ -122,7 +122,7 @@ export function buildContextMenuTemplate(params = {}, { replaceMisspelling, addW
 const windowArg = (argv) => argv.find((arg) => typeof arg === "string" && arg.startsWith("--window="))?.slice("--window=".length) ?? null
 
 export function startShell(electron, options = {}) {
-  const { app, BrowserWindow, Menu, shell, session, nativeTheme, screen } = electron
+  const { app, BrowserWindow, Menu, shell, session, nativeTheme, screen, powerMonitor } = electron
   const {
     deskUrl: rawDeskUrl,
     home = os.homedir(),
@@ -137,6 +137,7 @@ export function startShell(electron, options = {}) {
     upStepMs = 500,
     retryMs = 3000,
     probeTimeoutMs = DESK_PROBE_TIMEOUT_MS,
+    resumeCheckDelayMs = 15_000,
   } = options
   const deskUrl = String(rawDeskUrl).replace(/\/+$/, "")
   const deskPort = new URL(deskUrl).port || "80"
@@ -401,11 +402,77 @@ export function startShell(electron, options = {}) {
     return asked && isDeskUrl(asked) ? asked : `${deskUrl}/`
   }
 
+  function triggerUpdateCheck() {
+    const focused = BrowserWindow.getFocusedWindow?.()
+    const existing =
+      (focused && !focused.isDestroyed?.() ? focused : null) ??
+      (lastUsed && !lastUsed.isDestroyed?.() ? lastUsed : null) ??
+      BrowserWindow.getAllWindows().find((w) => w && !w.isDestroyed?.()) ??
+      null
+    const opened = !existing
+    const win = existing ?? openWindow(`${deskUrl}/`)
+    if (win.isMinimized?.()) win.restore?.()
+    win.focus?.()
+    if (offline.has(win)) return askDesk(win)
+    const run = () => {
+      if (win.isDestroyed?.() || offline.has(win)) return
+      Promise.resolve(
+        win.webContents.executeJavaScript?.("window.__dezziUpdateInspector?.open({ check: true })")
+      ).catch(() => {})
+    }
+    const loading = opened || Boolean(win.webContents.isLoading?.())
+    if (loading) {
+      if (typeof win.webContents.once === "function") {
+        win.webContents.once("did-finish-load", run)
+      } else {
+        let done = false
+        win.webContents.on?.("did-finish-load", () => {
+          if (done) return
+          done = true
+          run()
+        })
+      }
+      return
+    }
+    run()
+  }
+
+  let resumeTimer = null
+  const clearResumeTimer = () => {
+    if (resumeTimer !== null) {
+      clearTimeout(resumeTimer)
+      resumeTimer = null
+    }
+  }
+  const onResume = () => {
+    clearResumeTimer()
+    resumeTimer = setTimeout(() => {
+      resumeTimer = null
+      Promise.resolve(
+        fetchImpl(`${deskUrl}/api/update/check`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).catch(() => {})
+    }, Math.max(0, resumeCheckDelayMs))
+    resumeTimer.unref?.()
+  }
+
   function menu() {
     const template = [
       {
         label: "Dezzi",
-        submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }],
+        submenu: [
+          { role: "about" },
+          { label: "Check for Updates…", click: () => triggerUpdateCheck() },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
       },
       // As Chrome's File › New Window opens the app's start URL: the page
       // opening on "/" while other windows are up takes an id of its own.
@@ -499,6 +566,11 @@ export function startShell(electron, options = {}) {
     session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => granted(permission, requestingOrigin ?? ""))
     session.defaultSession.setSpellCheckerEnabled?.(true)
     menu()
+    powerMonitor?.on?.("resume", onResume)
+    app.on("will-quit", () => {
+      clearResumeTimer()
+      powerMonitor?.removeListener?.("resume", onResume)
+    })
     app.on("second-instance", (_event, commandLine) => {
       const asked = windowArg(commandLine ?? [])
       if (asked && isDeskUrl(asked)) return openWindow(asked)

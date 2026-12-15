@@ -2202,6 +2202,11 @@ export async function createStartScreen({
      */
     "GET /api/update": (_req, res) =>
       sendJson(res, 200, updater ? { ...updater.status(), openEditors: liveRecords().length } : { state: "off" }),
+    "POST /api/update/check": async (_req, res) => {
+      if (!updater) throw badRequest("This start screen has no updater.", 404)
+      const next = await updater.check()
+      sendJson(res, 200, { ...next, openEditors: liveRecords().length })
+    },
     /*
      * Update, then restart: one press. It answers at once, since an update
      * takes up to a few minutes, and the answer already says "updating"; the

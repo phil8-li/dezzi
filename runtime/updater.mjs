@@ -80,12 +80,16 @@ import { writeFileAtomic } from "./state-dir.mjs"
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-/** Every six hours, and once a few seconds after start. */
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+/** Every hour, and once a few seconds after start. */
+export const CHECK_INTERVAL_MS = 60 * 60 * 1000
+export const RETRY_CHECK_DELAY_MS = 2 * 60 * 1000
 const FIRST_CHECK_DELAY_MS = 3000
-/** A resume file older than this is from some other run, not the restart that wrote it. */
+/** A resume or update-marker file older than this is from some other run, not the restart that wrote it. */
 const RESUME_MAX_AGE_MS = 5 * 60 * 1000
-const CHANGES_SHOWN = 5
+const CHANGES_SHOWN = 8
+const DOWNLOAD_TIMEOUT_MS = 60_000
+const DOWNLOAD_MAX_RETRIES = 2
+const DOWNLOAD_RETRY_BASE_MS = 400
 
 /** The repo updates come from: `repository.url` in package.json, on its main branch. */
 export function repoOf(root = ROOT) {
@@ -169,6 +173,40 @@ function npmPath() {
 const shortCommit = (commit) => (commit ? commit.slice(0, 7) : null)
 const firstLine = (message) => String(message ?? "").split("\n")[0].trim()
 
+function buildCompareUrl(repo, from, to) {
+  if (!repo || !from || !to || from === to) return null
+  return `${repo.web}/compare/${shortCommit(from)}...${shortCommit(to)}`
+}
+
+function formatChange(repo, { commit, subject, date }) {
+  const fullCommit = commit || null
+  return {
+    commit: shortCommit(fullCommit),
+    fullCommit,
+    subject,
+    date: date || null,
+    url: repo && fullCommit ? `${repo.web}/commit/${fullCommit}` : null,
+  }
+}
+
+function sameLockfile(a, b) {
+  try {
+    const left = fs.readFileSync(a)
+    const right = fs.readFileSync(b)
+    return left.length === right.length && left.equals(right)
+  } catch {
+    return false
+  }
+}
+
+function isRetryableStatus(status) {
+  return status === 408 || status === 429 || status >= 500
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 function fail(message, output = "") {
   const tail = output.trim().split("\n").slice(-3).join(" ").slice(0, 400)
   return new Error(tail ? `${message}: ${tail}` : message)
@@ -212,7 +250,7 @@ async function gitCheck({ root, repo, run }) {
     current: { commit: head, short: shortCommit(head), date: headDate },
     latest: { commit: latest, short: shortCommit(latest), date: latestInfo.date, subject: latestInfo.subject },
     behind,
-    changes: log.map(({ commit, subject }) => ({ commit: shortCommit(commit), subject })),
+    changes: log.map((entry) => formatChange(repo, entry)),
     reason: blocked,
   }
 }
@@ -224,18 +262,18 @@ async function gitApply({ root, repo, run, progress }) {
     return result.stdout.trim()
   }
   const before = await git(["rev-parse", "HEAD"])
-  progress("Downloading the update")
+  progress("Downloading the update", { index: 1, total: 4, percent: 25 })
   await git(["merge", "--ff-only", "--quiet", `refs/remotes/origin/${repo.branch}`])
   const changed = (await git(["diff", "--name-only", before, "HEAD"])).split("\n")
   const depsChanged = changed.includes("package.json") || changed.includes("package-lock.json")
   try {
     if (depsChanged) {
-      progress("Installing dependencies")
+      progress("Installing dependencies", { index: 2, total: 4, percent: 60 })
       // `npm ci` runs the prepare script, which builds dist/.
       const ci = await run(npmPath(), ["ci", "--no-audit", "--no-fund"], { cwd: root, timeoutMs: 10 * 60_000 })
       if (ci.code !== 0) throw fail("npm ci failed", ci.stderr || ci.stdout)
     } else {
-      progress("Building the editor")
+      progress("Building the editor", { index: 3, total: 4, percent: 85 })
       const built = await run(process.execPath, ["build.mjs"], { cwd: root, timeoutMs: 5 * 60_000 })
       if (built.code !== 0) throw fail("The build failed", built.stderr || built.stdout)
     }
@@ -288,7 +326,10 @@ async function packageCheck({ root, repo, fetchImpl }) {
         current,
         latest: { commit: tip.sha, short: shortCommit(tip.sha), date: tip.commit?.committer?.date ?? null, subject: firstLine(tip.commit?.message) },
         behind,
-        changes: commits.slice(-CHANGES_SHOWN).reverse().map((c) => ({ commit: shortCommit(c.sha), subject: firstLine(c.commit?.message) })),
+        changes: commits
+          .slice(-CHANGES_SHOWN)
+          .reverse()
+          .map((c) => formatChange(repo, { commit: c.sha, subject: firstLine(c.commit?.message), date: c.commit?.committer?.date ?? null })),
         reason: null,
       }
     } catch (error) {
@@ -304,16 +345,82 @@ async function packageCheck({ root, repo, fetchImpl }) {
     current,
     latest: { commit: tip.sha, short: shortCommit(tip.sha), date: tip.commit?.committer?.date ?? null, subject: firstLine(tip.commit?.message) },
     behind: same ? 0 : null,
-    changes: same ? [] : [{ commit: shortCommit(tip.sha), subject: firstLine(tip.commit?.message) }],
+    changes: same
+      ? []
+      : [formatChange(repo, { commit: tip.sha, subject: firstLine(tip.commit?.message), date: tip.commit?.committer?.date ?? null })],
     reason: null,
   }
 }
 
-/** The production `download`: a URL to a file, streamed. */
-async function downloadFile(url, file, fetchImpl = fetch) {
-  const response = await fetchImpl(url, { headers: { "user-agent": "dezzi-updater" } })
-  if (!response.ok || !response.body) throw new Error(`Download failed: ${response.status} for ${url}`)
-  await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(file))
+/** The production `download`: a URL to a file, streamed with timeout and retries. */
+export async function downloadFile(
+  url,
+  file,
+  fetchImpl = fetch,
+  {
+    onProgress,
+    timeoutMs = DOWNLOAD_TIMEOUT_MS,
+    maxRetries = DOWNLOAD_MAX_RETRIES,
+    retryBaseMs = DOWNLOAD_RETRY_BASE_MS,
+  } = {}
+) {
+  let lastError
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController()
+    let source = null
+    let timer = null
+    // Idle timeout: restarts on headers and every data chunk so slow steady
+    // transfers finish while stalled connections still abort and retry.
+    const armTimer = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        const timeoutError = new Error(`Download timed out after ${timeoutMs}ms idle for ${url}`)
+        controller.abort(timeoutError)
+        source?.destroy(timeoutError)
+      }, timeoutMs)
+      timer.unref?.()
+    }
+    armTimer()
+    let retryable = true
+    try {
+      const response = await fetchImpl(url, {
+        headers: { "user-agent": "dezzi-updater" },
+        signal: controller.signal,
+      })
+      if (!response.ok || !response.body) {
+        response.body?.cancel?.().catch(() => {})
+        const error = new Error(`Download failed: ${response.status} for ${url}`)
+        error.status = response.status
+        retryable = !response.ok ? isRetryableStatus(response.status) : true
+        throw error
+      }
+      armTimer()
+      const rawLength = response.headers?.get?.("content-length")
+      const parsedLength = rawLength ? Number(rawLength) : NaN
+      const total = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : null
+      let received = 0
+      source = typeof response.body.getReader === "function" ? Readable.fromWeb(response.body) : Readable.from(response.body)
+      source.on("data", (chunk) => {
+        armTimer()
+        received += chunk.length
+        if (typeof onProgress === "function") onProgress({ received, total })
+      })
+      await pipeline(source, fs.createWriteStream(file))
+      return
+    } catch (error) {
+      lastError = error
+      try {
+        fs.rmSync(file, { force: true })
+      } catch {
+        /* best effort */
+      }
+      if (!retryable || attempt >= maxRetries) throw error
+      if (retryBaseMs > 0) await sleep(retryBaseMs * (attempt + 1))
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
+  throw lastError
 }
 
 async function packageApply({ root, repo, run, download, commit, date, progress }) {
@@ -322,9 +429,24 @@ async function packageApply({ root, repo, run, download, commit, date, progress 
   const staged = `${root}.updating`
   const previous = `${root}.previous`
   try {
-    progress("Downloading the update")
+    let downloadPercent = 10
+    progress("Downloading the update", { index: 1, total: 4, percent: downloadPercent })
     const archive = path.join(work, "source.tar.gz")
-    await download(`https://codeload.github.com/${repo.owner}/${repo.name}/tar.gz/${commit}`, archive)
+    await download(`https://codeload.github.com/${repo.owner}/${repo.name}/tar.gz/${commit}`, archive, {
+      onProgress: ({ received, total }) => {
+        const nextPercent = total
+          ? Math.min(45, Math.max(10, Math.round(10 + Math.min(1, received / total) * 35)))
+          : 25
+        if (nextPercent > downloadPercent) {
+          downloadPercent = nextPercent
+          progress("Downloading the update", { index: 1, total: 4, percent: downloadPercent })
+        }
+      },
+    })
+    if (downloadPercent < 45) {
+      downloadPercent = 45
+      progress("Downloading the update", { index: 1, total: 4, percent: 45 })
+    }
     const source = path.join(work, "source")
     fs.mkdirSync(source)
     const untar = await run("tar", ["-xzf", archive, "-C", source], { cwd: work })
@@ -341,15 +463,32 @@ async function packageApply({ root, repo, run, download, commit, date, progress 
     }
     fs.writeFileSync(path.join(staged, SOURCE_STAMP), `${JSON.stringify({ commit, date }, null, 2)}\n`)
 
-    progress("Installing dependencies")
-    // The prepare script builds dist/ as part of the install.
-    const ci = await run(npmPath(), ["ci", "--omit=dev", "--no-audit", "--no-fund"], { cwd: staged, timeoutMs: 10 * 60_000 })
-    if (ci.code !== 0) throw fail("npm ci failed", ci.stderr || ci.stdout)
-    progress("Building the editor")
-    if (!fs.existsSync(path.join(staged, "dist", "dezzi.js"))) {
+    progress("Installing dependencies", { index: 2, total: 4, percent: 60 })
+    const rootModules = path.join(root, "node_modules")
+    const stagedModules = path.join(staged, "node_modules")
+    let reusedModules = false
+    if (fs.existsSync(rootModules) && sameLockfile(path.join(staged, "package-lock.json"), path.join(root, "package-lock.json"))) {
+      const cloned = await run("cp", ["-cR", rootModules, stagedModules], { cwd: staged, timeoutMs: 2 * 60_000 })
+      if (cloned.code === 0) {
+        reusedModules = true
+      } else {
+        fs.rmSync(stagedModules, { recursive: true, force: true })
+      }
+    }
+    if (!reusedModules) {
+      // The prepare script builds dist/ as part of the install.
+      const ci = await run(npmPath(), ["ci", "--omit=dev", "--no-audit", "--no-fund"], { cwd: staged, timeoutMs: 10 * 60_000 })
+      if (ci.code !== 0) throw fail("npm ci failed", ci.stderr || ci.stdout)
+    }
+    progress("Building the editor", { index: 3, total: 4, percent: 85 })
+    if (reusedModules || !fs.existsSync(path.join(staged, "dist", "dezzi.js"))) {
       const built = await run(process.execPath, ["build.mjs"], { cwd: staged, timeoutMs: 5 * 60_000 })
       if (built.code !== 0) throw fail("The build failed", built.stderr || built.stdout)
     }
+    if (!fs.existsSync(path.join(staged, "dist", "dezzi.js"))) {
+      throw new Error("The build did not produce dist/dezzi.js")
+    }
+    progress("Verifying the update", { index: 4, total: 4, percent: 95 })
     const verified = await run(process.execPath, ["cli.mjs", "--verify"], { cwd: staged })
     if (verified.code !== 0) throw fail("The new version failed its own check", verified.stderr || verified.stdout)
 
@@ -388,21 +527,54 @@ export function createUpdater({
   root = ROOT,
   run = runCommand,
   fetch: fetchImpl = globalThis.fetch,
-  download = (url, file) => downloadFile(url, file, fetchImpl),
+  download,
   log = () => {},
   intervalMs = CHECK_INTERVAL_MS,
+  retryDelayMs = RETRY_CHECK_DELAY_MS,
+  firstCheckDelayMs = FIRST_CHECK_DELAY_MS,
+  markerFile = updateMarkerFile(),
+  downloadRetryMs = DOWNLOAD_RETRY_BASE_MS,
+  downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
   now = Date.now,
 } = {}) {
+  const downloadImpl =
+    download ??
+    ((url, file, opts) =>
+      downloadFile(url, file, fetchImpl, {
+        retryBaseMs: downloadRetryMs,
+        timeoutMs: downloadTimeoutMs,
+        ...opts,
+      }))
   const repo = repoOf(root)
   const kind = installKind(root)
   // The commit this process loaded, which an update on disk does not change.
   const running = currentCommit(root)
+  // Post-restart verification: claim any fresh marker left by the update that
+  // triggered this boot so the UI can confirm the new commit or flag a miss.
+  let justUpdated = null
+  let notApplied = null
+  const bootMarker = takeUpdateMarker({ file: markerFile, now })
+  if (bootMarker && running) {
+    if (running === bootMarker.to) {
+      justUpdated = {
+        from: shortCommit(bootMarker.from),
+        to: shortCommit(bootMarker.to),
+        subject: bootMarker.subject ?? null,
+        compareUrl: bootMarker.compareUrl ?? null,
+      }
+    } else {
+      notApplied = {
+        expected: shortCommit(bootMarker.to),
+        running: shortCommit(running),
+      }
+    }
+  }
   /*
    * Single discriminated state union:
    *   { kind: "idle", check: null }
    *   { kind: "checking", check, promise }
    *   { kind: "current" | "available" | "blocked" | "unsupported", check }
-   *   { kind: "updating", check, step, promise }
+   *   { kind: "updating", check, step, progress, promise }
    *   { kind: "updated", check, to }
    *   { kind: "error", check, during: "check" | "update", error, installed: string | null }
    */
@@ -412,8 +584,31 @@ export function createUpdater({
   // apply began is dropped rather than written over "updating".
   let generation = 0
   let timer = null
+  let scheduleId = 0
 
   const installedCommit = () => (state.kind === "updated" ? state.to : state.kind === "error" ? state.installed ?? null : null)
+  const makeProgress = (step, { index = 1, total = 4, percent = 5 } = {}) => ({ step, index, total, percent })
+
+  function writeMarker(check, to) {
+    if (!markerFile) return
+    const compareUrl =
+      buildCompareUrl(repo, running, to) ?? buildCompareUrl(repo, check?.current?.commit, check?.latest?.commit)
+    try {
+      writeFileAtomic(
+        markerFile,
+        JSON.stringify({
+          from: running,
+          to,
+          subject: check?.latest?.subject ?? null,
+          compareUrl,
+          savedAt: now(),
+        }),
+        { mode: 0o600 }
+      )
+    } catch {
+      /* best effort: the new files are already on disk */
+    }
+  }
 
   const listeners = new Set()
   function set(next) {
@@ -433,14 +628,23 @@ export function createUpdater({
       latest: check?.latest ?? null,
       behind: check?.behind ?? null,
       changes: check?.changes ?? [],
+      compareUrl: buildCompareUrl(repo, check?.current?.commit, check?.latest?.commit),
       reason: check?.reason ?? null,
       step: state.kind === "updating" ? state.step : null,
+      progress:
+        state.kind === "updating"
+          ? state.progress
+          : state.kind === "updated"
+            ? { step: "Restarting", index: 4, total: 4, percent: 100 }
+            : null,
       error: state.kind === "error" ? state.error : null,
       // Which of the two failed, for a page that shows a failed update but not
       // a failed check: a laptop offline is not news.
       failed: state.kind === "error" ? state.during : null,
       checkedAt,
       updatedTo: shortCommit(installedCommit()),
+      justUpdated,
+      notApplied,
     }
   }
 
@@ -481,15 +685,24 @@ export function createUpdater({
     // The files are already new and only the restart failed: try it again.
     const installed = installedCommit()
     if (installed) {
+      writeMarker(state.check, installed)
       set({ kind: "updated", check: state.check, to: installed })
       return Promise.resolve(status())
     }
     const inFlightCheck = state.kind === "checking" ? state.promise : null
     const priorCheck = state.check
     ++generation
+    notApplied = null
+    justUpdated = null
     let resolvePromise
     const promise = new Promise((resolve) => (resolvePromise = resolve))
-    set({ kind: "updating", check: priorCheck, step: "Starting the update", promise })
+    set({
+      kind: "updating",
+      check: priorCheck,
+      step: "Starting the update",
+      progress: makeProgress("Starting the update", { index: 1, total: 4, percent: 5 }),
+      promise,
+    })
     log("[dezzi] update: starting the update…")
     ;(async () => {
       try {
@@ -503,14 +716,28 @@ export function createUpdater({
           return status()
         }
         if (check.state !== "available") throw new Error(check.reason ?? "No update is available.")
-        const progress = (step) => {
-          set({ kind: "updating", check, step, promise })
-          log(`[dezzi] update: ${step.toLowerCase()}…`)
+        let lastLoggedStep = "Starting the update"
+        const progress = (step, meta = {}) => {
+          const nextProgress = makeProgress(step, meta)
+          if (
+            state.kind === "updating" &&
+            state.step === step &&
+            state.progress?.percent === nextProgress.percent &&
+            state.progress?.index === nextProgress.index
+          ) {
+            return
+          }
+          set({ kind: "updating", check, step, progress: nextProgress, promise })
+          if (step !== lastLoggedStep) {
+            lastLoggedStep = step
+            log(`[dezzi] update: ${step.toLowerCase()}…`)
+          }
         }
         const to =
           kind === "git"
             ? await gitApply({ root, repo, run, progress })
-            : await packageApply({ root, repo, run, download, commit: check.latest.commit, date: check.latest.date, progress })
+            : await packageApply({ root, repo, run, download: downloadImpl, commit: check.latest.commit, date: check.latest.date, progress })
+        writeMarker(check, to)
         // Transition out of "updating" before notifying listeners so a synchronous
         // restartFailed() + apply() retry inside onChange is never swallowed.
         set({ kind: "updated", check, to })
@@ -545,18 +772,32 @@ export function createUpdater({
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    /** Checks a few seconds from now, then on the interval. */
+    /** Checks a few seconds from now, then on the interval (retrying once on check failure). */
     start() {
       clearTimeout(timer)
-      const tick = () => {
-        void checkNow()
-        timer = setTimeout(tick, intervalMs)
+      const mySchedule = ++scheduleId
+      const schedule = (delayMs, isRetry) => {
+        if (mySchedule !== scheduleId) return
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = null
+          void runScheduledCheck(isRetry)
+        }, delayMs)
         timer.unref?.()
       }
-      timer = setTimeout(tick, FIRST_CHECK_DELAY_MS)
-      timer.unref?.()
+      const runScheduledCheck = async (isRetry) => {
+        const result = await checkNow()
+        if (mySchedule !== scheduleId) return
+        if (!isRetry && result.state === "error" && result.failed === "check") {
+          schedule(retryDelayMs, true)
+        } else {
+          schedule(intervalMs, false)
+        }
+      }
+      schedule(firstCheckDelayMs, false)
     },
     stop() {
+      ++scheduleId
       clearTimeout(timer)
       timer = null
     },
@@ -597,6 +838,38 @@ export function restartDesk({ spawnImpl = spawn } = {}) {
 /** Where the editors to bring back are written; the Mac installer saves there too (desktop/mac/agent.mjs). */
 export function resumeFile(home = os.homedir()) {
   return path.join(home, ".local", "state", "dezzi", "resume.json")
+}
+
+/** Where the just-finished update records its target commit for post-restart verification. */
+export function updateMarkerFile(home = os.homedir()) {
+  return path.join(home, ".local", "state", "dezzi", "last-update.json")
+}
+
+/** Reads and removes the update marker atomically (rename-then-read). Null when absent or stale. */
+function takeUpdateMarker({ file, now = Date.now, maxAgeMs = RESUME_MAX_AGE_MS } = {}) {
+  if (!file) return null
+  const claimed = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.take`
+  try {
+    fs.renameSync(file, claimed)
+  } catch {
+    return null
+  }
+  let saved
+  try {
+    saved = JSON.parse(fs.readFileSync(claimed, "utf8"))
+  } catch {
+    return null
+  } finally {
+    try {
+      fs.rmSync(claimed, { force: true })
+    } catch {
+      /* best effort */
+    }
+  }
+  if (!saved || typeof saved !== "object") return null
+  if (!Number.isFinite(Number(saved.savedAt)) || now() - Number(saved.savedAt) > maxAgeMs) return null
+  if (typeof saved.to !== "string" || !saved.to) return null
+  return saved
 }
 
 /** The editors to start again once the restart is up: `[{ url, projectRoot, devScript }]`. */
