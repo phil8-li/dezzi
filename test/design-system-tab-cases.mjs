@@ -1757,6 +1757,19 @@ await check("designSystemTab renders Libraries then DS lint", () => {
   )
 })
 
+await check("toggling a library refreshes /lint/tools so the built-in checker follows", async () => {
+  const before = server.calls.filter((call) => call.path === "/lint/tools").length
+  const toggle = control("enable", PIER.id)
+  assert.ok(toggle, "no library toggle to flip")
+  click(toggle)
+  await settle(8)
+  const after = server.calls.filter((call) => call.path === "/lint/tools").length
+  assert.ok(after > before, "toggling a library did not re-probe /lint/tools")
+  // Restore the toggle so subsequent cases see the original state.
+  click(control("enable", PIER.id))
+  await settle(8)
+})
+
 /*
  * The button the dialog leads with, all the way through.
  *

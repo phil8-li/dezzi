@@ -68,18 +68,27 @@ import { onExit } from "../runtime/exit-hooks.mjs"
 import { httpError as badRequest } from "../runtime/http-error.mjs"
 import { resolveInsideProject } from "../runtime/source-guard.mjs"
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
-import { TAILWIND_CONFIG_FILES } from "./design-system-detect.mjs"
+import {
+  TAILWIND_CONFIG_FILES,
+  detectHostDesignSystem,
+  importedStylesheetFiles,
+} from "./design-system-detect.mjs"
 import { keepUnreadable } from "./library-auth.mjs"
+import { settleValue } from "./library-values.mjs"
 import { createSerial } from "./serial.mjs"
 
 /**
  * The checkers this module knows how to drive, and the names the panel shows.
  *
- * These three strings are product names of the checkers themselves, not the
- * vocabulary of any one design system — nothing here knows or cares what a
- * project's tokens are called.
+ * `tokens` is Dezzi's built-in zero-dependency checker: it runs against the
+ * project's own tokens (enabled libraries, detected or configured stylesheets,
+ * Tailwind scale, DESIGN.md, and declared CSS custom properties) whenever the
+ * project does not already run an external token checker (`stylelint` or
+ * `ds-lint`). The other three are product names of optional project checkers.
+ * Nothing here knows or cares what a project's tokens are called.
  */
 const TOOLS = [
+  { id: "tokens", name: "Tokens (built-in)" },
   { id: "stylelint", name: "Tokens (Stylelint)" },
   { id: "ds-lint", name: "ds-lint" },
   { id: "shadcn", name: "shadcn/lint" },
@@ -406,12 +415,36 @@ function namedToken(message) {
  * `var(var(--x))`. So the shape is read off the snippet rather than off the
  * tool: a range that is already a token name is replaced with a token name.
  */
+/**
+ * A single named Tailwind utility class replacing an arbitrary-value class of
+ * the same utility prefix (`rounded-[12px]` -> `rounded-medium`), or null.
+ *
+ * Requiring the replacement to share the snippet's own utility prefix keeps
+ * plain English words after "Use" from ever being mistaken for a class name.
+ */
+function namedTailwindClass(message, snippet) {
+  const match =
+    /^((?:[a-z0-9-]+:)*!?(?:rounded(?:-[trblse]{1,2})?|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap(?:-[xy])?)-)\[[^\]]+\]$/.exec(
+      snippet.trim()
+    )
+  if (!match) return null
+  const prefix = match[1]
+  const found = new Set()
+  for (const hit of message.matchAll(/\buse\s+([a-z0-9:!-]+)\b/gi)) {
+    const candidate = hit[1]
+    if (candidate.startsWith(prefix) && !candidate.includes("[")) found.add(candidate)
+  }
+  return found.size === 1 ? [...found][0] : null
+}
+
 function replacementFor(message, snippet) {
   if (!snippet) return null
   const token = namedToken(message)
-  if (!token) return null
-  if (snippet.trim().startsWith("--")) return token
-  return `var(${token})`
+  if (token) {
+    if (snippet.trim().startsWith("--")) return token
+    return `var(${token})`
+  }
+  return namedTailwindClass(message, snippet)
 }
 
 /* -------------------------------------------------------------------------
@@ -434,12 +467,391 @@ function offsetAt(starts, text, line, column) {
   return offset > text.length ? -1 : offset
 }
 
+/** Inverse of `offsetAt`: a 0-based byte offset as 1-based `{ line, column }`. */
+function positionAt(starts, offset) {
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (starts[mid] <= offset) lo = mid
+    else hi = mid - 1
+  }
+  return { line: lo + 1, column: offset - starts[lo] + 1 }
+}
+
 /** A selector as one line, because a marker's tooltip is one line. */
 function flattenSelector(selector) {
   const value = String(selector ?? "")
     .replace(/\s+/g, " ")
     .trim()
   return value ? value.slice(0, 300) : null
+}
+
+/** At-rules whose declarations are not element styles (keyframes, fonts, etc.). */
+const NON_STYLE_AT_RULES = new Set([
+  "font-face",
+  "keyframes",
+  "-webkit-keyframes",
+  "-moz-keyframes",
+  "property",
+  "counter-style",
+  "page",
+  "font-palette-values",
+  "font-feature-values",
+  "position-try",
+  "view-transition",
+])
+
+/** At-rules that wrap ordinary style rules without becoming part of their selector. */
+const GROUPING_AT_RULES = new Set([
+  "media",
+  "supports",
+  "layer",
+  "container",
+  "scope",
+  "document",
+  "starting-style",
+])
+
+/** Combine a nested CSS/SCSS selector with its enclosing rule selector. */
+function combineNestedSelector(parent, child) {
+  const cleanChild = flattenSelector(child)
+  if (!cleanChild) return parent
+  if (!parent) return cleanChild
+  const parents = parent.split(",").map((part) => part.trim()).filter(Boolean)
+  const children = cleanChild.split(",").map((part) => part.trim()).filter(Boolean)
+  if (parents.length * children.length > 24) return cleanChild
+  const out = []
+  for (const p of parents) {
+    for (const c of children) {
+      out.push(c.includes("&") ? c.replace(/&/g, p) : `${p} ${c}`)
+    }
+  }
+  return flattenSelector(out.join(", "))
+}
+
+/** Trim leading and trailing whitespace and CSS comments, returning exact offsets. */
+function trimCssSpan(text, start, end, allowLineComments) {
+  let s = start
+  let e = end
+  while (s < e) {
+    const ch = text[s]
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f") {
+      s += 1
+      continue
+    }
+    if (ch === "/" && text[s + 1] === "*") {
+      const close = text.indexOf("*/", s + 2)
+      if (close === -1 || close + 2 > e) break
+      s = close + 2
+      continue
+    }
+    if (allowLineComments && ch === "/" && text[s + 1] === "/") {
+      const nl = text.indexOf("\n", s + 2)
+      if (nl === -1 || nl >= e) {
+        s = e
+        break
+      }
+      s = nl + 1
+      continue
+    }
+    break
+  }
+  while (e > s) {
+    const ch = text[e - 1]
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f") {
+      e -= 1
+      continue
+    }
+    if (ch === "/" && e - 2 >= s && text[e - 2] === "*") {
+      const open = text.lastIndexOf("/*", e - 3)
+      if (open < s) break
+      e = open
+      continue
+    }
+    break
+  }
+  return { start: s, end: e }
+}
+
+/** Strip CSS comments from a short selector header without moving offsets in the file. */
+function stripHeaderComments(header, allowLineComments) {
+  let out = ""
+  let quote = ""
+  for (let i = 0; i < header.length; i += 1) {
+    const ch = header[i]
+    if (quote) {
+      out += ch
+      if (ch === "\\" && i + 1 < header.length) {
+        out += header[i + 1]
+        i += 1
+      } else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === "/" && header[i + 1] === "*") {
+      const close = header.indexOf("*/", i + 2)
+      if (close === -1) break
+      out += " "
+      i = close + 1
+      continue
+    }
+    if (allowLineComments && ch === "/" && header[i + 1] === "/") {
+      const nl = header.indexOf("\n", i + 2)
+      if (nl === -1) break
+      out += " "
+      i = nl
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/**
+ * Zero-dependency CSS/SCSS/Less scanner that preserves exact byte offsets.
+ *
+ * Used in two places: as the fallback indexer in `enrich()` when the project
+ * has no `postcss` installed (so static HTML and zero-dependency prototypes
+ * still get canvas markers), and as the parser for the built-in `tokens`
+ * checker. It never strips text before scanning, so every recorded offset
+ * indexes directly into the original file.
+ */
+function scanCssText(text, { baseOffset = 0, allowLineComments = false } = {}) {
+  const rules = []
+  const declarations = []
+  const stack = []
+  let stmtStart = 0
+  let quote = ""
+  let parens = 0
+
+  const currentSelector = () => {
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i].resolvedSelector) return stack[i].resolvedSelector
+    }
+    return null
+  }
+  const insideNonStyleAtRule = () => stack.some((frame) => frame.nonStyle)
+  const insideThemeAtRule = () => stack.some((frame) => frame.atName === "theme")
+  const enclosingAtRules = () => stack.filter((frame) => frame.isAtRule).map((frame) => frame.atName)
+
+  const recordDecl = (rawStart, rawEnd) => {
+    const trimmed = trimCssSpan(text, rawStart, rawEnd, allowLineComments)
+    if (trimmed.start >= trimmed.end) return
+    if (text[trimmed.start] === "@") return
+    // Find the first top-level colon separating property from value.
+    let colon = -1
+    let q = ""
+    let p = 0
+    for (let i = trimmed.start; i < trimmed.end; i += 1) {
+      const ch = text[i]
+      if (q) {
+        if (ch === "\\") i += 1
+        else if (ch === q) q = ""
+        continue
+      }
+      if (ch === "/" && text[i + 1] === "*") {
+        const close = text.indexOf("*/", i + 2)
+        if (close === -1 || close + 2 > trimmed.end) break
+        i = close + 1
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        q = ch
+        continue
+      }
+      if (ch === "(") p += 1
+      else if (ch === ")") p = Math.max(0, p - 1)
+      else if (ch === ":" && p === 0) {
+        colon = i
+        break
+      }
+    }
+    if (colon === -1) return
+    const propSpan = trimCssSpan(text, trimmed.start, colon, allowLineComments)
+    const prop = text.slice(propSpan.start, propSpan.end)
+    if (!/^(--[A-Za-z0-9_-]+|[a-zA-Z_-][a-zA-Z0-9_-]*)$/.test(prop)) return
+    const valSpan = trimCssSpan(text, colon + 1, trimmed.end, allowLineComments)
+    if (valSpan.start >= valSpan.end) return
+    const isCustomProp = prop.startsWith("--")
+    const selector = currentSelector()
+    declarations.push({
+      startOffset: baseOffset + trimmed.start,
+      endOffset: baseOffset + trimmed.end,
+      propStart: baseOffset + propSpan.start,
+      propEnd: baseOffset + propSpan.end,
+      valueStart: baseOffset + valSpan.start,
+      valueEnd: baseOffset + valSpan.end,
+      prop: isCustomProp ? prop : prop.toLowerCase(),
+      value: text.slice(valSpan.start, valSpan.end),
+      selector,
+      nonStyle: insideNonStyleAtRule(),
+      inTheme: insideThemeAtRule(),
+      atRules: enclosingAtRules(),
+      isCustomProp,
+    })
+  }
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === "\\") i += 1
+      else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2)
+      if (close === -1) break
+      i = close + 1
+      continue
+    }
+    if (allowLineComments && parens === 0 && ch === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i + 2)
+      if (nl === -1) break
+      i = nl
+      continue
+    }
+    if (ch === "\\") {
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === "(") {
+      parens += 1
+      continue
+    }
+    if (ch === ")") {
+      parens = Math.max(0, parens - 1)
+      continue
+    }
+    if (parens > 0) continue
+
+    if (ch === "{") {
+      const headerSpan = trimCssSpan(text, stmtStart, i, allowLineComments)
+      const rawHeader = stripHeaderComments(text.slice(headerSpan.start, headerSpan.end), allowLineComments).trim()
+      const atMatch = /^@([a-zA-Z0-9_-]+)/.exec(rawHeader)
+      const isAtRule = atMatch !== null
+      const atName = atMatch ? atMatch[1].toLowerCase() : null
+      const nonStyle = isAtRule && NON_STYLE_AT_RULES.has(atName)
+      const isGrouping = isAtRule && (GROUPING_AT_RULES.has(atName) || atName === "theme")
+      let resolvedSelector = null
+      if (!isAtRule && !insideNonStyleAtRule()) {
+        resolvedSelector = combineNestedSelector(currentSelector(), rawHeader)
+      }
+      stack.push({
+        startOffset: baseOffset + headerSpan.start,
+        isAtRule,
+        atName,
+        nonStyle,
+        isGrouping,
+        resolvedSelector,
+      })
+      stmtStart = i + 1
+      continue
+    }
+
+    if (ch === ";") {
+      if (stack.length > 0) recordDecl(stmtStart, i)
+      stmtStart = i + 1
+      continue
+    }
+
+    if (ch === "}") {
+      if (stack.length > 0) {
+        recordDecl(stmtStart, i)
+        const frame = stack.pop()
+        if (frame && frame.resolvedSelector && !frame.isAtRule && !frame.nonStyle) {
+          rules.push({
+            startOffset: frame.startOffset,
+            endOffset: baseOffset + i + 1,
+            selector: frame.resolvedSelector,
+          })
+        }
+      }
+      stmtStart = i + 1
+    }
+  }
+
+  return { rules, declarations }
+}
+
+/** Extract `<style>...</style>` blocks from HTML/Vue/Svelte outside comments and scripts. */
+function extractHtmlStyleBlocks(html) {
+  const blocks = []
+  const lower = html.toLowerCase()
+  let i = 0
+  while (i < html.length) {
+    if (lower.startsWith("<!--", i)) {
+      const end = lower.indexOf("-->", i + 4)
+      i = end === -1 ? html.length : end + 3
+      continue
+    }
+    if (lower.startsWith("<script", i) && /[\s>/]/.test(lower[i + 7] ?? "")) {
+      const close = lower.indexOf("</script", i + 7)
+      if (close === -1) break
+      const gt = lower.indexOf(">", close + 8)
+      i = gt === -1 ? html.length : gt + 1
+      continue
+    }
+    if (lower.startsWith("<style", i) && /[\s>/]/.test(lower[i + 6] ?? "")) {
+      const openEnd = html.indexOf(">", i + 6)
+      if (openEnd === -1) break
+      const closeStart = lower.indexOf("</style", openEnd + 1)
+      if (closeStart === -1) break
+      const closeEnd = html.indexOf(">", closeStart + 7)
+      blocks.push({
+        startOffset: openEnd + 1,
+        text: html.slice(openEnd + 1, closeStart),
+      })
+      i = closeEnd === -1 ? html.length : closeEnd + 1
+      continue
+    }
+    i += 1
+  }
+  return blocks
+}
+
+/** Postcss-free rule and declaration index for CSS, SCSS, Less, and HTML `<style>`. */
+function fallbackStylesheetIndex(text, starts, file) {
+  const ext = path.extname(file).toLowerCase()
+  const allowLineComments = ext === ".scss" || ext === ".sass" || ext === ".less"
+  let scanned
+  if (ext === ".html" || ext === ".htm" || ext === ".vue" || ext === ".svelte") {
+    const rules = []
+    const declarations = []
+    for (const block of extractHtmlStyleBlocks(text)) {
+      const part = scanCssText(block.text, { baseOffset: block.startOffset })
+      rules.push(...part.rules)
+      declarations.push(...part.declarations)
+    }
+    scanned = { rules, declarations }
+  } else if (STYLESHEET_EXTENSIONS.has(ext)) {
+    scanned = scanCssText(text, { baseOffset: 0, allowLineComments })
+  } else {
+    return null
+  }
+  const toRange = (startOffset, endOffset, value) => {
+    const start = positionAt(starts, startOffset)
+    const end = positionAt(starts, endOffset)
+    return {
+      startLine: start.line,
+      startColumn: start.column,
+      endLine: end.line,
+      endColumn: end.column,
+      value,
+    }
+  }
+  return {
+    rules: scanned.rules.map((rule) => toRange(rule.startOffset, rule.endOffset, rule.selector)),
+    declarations: scanned.declarations.map((decl) => toRange(decl.startOffset, decl.endOffset, decl.prop)),
+  }
 }
 
 /**
@@ -553,14 +965,14 @@ function trackLintChild(child) {
   return () => activeLintChildren.delete(child)
 }
 
-function runToolInChild(toolId, projectRoot) {
+function runToolInChild(toolId, projectRoot, stdinPayload = null) {
   const self = fileURLToPath(import.meta.url)
   return new Promise((resolve) => {
     let child
     try {
       child = spawn(process.execPath, [self, CHILD_FLAG, toolId, projectRoot], {
         cwd: projectRoot,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [stdinPayload !== null ? "pipe" : "ignore", "pipe", "pipe"],
         // The child loads the project's ESLint and Stylelint configs and
         // plugins: project code, which gets no hub token or agent secret.
         env: agentEnv(process.env),
@@ -570,6 +982,10 @@ function runToolInChild(toolId, projectRoot) {
       return
     }
     const untrack = trackLintChild(child)
+    if (stdinPayload !== null && child.stdin) {
+      child.stdin.on("error", () => {})
+      child.stdin.end(JSON.stringify(stdinPayload))
+    }
 
     let out = ""
     let err = ""
@@ -770,7 +1186,1726 @@ async function childShadcn(projectRoot) {
   return { findings }
 }
 
+/* -------------------------------------------------------------------------
+ * Built-in zero-dependency token checker (`tokens`)
+ *
+ * Works across every prototype shape — plain HTML + CSS, single-file HTML with
+ * `<style>` and Tailwind CDN, React/Vite + Tailwind v3/v4, Angular, CSS Modules,
+ * consumed npm design-system packages, DESIGN.md, and libraries enabled in the
+ * Design system tab — without requiring Stylelint, ds-lint, or shadcn/lint.
+ * ---------------------------------------------------------------------- */
+
+const BUILT_IN_SKIP_DIRS = new Set([
+  ...SKIP_DIRECTORIES,
+  "vendor",
+  "third_party",
+  "storybook-static",
+  "__tests__",
+  "__mocks__",
+  "fixtures",
+  "e2e",
+  "cypress",
+  "playwright-report",
+  "test-results",
+  "scratch",
+  "shots",
+  "_archive",
+  "_critique",
+  "_evidence",
+])
+
+const TEMPLATE_EXTENSIONS = new Set([".html", ".htm", ".vue", ".svelte"])
+const JSX_EXTENSIONS = new Set([".tsx", ".jsx"])
+const SCRIPT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"])
+const MAX_BUILT_IN_FILE_BYTES = 512 * 1024
+const MAX_BUILT_IN_FILES = 1500
+const MAX_TOKEN_PROBE_FILES = 60
+
+/** Visual color-bearing CSS properties. Mask and content properties are excluded on purpose. */
+const COLOR_CSS_PROPERTIES = new Set([
+  "color",
+  "background",
+  "background-color",
+  "background-image",
+  "border",
+  "border-color",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "border-top-color",
+  "border-right-color",
+  "border-bottom-color",
+  "border-left-color",
+  "border-inline",
+  "border-inline-start",
+  "border-inline-end",
+  "border-inline-color",
+  "border-block",
+  "border-block-start",
+  "border-block-end",
+  "border-block-color",
+  "outline",
+  "outline-color",
+  "box-shadow",
+  "text-shadow",
+  "fill",
+  "stroke",
+  "caret-color",
+  "accent-color",
+  "text-decoration",
+  "text-decoration-color",
+  "column-rule",
+  "column-rule-color",
+  "stop-color",
+  "flood-color",
+  "lighting-color",
+  "filter",
+  "scrollbar-color",
+  "text-fill-color",
+  "-webkit-text-fill-color",
+  "text-stroke",
+  "text-stroke-color",
+  "-webkit-text-stroke-color",
+])
+
+/** React camelCase style properties mapped to their CSS property names. */
+const JSX_COLOR_PROPS = new Map([
+  ["color", "color"],
+  ["background", "background"],
+  ["backgroundColor", "background-color"],
+  ["backgroundImage", "background-image"],
+  ["border", "border"],
+  ["borderColor", "border-color"],
+  ["borderTop", "border-top"],
+  ["borderRight", "border-right"],
+  ["borderBottom", "border-bottom"],
+  ["borderLeft", "border-left"],
+  ["borderTopColor", "border-top-color"],
+  ["borderRightColor", "border-right-color"],
+  ["borderBottomColor", "border-bottom-color"],
+  ["borderLeftColor", "border-left-color"],
+  ["outline", "outline"],
+  ["outlineColor", "outline-color"],
+  ["boxShadow", "box-shadow"],
+  ["textShadow", "text-shadow"],
+  ["fill", "fill"],
+  ["stroke", "stroke"],
+  ["caretColor", "caret-color"],
+  ["accentColor", "accent-color"],
+  ["textDecorationColor", "text-decoration-color"],
+])
+
+/** CSS custom property prefixes injected at run time by frameworks or the browser. */
+const RUNTIME_VAR_PREFIX = /^--(tw|radix|de|webkit|moz)-/
+
+/** Generic role words used only to break ties when two tokens share one exact color. */
+const PROPERTY_ROLE_PATTERNS = [
+  {
+    props: /^(?:background|background-color|background-image)$/,
+    names: /(?:^|[-_])(bg|background|surface|ground|canvas|paper|card|panel|raised|sunken|fill|container|well|track|sheet|stage)(?:[-_]|$)/i,
+  },
+  {
+    props: /^(?:color|caret-color|text-decoration-color|text-fill-color|-webkit-text-fill-color)$/,
+    names: /(?:^|[-_])(text|ink|fg|foreground|on|label|copy|heading|title|body|muted|dim|placeholder|link)(?:[-_]|$)/i,
+  },
+  {
+    props: /^(?:border|border-color|border-(?:top|right|bottom|left|inline|block)(?:-(?:start|end|color))?|outline|outline-color|column-rule|column-rule-color)$/,
+    names: /(?:^|[-_])(border|line|outline|stroke|divider|hairline|ring|rule|separator|edge)(?:[-_]|$)/i,
+  },
+  {
+    props: /^(?:box-shadow|text-shadow|filter)$/,
+    names: /(?:^|[-_])(shadow|cast|elevation|scrim|glow)(?:[-_]|$)/i,
+  },
+]
+
+const COLOR_FUNCTIONS = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "color",
+])
+
+const PAINT_CONTAINER_FUNCTIONS = new Set([
+  "linear-gradient",
+  "radial-gradient",
+  "conic-gradient",
+  "repeating-linear-gradient",
+  "repeating-radial-gradient",
+  "repeating-conic-gradient",
+  "drop-shadow",
+  "color-mix",
+])
+
+const THEME_SELECTOR_HINT =
+  /(?:^|[\s,>+~])(?::root|html|body|:host|\.dark|\.light|\[data-(?:theme|palette|mode|color-scheme|appearance)\b|\[theme\b)/i
+
+/** True when a stylesheet or script looks like a minified build artifact. */
+function looksMinified(text) {
+  const sample = text.slice(0, 8192)
+  if (!sample) return false
+  const lines = sample.split("\n")
+  for (const line of lines) {
+    if (line.length > 1000) return true
+  }
+  return sample.length > 2000 && sample.length / lines.length > 400
+}
+
+function isSkippedSourceName(name) {
+  return /\.(min|bundle|chunk)\.(css|js|mjs)$/i.test(name) || /\.(test|spec)\.[a-z0-9]+$/i.test(name)
+}
+
+/* ---------- Perceptual color math (sRGB <-> OKLab, zero dependencies) ---------- */
+
+function srgbToLinear(c) {
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
+function linearToSrgb(c) {
+  const clamped = Math.min(1, Math.max(0, c))
+  return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055
+}
+
+function rgbToOklab(r, g, b) {
+  const lr = srgbToLinear(r)
+  const lg = srgbToLinear(g)
+  const lb = srgbToLinear(b)
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+  return {
+    L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    okA: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    okB: 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  }
+}
+
+function oklabToRgb(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3
+  return {
+    r: linearToSrgb(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    g: linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    b: linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  }
+}
+
+function makeColor(r, g, b, a = 1, lab = null) {
+  if (![r, g, b, a].every(Number.isFinite)) return null
+  const cr = Math.min(1, Math.max(0, r))
+  const cg = Math.min(1, Math.max(0, g))
+  const cb = Math.min(1, Math.max(0, b))
+  const ca = Math.min(1, Math.max(0, a))
+  const ok = lab ?? rgbToOklab(cr, cg, cb)
+  return { r: cr, g: cg, b: cb, a: ca, L: ok.L, okA: ok.okA, okB: ok.okB }
+}
+
+function parseAlpha(token) {
+  if (token === undefined || token === null) return 1
+  const text = token.trim()
+  if (text.endsWith("%")) {
+    const n = Number.parseFloat(text.slice(0, -1))
+    return Number.isFinite(n) ? n / 100 : Number.NaN
+  }
+  return Number.parseFloat(text)
+}
+
+function parseAngleDeg(token) {
+  const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(deg|rad|grad|turn)?$/i.exec(token.trim())
+  if (!match) return Number.NaN
+  const value = Number.parseFloat(match[1])
+  const unit = (match[2] ?? "deg").toLowerCase()
+  if (unit === "rad") return (value * 180) / Math.PI
+  if (unit === "grad") return value * 0.9
+  if (unit === "turn") return value * 360
+  return value
+}
+
+/** Parse a CSS color literal (hex, rgb/rgba, hsl/hsla, oklab/oklch, color(), color-mix) into RGBA + OKLab. */
+function parseCssColor(raw, depth = 0) {
+  if (!raw || depth > 3) return null
+  const text = String(raw).trim()
+  if (!text || text.length > 200 || /\bvar\(|\bcalc\(|\bfrom\b/i.test(text)) return null
+  const lower = text.toLowerCase()
+  if (lower === "white") return makeColor(1, 1, 1, 1)
+  if (lower === "black") return makeColor(0, 0, 0, 1)
+  if (lower === "transparent") return makeColor(0, 0, 0, 0)
+
+  if (text.startsWith("#")) {
+    const hex = text.slice(1)
+    if (!/^[0-9a-f]+$/i.test(hex)) return null
+    if (hex.length === 3 || hex.length === 4) {
+      const r = Number.parseInt(hex[0] + hex[0], 16) / 255
+      const g = Number.parseInt(hex[1] + hex[1], 16) / 255
+      const b = Number.parseInt(hex[2] + hex[2], 16) / 255
+      const a = hex.length === 4 ? Number.parseInt(hex[3] + hex[3], 16) / 255 : 1
+      return makeColor(r, g, b, a)
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = Number.parseInt(hex.slice(0, 2), 16) / 255
+      const g = Number.parseInt(hex.slice(2, 4), 16) / 255
+      const b = Number.parseInt(hex.slice(4, 6), 16) / 255
+      const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1
+      return makeColor(r, g, b, a)
+    }
+    return null
+  }
+
+  const fnMatch = /^([a-z-]+)\(([\s\S]+)\)$/i.exec(text)
+  if (!fnMatch) return null
+  const fn = fnMatch[1].toLowerCase()
+  const body = fnMatch[2].trim()
+
+  if (fn === "rgb" || fn === "rgba") {
+    const slash = body.split("/")
+    if (slash.length > 2) return null
+    const channels = slash[0].includes(",")
+      ? slash[0].split(",").map((part) => part.trim()).filter(Boolean)
+      : slash[0].trim().split(/\s+/).filter(Boolean)
+    if (channels.length < 3 || channels.length > 4) return null
+    const alphaRaw = slash.length === 2 ? slash[1] : channels[3]
+    const toChan = (tok) => {
+      if (tok.endsWith("%")) return Number.parseFloat(tok.slice(0, -1)) / 100
+      return Number.parseFloat(tok) / 255
+    }
+    return makeColor(toChan(channels[0]), toChan(channels[1]), toChan(channels[2]), parseAlpha(alphaRaw))
+  }
+
+  if (fn === "hsl" || fn === "hsla") {
+    const slash = body.split("/")
+    if (slash.length > 2) return null
+    const parts = slash[0].includes(",")
+      ? slash[0].split(",").map((part) => part.trim()).filter(Boolean)
+      : slash[0].trim().split(/\s+/).filter(Boolean)
+    if (parts.length < 3 || parts.length > 4) return null
+    const h = ((parseAngleDeg(parts[0]) % 360) + 360) % 360
+    const s = Number.parseFloat(parts[1]) / 100
+    const l = Number.parseFloat(parts[2]) / 100
+    const a = parseAlpha(slash.length === 2 ? slash[1] : parts[3])
+    if (![h, s, l, a].every(Number.isFinite)) return null
+    const c = (1 - Math.abs(2 * l - 1)) * s
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    const m = l - c / 2
+    let r = 0
+    let g = 0
+    let b = 0
+    if (h < 60) [r, g, b] = [c, x, 0]
+    else if (h < 120) [r, g, b] = [x, c, 0]
+    else if (h < 180) [r, g, b] = [0, c, x]
+    else if (h < 240) [r, g, b] = [0, x, c]
+    else if (h < 300) [r, g, b] = [x, 0, c]
+    else [r, g, b] = [c, 0, x]
+    return makeColor(r + m, g + m, b + m, a)
+  }
+
+  if (fn === "oklab" || fn === "oklch") {
+    const slash = body.split("/")
+    if (slash.length > 2) return null
+    const parts = slash[0].trim().split(/\s+/).filter(Boolean)
+    if (parts.length !== 3) return null
+    const rawL = parts[0].endsWith("%") ? Number.parseFloat(parts[0]) / 100 : Number.parseFloat(parts[0])
+    const alpha = parseAlpha(slash[1])
+    let okA
+    let okB
+    if (fn === "oklab") {
+      okA = parts[1].endsWith("%") ? (Number.parseFloat(parts[1]) / 100) * 0.4 : Number.parseFloat(parts[1])
+      okB = parts[2].endsWith("%") ? (Number.parseFloat(parts[2]) / 100) * 0.4 : Number.parseFloat(parts[2])
+    } else {
+      const chroma = parts[1].endsWith("%") ? (Number.parseFloat(parts[1]) / 100) * 0.4 : Number.parseFloat(parts[1])
+      const hue = (parseAngleDeg(parts[2]) * Math.PI) / 180
+      okA = chroma * Math.cos(hue)
+      okB = chroma * Math.sin(hue)
+    }
+    if (![rawL, okA, okB, alpha].every(Number.isFinite)) return null
+    const rgb = oklabToRgb(rawL, okA, okB)
+    return makeColor(rgb.r, rgb.g, rgb.b, alpha, { L: rawL, okA, okB })
+  }
+
+  if (fn === "color") {
+    const slash = body.split("/")
+    if (slash.length > 2) return null
+    const parts = slash[0].trim().split(/\s+/).filter(Boolean)
+    if (parts.length !== 4) return null
+    const space = parts[0].toLowerCase()
+    const parseUnit = (tok) => (tok.endsWith("%") ? Number.parseFloat(tok) / 100 : Number.parseFloat(tok))
+    const c1 = parseUnit(parts[1])
+    const c2 = parseUnit(parts[2])
+    const c3 = parseUnit(parts[3])
+    const alpha = parseAlpha(slash[1])
+    if (space === "srgb") return makeColor(c1, c2, c3, alpha)
+    if (space === "display-p3") {
+      const lr = srgbToLinear(c1)
+      const lg = srgbToLinear(c2)
+      const lb = srgbToLinear(c3)
+      const sr = 1.2249401 * lr - 0.2249404 * lg
+      const sg = -0.0420569 * lr + 1.0420571 * lg
+      const sb = -0.0196376 * lr - 0.0786361 * lg + 1.0982735 * lb
+      return makeColor(linearToSrgb(sr), linearToSrgb(sg), linearToSrgb(sb), alpha)
+    }
+    return null
+  }
+
+  if (fn === "color-mix") {
+    // Evaluate simple 2-color sRGB mixes so token definitions like
+    // `color-mix(in srgb, #ffffff 10%, transparent)` match raw rgba() literals.
+    const parts = splitTopLevelCommas(body)
+    if (parts.length !== 3 || !/^in\s+srgb\b/i.test(parts[0].trim())) return null
+    const parseMixArg = (arg) => {
+      const pctMatch = /(?:^|\s)(\d+(?:\.\d+)?)%(?:\s|$)/.exec(arg)
+      const pct = pctMatch ? Number.parseFloat(pctMatch[1]) / 100 : null
+      const colorStr = pctMatch ? arg.replace(pctMatch[0], " ").trim() : arg.trim()
+      return { color: parseCssColor(colorStr, depth + 1), pct }
+    }
+    const left = parseMixArg(parts[1])
+    const right = parseMixArg(parts[2])
+    if (!left.color || !right.color) return null
+    let p1 = left.pct
+    let p2 = right.pct
+    if (p1 === null && p2 === null) {
+      p1 = 0.5
+      p2 = 0.5
+    } else if (p1 === null) {
+      p1 = 1 - p2
+    } else if (p2 === null) {
+      p2 = 1 - p1
+    }
+    const sum = p1 + p2
+    if (sum <= 0) return null
+    const alphaMul = sum < 1 ? sum : 1
+    const w1 = p1 / sum
+    const w2 = p2 / sum
+    const mixedA = (left.color.a * w1 + right.color.a * w2) * alphaMul
+    if (mixedA <= 0) return makeColor(0, 0, 0, 0)
+    const premul = (c1, c2) => (c1 * left.color.a * w1 + c2 * right.color.a * w2) / (left.color.a * w1 + right.color.a * w2)
+    return makeColor(
+      premul(left.color.r, right.color.r),
+      premul(left.color.g, right.color.g),
+      premul(left.color.b, right.color.b),
+      mixedA
+    )
+  }
+
+  return null
+}
+
+function splitTopLevelCommas(text) {
+  const parts = []
+  let depth = 0
+  let quote = ""
+  let start = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === "\\") i += 1
+      else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === "(") depth += 1
+    else if (ch === ")") depth = Math.max(0, depth - 1)
+    else if (ch === "," && depth === 0) {
+      parts.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start))
+  return parts
+}
+
+function isExactColorMatch(a, b) {
+  return (
+    Math.abs(a.r - b.r) <= 0.004 &&
+    Math.abs(a.g - b.g) <= 0.004 &&
+    Math.abs(a.b - b.b) <= 0.004 &&
+    Math.abs(a.a - b.a) <= 0.005
+  )
+}
+
+function colorMetric(a, b) {
+  const deltaE = Math.hypot(a.L - b.L, a.okA - b.okA, a.okB - b.okB)
+  const deltaA = Math.abs(a.a - b.a)
+  return { deltaE, deltaA, score: Math.hypot(deltaE, deltaA * 0.8) }
+}
+
+function propertyRoleIndex(property) {
+  if (!property) return -1
+  const lower = property.toLowerCase()
+  return PROPERTY_ROLE_PATTERNS.findIndex((entry) => entry.props.test(lower))
+}
+
+/** True when a token's name explicitly claims a different CSS role than `property`. */
+function conflictsWithPropertyRole(cssVar, property) {
+  const propIdx = propertyRoleIndex(property)
+  if (propIdx === -1) return false
+  if (PROPERTY_ROLE_PATTERNS[propIdx].names.test(cssVar)) return false
+  return PROPERTY_ROLE_PATTERNS.some((entry, idx) => idx !== propIdx && entry.names.test(cssVar))
+}
+
+/**
+ * Match a raw color literal against the project's color tokens.
+ *
+ * Returns a single replacement ONLY when there is one unambiguous CSS custom
+ * property token matching it (exact match, property-role disambiguated exact
+ * match, or one clearly isolated near-identical token in the same opacity
+ * class) whose name does not conflict with the CSS property's role. Ambiguous
+ * ties or cross-role matches return `Nearest:` with no auto-fix.
+ */
+function matchColorToken(parsed, property, colorTokens, rawVarValues = null) {
+  const roleIdx = propertyRoleIndex(property)
+  const roleRe = roleIdx === -1 ? null : PROPERTY_ROLE_PATTERNS[roleIdx].names
+  const exactByVar = new Map()
+  const rankedByVar = new Map()
+
+  for (const token of colorTokens) {
+    if (!token.cssVar) continue
+    const m = colorMetric(parsed, token.color)
+    const exact = isExactColorMatch(parsed, token.color)
+    if (exact && !exactByVar.has(token.cssVar)) {
+      exactByVar.set(token.cssVar, token)
+    }
+    const prev = rankedByVar.get(token.cssVar)
+    if (!prev || m.score < prev.score) {
+      rankedByVar.set(token.cssVar, { token, ...m })
+    }
+  }
+
+  let exactList = [...exactByVar.values()]
+  // In a tiered design system (`--foreground: var(--base-ink)`), prefer the
+  // higher-tier semantic alias over the primitive it directly references.
+  if (exactList.length > 1 && rawVarValues) {
+    const aliasedPrimitives = new Set()
+    for (const token of exactList) {
+      const raw = rawVarValues.get(token.cssVar)
+      if (!raw) continue
+      const ref = /^var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,[\s\S]*)?\)$/.exec(raw.trim())
+      if (ref && exactByVar.has(ref[1]) && ref[1] !== token.cssVar) {
+        aliasedPrimitives.add(ref[1])
+      }
+    }
+    const semantic = exactList.filter((token) => !aliasedPrimitives.has(token.cssVar))
+    if (semantic.length > 0) exactList = semantic
+  }
+  if (exactList.length === 1) {
+    if (conflictsWithPropertyRole(exactList[0].cssVar, property)) {
+      return { kind: "nearest", tokens: exactList }
+    }
+    return { kind: "exact", token: exactList[0] }
+  }
+  if (exactList.length > 1) {
+    if (roleRe) {
+      const roleMatched = exactList.filter((token) => roleRe.test(token.cssVar))
+      if (roleMatched.length === 1) return { kind: "exact", token: roleMatched[0] }
+      if (roleMatched.length > 1) return { kind: "nearest", tokens: roleMatched.slice(0, 3) }
+    }
+    const compatible = exactList.filter((token) => !conflictsWithPropertyRole(token.cssVar, property))
+    if (compatible.length === 1) return { kind: "exact", token: compatible[0] }
+    return { kind: "nearest", tokens: (compatible.length ? compatible : exactList).slice(0, 3) }
+  }
+
+  const candidates = [...rankedByVar.values()]
+    .filter((entry) => entry.deltaE <= 0.08 && entry.deltaA <= 0.16)
+    .sort((left, right) => {
+      const leftBias = roleRe && roleRe.test(left.token.cssVar) ? -0.004 : conflictsWithPropertyRole(left.token.cssVar, property) ? 0.012 : 0
+      const rightBias = roleRe && roleRe.test(right.token.cssVar) ? -0.004 : conflictsWithPropertyRole(right.token.cssVar, property) ? 0.012 : 0
+      return left.score + leftBias - (right.score + rightBias)
+    })
+
+  if (candidates.length === 0) return { kind: "none", tokens: [] }
+
+  const best = candidates[0]
+  const second = candidates[1]
+  const sameOpacityClass = (parsed.a >= 0.995) === (best.token.color.a >= 0.995)
+  const isolated =
+    sameOpacityClass &&
+    !conflictsWithPropertyRole(best.token.cssVar, property) &&
+    best.deltaE <= 0.015 &&
+    best.deltaA <= 0.025 &&
+    (!second || second.score > best.score * 2 + 0.008)
+  if (isolated) return { kind: "near-exact", token: best.token }
+
+  return { kind: "nearest", tokens: candidates.slice(0, 3).map((entry) => entry.token) }
+}
+
+function formatRawColorMessage(literal, match) {
+  if (match.kind === "exact") {
+    return `"${literal}" is a hard-coded color matching ${match.token.cssVar} (${match.token.raw}). Use var(${match.token.cssVar}).`
+  }
+  if (match.kind === "near-exact") {
+    return `"${literal}" is a hard-coded color, almost identical to ${match.token.cssVar} (${match.token.raw}). Use var(${match.token.cssVar}).`
+  }
+  if (match.kind === "nearest" && match.tokens.length > 0) {
+    const list = match.tokens.map((token) => token.cssVar).join(", ")
+    return `"${literal}" is a hard-coded color with no single token match. Nearest: ${list}.`
+  }
+  return `"${literal}" is a hard-coded color with no matching token.`
+}
+
+/** Bounded Levenshtein edit distance for token typo suggestions. */
+function editDistance(a, b, maxDist = 4) {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1
+  const prev = new Array(b.length + 1)
+  const curr = new Array(b.length + 1)
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i
+    let rowMin = curr[0]
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+      if (curr[j] < rowMin) rowMin = curr[j]
+    }
+    if (rowMin > maxDist) return maxDist + 1
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j]
+  }
+  return prev[b.length]
+}
+
+/** Suggest a single declared token when `missing` looks like a clear typo of it. */
+function suggestDeclaredToken(missing, declaredVars) {
+  const maxDist = missing.length >= 16 ? 3 : 2
+  const lower = missing.toLowerCase()
+  let best = null
+  let bestDist = maxDist + 1
+  let tied = false
+
+  for (const candidate of declaredVars) {
+    const cLower = candidate.toLowerCase()
+    const d = editDistance(lower, cLower, maxDist)
+    if (d < bestDist) {
+      bestDist = d
+      best = candidate
+      tied = false
+    } else if (d === bestDist && d <= maxDist) {
+      tied = true
+    }
+  }
+  if (!best || tied || bestDist > maxDist) return null
+  const ratio = bestDist / Math.max(lower.length, best.length)
+  return ratio <= 0.25 ? best : null
+}
+
+/* ---------- Scanning CSS values for raw colors & var() references ---------- */
+
+function matchingParenEnd(text, openIndex) {
+  let depth = 0
+  let quote = ""
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === "\\") i += 1
+      else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2)
+      if (close === -1) return text.length - 1
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === "(") depth += 1
+    else if (ch === ")") {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/** Every raw color literal inside a CSS value, skipping var(), url(), strings, comments, and alpha=0. */
+function findRawColorsInCssValue(value, baseOffset = 0, out = []) {
+  let quote = ""
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (quote) {
+      if (ch === "\\") i += 1
+      else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === "/" && value[i + 1] === "*") {
+      const close = value.indexOf("*/", i + 2)
+      if (close === -1) break
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === "#" && (i === 0 || !/[A-Za-z0-9_-]/.test(value[i - 1]))) {
+      const hex = /^#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F_-])/.exec(
+        value.slice(i)
+      )
+      if (hex) {
+        const parsed = parseCssColor(hex[0])
+        if (parsed && parsed.a > 0) {
+          out.push({ start: baseOffset + i, end: baseOffset + i + hex[0].length, text: hex[0], parsed })
+        }
+        i += hex[0].length - 1
+        continue
+      }
+    }
+    if (/[a-zA-Z-]/.test(ch) && (i === 0 || !/[a-zA-Z0-9_-]/.test(value[i - 1]))) {
+      let j = i
+      while (j < value.length && /[a-zA-Z0-9-]/.test(value[j])) j += 1
+      if (value[j] === "(") {
+        const end = matchingParenEnd(value, j)
+        if (end === -1) continue
+        const fn = value.slice(i, j).toLowerCase()
+        if (fn === "var" || fn === "url" || fn === "attr" || fn === "env") {
+          i = end
+          continue
+        }
+        const whole = value.slice(i, end + 1)
+        if (COLOR_FUNCTIONS.has(fn)) {
+          if (!/\bvar\(/i.test(whole)) {
+            const parsed = parseCssColor(whole)
+            if (parsed && parsed.a > 0) {
+              out.push({ start: baseOffset + i, end: baseOffset + end + 1, text: whole, parsed })
+            }
+          }
+          i = end
+          continue
+        }
+        if (PAINT_CONTAINER_FUNCTIONS.has(fn)) {
+          if (fn === "color-mix" && /\bvar\(/i.test(whole)) {
+            i = end
+            continue
+          }
+          findRawColorsInCssValue(value.slice(j + 1, end), baseOffset + j + 1, out)
+          i = end
+          continue
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** Every `var(--token)` reference inside a CSS value, recursing into fallbacks. */
+function findVarReferencesInCssValue(value, baseOffset = 0, out = []) {
+  let quote = ""
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (quote) {
+      if (ch === "\\") i += 1
+      else if (ch === quote) quote = ""
+      continue
+    }
+    if (ch === "/" && value[i + 1] === "*") {
+      const close = value.indexOf("*/", i + 2)
+      if (close === -1) break
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (
+      (ch === "u" || ch === "U") &&
+      /^url\(/i.test(value.slice(i, i + 4)) &&
+      (i === 0 || !/[a-zA-Z0-9_-]/.test(value[i - 1]))
+    ) {
+      const end = matchingParenEnd(value, i + 3)
+      if (end !== -1) {
+        i = end
+        continue
+      }
+    }
+    if (
+      (ch === "v" || ch === "V") &&
+      /^var\(/i.test(value.slice(i, i + 4)) &&
+      (i === 0 || !/[a-zA-Z0-9_-]/.test(value[i - 1]))
+    ) {
+      const end = matchingParenEnd(value, i + 3)
+      if (end === -1) continue
+      const inner = value.slice(i + 4, end)
+      const match = /^(\s*)(--[A-Za-z0-9_-]+)\s*(,?[\s\S]*)$/.exec(inner)
+      if (match) {
+        const nameStart = baseOffset + i + 4 + match[1].length
+        const nameEnd = nameStart + match[2].length
+        const tail = match[3]
+        const hasFallback = tail.startsWith(",") && tail.slice(1).trim().length > 0
+        out.push({ name: match[2], start: nameStart, end: nameEnd, hasFallback })
+        if (hasFallback) {
+          const commaIndex = inner.indexOf(",", match[1].length + match[2].length)
+          if (commaIndex !== -1) {
+            findVarReferencesInCssValue(
+              inner.slice(commaIndex + 1),
+              baseOffset + i + 4 + commaIndex + 1,
+              out
+            )
+          }
+        }
+      }
+      i = end
+    }
+  }
+  return out
+}
+
+/** Parse DESIGN.md YAML frontmatter (`colors`, `rounded`, `spacing`) when present. */
+async function readDesignMdFrontmatter(projectRoot) {
+  const candidate = path.join(projectRoot, "DESIGN.md")
+  const safe = resolveInsideProject(projectRoot, candidate)
+  if (!safe) return null
+  const text = await readTextIfPresent(safe, 256 * 1024)
+  if (!text) return null
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+  if (!fm) return null
+  const out = { colors: [], radii: [], spacing: [] }
+  let section = null
+  for (const rawLine of fm[1].split(/\r?\n/)) {
+    const line = rawLine.replace(/\s+#.*$/, "")
+    if (!line.trim()) continue
+    const top = /^([a-zA-Z0-9_-]+)\s*:\s*$/.exec(line)
+    if (top) {
+      const key = top[1].toLowerCase()
+      section = key === "colors" || key === "color" ? "colors" : key === "rounded" || key === "radius" || key === "radii" ? "radii" : key === "spacing" || key === "space" ? "spacing" : null
+      continue
+    }
+    if (!section) continue
+    const item = /^  ([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line)
+    if (!item) continue
+    const value = item[2].trim().replace(/^["']|["']$/g, "")
+    if (value && !value.startsWith("{")) out[section].push({ name: item[1], value })
+  }
+  const total = out.colors.length + out.radii.length + out.spacing.length
+  return total > 0 ? out : null
+}
+
+/** Parse a CSS length in px or rem/em into px, or null. */
+function lengthToPx(raw) {
+  const match = /^(\d+(?:\.\d+)?|\.\d+)(px|rem|em)?$/i.exec(String(raw ?? "").trim())
+  if (!match) return null
+  const n = Number.parseFloat(match[1])
+  if (!Number.isFinite(n)) return null
+  const unit = (match[2] ?? "px").toLowerCase()
+  if (unit === "px") return Math.round(n * 100) / 100
+  if (unit === "rem" || unit === "em") return Math.round(n * 16 * 100) / 100
+  return null
+}
+
+/** Walk project source files under a bounded budget, skipping generated/vendor/test trees. */
+async function collectProjectFiles(projectRoot, { maxFiles = MAX_BUILT_IN_FILES, filter } = {}) {
+  const files = []
+  const walk = async (dir) => {
+    if (files.length >= maxFiles) return
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (files.length >= maxFiles) return
+      if (entry.name.startsWith(".")) continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (BUILT_IN_SKIP_DIRS.has(entry.name)) continue
+        await walk(full)
+        continue
+      }
+      if (!entry.isFile() || isSkippedSourceName(entry.name)) continue
+      const ext = path.extname(entry.name).toLowerCase()
+      if (filter && !filter(ext, entry.name)) continue
+      files.push({ full, ext, name: entry.name })
+    }
+  }
+  await walk(projectRoot)
+  return files
+}
+
+/** Resolve a bare npm `@import "pkg/path.css"` from a stylesheet to its real path inside node_modules. */
+function resolvePackageImport(projectRoot, specifier) {
+  if (!specifier || specifier.startsWith(".") || specifier.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(specifier)) {
+    return null
+  }
+  try {
+    return projectRequire(projectRoot).resolve(specifier)
+  } catch {
+    return null
+  }
+}
+
+/** Read enabled libraries from either the live store or `libraries.json` in `stateDir`. */
+async function readEnabledLibraries(librariesStore, stateDir) {
+  if (librariesStore && typeof librariesStore.list === "function") {
+    try {
+      const payload = await librariesStore.list()
+      return (payload?.libraries ?? []).filter((entry) => entry && entry.enabled !== false)
+    } catch {
+      return []
+    }
+  }
+  if (!stateDir) return []
+  const raw = await readTextIfPresent(path.join(stateDir, "libraries.json"), 4 * 1024 * 1024)
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    const rows = Array.isArray(parsed?.libraries) ? parsed.libraries : []
+    return rows.filter((entry) => entry && entry.enabled !== false)
+  } catch {
+    return []
+  }
+}
+
+function catalogTokenCount(catalog) {
+  if (!catalog || typeof catalog !== "object") return 0
+  return (
+    (catalog.colors?.length ?? 0) +
+    (catalog.spacing?.length ?? 0) +
+    (catalog.radii?.length ?? 0) +
+    (catalog.textStyles?.length ?? 0) +
+    (catalog.effects?.length ?? 0)
+  )
+}
+
+/**
+ * Fast, bounded check for `describeTools()`: does this project have any design
+ * tokens the built-in checker can audit against?
+ */
+async function probeBuiltInTokens(projectRoot, { config, librariesStore, rootEntries } = {}) {
+  const enabledLibs = await readEnabledLibraries(librariesStore, config?.stateDir)
+  const tokenLibs = enabledLibs.filter(
+    (entry) =>
+      catalogTokenCount(entry.catalog) > 0 ||
+      (entry.source?.kind === "css" && typeof entry.source?.path === "string")
+  )
+  if (tokenLibs.length > 0) {
+    const first = tokenLibs[0].source?.path || tokenLibs[0].name
+    const reason =
+      tokenLibs.length === 1
+        ? `Using enabled library ${first}.`
+        : `Using ${tokenLibs.length} enabled libraries (${first} and ${tokenLibs.length - 1} more).`
+    return { available: true, reason, source: first }
+  }
+
+  if (catalogTokenCount(config?.designSystem?.catalog) > 0) {
+    const from = config.designSystem.detectedFrom?.[0] ?? "designSystem config"
+    return { available: true, reason: `Tokens from ${from}.`, source: from }
+  }
+
+  const detected = detectHostDesignSystem(projectRoot)
+  if (detected.detectedFrom.length > 0) {
+    return {
+      available: true,
+      reason: `Tokens from ${detected.detectedFrom[0]}.`,
+      source: detected.detectedFrom[0],
+    }
+  }
+
+  const designMd = await readDesignMdFrontmatter(projectRoot)
+  if (designMd && designMd.colors.length >= 2) {
+    return { available: true, reason: "Tokens from DESIGN.md.", source: "DESIGN.md" }
+  }
+
+  // Bounded fast probe over project stylesheets and HTML files for CSS custom properties.
+  const list = (dir) => fs.readdir(dir, { withFileTypes: true }).catch(() => null)
+  let probed = 0
+  const walk = async (dir, listing) => {
+    if (probed >= MAX_TOKEN_PROBE_FILES) return null
+    const entries = Array.isArray(listing) ? listing : await listing
+    if (!entries) return null
+    const dirs = []
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue
+      if (entry.isDirectory()) {
+        if (!BUILT_IN_SKIP_DIRS.has(entry.name)) dirs.push(entry.name)
+        continue
+      }
+      if (!entry.isFile() || isSkippedSourceName(entry.name)) continue
+      const ext = path.extname(entry.name).toLowerCase()
+      if (!STYLESHEET_EXTENSIONS.has(ext) && !TEMPLATE_EXTENSIONS.has(ext)) continue
+      probed += 1
+      if (probed > MAX_TOKEN_PROBE_FILES) return null
+      const full = path.join(dir, entry.name)
+      const head = await readTextIfPresent(full, 64 * 1024)
+      if (head === null || looksMinified(head)) continue
+      const defs = head.match(/--[a-zA-Z0-9_-]+\s*:/g)
+      if (defs && defs.length >= 2) {
+        const rel = projectRelative(projectRoot, full) ?? entry.name
+        return { available: true, reason: `Tokens from ${rel}.`, source: rel }
+      }
+    }
+    for (const name of dirs) {
+      const found = await walk(path.join(dir, name), list(path.join(dir, name)))
+      if (found) return found
+    }
+    return null
+  }
+  const found = await walk(projectRoot, rootEntries ?? list(projectRoot))
+  if (found) return found
+
+  return {
+    available: false,
+    reason: "No design tokens found. Add a library above or define CSS custom properties.",
+    source: null,
+  }
+}
+
+/** Collect token vocabulary and audit every stylesheet, template, and JSX/TSX file in the project. */
+async function childTokens(projectRoot, context = {}) {
+  const allDeclaredVars = new Set()
+  const rawVarValues = new Map() // cssVar -> latest raw declaration value for alias settling
+  const colorTokens = [] // { cssVar, raw, color }
+  const seenColorKey = new Set()
+  const radiusTokens = [] // { name, px, cssVar }
+  const spacingTokens = [] // { name, px, cssVar }
+
+  const addColorToken = (cssVar, raw, parsedColor = null) => {
+    const color = parsedColor ?? parseCssColor(raw)
+    if (!color || color.a <= 0) return
+    const key = `${cssVar ?? ""}|${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)},${Math.round(color.a * 1000)}`
+    if (seenColorKey.has(key)) return
+    seenColorKey.add(key)
+    colorTokens.push({ cssVar: cssVar || null, raw: String(raw).trim(), color })
+  }
+
+  const ingestCatalog = (catalog) => {
+    if (!catalog || typeof catalog !== "object") return
+    for (const entry of catalog.colors ?? []) {
+      const cssVar = typeof entry.cssVar === "string" && entry.cssVar.startsWith("--") ? entry.cssVar : null
+      if (cssVar) allDeclaredVars.add(cssVar)
+      const candidates = []
+      if (entry.values && typeof entry.values === "object") {
+        for (const val of Object.values(entry.values)) {
+          if (typeof val === "string") candidates.push(val)
+        }
+      }
+      if (typeof entry.value === "string") candidates.push(entry.value)
+      if (typeof entry.darkValue === "string") candidates.push(entry.darkValue)
+      if (cssVar && candidates.length > 0 && !rawVarValues.has(cssVar)) rawVarValues.set(cssVar, candidates[0])
+      for (const val of candidates) addColorToken(cssVar, val)
+    }
+    const numericPx = (entry) => {
+      if (typeof entry.px === "number") return entry.px
+      const raw = entry.values?.default ?? entry.value
+      if (typeof raw === "number" && Number.isFinite(raw)) return raw
+      return lengthToPx(raw)
+    }
+    for (const entry of catalog.radii ?? []) {
+      const cssVar = typeof entry.cssVar === "string" && entry.cssVar.startsWith("--") ? entry.cssVar : null
+      if (cssVar) allDeclaredVars.add(cssVar)
+      const px = numericPx(entry)
+      if (px !== null && entry.name && !radiusTokens.some((t) => t.name === String(entry.name) && t.cssVar === cssVar)) {
+        radiusTokens.push({ name: String(entry.name), px, cssVar })
+      }
+    }
+    for (const entry of catalog.spacing ?? []) {
+      const cssVar = typeof entry.cssVar === "string" && entry.cssVar.startsWith("--") ? entry.cssVar : null
+      if (cssVar) allDeclaredVars.add(cssVar)
+      const px = numericPx(entry)
+      if (px !== null && entry.name && !spacingTokens.some((t) => t.name === String(entry.name) && t.cssVar === cssVar)) {
+        spacingTokens.push({ name: String(entry.name), px, cssVar })
+      }
+    }
+    for (const group of ["textStyles", "effects", "motion", "breakpoints"]) {
+      for (const entry of catalog[group] ?? []) {
+        if (typeof entry?.cssVar === "string" && entry.cssVar.startsWith("--")) {
+          allDeclaredVars.add(entry.cssVar)
+        }
+      }
+    }
+  }
+
+  ingestCatalog(context.catalog)
+  const extraCssPaths = new Set()
+  for (const lib of context.libraries ?? []) {
+    ingestCatalog(lib.catalog)
+    if (lib.sourcePath && typeof lib.sourcePath === "string") {
+      const abs = resolveInsideProject(projectRoot, path.resolve(projectRoot, lib.sourcePath))
+      if (abs) extraCssPaths.add(abs)
+    }
+  }
+
+  const detected = detectHostDesignSystem(projectRoot)
+  for (const source of detected.cssSources) extraCssPaths.add(source)
+
+  const designMd = await readDesignMdFrontmatter(projectRoot)
+  if (designMd) {
+    for (const entry of designMd.colors) addColorToken(null, entry.value)
+    for (const entry of designMd.radii) {
+      const px = lengthToPx(entry.value)
+      if (px !== null) radiusTokens.push({ name: entry.name, px, cssVar: null })
+    }
+    for (const entry of designMd.spacing) {
+      const px = lengthToPx(entry.value)
+      if (px !== null) spacingTokens.push({ name: entry.name, px, cssVar: null })
+    }
+  }
+
+  // Collect every project source file once.
+  const projectFiles = await collectProjectFiles(projectRoot, {
+    maxFiles: MAX_BUILT_IN_FILES,
+    filter: (ext) => STYLESHEET_EXTENSIONS.has(ext) || TEMPLATE_EXTENSIONS.has(ext) || SCRIPT_EXTENSIONS.has(ext),
+  })
+
+  // Track CSS/HTML files and parsed declarations so we read each file once.
+  const cssEntries = []
+  const htmlEntries = []
+  const jsxEntries = []
+  let usesTailwind = Boolean(detected.tailwindConfig)
+  const importedPackageCss = new Set()
+
+  // Also load any detected/library CSS outside project walk (e.g. node_modules DS package).
+  const walkedPaths = new Set(projectFiles.map((entry) => entry.full))
+  for (const extraPath of extraCssPaths) {
+    if (walkedPaths.has(extraPath)) continue
+    const text = await readTextIfPresent(extraPath, MAX_BUILT_IN_FILE_BYTES)
+    if (text === null) continue
+    const ext = path.extname(extraPath).toLowerCase()
+    const scanned = scanCssText(text, { allowLineComments: ext === ".scss" || ext === ".less" })
+    if (TAILWIND_DIRECTIVE.test(text)) usesTailwind = true
+    for (const decl of scanned.declarations) {
+      if (!decl.isCustomProp) continue
+      allDeclaredVars.add(decl.prop)
+      rawVarValues.set(decl.prop, decl.value)
+    }
+    // Harvest settled theme colors from consumed DS package stylesheets too.
+    cssEntries.push({ full: extraPath, ext, text, scanned, external: true })
+  }
+
+  // Pass 1: read project files, collect all declared `--*` vars (CSS, HTML, JS/TS) and detect Tailwind.
+  const IMPORT_SPEC = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)')/g
+  for (const entry of projectFiles) {
+    const text = await readTextIfPresent(entry.full, MAX_BUILT_IN_FILE_BYTES)
+    if (text === null || looksMinified(text)) continue
+
+    if (STYLESHEET_EXTENSIONS.has(entry.ext)) {
+      if (TAILWIND_DIRECTIVE.test(text)) usesTailwind = true
+      for (const match of text.matchAll(IMPORT_SPEC)) {
+        const spec = (match[1] ?? match[2] ?? "").trim()
+        const resolvedPkg = resolvePackageImport(projectRoot, spec)
+        if (resolvedPkg && STYLESHEET_EXTENSIONS.has(path.extname(resolvedPkg).toLowerCase())) {
+          importedPackageCss.add(resolvedPkg)
+        }
+      }
+      const allowLineComments = entry.ext === ".scss" || entry.ext === ".sass" || entry.ext === ".less"
+      const scanned = scanCssText(text, { allowLineComments })
+      for (const propMatch of text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
+        allDeclaredVars.add(propMatch[1])
+      }
+      for (const decl of scanned.declarations) {
+        if (!decl.isCustomProp) continue
+        allDeclaredVars.add(decl.prop)
+        if (!rawVarValues.has(decl.prop) || decl.inTheme || THEME_SELECTOR_HINT.test(decl.selector ?? "")) {
+          rawVarValues.set(decl.prop, decl.value)
+        }
+      }
+      cssEntries.push({ full: entry.full, ext: entry.ext, text, scanned, external: false })
+      continue
+    }
+
+    if (TEMPLATE_EXTENSIONS.has(entry.ext)) {
+      if (/tailwindcss/i.test(text) && /<script\b/i.test(text)) usesTailwind = true
+      const styleBlocks = extractHtmlStyleBlocks(text)
+      const blockScans = styleBlocks.map((block) => ({
+        block,
+        scanned: scanCssText(block.text, { baseOffset: block.startOffset }),
+      }))
+      for (const { block, scanned } of blockScans) {
+        for (const propMatch of block.text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
+          allDeclaredVars.add(propMatch[1])
+        }
+        for (const decl of scanned.declarations) {
+          if (!decl.isCustomProp) continue
+          allDeclaredVars.add(decl.prop)
+          rawVarValues.set(decl.prop, decl.value)
+        }
+      }
+      // Also capture `--foo:` set inside inline `style="..."` or `<script>` in HTML.
+      for (const match of text.matchAll(/["'](--[A-Za-z0-9_-]+)["']\s*[,:)]|style\s*=\s*["'][^"']*(--[A-Za-z0-9_-]+)\s*:/g)) {
+        const name = match[1] ?? match[2]
+        if (name) allDeclaredVars.add(name)
+      }
+      htmlEntries.push({ full: entry.full, ext: entry.ext, text, blockScans })
+      continue
+    }
+
+    if (SCRIPT_EXTENSIONS.has(entry.ext)) {
+      // Collect dynamically injected custom properties (`setProperty("--x", ...)`,
+      // `'--x': ...`, or inline `style="--x:..."` in JS/TS templates).
+      for (const match of text.matchAll(
+        /setProperty\(\s*["'`](--[A-Za-z0-9_-]+)["'`]|["'](--[A-Za-z0-9_-]+)["']\s*:|(?:^|[\s"'`{;])(--[A-Za-z0-9_-]+)\s*:/gm
+      )) {
+        const name = match[1] ?? match[2] ?? match[3]
+        if (name) allDeclaredVars.add(name)
+      }
+      if (JSX_EXTENSIONS.has(entry.ext)) {
+        jsxEntries.push({ full: entry.full, ext: entry.ext, text })
+      }
+    }
+  }
+
+  // Tailwind v4 defines `--spacing`, `--font-*`, `--color-*`, etc. in its own
+  // `tailwindcss/theme.css` (sometimes nested under `@tailwindcss/postcss`,
+  // `@tailwindcss/vite`, or `@tailwindcss/cli`); include those declared names.
+  let tailwindThemeCss = resolvePackageImport(projectRoot, "tailwindcss/theme.css")
+  if (!tailwindThemeCss) {
+    for (const adapter of ["@tailwindcss/postcss", "@tailwindcss/vite", "@tailwindcss/cli"]) {
+      const adapterPath = resolveFromProject(projectRoot, adapter)
+      if (!adapterPath) continue
+      usesTailwind = true
+      try {
+        tailwindThemeCss = createRequire(adapterPath).resolve("tailwindcss/theme.css")
+        break
+      } catch {
+        // Adapter installed without a resolvable theme.css; still add Tailwind v4's `--spacing`.
+        allDeclaredVars.add("--spacing")
+      }
+    }
+  }
+  if (tailwindThemeCss) {
+    usesTailwind = true
+    importedPackageCss.add(tailwindThemeCss)
+  }
+
+  // Read any `@import`ed npm stylesheets (1 level) so their custom properties count as declared.
+  for (const pkgCss of importedPackageCss) {
+    if (extraCssPaths.has(pkgCss)) continue
+    const text = await readTextIfPresent(pkgCss, 2 * 1024 * 1024)
+    if (text === null) continue
+    for (const match of text.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)) {
+      allDeclaredVars.add(match[1])
+    }
+    for (const partial of importedStylesheetFiles(pkgCss, text, path.dirname(pkgCss))) {
+      for (const match of partial.text.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)) {
+        allDeclaredVars.add(match[1])
+      }
+    }
+  }
+
+  // Pass 2: settle color/radius/spacing tokens from global, theme, or palette selector blocks.
+  const lookupVar = (name) => rawVarValues.get(name)
+  const harvestTokensFromScan = (scanned) => {
+    const bySelector = new Map()
+    for (const decl of scanned.declarations) {
+      if (!decl.isCustomProp) continue
+      const key = decl.inTheme ? "@theme" : decl.selector ?? ""
+      const list = bySelector.get(key)
+      if (list) list.push(decl)
+      else bySelector.set(key, [decl])
+    }
+    for (const [selector, decls] of bySelector) {
+      const settledColors = []
+      for (const decl of decls) {
+        const settled = settleValue(decl.value, lookupVar)
+        const parsed = parseCssColor(settled)
+        if (parsed && parsed.a > 0) settledColors.push({ decl, settled, parsed })
+      }
+      const isGlobalPalette =
+        selector === "@theme" ||
+        THEME_SELECTOR_HINT.test(selector) ||
+        settledColors.length >= 4
+      if (!isGlobalPalette) continue
+      for (const { decl, settled, parsed } of settledColors) {
+        addColorToken(decl.prop, settled, parsed)
+      }
+      for (const decl of decls) {
+        if (!/(?:radius|corner|round)/i.test(decl.prop)) continue
+        const settled = settleValue(decl.value, lookupVar)
+        const px = lengthToPx(settled)
+        if (px !== null) {
+          const shortName = decl.prop.replace(/^--(?:radius|corner|rounded)-/i, "")
+          if (shortName && !radiusTokens.some((t) => t.cssVar === decl.prop)) {
+            radiusTokens.push({ name: shortName, px, cssVar: decl.prop })
+          }
+        }
+      }
+    }
+  }
+
+  for (const entry of cssEntries) harvestTokensFromScan(entry.scanned)
+  for (const entry of htmlEntries) {
+    for (const { scanned } of entry.blockScans) harvestTokensFromScan(scanned)
+  }
+
+  // Pass 3: audit declarations across CSS, HTML, and JSX/TSX.
+  const findings = []
+  const pushFinding = (file, starts, startOffset, endOffset, data) => {
+    if (findings.length >= MAX_FINDINGS + 100) return
+    if (startOffset < 0 || endOffset <= startOffset) return
+    const start = positionAt(starts, startOffset)
+    const end = positionAt(starts, endOffset)
+    findings.push({
+      file,
+      line: start.line,
+      column: start.column,
+      endLine: end.line,
+      endColumn: end.column,
+      ...data,
+    })
+  }
+
+  const checkVarRefs = (file, starts, value, valueStart, selector, property) => {
+    for (const ref of findVarReferencesInCssValue(value, valueStart)) {
+      if (allDeclaredVars.has(ref.name) || RUNTIME_VAR_PREFIX.test(ref.name)) continue
+      const suggestion = suggestDeclaredToken(ref.name, allDeclaredVars)
+      // An intentional extension hook with a fallback (`var(--custom-override, auto)`)
+      // is skipped unless it looks like a clear typo of a real declared token.
+      if (ref.hasFallback && !suggestion) continue
+      const message = suggestion
+        ? `${ref.name} is not declared in this project's token sources. Did you mean ${suggestion}?`
+        : `${ref.name} is not declared in this project's token sources.`
+      pushFinding(file, starts, ref.start, ref.end, {
+        rule: "tokens/no-undeclared-token",
+        severity: ref.hasFallback ? "warning" : "error",
+        message,
+        selector,
+        property,
+        literal: ref.name,
+      })
+    }
+  }
+
+  const checkCssDeclarations = (file, starts, scanned) => {
+    for (const decl of scanned.declarations) {
+      if (decl.nonStyle) continue
+      checkVarRefs(file, starts, decl.value, decl.valueStart, decl.selector, decl.prop)
+      if (decl.isCustomProp) continue
+      if (!COLOR_CSS_PROPERTIES.has(decl.prop)) continue
+      for (const hit of findRawColorsInCssValue(decl.value, decl.valueStart)) {
+        const match = matchColorToken(hit.parsed, decl.prop, colorTokens, rawVarValues)
+        pushFinding(file, starts, hit.start, hit.end, {
+          rule: "tokens/no-raw-colors",
+          severity: "error",
+          message: formatRawColorMessage(hit.text, match),
+          selector: decl.selector,
+          property: decl.prop,
+          literal: hit.text,
+        })
+      }
+    }
+  }
+
+  // Tailwind arbitrary utility scanners (shared by HTML `class="..."` and JSX/TSX strings).
+  const TW_COLOR_RE =
+    /(?:^|[\s"'`])((?:(?:[a-z0-9-]+:)*!?(?:bg|text|border(?:-[trblxyse])?|outline|ring(?:-offset)?|fill|stroke|caret|accent|decoration|divide|shadow|from|via|to|placeholder))-\[((?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|hwb|lch|lab)\([^\]\s"'`]+\)))\])/g
+  const TW_VAR_RE =
+    /(?:^|[\s"'`])((?:[a-z0-9-]+:)*!?[a-z][a-z0-9-]*-\[[^\]]*var\(\s*(--[A-Za-z0-9_-]+)\s*(,?[^)]*)\)[^\]]*\])/g
+  const TW_RADIUS_RE =
+    /(?:^|[\s"'`])(((?:[a-z0-9-]+:)*!?rounded(?:-[trblse]{1,2})?-)(\[(\d+(?:\.\d+)?)(px|rem)\]))(?=$|[\s"'`])/g
+  const TW_SPACE_RE =
+    /(?:^|[\s"'`])(((?:[a-z0-9-]+:)*!?(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap(?:-[xy])?)-)(\[(\d+(?:\.\d+)?)(px)\]))(?=$|[\s"'`])/g
+
+  const twPropForClass = (cls) => {
+    const base = cls.replace(/^(?:[a-z0-9-]+:)*!?/, "")
+    if (base.startsWith("bg-") || base.startsWith("from-") || base.startsWith("via-") || base.startsWith("to-")) return "background-color"
+    if (base.startsWith("text-") || base.startsWith("placeholder-") || base.startsWith("caret-")) return "color"
+    if (base.startsWith("border-") || base.startsWith("divide-") || base.startsWith("ring-")) return "border-color"
+    if (base.startsWith("outline-")) return "outline-color"
+    if (base.startsWith("fill-")) return "fill"
+    if (base.startsWith("stroke-")) return "stroke"
+    if (base.startsWith("shadow-")) return "box-shadow"
+    return "color"
+  }
+
+  const classAttrSelector = (token) => `[class~="${token.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`
+
+  const skipTailwindClasses = context.skipTailwindClasses === true
+
+  const scanTailwindString = (file, starts, chunk, chunkOffset) => {
+    if (skipTailwindClasses) return
+    for (const match of chunk.matchAll(TW_COLOR_RE)) {
+      const fullClass = match[1]
+      const rawColor = match[2]
+      const normalized = rawColor.replace(/_/g, " ")
+      const parsed = parseCssColor(normalized)
+      if (!parsed || parsed.a <= 0) continue
+      const classPos = match.index + match[0].length - fullClass.length
+      const colorPos = classPos + fullClass.indexOf("[") + 1
+      const property = twPropForClass(fullClass)
+      const colorMatch = matchColorToken(parsed, property, colorTokens, rawVarValues)
+      pushFinding(file, starts, chunkOffset + colorPos, chunkOffset + colorPos + rawColor.length, {
+        rule: "tokens/no-raw-colors",
+        severity: "error",
+        message: formatRawColorMessage(rawColor, colorMatch),
+        selector: classAttrSelector(fullClass),
+        property,
+        literal: rawColor,
+      })
+    }
+
+    for (const match of chunk.matchAll(TW_VAR_RE)) {
+      const fullClass = match[1]
+      const varName = match[2]
+      const tail = match[3] ?? ""
+      if (allDeclaredVars.has(varName) || RUNTIME_VAR_PREFIX.test(varName)) continue
+      const hasFallback = tail.startsWith(",") && tail.slice(1).trim().length > 0
+      const suggestion = suggestDeclaredToken(varName, allDeclaredVars)
+      if (hasFallback && !suggestion) continue
+      const classPos = match.index + match[0].length - fullClass.length
+      const varPos = classPos + fullClass.indexOf(varName)
+      pushFinding(file, starts, chunkOffset + varPos, chunkOffset + varPos + varName.length, {
+        rule: "tokens/no-undeclared-token",
+        severity: hasFallback ? "warning" : "error",
+        message: suggestion
+          ? `${varName} is not declared in this project's token sources. Did you mean ${suggestion}?`
+          : `${varName} is not declared in this project's token sources.`,
+        selector: classAttrSelector(fullClass),
+        property: twPropForClass(fullClass),
+        literal: varName,
+      })
+    }
+
+    if (!usesTailwind) return
+
+    // Arbitrary border-radius values (`rounded-[14px]`, `rounded-[12px]`).
+    for (const match of chunk.matchAll(TW_RADIUS_RE)) {
+      const fullClass = match[1]
+      const prefix = match[2]
+      const px = lengthToPx(`${match[4]}${match[5]}`)
+      if (px === null || px <= 1 || px >= 999) continue
+      const classPos = match.index + match[0].length - fullClass.length
+      const namedScale = radiusTokens.filter((t) => !t.cssVar && /^[a-z0-9-]+$/i.test(t.name))
+      const exactScale = namedScale.filter((t) => Math.abs(t.px - px) <= 0.5)
+      let message
+      if (exactScale.length === 1) {
+        const replacement = `${prefix}${exactScale[0].name}`
+        message = `"${fullClass}" uses an arbitrary radius matching ${replacement} (${exactScale[0].px}px). Use ${replacement}.`
+      } else if (radiusTokens.length > 0) {
+        const nearest = [...radiusTokens]
+          .sort((a, b) => Math.abs(a.px - px) - Math.abs(b.px - px))
+          .slice(0, 3)
+          .map((t) => (t.cssVar ? t.cssVar : `${prefix}${t.name}`))
+        message = `"${fullClass}" uses an arbitrary radius outside the scale. Nearest: ${[...new Set(nearest)].join(", ")}.`
+      } else {
+        message = `"${fullClass}" uses an arbitrary radius instead of a design-system radius token.`
+      }
+      pushFinding(file, starts, chunkOffset + classPos, chunkOffset + classPos + fullClass.length, {
+        rule: "tokens/no-arbitrary-values",
+        severity: "warning",
+        message,
+        selector: classAttrSelector(fullClass),
+        property: "border-radius",
+        literal: fullClass,
+      })
+    }
+
+    // Arbitrary spacing values (`p-[13px]`, `py-[1.5px]`, `gap-[10px]`).
+    for (const match of chunk.matchAll(TW_SPACE_RE)) {
+      const fullClass = match[1]
+      const px = Number.parseFloat(match[4])
+      if (!Number.isFinite(px) || px <= 1) continue
+      const classPos = match.index + match[0].length - fullClass.length
+      const nearest = [...spacingTokens]
+        .sort((a, b) => Math.abs(a.px - px) - Math.abs(b.px - px))
+        .slice(0, 3)
+        .map((t) => t.cssVar ?? t.name)
+      const message =
+        nearest.length > 0
+          ? `"${fullClass}" uses an arbitrary spacing value. Nearest: ${[...new Set(nearest)].join(", ")}.`
+          : `"${fullClass}" uses an arbitrary spacing value instead of the spacing scale.`
+      pushFinding(file, starts, chunkOffset + classPos, chunkOffset + classPos + fullClass.length, {
+        rule: "tokens/no-arbitrary-values",
+        severity: "warning",
+        message,
+        selector: classAttrSelector(fullClass),
+        property: "padding",
+        literal: fullClass,
+      })
+    }
+  }
+
+  /** Best-effort DOM selector from static `id` or `class`/`className` attributes on an HTML/JSX tag. */
+  const selectorFromTagAttrs = (attrs) => {
+    const idMatch = /\bid\s*=\s*(?:"([A-Za-z_][A-Za-z0-9_-]*)"|'([A-Za-z_][A-Za-z0-9_-]*)')/.exec(attrs)
+    if (idMatch) return `#${idMatch[1] ?? idMatch[2]}`
+    const clsMatch = /\bclass(?:Name)?\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(attrs)
+    if (clsMatch) {
+      const classes = (clsMatch[1] ?? clsMatch[2])
+        .trim()
+        .split(/\s+/)
+        .filter((token) => /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(token))
+        .slice(0, 2)
+      if (classes.length > 0) return classes.map((c) => `.${c}`).join("")
+    }
+    return null
+  }
+
+  // Audit project CSS files (skip external node_modules DS stylesheets).
+  for (const entry of cssEntries) {
+    if (entry.external) continue
+    const starts = lineStarts(entry.text)
+    checkCssDeclarations(entry.full, starts, entry.scanned)
+  }
+
+  // Audit HTML / Vue / Svelte files (`<style>`, inline `style="..."`, Tailwind `class="..."`).
+  for (const entry of htmlEntries) {
+    const starts = lineStarts(entry.text)
+    for (const { scanned } of entry.blockScans) {
+      checkCssDeclarations(entry.full, starts, scanned)
+    }
+    // Walk opening tags outside comments, `<script>`, `<style>`, and `<svg>` artwork.
+    const html = entry.text
+    const lower = html.toLowerCase()
+    let svgDepth = 0
+    let i = 0
+    while (i < html.length) {
+      if (lower.startsWith("<!--", i)) {
+        const end = lower.indexOf("-->", i + 4)
+        i = end === -1 ? html.length : end + 3
+        continue
+      }
+      if (lower.startsWith("<script", i) && /[\s>/]/.test(lower[i + 7] ?? "")) {
+        const close = lower.indexOf("</script", i + 7)
+        if (close === -1) break
+        const gt = lower.indexOf(">", close + 8)
+        i = gt === -1 ? html.length : gt + 1
+        continue
+      }
+      if (lower.startsWith("<style", i) && /[\s>/]/.test(lower[i + 6] ?? "")) {
+        const close = lower.indexOf("</style", i + 6)
+        if (close === -1) break
+        const gt = lower.indexOf(">", close + 7)
+        i = gt === -1 ? html.length : gt + 1
+        continue
+      }
+      if (html[i] === "<") {
+        // Find tag end respecting quoted attributes.
+        let end = i + 1
+        let q = ""
+        while (end < html.length) {
+          const c = html[end]
+          if (q) {
+            if (c === q) q = ""
+          } else if (c === '"' || c === "'") {
+            q = c
+          } else if (c === ">") {
+            break
+          }
+          end += 1
+        }
+        if (end >= html.length) break
+        const tagSlice = html.slice(i, end + 1)
+        const tagMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tagSlice)
+        if (tagMatch) {
+          const isClosing = tagMatch[1] === "/"
+          const tagName = tagMatch[2].toLowerCase()
+          const selfClosing = tagSlice.endsWith("/>")
+          if (tagName === "svg") {
+            if (isClosing) svgDepth = Math.max(0, svgDepth - 1)
+            else if (!selfClosing) svgDepth += 1
+          } else if (!isClosing && svgDepth === 0) {
+            const selector = selectorFromTagAttrs(tagSlice)
+            // Inline `style="..."` declarations.
+            for (const styleMatch of tagSlice.matchAll(/\bstyle\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
+              const inner = styleMatch[2] ?? styleMatch[3] ?? ""
+              const innerOffset = i + styleMatch.index + styleMatch[0].indexOf(styleMatch[1]) + 1
+              const inlineScan = scanCssText(`_ { ${inner} }`, { baseOffset: innerOffset - 4 })
+              for (const decl of inlineScan.declarations) {
+                checkVarRefs(entry.full, starts, decl.value, decl.valueStart, selector, decl.prop)
+                if (decl.isCustomProp || !COLOR_CSS_PROPERTIES.has(decl.prop)) continue
+                for (const hit of findRawColorsInCssValue(decl.value, decl.valueStart)) {
+                  const match = matchColorToken(hit.parsed, decl.prop, colorTokens, rawVarValues)
+                  pushFinding(entry.full, starts, hit.start, hit.end, {
+                    rule: "tokens/no-raw-colors",
+                    severity: "error",
+                    message: formatRawColorMessage(hit.text, match),
+                    selector,
+                    property: decl.prop,
+                    literal: hit.text,
+                  })
+                }
+              }
+            }
+            // Tailwind arbitrary classes in `class="..."`.
+            if (usesTailwind) {
+              for (const clsMatch of tagSlice.matchAll(/\bclass\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
+                const inner = clsMatch[2] ?? clsMatch[3] ?? ""
+                const innerOffset = i + clsMatch.index + clsMatch[0].indexOf(clsMatch[1]) + 1
+                scanTailwindString(entry.full, starts, inner, innerOffset)
+              }
+            }
+          }
+        }
+        i = end + 1
+        continue
+      }
+      i += 1
+    }
+  }
+
+  // Audit JSX / TSX files (comment-aware walk over strings, template chunks, and `style={{ ... }}`).
+  for (const entry of jsxEntries) {
+    const text = entry.text
+    const starts = lineStarts(text)
+    const templateBraces = []
+    const scanTemplateTail = (fromIndex) => {
+      let j = fromIndex
+      while (j < text.length) {
+        const c = text[j]
+        if (c === "\\") {
+          j += 2
+          continue
+        }
+        if (c === "$" && text[j + 1] === "{") {
+          const chunk = text.slice(fromIndex, j)
+          if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, fromIndex)
+          templateBraces.push(1)
+          return j + 2
+        }
+        if (c === "`") {
+          const chunk = text.slice(fromIndex, j)
+          if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, fromIndex)
+          return j + 1
+        }
+        j += 1
+      }
+      return j
+    }
+
+    let i = 0
+    while (i < text.length) {
+      const ch = text[i]
+      // Skip single-line comments.
+      if (ch === "/" && text[i + 1] === "/") {
+        const nl = text.indexOf("\n", i + 2)
+        i = nl === -1 ? text.length : nl + 1
+        continue
+      }
+      // Skip block comments.
+      if (ch === "/" && text[i + 1] === "*") {
+        const close = text.indexOf("*/", i + 2)
+        i = close === -1 ? text.length : close + 2
+        continue
+      }
+      // Track brace nesting inside template-literal `${ ... }` expressions so we
+      // resume scanning the static tail after the matching `}`.
+      if (templateBraces.length > 0) {
+        if (ch === "{") {
+          templateBraces[templateBraces.length - 1] += 1
+          i += 1
+          continue
+        }
+        if (ch === "}") {
+          templateBraces[templateBraces.length - 1] -= 1
+          if (templateBraces[templateBraces.length - 1] === 0) {
+            templateBraces.pop()
+            i = scanTemplateTail(i + 1)
+            continue
+          }
+          i += 1
+          continue
+        }
+      }
+      // Check JSX `style={{ ... }}` object literals.
+      if (ch === "s" && /^style\s*=\s*\{\{/.test(text.slice(i, i + 20)) && (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1]))) {
+        const open = text.indexOf("{{", i)
+        let depth = 0
+        let end = open
+        let q = ""
+        while (end < text.length) {
+          const c = text[end]
+          if (q) {
+            if (c === "\\") end += 2
+            else {
+              if (c === q) q = ""
+              end += 1
+            }
+            continue
+          }
+          if (c === "/" && text[end + 1] === "/") {
+            const nl = text.indexOf("\n", end + 2)
+            end = nl === -1 ? text.length : nl + 1
+            continue
+          }
+          if (c === "/" && text[end + 1] === "*") {
+            const close = text.indexOf("*/", end + 2)
+            end = close === -1 ? text.length : close + 2
+            continue
+          }
+          if (c === '"' || c === "'" || c === "`") {
+            q = c
+            end += 1
+            continue
+          }
+          if (c === "{") depth += 1
+          else if (c === "}") {
+            depth -= 1
+            if (depth === 0) break
+          }
+          end += 1
+        }
+        if (depth === 0 && end > open + 2) {
+          const body = text.slice(open + 2, end - 1)
+          const bodyOffset = open + 2
+          // Best-effort selector from enclosing opening JSX tag.
+          const tagOpen = text.lastIndexOf("<", i)
+          const tagClose = text.indexOf(">", end)
+          const tagSlice =
+            tagOpen !== -1 && i - tagOpen < 500 && tagClose !== -1 && tagClose - end < 500
+              ? text.slice(tagOpen, tagClose + 1)
+              : ""
+          const selector = selectorFromTagAttrs(tagSlice)
+          for (const propMatch of body.matchAll(/\b([a-zA-Z][a-zA-Z0-9]*)\s*:\s*("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)')/g)) {
+            const cssProp = JSX_COLOR_PROPS.get(propMatch[1])
+            const strVal = propMatch[3] ?? propMatch[4] ?? ""
+            const quoteOffset = bodyOffset + propMatch.index + propMatch[0].indexOf(propMatch[2]) + 1
+            checkVarRefs(entry.full, starts, strVal, quoteOffset, selector, cssProp ?? propMatch[1])
+            if (!cssProp) continue
+            for (const hit of findRawColorsInCssValue(strVal, quoteOffset)) {
+              const match = matchColorToken(hit.parsed, cssProp, colorTokens, rawVarValues)
+              pushFinding(entry.full, starts, hit.start, hit.end, {
+                rule: "tokens/no-raw-colors",
+                severity: "error",
+                message: formatRawColorMessage(hit.text, match),
+                selector,
+                property: cssProp,
+                literal: hit.text,
+              })
+            }
+          }
+          i = end + 1
+          continue
+        }
+      }
+      // Template literals.
+      if (ch === "`") {
+        i = scanTemplateTail(i + 1)
+        continue
+      }
+      // Quoted string literals: scan for Tailwind arbitrary utilities.
+      if (ch === '"' || ch === "'") {
+        const quoteChar = ch
+        const contentStart = i + 1
+        let j = contentStart
+        while (j < text.length) {
+          const c = text[j]
+          if (c === "\\") {
+            j += 2
+            continue
+          }
+          if (c === quoteChar) {
+            const chunk = text.slice(contentStart, j)
+            if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, contentStart)
+            j += 1
+            break
+          }
+          j += 1
+        }
+        i = j
+        continue
+      }
+      i += 1
+    }
+  }
+
+  return { findings }
+}
+
 const CHILD_RUNNERS = {
+  tokens: childTokens,
   stylelint: childStylelint,
   "ds-lint": childDsLint,
   shadcn: childShadcn,
@@ -893,7 +3028,7 @@ function applyEdits(source, edits) {
 }
 
 /** One audit per project. */
-export function createDesignLint(config) {
+export function createDesignLint(config, { libraries = null } = {}) {
   const projectRoot = path.resolve(config.projectRoot)
   const ignores = createIgnoreStore({ stateDir: config.stateDir })
 
@@ -999,8 +3134,27 @@ export function createDesignLint(config) {
       return { available: true, reason: `Tailwind found in ${tailwind.evidence}.` }
     })()
 
-    const verdicts = { stylelint, "ds-lint": dsLint, shadcn }
+    const externalTokenChecker = stylelint.available
+      ? "Tokens (Stylelint)"
+      : dsLint.available
+        ? "ds-lint"
+        : null
+    const builtInProbe = externalTokenChecker
+      ? null
+      : await probeBuiltInTokens(projectRoot, { config, librariesStore: libraries, rootEntries })
+    const tokensVerdict = externalTokenChecker
+      ? {
+          available: false,
+          reason: `Skipped because ${externalTokenChecker} already checks this project's tokens.`,
+        }
+      : {
+          available: builtInProbe.available,
+          reason: builtInProbe.reason,
+        }
+
+    const verdicts = { tokens: tokensVerdict, stylelint, "ds-lint": dsLint, shadcn }
     const files = {
+      tokens: builtInProbe?.source ?? null,
       stylelint: stylelintConfig?.file ?? null,
       "ds-lint": dsLintConfig,
       shadcn: tailwind.evidence,
@@ -1012,6 +3166,20 @@ export function createDesignLint(config) {
       reason: verdicts[tool.id].reason,
       configFile: verdicts[tool.id].available ? files[tool.id] : null,
     }))
+  }
+
+  /** Compact token context passed on stdin to the built-in child process. */
+  async function builtInContext(skipTailwindClasses) {
+    const enabledLibs = await readEnabledLibraries(libraries, config.stateDir)
+    return {
+      catalog: config.designSystem?.catalog ?? null,
+      libraries: enabledLibs.map((entry) => ({
+        name: entry.name,
+        sourcePath: entry.source?.kind === "css" ? entry.source.path : null,
+        catalog: entry.catalog ?? null,
+      })),
+      skipTailwindClasses,
+    }
   }
 
   /**
@@ -1042,10 +3210,13 @@ export function createDesignLint(config) {
 
       const text = await readTextIfPresent(safePath)
       const starts = text === null ? null : lineStarts(text)
+      const ext = path.extname(absolute).toLowerCase()
       const parsed =
-        text !== null && postcss !== null && STYLESHEET_EXTENSIONS.has(path.extname(absolute).toLowerCase())
-          ? stylesheetIndex(postcss, text, absolute)
-          : null
+        text === null
+          ? null
+          : postcss !== null && STYLESHEET_EXTENSIONS.has(ext)
+            ? stylesheetIndex(postcss, text, absolute) ?? fallbackStylesheetIndex(text, starts, absolute)
+            : fallbackStylesheetIndex(text, starts, absolute)
 
       for (const finding of list) {
         const start = starts === null ? -1 : offsetAt(starts, text, finding.line, finding.column)
@@ -1069,9 +3240,13 @@ export function createDesignLint(config) {
           column: finding.column,
           endLine: finding.endLine,
           endColumn: finding.endColumn,
-          selector: parsed === null ? null : innermost(parsed.rules, finding.line, finding.column),
+          selector:
+            (parsed === null ? null : innermost(parsed.rules, finding.line, finding.column)) ??
+            (typeof finding.selector === "string" && finding.selector ? flattenSelector(finding.selector) : null),
           snippet,
-          property: parsed === null ? null : innermost(parsed.declarations, finding.line, finding.column),
+          property:
+            (parsed === null ? null : innermost(parsed.declarations, finding.line, finding.column)) ??
+            (typeof finding.property === "string" && finding.property ? finding.property : null),
           fix: replacement === null ? null : { replacement },
         })
       }
@@ -1148,14 +3323,34 @@ export function createDesignLint(config) {
       requested === null ? tools.filter((tool) => tool.available) : tools.filter((tool) => requested.includes(tool.id))
 
     const errors = []
+    const runnable = []
     for (const tool of wanted) {
-      if (tool.available) continue
+      if (tool.available) {
+        runnable.push(tool)
+        continue
+      }
+      // An explicit `{ tools: ["tokens"] }` request still runs when the project
+      // has tokens even if an external checker caused default routing to skip it.
+      if (requested !== null && tool.id === "tokens") {
+        const probe = await probeBuiltInTokens(projectRoot, { config, librariesStore: libraries })
+        if (probe.available) {
+          runnable.push({ ...tool, available: true })
+          continue
+        }
+        errors.push({ tool: tool.id, reason: probe.reason })
+        continue
+      }
       errors.push({ tool: tool.id, reason: tool.reason })
     }
 
-    const runnable = wanted.filter((tool) => tool.available)
+    const runsShadcn = runnable.some((tool) => tool.id === "shadcn")
+    const tokensPayload = runnable.some((tool) => tool.id === "tokens")
+      ? await builtInContext(runsShadcn)
+      : null
     const results = await Promise.all(
-      runnable.map((tool) => runToolInChild(tool.id, projectRoot))
+      runnable.map((tool) =>
+        runToolInChild(tool.id, projectRoot, tool.id === "tokens" ? tokensPayload : null)
+      )
     )
 
     const raw = []
@@ -1366,12 +3561,28 @@ export function createDesignLint(config) {
  * that contract goes to drift. The guard is an exact path comparison, so
  * importing this module never runs it.
  */
+async function readChildStdin() {
+  if (process.stdin.isTTY) return {}
+  let text = ""
+  process.stdin.setEncoding("utf8")
+  for await (const chunk of process.stdin) {
+    if (text.length < 8 * 1024 * 1024) text += chunk
+  }
+  if (!text.trim()) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    return {}
+  }
+}
+
 async function runAsChild(toolId, projectRoot) {
   let payload
   try {
     const runner = CHILD_RUNNERS[toolId]
     if (!runner) throw new Error(`${toolId} is not a checker this editor knows`)
     const root = path.resolve(projectRoot)
+    const context = toolId === "tokens" ? await readChildStdin() : undefined
 
     /**
      * The working directory is part of a checker's configuration, whatever its
@@ -1391,7 +3602,7 @@ async function runAsChild(toolId, projectRoot) {
      * moves, and a chdir in it would break every relative path the server holds.
      */
     process.chdir(root)
-    payload = await runner(root)
+    payload = await runner(root, context)
   } catch (error) {
     payload = { error: error?.message ?? `${toolId} failed` }
   }

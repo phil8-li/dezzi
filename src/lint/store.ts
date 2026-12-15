@@ -483,14 +483,22 @@ export function setMarkersShown(next: boolean): void {
 
 const ignoreEpoch = new Map<string, number>()
 
-export function loadLintTools(apiBase: string): Promise<LintTool[]> {
-  if (toolsLoaded) return Promise.resolve(tools)
+export function loadLintTools(
+  apiBase: string,
+  options?: { force?: boolean }
+): Promise<LintTool[]> {
+  const force = options?.force === true
+  if (toolsLoaded && !force) return Promise.resolve(tools)
+  if (!force && toolsInFlight) return toolsInFlight
   const reset = resets
-  toolsInFlight ??= send<{ tools?: LintTool[] }>(endpoint(apiBase, "/tools"))
+  const request = send<{ tools?: LintTool[] }>(endpoint(apiBase, "/tools"))
     .then((payload) => {
       if (reset !== resets) return tools
+      // A forced refresh may have started while an older probe was in flight.
+      if (toolsInFlight !== null && toolsInFlight !== request) return tools
       tools = Array.isArray(payload.tools) ? payload.tools : []
       toolsLoaded = true
+      toolsInFlight = null
       notify()
       return tools
     })
@@ -499,10 +507,11 @@ export function loadLintTools(apiBase: string): Promise<LintTool[]> {
       console.warn("[dezzi] could not load the design-system checkers", error)
       // Not cached, and `toolsLoaded` is left alone: the next surface to ask
       // gets a real request rather than the empty list this one settled for.
-      toolsInFlight = null
+      if (toolsInFlight === request) toolsInFlight = null
       return []
     })
-  return toolsInFlight
+  toolsInFlight = request
+  return request
 }
 
 export function runAudit(apiBase: string): Promise<LintFinding[]> {

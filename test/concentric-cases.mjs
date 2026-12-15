@@ -423,6 +423,8 @@ check("the run session is a flush panel section with rounded internal controls o
   assert.equal(declaration(fix.body, "min-height"), "24px")
 
   for (const [selector, expectedRadius] of [
+    [".de-run-sent", tokens.radius.lg],
+    [".de-run-sent--link-only", "0"],
     [".de-run-sent-list", "0"],
     [".de-run-sent-list .de-ann-item", "0"],
     [".de-run-sent-row", "0"],
