@@ -17,16 +17,21 @@ import os from "node:os"
 import path from "node:path"
 
 import { PAYLOAD_DIRS, PAYLOAD_FILES, SOURCE_STAMP } from "../runtime/payload.mjs"
+import { createStartScreen } from "../runtime/start-screen.mjs"
 import {
+  CHECK_INTERVAL_MS,
   createUpdater,
   currentCommit,
   deskRunsFrom,
+  downloadFile,
   installKind,
   repoOf,
+  RETRY_CHECK_DELAY_MS,
   ROOT,
   runCommand,
   saveResume,
   takeResume,
+  updateMarkerFile,
 } from "../runtime/updater.mjs"
 
 let passed = 0
@@ -44,6 +49,10 @@ async function check(name, fn) {
 }
 
 const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "dezzi-updater-"))
+const REAL_HOME = process.env.HOME
+const SUITE_HOME = path.join(TMP, "suite-home")
+fs.mkdirSync(SUITE_HOME, { recursive: true })
+process.env.HOME = SUITE_HOME
 const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", ...args], {
     cwd,
@@ -463,6 +472,455 @@ if (installKind(ROOT) === "git") {
   })
 } else console.log("  skip main holds no Git LFS files: this copy is not a git clone")
 
+// ── Polling, retry, inspector payload, post-restart marker, download & CoW ─
+
+await check("default polling interval is 1 hour and failed scheduled checks retry once after 2 minutes", async () => {
+  assert.equal(CHECK_INTERVAL_MS, 60 * 60 * 1000)
+  assert.equal(RETRY_CHECK_DELAY_MS, 2 * 60 * 1000)
+
+  // Case 1: first scheduled check fails, single retry succeeds.
+  const root1 = packageInstall()
+  let attempts1 = 0
+  const updater1 = createUpdater({
+    root: root1,
+    markerFile: path.join(TMP, "marker-poll-1.json"),
+    firstCheckDelayMs: 10,
+    retryDelayMs: 30,
+    intervalMs: 60_000,
+    fetch: async () => {
+      attempts1 += 1
+      if (attempts1 === 1) throw new Error("network down")
+      return { ok: true, status: 200, json: async () => compareBody }
+    },
+  })
+  updater1.start()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    assert.equal(attempts1, 2, "initial failed check retried once and succeeded")
+    assert.equal(updater1.status().state, "available")
+  } finally {
+    updater1.stop()
+  }
+
+  // Case 2: both initial check and single retry fail — does not tight-loop at retryDelayMs.
+  const root2 = packageInstall()
+  let attempts2 = 0
+  const updater2 = createUpdater({
+    root: root2,
+    markerFile: path.join(TMP, "marker-poll-2.json"),
+    firstCheckDelayMs: 10,
+    retryDelayMs: 25,
+    intervalMs: 60_000,
+    fetch: async () => {
+      attempts2 += 1
+      return { ok: false, status: 503, json: async () => ({}) }
+    },
+  })
+  updater2.start()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(attempts2, 2, "failed retry waits the full interval instead of looping tightly")
+    assert.equal(updater2.status().state, "error")
+    assert.equal(updater2.status().failed, "check")
+  } finally {
+    updater2.stop()
+  }
+})
+
+await check("status exposes compareUrl, up to 8 rich changes, and 0..100 progress steps", async () => {
+  const { upstream, install } = gitInstall()
+  const baseCommit = currentCommit(install)
+  const published = []
+  for (let i = 1; i <= 10; i += 1) {
+    published.push(publish(upstream, `v${i + 1}`, `Change number ${i}`))
+  }
+  const tip = published.at(-1)
+  const updater = createUpdater({ root: install, markerFile: path.join(TMP, "marker-rich.json") })
+
+  // Idle defaults
+  assert.equal(updater.status().compareUrl, null)
+  assert.equal(updater.status().progress, null)
+  assert.equal(updater.status().justUpdated, null)
+  assert.equal(updater.status().notApplied, null)
+
+  const avail = await updater.check()
+  assert.equal(avail.state, "available")
+  assert.equal(avail.behind, 10)
+  assert.equal(avail.changes.length, 8, "CHANGES_SHOWN is 8")
+  assert.equal(avail.compareUrl, `https://github.com/example/dezzi/compare/${baseCommit.slice(0, 7)}...${tip.slice(0, 7)}`)
+  assert.equal(avail.changes[0].commit, tip.slice(0, 7))
+  assert.equal(avail.changes[0].fullCommit, tip)
+  assert.equal(avail.changes[0].subject, "Change number 10")
+  assert.match(avail.changes[0].date, /^\d{4}-\d{2}-\d{2}T/)
+  assert.equal(avail.changes[0].url, `https://github.com/example/dezzi/commit/${tip}`)
+  assert.equal(avail.progress, null)
+
+  const progressEvents = []
+  updater.onChange((s) => {
+    if (s.progress) progressEvents.push({ state: s.state, ...s.progress })
+  })
+  const done = await updater.apply()
+  assert.equal(done.state, "updated", done.error)
+  assert.deepEqual(done.progress, { step: "Restarting", index: 4, total: 4, percent: 100 })
+  assert.ok(progressEvents.length >= 4, `expected progress steps, got ${JSON.stringify(progressEvents)}`)
+  assert.equal(progressEvents[0].step, "Starting the update")
+  assert.equal(progressEvents[0].percent, 5)
+  assert.equal(progressEvents[0].total, 4)
+  for (let i = 1; i < progressEvents.length; i += 1) {
+    assert.ok(progressEvents[i].percent >= progressEvents[i - 1].percent, "progress percent is monotonic")
+    assert.equal(progressEvents[i].total, 4)
+  }
+
+  // Package check also carries fullCommit, date, url and compareUrl.
+  const pkgRoot = packageInstall()
+  const pkgStatus = await createUpdater({
+    root: pkgRoot,
+    markerFile: path.join(TMP, "marker-pkg-rich.json"),
+    fetch: github({ [COMPARE]: compareBody }),
+  }).check()
+  assert.equal(pkgStatus.compareUrl, `https://github.com/example/dezzi/compare/${OLD.slice(0, 7)}...${NEW.slice(0, 7)}`)
+  assert.deepEqual(pkgStatus.changes[0], {
+    commit: NEW.slice(0, 7),
+    fullCommit: NEW,
+    subject: "Newest change",
+    date: "2026-03-01T00:00:00Z",
+    url: `https://github.com/example/dezzi/commit/${NEW}`,
+  })
+  const currentPkg = await createUpdater({
+    root: pkgRoot,
+    markerFile: path.join(TMP, "marker-pkg-cur.json"),
+    fetch: github({ [COMPARE]: { ahead_by: 0, commits: [] } }),
+  }).check()
+  assert.equal(currentPkg.compareUrl, null)
+})
+
+await check("post-restart marker reports justUpdated on match, notApplied on mismatch, and ignores stale markers", async () => {
+  assert.equal(updateMarkerFile("/tmp/fake-home"), path.join("/tmp/fake-home", ".local", "state", "dezzi", "last-update.json"))
+
+  // 1. Apply writes the marker with mode 0600, and next boot on the new commit claims justUpdated.
+  const { upstream, install } = gitInstall()
+  const oldCommit = currentCommit(install)
+  const newCommit = publish(upstream, "2", "Confirmed restart")
+  const marker = path.join(TMP, "markers", "match.json")
+  const nowMs = 1_750_000_000_000
+
+  const beforeBoot = createUpdater({ root: install, markerFile: marker, now: () => nowMs })
+  const updated = await beforeBoot.apply()
+  assert.equal(updated.state, "updated", updated.error)
+  assert.ok(fs.existsSync(marker), "marker was written before updated transition")
+  assert.equal(fs.statSync(marker).mode & 0o777, 0o600, "marker file is mode 0600")
+
+  const afterBoot = createUpdater({ root: install, markerFile: marker, now: () => nowMs + 10_000 })
+  assert.equal(fs.existsSync(marker), false, "marker is consumed atomically on boot")
+  assert.deepEqual(afterBoot.status().justUpdated, {
+    from: oldCommit.slice(0, 7),
+    to: newCommit.slice(0, 7),
+    subject: "Confirmed restart",
+    compareUrl: `https://github.com/example/dezzi/compare/${oldCommit.slice(0, 7)}...${newCommit.slice(0, 7)}`,
+  })
+  assert.equal(afterBoot.status().notApplied, null)
+  // Stays in status() across checks for the process lifetime so a page reload still sees it.
+  await afterBoot.check()
+  assert.equal(afterBoot.status().justUpdated?.to, newCommit.slice(0, 7))
+  // A subsequent boot sees null since the marker was already consumed.
+  const secondBoot = createUpdater({ root: install, markerFile: marker, now: () => nowMs + 15_000 })
+  assert.equal(secondBoot.status().justUpdated, null)
+
+  // 2. Mismatched commit on boot reports notApplied, and a newer apply() clears it.
+  const { upstream: up2, install: inst2 } = gitInstall()
+  const stillOld = currentCommit(inst2)
+  const expectedNew = publish(up2, "2", "Expected commit")
+  const mismatchMarker = path.join(TMP, "markers", "mismatch.json")
+  fs.mkdirSync(path.dirname(mismatchMarker), { recursive: true })
+  fs.writeFileSync(
+    mismatchMarker,
+    JSON.stringify({ from: stillOld, to: expectedNew, subject: "Expected commit", compareUrl: null, savedAt: nowMs })
+  )
+  const mismatched = createUpdater({ root: inst2, markerFile: mismatchMarker, now: () => nowMs + 5_000 })
+  assert.equal(mismatched.status().justUpdated, null)
+  assert.deepEqual(mismatched.status().notApplied, {
+    expected: expectedNew.slice(0, 7),
+    running: stillOld.slice(0, 7),
+  })
+  const retryApply = mismatched.apply()
+  assert.equal(mismatched.status().notApplied, null, "notApplied clears as soon as a newer apply() starts")
+  assert.equal((await retryApply).state, "updated")
+
+  // 3. Stale marker (> 5 minutes) is ignored and removed.
+  const staleMarker = path.join(TMP, "markers", "stale.json")
+  fs.writeFileSync(
+    staleMarker,
+    JSON.stringify({ from: oldCommit, to: newCommit, subject: "Old", compareUrl: null, savedAt: nowMs })
+  )
+  const staleBoot = createUpdater({ root: install, markerFile: staleMarker, now: () => nowMs + 6 * 60 * 1000 })
+  assert.equal(fs.existsSync(staleMarker), false)
+  assert.equal(staleBoot.status().justUpdated, null)
+  assert.equal(staleBoot.status().notApplied, null)
+
+  // 4. Passing markerFile: null (e.g. terminal --check-update) leaves an existing marker untouched.
+  const keptMarker = path.join(TMP, "markers", "kept.json")
+  fs.writeFileSync(
+    keptMarker,
+    JSON.stringify({ from: oldCommit, to: newCommit, subject: "Keep me", compareUrl: null, savedAt: nowMs })
+  )
+  const noMarkerUpdater = createUpdater({ root: install, markerFile: null, now: () => nowMs + 1000 })
+  assert.equal(fs.existsSync(keptMarker), true, "markerFile: null must not touch disk markers")
+  assert.equal(noMarkerUpdater.status().justUpdated, null)
+  assert.equal(noMarkerUpdater.status().notApplied, null)
+})
+
+await check("downloadFile retries transient errors/5xx/429 and streams live progress, while failing fast on 404", async () => {
+  const root = packageInstall()
+  const tarball = archiveOf("retry-ok")
+  const tarBytes = fs.readFileSync(tarball)
+  let dlAttempts = 0
+  const calls = []
+  const downloadUrl = `https://codeload.github.com/example/dezzi/tar.gz/${NEW}`
+
+  const progressPercents = []
+  const updater = createUpdater({
+    root,
+    markerFile: path.join(TMP, "marker-dl-retry.json"),
+    downloadRetryMs: 5,
+    run: fakeRun(calls),
+    fetch: async (url) => {
+      if (url === COMPARE) return { ok: true, status: 200, json: async () => compareBody }
+      if (url === downloadUrl) {
+        dlAttempts += 1
+        if (dlAttempts === 1) return { ok: false, status: 503, body: null }
+        if (dlAttempts === 2) throw new Error("ECONNRESET")
+        // Split into 3 chunks so content-length progress updates multiple times.
+        const mid1 = Math.floor(tarBytes.length / 3)
+        const mid2 = Math.floor((tarBytes.length * 2) / 3)
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(tarBytes.subarray(0, mid1))
+            controller.enqueue(tarBytes.subarray(mid1, mid2))
+            controller.enqueue(tarBytes.subarray(mid2))
+            controller.close()
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-length": String(tarBytes.length) },
+        })
+      }
+      return { ok: false, status: 404, json: async () => ({}) }
+    },
+  })
+  updater.onChange((s) => {
+    if (s.progress) progressPercents.push({ step: s.progress.step, percent: s.progress.percent })
+  })
+  const done = await updater.apply()
+  assert.equal(done.state, "updated", done.error)
+  assert.equal(dlAttempts, 3, "retried 503 and ECONNRESET then succeeded on attempt 3")
+  const dlSteps = progressPercents.filter((p) => p.step === "Downloading the update").map((p) => p.percent)
+  assert.ok(dlSteps.some((p) => p > 10 && p < 45), `expected intermediate live download percents, got ${JSON.stringify(dlSteps)}`)
+  assert.ok(dlSteps.includes(45), `expected download to reach 45%, got ${JSON.stringify(dlSteps)}`)
+  assert.ok(progressPercents.some((p) => p.step === "Verifying the update" && p.percent === 95))
+
+  // Non-retryable 404 must not retry.
+  let fourOhFourCalls = 0
+  const out404 = path.join(TMP, "never.tar.gz")
+  await assert.rejects(
+    downloadFile(
+      "https://example.test/missing.tar.gz",
+      out404,
+      async () => {
+        fourOhFourCalls += 1
+        return { ok: false, status: 404, body: null }
+      },
+      { retryBaseMs: 5 }
+    ),
+    /Download failed: 404/
+  )
+  assert.equal(fourOhFourCalls, 1, "404 fails immediately without retry")
+
+  // Idle timeout: a slow steady stream whose total duration exceeds timeoutMs succeeds, while a stalled stream aborts.
+  const slowOut = path.join(TMP, "slow-steady.bin")
+  await downloadFile(
+    "https://example.test/slow.tar.gz",
+    slowOut,
+    async () => {
+      const stream = new ReadableStream({
+        async start(controller) {
+          for (let i = 0; i < 4; i += 1) {
+            await new Promise((r) => setTimeout(r, 30))
+            controller.enqueue(new Uint8Array([65 + i]))
+          }
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 200 })
+    },
+    { timeoutMs: 70, maxRetries: 0, retryBaseMs: 0 }
+  )
+  assert.equal(fs.readFileSync(slowOut, "utf8"), "ABCD", "steady chunks must reset the idle timeout")
+
+  const stallOut = path.join(TMP, "stalled.bin")
+  const keepAlive = setTimeout(() => {}, 5000)
+  try {
+    await assert.rejects(
+      downloadFile(
+        "https://example.test/stall.tar.gz",
+        stallOut,
+        async (_url, init) => {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array([65]))
+              init?.signal?.addEventListener("abort", () => {
+                try {
+                  controller.error(init.signal.reason)
+                } catch {
+                  /* already closed */
+                }
+              })
+            },
+          })
+          return new Response(stream, { status: 200 })
+        },
+        { timeoutMs: 50, maxRetries: 0, retryBaseMs: 0 }
+      ),
+      /timed out after 50ms idle/
+    )
+  } finally {
+    clearTimeout(keepAlive)
+  }
+})
+
+await check("packageApply reuses node_modules via cp -cR when lockfile is unchanged, and falls back to npm ci otherwise", async () => {
+  // Build an archive with a real build.mjs and controllable package-lock.json.
+  function archiveWithLock(version, lockContent) {
+    const top = path.join(TMP, `archive-lock-${++counter}`, `dezzi-${NEW}`)
+    for (const file of PAYLOAD_FILES) {
+      fs.mkdirSync(path.dirname(path.join(top, file)), { recursive: true })
+      const content =
+        file === "package.json"
+          ? JSON.stringify({ ...MANIFEST, version })
+          : file === "package-lock.json"
+            ? lockContent
+            : file === "build.mjs"
+              ? `import fs from "node:fs"\nfs.mkdirSync("dist", { recursive: true })\nfs.writeFileSync("dist/dezzi.js", "rebuilt-${version}")\n`
+              : version
+      fs.writeFileSync(path.join(top, file), content)
+    }
+    for (const dir of PAYLOAD_DIRS) {
+      fs.mkdirSync(path.join(top, dir), { recursive: true })
+      fs.writeFileSync(path.join(top, dir, "file.mjs"), version)
+    }
+    const tarball = path.join(path.dirname(top), "source.tar.gz")
+    execFileSync("tar", ["-czf", tarball, "-C", path.dirname(top), path.basename(top)])
+    return tarball
+  }
+
+  const lockV1 = JSON.stringify({ name: "dezzi", lockfileVersion: 3, packages: { "": { version: "1" } } })
+  const lockV2 = JSON.stringify({ name: "dezzi", lockfileVersion: 3, packages: { "": { version: "2" } } })
+
+  // 1. Same lockfile + existing node_modules -> cp -cR succeeds, npm ci skipped, build.mjs runs.
+  const rootReuse = packageInstall()
+  fs.writeFileSync(path.join(rootReuse, "package-lock.json"), lockV1)
+  fs.mkdirSync(path.join(rootReuse, "node_modules", "sample-dep"), { recursive: true })
+  fs.writeFileSync(path.join(rootReuse, "node_modules", "sample-dep", "index.js"), "module.exports = 1\n")
+  const reuseTarball = archiveWithLock("2", lockV1)
+  const reuseCalls = []
+  const reuseDone = await createUpdater({
+    root: rootReuse,
+    markerFile: path.join(TMP, "marker-cow-ok.json"),
+    fetch: github({ [COMPARE]: compareBody }),
+    download: async (_url, file) => fs.copyFileSync(reuseTarball, file),
+    run: async (cmd, args, options) => {
+      reuseCalls.push([path.basename(cmd), ...args].join(" "))
+      if (args[0] === "cli.mjs") return { code: 0, stdout: "", stderr: "" }
+      // Use real cp -cR on macOS (or fall back via fs.cpSync in fake only if non-darwin).
+      if (path.basename(cmd) === "cp" && process.platform !== "darwin") {
+        fs.cpSync(args[1], args[2], { recursive: true })
+        return { code: 0, stdout: "", stderr: "" }
+      }
+      return runCommand(cmd, args, options)
+    },
+  }).apply()
+  assert.equal(reuseDone.state, "updated", reuseDone.error)
+  assert.ok(reuseCalls.some((c) => c.startsWith("cp -cR ")), `expected cp -cR call: ${reuseCalls.join("\n")}`)
+  assert.ok(!reuseCalls.some((c) => c.startsWith("npm ci")), `npm ci must be skipped when cp -cR succeeds: ${reuseCalls.join("\n")}`)
+  assert.ok(reuseCalls.some((c) => c.endsWith(" build.mjs")), `build.mjs must run after reusing node_modules: ${reuseCalls.join("\n")}`)
+  assert.equal(fs.readFileSync(path.join(rootReuse, "dist", "dezzi.js"), "utf8"), "rebuilt-2")
+  assert.ok(fs.existsSync(path.join(rootReuse, "node_modules", "sample-dep", "index.js")), "cloned node_modules landed in updated install")
+
+  // 2. Same lockfile, but cp -cR fails -> falls back cleanly to npm ci.
+  const rootCpFail = packageInstall()
+  fs.writeFileSync(path.join(rootCpFail, "package-lock.json"), lockV1)
+  fs.mkdirSync(path.join(rootCpFail, "node_modules"), { recursive: true })
+  const cpFailCalls = []
+  const cpFailDone = await createUpdater({
+    root: rootCpFail,
+    markerFile: path.join(TMP, "marker-cow-fail.json"),
+    fetch: github({ [COMPARE]: compareBody }),
+    download: async (_url, file) => fs.copyFileSync(reuseTarball, file),
+    run: async (cmd, args, options) => {
+      cpFailCalls.push([path.basename(cmd), ...args].join(" "))
+      if (path.basename(cmd) === "cp") return { code: 1, stdout: "", stderr: "clonefile not supported" }
+      return fakeRun([], {})(cmd, args, options)
+    },
+  }).apply()
+  assert.equal(cpFailDone.state, "updated", cpFailDone.error)
+  assert.ok(cpFailCalls.some((c) => c.startsWith("cp -cR ")))
+  assert.ok(cpFailCalls.some((c) => c.startsWith("npm ci --omit=dev")), `expected npm ci fallback: ${cpFailCalls.join("\n")}`)
+
+  // 3. Different lockfile -> skips cp -cR and runs npm ci directly.
+  const rootDiff = packageInstall()
+  fs.writeFileSync(path.join(rootDiff, "package-lock.json"), lockV1)
+  fs.mkdirSync(path.join(rootDiff, "node_modules"), { recursive: true })
+  const diffTarball = archiveWithLock("3", lockV2)
+  const diffCalls = []
+  const diffDone = await createUpdater({
+    root: rootDiff,
+    markerFile: path.join(TMP, "marker-cow-diff.json"),
+    fetch: github({ [COMPARE]: compareBody }),
+    download: async (_url, file) => fs.copyFileSync(diffTarball, file),
+    run: fakeRun(diffCalls),
+  }).apply()
+  assert.equal(diffDone.state, "updated", diffDone.error)
+  assert.ok(!diffCalls.some((c) => c.startsWith("cp -cR ")), `cp -cR must not run when lockfile changed: ${diffCalls.join("\n")}`)
+  assert.ok(diffCalls.some((c) => c.startsWith("npm ci --omit=dev")), `expected npm ci when lockfile changed: ${diffCalls.join("\n")}`)
+})
+
+await check("POST /api/update/check triggers on-demand check on the start screen and 404s without an updater", async () => {
+  const { upstream, install } = gitInstall()
+  publish(upstream, "2", "On-demand check commit")
+  const updater = createUpdater({ root: install, markerFile: path.join(TMP, "marker-route.json") })
+  const screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, updater })
+  try {
+    assert.equal((await fetch(`${screen.url}/api/update`).then((r) => r.json())).state, "idle")
+    const res = await fetch(`${screen.url}/api/update/check`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.state, "available")
+    assert.equal(body.behind, 1)
+    assert.equal(body.openEditors, 0)
+    assert.match(body.compareUrl, /^https:\/\/github\.com\/example\/dezzi\/compare\/[0-9a-f]{7}\.\.\.[0-9a-f]{7}$/)
+  } finally {
+    screen.close()
+  }
+
+  const noUpdaterScreen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {} })
+  try {
+    const res = await fetch(`${noUpdaterScreen.url}/api/update/check`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    assert.equal(res.status, 404)
+  } finally {
+    noUpdaterScreen.close()
+  }
+})
+
 fs.rmSync(TMP, { recursive: true, force: true })
+if (REAL_HOME === undefined) delete process.env.HOME
+else process.env.HOME = REAL_HOME
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

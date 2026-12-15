@@ -3079,6 +3079,59 @@ await check("a failed update says what failed and offers to try again", async ()
   }
 })
 
+await check("POST /api/update/check returns 200 with fresh status when updater exists", async () => {
+  const updater = realUpdater()
+  const screen = await createStartScreen({ host: "127.0.0.1", port: 0, log: () => {}, updater, onRestart: () => {} })
+  try {
+    const bad = await fetch(`${screen.url}/api/update/check`, { method: "POST", body: "{}", headers: { "content-type": "text/plain" } })
+    assert.equal(bad.status, 415)
+    const res = await postJson(`${screen.url}/api/update/check`)
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.state, "available")
+    assert.equal(body.openEditors, 0)
+  } finally {
+    screen.close()
+  }
+})
+
+await check("Home update banner renders progress bar, View diff link, and notApplied warning", async () => {
+  const compareUrl = "https://github.com/phil8-li/dezzi/compare/aaaaaaa...bbbbbbb"
+  let phase = { ...AVAILABLE, compareUrl, openEditors: 0 }
+  const dom = await mountPage([], {}, {}, {
+    "/api/update": () => phase,
+    "/api/update/apply": () => (phase = { ...AVAILABLE, state: "updating", step: "Installing dependencies", progress: { step: "Installing dependencies", index: 2, total: 4, percent: 60 }, openEditors: 0 }),
+  })
+  try {
+    const $ = (id) => dom.window.document.getElementById(id)
+    assert.equal($("update-diff").hidden, false)
+    assert.equal($("update-diff").href, compareUrl)
+    assert.equal($("update-progress").hidden, true)
+
+    $("update-apply").click()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal($("update-progress").hidden, false)
+    assert.equal($("update-progress-bar").getAttribute("aria-valuenow"), "60")
+    assert.equal($("update-progress-fill").style.width, "60%")
+    assert.equal($("update-diff").hidden, true)
+  } finally {
+    dom.window.close()
+  }
+
+  const domNotApplied = await mountPage([], {}, {}, {
+    "/api/update": () => ({ state: "current", notApplied: { expected: "bbbbbbb", running: "aaaaaaa" }, openEditors: 0 }),
+  })
+  try {
+    const shown = updateText(domNotApplied)
+    assert.equal(shown.shown, true)
+    assert.equal(shown.title, "Update failed")
+    assert.match(shown.error, /Update bbbbbbb did not apply \(still on aaaaaaa\)/)
+    assert.equal(shown.button, "Try again")
+  } finally {
+    domNotApplied.window.close()
+  }
+})
+
 console.log("\nOne editor per app, through Stop")
 
 /*

@@ -457,7 +457,10 @@ async function restartAfterUpdate({ screen, editors, resume, updates }) {
 /** `dezzi --check-update` and `dezzi --update`, for a terminal. */
 async function updateFromTerminal(options) {
   const updates = await import("./runtime/updater.mjs")
-  const updater = updates.createUpdater({ log: options.update ? console.log : () => {} })
+  const updater = updates.createUpdater({
+    log: options.update ? console.log : () => {},
+    ...(options.update ? {} : { markerFile: null }),
+  })
   const status = await updater.check()
   const say = (line) => console.log(`[dezzi] ${line}`)
   if (status.state === "current") return say(`up to date (${status.current?.short ?? status.version})`)

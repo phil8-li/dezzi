@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 
 /**
- * Builds the downloadable Mac package: Dezzi-for-Mac.zip.
+ * Builds the downloadable Mac package: Dezzi-for-Mac.zip, and optionally
+ * Dezzi-for-Mac.dmg plus the latest-mac.json release manifest.
  *
- *   node desktop/mac/package.mjs [--out <dir>] [--fresh-deps] [--node-zip]
+ *   node desktop/mac/package.mjs [--out <dir>] [--dmg | --no-dmg] [--manifest] [--all] [--fresh-deps] [--node-zip]
  *
- *   --out <dir>    where the zip goes (default: dist/)
+ *   --out <dir>    where outputs go (default: dist/)
+ *   --dmg          also build Dezzi-for-Mac.dmg via /usr/bin/hdiutil (macOS) and latest-mac.json
+ *   --no-dmg       skip Dezzi-for-Mac.dmg even when --dmg or --all is passed
+ *   --manifest     write latest-mac.json with versions, commit, sizes and SHA-256 hashes
+ *   --all          build zip, dmg (unless --no-dmg) and latest-mac.json
  *   --fresh-deps   build dist/ against a clean `npm ci` instead of this
  *                  checkout's node_modules (used automatically when it has none)
  *   --node-zip     write the zip with the built-in writer even if `zip` exists
  *
- * The zip holds one folder, `Dezzi/`, with the install .command, a
- * README.txt and `payload/`: the files the desk server, the launcher and the
- * build read at run time, plus a prebuilt dist/. No node_modules — the
- * installer runs `npm ci --omit=dev` on the user's Mac, because the Mac app is
- * Homebrew node running this package from disk, not a compiled binary.
+ * The package holds `Install Dezzi.command`, `README.txt` and `payload/`: the
+ * files the desk server, the launcher and the build read at run time, plus a
+ * prebuilt dist/. No node_modules — the installer runs `npm ci --omit=dev` on
+ * the user's Mac, because the Mac app is Homebrew node running this package
+ * from disk, not a compiled binary.
  *
  * A .command double-clicked from a browser download carries the quarantine
  * flag, and macOS 15+ refuses it ("Apple could not verify … is free of
@@ -35,6 +40,7 @@
  */
 
 import { spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -48,6 +54,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
 const PRODUCT = "Dezzi"
 const ZIP_NAME = "Dezzi-for-Mac.zip"
+const DMG_NAME = "Dezzi-for-Mac.dmg"
+const MANIFEST_NAME = "latest-mac.json"
+const HDIUTIL = "/usr/bin/hdiutil"
 const SOURCE_URL = "https://github.com/phil8-li/dezzi"
 const WHY_UNSIGNED_URL = `${SOURCE_URL}/blob/main/desktop/mac/README.md#why-it-is-built-this-way`
 
@@ -56,6 +65,10 @@ const flag = (name) => argv.includes(name)
 const outIndex = argv.indexOf("--out")
 if (outIndex !== -1 && !argv[outIndex + 1]) fail("--out needs a directory")
 const OUT_DIR = outIndex === -1 ? path.join(REPO_ROOT, "dist") : path.resolve(argv[outIndex + 1])
+const WANT_DMG = (flag("--dmg") || flag("--all")) && !flag("--no-dmg")
+const WANT_MANIFEST = flag("--manifest") || flag("--dmg") || flag("--all")
+
+const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
 
 // A folder of this run's own: two runs at once each stage and delete their own.
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-mac-package-"))
@@ -83,7 +96,8 @@ function stampSource() {
   const commit = git(["rev-parse", "HEAD"]).stdout?.trim()
   if (!/^[0-9a-f]{40}$/.test(commit ?? "")) fail("package.mjs needs a git checkout: the zip records the commit it was built from")
   const date = git(["show", "-s", "--format=%cI", "HEAD"]).stdout.trim()
-  fs.writeFileSync(path.join(PAYLOAD, SOURCE_STAMP), `${JSON.stringify({ commit, date }, null, 2)}\n`)
+  fs.writeFileSync(path.join(PAYLOAD, SOURCE_STAMP), `${JSON.stringify({ commit, date, version }, null, 2)}\n`)
+  return { commit, date }
 }
 
 /** node_modules to build against: this checkout's, or a clean install when it has none. */
@@ -113,11 +127,11 @@ function buildDist() {
   if (!fs.existsSync(path.join(PAYLOAD, "dist", "dezzi.js"))) fail("build.mjs did not write dist/dezzi.js")
 }
 
-const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
-
 const INSTALL_SCRIPT = String.raw`#!/bin/bash
 # Installs ${PRODUCT} for this macOS user. Double-click it in Finder, or run it
-# from Terminal. Arguments go on to desktop/mac/install.mjs (for example --dry-run).
+# from Terminal. Defaults to the standalone Electron Mac app (/Applications/${PRODUCT}.app)
+# and falls back to the Chrome app window if Electron fails on a managed Mac.
+# Arguments go on to desktop/mac/install.mjs (for example --chrome, --electron, --dry-run, --yes).
 set -u
 set -o pipefail
 
@@ -173,24 +187,41 @@ command -v npm >/dev/null 2>&1 || fail "npm was not found next to node ($(comman
 say "  node $NODE_VERSION at $(command -v node)"
 
 DRY=0
-ELECTRON=0
+FORCED_ELECTRON=0
+FORCED_CHROME=0
+HAS_ACTION=0
 for arg in "$@"; do
-  [ "$arg" = "--dry-run" ] && DRY=1
-  [ "$arg" = "--electron" ] && ELECTRON=1
+  case "$arg" in
+    --dry-run) DRY=1 ;;
+    --electron) FORCED_ELECTRON=1 ;;
+    --chrome) FORCED_CHROME=1 ;;
+    --uninstall|--status|--start|--stop|--verify-window|--app-window|--help|-h) HAS_ACTION=1 ;;
+  esac
 done
 
-step 3 "Check Chrome"
-if [ $ELECTRON -eq 1 ]; then
-  say "  skipped (--electron)"
-else
-  CHROME_APP=""
-  for app in /Applications/*" Chrome.app" "$HOME"/Applications/*" Chrome.app"; do
-    if [ -d "$app" ]; then CHROME_APP="$app"; break; fi
-  done
+if [ $FORCED_ELECTRON -eq 1 ] && [ $FORCED_CHROME -eq 1 ]; then
+  fail "Choose either --electron or --chrome, not both."
+fi
+
+CHROME_APP=""
+for app in /Applications/*" Chrome.app" "$HOME"/Applications/*" Chrome.app"; do
+  if [ -d "$app" ]; then CHROME_APP="$app"; break; fi
+done
+
+step 3 "Check window mode"
+if [ $FORCED_CHROME -eq 1 ]; then
   if [ -n "$CHROME_APP" ]; then
-    say "  $CHROME_APP"
+    say "  Chrome app window (--chrome): $CHROME_APP"
   else
-    fail "Chrome is required (the app window is a Chrome web app)."
+    fail "Chrome is required when --chrome is passed."
+  fi
+elif [ $FORCED_ELECTRON -eq 1 ]; then
+  say "  standalone Electron app (--electron)"
+else
+  if [ -n "$CHROME_APP" ]; then
+    say "  standalone Electron app (default); Chrome fallback available at $CHROME_APP"
+  else
+    say "  standalone Electron app (default; Chrome not installed, optional)"
   fi
 fi
 
@@ -231,11 +262,36 @@ else
   say "  installed files: $APP"
   cd "$APP" || fail "Cannot enter $APP"
 fi
-node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
-  printf '  | %s\n' "$line"
-  printf '%s\n' "$line" >>"$LOG"
-done
-STATUS=$?
+
+run_install_mjs() {
+  node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
+    printf '  | %s\n' "$line"
+    printf '%s\n' "$line" >>"$LOG"
+  done
+}
+
+STATUS=0
+if [ $FORCED_CHROME -eq 1 ] || [ $FORCED_ELECTRON -eq 1 ] || [ $HAS_ACTION -eq 1 ]; then
+  run_install_mjs "$@" || STATUS=$?
+else
+  # Default to the standalone Electron Mac app (/Applications/Dezzi.app).
+  # If Electron is blocked (for example on a managed Mac) and Chrome is
+  # installed, fall back cleanly to the Chrome app window.
+  run_install_mjs --electron "$@" || STATUS=$?
+  if [ $STATUS -ne 0 ]; then
+    if [ -n "$CHROME_APP" ]; then
+      say ""
+      say "  Note: standalone Electron app install failed (a managed Mac may block Electron)."
+      say "  Falling back to the Chrome app window ($CHROME_APP)..."
+      STATUS=0
+      run_install_mjs --chrome "$@" || STATUS=$?
+    else
+      say ""
+      say "  Note: standalone Electron app install failed and Google Chrome was not found for fallback."
+    fi
+  fi
+fi
+
 if [ $DRY -eq 1 ]; then
   cd "$HOME" || true
   rm -rf "$STAGING"
@@ -262,9 +318,10 @@ say "To uninstall, double-click \"$UNINSTALLER\" or run: bash \"$UNINSTALLER\""
 `
 
 const UNINSTALL_SCRIPT = String.raw`#!/bin/bash
-# Uninstalls ${PRODUCT}: removes the LaunchAgent, the Chrome app and its
-# profile (desktop/mac/install.mjs --uninstall), then offers to delete the
-# installed files. Arguments go on to install.mjs (for example --yes, --dry-run).
+# Uninstalls ${PRODUCT}: removes the LaunchAgent and the Mac app (Electron or
+# Chrome, plus its profile via desktop/mac/install.mjs --uninstall), then
+# offers to delete the installed files. Arguments go on to install.mjs (for
+# example --yes, --dry-run).
 set -u
 
 SUPPORT="$HOME/Library/Application Support/Dezzi"
@@ -319,12 +376,20 @@ const README = `${PRODUCT} for Mac ${version}
 
 ${PRODUCT} is a visual editor that attaches to your running React or
 Angular app. It shows each change on the page and writes it down as a note
-that your coding agent puts in your source code. This package
-installs it as a Mac app: a small background service plus a Chrome
-app window you can keep in the Dock.
+that your coding agent puts in your source code.
 
-Requirements: macOS, Node.js 20.9 or newer (brew install node, or
-https://nodejs.org), and Chrome.
+What this installs:
+- A standalone ${PRODUCT} Mac app in /Applications/${PRODUCT}.app (Electron window;
+  falls back automatically to a Chrome app window if a managed Mac blocks
+  Electron, or pass --chrome to choose the Chrome window directly).
+- A small local background service (LaunchAgent) so the app starts cleanly
+  and remembers your open editors.
+- Built-in auto-updates: when a new version is available, the Mac app title
+  bar shows Update available; click it and choose Update and restart.
+
+Requirements: macOS and Node.js 20.9 or newer (brew install node, or
+https://nodejs.org). Chrome is optional (only needed as fallback or with
+--chrome).
 
 Install, with no security prompt: open Terminal, type "bash " (with the
 space), drag "Install ${PRODUCT}.command" into the window, and press Return.
@@ -337,7 +402,9 @@ Security, click Open Anyway, then Open.
 
 The files go to ~/Library/Application Support/Dezzi/app.
 
-Uninstall: in Terminal, run
+Uninstall: double-click
+  ~/Library/Application Support/Dezzi/Uninstall ${PRODUCT}.command
+or in Terminal, run:
   bash ~/Library/Application\\ Support/Dezzi/Uninstall\\ ${PRODUCT}.command
 
 Logs: ~/Library/Logs/Dezzi/ (install.log, desk.log, start-screen.log)
@@ -445,12 +512,55 @@ function writeZip(zipFile) {
   return "built-in writer"
 }
 
+/* ---------- dmg & manifest ---------- */
+
+function assertHdiutil() {
+  if (process.platform !== "darwin" || !fs.existsSync(HDIUTIL)) {
+    fail("--dmg requires macOS with /usr/bin/hdiutil (omit --dmg or pass --no-dmg to build only the zip)")
+  }
+}
+
+function writeDmg(dmgFile) {
+  assertHdiutil()
+  fs.rmSync(dmgFile, { force: true })
+  run(HDIUTIL, ["create", "-volname", PRODUCT, "-srcfolder", TOP, "-ov", "-format", "UDZO", dmgFile])
+}
+
+function sha256File(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")
+}
+
+function assetEntry(name, file) {
+  return {
+    name,
+    size: fs.statSync(file).size,
+    sha256: sha256File(file),
+  }
+}
+
+function writeManifest(manifestFile, { commit, date, assets }) {
+  const manifest = {
+    product: PRODUCT,
+    version,
+    commit,
+    shortCommit: commit.slice(0, 7),
+    date,
+    builtAt: new Date().toISOString(),
+    repository: SOURCE_URL,
+    assets,
+  }
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`)
+}
+
 /* ---------- main ---------- */
 
 const countFiles = (dir) =>
   fs.readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? countFiles(path.join(dir, e.name)) : 1), 0)
 
+const showPath = (file) => (path.relative(process.cwd(), file).startsWith("..") ? file : path.relative(process.cwd(), file))
+
 try {
+  if (WANT_DMG) assertHdiutil()
   fs.rmSync(TEMP, { recursive: true, force: true })
   fs.mkdirSync(PAYLOAD, { recursive: true })
   console.log(`Assembling ${PRODUCT} ${version} in ${TOP}`)
@@ -459,18 +569,34 @@ try {
   } catch (error) {
     fail(error.message)
   }
-  stampSource()
+  const source = stampSource()
   buildDist()
   writeScripts()
   fs.mkdirSync(OUT_DIR, { recursive: true })
+
   const zipFile = path.join(OUT_DIR, ZIP_NAME)
   const how = writeZip(zipFile)
-  const size = fs.statSync(zipFile).size
-  const shown = path.relative(process.cwd(), zipFile).startsWith("..") ? zipFile : path.relative(process.cwd(), zipFile)
-  console.log(`\nWrote ${shown} (${(size / 1024 / 1024).toFixed(2)} MB, ${size} bytes, ${how})`)
+  const zipSize = fs.statSync(zipFile).size
+  console.log(`\nWrote ${showPath(zipFile)} (${(zipSize / 1024 / 1024).toFixed(2)} MB, ${zipSize} bytes, ${how})`)
   console.log(`  ${PRODUCT}/Install ${PRODUCT}.command`)
   console.log(`  ${PRODUCT}/README.txt`)
   console.log(`  ${PRODUCT}/payload/ (${countFiles(PAYLOAD)} files, dist/ prebuilt)`)
+
+  let dmgFile = null
+  if (WANT_DMG) {
+    dmgFile = path.join(OUT_DIR, DMG_NAME)
+    writeDmg(dmgFile)
+    const dmgSize = fs.statSync(dmgFile).size
+    console.log(`Wrote ${showPath(dmgFile)} (${(dmgSize / 1024 / 1024).toFixed(2)} MB, ${dmgSize} bytes, hdiutil UDZO)`)
+  }
+
+  if (WANT_MANIFEST) {
+    const assets = { zip: assetEntry(ZIP_NAME, zipFile) }
+    if (dmgFile) assets.dmg = assetEntry(DMG_NAME, dmgFile)
+    const manifestFile = path.join(OUT_DIR, MANIFEST_NAME)
+    writeManifest(manifestFile, { commit: source.commit, date: source.date, assets })
+    console.log(`Wrote ${showPath(manifestFile)}`)
+  }
 } finally {
   fs.rmSync(TEMP, { recursive: true, force: true })
 }

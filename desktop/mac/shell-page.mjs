@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url"
  */
 const SYMBOLS = path.join(path.dirname(fileURLToPath(import.meta.url)), "symbols")
 export const GLYPHS = Object.fromEntries(
-  ["add", "close", "folder", "grid_view", "refresh", "web_asset"].map((name) => [
+  ["add", "close", "folder", "grid_view", "refresh", "update", "web_asset"].map((name) => [
     name,
     fs.readFileSync(path.join(SYMBOLS, `${name}.svg`), "utf8").match(/<path d="([^"]+)"/)[1],
   ])
@@ -99,6 +99,9 @@ export const DESK_LIGHT = {
   hair2: "rgba(12,16,20,.14)",
   accent: "#3849da",
   danger: "#c8000a",
+  dangerWash: "color-mix(in srgb, #c8000a 12%, transparent)",
+  dangerWash2: "color-mix(in srgb, #c8000a 20%, transparent)",
+  dangerInk: "color-mix(in srgb, #0c1014 28%, #c8000a)",
   wash: "rgba(12,16,20,.06)",
   wash2: "rgba(12,16,20,.07)",
   wash3: "rgba(12,16,20,.1)",
@@ -131,6 +134,9 @@ const DESK_COLOR_PROPERTIES = {
   "--hair-2": "rgba(255,255,255,.14)",
   "--accent": "#7cc4f8",
   "--danger": "#f28b82",
+  "--danger-wash": "color-mix(in srgb, #f28b82 16%, transparent)",
+  "--danger-wash-2": "color-mix(in srgb, #f28b82 24%, transparent)",
+  "--danger-ink": "#f28b82",
   "--wash": "rgba(255,255,255,.06)",
   "--wash-2": "rgba(255,255,255,.07)",
   "--wash-3": "rgba(255,255,255,.1)",
@@ -395,6 +401,7 @@ ${indent}--page: ${DESK_LIGHT.tab};
 ${indent}--ink-2: ${DESK_LIGHT.ink2}; --ink-3: ${DESK_LIGHT.ink3};
 ${indent}--hair: ${DESK_LIGHT.hair}; --hair-2: ${DESK_LIGHT.hair2};
 ${indent}--accent: ${DESK_LIGHT.accent}; --danger: ${DESK_LIGHT.danger};
+${indent}--danger-wash: ${DESK_LIGHT.dangerWash}; --danger-wash-2: ${DESK_LIGHT.dangerWash2}; --danger-ink: ${DESK_LIGHT.dangerInk};
 ${indent}--wash: ${DESK_LIGHT.wash}; --wash-2: ${DESK_LIGHT.wash2}; --wash-3: ${DESK_LIGHT.wash3};
 ${indent}--ink-idle: ${DESK_LIGHT.inkIdle}; --cast: ${DESK_LIGHT.cast};
 ${indent}--accent-wash: ${DESK_LIGHT.accentWash}; --accent-wash-2: ${DESK_LIGHT.accentWash2}; --accent-edge: ${DESK_LIGHT.accentEdge};
@@ -489,6 +496,7 @@ ${DESK_THEME_REGISTRATIONS}
     --ink-2: rgba(255,255,255,.62); --ink-3: rgba(255,255,255,.4);
     --hair: rgba(255,255,255,.08); --hair-2: rgba(255,255,255,.14);
     --accent: #7cc4f8; --danger: #f28b82;
+    --danger-wash: color-mix(in srgb, #f28b82 16%, transparent); --danger-wash-2: color-mix(in srgb, #f28b82 24%, transparent); --danger-ink: #f28b82;
     /* Washes and casts, by role, so the light theme below swaps them too. */
     --wash: rgba(255,255,255,.06); --wash-2: rgba(255,255,255,.07); --wash-3: rgba(255,255,255,.1);
     --ink-idle: rgba(255,255,255,.31); --cast: rgba(0,0,0,.36);
@@ -677,14 +685,90 @@ ${accentRules()}  :root[data-de-theme-switching] *, :root[data-de-theme-switchin
      beside them (measured: about 31% white on this ground). */
   body.inactive .icon-btn:not(:hover) { color: var(--ink-idle); }
   .spacer { flex: 1; min-width: 24px; height: 100%; }
-  /* Shown while the start screen has an update to offer, or is running one.
-     It opens Home, where the update is described and started. */
-  .update { -webkit-app-region: no-drag; app-region: no-drag; display: flex; align-items: center; gap: 6px;
-    height: 22px; padding: 0 8px; border: 0; border-radius: 6px; flex: none; white-space: nowrap;
-    background: var(--accent-wash); color: var(--accent-ink); font-size: 11px; }
-  .update:hover { background: var(--accent-wash-2); }
+  /* Auto-Update Inspector trigger and popover. Quiet icon when up to date so
+     the title bar stays calm; compact pill when an update is ready, running,
+     blocked, or failed. Opening the inspector keeps the active tab in place. */
+  .update { -webkit-app-region: no-drag; app-region: no-drag; display: flex; align-items: center; justify-content: center;
+    gap: 6px; border: 0; border-radius: 6px; flex: none; white-space: nowrap; cursor: pointer; }
+  .update.is-quiet { width: 28px; height: 28px; padding: 0; margin-right: 12px; background: transparent; color: var(--ink); }
+  .update.is-quiet:hover { background: var(--wash-2); }
+  .update.is-quiet .update-icon { display: grid; place-items: center; }
+  .update.is-quiet .update-label { display: none; }
+  .update.is-quiet .update-icon-spin { display: none; }
+  .update.is-quiet.is-checking .update-icon-idle { display: none; }
+  .update.is-quiet.is-checking .update-icon-spin { display: grid; place-items: center; }
+  .update.is-quiet.is-checking .update-icon-spin svg { animation: spin .9s linear infinite; }
+  body.inactive .update.is-quiet:not(:hover) { color: var(--ink-idle); }
+  .update.is-pill { height: 22px; padding: 0 8px; margin-right: 6px; background: var(--accent-wash); color: var(--accent-ink); font-size: 11px; }
+  .update.is-pill:hover { background: var(--accent-wash-2); }
+  .update.is-pill .update-icon { display: none; }
+  .update.is-pill.is-muted { background: var(--wash); color: var(--ink-2); }
+  .update.is-pill.is-muted:hover { background: var(--wash-2); }
+  .update.is-pill.is-danger { background: var(--danger-wash); color: var(--danger-ink); }
+  .update.is-pill.is-danger:hover { background: var(--danger-wash-2); }
   .update:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .update[hidden] { display: none; }
+
+  .update-panel { position: fixed; top: calc(var(--strip-h) + 8px); right: 12px; width: min(340px, calc(100vw - 24px));
+    z-index: 6; background: var(--home-raised); border: 1px solid var(--hair); border-radius: var(--home-radius-menu);
+    box-shadow: var(--home-shadow-popover); padding: 16px; color: var(--ink); display: flex; flex-direction: column; gap: 12px; }
+  .update-panel[hidden] { display: none; }
+  .update-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .update-panel:focus:not(:focus-visible) { outline: none; }
+  .up-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .up-head-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .up-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; color: var(--ink); }
+  .up-version { margin: 0; font-size: 12px; line-height: 1.35; color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .up-version[hidden] { display: none; }
+  .up-kind { flex: none; font-size: 11px; line-height: 1.4; color: var(--ink-2); padding-top: 2px; }
+  .up-kind[hidden] { display: none; }
+  .up-checked { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ink-2); }
+  .up-link-btn { flex: none; border: 0; background: transparent; padding: 2px 6px; margin: -2px -6px; border-radius: 6px;
+    color: var(--home-accent-text); font-size: 12px; font-weight: var(--home-weight-value); cursor: pointer; }
+  .up-link-btn:hover:not(:disabled) { background: var(--home-raised-hover); }
+  .up-link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .up-link-btn:disabled { opacity: .5; cursor: default; }
+  .up-progress { display: flex; flex-direction: column; gap: 6px; }
+  .up-progress[hidden] { display: none; }
+  .up-progress-track { height: 4px; border-radius: 999px; background: var(--hair); overflow: hidden; }
+  .up-progress-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent);
+    transition: width 250ms cubic-bezier(.32,.72,0,1); }
+  .up-progress-step { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
+  .up-changes-wrap { display: flex; flex-direction: column; gap: 8px; }
+  .up-changes-wrap[hidden] { display: none; }
+  .up-changes { margin: 0; padding: 8px 0; list-style: none; max-height: 196px; overflow-y: auto;
+    border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); display: flex; flex-direction: column; gap: 6px; }
+  .up-change { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.4; }
+  .up-sha { flex: none; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); }
+  .up-subject { min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+  .up-changes-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .up-changes-foot[hidden] { display: none; }
+  .up-more { color: var(--ink-2); }
+  .up-more[hidden] { display: none; }
+  .up-diff { color: var(--home-accent-text); font-weight: var(--home-weight-value); text-decoration: none; margin-left: auto; }
+  .up-diff:hover { text-decoration: underline; }
+  .up-diff:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .up-diff[hidden] { display: none; }
+  .up-alert { margin: 0; font-size: 12px; line-height: 1.4; color: var(--danger-ink); overflow-wrap: anywhere; }
+  .up-alert[hidden] { display: none; }
+  .up-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
+  .up-note[hidden] { display: none; }
+  .up-foot { display: flex; }
+  .update-primary, .update-secondary { width: 100%; height: 36px; padding: 0 16px; border-radius: 10px;
+    font-size: 13px; font-weight: 500; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background-color 150ms cubic-bezier(.32,.72,0,1), transform 150ms cubic-bezier(.32,.72,0,1); }
+  .update-primary { border: 0; background: var(--home-accent-surface); color: var(--home-on-accent); }
+  .update-primary:hover:not(:disabled) { background: var(--home-accent-surface-hover); }
+  .update-secondary { border: 1px solid var(--hair-2); background: var(--wash); color: var(--ink); }
+  .update-secondary:hover:not(:disabled) { background: var(--wash-2); }
+  .update-primary:active:not(:disabled), .update-secondary:active:not(:disabled) { transform: scale(.98); }
+  .update-primary:focus-visible, .update-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .update-primary:disabled, .update-secondary:disabled { opacity: .6; cursor: default; }
+  @media (prefers-reduced-motion: reduce) {
+    .update.is-quiet.is-checking .update-icon-spin svg { animation: none; }
+    .up-progress-fill, .update-primary, .update-secondary { transition: none; }
+    .update-primary:active:not(:disabled), .update-secondary:active:not(:disabled) { transform: none; }
+  }
 
   .frames { position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--strip-h) + 1px); background: var(--page); }
   /* A framed page's prefers-color-scheme is its iframe element's color-scheme, so the shell's dark reached every app
@@ -747,7 +831,7 @@ ${avatarKit ? bootAvatarCss(avatarKit) : ""}
   <nav class="tabs" id="tabs" role="tablist" aria-label="Open tabs"></nav>
   <button class="icon-btn" id="newTab" title="New Home tab (⌘T)" aria-label="New Home tab">${glyph("add", 20)}</button>
   <div class="spacer"></div>
-  <button class="update" id="update" title="Open Home to see what changed and update" hidden>Update available</button>
+  <button class="update is-quiet" id="update" type="button" title="Updates" aria-label="Updates — up to date" aria-expanded="false" aria-controls="updatePanel" hidden><span class="update-icon update-icon-idle">${glyph("update", 20)}</span><span class="update-icon update-icon-spin" aria-hidden="true">${glyph("refresh", 20)}</span><span class="update-label"></span></button>
   <div class="tools">
     <button class="icon-btn" id="reload" title="Reload this tab (⌘R)" aria-label="Reload this tab">${glyph("refresh", 20)}</button>
     <button class="icon-btn" id="pickFolder" title="Choose a project folder and copy its path" aria-label="Choose a project folder">${glyph("folder", 20)}</button>
@@ -765,6 +849,37 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     </div>
   </section>
 </main>
+<section class="update-panel" id="updatePanel" role="dialog" aria-labelledby="updatePanelTitle" tabindex="-1" hidden>
+  <div class="up-head">
+    <div class="up-head-main">
+      <h2 class="up-title" id="updatePanelTitle">Dezzi is up to date</h2>
+      <p class="up-version" id="updatePanelVersion" hidden></p>
+    </div>
+    <span class="up-kind" id="updatePanelKind" hidden></span>
+  </div>
+  <div class="up-checked">
+    <span class="up-checked-time" id="updatePanelChecked">Not checked yet</span>
+    <button class="up-link-btn" id="updateCheckNow" type="button">Check now</button>
+  </div>
+  <div class="up-progress" id="updatePanelProgress" hidden>
+    <div class="up-progress-track" role="progressbar" id="updateProgressBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="up-progress-fill" id="updateProgressFill"></div>
+    </div>
+    <p class="up-progress-step" id="updateProgressStep"></p>
+  </div>
+  <div class="up-changes-wrap" id="updatePanelChangesWrap" hidden>
+    <ul class="up-changes" id="updatePanelChanges"></ul>
+    <div class="up-changes-foot" id="updatePanelChangesFoot" hidden>
+      <span class="up-more" id="updatePanelMore" hidden></span>
+      <a class="up-diff" id="updatePanelDiff" target="_blank" rel="noopener" hidden>View diff on GitHub ↗</a>
+    </div>
+  </div>
+  <p class="up-alert" id="updatePanelAlert" role="alert" hidden></p>
+  <p class="up-note" id="updatePanelNote" hidden></p>
+  <div class="up-foot">
+    <button class="update-secondary" id="updatePanelAction" type="button">Check for updates</button>
+  </div>
+</section>
 <div class="toast" id="toast" role="status" hidden><span class="toast-text" id="toastText"></span><button class="toast-action" id="toastAction" type="button" hidden></button></div>
 <div class="tip" id="tip" aria-hidden="true"><div class="tip-name"></div><div class="tip-detail"></div></div>
 <div class="menu" id="menu" role="menu" aria-label="Tab" hidden></div>
@@ -2365,7 +2480,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     focusFront()
   }
 
-  const isEditorInteractive = () => !holding && ($("boot").hidden || $("boot").classList.contains("leaving")) && !press && !drag && !renaming && menuEl.hidden
+  const isEditorInteractive = () => !holding && ($("boot").hidden || $("boot").classList.contains("leaving")) && !press && !drag && !renaming && menuEl.hidden && $("updatePanel").hidden
 
   function focusFront() {
     if (!isEditorInteractive()) return
@@ -2383,7 +2498,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // A frame that loads while nothing here is in use, and a pointer press here
   // that leaves focus on a tab, a button or the page.
   framesEl.addEventListener("load", (ev) => { if (ev.target === frameOf(active)) focusFront() }, true)
-  addEventListener("click", (ev) => { if (!ev.target?.closest?.("#boot, #toast")) focusFront() })
+  addEventListener("click", (ev) => {
+    if (ev.detail === 0 && ev.target?.closest?.("#update")) return
+    if (!ev.target?.closest?.("#boot, #toast, #updatePanel")) focusFront()
+  })
   addEventListener("focus", () => { focusFront(); refreshFrontHome(); void refreshNames() })
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
@@ -3210,16 +3328,333 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     render()
   }
 
-  function applyUpdate() {
-    const u = deskDown ? null : health?.startScreen?.update
-    const label = { available: "Update available", updating: "Updating…", updated: "Restarting…" }[u?.state]
-    $("update").hidden = !label
-    if (label) $("update").textContent = label
+  const updateBtn = $("update")
+  const updateLabelEl = updateBtn.querySelector(".update-label")
+  const updatePanelEl = $("updatePanel")
+  const updatePanelTitle = $("updatePanelTitle")
+  const updatePanelVersion = $("updatePanelVersion")
+  const updatePanelKind = $("updatePanelKind")
+  const updatePanelChecked = $("updatePanelChecked")
+  const updateCheckNow = $("updateCheckNow")
+  const updatePanelProgress = $("updatePanelProgress")
+  const updateProgressBar = $("updateProgressBar")
+  const updateProgressFill = $("updateProgressFill")
+  const updateProgressStep = $("updateProgressStep")
+  const updatePanelChangesWrap = $("updatePanelChangesWrap")
+  const updatePanelChanges = $("updatePanelChanges")
+  const updatePanelChangesFoot = $("updatePanelChangesFoot")
+  const updatePanelMore = $("updatePanelMore")
+  const updatePanelDiff = $("updatePanelDiff")
+  const updatePanelAlert = $("updatePanelAlert")
+  const updatePanelNote = $("updatePanelNote")
+  const updatePanelAction = $("updatePanelAction")
+  let updateChecking = false
+  let updateApplying = false
+  let updateRestarting = false
+  let updateActionError = ""
+  let updateFastPoll = 0
+
+  function safeHttpUrl(value) {
+    if (typeof value !== "string" || !value) return null
+    try {
+      const parsed = new URL(value)
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null
+    } catch {
+      return null
+    }
   }
-  // Home is where the update is described and started.
-  $("update").onclick = () => {
-    const home = tabs.find((t) => t.kind === "home")
-    if (home) select(home.id); else newHome()
+  function formatCheckedAt(iso) {
+    if (!iso || typeof iso !== "string") return "Not checked yet"
+    const t = Date.parse(iso)
+    if (!Number.isFinite(t)) return "Not checked yet"
+    const secs = Math.max(0, Math.floor((Date.now() - t) / 1000))
+    if (secs < 45) return "Checked just now"
+    const mins = Math.floor(secs / 60)
+    if (mins < 60) return "Checked " + mins + "m ago"
+    const hrs = Math.floor(mins / 60)
+    if (hrs < 24) return "Checked " + hrs + "h ago"
+    return "Checked " + Math.floor(hrs / 24) + "d ago"
+  }
+  function currentUpdate() {
+    return deskDown ? null : health?.startScreen?.update ?? null
+  }
+  function effectiveUpdateState(u) {
+    if (updateRestarting || u?.state === "updated") return "updated"
+    if (updateApplying || u?.state === "updating") return "updating"
+    if (updateChecking || u?.state === "checking") return "checking"
+    if (u?.notApplied && u.notApplied.expected && u.notApplied.running) return "notApplied"
+    return u?.state || "idle"
+  }
+  function syncUpdatePolling() {
+    const u = currentUpdate()
+    const want = !updatePanelEl.hidden || updateApplying || updateRestarting || u?.state === "updating" || u?.state === "updated"
+    if (want && !updateFastPoll) updateFastPoll = setInterval(poll, 1000)
+    else if (!want && updateFastPoll) { clearInterval(updateFastPoll); updateFastPoll = 0 }
+  }
+  function renderUpdatePanel(u, eff) {
+    const titleByState = {
+      checking: "Checking for updates…",
+      updating: "Updating Dezzi",
+      updated: "Restarting Dezzi",
+      available: "Update available",
+      blocked: "Update blocked",
+      notApplied: "Update failed",
+      error: "Update failed",
+    }
+    updatePanelTitle.textContent = titleByState[eff] || "Dezzi is up to date"
+
+    const verRaw = u?.version ? String(u.version) : ""
+    const ver = verRaw ? (verRaw.startsWith("v") ? verRaw : "v" + verRaw) : ""
+    const cur = u?.current?.short || (typeof u?.running === "string" && u.running.length >= 7 ? u.running.slice(0, 7) : "")
+    const lat = u?.latest?.short || ""
+    let shaPart = cur
+    if ((eff === "available" || eff === "updating" || eff === "blocked") && cur && lat && cur !== lat) shaPart = cur + " → " + lat
+    else if (eff === "updated" && u?.updatedTo) shaPart = cur && cur !== u.updatedTo ? cur + " → " + u.updatedTo : u.updatedTo
+    const verParts = [ver, shaPart].filter(Boolean)
+    updatePanelVersion.textContent = verParts.join(" · ")
+    updatePanelVersion.hidden = verParts.length === 0
+
+    const kindLabel = u?.kind === "package" ? "Mac download" : u?.kind === "git" ? "Git clone" : ""
+    updatePanelKind.textContent = kindLabel
+    updatePanelKind.hidden = !kindLabel
+
+    updatePanelChecked.textContent = formatCheckedAt(u?.checkedAt)
+    const busy = eff === "checking" || eff === "updating" || eff === "updated"
+    updateCheckNow.disabled = busy
+
+    const working = eff === "updating" || eff === "updated"
+    updatePanelProgress.hidden = !working
+    if (working) {
+      const pct = eff === "updated" ? 100 : Math.max(0, Math.min(100, Number(u?.progress?.percent) || 5))
+      updateProgressBar.setAttribute("aria-valuenow", String(Math.round(pct)))
+      updateProgressFill.style.width = pct + "%"
+      if (eff === "updated") {
+        updateProgressStep.textContent = "Restarting Dezzi…"
+      } else {
+        const rawStep = String(u?.progress?.step || u?.step || "Starting").trim()
+        updateProgressStep.textContent = rawStep.endsWith("…") || rawStep.endsWith("...") ? rawStep : rawStep + "…"
+      }
+    }
+
+    const changes = Array.isArray(u?.changes) ? u.changes : []
+    const showChanges = changes.length > 0 && eff !== "current" && eff !== "idle"
+    updatePanelChangesWrap.hidden = !showChanges
+    if (showChanges) {
+      const sig = JSON.stringify(changes.map((c) => [c?.commit || "", c?.subject || ""]))
+      if (updatePanelChanges.dataset.sig !== sig) {
+        updatePanelChanges.dataset.sig = sig
+        updatePanelChanges.replaceChildren()
+        for (const c of changes) {
+          const li = document.createElement("li")
+          li.className = "up-change"
+          if (c?.commit) {
+            const code = document.createElement("code")
+            code.className = "up-sha"
+            code.textContent = String(c.commit).slice(0, 7)
+            li.append(code)
+          }
+          const span = document.createElement("span")
+          span.className = "up-subject"
+          span.textContent = c?.subject || ""
+          li.append(span)
+          updatePanelChanges.append(li)
+        }
+      }
+      const more = Math.max(0, (Number(u?.behind) || changes.length) - changes.length)
+      updatePanelMore.hidden = more <= 0
+      if (more > 0) updatePanelMore.textContent = "and " + more + (more === 1 ? " more change" : " more changes")
+      const diffHref = safeHttpUrl(u?.compareUrl)
+      updatePanelDiff.hidden = !diffHref
+      if (diffHref) updatePanelDiff.href = diffHref
+      updatePanelChangesFoot.hidden = more <= 0 && !diffHref
+    }
+
+    let alertText = ""
+    if (!busy) {
+      if (eff === "notApplied") {
+        alertText = "Update " + u.notApplied.expected + " did not apply (still on " + u.notApplied.running + "). Click Try again."
+      } else if (eff === "error" && u?.error) {
+        alertText = u.error
+      } else if (updateActionError) {
+        alertText = updateActionError
+      }
+    }
+    updatePanelAlert.textContent = alertText
+    updatePanelAlert.hidden = !alertText
+
+    let noteText = ""
+    if (eff === "blocked" && u?.reason) noteText = u.reason
+    else if (eff === "unsupported" && u?.reason) noteText = u.reason
+    else if (eff === "available") {
+      const open = Number(u?.openEditors) || 0
+      noteText = open > 0
+        ? "Reopens " + open + (open === 1 ? " open editor" : " open editors") + " after restart. Send unsent edits first."
+        : "Restarts Dezzi automatically."
+    }
+    updatePanelNote.textContent = noteText
+    updatePanelNote.hidden = !noteText
+
+    let primary = false, disabled = false, label = "Check for updates", action = "check"
+    if (eff === "updating") { primary = true; disabled = true; label = "Updating…"; action = "" }
+    else if (eff === "updated") { primary = true; disabled = true; label = "Restarting…"; action = "" }
+    else if (eff === "checking") { primary = false; disabled = true; label = "Checking…"; action = "" }
+    else if (eff === "available") { primary = true; disabled = false; label = "Update and restart"; action = "apply" }
+    else if (eff === "notApplied" || (eff === "error" && u?.failed === "update")) { primary = true; disabled = false; label = "Try again"; action = "apply" }
+    updatePanelAction.className = primary ? "update-primary" : "update-secondary"
+    updatePanelAction.disabled = disabled
+    updatePanelAction.textContent = label
+    updatePanelAction.dataset.action = action
+    // Hide the inline "Check now" link whenever the footer button already runs a check,
+    // so the inspector never stacks two duplicate check controls.
+    updateCheckNow.hidden = action === "check" || eff === "checking"
+    updateCheckNow.disabled = busy
+  }
+  function applyUpdate() {
+    const u = currentUpdate()
+    if (updateRestarting && u && u.state !== "updated") { updateRestarting = false; updateApplying = false }
+    if (u?.state === "updated") updateRestarting = true
+    else if (u?.state === "error" && u.failed === "update") { updateApplying = false; updateRestarting = false }
+    else if (u?.state === "current" && !updateRestarting) updateApplying = false
+    if (u?.state === "updating") updateActionError = ""
+
+    const hide = (deskDown && !updateRestarting && !updateApplying) || (!u && !updateChecking && !updateRestarting && !updateApplying) || u?.state === "off"
+    updateBtn.hidden = hide
+    if (hide) {
+      closeUpdatePanel()
+      syncUpdatePolling()
+      return
+    }
+    const eff = effectiveUpdateState(u)
+    let isPill = false, isMuted = false, isDanger = false, isChecking = false
+    let pillText = "", ariaLabel = "Updates — up to date", titleText = "Updates"
+    if (eff === "available") {
+      isPill = true; pillText = "Update available"; ariaLabel = "Update available"; titleText = "Updates — update available"
+    } else if (eff === "updating") {
+      isPill = true; pillText = "Updating…"; ariaLabel = "Updating Dezzi"; titleText = "Updating Dezzi"
+    } else if (eff === "updated") {
+      isPill = true; pillText = "Restarting…"; ariaLabel = "Restarting Dezzi"; titleText = "Restarting Dezzi"
+    } else if (eff === "blocked") {
+      isPill = true; isMuted = true; pillText = "Update blocked"; ariaLabel = "Update blocked"; titleText = "Updates — update blocked"
+    } else if (eff === "notApplied" || (eff === "error" && u?.failed === "update")) {
+      isPill = true; isDanger = true; pillText = "Update failed"; ariaLabel = "Update failed"; titleText = "Updates — update failed"
+    } else if (eff === "checking") {
+      isChecking = true; ariaLabel = "Checking for updates"; titleText = "Checking for updates"
+    } else if (eff === "error") {
+      ariaLabel = "Updates — check failed"; titleText = "Updates"
+    }
+    updateBtn.classList.toggle("is-pill", isPill)
+    updateBtn.classList.toggle("is-quiet", !isPill)
+    updateBtn.classList.toggle("is-muted", isMuted)
+    updateBtn.classList.toggle("is-danger", isDanger)
+    updateBtn.classList.toggle("is-checking", isChecking)
+    updateLabelEl.textContent = pillText
+    updateBtn.setAttribute("aria-label", ariaLabel)
+    updateBtn.title = titleText
+
+    if (!updatePanelEl.hidden) renderUpdatePanel(u, eff)
+    syncUpdatePolling()
+
+    const ju = u?.justUpdated
+    if (ju && ju.to) {
+      let toasted = null
+      try { toasted = localStorage.getItem("dezzi:toasted-update") } catch {}
+      if (toasted !== ju.to) {
+        try { localStorage.setItem("dezzi:toasted-update", ju.to) } catch {}
+        const link = safeHttpUrl(ju.compareUrl)
+        toast(
+          "Updated Dezzi to " + ju.to + ".",
+          link ? 8000 : 4500,
+          link ? { label: "View changes", run: () => window.open(link, "_blank", "noopener") } : null
+        )
+      }
+    }
+  }
+  function openUpdatePanel({ check = false, focus = false } = {}) {
+    closeMenu()
+    hideTip()
+    const u = currentUpdate()
+    if (!u && !updateRestarting && !updateApplying && !check) return
+    updatePanelEl.hidden = false
+    updateBtn.setAttribute("aria-expanded", "true")
+    renderUpdatePanel(u, effectiveUpdateState(u))
+    syncUpdatePolling()
+    if (check) checkForUpdates()
+    if (focus) (updatePanelEl.querySelector("button:not(:disabled)") || updatePanelEl).focus?.()
+  }
+  function closeUpdatePanel({ restoreFocus = false } = {}) {
+    if (updatePanelEl.hidden) return
+    const had = updatePanelEl.contains(document.activeElement)
+    updatePanelEl.hidden = true
+    updateBtn.setAttribute("aria-expanded", "false")
+    syncUpdatePolling()
+    if ((restoreFocus || had) && !updateBtn.hidden) updateBtn.focus()
+  }
+  async function checkForUpdates() {
+    if (updateChecking || updateApplying || updateRestarting) return
+    updateChecking = true
+    updateActionError = ""
+    applyUpdate()
+    try {
+      const res = await fetch("/api/update/check", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      const body = await res.json().catch(() => null)
+      if (!res.ok || !body) {
+        updateActionError = body?.error || "Could not check for updates."
+      } else {
+        health = { ...(health || {}), startScreen: { ...(health?.startScreen || {}), update: body } }
+      }
+    } catch {
+      updateActionError = "Could not check for updates."
+    } finally {
+      updateChecking = false
+      applyUpdate()
+    }
+  }
+  async function applyUpdateNow() {
+    if (updateApplying || updateRestarting) return
+    updateApplying = true
+    updateActionError = ""
+    applyUpdate()
+    try {
+      const res = await fetch("/api/update/apply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      const body = await res.json().catch(() => null)
+      if (!res.ok || !body) {
+        updateApplying = false
+        updateActionError = body?.error || "Could not start the update. Try again."
+        applyUpdate()
+        return
+      }
+      health = { ...(health || {}), startScreen: { ...(health?.startScreen || {}), update: body } }
+      if (body.state === "updated") updateRestarting = true
+      else if (body.state === "error" && body.failed === "update") { updateApplying = false; updateRestarting = false }
+      else if (body.state === "current") { updateApplying = false; updateRestarting = false }
+      applyUpdate()
+      poll()
+    } catch {
+      updateApplying = false
+      updateActionError = "Could not start the update. Try again."
+      applyUpdate()
+    }
+  }
+  updateBtn.onclick = (ev) => {
+    if (updatePanelEl.hidden) openUpdatePanel({ focus: ev.detail === 0 })
+    else closeUpdatePanel({ restoreFocus: true })
+  }
+  updateCheckNow.onclick = () => checkForUpdates()
+  updatePanelAction.onclick = () => {
+    if (updatePanelAction.dataset.action === "apply") applyUpdateNow()
+    else if (updatePanelAction.dataset.action === "check") checkForUpdates()
+  }
+  window.__dezziUpdateInspector = {
+    open: (opts = {}) => openUpdatePanel({ check: Boolean(opts?.check), focus: true }),
+    close: () => closeUpdatePanel(),
   }
 
   // Whether the start screen answered at the last poll: null before the
@@ -4180,12 +4615,19 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       items[(i + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus()
     } else if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); closeMenu() }
   })
-  addEventListener("pointerdown", (ev) => { if (!menuEl.contains(ev.target)) closeMenu() }, true)
-  addEventListener("blur", () => { if (document.activeElement?.tagName !== "IFRAME") closeMenu() })
+  addEventListener("pointerdown", (ev) => {
+    if (!menuEl.contains(ev.target)) closeMenu()
+    if (!updatePanelEl.hidden && !updatePanelEl.contains(ev.target) && !updateBtn.contains(ev.target)) closeUpdatePanel()
+  }, true)
+  addEventListener("blur", () => {
+    if (document.activeElement?.tagName !== "IFRAME") closeMenu()
+    closeUpdatePanel()
+  })
   addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape") return
     if (drag) { ev.preventDefault(); endDrag(ev, true) }
     else if (!menuEl.hidden) { ev.preventDefault(); closeMenu() }
+    else if (!updatePanelEl.hidden) { ev.preventDefault(); closeUpdatePanel({ restoreFocus: true }) }
     else if (tipEl.classList.contains("open")) { ev.preventDefault(); hideTip() }
     else if (!toastEl.hidden) { ev.preventDefault(); dismissToast() }
   })
