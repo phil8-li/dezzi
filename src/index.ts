@@ -32,6 +32,7 @@ import { installAppViewport } from "./shell/app-viewport"
 import { installRulers } from "./shell/rulers"
 import { installVendorChromeSuppression } from "./shell/vendor-chrome"
 import { installToolbar } from "./shell/toolbar"
+import { installFind } from "./shell/find"
 import { installShortcuts } from "./shell/shortcuts"
 import { installWayBack } from "./shell/way-back"
 import { followDeskName } from "./shell/desk"
@@ -272,6 +273,7 @@ async function attach(
     const lanes = [
       installTooltips,
       () => installToolbar(context),
+      () => installFind(context),
       () => installLeftPanel(context),
       () => installInspector(context),
       () => installCanvas(context),

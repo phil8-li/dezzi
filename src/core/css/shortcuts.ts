@@ -53,10 +53,24 @@ const SHEET = nest({
   inset: t.space.sm,
   hairline: 1,
 })
+/**
+ * The floating Find bar: a 16px card whose 24px action buttons sit 8px in
+ * (1px hairline + 7px padding) on concentric 8px corners.
+ */
+const FIND = nest({
+  of: ".de-find",
+  outer: t.radius["3xl"],
+  inset: t.space.sm,
+  hairline: 1,
+})
 /** The rest of the way from the close button's corner to the 24px content line. */
 const CONTENT_REST = t.space["2xl"] - t.space.sm
 /** Close button plus the gap the title keeps from it, measured from the content line. */
 const TITLE_CLEAR = t.space.sm + t.size.toolSize + t.space.sm - t.space["2xl"]
+
+/** Shared highlight styles, reused inside same-origin nested prototype iframes. */
+export const FIND_HIGHLIGHT_CSS = `::highlight(dezzi-find){background-color:rgba(255,213,79,0.38)}
+::highlight(dezzi-find-active){background-color:#ff9632;color:#0c1014}`
 
 export const shortcutsCss = `/* ---------- keyboard shortcuts sheet ---------- */
 /*
@@ -253,4 +267,41 @@ export const shortcutsCss = `/* ---------- keyboard shortcuts sheet ---------- *
   line-height: ${t.type.leadingRow};
   color: ${t.color.textDim};
 }
+
+/* ---------- find in page ---------- */
+${FIND_HIGHLIGHT_CSS}
+.de-find {
+  position: fixed; top: calc(var(--de-top, 0px) + ${t.size.panelInset}px); right: calc(var(--de-right, 0px) + ${t.size.panelInset}px); z-index: 2147483260;
+  display: flex; align-items: center; gap: ${t.space["2xs"]}px;
+  width: 312px; max-width: calc(100vw - var(--de-left, 0px) - var(--de-right, 0px) - ${t.size.panelInset * 2}px);
+  padding: ${FIND.padding} ${FIND.padding} ${FIND.padding} ${t.space.md - FIND.hairline}px;
+  border: ${FIND.hairline}px solid ${t.color.border}; border-radius: ${FIND.outer};
+  background: ${t.color.bgRaised}; color: ${t.color.text}; box-shadow: ${t.shadow.popover};
+  font-family: ${t.font.ui}; font-size: ${t.type.body}; line-height: ${t.type.leadingBody};
+  transition: border-color ${t.duration.hover} ${t.ease}, box-shadow ${t.duration.hover} ${t.ease};
+}
+.de-find:has(.de-find-input:focus) { border-color: ${t.color.accent}; box-shadow: 0 0 0 3px ${t.color.accentHalo}, ${t.shadow.popover}; }
+.de-find-icon { flex: none; display: flex; align-items: center; color: ${t.color.textDim}; pointer-events: none; }
+.de-find-input {
+  flex: 1; min-width: 72px; height: ${t.size.rowHeight}px; padding: 0 ${t.space["2xs"]}px;
+  border: none; background: transparent; color: ${t.color.text}; font: inherit; font-size: ${t.type.body};
+}
+.de-find-input::placeholder { color: ${t.color.textDim}; }
+.de-find-input:focus { outline: none; }
+.de-find-count {
+  flex: none; padding: 0 ${t.space["2xs"]}px; font-size: ${t.type.body};
+  color: ${t.color.textDim}; white-space: nowrap; user-select: none;
+}
+.de-find-count--empty { color: ${t.color.dangerText}; }
+.de-find-sep { flex: none; width: 1px; height: ${t.space.lg}px; margin: 0 ${t.space["3xs"]}px; background: ${t.color.border}; }
+.de-find-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: ${t.size.rowHeight}px; height: ${t.size.rowHeight}px; padding: 0; border: none; border-radius: ${FIND.radius};
+  background: transparent; color: ${t.color.text}; cursor: pointer;
+  transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease};
+}
+@media (hover: hover) and (pointer: fine) { .de-find-btn:hover:not(:disabled) { background: ${t.color.bgRaisedHover}; } }
+.de-find-btn:active:not(:disabled) { ${PRESS} }
+.de-find-btn:focus-visible { ${FOCUS_OUTLINE} }
+.de-find-btn:disabled { color: ${t.color.textDisabled}; cursor: default; }
 `

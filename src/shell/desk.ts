@@ -185,6 +185,14 @@ export function tellDeskCursor(avatar: boolean, win: Window = window): void {
 export const DESK_TAB_KEY_MESSAGE = "dezzi-desk:tab-key"
 
 /**
+ * The `type` of the message the desk posts to the active editor frame for Find
+ * in page (`⌘F`, `⌘G`, `⇧⌘G`, `⌘E`), triggered from the Mac app's Edit menu or
+ * typed while focus is on the tab strip. desktop/mac/shell-page.mjs spells the
+ * same string.
+ */
+export const DESK_FIND_MESSAGE = "dezzi-desk:find"
+
+/**
  * Whether a press is one of the desk's tab keys. The shell matches the same
  * keys (`tabKey` in desktop/mac/shell-page.mjs), with ⌃ as well as ⌘; only ⌘
  * is taken here, because ⌃T transposes two letters in a Mac text field.

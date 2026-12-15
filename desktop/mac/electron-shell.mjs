@@ -459,6 +459,14 @@ export function startShell(electron, options = {}) {
     resumeTimer.unref?.()
   }
 
+  function runDeskFind(win, action) {
+    const target = win ?? BrowserWindow.getFocusedWindow?.()
+    if (!target || target.isDestroyed?.() || offline.has(target)) return
+    Promise.resolve(
+      target.webContents.executeJavaScript?.(`window.__dezziFind?.(${JSON.stringify(action)})`)
+    ).catch(() => {})
+  }
+
   function menu() {
     const template = [
       {
@@ -489,6 +497,11 @@ export function startShell(electron, options = {}) {
           { role: "pasteAndMatchStyle" },
           { role: "delete" },
           { role: "selectAll" },
+          { type: "separator" },
+          { label: "Find…", accelerator: "CmdOrCtrl+F", click: (_item, win) => runDeskFind(win, "open") },
+          { label: "Find Next", accelerator: "CmdOrCtrl+G", click: (_item, win) => runDeskFind(win, "next") },
+          { label: "Find Previous", accelerator: "Shift+CmdOrCtrl+G", click: (_item, win) => runDeskFind(win, "prev") },
+          { label: "Use Selection for Find", accelerator: "CmdOrCtrl+E", click: (_item, win) => runDeskFind(win, "use-selection") },
         ],
       },
       {

@@ -43,7 +43,7 @@ export interface IconData {
  *
  * `auto` is the outline, and lets the stylesheet add the extra stroke when the
  * control reports itself selected in a list of its peers — which is how "on
- * means heavier" stays one rule rather than 90 call sites.
+ * means heavier" stays one rule rather than 91 call sites.
  *
  * `filled` is what a TOGGLE asks for while it is on. A heavier line is a
  * relative signal: legible beside the same glyph in its off state, and
@@ -455,6 +455,18 @@ const ICONS = {
       "path",
       {
         "d": "M16.276 12.451L9.901 18.826A0.637 0.637 0 0 1 8.999 17.924L14.924 12L8.999 6.076A0.637 0.637 0 0 1 9.901 5.174L16.276 11.549A0.637 0.637 0 0 1 16.276 12.451z",
+        "fill": "currentColor",
+      },
+    ],
+    ],
+  },
+  "ChevronUp": {
+    // phosphor/caret-up (×0.85) — inks 14.0x7.7 of 24
+    shapes: [
+    [
+      "path",
+      {
+        "d": "M18.826 15.001A0.637 0.637 0 0 1 17.924 15.001L12 9.076L6.076 15.001A0.637 0.637 0 0 1 5.174 14.099L11.549 7.724A0.637 0.637 0 0 1 12.451 7.724L18.826 14.099A0.637 0.637 0 0 1 18.826 15.001z",
         "fill": "currentColor",
       },
     ],

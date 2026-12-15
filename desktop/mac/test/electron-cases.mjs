@@ -963,6 +963,25 @@ await check("the menu has New Window and Close Window, and no item takes ⌘W, �
   assert.equal(reloadWin.accelerator, "Shift+CmdOrCtrl+R")
   reloadTab.click(reloadTab, fake.windows[0])
   assert.ok(fake.log.some(([kind, code]) => kind === "exec" && code.includes('getElementById("reload")')), "⌘R did not click #reload on the active window")
+  const edit = fake.menu.find((top) => top.label === "Edit").submenu
+  const findOpen = edit.find((item) => item.label === "Find…")
+  const findNext = edit.find((item) => item.label === "Find Next")
+  const findPrev = edit.find((item) => item.label === "Find Previous")
+  const findUse = edit.find((item) => item.label === "Use Selection for Find")
+  assert.equal(findOpen?.accelerator, "CmdOrCtrl+F")
+  assert.equal(findNext?.accelerator, "CmdOrCtrl+G")
+  assert.equal(findPrev?.accelerator, "Shift+CmdOrCtrl+G")
+  assert.equal(findUse?.accelerator, "CmdOrCtrl+E")
+  findOpen.click(findOpen, fake.windows[0])
+  findNext.click(findNext, fake.windows[0])
+  findPrev.click(findPrev, fake.windows[0])
+  findUse.click(findUse, fake.windows[0])
+  for (const action of ["open", "next", "prev", "use-selection"]) {
+    assert.ok(
+      fake.log.some(([kind, code]) => kind === "exec" && code === `window.__dezziFind?.("${action}")`),
+      `Edit menu Find (${action}) did not invoke window.__dezziFind`
+    )
+  }
   const file = fake.menu.find((top) => top.label === "File").submenu
   const newWindow = file.find((item) => item.label === "New Window")
   assert.equal(newWindow.accelerator, "CmdOrCtrl+N")

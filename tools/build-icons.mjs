@@ -114,6 +114,7 @@ const MAP = {
   // The dense close on Design system cards: Phosphor's cross pulled in so the
   // 12px rung still draws a small mark inside an 18px `.de-mini`.
   XSmall: { from: "x", scale: 0.85 },
+  ChevronUp: { from: "caret-up", scale: 0.85 },
   ChevronDown: { from: "caret-down", scale: 0.85 },
   ChevronRight: { from: "caret-right", scale: 0.85 },
   ChevronsUpDown: "caret-up-down",

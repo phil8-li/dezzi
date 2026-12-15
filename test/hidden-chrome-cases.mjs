@@ -129,6 +129,7 @@ const bundled = await build({
       export { mountShell } from "./src/shell/shell"
       export { createContext } from "./src/core/context"
       export { installToolbar } from "./src/shell/toolbar"
+      export { installFind } from "./src/shell/find"
       export { installLeftPanel } from "./src/panels/left"
       export { installInspector } from "./src/panels/inspector/index"
       export { installShortcuts } from "./src/shell/shortcuts"
@@ -168,6 +169,7 @@ editor.setState({ layersOpen: true, inspectorOpen: true, chromeHidden: false, in
 const shell = editor.mountShell()
 const context = editor.createContext(bridge, shell.slots)
 editor.installToolbar(context)
+editor.installFind(context)
 editor.installLeftPanel(context)
 editor.installInspector(context)
 // One guide on the page, so the rulers' corner is a Tab stop to sweep.
@@ -417,6 +419,21 @@ await check("hidden, the rulers go and give their room back; shown, they return"
   assert.ok(gone, "the rulers stayed over a hidden editor")
   assert.equal(room, "0px", "a hidden editor kept the rulers' room")
   assert.ok(!undrawn(rulers), "the rulers did not come back with the editor")
+})
+
+await check("hidden, an open Find bar closes and leaves no drawn or focusable node", () => {
+  editor.setState({ chromeHidden: false })
+  const mac = /Mac|iPhone|iPad|iPod/.test(window.navigator.platform || window.navigator.userAgent)
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "f", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }))
+  assert.ok(window.document.querySelector(".de-find"), "Find shortcut did not open the Find bar")
+  editor.setState({ chromeHidden: true })
+  const left = window.document.querySelector(".de-find")
+  const stops = tabStops().filter((node) => node.closest(".de-find"))
+  const hits = pointerTargets().filter((node) => node.closest(".de-find"))
+  editor.setState({ chromeHidden: false })
+  assert.equal(left, null, "the Find bar stayed mounted after hiding the editor")
+  assert.deepEqual(stops, [], "the Find bar kept a Tab stop while hidden")
+  assert.deepEqual(hits, [], "the Find bar kept a pointer target while hidden")
 })
 
 /*
