@@ -27,8 +27,12 @@
 
 ## Install
 
-The package is not on npm. Install it from source as a development
-dependency; its prepare script builds the browser bundle on install.
+The package is not on npm. On macOS, the fastest path is the downloadable Mac app
+([`Dezzi-for-Mac.dmg`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.dmg)
+or [`Dezzi-for-Mac.zip`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.zip)
+on [GitHub Releases](https://github.com/phil8-li/dezzi/releases), also linked from the
+[Dezzi landing page](https://phil8-li.github.io/dezzi-landing-page/)). You can also install
+from a git clone on any OS; its prepare script builds the browser bundle on install.
 
 1. Clone it beside your app, install the checkout's own dependencies (npm
    does not install them for a folder dependency, and its prepare script
@@ -79,12 +83,23 @@ dependency; its prepare script builds the browser bundle on install.
 ## Updating
 
 Dezzi checks GitHub for new commits on `main` a few seconds after the
-start screen opens, then every six hours. When it finds some, the start screen
-shows **Update available** with what changed, and the Mac app shows the same
-in its title bar. **Update and restart** brings this copy up to date, rebuilds
-it, and restarts it. Editors that were open start again on the same ports, so
-a tab that showed one only needs a reload. Notes are kept. Unsent edits come
-back on that reload only where the page still gives what they were made
+start screen opens, then every hour, and again when your Mac wakes from sleep
+(with an automatic retry after two minutes if a background check fails).
+
+- **In the Mac app:** Click the update icon or **Update available** pill in the
+  title bar — or choose **Dezzi › Check for Updates…** from the menu bar — to
+  open the **Auto-Update Inspector** right over your current tab. It shows your
+  installed version and commit, when Dezzi last checked, the incoming commit list
+  with a GitHub diff link, a **Check now** action, and one-click **Update and
+  restart** with a live progress bar.
+- **In the browser start screen:** Home shows **Update available** with what
+  changed, a progress bar while updating, and **Update and restart**.
+
+**Update and restart** downloads the update, rebuilds and verifies it safely,
+restarts Dezzi, and reopens open editors on their remembered ports. After
+restart, the Mac app confirms the landed commit with a toast (or alerts you with
+**Try again** if the previous version came back). Notes are kept. Unsent edits
+come back on reload only where the page still matches what they were made
 against, so send them first.
 
 From a terminal:
@@ -99,12 +114,12 @@ What gets updated depends on how Dezzi was installed:
 | Install | Update |
 | --- | --- |
 | A git clone (the README, the landing page, `npm i -D ../dezzi`) | Fast-forwards `main`, then runs `npm ci` if the lockfile changed, else the build. A failed build puts the clone back on the commit it was on. |
-| The Mac download (`Dezzi-for-Mac.zip`) | Downloads that commit's archive from GitHub, installs and checks it beside the app, then swaps the folders. The running copy is untouched until the swap. |
+| The Mac download (`Dezzi-for-Mac.dmg` / `Dezzi-for-Mac.zip`) | Downloads that commit's archive from GitHub, stages it beside the app, reuses `node_modules` via copy-on-write when `package-lock.json` is unchanged (or runs `npm ci`), builds and verifies it, then atomically swaps the folders. The running copy is untouched until the swap. |
 | A packed `.tgz` | Not updated. Install the new version the way you installed this one. |
 
 A clone with uncommitted changes, on another branch, or with commits that
-`main` does not have is never touched: the start screen says why, and you
-update it with git. Set `DEZZI_NO_UPDATE_CHECK=1` to turn the check off.
+`main` does not have is never touched: the inspector and start screen say why,
+and you update it with git. Set `DEZZI_NO_UPDATE_CHECK=1` to turn the check off.
 
 ## Start
 
@@ -508,11 +523,18 @@ not three.
 
 `desktop/mac` installs Dezzi as a Mac app, which is a nicer front door
 than a terminal for the way this is actually used: opened in the morning, left
-running, switched between apps all day.
+running, switched between apps all day, and updated in one click from its title
+bar.
 
-Install it from a checkout. A git clone carries no quarantine flag, so macOS
-shows no security prompt. The app runs from the checkout, so keep it where it
-is:
+Download [`Dezzi-for-Mac.dmg`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.dmg)
+(or [`Dezzi-for-Mac.zip`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.zip))
+from [GitHub Releases](https://github.com/phil8-li/dezzi/releases) and run
+`Install Dezzi.command` (it installs the standalone Electron app in
+`/Applications/Dezzi.app` first and falls back to the Chrome window if a managed
+Mac blocks Electron).
+
+Or install directly from a git checkout (no macOS quarantine flag, no security
+prompt). The app runs from the checkout, so keep it where it is:
 
 ```sh
 git clone https://github.com/phil8-li/dezzi.git
