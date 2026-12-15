@@ -369,12 +369,11 @@ tools/icons/                frozen legacy glyph artwork
 desktop/mac/install.mjs     installs, reports (--status) and uninstalls the Mac app
 desktop/mac/agent.mjs       every launchctl write; saves resume.json before a restart
 desktop/mac/launch-agent.mjs  the LaunchAgent plist, as a pure function
-desktop/mac/desk-server.mjs the desk: the loopback server the Chrome app window loads
+desktop/mac/desk-server.mjs the desk: the loopback server the Electron app loads
 desktop/mac/shell-page.mjs  the desk shell: tab strip and one iframe per tab
-desktop/mac/chrome-pipe.mjs the app's Chrome: where it is and how it is opened
-desktop/mac/electron-app.mjs   the Electron window (--electron): download, checksum, start check, the app bundle
-desktop/mac/electron-shell.mjs the Electron window's main process: windows on the desk page
-desktop/mac/package.mjs     builds Dezzi-for-Mac.zip
+desktop/mac/electron-app.mjs   the Electron app bundle: download, checksum, start check, Info.plist rebrand
+desktop/mac/electron-shell.mjs the Electron app's main process: windows on the desk page
+desktop/mac/package.mjs     builds Dezzi-for-Mac.dmg, Dezzi-for-Mac.zip, and latest-mac.json
 desktop/mac/make-icons.mjs  renders the app icons from icons/app-icon.svg
 test/run.mjs                the runner npm test calls
 test/host.mjs               where this package is, and where a host app is

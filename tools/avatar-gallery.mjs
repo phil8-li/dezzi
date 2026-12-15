@@ -708,8 +708,8 @@ ${figure(`<span class="av">${live({ form: "point", size: 160, id: "mark-bare", l
   const r10rows = [
     { labelHtml: code("src/core/avatar.ts"), text: "Draws every form, level, emotion, cursor frame and glyph. Every file below comes from it." },
     { labelHtml: code("tools/build-avatar.mjs"), text: "Writes the app icon and the tab icon from the module. Run it with --check to find a stale file." },
-    { labelHtml: code("desktop/mac/icons/app-icon.svg"), text: "The Dock and PWA icon, in Indigo. tools/build-avatar.mjs writes it." },
-    { labelHtml: code("desktop/mac/icons/*.png"), text: "icon-192.png, icon-512.png and icon-maskable-512.png. desktop/mac/make-icons.mjs renders them from app-icon.svg in a browser." },
+    { labelHtml: code("desktop/mac/icons/app-icon.svg"), text: "The Mac app Dock icon, in Indigo. tools/build-avatar.mjs writes it." },
+    { labelHtml: code("desktop/mac/icons/*.png"), text: "icon-192.png and icon-512.png. desktop/mac/make-icons.mjs renders them from app-icon.svg in a browser." },
     { labelHtml: code("runtime/favicon.svg"), text: "The tab icon: the bare avatar, drawn for 16px. tools/build-avatar.mjs writes it, and make-icons.mjs copies it to desktop/mac/icons/mark.svg." },
     { labelHtml: code("plugin/assets/icon.png"), text: "The plugin logo: a copy of icon-192.png. test/avatar-cases.mjs checks that the two files are equal." },
     { labelHtml: code("tools/avatar-gallery.mjs"), text: "Writes this page and the avatar design system page to .demos/avatar/." },

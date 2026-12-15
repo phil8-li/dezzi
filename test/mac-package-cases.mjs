@@ -135,19 +135,15 @@ await check("latest-mac.json matches schema and actual file sizes and SHA-256 ha
   }
 })
 
-await check("Install Dezzi.command passes bash -n and implements Electron-first with Chrome fallback", () => {
+await check("Install Dezzi.command passes bash -n and installs the Electron Mac app with no Chrome fallback", () => {
   const installCmd = path.join(extractDir, "Dezzi", "Install Dezzi.command")
   const syntax = run("bash", ["-n", installCmd])
   assert.equal(syntax.status, 0, `bash -n failed:\n${syntax.stderr}`)
 
   const body = fs.readFileSync(installCmd, "utf8")
-  assert.match(body, /run_install_mjs --electron "\$@"/, "default mode should try --electron first")
-  assert.match(body, /Falling back to the Chrome app window/, "should print a fallback note when falling back to Chrome")
-  assert.match(body, /run_install_mjs --chrome "\$@"/, "fallback should invoke desktop/mac/install.mjs with --chrome")
-  assert.match(body, /--chrome\) FORCED_CHROME=1/, "should support --chrome")
-  assert.match(body, /--electron\) FORCED_ELECTRON=1/, "should support --electron")
+  assert.match(body, /run_install_mjs "\$@"/, "should invoke desktop/mac/install.mjs directly")
   assert.match(body, /--dry-run\) DRY=1/, "should support --dry-run")
-  assert.match(body, /Chrome is required when --chrome is passed/, "Chrome should only be required when --chrome is explicitly passed")
+  assert.doesNotMatch(body, /--chrome|Chrome app window|CHROME_APP/, "should contain no retired Chrome app fallback")
 })
 
 await check("default package.mjs --out <dir> stays backwards-compatible (zip only)", () => {

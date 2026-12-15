@@ -1,8 +1,8 @@
 /**
- * The Electron window's main process: windows on the desk page, nothing more.
- * The desk (desk-server.mjs, run by the LaunchAgent) does all the work, as it
- * does for the Chrome window; the page draws its tab strip in the title bar
- * from the Window Controls Overlay, which `titleBarOverlay` turns on.
+ * The Mac app's Electron main process: windows on the desk page, nothing more.
+ * The desk (desk-server.mjs, run by the LaunchAgent) does all the work, and
+ * the page draws its tab strip in the title bar from the Window Controls
+ * Overlay, which `titleBarOverlay` turns on.
  *
  * It never imports "electron": the API object is a parameter, so the suite
  * drives it with a fake (desktop/mac/test/electron-cases.mjs). Everything

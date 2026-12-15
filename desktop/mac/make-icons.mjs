@@ -1,12 +1,7 @@
 /**
- * Renders the PWA icons from icons/app-icon.svg in a private headless Chromium,
- * and copies the tab icon, runtime/favicon.svg, to icons/mark.svg for the desk.
- *
- * Chrome's installability check wants PNG icons at 192 and 512, and the
- * maskable one is what macOS shows in the Dock. app-icon.svg is already drawn
- * that way — a full-bleed square with the artwork clear of the corners —
- * because the OS crops it to its own squircle. The two "any" icons get the
- * corner rounding here instead, for the places that show an icon as it is.
+ * Renders the Mac app's PNG icons from icons/app-icon.svg in a private headless
+ * Chromium, and copies the tab icon, runtime/favicon.svg, to icons/mark.svg for
+ * the desk.
  *
  * Usage: node desktop/mac/make-icons.mjs
  */
@@ -57,7 +52,6 @@ try {
   }
   await render("icon-192.png", 192, false)
   await render("icon-512.png", 512, false)
-  await render("icon-maskable-512.png", 512, true)
 } finally {
   await browser.close()
 }

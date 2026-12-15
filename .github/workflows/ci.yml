@@ -84,7 +84,7 @@ jobs:
 
       - run: npm ci
 
-      - run: node desktop/mac/install.mjs --electron
+      - run: node desktop/mac/install.mjs
 
       - run: node desktop/mac/install.mjs --status
 

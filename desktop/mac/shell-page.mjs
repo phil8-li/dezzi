@@ -22,13 +22,7 @@ import { fileURLToPath } from "node:url"
 
 /**
  * Every glyph in the strip is a 20px title-bar icon in symbols/ (see the
- * README there).
- *
- * The ⋮ menu at the right end of the title bar is Chrome's, and stays: the page
- * only gets the rectangle beside it and cannot restyle it (APP_FEATURES in
- * chrome-pipe.mjs clears Chrome's other buttons). Chrome draws it from this set
- * at 20px, in white. The strip draws its own glyphs the same way, so the row
- * reads as one set: 20px in a button and 16px inside a tab, the size of a
+ * README there): 20px in a strip button and 16px inside a tab, the size of a
  * favicon.
  */
 const SYMBOLS = path.join(path.dirname(fileURLToPath(import.meta.url)), "symbols")
@@ -485,7 +479,6 @@ export function shellPage({ repoRoot, version = null, accent: stored = null, the
 <meta name="color-scheme" content="light dark">
 ${themeColorMeta}
 <title>Dezzi</title>
-<link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/mark.svg" type="image/svg+xml">
 <style>
 ${DESK_THEME_REGISTRATIONS}
@@ -4084,16 +4077,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       catch { toast(r.path, 8000) }
     } catch (e) { toast("Could not open the folder picker: " + e.message) }
   }
-  // The tabs are in the title bar whenever Chrome draws the overlay. The app's
-  // Chrome runs with it on and no toggle to turn it off (APP_FEATURES in
-  // chrome-pipe.mjs); a normal browser tab never has it.
+  // The tabs sit in the title bar whenever the Electron Window Controls Overlay
+  // is active; a normal browser tab never has it.
   if ("windowControlsOverlay" in navigator) {
     const wco = () => document.body.classList.toggle("wco", navigator.windowControlsOverlay.visible)
     navigator.windowControlsOverlay.addEventListener("geometrychange", wco); wco()
   }
-  // Dims the buttons with Chrome's while the window is in the background. Focus
-  // inside an editor frame never blurs this window again, so this also polls.
-  // The window used last is the one a page from "Open in Mac app" opens in.
+  // Dims the buttons while the window is in the background. Focus inside an
+  // editor frame never blurs this window again, so this also polls. The window
+  // used last is the one a page from "Open in Mac app" opens in.
   const syncActive = () => {
     const has = document.hasFocus()
     document.body.classList.toggle("inactive", !has)
@@ -4104,7 +4096,6 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   addEventListener("blur", () => setTimeout(syncActive))
   setInterval(syncActive, 250)
   syncActive()
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {})
 
   // ---- Windows talking to each other ----
 
