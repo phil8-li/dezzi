@@ -54,7 +54,7 @@ Keep Dezzi in `/Applications` and your Dock with tabs for every app and built-in
 
 1. Open `Dezzi-for-Mac.dmg` (or unzip `Dezzi-for-Mac.zip`).
 2. Run `Install Dezzi.command` — to skip macOS's unsigned-file prompt, open Terminal, type `bash `, drag `Install Dezzi.command` into the window, and press Return.
-3. Dezzi installs `/Applications/Dezzi.app` (standalone Electron window, with automatic fallback to Chrome if a managed Mac blocks Electron) and opens ready to use.
+3. Dezzi installs `/Applications/Dezzi.app` (Electron Mac app) and opens ready to use.
 
 ### 2. Run from a git clone (macOS, Linux, Windows)
 
@@ -71,8 +71,7 @@ A start screen opens in your browser. Pick any running app (or point Dezzi at a 
 To install the Mac Dock app from the same checkout:
 
 ```sh
-node desktop/mac/install.mjs --electron   # standalone /Applications/Dezzi.app
-# or: node desktop/mac/install.mjs        # Chrome app window
+node desktop/mac/install.mjs
 ```
 
 ---
@@ -87,7 +86,7 @@ Set up Dezzi for me. It is a visual editor that runs beside my app's dev server.
 1. If I already have a Dezzi checkout, use it in place of ~/dezzi. If ~/dezzi does not exist: git clone https://github.com/phil8-li/dezzi.git ~/dezzi, then run npm install in it. It needs Node 20.9 or later.
 2. Add Dezzi to your own MCP settings: a remote (HTTP) server named dezzi at http://127.0.0.1:5747/mcp. Never add it as a local (stdio) command. If you cannot change your own settings, tell me the exact step.
 3. Add this line to my own instructions file for this project (for example CLAUDE.local.md), or ask me which file to use: "For Dezzi work, follow ~/dezzi/plugin/skills/dezzi/SKILL.md."
-4. On a Mac with Google Chrome, run node ~/dezzi/desktop/mac/install.mjs. It installs a LaunchAgent that starts Dezzi at login and keeps it running, and a Dezzi app for the Dock. If Dezzi is already in my Dock, skip this step. It takes up to two minutes and opens the Dezzi window. If it fails, show me its last lines. Anywhere else, tell me to run npx dezzi in ~/dezzi.
+4. On a Mac, run node ~/dezzi/desktop/mac/install.mjs. It installs a LaunchAgent that starts Dezzi at login and keeps it running, and the Dezzi Electron app for /Applications and the Dock. If Dezzi is already in my Dock, skip this step. It takes up to two minutes and opens the Dezzi window. If it fails, show me its last lines. Anywhere else, tell me to run npx dezzi in ~/dezzi.
 5. Do not wait for Dezzi's tools (wait_for_change, open_dezzi and the rest). They answer only while an app is open in Dezzi, and some agents need a restart to see them. Tell me: "Dezzi is set up. Pick this app on its start screen, change anything, and press Send to agent."
 ```
 
@@ -148,7 +147,7 @@ Dezzi works with your agent in three ways:
 | --- | --- |
 | [Landing page](https://phil8-li.github.io/dezzi-landing-page/) | Interactive product tour and Mac app download ([source](https://github.com/phil8-li/dezzi-landing-page)) |
 | [Using Dezzi](docs/using.md) | Install, auto-updates, start screen, shortcuts, panels, canvas view, CLI flags |
-| [Mac app](desktop/mac/README.md) | Downloadable `.dmg`/`.zip`, Electron & Chrome windows, tabs, LaunchAgent, updates |
+| [Mac app](desktop/mac/README.md) | Downloadable `.dmg`/`.zip`, Electron Mac app, tabs, LaunchAgent, auto-updates |
 | [Agent handoff (MCP)](docs/agent-handoff.md) | MCP tools, wait/apply/resolve loop, local agent runs, MCP App panel |
 | [Agent plugin](docs/agent-plugin.md) | One installable package (MCP entry + skill) for Claude Code, Codex, Cursor, and more |
 | [Configuration](docs/configuration.md) | Tailwind, design-system manifests and adapters, icons, companions |

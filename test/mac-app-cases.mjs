@@ -34,7 +34,7 @@ import vm from "node:vm"
 import { JSDOM } from "jsdom"
 
 import { browserPrelude, resolveConfig } from "../config.mjs"
-import { chromeProfileDir } from "../desktop/mac/chrome-pipe.mjs"
+import { deskSupportDir } from "../desktop/mac/electron-app.mjs"
 import { deskNamesPath, deskPlistPath, deskUrlFromHost, readDeskNames } from "../runtime/mac-desk.mjs"
 import { PACKAGE_DIR } from "./host.mjs"
 
@@ -433,14 +433,14 @@ await check("the launcher names the desk on localhost, the editors' own site", (
   }
 })
 
-// The start screen reads the tab names the desk writes. The desk keeps them
-// beside its Chrome profile (desk-server.mjs: stateDir = dirname(chromeProfileDir())),
+// The start screen reads the tab names the desk writes. The desk keeps them in
+// its Application Support folder (desk-server.mjs: stateDir = deskSupportDir()),
 // so the two paths must not drift apart.
 await check("the start screen reads tab names from the file the desk writes them to", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mac-app-home-"))
   try {
     const file = deskNamesPath(home)
-    assert.equal(file, path.join(path.dirname(chromeProfileDir(home)), "desk-names.json"))
+    assert.equal(file, path.join(deskSupportDir(home), "desk-names.json"))
     assert.deepEqual(readDeskNames(file), {}, "no file reads as no names")
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, "{ not json")

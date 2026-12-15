@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * The Dezzi desk: a loopback HTTP server that the installed app window
- * loads (the Chrome app, or the Electron window: electron-app.mjs), and the supervisor that keeps the start screen alive for it.
+ * The Dezzi desk: a loopback HTTP server that the installed Electron Mac app
+ * (electron-app.mjs) loads, and the supervisor that keeps the start screen alive for it.
  *
  * Run by the `dev.dezzi.desk` LaunchAgent (see install.mjs). It adds no
  * editor logic of its own: the start screen (cli.mjs --start) still chooses
@@ -15,7 +15,7 @@
  *   DEZZI_DESK_PORT        port to bind (default 3454)
  */
 
-import { spawn, execFile, execFileSync } from "node:child_process"
+import { spawn, execFile } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
@@ -34,20 +34,9 @@ import { isLoopbackHost } from "../../runtime/chooser-url.mjs"
 import { isLocalRequest } from "../../runtime/loopback.mjs"
 import { writeFileAtomic } from "../../runtime/state-dir.mjs"
 import { currentCommit } from "../../runtime/updater.mjs"
-import {
-  APP_FEATURES,
-  CHROME_BINARY,
-  appShim,
-  appWindowArgs,
-  chromeProfileDir,
-  profileChromeCommand,
-  quitProfileChrome,
-  shimInstalled,
-  shimOpenArgs,
-} from "./chrome-pipe.mjs"
 import { appKey, callJson, startEditor } from "./editor-start.mjs"
-import { electronActivateCommand, electronInstalled, electronWindowCommand, isTempHome } from "./electron-app.mjs"
-import { MAX_SAVED_TAB_ICON_DATA, TAB_FIELDS, cleanTabIcon, offlinePage, shellPage } from "./shell-page.mjs"
+import { deskSupportDir, electronActivateCommand, electronInstalled, electronWindowCommand, isTempHome } from "./electron-app.mjs"
+import { MAX_SAVED_TAB_ICON_DATA, TAB_FIELDS, cleanTabIcon, shellPage } from "./shell-page.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -59,43 +48,8 @@ const DESK_HOST = "localhost"
 const ICONS = new Map([
   ["/icons/icon-192.png", ["icon-192.png", "image/png"]],
   ["/icons/icon-512.png", ["icon-512.png", "image/png"]],
-  ["/icons/icon-maskable-512.png", ["icon-maskable-512.png", "image/png"]],
   ["/icons/mark.svg", ["mark.svg", "image/svg+xml"]],
 ])
-
-export function manifest() {
-  return {
-    id: "/",
-    name: "Dezzi",
-    short_name: "Dezzi",
-    description: "Visual editing for the apps running on this Mac",
-    start_url: "/",
-    scope: "/",
-    display: "standalone",
-    display_override: ["window-controls-overlay"],
-    theme_color: "#1a1a1a",
-    background_color: "#1a1a1a",
-    icons: [
-      { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-      { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
-    ],
-  }
-}
-
-const SERVICE_WORKER = `// Dezzi desk: network first; an offline page when the desk is not running.
-const CACHE = "dezzi-desk-v1"
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.add("/offline.html")).then(() => self.skipWaiting()))
-})
-self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()))
-})
-self.addEventListener("fetch", (event) => {
-  if (event.request.mode !== "navigate") return
-  event.respondWith(fetch(event.request).catch(() => caches.match("/offline.html")))
-})
-`
 
 const MAX_HEAD_BYTES = 64 * 1024
 const ICON_PROBE_TIMEOUT_MS = 1500
@@ -632,78 +586,24 @@ function openableUrl(value, deskPort) {
   return { url: url.href }
 }
 
-const defaultLaunchState = { lastLaunch: 0 }
-
 /**
- * Blocks real OS app/Chrome launches in tests (`DEZZI_NO_BROWSER=1`) and
- * isolated temp-HOME runs, so a test that exercises `/api/open` or
- * `/api/windows/open` without stubbing launch hooks never leaves orphaned
- * Chrome instances in the Dock.
+ * Blocks real OS app launches in tests (`DEZZI_NO_BROWSER=1`) and isolated
+ * temp-HOME runs, so a test that exercises `/api/open` or `/api/windows/open`
+ * without stubbing launch hooks never leaves orphaned app windows in the Dock.
  */
 function realLaunchBlocked(home = os.homedir(), env = process.env) {
   return env.DEZZI_NO_BROWSER === "1" || isTempHome(home)
 }
 
-export function activateApp(deskUrl, { listening = 0, home = os.homedir(), exec = execFile, launch = spawn, env = process.env, launchState = defaultLaunchState } = {}) {
+export function activateApp(_deskUrl, { home = os.homedir(), exec = execFile, env = process.env } = {}) {
   const done = (error) => {
     if (error) console.warn(`${new Date().toISOString()} [desk] could not bring the app forward: ${error.message}`)
   }
-  if (electronInstalled(home)) {
-    if (exec === execFile && realLaunchBlocked(home, env)) return false
-    const [cmd, argv] = electronActivateCommand(home)
-    exec(cmd, argv, done)
-    return true
-  }
-  if (shimInstalled()) {
-    if (exec === execFile && realLaunchBlocked(home, env)) return false
-    exec("/usr/bin/open", shimOpenArgs(), done)
-    return true
-  }
-  if (listening > 0 || Date.now() - launchState.lastLaunch < 15_000) return false
-  if (launch === spawn && realLaunchBlocked(home, env)) return false
-  launchState.lastLaunch = Date.now()
-  // The same command line as install.mjs --app-window.
-  const child = launch(CHROME_BINARY, appWindowArgs([`--app=${deskUrl}/`]), { detached: true, stdio: "ignore" })
-  child.on?.("error", (error) => {
-    launchState.lastLaunch = 0
-    done(error)
-  })
-  child.unref?.()
+  if (!electronInstalled(home)) return false
+  if (exec === execFile && realLaunchBlocked(home, env)) return false
+  const [cmd, argv] = electronActivateCommand(home)
+  exec(cmd, argv, done)
   return true
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const shimRunning = () => {
-  try {
-    execFileSync("/usr/bin/pgrep", ["-f", path.join(appShim(), "Contents", "MacOS", "app_mode_loader")])
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Quits the app's Chrome and opens the app again with APP_FEATURES.
- *
- * Chrome quits cleanly on SIGTERM and the window's tabs are in localStorage, so
- * the window comes back as it was. The shim goes away with its Chrome; `open`
- * waits for that, because a shim still running would only be raised, and its
- * arguments dropped.
- */
-async function relaunchApp() {
-  if (realLaunchBlocked()) return false
-  if (!(await quitProfileChrome(chromeProfileDir()))) return false
-  for (let waited = 0; waited < 5000 && shimRunning(); waited += 250) await sleep(250)
-  return new Promise((resolve) => {
-    execFile("/usr/bin/open", shimOpenArgs(), (error) => {
-      if (error) {
-        console.warn(`${new Date().toISOString()} [desk] could not reopen the app: ${error.message}`)
-        resolve(false)
-        return
-      }
-      resolve(true)
-    })
-  })
 }
 
 /**
@@ -970,39 +870,15 @@ function createNameStore(file) {
 }
 
 /**
- * Opens one more app window on `url` (a desk page for one saved window).
- *
- * A page can open a window itself only during a click or a press, and Chrome
- * reopens only the app's first window when the app starts, so the desk opens
- * the rest. A second Chrome run on the app's profile hands its command line to
- * the Chrome already running there, which opens the app on that URL in a new
- * window. Without the app shim (the `--app-window` fallback) it opens an app
- * window on the URL instead. The Electron window works the same way: a second
- * run of its binary hands `--window=<url>` to the one running.
+ * Opens one more Electron app window on `url` (a desk page for one saved
+ * window). A second run of the app binary hands `--window=<url>` to the
+ * running instance via Electron's single-instance lock.
  */
 export function openAppWindow(url, { home = os.homedir(), launch = spawn, env = process.env } = {}) {
-  if (electronInstalled(home)) {
-    if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
-    const [cmd, argv] = electronWindowCommand(url, home)
-    const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
-    child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
-    child.unref?.()
-    return { ok: true }
-  }
+  if (!electronInstalled(home)) return { ok: false, error: "Dezzi.app is not installed" }
   if (launch === spawn && realLaunchBlocked(home, env)) return { ok: false, error: "Window launch is disabled in test environments" }
-  if (!CHROME_BINARY || !fs.existsSync(CHROME_BINARY)) return { ok: false, error: "Chrome is not installed" }
-  let args
-  if (shimInstalled()) {
-    let appId = ""
-    try {
-      appId = execFileSync("/usr/bin/plutil", ["-extract", "CrAppModeShortcutID", "raw", path.join(appShim(), "Contents", "Info.plist")], { encoding: "utf8" }).trim()
-    } catch {}
-    if (!/^[a-p]{32}$/.test(appId)) return { ok: false, error: "The app shim names no app" }
-    args = [`--app-id=${appId}`, `--app-launch-url-for-shortcuts-menu-item=${url}`]
-  } else {
-    args = [`--app=${url}`]
-  }
-  const child = launch(CHROME_BINARY, appWindowArgs(args), { detached: true, stdio: "ignore" })
+  const [cmd, argv] = electronWindowCommand(url, home)
+  const child = launch(cmd, argv, { detached: true, stdio: "ignore" })
   child.on?.("error", (error) => console.warn(`${new Date().toISOString()} [desk] could not open a window: ${error.message}`))
   child.unref?.()
   return { ok: true }
@@ -1014,16 +890,10 @@ export async function createDeskServer({
   supervise = true,
   startScreenPort = PREFERRED_START_SCREEN_PORT,
   logDir = path.join(os.homedir(), "Library", "Logs", "Dezzi"),
-  // The app's folder, which also holds its Chrome profile (chrome-pipe.mjs).
-  stateDir = path.dirname(chromeProfileDir()),
+  stateDir = deskSupportDir(),
   log = (line) => console.log(`${new Date().toISOString()} ${line}`),
   pickFolder: customPicker = null,
   activate = null,
-  // The app's Chrome command line, or null with no app running; and how to
-  // restart it. Both are replaced in tests. An Electron window is never
-  // restarted: no Chrome owns the app's profile, so the command is null.
-  appChromeCommand = () => (shimInstalled() ? profileChromeCommand(chromeProfileDir()) : null),
-  relaunch = relaunchApp,
   openWindow = openAppWindow,
   // How long one ask to start a tab's editor waits for it, and for each
   // answer from the start screen (editor-start.mjs); shortened in tests.
@@ -1043,8 +913,7 @@ export async function createDeskServer({
   const nameStore = createNameStore(path.join(stateDir, "desk-names.json"))
   const folderPicker = createFolderPicker()
   const picker = customPicker ?? (() => folderPicker.pick())
-  const launchState = { lastLaunch: 0 }
-  const activateInstance = activate ?? ((deskUrl, opts) => activateApp(deskUrl, { ...opts, launchState }))
+  const activateInstance = activate ?? ((deskUrl, opts) => activateApp(deskUrl, opts))
   const appLists = new Map()
   const startedAt = Date.now()
   // The commit the desk runs. An update restarts the desk, and the window
@@ -1063,39 +932,6 @@ export async function createDeskServer({
     } catch {
       return false
     }
-  }
-
-  let relaunchPhase = { kind: "idle" }
-  function keepAppFeatures() {
-    if (relaunchPhase.kind === "relaunching") return
-    const command = appChromeCommand()
-    if (!command) return
-    if (command.includes(APP_FEATURES)) {
-      relaunchPhase = { kind: "idle" }
-      return
-    }
-    if (relaunchPhase.kind === "gaveUp") return
-    if (relaunchPhase.kind === "verifying" && Date.now() - relaunchPhase.at < 120_000) {
-      relaunchPhase = { kind: "gaveUp" }
-      log(`[desk] the app came back without ${APP_FEATURES}; leaving it as it is`)
-      return
-    }
-    const attempt = { kind: "relaunching" }
-    relaunchPhase = attempt
-    log(`[desk] the app is running without ${APP_FEATURES} (opened from the Dock): restarting it`)
-    Promise.resolve()
-      .then(() => relaunch())
-      .then(
-        (ok) => {
-          if (relaunchPhase !== attempt) return
-          relaunchPhase = ok === false ? { kind: "idle" } : { kind: "verifying", at: Date.now() }
-          if (ok === false) log("[desk] could not restart the app: its Chrome did not quit")
-        },
-        (error) => {
-          if (relaunchPhase === attempt) relaunchPhase = { kind: "idle" }
-          log(`[desk] could not restart the app: ${error.message}`)
-        }
-      )
   }
 
   // Every app a saved tab in any window names.
@@ -1148,12 +984,6 @@ export async function createDeskServer({
         "content-security-policy": "frame-ancestors 'none'",
         "x-frame-options": "DENY",
       }),
-    "GET /offline.html": (_req, res) =>
-      send(res, 200, "text/html; charset=utf-8", offlinePage({ repoRoot, accent: storedAccent(), theme: storedTheme() })),
-    "GET /manifest.webmanifest": (_req, res) =>
-      send(res, 200, "application/manifest+json; charset=utf-8", JSON.stringify(manifest(), null, 2)),
-    "GET /sw.js": (_req, res) =>
-      send(res, 200, "text/javascript; charset=utf-8", SERVICE_WORKER, { "service-worker-allowed": "/" }),
     "GET /api/health": async (_req, res) => {
       await supervisor.refresh()
       sendJson(res, 200, {
@@ -1167,7 +997,7 @@ export async function createDeskServer({
         // `editors` is every editor the start screen runs; the installer saves
         // them for resume before it restarts the desk (agent.mjs).
         startScreen: supervisor.snapshot(),
-        app: { installed: shimInstalled() || electronInstalled(), windows: openQueue.listening },
+        app: { installed: electronInstalled(), windows: openQueue.listening },
         appWindows: openQueue.appWindows,
       })
     },
@@ -1347,7 +1177,6 @@ export async function createDeskServer({
       // the desk before this one. Drop it after 2027-01-31.
       const app = (url.searchParams.get("client") ?? url.searchParams.get("window")) === "app"
       const unsubscribe = openQueue.subscribe(res, { app })
-      if (app) keepAppFeatures()
       // A comment now and then keeps an idle stream from being taken for dead.
       const beat = setInterval(() => {
         if (res.writableEnded || res.destroyed) return

@@ -129,9 +129,8 @@ function buildDist() {
 
 const INSTALL_SCRIPT = String.raw`#!/bin/bash
 # Installs ${PRODUCT} for this macOS user. Double-click it in Finder, or run it
-# from Terminal. Defaults to the standalone Electron Mac app (/Applications/${PRODUCT}.app)
-# and falls back to the Chrome app window if Electron fails on a managed Mac.
-# Arguments go on to desktop/mac/install.mjs (for example --chrome, --electron, --dry-run, --yes).
+# from Terminal. Installs the Electron Mac app (/Applications/${PRODUCT}.app).
+# Arguments go on to desktop/mac/install.mjs (for example --dry-run, --yes).
 set -u
 set -o pipefail
 
@@ -142,7 +141,7 @@ APP="$SUPPORT/app"
 STAGING="$SUPPORT/app.installing"
 LOGS="$HOME/Library/Logs/Dezzi"
 LOG="$LOGS/install.log"
-TOTAL=7
+TOTAL=6
 CURRENT="start"
 
 # A shell started from Finder may not have Homebrew on its PATH.
@@ -187,45 +186,13 @@ command -v npm >/dev/null 2>&1 || fail "npm was not found next to node ($(comman
 say "  node $NODE_VERSION at $(command -v node)"
 
 DRY=0
-FORCED_ELECTRON=0
-FORCED_CHROME=0
-HAS_ACTION=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
-    --electron) FORCED_ELECTRON=1 ;;
-    --chrome) FORCED_CHROME=1 ;;
-    --uninstall|--status|--start|--stop|--verify-window|--app-window|--help|-h) HAS_ACTION=1 ;;
   esac
 done
 
-if [ $FORCED_ELECTRON -eq 1 ] && [ $FORCED_CHROME -eq 1 ]; then
-  fail "Choose either --electron or --chrome, not both."
-fi
-
-CHROME_APP=""
-for app in /Applications/*" Chrome.app" "$HOME"/Applications/*" Chrome.app"; do
-  if [ -d "$app" ]; then CHROME_APP="$app"; break; fi
-done
-
-step 3 "Check window mode"
-if [ $FORCED_CHROME -eq 1 ]; then
-  if [ -n "$CHROME_APP" ]; then
-    say "  Chrome app window (--chrome): $CHROME_APP"
-  else
-    fail "Chrome is required when --chrome is passed."
-  fi
-elif [ $FORCED_ELECTRON -eq 1 ]; then
-  say "  standalone Electron app (--electron)"
-else
-  if [ -n "$CHROME_APP" ]; then
-    say "  standalone Electron app (default); Chrome fallback available at $CHROME_APP"
-  else
-    say "  standalone Electron app (default; Chrome not installed, optional)"
-  fi
-fi
-
-step 4 "Copy ${PRODUCT} to $APP"
+step 3 "Copy ${PRODUCT} to $APP"
 [ -f "$PAYLOAD/package.json" ] || fail "No payload next to this script ($PAYLOAD). Unzip the whole download and run the installer from it."
 case "$STAGING" in */"Library/Application Support/Dezzi/app.installing") ;; *) fail "Unexpected install path $STAGING" ;; esac
 quiet rm -rf "$STAGING"
@@ -233,7 +200,7 @@ quiet mkdir -p "$SUPPORT"
 quiet cp -R "$PAYLOAD" "$STAGING"
 say "  copied"
 
-step 5 "Install dependencies (npm, about a minute)"
+step 4 "Install dependencies (npm, about a minute)"
 cd "$STAGING" || fail "Cannot enter $STAGING"
 if [ -f package-lock.json ]; then
   quiet npm ci --omit=dev --no-audit --no-fund
@@ -242,7 +209,7 @@ else
 fi
 say "  done"
 
-step 6 "Check the editor bundle"
+step 5 "Check the editor bundle"
 if [ ! -f dist/dezzi.js ]; then
   say "  dist/ is missing: building it"
   quiet node build.mjs
@@ -250,7 +217,7 @@ fi
 quiet node cli.mjs --verify
 say "  dist/ present, vendor patch applies"
 
-step 7 "Install the ${PRODUCT} app"
+step 6 "Install the ${PRODUCT} app"
 cd "$HOME" || fail "Cannot enter $HOME"
 case "$APP" in */"Library/Application Support/Dezzi/app") ;; *) fail "Unexpected install path $APP" ;; esac
 if [ $DRY -eq 1 ]; then
@@ -271,26 +238,7 @@ run_install_mjs() {
 }
 
 STATUS=0
-if [ $FORCED_CHROME -eq 1 ] || [ $FORCED_ELECTRON -eq 1 ] || [ $HAS_ACTION -eq 1 ]; then
-  run_install_mjs "$@" || STATUS=$?
-else
-  # Default to the standalone Electron Mac app (/Applications/Dezzi.app).
-  # If Electron is blocked (for example on a managed Mac) and Chrome is
-  # installed, fall back cleanly to the Chrome app window.
-  run_install_mjs --electron "$@" || STATUS=$?
-  if [ $STATUS -ne 0 ]; then
-    if [ -n "$CHROME_APP" ]; then
-      say ""
-      say "  Note: standalone Electron app install failed (a managed Mac may block Electron)."
-      say "  Falling back to the Chrome app window ($CHROME_APP)..."
-      STATUS=0
-      run_install_mjs --chrome "$@" || STATUS=$?
-    else
-      say ""
-      say "  Note: standalone Electron app install failed and Google Chrome was not found for fallback."
-    fi
-  fi
-fi
+run_install_mjs "$@" || STATUS=$?
 
 if [ $DRY -eq 1 ]; then
   cd "$HOME" || true
@@ -318,10 +266,10 @@ say "To uninstall, double-click \"$UNINSTALLER\" or run: bash \"$UNINSTALLER\""
 `
 
 const UNINSTALL_SCRIPT = String.raw`#!/bin/bash
-# Uninstalls ${PRODUCT}: removes the LaunchAgent and the Mac app (Electron or
-# Chrome, plus its profile via desktop/mac/install.mjs --uninstall), then
-# offers to delete the installed files. Arguments go on to install.mjs (for
-# example --yes, --dry-run).
+# Uninstalls ${PRODUCT}: removes the LaunchAgent and the Electron Mac app
+# (plus its profile via desktop/mac/install.mjs --uninstall), then offers to
+# delete the installed files. Arguments go on to install.mjs (for example
+# --yes, --dry-run).
 set -u
 
 SUPPORT="$HOME/Library/Application Support/Dezzi"
@@ -379,17 +327,14 @@ Angular app. It shows each change on the page and writes it down as a note
 that your coding agent puts in your source code.
 
 What this installs:
-- A standalone ${PRODUCT} Mac app in /Applications/${PRODUCT}.app (Electron window;
-  falls back automatically to a Chrome app window if a managed Mac blocks
-  Electron, or pass --chrome to choose the Chrome window directly).
+- The ${PRODUCT} Mac app in /Applications/${PRODUCT}.app (Electron).
 - A small local background service (LaunchAgent) so the app starts cleanly
   and remembers your open editors.
 - Built-in auto-updates: when a new version is available, the Mac app title
   bar shows Update available; click it and choose Update and restart.
 
 Requirements: macOS and Node.js 20.9 or newer (brew install node, or
-https://nodejs.org). Chrome is optional (only needed as fallback or with
---chrome).
+https://nodejs.org).
 
 Install, with no security prompt: open Terminal, type "bash " (with the
 space), drag "Install ${PRODUCT}.command" into the window, and press Return.
@@ -520,10 +465,29 @@ function assertHdiutil() {
   }
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
 function writeDmg(dmgFile) {
   assertHdiutil()
-  fs.rmSync(dmgFile, { force: true })
-  run(HDIUTIL, ["create", "-volname", PRODUCT, "-srcfolder", TOP, "-ov", "-format", "UDZO", dmgFile])
+  const args = ["create", "-volname", PRODUCT, "-srcfolder", TOP, "-ov", "-format", "UDZO", dmgFile]
+  // macOS Spotlight (mds_stores) can briefly hold the temporary DMG volume and
+  // make hdiutil exit 1 ("Resource busy"); retry cleanly before failing.
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    fs.rmSync(dmgFile, { force: true })
+    const result = spawnSync(HDIUTIL, args, { encoding: "utf8" })
+    if (result.stdout) process.stdout.write(result.stdout)
+    if (result.stderr) process.stderr.write(result.stderr)
+    if (result.error) fail(`${HDIUTIL} could not run: ${result.error.message}`)
+    if (result.status === 0) return
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
+    if (attempt < 3 && /Resource busy/i.test(output)) {
+      sleepSync(1000 * attempt)
+      continue
+    }
+    fail(`${HDIUTIL} ${args.join(" ")} exited with ${result.status}`)
+  }
 }
 
 function sha256File(file) {

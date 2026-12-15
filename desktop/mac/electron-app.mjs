@@ -1,8 +1,7 @@
 /**
- * The Electron window: a second kind of window for the same desk. It loads the
- * desk page (http://localhost:<port>/) as the Chrome app does, and the desk's
- * LaunchAgent keeps doing the work. The Chrome window stays the default,
- * because some managed Macs block Electron.
+ * The Mac app bundle: an Electron window that loads the desk page
+ * (http://localhost:<port>/), while the desk's LaunchAgent keeps the start
+ * screen and open editors alive.
  *
  * The app is stock Electron, downloaded at a pinned version and checked
  * against its release's SHA-256, then renamed to Dezzi: the plist and
@@ -84,7 +83,8 @@ function isOwnBundle(bundle) {
   return fs.existsSync(path.join(bundle, "Contents", "MacOS", "Electron")) && bundleVersion(bundle) !== null
 }
 
-const supportDir = (home) => path.join(home, "Library", "Application Support", "Dezzi")
+export const deskSupportDir = (home = os.homedir()) => path.join(home, "Library", "Application Support", "Dezzi")
+const supportDir = deskSupportDir
 export const userElectronApp = (home = os.homedir()) => path.join(home, "Applications", "Dezzi.app")
 /** Where a fresh Electron install writes: /Applications when writable, else ~/Applications. */
 export function preferredElectronApp(home = os.homedir(), options = {}) {

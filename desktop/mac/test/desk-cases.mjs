@@ -45,9 +45,8 @@ const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "desk-cases-"))
 const realHome = os.homedir()
 process.env.HOME = tempHome
 
-const { createDeskServer, createOpenQueue, manifest, parseHtmlIcon } = await import("../desk-server.mjs")
-const { GLYPHS, cleanTabIcon, isDeskTitle, shellPage } = await import("../shell-page.mjs")
-const { APP_FEATURES, findMacChrome, profileChromeCommand } = await import("../chrome-pipe.mjs")
+const { createDeskServer, createOpenQueue, parseHtmlIcon } = await import("../desk-server.mjs")
+const { GLYPHS, cleanTabIcon, isDeskTitle, offlinePage, shellPage } = await import("../shell-page.mjs")
 const { buildPlist, LABEL, plistPath } = await import("../launch-agent.mjs")
 const { DEFAULT_DESK_PORT, DESK_LABEL, deskPlistPath, deskUrlFromHost, ensureSystemPath } = await import("../../../runtime/mac-desk.mjs")
 
@@ -179,12 +178,12 @@ await check("health answers ok with the supervisor disabled", async () => {
   assert.equal(res.json.startScreen.state, "disabled")
 })
 
-await check("shell page is the Dezzi window with a manifest link and WCO strip", async () => {
+await check("shell page is the Dezzi window with a WCO strip", async () => {
   const res = await request(port)
   assert.equal(res.status, 200)
   const html = res.body.toString("utf8")
   assert.match(html, /<title>Dezzi<\/title>/)
-  assert.match(html, /rel="manifest" href="\/manifest.webmanifest"/)
+  assert.doesNotMatch(html, /rel="manifest"/)
   assert.match(html, /titlebar-area-width/)
   assert.match(html, /clipboard-read; clipboard-write; fullscreen/)
   assert.equal(res.headers["x-frame-options"], "DENY")
@@ -220,7 +219,7 @@ await check("every glyph in the strip comes from symbols/ at the 20px title-bar 
   }
 })
 
-await check("the desk serves its page and the offline page in the accent and theme stored in appearance", async () => {
+await check("the desk serves its page and renders the offline page in the accent and theme stored in appearance", async () => {
   const { writeAccent, writeDeskTheme, readDeskTheme } = await import("../../../runtime/appearance.mjs")
   const { readEntries, mergeEntries } = await import("../../../runtime/app-storage.mjs")
   const hadEntry = readEntries().find((item) => item.key === "dezzi.appearance")
@@ -228,7 +227,7 @@ await check("the desk serves its page and the offline page in the accent and the
     assert.equal(writeAccent("violet"), true)
     const page = (await request(port)).body.toString("utf8")
     assert.match(page, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
-    const offline = (await request(port, { pathname: "/offline.html" })).body.toString("utf8")
+    const offline = offlinePage({ repoRoot: path.resolve(MAC, "..", ".."), accent: "violet", theme: readDeskTheme() })
     assert.match(offline, /<html lang="en" data-de-accent="violet" style="--de-av-k50:/)
     // Stored Mac-app theme renders directly on <html> with matching theme-color meta.
     assert.equal(writeDeskTheme("dark"), true)
@@ -236,7 +235,7 @@ await check("the desk serves its page and the offline page in the accent and the
     const darkPage = (await request(port)).body.toString("utf8")
     assert.match(darkPage, /<html lang="en" data-de-theme="dark" data-de-accent="violet" style="--de-av-k50:/)
     assert.match(darkPage, /<meta name="theme-color" content="#1a1a1a">/)
-    const darkOffline = (await request(port, { pathname: "/offline.html" })).body.toString("utf8")
+    const darkOffline = offlinePage({ repoRoot: path.resolve(MAC, "..", ".."), accent: "violet", theme: "dark" })
     assert.match(darkOffline, /<html lang="en" data-de-theme="dark" data-de-accent="violet" style="--de-av-k50:/)
     assert.doesNotMatch(darkOffline, /@media \(prefers-color-scheme: light\)/)
     // An id the list does not know is the default.
@@ -249,36 +248,18 @@ await check("the desk serves its page and the offline page in the accent and the
   }
 })
 
-await check("manifest meets Chrome installability", async () => {
-  const res = await request(port, { pathname: "/manifest.webmanifest" })
-  assert.equal(res.status, 200)
-  assert.match(res.headers["content-type"], /application\/manifest\+json/)
-  const m = res.json
-  assert.deepEqual(m, manifest())
-  assert.equal(m.id, "/")
-  assert.equal(m.name, "Dezzi")
-  assert.ok(m.short_name)
-  assert.equal(m.start_url, "/")
-  assert.equal(m.scope, "/")
-  assert.equal(m.display, "standalone")
-  assert.deepEqual(m.display_override, ["window-controls-overlay"])
-  assert.equal(m.theme_color, "#1a1a1a")
-  assert.equal(m.background_color, "#1a1a1a")
-  const sizes = m.icons.filter((i) => i.type === "image/png").map((i) => Number(i.sizes.split("x")[0]))
-  assert.ok(sizes.some((s) => s >= 192), "needs a >=192 PNG")
-  assert.ok(sizes.includes(512), "needs a 512 PNG")
-  assert.ok(m.icons.some((i) => i.purpose === "maskable"), "needs a maskable icon")
-})
-
-await check("every manifest icon is served as a real PNG of the stated size", async () => {
-  for (const icon of manifest().icons) {
-    const res = await request(port, { pathname: icon.src })
-    assert.equal(res.status, 200, icon.src)
+await check("app icons are served as real PNGs of the stated sizes", async () => {
+  for (const [src, sizes] of [
+    ["/icons/icon-192.png", "192x192"],
+    ["/icons/icon-512.png", "512x512"],
+  ]) {
+    const res = await request(port, { pathname: src })
+    assert.equal(res.status, 200, src)
     assert.equal(res.headers["content-type"], "image/png")
-    assert.equal(res.body.subarray(1, 4).toString("latin1"), "PNG", `${icon.src} is not a PNG`)
+    assert.equal(res.body.subarray(1, 4).toString("latin1"), "PNG", `${src} is not a PNG`)
     const width = res.body.readUInt32BE(16)
     const height = res.body.readUInt32BE(20)
-    assert.equal(`${width}x${height}`, icon.sizes, icon.src)
+    assert.equal(`${width}x${height}`, sizes, src)
   }
 })
 
@@ -292,14 +273,11 @@ await check("the tab icon is the start screen's favicon, served as SVG", async (
   assert.equal(res.body.toString("utf8"), favicon)
 })
 
-await check("service worker and offline page are served", async () => {
-  const sw = await request(port, { pathname: "/sw.js" })
-  assert.equal(sw.status, 200)
-  assert.match(sw.headers["content-type"], /javascript/)
-  assert.match(sw.body.toString(), /offline\.html/)
-  const offline = await request(port, { pathname: "/offline.html" })
-  assert.equal(offline.status, 200)
-  assert.match(offline.body.toString(), /install\.mjs --start/)
+await check("retired Chrome PWA routes are no longer served", async () => {
+  for (const pathname of ["/manifest.webmanifest", "/sw.js", "/offline.html"]) {
+    const res = await request(port, { pathname })
+    assert.equal(res.status, 404, `${pathname} should be 404`)
+  }
 })
 
 await check("refuses a foreign Host header", async () => {
@@ -1527,124 +1505,6 @@ await check("the installer saves the open editors before it stops or restarts th
 })
 
 await desk.close()
-
-console.log("title bar")
-
-/**
- * A desk whose app's Chrome runs with `command` (change it with `setCommand`),
- * counting the restarts it asks for. Each restart waits until the case calls
- * `finish(ok)`, as quitting and reopening Chrome takes seconds.
- */
-async function deskWithApp(command) {
-  const lines = []
-  const counts = { relaunches: 0 }
-  let current = command
-  let finish = null
-  const server = await createDeskServer({
-    port: 0,
-    supervise: false,
-    logDir: path.join(tempHome, "logs"),
-    log: (line) => lines.push(line),
-    appChromeCommand: () => current,
-    relaunch: () => {
-      counts.relaunches += 1
-      return new Promise((resolve) => {
-        finish = resolve
-      })
-    },
-  })
-  const connect = async (query) => {
-    const s = await stream(server.port, query)
-    await sleep(30)
-    s.close()
-  }
-  return {
-    server,
-    lines,
-    counts,
-    connect,
-    setCommand: (next) => (current = next),
-    finish: async (ok) => {
-      finish(ok)
-      await sleep(10)
-    },
-  }
-}
-
-/*
- * Every window of one Dock launch connects within milliseconds: the main
- * window reopens the others. The desk used to read the second of them as "the
- * app came back without the features" and gave up for good, so a multi-window
- * session opened from the Dock kept Chrome's toggle until the desk restarted.
- * Only a window that connects after the restart is done can say that.
- */
-await check("an app opened from the Dock is restarted once with the title-bar features, whatever its windows do meanwhile", async () => {
-  // No toggle for the overlay, and Extensions folded into the ⋮ menu.
-  assert.match(APP_FEATURES, /^--enable-features=\S*DesktopPWAsWindowControlsOverlayWithNoToggle/)
-  assert.match(APP_FEATURES, /DesktopPWAsElidedExtensionsMenu/)
-  const chrome = "/Applications/Chromium.app/Contents/MacOS/Chromium --user-data-dir=/p --no-startup-window"
-  const dock = await deskWithApp(chrome)
-  try {
-    await dock.connect("?client=tab")
-    assert.equal(dock.counts.relaunches, 0, "a desk page in a browser tab restarted the app")
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 1, "the app was not restarted")
-    // The other windows of the same launch, while the restart is under way.
-    await dock.connect("?client=app")
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 1, "a window of the launch being restarted restarted it again")
-    assert.ok(!dock.lines.some((line) => line.includes("leaving it as it is")), "a second window of one launch read as a failed restart")
-    // The restart worked: the app is back with the features, and stays as it is.
-    await dock.finish(true)
-    dock.setCommand(`${chrome} ${APP_FEATURES}`)
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 1)
-    // A later Dock launch is restarted again.
-    dock.setCommand(chrome)
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 2, "a later Dock launch was not restarted")
-    // Back without them from that restart: Chrome stopped passing them on, and
-    // another restart would only blink the window.
-    await dock.finish(true)
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 2, "the app was restarted a second time in a row")
-    assert.ok(dock.lines.some((line) => line.includes("leaving it as it is")), dock.lines.join("\n"))
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 2)
-  } finally {
-    await dock.server.close()
-  }
-  const flagged = await deskWithApp(`${chrome} ${APP_FEATURES}`)
-  try {
-    await flagged.connect("?client=app")
-    assert.equal(flagged.counts.relaunches, 0, "an app already running with the features was restarted")
-  } finally {
-    await flagged.server.close()
-  }
-  const closed = await deskWithApp(null)
-  try {
-    await closed.connect("?client=app")
-    assert.equal(closed.counts.relaunches, 0, "the desk restarted an app that is not running")
-  } finally {
-    await closed.server.close()
-  }
-})
-
-// A restart whose Chrome would not quit restarted nothing, and the desk used
-// to count it as done: the next window gave up for good.
-await check("a restart that could not quit the app's Chrome is tried again by the next window", async () => {
-  const dock = await deskWithApp("/Applications/Chromium.app/Contents/MacOS/Chromium --user-data-dir=/p")
-  try {
-    await dock.connect("?client=app")
-    await dock.finish(false)
-    await dock.connect("?client=app")
-    assert.equal(dock.counts.relaunches, 2)
-    assert.ok(!dock.lines.some((line) => line.includes("leaving it as it is")), dock.lines.join("\n"))
-  } finally {
-    await dock.finish(true)
-    await dock.server.close()
-  }
-})
 
 console.log("desk page")
 
@@ -7000,19 +6860,17 @@ await check("plist refuses relative paths", () => {
 
 console.log("installer")
 
-await check("install.mjs --dry-run prints the plan and writes nothing", () => {
+await check("install.mjs --dry-run prints the Electron plan and writes nothing", () => {
   const dryHome = fs.mkdtempSync(path.join(os.tmpdir(), "desk-dry-"))
   const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--dry-run"], {
     encoding: "utf8",
     env: { ...process.env, HOME: dryHome },
   })
-  assert.match(out, /\[1\/5\] Preflight/)
+  assert.match(out, /\[1\/6\] Preflight/)
+  assert.match(out, /\[2\/6\] Electron /)
   assert.match(out, /dev\.dezzi\.desk/)
-  assert.match(out, /PWA\.install/)
-  // Installed from localhost, and the app installed from 127.0.0.1 removed, so one app remains.
-  assert.ok(out.includes('PWA.install {manifestId: "http://localhost:3454/", installUrlOrBundleUrl: "http://localhost:3454/"}'), out)
-  assert.ok(out.includes('PWA.uninstall {manifestId: "http://127.0.0.1:3454/"}'), out)
-  assert.ok(out.includes(`--args ${APP_FEATURES}`), "the app would open without the title-bar features")
+  assert.ok(out.includes("http://localhost:3454/"), out)
+  assert.doesNotMatch(out, /PWA\.install/)
   assert.match(out, /Dry run: nothing was written/)
   const written = fs.readdirSync(dryHome, { recursive: true })
   assert.deepEqual(written, [], `dry run wrote: ${written.join(", ")}`)
@@ -7027,84 +6885,6 @@ await check("install.mjs --uninstall --dry-run against an empty home says nothin
   })
   assert.match(out, /Nothing to uninstall/)
   fs.rmSync(dryHome, { recursive: true, force: true })
-})
-
-console.log("app profile")
-
-const { quitProfileChrome } = await import("../chrome-pipe.mjs")
-const { spawn } = await import("node:child_process")
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** A stand-in for the app's Chrome: a live process whose command line names a profile. */
-async function lockedProfile(namedDir) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desk-profile-"))
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", `--user-data-dir=${namedDir ?? dir}`], {
-    stdio: "ignore",
-  })
-  fs.symlinkSync(`${os.hostname()}-${child.pid}`, path.join(dir, "SingletonLock"))
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  return { dir, child }
-}
-
-await check("quitProfileChrome leaves a process alone when it names another profile", async () => {
-  const { dir, child } = await lockedProfile("/somewhere/else")
-  try {
-    assert.equal(await quitProfileChrome(dir, 1000), false)
-    assert.equal(alive(child.pid), true, "the unrelated process was signalled")
-  } finally {
-    child.kill("SIGKILL")
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-await check("profileChromeCommand reads the command line of the profile's owner, and of nothing else", async () => {
-  const own = await lockedProfile()
-  const other = await lockedProfile("/somewhere/else")
-  try {
-    assert.ok(profileChromeCommand(own.dir)?.includes(`--user-data-dir=${own.dir}`), "the owner's command line")
-    assert.equal(profileChromeCommand(other.dir), null, "a lock whose process names another profile")
-    assert.equal(profileChromeCommand(path.join(own.dir, "none")), null, "no lock at all")
-  } finally {
-    own.child.kill("SIGKILL")
-    other.child.kill("SIGKILL")
-    fs.rmSync(own.dir, { recursive: true, force: true })
-    fs.rmSync(other.dir, { recursive: true, force: true })
-  }
-})
-
-await check("the stable Chrome is found by name in either Applications folder", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "de-mac-apps-"))
-  try {
-    const apps = path.join(root, "Applications")
-    const userApps = path.join(root, "home", "Applications")
-    fs.mkdirSync(path.join(apps, "Acme Chrome Canary.app"), { recursive: true })
-    fs.mkdirSync(path.join(apps, "Notes.app"))
-    assert.equal(findMacChrome([apps, userApps]), "", "a Canary-only Mac was given a Chrome")
-    fs.mkdirSync(path.join(userApps, "Acme Chrome.app"), { recursive: true })
-    assert.equal(findMacChrome([apps, userApps]), path.join(userApps, "Acme Chrome.app", "Contents", "MacOS", "Acme Chrome"))
-    fs.mkdirSync(path.join(apps, "Acme Chrome.app"))
-    assert.equal(findMacChrome([apps, userApps]), path.join(apps, "Acme Chrome.app", "Contents", "MacOS", "Acme Chrome"), "/Applications comes first")
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
-await check("quitProfileChrome stops the process that owns this exact profile", async () => {
-  const { dir, child } = await lockedProfile()
-  try {
-    assert.equal(await quitProfileChrome(dir, 3000), true)
-    assert.equal(alive(child.pid), false)
-  } finally {
-    if (alive(child.pid)) child.kill("SIGKILL")
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
 })
 
 // The window retitles itself "<editor> — Dezzi" when an editor tab is

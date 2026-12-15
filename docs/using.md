@@ -529,9 +529,7 @@ bar.
 Download [`Dezzi-for-Mac.dmg`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.dmg)
 (or [`Dezzi-for-Mac.zip`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.zip))
 from [GitHub Releases](https://github.com/phil8-li/dezzi/releases) and run
-`Install Dezzi.command` (it installs the standalone Electron app in
-`/Applications/Dezzi.app` first and falls back to the Chrome window if a managed
-Mac blocks Electron).
+`Install Dezzi.command` (installs the Electron Mac app in `/Applications/Dezzi.app`).
 
 Or install directly from a git checkout (no macOS quarantine flag, no security
 prompt). The app runs from the checkout, so keep it where it is:
@@ -539,21 +537,18 @@ prompt). The app runs from the checkout, so keep it where it is:
 ```sh
 git clone https://github.com/phil8-li/dezzi.git
 cd dezzi && npm install
-node desktop/mac/install.mjs              # install and open it
+node desktop/mac/install.mjs              # install and open Dezzi.app
 node desktop/mac/install.mjs --status     # LaunchAgent, health, start screen, app
-node desktop/mac/install.mjs --electron   # optional: an Electron window instead of the Chrome app
 node desktop/mac/install.mjs --uninstall --yes
 ```
 
-Nothing is compiled and nothing is signed, which is the constraint it is built
-around — a managed Mac will not run an ad-hoc signed binary, and this needs no
-binary at all. A user LaunchAgent starts a loopback-only desk server at login,
-which keeps the start screen up and restarts it if it dies; the window is a
-Chrome-installed web app in its own profile, showing a tab strip of Home, your
-open editors, and an offer for each other editor running on the machine. An
-existing start screen is adopted rather than killed, and `--uninstall` stops
-only the Chrome whose command line names this app's own profile, never your
-browser.
+Nothing is compiled and no Mach-O binary is re-signed: the installer downloads
+stock Electron at a pinned version, verifies its SHA-256, and rebrands its
+Info.plist and icon to Dezzi. A user LaunchAgent starts a loopback-only desk
+server at login, which keeps the start screen up and restarts it if it dies;
+the Electron window frames the desk page with a native title-bar tab strip and
+Auto-Update Inspector. An existing start screen is adopted rather than killed,
+and `--uninstall` stops only Dezzi's own Electron binary.
 
 Once it is installed, an editor opened in a browser tab shows **Open in Mac
 app** at the foot of its left panel. The editor opens with that panel closed,

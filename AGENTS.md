@@ -68,7 +68,7 @@ edits would be lost (say so and ask first).
 | `src/` | the editor UI (TypeScript, plain DOM, bundled to an IIFE) |
 | `test/` | one `*-cases.mjs` file per area; `test/run.mjs` runs them; `test/host.mjs` locates the optional host app |
 | `tools/` | generators (`build-icons`, `build-avatar`, `build-notices`, `build-sonner-css`), build plugins, the registry check, the local-agents sync check (`check-local-agents-sync`), the motion budget and contrast sweep used by tests, perf and e2e harnesses |
-| `desktop/mac/` | the Mac Dock app (LaunchAgent + Chrome web app, or the optional Electron window: `electron-app.mjs`, `electron-shell.mjs`) |
+| `desktop/mac/` | the Mac Dock app (LaunchAgent + Electron window: `electron-app.mjs`, `electron-shell.mjs`) |
 | `launch/` | double-click launcher for a remote dev box |
 | `docs/` | user documentation |
 

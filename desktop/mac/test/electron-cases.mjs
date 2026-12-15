@@ -1054,33 +1054,32 @@ const installEnv = (home, extra = {}) => ({
   ...extra,
 })
 
-await check("install.mjs --electron --dry-run prints the plan and changes nothing", () => {
+await check("install.mjs --dry-run prints the Electron plan and changes nothing", () => {
   const home = freshHome()
-  const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron", "--dry-run"], { encoding: "utf8", env: installEnv(home) })
-  assert.match(out, /\[1\/7\] Preflight/)
-  assert.match(out, /\[2\/7\] Electron 35\.7\.5/)
+  const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--dry-run"], { encoding: "utf8", env: installEnv(home) })
+  assert.match(out, /\[1\/6\] Preflight/)
+  assert.match(out, /\[2\/6\] Electron 35\.7\.5/)
   const zip = app.ELECTRON.zips[process.arch]
   if (zip) {
     assert.ok(out.includes(`https://github.com/electron/electron/releases/download/v35.7.5/${zip.name}`), out)
     assert.ok(out.includes(zip.sha256), out)
   }
   assert.match(out, /santactl fileinfo/)
-  assert.match(out, /\[4\/7\] LaunchAgent dev\.dezzi\.electron-cases/)
-  assert.match(out, /\[6\/7\] Remove the Chrome app/)
+  assert.match(out, /\[4\/6\] LaunchAgent dev\.dezzi\.electron-cases/)
   assert.ok(out.includes(`/usr/bin/open "${path.join(home, "Applications", "Dezzi.app")}"`), out)
   assert.match(out, /Dry run: nothing was written/)
   assert.deepEqual(fs.readdirSync(home, { recursive: true }), [], "the dry run wrote something")
 })
 
-await check("install.mjs --electron --dry-run targets a writable system Applications directory when configured", () => {
+await check("install.mjs --dry-run targets a writable system Applications directory when configured", () => {
   const home = freshHome()
   const sysApps = path.join(home, "SysApplications")
   fs.mkdirSync(sysApps, { recursive: true })
-  const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron", "--dry-run"], {
+  const out = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--dry-run"], {
     encoding: "utf8",
     env: installEnv(home, { DEZZI_APPS_DIR: sysApps }),
   })
-  assert.ok(out.includes(`[5/7] Build ${path.join(sysApps, "Dezzi.app")}`), out)
+  assert.ok(out.includes(`[5/6] Build ${path.join(sysApps, "Dezzi.app")}`), out)
   assert.ok(out.includes(`/usr/bin/open "${path.join(sysApps, "Dezzi.app")}"`), out)
 })
 
@@ -1088,7 +1087,7 @@ await check("a zip that does not match its checksum refuses the install, exits 1
   const home = freshHome()
   const zip = path.join(tempHome, `bad-${Date.now()}.zip`)
   fs.writeFileSync(zip, "not electron")
-  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: zip }) })
+  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs")], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: zip }) })
   assert.equal(done.status, 1, done.stdout + done.stderr)
   assert.match(done.stdout, /The Electron download does not match its checksum\. Nothing was installed\./)
   assert.doesNotMatch(done.stdout, /LaunchAgent/, "it went on to the LaunchAgent")
@@ -1096,42 +1095,32 @@ await check("a zip that does not match its checksum refuses the install, exits 1
   assert.equal(fs.existsSync(app.electronStagingDir(home)), false)
 })
 
-await check("install.mjs --electron refuses in step 1 when another app is at ~/Applications/Dezzi.app", () => {
+await check("install.mjs refuses in step 1 when another app is at ~/Applications/Dezzi.app", () => {
   const home = freshHome()
   const theirs = path.join(home, "Applications", "Dezzi.app")
   fs.mkdirSync(path.join(theirs, "Contents"), { recursive: true })
   fs.writeFileSync(path.join(theirs, "Contents", "Info.plist"), STOCK_PLIST)
-  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--electron"], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: path.join(home, "none.zip") }) })
+  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs")], { encoding: "utf8", env: installEnv(home, { DEZZI_ELECTRON_ZIP: path.join(home, "none.zip") }) })
   assert.equal(done.status, 1, done.stdout + done.stderr)
   assert.ok(done.stdout.includes(`${theirs} is there and this installer did not make it. Move it away, then run the installer again.`), done.stdout)
-  assert.doesNotMatch(done.stdout, /\[2\/7\]/, "it went past step 1")
+  assert.doesNotMatch(done.stdout, /\[2\/6\]/, "it went past step 1")
   assert.deepEqual(files(home), ["Applications/Dezzi.app/Contents/Info.plist"])
   assert.equal(fs.readFileSync(path.join(theirs, "Contents", "Info.plist"), "utf8"), STOCK_PLIST)
 })
 
-await check("install.mjs --chrome removes the Electron app only after the Chrome app is installed and its shim checked", () => {
+await check("install.mjs rejects retired --chrome and --app-window flags", () => {
   const home = freshHome()
-  const target = installedApp(home)
-  const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), "--chrome", "--dry-run"], { encoding: "utf8", env: installEnv(home) })
-  const out = done.stdout
-  if (/Chrome: NOT FOUND/.test(out)) {
-    // No Chrome here (a Linux runner): the Chrome flow fails first, and the Electron window stays.
-    assert.equal(done.status, 1)
-    assert.match(done.stderr, /The Electron window is still installed\. To stay on it: node desktop\/mac\/install\.mjs --electron/)
-    assert.doesNotMatch(out, /would quit and remove/)
-  } else {
-    assert.equal(done.status, 0, out + done.stderr)
-    const shim = out.indexOf("[4/5] Verify the app shim")
-    const removal = out.indexOf(`would quit and remove ${target}`)
-    assert.ok(shim >= 0 && removal > shim, `the Electron app goes before the Chrome app is checked:\n${out}`)
+  for (const flag of ["--chrome", "--app-window"]) {
+    const done = spawnSync(process.execPath, [path.join(MAC, "install.mjs"), flag, "--dry-run"], { encoding: "utf8", env: installEnv(home) })
+    assert.equal(done.status, 2, `${flag} should exit 2`)
+    assert.match(done.stderr, /unknown option/)
   }
-  assert.ok(fs.existsSync(path.join(target, "Contents", "MacOS", "Electron")), "a dry run removed the app")
 })
 
-await check("install.mjs --status names the window that is installed", () => {
+await check("install.mjs --status names the Electron app when installed", () => {
   const home = freshHome()
   const plain = execFileSync(process.execPath, [path.join(MAC, "install.mjs"), "--status"], { encoding: "utf8", env: installEnv(home) })
-  assert.match(plain, /App shim: not installed/)
+  assert.match(plain, /App: not installed/)
   const bundle = fakeElectronApp(path.join(home, "Applications"))
   const target = path.join(home, "Applications", "Dezzi.app")
   fs.renameSync(bundle, target)
@@ -1143,14 +1132,13 @@ await check("install.mjs --status names the window that is installed", () => {
   assert.deepEqual(files(home).sort(), before, "--status changed files")
 })
 
-await check("the installer's refusals say why in plain words, and what the Mac app is now", () => {
+await check("the installer's refusals say why in plain words", () => {
   const source = fs.readFileSync(path.join(MAC, "install.mjs"), "utf8")
   for (const words of [
     "blocks Electron on this Mac: it has no allow rule.",
-    "To use the Electron window, ask for an allow rule for these files:",
+    "To use the Dezzi Mac app, ask for an allow rule for these files:",
     "macOS stopped Electron when it started. A security tool on this Mac blocks it.",
-    "The Mac app keeps its Chrome window.",
-    "Install the Chrome window with: node desktop/mac/install.mjs",
+    "You can still run Dezzi in your browser with: npx dezzi",
   ]) {
     assert.ok(source.includes(words), `install.mjs does not say: ${words}`)
   }

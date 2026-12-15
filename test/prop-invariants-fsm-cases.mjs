@@ -3793,13 +3793,11 @@ await suite.check("INV-LNCH-01/02, INV-DEV-01, INV-SRV-07/13/15, INV-DM-12/14 | 
   const scan2 = await libComponentsMod.scanComponentLibrary(compDir, { maxFiles: 50 })
   assert.equal(scan2.components.some((c) => c.name === "MUTATED"), false, "INV-SRV-13: cached extraction must return defensive copy")
 
-  // 4. INV-SRV-07, INV-SRV-15, INV-DM-12 structural guards
+  // 4. INV-SRV-07, INV-SRV-15 structural guards
   const lintSrvSrc = fs.readFileSync(path.join(PACKAGE_DIR, "server/design-lint.mjs"), "utf8")
   assert.ok(lintSrvSrc.includes("writeEpoch") && lintSrvSrc.includes("writeFileAtomicAsync"), "INV-SRV-07: design-lint must fence runs by writeEpoch and write atomically")
   const mcpViewSrc = fs.readFileSync(path.join(PACKAGE_DIR, "server/mcp-app-view.mjs"), "utf8")
   assert.ok(mcpViewSrc.includes('kind === "editor"'), "INV-SRV-15: mcp-app-view must only send bridge hellos to editor frames")
-  const pipeSrc = fs.readFileSync(path.join(PACKAGE_DIR, "desktop/mac/chrome-pipe.mjs"), "utf8")
-  assert.ok(pipeSrc.includes("StringDecoder"), "INV-DM-11: chrome-pipe must use StringDecoder('utf8')")
 
   // 5. INV-DM-14 / e12aadb: temp HOME never targets /Applications; startCheck fails CLOSED when santactl exits non-zero
   const prefApp = electronAppMod.preferredElectronApp(TEMP_HOME)
