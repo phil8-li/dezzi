@@ -568,6 +568,30 @@ const RUN_SCENES = {
     landed: true,
     run: runFor("stopped", { files: ["src/App.jsx"], message: "Stopped." }),
   }),
+  // Unsent draft note alongside an active session with fallback sent items (clearOnCopy on).
+  "run-working-drafts": () => ({
+    change: "working",
+    skipSentRows: true,
+    drafts: ["one more"],
+    run: runFor("working", {
+      activity: "Searching the project",
+      projectName: "Agent Studio",
+      groupName: "Dec iterations",
+      sessionUrl: "http://localhost:4096/s/demo",
+      sentItems: [{ id: "sent_1", kind: "note", text: "Those should not be using the chip style here" }],
+    }),
+  }),
+  // Unsent draft note alongside an active session with live sent rows (clearOnCopy off).
+  "run-working-live-drafts": () => ({
+    change: "working",
+    drafts: ["one more"],
+    run: runFor("working", {
+      activity: "Searching the project",
+      projectName: "Agent Studio",
+      groupName: "Dec iterations",
+      sessionUrl: "http://localhost:4096/s/demo",
+    }),
+  }),
 }
 
 const HARNESS_LOG = {
@@ -592,7 +616,21 @@ function seedPhase2(scene, target) {
   const spec = run?.()
   stubRunRoutes(() => spec?.log ?? HARNESS_LOG)
   if (spec) {
-    const edits = seedRunRows(target, "chg-run")
+    const edits = spec.skipSentRows ? [] : seedRunRows(target, "chg-run")
+    if (spec.drafts?.length) {
+      const rect = target.getBoundingClientRect()
+      for (const comment of spec.drafts) {
+        addAnnotation({
+          kind: "element",
+          comment,
+          url: location.href,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          target: { selector: "section.pricing-card", componentName: "PricingCard", tagName: "section", filePath: SOURCE_FILE, lineNumber: 24 },
+          selectedText: null,
+          element: target,
+        })
+      }
+    }
     setChangeStateForTest({ id: "chg-run", state: spec.change, summary: spec.summary ?? null, run: spec.run })
     // The page checks a done edit itself; here it is told it landed, so the
     // rows show what a landed run leaves.

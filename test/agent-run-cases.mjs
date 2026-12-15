@@ -1705,13 +1705,27 @@ await check("unsent draft notes stay in Notes and edits while sent notes and edi
   // With all items sent into the active session: Notes and edits leaves, empty mascot stays away, .de-run-sent holds both.
   assert.equal(tab.node.querySelector(".de-ann-list"), null, "Notes and edits stayed with no unsent drafts")
   assert.equal(tab.node.querySelector(".de-ann-empty"), null, "empty mascot appeared while a session is active")
+  const topClasses = () => [...tab.node.children].map((child) => child.className)
+  assert.deepEqual(
+    topClasses(),
+    ["de-run", "de-ann-ctas", "de-section", "de-section", "de-section"],
+    "with no unsent drafts, active session leads with CTAs right below"
+  )
   const sentSection = () => card().querySelector(".de-run-sent")
   assert.equal(sentSection().hidden, false)
+  assert.equal(sentSection().classList.contains("de-run-sent--link-only"), false)
   assert.equal(sentSection().querySelector(".de-run-sent-head").textContent, "2 sent")
 
   // Add an unsent draft note: it stays in Notes and edits with number 3, while 1 and 2 stay in .de-run-sent.
+  // The controls (.de-ann-ctas: visibility, trash, Start new chat, Copy) move directly under Notes and edits,
+  // grouped with the unsent annotations above the active session container.
   const draft3 = pin("Draft note after send")
   tab.update()
+  assert.deepEqual(
+    topClasses(),
+    ["de-section", "de-ann-ctas", "de-run", "de-section", "de-section", "de-section"],
+    "unsent draft groups Notes and edits with .de-ann-ctas above .de-run"
+  )
   const draftRows = [...tab.node.querySelectorAll(".de-ann-list .de-ann-item")]
   const sentRows = [...sentSection().querySelectorAll(".de-ann-item")]
   assert.deepEqual(draftRows.map((row) => [Number(row.querySelector(".de-ann-index").textContent), row.getAttribute("data-item")]), [
@@ -1724,6 +1738,22 @@ await check("unsent draft notes stay in Notes and edits while sent notes and edi
   assert.deepEqual(sentRows.map((row) => row.querySelector(".de-ann-state")?.textContent), ["Working", "Working"])
   assert.equal(draftRows[0].querySelector(".de-ann-state"), null, "unsent draft got a state word")
 
+  // Deleting the unsent draft returns the column cleanly to .de-run leading above .de-ann-ctas.
+  press(draftRows[0].querySelector(".de-mini--danger"))
+  tab.update()
+  assert.deepEqual(
+    topClasses(),
+    ["de-run", "de-ann-ctas", "de-section", "de-section", "de-section"],
+    "removing last unsent draft restores .de-run above .de-ann-ctas"
+  )
+
+  // Re-add draft3 for the duplicate and hover-to-pin assertions below.
+  const draft3b = pin("Draft note after send")
+  tab.update()
+  const draftRowsB = [...tab.node.querySelectorAll(".de-ann-list .de-ann-item")]
+  const sentRowsB = [...sentSection().querySelectorAll(".de-ann-item")]
+  assert.equal(draftRowsB[0].getAttribute("data-item"), draft3b.id)
+
   // Zero duplicates across the whole tab.
   const allIds = rows().map((row) => row.getAttribute("data-item"))
   assert.equal(allIds.length, 3)
@@ -1734,16 +1764,16 @@ await check("unsent draft notes stay in Notes and edits while sent notes and edi
   const onHover = (event) => hovered.push(event.detail.id)
   window.addEventListener("dezzi:annotation-hover", onHover)
   try {
-    sentRows[0].dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }))
-    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), true)
+    sentRowsB[0].dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }))
+    assert.equal(sentRowsB[0].classList.contains("de-ann-item--hover"), true)
     assert.equal(hovered.at(-1), note1.id)
-    sentRows[0].dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: false }))
-    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), false)
+    sentRowsB[0].dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: false }))
+    assert.equal(sentRowsB[0].classList.contains("de-ann-item--hover"), false)
     assert.equal(hovered.at(-1), null)
 
     window.dispatchEvent(new window.CustomEvent("dezzi:marker-hover", { detail: { id: edit2.id } }))
-    assert.equal(sentRows[1].classList.contains("de-ann-item--hover"), true, "marker hover did not light sent row inside .de-run-sent")
-    assert.equal(sentRows[0].classList.contains("de-ann-item--hover"), false)
+    assert.equal(sentRowsB[1].classList.contains("de-ann-item--hover"), true, "marker hover did not light sent row inside .de-run-sent")
+    assert.equal(sentRowsB[0].classList.contains("de-ann-item--hover"), false)
   } finally {
     window.removeEventListener("dezzi:annotation-hover", onHover)
   }
@@ -2435,7 +2465,8 @@ await check("streamlined run card aligns dot first + trailing chevron, merges se
   assert.equal(bar.querySelector(".de-run-session").hidden, false)
   assert.equal(card().querySelector(".de-run-sent-list").hidden, false)
 
-  // With 0 sent items and sessionUrl present: sent-head and sent-list hide while .de-run-bar keeps Open chat visible.
+  // With 0 sent items and sessionUrl present: sent-head and sent-list hide while .de-run-bar keeps Open chat visible,
+  // and .de-run-sent switches to link-only mode so no empty box surrounds Open chat.
   await reset({ agents: [CLOUDCODE] })
   changes["chg-empty"] = change("chg-empty", "working", {
     run: run("working", { id: "run_empty", sessionUrl: "http://localhost:4096/s/empty", sentItems: [] }),
@@ -2443,9 +2474,13 @@ await check("streamlined run card aligns dot first + trailing chevron, merges se
   ui.setChangeStateForTest(changes["chg-empty"])
   tab.update()
   assert.equal(card().querySelector(".de-run-sent").hidden, false)
+  assert.equal(card().querySelector(".de-run-sent").classList.contains("de-run-sent--link-only"), true, "0 sent items switches .de-run-sent to link-only mode")
   assert.equal(card().querySelector(".de-run-bar .de-run-sent-head").hidden, true, "0 sent items hides .de-run-sent-head")
   assert.equal(card().querySelector(".de-run-bar .de-run-session").hidden, false, "Open chat stays visible on .de-run-bar with 0 sent items")
   assert.equal(card().querySelector(".de-run-sent-list").hidden, true)
+  // Run log sits above the sent-annotations container so expanding the header disclosure unfolds right below the status block.
+  const cardOrder = [...card().children].map((child) => child.className.split(" ")[0])
+  assert.ok(cardOrder.indexOf("de-run-log") < cardOrder.indexOf("de-run-sent"), `expected .de-run-log before .de-run-sent, got ${JSON.stringify(cardOrder)}`)
 
   await reset({ agents: [CLOUDCODE] })
   await withRun("failed", { message: "Still trying...", errorCode: "timeout", undo: "none" }, "rejected")

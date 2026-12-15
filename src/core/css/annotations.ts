@@ -869,7 +869,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * \`textMuted\`'s 7.9:1 and 10.5:1.
  */
 .de-ann-item-body {
-  grid-column: 1;
+  grid-column: 1 / -1; grid-row: 2;
   min-width: 0;
   color: ${t.color.text};
 }
@@ -1016,7 +1016,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * pointer, where hover does not exist.
  */
 .de-ann-item-actions {
-  grid-column: 2; grid-row: 1 / -1;
+  grid-column: 2; grid-row: 1;
   align-self: start;
   display: inline-flex; align-items: center; gap: ${t.space.sm}px;
   opacity: 0;
@@ -1069,15 +1069,17 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   }
 }
 
-/* Run session: 3 flush panel-native bands aligned to the 12px axis (dot, name, state, trailing chevron, time, Stop/Undo). */
-.de-run { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; margin: 0; padding: ${t.space.sm}px ${GUTTER}px ${t.space.md}px; border-top: 1px solid ${t.color.border}; background: transparent; font-size: ${t.type.body}; line-height: ${t.type.leadingRow}; color: ${t.color.text}; container: de-run / inline-size; }
+/* Run session: flush panel section with tight status header and grounded sent-annotations container. */
+.de-run { display: flex; flex-direction: column; gap: ${t.space.sm}px; margin: 0; padding: ${t.space.md}px ${GUTTER}px ${SECTION_GAP}px; border-top: 1px solid ${t.color.border}; background: transparent; font-size: ${t.type.body}; line-height: ${t.type.leadingRow}; color: ${t.color.text}; container: de-run / inline-size; }
 .de-run:first-child { border-top: 0; }
+.de-run:has(+ .de-ann-ctas) { padding-bottom: ${t.space.md}px; }
+.de-run-top { display: flex; flex-direction: column; gap: ${t.space["3xs"]}px; min-width: 0; }
 .de-run[hidden],
 .de-run [hidden] { display: none; }
 .de-run-head { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; min-width: 0; }
 .de-run-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: ${t.space["2xs"]}px; height: ${TARGET}px; margin: 0; padding: 0; border: none; border-radius: ${t.radius.sm}; background: none; color: ${t.color.text}; font: inherit; cursor: pointer; }
 :is(.de-run-toggle, .de-run-fix, .de-run-session-link):focus-visible { ${FOCUS_OUTLINE} }
-.de-run-chevron { flex: none; margin-inline-start: auto; width: ${INDEX}px; height: ${INDEX}px; display: inline-flex; align-items: center; justify-content: center; color: ${t.color.textDim}; transition: transform ${t.duration.reveal} ${t.easeReveal}, color ${t.duration.hover} ${t.ease}; }
+.de-run-chevron { flex: none; width: ${t.icon.marker}px; height: ${INDEX}px; display: inline-flex; align-items: center; justify-content: center; color: ${t.color.textDim}; transition: transform ${t.duration.reveal} ${t.easeReveal}, color ${t.duration.hover} ${t.ease}; }
 .de-run--open .de-run-chevron { transform: rotate(90deg); }
 /* Subtle 6px status indicator dot: semantic color by run state, zero pill/badge. */
 .de-run-indicator {
@@ -1098,7 +1100,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run[data-de-run-state="stopped"] .de-run-indicator,
 .de-run[data-de-run-state="undone"] .de-run-indicator { background: ${t.color.textDim}; }
 /* Four characters at least: at the inspector's 200px floor the name stays legible. */
-.de-run-name { min-width: 4ch; margin-inline-start: ${t.space["2xs"]}px; font-weight: ${t.type.weightSection}; }
+.de-run-name { min-width: 4ch; font-weight: ${t.type.weightSection}; }
 .de-run-name,
 .de-run-where,
 .de-run-meta,
@@ -1153,22 +1155,25 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 /* The agent's question is what the person must read: full ink. */
 .de-run[data-de-run-state="permission"] .de-run-line { color: ${t.color.text}; }
 /* Compact inline recovery bar directly under error or stopped text. */
-.de-run-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px; padding-top: ${t.space["2xs"]}px; }
+.de-run-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space.xs}px; padding-top: ${t.space.xs}px; }
 .de-run-fix { display: inline-flex; align-items: center; justify-content: center; min-height: ${TARGET}px; padding: 0 ${t.space.xs}px; border: none; border-radius: ${t.radius.sm}; background: transparent; color: ${t.color.textMuted}; font: inherit; font-weight: ${t.type.weightValue}; white-space: nowrap; cursor: pointer; transition: background-color ${t.duration.hover} ${t.ease}, color ${t.duration.hover} ${t.ease}, transform ${t.duration.hover} ${t.ease}; }
 .de-run-fix--primary { padding: 0 ${t.space.sm}px; ${accentFillText} }
 .de-run-fix:active:not([disabled]) { transform: scale(0.98); }
 .de-run-fix[disabled] { background: transparent; color: ${t.color.textDisabled}; cursor: default; }
-.de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space["2xs"]}px; }
-/* Grouped container for all notes and edits carried into this chat session. */
-.de-run-sent { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; margin-top: ${t.space.xs}px; }
-.de-run-bar { display: flex; align-items: center; justify-content: space-between; gap: ${t.space.sm}px; min-height: ${TARGET}px; }
-.de-run-sent-head { color: ${t.color.textDim}; }
+.de-run-foot { display: flex; flex-wrap: wrap; align-items: center; gap: ${t.space["2xs"]}px; padding-top: ${t.space.xs}px; }
+/* Dedicated grounded container for all notes and edits carried into this chat session. */
+.de-run-sent { display: flex; flex-direction: column; border: 1px solid ${t.color.border}; border-radius: ${t.radius.lg}; background: ${t.color.field}; overflow: hidden; }
+.de-run-sent--link-only { border: none; border-radius: 0; background: transparent; overflow: visible; }
+.de-run-bar { display: flex; align-items: center; justify-content: space-between; gap: ${t.space.sm}px; min-height: ${TARGET}px; padding: ${t.space["2xs"]}px ${t.space.sm}px; border-bottom: 1px solid ${t.color.hairline}; }
+.de-run-sent--link-only .de-run-bar { padding: 0; border-bottom: 0; }
+.de-run-sent-head { color: ${t.color.textDim}; font-weight: ${t.type.weightValue}; }
 .de-run-sent-list { display: flex; flex-direction: column; border-radius: 0; background: transparent; }
-.de-run-sent-list .de-ann-item { border: none; border-radius: 0; background: transparent; padding: ${t.space["2xs"]}px 0; }
-.de-run-sent-list > * + * { border-top: 1px solid ${t.color.border}; }
-.de-run-sent-list .de-ann-item:is(:focus-within, .de-ann-item--hover) { background: ${t.color.bgHoverQuiet}; border-color: ${t.color.border}; }
+.de-run-sent-list .de-ann-item { border: none; border-radius: 0; background: transparent; padding: ${t.space.sm}px; }
+.de-run-sent-list > .de-ann-item + .de-ann-item,
+.de-run-sent-list > .de-run-sent-row + .de-run-sent-row { border-top: 1px solid ${t.color.hairline}; }
+.de-run-sent-list .de-ann-item:is(:focus-within, .de-ann-item--hover) { background: ${t.color.fieldHover}; border-color: ${t.color.hairline}; }
 .de-run:is([data-de-run-state="failed"], [data-de-run-state="needs-sign-in"]) .de-run-sent-list .de-ann-state-detail { display: none; }
-.de-run-sent-row { display: flex; align-items: baseline; gap: ${t.space.xs}px; min-height: ${TARGET}px; padding: ${t.space["2xs"]}px 0; border-radius: 0; background: transparent; color: ${t.color.text}; line-height: ${t.type.leadingBody}; }
+.de-run-sent-row { display: flex; align-items: center; gap: ${t.space.sm}px; padding: ${t.space.sm}px; border-radius: 0; background: transparent; color: ${t.color.text}; line-height: ${t.type.leadingBody}; }
 .de-run-sent-row-text { flex: 1 1 auto; min-width: 0; }
 .de-run-session { flex: none; display: flex; align-items: center; }
 .de-run-session-link { display: inline-flex; align-items: center; gap: ${t.space["2xs"]}px; min-height: ${TARGET}px; max-width: 100%; border-radius: ${t.radius.xs}; color: ${t.color.accentText}; font-weight: ${t.type.weightValue}; text-decoration: none; }
@@ -1178,7 +1183,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
   .de-run .de-run-btn:not([disabled]):hover { background: ${t.color.fieldHover}; color: ${t.color.text}; }
   .de-run-fix:not([disabled]):not(.de-run-fix--primary):hover { background: ${t.color.bgHoverQuiet}; color: ${t.color.text}; }
   .de-run-fix--primary:not([disabled]):hover { ${accentFillTextHover} }
-  .de-run-sent-list .de-ann-item:hover { background: ${t.color.bgHoverQuiet}; border-color: ${t.color.border}; }
+  .de-run-sent-list .de-ann-item:hover { background: ${t.color.fieldHover}; border-color: ${t.color.hairline}; }
   .de-run-session-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 /*
@@ -1187,7 +1192,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
  * what the designer must read before answering; then one answer field in the
  * field well and Send beside it.
  */
-.de-run-reply { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; }
+.de-run-reply { display: flex; flex-direction: column; gap: ${t.space["2xs"]}px; padding-top: ${t.space.xs}px; }
 .de-run-question { color: ${t.color.text}; overflow-wrap: anywhere; }
 .de-run-reply-row { display: flex; align-items: center; gap: ${t.space["2xs"]}px; min-width: 0; }
 .de-run-reply-field { flex: 1 1 auto; min-width: 0; }
@@ -1200,7 +1205,6 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run-log {
   display: flex; flex-direction: column; gap: ${t.space["2xs"]}px;
   max-height: 240px; overflow: auto;
-  margin-top: ${t.space["2xs"]}px;
   padding: ${t.space["2xs"]}px ${t.space.sm}px;
   border-radius: ${t.radius.md};
   background: ${t.color.field};
