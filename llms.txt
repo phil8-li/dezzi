@@ -1,24 +1,47 @@
 # Dezzi
 
-> A visual editor for a running React or Angular dev server. It proxies the app, lets a designer select and edit elements like Figma layers, writes each edit down as a plain-language note with detailed instructions, and serves MCP so a coding agent can receive the notes and make the changes in code. It is also an MCP App: an agent that shows MCP apps opens the editor in a panel beside its chat.
+> Dezzi is an open-source (MIT), local-first agentic design tool for running React (Next.js, Vite), Angular, and plain HTML apps. It attaches via a `127.0.0.1` loopback proxy with zero host-app dependencies or production bundle footprint, ships as an Electron Mac app (`.dmg` / `.zip`) and cross-platform CLI (`npx dezzi`, Node.js 20.9+), lets designers edit UI visually with project design tokens or pin comments/drawings, and hands every change to a coding agent via local ACP runs (Claude Code, Cursor, Codex, Gemini CLI, Antigravity), a remote Streamable HTTP MCP server (`http://127.0.0.1:5747/mcp`), installable Agent Plugins (`plugin/`), or an MCP App side panel (`ui://dezzi/editor.html`). Zero accounts, zero API keys, zero telemetry.
+
+## Remote HTTP MCP endpoint & tools
+
+Endpoint: `http://127.0.0.1:5747/mcp` (Streamable HTTP; never stdio).
+Resources: `ui://dezzi/editor.html` (MCP App panel) and `dezzi://apps/<key>/design-system` (project `DESIGN.md` or detected tokens).
+
+- `wait_for_change`: long-poll until the designer presses Send to agent; returns pending brief, source files, and `projectRoot`
+- `list_changes`: list sent changes without blocking, filtered by status (`pending`, `taken`, `resolved`, `rejected`, `all`)
+- `get_change`: read one full change record by id, including brief, status, resolution, and summary
+- `resolve_change`: mark a change `applied`, `rejected`, or `forwarded` with a designer-facing summary and optional item exceptions
+- `update_change`: stream live activity and changed file paths onto the editor's Working row while editing
+- `list_unsent`: inspect unsent notes and edits currently on Dezzi's Actions tab without mutating them
+- `select_element`: select an element by CSS selector (optionally navigating to a page first) in an open editor
+- `propose_options`: display 2–3 live CSS style options beside an element for hover preview and designer selection
+- `apps`: list, archive, restore, rename (Mac app), or inspect harness commands for apps tracked by Dezzi
+- `open_dezzi`: open Dezzi as an MCP App panel beside chat (or return the editor URL in non-MCP-App clients)
+- `get_selection`: return the element currently selected in Dezzi, including component, source file, and page
 
 ## For agents using Dezzi
 
-- [Agent plugin](docs/agent-plugin.md): one installable package (MCP entry + skill) per coding agent; install step per client
-- [Agent handoff (MCP)](docs/agent-handoff.md): client config, the wait_for_change / resolve_change loop, the editor in an agent's panel (MCP App: open_dezzi, get_selection), the run Dezzi starts for a send (Send to, permissions, Stop, Undo), tool reference
-- [Chores that edit code](docs/agent-chores.md): moving a dev server to another port, where app names live, what is not supported yet
-- [Using Dezzi](docs/using.md): install, start screen, CLI flags, shortcuts
-- [Configuration](docs/configuration.md): dezzi.config.mjs, Tailwind, design-system manifests, icons, companions
+- [README](README.md): overview, install commands, setup prompt, supported frameworks/agents, comparison summary, FAQ
+- [Comparison guide](docs/comparison.md): honest comparison of Dezzi vs Onlook, Stagewise, Lovable, v0, Figma, Builder.io Code, and Browser DevTools
+- [Agent plugin](docs/agent-plugin.md): one installable package (MCP entry + skill) per coding agent; install steps for Claude Code, Cursor, Codex, and Antigravity
+- [Agent handoff (MCP)](docs/agent-handoff.md): client config, `wait_for_change` / `resolve_change` loop, MCP App panel (`open_dezzi`, `get_selection`), local ACP runs (Send to, permissions, Stop, Undo), full tool reference
+- [Using Dezzi](docs/using.md): install, auto-updates, start screen, shortcuts, panels, canvas view, CLI flags
+- [Configuration](docs/configuration.md): `dezzi.config.mjs`, Tailwind CSS v3/v4, design-system manifests and adapters, icons, companions
+- [Angular hosts](docs/angular.md): how Angular apps are detected and edited
+- [Chores that edit code](docs/agent-chores.md): moving a dev server to another port, where app names live, current boundaries
+- [Mac app](desktop/mac/README.md): downloadable `.dmg` / `.zip`, Electron Mac app, tabs, LaunchAgent, auto-updates
+
+## Web & canonical agent surfaces
+
+- [Dezzi website](https://phil8-li.github.io/dezzi-landing-page/): interactive product tour and Mac app download
+- [Web setup guide (setup.md)](https://phil8-li.github.io/dezzi-landing-page/setup.md): Markdown quick-start and agent setup prompt
+- [Web overview (index.md)](https://phil8-li.github.io/dezzi-landing-page/index.md): Markdown mirror of the Dezzi homepage
+- [Web comparison (compare/index.md)](https://phil8-li.github.io/dezzi-landing-page/compare/index.md): Markdown comparison matrix
+- [Web llms.txt](https://phil8-li.github.io/dezzi-landing-page/llms.txt): website index for AI agents
 
 ## For agents editing this repository
 
-- [AGENTS.md](AGENTS.md): commands, file map, rules, style
-- [Architecture](docs/architecture.md): what it writes, security model, performance, layout
-- [Testing](docs/testing.md): suites and host-pinned tests
+- [AGENTS.md](AGENTS.md): commands, file map, rules, budget limits, coding style
+- [Architecture](docs/architecture.md): what Dezzi writes, loopback security model, performance, file layout
+- [Testing](docs/testing.md): running test suites and host-pinned checks
 - [CONTRIBUTING.md](CONTRIBUTING.md): pull request process
-
-## Optional
-
-- [Angular hosts](docs/angular.md)
-- [Mac app](desktop/mac/README.md)
-- [Landing page](https://github.com/phil8-li/dezzi-landing-page): its own repository
