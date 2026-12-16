@@ -70,7 +70,7 @@
     "test:standalone-next": "node test/standalone-next-cases.mjs"
   },
   "dependencies": {
-    "@babel/parser": "^8.0.10",
+    "@babel/parser": "^8.1.7",
     "esbuild": "^0.28.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
