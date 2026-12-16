@@ -12,9 +12,14 @@
  * socket the person's account owns (`socketPath`), and nothing else. It
  * starts no process and stops none: `close()` only cancels what this client
  * asked for. Credentials are never stored: a server that asks for a password
- * gets the HTTP Basic pair named by OPENCODE_SERVER_USERNAME (default
- * "opencode") and OPENCODE_SERVER_PASSWORD from the given environment, if
- * set, or answers `needs-auth`.
+ * gets the HTTP Basic pair named by `<COMMAND>_SERVER_USERNAME` / `_PASSWORD`
+ * (when `command` is given) or `OPENCODE_SERVER_USERNAME` (default "opencode")
+ * and `OPENCODE_SERVER_PASSWORD` from the given environment, if set, or
+ * answers `needs-auth`. When `deliverSocketPath` is also given (the app's
+ * local `daemon.sock` paired with its daemon's `peer-<pid>.sock`), turns are
+ * delivered via `POST /deliver` and watched over `socketPath`'s event stream
+ * and session endpoints, so runs still succeed when the web port requires a
+ * password (e.g. `--hostname 0.0.0.0`).
  *
  * ## The server's API, as this client reads it
  *
@@ -87,6 +92,8 @@ const SESSION_TIMEOUT_MS = 800
 const SESSION_GROUP_TIMEOUT_MS = 2_000
 const PROJECTS_TIMEOUT_MS = 3_000
 const CALL_TIMEOUT_MS = 30_000
+const DELIVER_POLL_IDLE_MS = 500
+const DELIVER_POLL_BUSY_MS = 1_500
 const MAX_BODY_BYTES = 64 * 1024 * 1024
 const MAX_EVENT_CHARS = 8 * 1024 * 1024
 const MAX_GROUPS = 50
@@ -126,13 +133,26 @@ export function browserOrigin(baseUrl) {
   }
 }
 
-/** The headers every request carries: JSON, and HTTP Basic when OPENCODE_SERVER_PASSWORD is set. */
-export function serverHeaders(env = process.env) {
+/**
+ * The headers every request carries: JSON, and HTTP Basic when a server
+ * password is set in `env` (`<COMMAND>_SERVER_PASSWORD` when `command` is
+ * named, else `OPENCODE_SERVER_PASSWORD`).
+ */
+export function serverHeaders(env = process.env, { command = null } = {}) {
   const headers = { accept: "application/json" }
-  const password = typeof env?.OPENCODE_SERVER_PASSWORD === "string" ? env.OPENCODE_SERVER_PASSWORD : ""
-  if (password) {
-    const user = typeof env?.OPENCODE_SERVER_USERNAME === "string" && env.OPENCODE_SERVER_USERNAME ? env.OPENCODE_SERVER_USERNAME : "opencode"
+  const pairs = []
+  const cmdName = typeof command === "string" && command ? path.basename(command) : ""
+  if (/^[a-zA-Z0-9]+$/.test(cmdName) && cmdName.toLowerCase() !== "opencode") {
+    pairs.push({ prefix: cmdName.toUpperCase(), defaultUser: cmdName.toLowerCase() })
+  }
+  pairs.push({ prefix: "OPENCODE", defaultUser: "opencode" })
+  for (const { prefix, defaultUser } of pairs) {
+    const password = typeof env?.[`${prefix}_SERVER_PASSWORD`] === "string" ? env[`${prefix}_SERVER_PASSWORD`] : ""
+    if (!password) continue
+    const userKey = `${prefix}_SERVER_USERNAME`
+    const user = typeof env?.[userKey] === "string" && env[userKey] ? env[userKey] : defaultUser
     headers.authorization = `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`
+    break
   }
   return headers
 }
@@ -356,11 +376,11 @@ export function serverRecovery(state, { name = "the agent" } = {}) {
  * (GET /global/health says `healthy: true`), `needs-auth` (HTTP 401 or 403),
  * or `not-running` (no answer in time, refused, or any other answer).
  */
-export async function probeLocalHttpServer(rawTarget, { env = process.env, headers = null, timeoutMs = HEALTH_TIMEOUT_MS, name } = {}) {
+export async function probeLocalHttpServer(rawTarget, { env = process.env, headers = null, command = null, timeoutMs = HEALTH_TIMEOUT_MS, name } = {}) {
   const target = serverTarget(rawTarget)
   const base = { baseUrl: target?.baseUrl ?? null, socketPath: target?.socketPath ?? null }
   if (!target) return { ...base, state: "not-running", status: 0, version: null, message: "That is not a server on this machine.", recovery: serverRecovery("not-running", { name }) }
-  const answer = await request(target, { pathname: "/global/health", headers: headers ?? serverHeaders(env), timeoutMs })
+  const answer = await request(target, { pathname: "/global/health", headers: headers ?? serverHeaders(env, { command }), timeoutMs })
   if (answer.status === 401 || answer.status === 403) {
     return { ...base, state: "needs-auth", status: answer.status, version: null, message: `The local server at ${describeTarget(target)} asks for a password.`, recovery: serverRecovery("needs-auth", { name }) }
   }
@@ -476,11 +496,17 @@ export function peerSocketsOf(command, { env = process.env } = {}) {
   return peerSockets(command, { env }).map((item) => item.socketPath)
 }
 
+/** `$XDG_STATE_HOME/<command>/run` (else `~/.local/state/<command>/run`), or null. */
+function stateRunDir(command, env = process.env) {
+  if (typeof command !== "string" || !/^[\w.-]+$/.test(command) || process.platform === "win32") return null
+  const stateHome = typeof env.XDG_STATE_HOME === "string" && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(typeof env.HOME === "string" && path.isAbsolute(env.HOME) ? env.HOME : os.homedir(), ".local", "state")
+  return path.join(stateHome, command, "run")
+}
+
 /** `peerSocketsOf` with the pid each socket names: `[{ socketPath, pid }]`, newest first. */
 function peerSockets(command, { env = process.env } = {}) {
-  if (typeof command !== "string" || !/^[\w.-]+$/.test(command) || process.platform === "win32") return []
-  const stateHome = typeof env.XDG_STATE_HOME === "string" && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(typeof env.HOME === "string" && path.isAbsolute(env.HOME) ? env.HOME : os.homedir(), ".local", "state")
-  const dir = path.join(stateHome, command, "run")
+  const dir = stateRunDir(command, env)
+  if (!dir) return []
   let names
   try {
     names = fs.readdirSync(dir)
@@ -510,6 +536,50 @@ function peerSockets(command, { env = process.env } = {}) {
 }
 
 /**
+ * Probes a running local daemon for `command` (`$XDG_STATE_HOME/<command>/run/daemon.sock`)
+ * paired with that daemon's own peer socket (`peer-<pid>.sock`). Both sockets must belong
+ * to this account, `/status` must report a live `pid`, `POST /deliver { dry_run: true }`
+ * must succeed, and the peer socket must answer healthy. Returns a `ServerProbe` carrying
+ * `deliverSocketPath`, or null when unavailable. Never throws.
+ */
+export async function probeDaemonDeliverTarget(command, { env = process.env, timeoutMs = HEALTH_TIMEOUT_MS, webUrl = null } = {}) {
+  const dir = stateRunDir(command, env)
+  if (!dir) return null
+  const deliverSocketPath = path.join(dir, "daemon.sock")
+  const uid = typeof process.getuid === "function" ? process.getuid() : null
+  try {
+    const stat = fs.statSync(deliverSocketPath)
+    if (!stat.isSocket() || (uid !== null && stat.uid !== uid)) return null
+  } catch {
+    return null
+  }
+  const limit = Math.max(timeoutMs, HEALTH_TIMEOUT_MS)
+  const [statusRes, deliverRes] = await Promise.all([
+    request({ socketPath: deliverSocketPath }, { pathname: "/status", headers: { accept: "application/json" }, timeoutMs: limit }),
+    request({ socketPath: deliverSocketPath }, { method: "POST", pathname: "/deliver", headers: { accept: "application/json" }, body: { dry_run: true }, timeoutMs: limit }),
+  ])
+  if (statusRes.status < 200 || statusRes.status >= 300 || statusRes.json?.running !== true) return null
+  const pid = Number(statusRes.json?.pid)
+  if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) return null
+  if (deliverRes.status < 200 || deliverRes.status >= 300 || deliverRes.json?.status !== "ok") return null
+  const socketPath = path.join(dir, `peer-${pid}.sock`)
+  try {
+    const stat = fs.lstatSync(socketPath)
+    if (!stat.isSocket() || (uid !== null && stat.uid !== uid)) return null
+  } catch {
+    return null
+  }
+  const probe = await probeLocalHttpServer({ socketPath }, { env, timeoutMs: limit })
+  if (probe.state !== "healthy") return null
+  return {
+    ...probe,
+    deliverSocketPath,
+    pid,
+    webUrl: loopbackHttpBase(webUrl) ? browserOrigin(webUrl) : null,
+  }
+}
+
+/**
  * Every OpenCode-compatible server for an agent that answers healthy or
  * needs-auth, in order: `explicit` alone when given; else port 4096 (and
  * `ports`), the ports of `pid`, the ports of a process named `command`, then
@@ -525,7 +595,7 @@ function peerSockets(command, { env = process.env } = {}) {
 export async function findLocalHttpServers({ command = null, pid = null, explicit = null, env = process.env, ports = [DEFAULT_SERVER_PORT], sockets = true, timeoutMs = HEALTH_TIMEOUT_MS } = {}) {
   const explicitBase = loopbackHttpBase(explicit) ?? (explicit ? null : loopbackHttpBase(env?.OPENCODE_URL))
   if (explicitBase) {
-    const probe = await probeLocalHttpServer({ baseUrl: explicitBase }, { env, timeoutMs })
+    const probe = await probeLocalHttpServer({ baseUrl: explicitBase }, { env, command, timeoutMs })
     return probe.state === "not-running" ? [] : [{ ...probe, pid: null, webUrl: browserOrigin(explicitBase) }]
   }
   const socketList = sockets && command ? peerSockets(command, { env }) : []
@@ -535,8 +605,8 @@ export async function findLocalHttpServers({ command = null, pid = null, explici
   const ordered = [...new Set([...ports, ...pidPorts, ...table.ports, ...socketPorts])]
   const tcpTargets = ordered.map((port) => ({ baseUrl: `http://127.0.0.1:${port}`, pid: table.pidByPort.get(port) ?? null }))
   const [tcpProbes, socketProbes] = await Promise.all([
-    Promise.all(tcpTargets.map((target) => probeLocalHttpServer({ baseUrl: target.baseUrl }, { env, timeoutMs }))),
-    Promise.all(socketList.map((item) => probeLocalHttpServer({ socketPath: item.socketPath }, { env, timeoutMs }))),
+    Promise.all(tcpTargets.map((target) => probeLocalHttpServer({ baseUrl: target.baseUrl }, { env, command, timeoutMs }))),
+    Promise.all(socketList.map((item) => probeLocalHttpServer({ socketPath: item.socketPath }, { env, command, timeoutMs }))),
   ])
   const tcp = tcpProbes.map((probe, index) => ({ ...probe, pid: tcpTargets[index].pid, webUrl: browserOrigin(tcpTargets[index].baseUrl) })).filter((probe) => probe.state !== "not-running")
   const viaSocket = socketProbes.map((probe, index) => ({ ...probe, pid: socketList[index].pid, webUrl: null })).filter((probe) => probe.state !== "not-running")
@@ -561,10 +631,24 @@ export async function findLocalHttpServers({ command = null, pid = null, explici
   return out
 }
 
-/** The server a run may fall back to: the first healthy one, else the first that needs a password, else null. Peer sockets are skipped because they forward UI calls and cannot run new prompt turns. */
+/**
+ * The server a run may fall back to: the first healthy TCP server, else a
+ * healthy local daemon (`daemon.sock` + its `peer-<pid>.sock`) when `daemon`
+ * is not false and no `explicit` URL was given, else the first server that
+ * needs a password, else null. Standalone peer sockets are skipped because
+ * they reject new-session prompt turns with 409 PeerMoved.
+ */
 export async function findLocalHttpServer(options = {}) {
   const found = await findLocalHttpServers({ sockets: false, ...options })
-  return found.find((probe) => probe.state === "healthy") ?? found.find((probe) => probe.state === "needs-auth") ?? null
+  const healthy = found.find((probe) => probe.state === "healthy")
+  if (healthy) return healthy
+  const explicitBase = loopbackHttpBase(options.explicit) ?? (options.explicit ? null : loopbackHttpBase(options.env?.OPENCODE_URL))
+  if (!explicitBase && options.command && options.daemon !== false) {
+    const webUrl = found.find((probe) => probe.webUrl)?.webUrl ?? null
+    const daemon = await probeDaemonDeliverTarget(options.command, { env: options.env, timeoutMs: options.timeoutMs, webUrl })
+    if (daemon) return daemon
+  }
+  return found.find((probe) => probe.state === "needs-auth") ?? null
 }
 
 // ── Projects, the app's order, and sections ────────────────────────────────
@@ -885,22 +969,26 @@ function toolCallOf(part) {
  * Creates (does not start) a client for one OpenCode-compatible server.
  *
  * @param {object} options
- * @param {string} [options.baseUrl]     http://127.0.0.1:<port> (loopback only)
- * @param {string} [options.socketPath]  a Unix socket of this account
- * @param {string} [options.webUrl]      the browser origin for session links, when `socketPath` is used
- * @param {object} [options.env]         read for OPENCODE_SERVER_USERNAME / _PASSWORD only
- * @param {object} [options.headers]     extra headers (never logged)
- * @param {string} [options.cwd]         the default session folder
+ * @param {string} [options.baseUrl]           http://127.0.0.1:<port> (loopback only)
+ * @param {string} [options.socketPath]        a Unix socket of this account
+ * @param {string} [options.deliverSocketPath] a daemon Unix socket (`POST /deliver`) paired with `socketPath`
+ * @param {string} [options.webUrl]            the browser origin for session links, when `socketPath` is used
+ * @param {string} [options.command]           agent CLI name, used to look up `<COMMAND>_SERVER_PASSWORD`
+ * @param {object} [options.env]               read for server Basic auth variables only
+ * @param {object} [options.headers]           extra headers (never logged)
+ * @param {string} [options.cwd]               the default session folder
  * @param {(event: object) => void} [options.onEvent]
  * @param {(request: object) => any} [options.onPermission]
  * @param {(exit: {code, signal}) => void} [options.onExit]
- * @param {object} [options.timeouts]    { initialize, sessionNew, prompt } in ms
+ * @param {object} [options.timeouts]          { initialize, sessionNew, prompt } in ms
  * @param {object} [options.clientInfo]
  */
 export function createHttpAgentClient({
   baseUrl = null,
   socketPath = null,
+  deliverSocketPath = null,
   webUrl = null,
+  command = null,
   env = process.env,
   headers: extraHeaders = null,
   cwd = process.cwd(),
@@ -912,8 +1000,10 @@ export function createHttpAgentClient({
 } = {}) {
   const target = serverTarget({ baseUrl, socketPath })
   if (!target) throw new TypeError("createHttpAgentClient: a loopback baseUrl or an absolute socketPath is required")
+  const deliverTarget = deliverSocketPath ? serverTarget({ socketPath: deliverSocketPath }) : null
+  const deliverSender = typeof clientInfo?.name === "string" && clientInfo.name.trim() ? clientInfo.name.trim() : "dezzi"
   const limits = { initialize: HEALTH_TIMEOUT_MS * 5, sessionNew: CALL_TIMEOUT_MS, prompt: 0, ...(timeouts ?? {}) }
-  const headers = () => ({ ...serverHeaders(env), ...(extraHeaders ?? {}) })
+  const headers = () => ({ ...serverHeaders(env, { command }), ...(extraHeaders ?? {}) })
   const webBase = loopbackHttpBase(webUrl) ?? target.baseUrl
   /** idle | starting | ready | closed */
   let phase = "idle"
@@ -924,10 +1014,12 @@ export function createHttpAgentClient({
   const exited = new Promise((resolve) => (resolveExited = resolve))
   /** sessionId → directory */
   const sessionDirs = new Map()
-  /** directory → { stream, retried } */
+  /** directory → { stream, retried, ready } */
   const streams = new Map()
-  /** sessionId → { controller, cancelled, error } for a prompt not answered yet */
+  /** sessionId → { controller, cancelled, error, messageId, sawBusy, sawIdle, lastAssistant, wake } for a prompt not answered yet */
   const openPrompts = new Map()
+  /** sessionId → Set(assistantMessageId) already finished in prior deliver turns */
+  const seenMessages = new Map()
   /** permission id → { sessionId } */
   const permissions = new Map()
   /** messageId → "user" | "assistant" */
@@ -1055,9 +1147,17 @@ export function createHttpAgentClient({
     const type = typeof event?.type === "string" ? event.type : ""
     const props = event?.properties && typeof event.properties === "object" ? event.properties : {}
     switch (type) {
-      case "message.updated":
-        setRole(String(props.info?.id ?? ""), props.info?.role)
+      case "message.updated": {
+        const msgInfo = props.info
+        setRole(String(msgInfo?.id ?? ""), msgInfo?.role)
+        const open = openPrompts.get(String(msgInfo?.sessionID ?? ""))
+        if (open && msgInfo?.role === "assistant" && typeof msgInfo.id === "string" && msgInfo.id) {
+          open.sawBusy = true
+          open.lastAssistant = msgInfo
+          if (msgInfo.error) open.error ??= msgInfo.error
+        }
         return
+      }
       case "message.part.updated":
         onPart(props.part, props.delta)
         return
@@ -1072,9 +1172,32 @@ export function createHttpAgentClient({
       case "permission.asked":
         onPermissionEvent(props)
         return
+      case "session.status": {
+        const open = openPrompts.get(String(props.sessionID ?? ""))
+        if (!open) return
+        const kind = props.status?.type
+        if (kind === "busy" || kind === "retry") {
+          open.sawBusy = true
+          open.sawIdle = false
+        } else if (kind === "idle" && open.sawBusy) {
+          open.sawIdle = true
+          open.wake?.()
+        }
+        return
+      }
+      case "session.idle": {
+        const open = openPrompts.get(String(props.sessionID ?? ""))
+        if (!open) return
+        open.sawIdle = true
+        open.wake?.()
+        return
+      }
       case "session.error": {
         const open = openPrompts.get(String(props.sessionID ?? ""))
-        if (open && props.error) open.error = props.error
+        if (open && props.error) {
+          open.error = props.error
+          open.wake?.()
+        }
         return
       }
       default:
@@ -1083,8 +1206,12 @@ export function createHttpAgentClient({
   }
 
   function ensureStream(directory) {
-    if (phase === "closed" || streams.has(directory)) return
-    const record = { stream: null, retried: false }
+    if (phase === "closed") return Promise.resolve()
+    const existing = streams.get(directory)
+    if (existing) return existing.ready
+    let resolveReady
+    const ready = new Promise((resolve) => (resolveReady = resolve))
+    const record = { stream: null, retried: false, ready }
     streams.set(directory, record)
     const connect = () => {
       record.stream = openEventStream(target, {
@@ -1094,9 +1221,13 @@ export function createHttpAgentClient({
         onEvent: onServerEvent,
         onOpen: () => {
           record.retried = false
+          resolveReady()
         },
         onEnd: () => {
-          if (phase === "closed") return
+          if (phase === "closed") {
+            resolveReady()
+            return
+          }
           // One retry: a server that restarted its stream answers it; one that is gone does not.
           if (!record.retried) {
             record.retried = true
@@ -1106,10 +1237,13 @@ export function createHttpAgentClient({
           }
           gone = true
           streams.delete(directory)
+          resolveReady()
+          for (const open of openPrompts.values()) open.wake?.()
         },
       })
     }
     connect()
+    return ready
   }
 
   // ── Calls ──
@@ -1147,6 +1281,216 @@ export function createHttpAgentClient({
     return request(target, { method: "POST", pathname: `/session/${encodeURIComponent(sessionId)}/abort`, query: { directory: sessionDirs.get(sessionId) ?? null }, headers: headers(), body: {}, timeoutMs: 5_000 }).catch(() => null)
   }
 
+  function cancelDeliver(sessionId, messageId) {
+    if (!deliverTarget || !messageId) return Promise.resolve(null)
+    return request(deliverTarget, {
+      method: "POST",
+      pathname: "/deliver",
+      headers: { accept: "application/json" },
+      body: { sessionId, mode: "cancel", sender: deliverSender, messageId },
+      timeoutMs: 5_000,
+    }).catch(() => null)
+  }
+
+  /**
+   * One turn sent through the daemon's `POST /deliver` socket, watched via
+   * `target`'s event stream, `/session/status`, and `/session/:id/message`.
+   * Used when the agent's web server asks for a password or is not listening
+   * on loopback HTTP, while the account's own daemon socket is healthy.
+   */
+  async function deliverPrompt(sessionId, directory, textParts, timeoutMs, open) {
+    const text = textParts.map((part) => part.text).join("\n")
+    // Give the SSE stream a brief moment to open so early delta/permission events are never missed.
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, Math.min(limits.sessionNew || CALL_TIMEOUT_MS, 1_000))
+      timer.unref?.()
+      ensureStream(directory).finally(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
+    if (open.cancelled) return { ok: true, stopReason: "cancelled" }
+
+    let timedOut = false
+    let turnTimer = null
+    if (timeoutMs > 0) {
+      turnTimer = setTimeout(() => {
+        timedOut = true
+        open.controller.abort()
+        open.wake?.()
+      }, timeoutMs)
+      turnTimer.unref?.()
+    }
+
+    const priorIds = new Set(seenMessages.get(sessionId) ?? [])
+    const dirHeaders = { ...headers(), "x-opencode-directory": encodeURIComponent(directory) }
+    const callLimit = Math.max(limits.sessionNew || CALL_TIMEOUT_MS, 10_000)
+
+    try {
+      const delivered = await request(deliverTarget, {
+        method: "POST",
+        pathname: "/deliver",
+        headers: { accept: "application/json" },
+        body: {
+          sessionId,
+          mode: "turn",
+          sender: deliverSender,
+          plain: true,
+          text,
+          queue: false,
+          autoAccept: false,
+        },
+        timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, callLimit) : callLimit,
+        signal: open.controller.signal,
+      })
+      const messageId = typeof delivered.json?.messageId === "string" && delivered.json.messageId ? delivered.json.messageId : null
+      if (messageId) open.messageId = messageId
+
+      if (phase === "closed" && !delivered.status) return { ok: false, reason: "closed", message: "The agent was closed." }
+      if (timedOut) {
+        await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+        return { ok: false, reason: "timeout", message: `No answer to the prompt within ${Math.round(timeoutMs / 1000)} s.` }
+      }
+      if (open.cancelled) {
+        await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+        return { ok: true, stopReason: "cancelled" }
+      }
+      if (delivered.status !== 200 && delivered.status !== 202) {
+        return failureOf(delivered, "the prompt")
+      }
+
+      const waitTick = (ms) =>
+        new Promise((resolve) => {
+          if (phase === "closed" || open.cancelled || timedOut || open.sawIdle) {
+            resolve()
+            return
+          }
+          let settled = false
+          const done = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            if (open.wake === done) open.wake = null
+            resolve()
+          }
+          const timer = setTimeout(done, ms)
+          timer.unref?.()
+          open.wake = done
+        })
+
+      let misses = 0
+      while (true) {
+        if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
+        if (timedOut) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: false, reason: "timeout", message: `No answer to the prompt within ${Math.round(timeoutMs / 1000)} s.` }
+        }
+        if (open.cancelled) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: true, stopReason: "cancelled" }
+        }
+
+        const statusRes = await request(target, {
+          pathname: "/session/status",
+          query: { directory },
+          headers: dirHeaders,
+          timeoutMs: Math.min(limits.sessionNew || CALL_TIMEOUT_MS, 5_000),
+          signal: open.controller.signal,
+        })
+        if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
+        if (timedOut) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: false, reason: "timeout", message: `No answer to the prompt within ${Math.round(timeoutMs / 1000)} s.` }
+        }
+        if (open.cancelled) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: true, stopReason: "cancelled" }
+        }
+        if (!statusRes.status) {
+          misses += 1
+          if (gone || misses >= 2) return failureOf(statusRes, "the prompt")
+          open.sawIdle = false
+          await waitTick(DELIVER_POLL_IDLE_MS)
+          continue
+        }
+        misses = 0
+
+        const statusMap = statusRes.status >= 200 && statusRes.status < 300 && statusRes.json && typeof statusRes.json === "object" ? statusRes.json : null
+        const sessionStatus = statusMap ? statusMap[sessionId] : null
+        const isBusy = sessionStatus?.type === "busy" || sessionStatus?.type === "retry"
+        if (isBusy) {
+          open.sawBusy = true
+          open.sawIdle = false
+          await waitTick(DELIVER_POLL_BUSY_MS)
+          continue
+        }
+
+        const msgRes = await request(target, {
+          pathname: `/session/${encodeURIComponent(sessionId)}/message`,
+          query: { directory, limit: "50" },
+          headers: dirHeaders,
+          timeoutMs: Math.min(limits.sessionNew || CALL_TIMEOUT_MS, 10_000),
+          signal: open.controller.signal,
+        })
+        if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
+        if (timedOut) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: false, reason: "timeout", message: `No answer to the prompt within ${Math.round(timeoutMs / 1000)} s.` }
+        }
+        if (open.cancelled) {
+          await Promise.allSettled([abortSession(sessionId), cancelDeliver(sessionId, messageId)])
+          return { ok: true, stopReason: "cancelled" }
+        }
+
+        const list = msgRes.status >= 200 && msgRes.status < 300 && Array.isArray(msgRes.json) ? msgRes.json : []
+        const turnAssistants = list.filter((item) => {
+          if (item?.info?.role !== "assistant" || typeof item.info.id !== "string") return false
+          if (messageId && typeof item.info.parentID === "string" && item.info.parentID) return item.info.parentID === messageId
+          return !priorIds.has(item.info.id)
+        })
+        const userWritten = Boolean(messageId && list.some((item) => item?.info?.id === messageId))
+        const last = turnAssistants.at(-1) ?? null
+        const lastCompleted = Boolean(last && (last.info?.error || (last.info?.finish !== "tool-calls" && (last.info?.time?.completed || last.info?.finish))))
+
+        if (open.error || lastCompleted || (open.sawIdle && (turnAssistants.length > 0 || userWritten))) {
+          let seen = seenMessages.get(sessionId)
+          if (!seen) seenMessages.set(sessionId, (seen = new Set()))
+          for (const item of turnAssistants) {
+            seen.add(item.info.id)
+            setRole(item.info.id, "assistant")
+            for (const part of Array.isArray(item.parts) ? item.parts : []) onPart(part, undefined)
+          }
+          return turnResult(last, open)
+        }
+
+        if (messageId) {
+          const check = await request(deliverTarget, {
+            method: "POST",
+            pathname: "/deliver",
+            headers: { accept: "application/json" },
+            body: { sessionId, mode: "status", sender: deliverSender, messageId },
+            timeoutMs: Math.min(limits.sessionNew || CALL_TIMEOUT_MS, 5_000),
+            signal: open.controller.signal,
+          })
+          if (!check.status && !open.cancelled && !timedOut && phase !== "closed") {
+            return failureOf(check, "the prompt")
+          }
+          if (check.json?.status === "error") {
+            const said = typeof check.json.error === "string" && check.json.error ? check.json.error : "The agent reported an error."
+            return { ok: false, reason: "rpc-error", code: null, data: null, message: said }
+          }
+        }
+
+        open.sawIdle = false
+        await waitTick(DELIVER_POLL_IDLE_MS)
+      }
+    } finally {
+      clearTimeout(turnTimer)
+      open.wake = null
+    }
+  }
+
   /** The turn's end, read from the assistant message the server answered and any session.error. */
   function turnResult(message, open) {
     const error = message?.info?.error ?? open.error ?? null
@@ -1164,6 +1508,7 @@ export function createHttpAgentClient({
     transport: "http",
     baseUrl: target.baseUrl,
     socketPath: target.socketPath,
+    deliverSocketPath: deliverTarget?.socketPath ?? null,
 
     async start() {
       if (phase !== "idle") return { ok: false, reason: "spawn-failed", message: "start() was already called." }
@@ -1177,6 +1522,20 @@ export function createHttpAgentClient({
       if (probe.state !== "healthy") {
         phase = "idle"
         return { ok: false, reason: "not-running", status: probe.status, message: probe.message, recovery: probe.recovery }
+      }
+      if (deliverTarget) {
+        const dryRun = await request(deliverTarget, {
+          method: "POST",
+          pathname: "/deliver",
+          headers: { accept: "application/json" },
+          body: { dry_run: true },
+          timeoutMs: limits.initialize,
+        })
+        if (phase === "closed") return { ok: false, reason: "closed", message: "The agent was closed." }
+        if (dryRun.status < 200 || dryRun.status >= 300 || dryRun.json?.status !== "ok") {
+          phase = "idle"
+          return { ok: false, reason: "not-running", status: dryRun.status, message: `The local daemon at ${describeTarget(deliverTarget)} did not accept deliver.` }
+        }
       }
       info = {
         agentInfo: { name: "local-server", title: "Local server", version: probe.version },
@@ -1224,9 +1583,17 @@ export function createHttpAgentClient({
       const blocks = typeof prompt === "string" ? [{ type: "text", text: prompt }] : Array.isArray(prompt) ? prompt : []
       const textParts = blocks.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => ({ type: "text", text: block.text }))
       const controller = new AbortController()
-      const open = { controller, cancelled: false, error: null }
+      const open = { controller, cancelled: false, error: null, messageId: null, sawBusy: false, sawIdle: false, lastAssistant: null, wake: null }
       openPrompts.set(sessionId, open)
       const directory = sessionDirs.get(sessionId) ?? cwd
+      if (deliverTarget) {
+        try {
+          return await deliverPrompt(sessionId, directory, textParts, timeoutMs, open)
+        } finally {
+          openPrompts.delete(sessionId)
+          for (const [id, entry] of permissions) if (entry.sessionId === sessionId) answerPermission(id, null)
+        }
+      }
       ensureStream(directory)
       let answer
       try {
@@ -1255,13 +1622,17 @@ export function createHttpAgentClient({
       return turnResult(message, open)
     },
 
-    /** Cancels the session's turn: its open permissions answer "reject" first, then `POST /session/:id/abort`. */
+    /** Cancels the session's turn: its open permissions answer "reject" first, then `POST /session/:id/abort` (and daemon cancel when delivered). */
     cancel(sessionId) {
       for (const [id, entry] of permissions) if (entry.sessionId === sessionId) answerPermission(id, null)
       const open = openPrompts.get(sessionId)
-      if (open) open.cancelled = true
+      if (open) {
+        open.cancelled = true
+        open.wake?.()
+      }
       if (phase !== "ready") return false
       abortSession(sessionId)
+      if (open?.messageId) cancelDeliver(sessionId, open.messageId)
       return true
     },
 
@@ -1297,7 +1668,9 @@ export function createHttpAgentClient({
       const aborts = []
       for (const [sessionId, open] of openPrompts) {
         aborts.push(abortSession(sessionId))
+        if (open.messageId) aborts.push(cancelDeliver(sessionId, open.messageId))
         open.controller.abort()
+        open.wake?.()
       }
       const exitInfo = { code: null, signal: null }
       resolveExited(exitInfo)

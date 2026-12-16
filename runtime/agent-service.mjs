@@ -138,6 +138,7 @@ import {
   loopbackHttpBase,
   nativeRoot,
   plainText,
+  probeDaemonDeliverTarget,
   probeLocalHttpServer,
   probeServerSession,
   readAgentPreferences,
@@ -807,11 +808,12 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     map.set(id, entry)
   }
 
-  async function resolveLocalServer({ agentId, command } = {}) {
+  async function resolveLocalServer({ agentId, command, env: serverEnv = env } = {}) {
     if (!openCodeDiscoveryAllowed) return null
     if (SEPARATE_STORE_AGENTS.has(agentId) && typeof explicitOpenCodeBase !== "string") return null
     if (typeof explicitOpenCodeBase === "string") {
-      const probe = await probeLocalHttpServer({ baseUrl: explicitOpenCodeBase }, { env })
+      const cmd = command ? path.basename(command) : KNOWN_AGENTS.find((agent) => agent.id === agentId)?.command ?? null
+      const probe = await probeLocalHttpServer({ baseUrl: explicitOpenCodeBase }, { env: serverEnv, command: cmd })
       return probe.state === "not-running" ? null : { ...probe, webUrl: browserOrigin(explicitOpenCodeBase) }
     }
     const rawCmd =
@@ -820,9 +822,16 @@ export function createAgentService({ queue, endpoint = () => null, env = process
       agents?.find((agent) => agent.id === agentId)?.command ||
       null
     const cmd = rawCmd ? path.basename(rawCmd) : null
-    const found = await findLocalHttpServers({ command: cmd, env, ports: isolatedHome ? [] : [4096], sockets: false })
+    const found = await findLocalHttpServers({ command: cmd, env: serverEnv, ports: isolatedHome ? [] : [4096], sockets: false })
     const healthy = found.filter((probe) => probe.state === "healthy")
-    if (healthy.length === 0) return found.find((probe) => probe.state === "needs-auth") ?? null
+    if (healthy.length === 0) {
+      if (cmd) {
+        const webUrl = found.find((probe) => probe.webUrl)?.webUrl ?? null
+        const daemon = await probeDaemonDeliverTarget(cmd, { env: serverEnv, webUrl })
+        if (daemon) return daemon
+      }
+      return found.find((probe) => probe.state === "needs-auth") ?? null
+    }
     if (healthy.length === 1) return healthy[0]
     const scored = await Promise.all(
       healthy.map(async (target) => {
@@ -1210,10 +1219,10 @@ export function createAgentService({ queue, endpoint = () => null, env = process
     explicitOpenCodeBase === false
       ? false
       : typeof explicitOpenCodeBase === "string" || openCodeUrl === true
-        ? ({ agent }) => resolveLocalServer({ agentId: agent.id, command: agent.command })
+        ? ({ agent, env: runEnv }) => resolveLocalServer({ agentId: agent.id, command: agent.command, env: runEnv })
         : agents
           ? false
-          : ({ agent }) => (localServerOf(agent.id) === "opencode" ? resolveLocalServer({ agentId: agent.id, command: agent.command }) : null)
+          : ({ agent, env: runEnv }) => (localServerOf(agent.id) === "opencode" ? resolveLocalServer({ agentId: agent.id, command: agent.command, env: runEnv }) : null)
 
   function ensureRegistry() {
     if (registry) return Promise.resolve(registry)

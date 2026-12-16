@@ -87,6 +87,7 @@ export {
   loopbackHttpBase,
   parseServerProjects,
   peerSocketsOf,
+  probeDaemonDeliverTarget,
   probeLocalHttpServer,
   probeServerSession,
   readServerGroups,
