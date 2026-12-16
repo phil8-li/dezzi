@@ -43,13 +43,41 @@ export function statSignature(file) {
   }
 }
 
-/** Records `inputs` and `outputs` (absolute paths) as the build that just passed. */
-export function writeBuildStamp(root, inputs, outputs) {
+/**
+ * Records `inputs` and `outputs` (absolute paths) as the build that just passed.
+ *
+ * Non-explicit `node_modules/` inputs are collapsed onto `package-lock.json`
+ * and `node_modules/.package-lock.json` (when present) so launch freshness
+ * checks pay ~170 `statSync` calls instead of ~500+, while explicit `keepFiles`
+ * (like the Babel parser file verified by `test/strip-js-comments-cases.mjs`)
+ * stay listed individually.
+ */
+export function writeBuildStamp(root, inputs, outputs, keepFiles = []) {
+  const keep = new Set(keepFiles.map((file) => path.resolve(root, file)))
+  const lockCandidates = [
+    path.join(root, "package-lock.json"),
+    path.join(root, "node_modules", ".package-lock.json"),
+  ].filter((file) => statSignature(file) !== null)
+  const collapseNodeModules = lockCandidates.length > 0
+  const expanded = []
+  let collapsedAny = false
+  for (const raw of inputs) {
+    const abs = path.resolve(root, raw)
+    const rel = path.relative(root, abs)
+    const inNodeModules = rel.startsWith(`node_modules${path.sep}`) || rel.startsWith("node_modules/")
+    if (collapseNodeModules && inNodeModules && !keep.has(abs)) {
+      collapsedAny = true
+      continue
+    }
+    expanded.push(abs)
+  }
+  if (collapsedAny) expanded.push(...lockCandidates)
+
   const record = (files) =>
     Object.fromEntries([...new Set(files)].map((file) => [path.relative(root, file), statSignature(file)]))
   fs.writeFileSync(
     path.join(root, STAMP),
-    `${JSON.stringify({ inputs: record(inputs), outputs: record(outputs) })}\n`
+    `${JSON.stringify({ inputs: record(expanded), outputs: record(outputs) })}\n`
   )
 }
 
@@ -107,24 +135,24 @@ export function ensureCurrentChromeBundle() {
   // none of it has moved, the bundle is current and there is nothing to prove.
   if (buildStampIsCurrent(path.dirname(BUILD_SCRIPT))) return
 
-  const runBuild = (...args) =>
-    spawnSync(process.execPath, [BUILD_SCRIPT, ...args], {
-      cwd: path.dirname(BUILD_SCRIPT),
-      encoding: "utf8",
-    })
+  // Single spawn checks and, only if any output is missing or differs from
+  // `src/`, writes the fresh build in place — halving stamp-miss launch time.
+  const result = spawnSync(process.execPath, [BUILD_SCRIPT, "--if-stale"], {
+    cwd: path.dirname(BUILD_SCRIPT),
+    encoding: "utf8",
+  })
 
-  if (runBuild("--check").status === 0) return
-
-  const rebuilt = runBuild()
-  if (rebuilt.status === 0) {
-    console.warn("[dezzi] dist/ was behind src/ — rebuilt it before serving")
+  if (result.status === 0) {
+    if (/\bREBUILT\b/.test(result.stdout || "")) {
+      console.warn("[dezzi] dist/ was behind src/ — rebuilt it before serving")
+    }
     return
   }
 
   // Why it failed goes ABOVE the verdict, not below it. The reason is a compile
   // error or a module resolution stack — tens of lines either way — and a
   // warning printed on top of one is a warning nobody reads.
-  const reason = (rebuilt.stderr || rebuilt.error?.message || "").trim()
+  const reason = (result.stderr || result.error?.message || "").trim()
   console.warn(
     (reason ? `${reason}\n\n` : "") +
       "[dezzi] dist/ does not match src/ and could not be rebuilt. The editor\n" +

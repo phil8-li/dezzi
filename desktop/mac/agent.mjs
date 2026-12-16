@@ -84,11 +84,13 @@ export function deskAgent({ domain, label, plistFile, deskApi, run = runCommand,
 
   async function bootstrap() {
     // bootout is asynchronous; bootstrap fails with "Input/output error" if it races.
+    // Short exponential backoff recovers quickly once launchd finishes bootout.
+    const waits = [0.05, 0.1, 0.2, 0.4, 0.5]
     for (let i = 0; i < 10; i += 1) {
       const result = run("/bin/launchctl", ["bootstrap", domain, plistFile], { allowFail: true })
       if (result.ok) return
       if (i === 9) throw new Error(`launchctl bootstrap failed: ${result.out.trim()}`)
-      await sleep(0.5)
+      await sleep(waits[Math.min(i, waits.length - 1)])
     }
   }
 

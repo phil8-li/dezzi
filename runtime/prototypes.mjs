@@ -119,11 +119,13 @@ function normalize(key, raw) {
   }
 }
 
-/** `{ records: Map<key, record>, broken }`. Never throws. */
-function readAll() {
+// mtime+size+ino cache for readAll(); invalidated on any disk change or local write.
+let readCache = null
+
+function readAllUncached(file) {
   let source
   try {
-    source = fs.readFileSync(prototypesFile(), "utf8")
+    source = fs.readFileSync(file, "utf8")
   } catch {
     return { records: new Map(), broken: false }
   }
@@ -142,6 +144,24 @@ function readAll() {
   } catch {
     return { records: new Map(), broken: true }
   }
+}
+
+/** `{ records: Map<key, record>, sorted, broken }`. Never throws. */
+function readAll() {
+  const file = prototypesFile()
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    readCache = null
+    return { records: new Map(), sorted: [], broken: false }
+  }
+  const stamp = `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+  if (readCache && readCache.file === file && readCache.stamp === stamp) return readCache
+  const { records, broken } = readAllUncached(file)
+  const sorted = [...records.values()].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  readCache = { file, stamp, records, sorted, broken }
+  return readCache
 }
 
 function serialize(records) {
@@ -272,12 +292,14 @@ function update(change, { must = false } = {}) {
   }
   if (!locked) return null
   try {
-    const { records, broken } = readAll()
+    const file = prototypesFile()
+    const { records, broken } = readAllUncached(file)
     const result = change(records)
     if (result === null || result === undefined) return null
     try {
-      if (broken) fs.copyFileSync(prototypesFile(), `${prototypesFile()}.broken`)
-      writeFileAtomic(prototypesFile(), serialize(capped(records)))
+      if (broken) fs.copyFileSync(file, `${file}.broken`)
+      writeFileAtomic(file, serialize(capped(records)))
+      readCache = null
     } catch {
       // A record that cannot be written costs the memory, not the caller.
     }
@@ -289,7 +311,7 @@ function update(change, { must = false } = {}) {
 
 /** Every remembered prototype, newest use first. */
 export function listPrototypes() {
-  return [...readAll().records.values()].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  return [...readAll().sorted]
 }
 
 /** One prototype by key, or null. */

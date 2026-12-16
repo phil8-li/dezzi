@@ -1,6 +1,6 @@
 {
   "name": "dezzi",
-  "description": "Dezzi for Claude Code: the Dezzi MCP server and the skill that teaches the agent its loop.",
+  "description": "Dezzi for Claude Code: the local agentic design tool's remote HTTP MCP server and skill for editing running React, Angular, and HTML apps.",
   "owner": {
     "name": "Haoyang (Phil) Li"
   },
@@ -8,7 +8,7 @@
     {
       "name": "dezzi",
       "source": "./plugin",
-      "description": "Connects Claude Code to Dezzi, the visual editor around your running app."
+      "description": "Connects Claude Code to Dezzi, the open-source local visual editor around your running React, Angular, or HTML app."
     }
   ]
 }

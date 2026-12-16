@@ -350,28 +350,12 @@ function bootAvatarCss(kit) {
   .card.av { align-self: start; margin-top: max(32px, calc((100vh - var(--strip-h) - 1px) * 0.45 - 125px)); }
   .av-stage { position: relative; display: inline-flex; flex-direction: column; align-items: center; margin: 0 auto 24px; }
   .card .de-avatar { display: block; position: relative; z-index: 1; margin: 0; pointer-events: bounding-box; }
+  #boot .de-avatar * { pointer-events: none; }
   #boot .de-avatar:not([data-emotion="press"]) .de-av-body { transition: transform 280ms cubic-bezier(.22,1,.36,1); }
   #boot .de-avatar:not([data-emotion="press"]) .de-av-fx { transition: transform 300ms cubic-bezier(.22,1,.36,1); }
   #boot .de-avatar[data-av-settled][data-emotion="oops"] :is(.de-av-body, .de-av-fx) { animation: none; }
-  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-a .de-av-fx { transform: rotate(var(--av-fx-a, 0deg)) scale(var(--av-fxs-a, 1)); transition: none; }
-  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-b .de-av-fx { transform: rotate(var(--av-fx-b, 0deg)) scale(var(--av-fxs-b, 1)); transition: none; }
-  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-c .de-av-fx { transform: rotate(var(--av-fx-c, 0deg)) scale(var(--av-fxs-c, 1)); transition: none; }
-  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fur-d .de-av-fx { transform: rotate(var(--av-fx-d, 0deg)) scale(var(--av-fxs-d, 1)); transition: none; }
-  #boot .de-avatar[data-av-aim="avatar"][data-emotion="look"] {
-    --av-lt: var(--av-h-lt, -0.04); --av-lt-x: var(--av-h-lt-x, -0.01);
-    --av-lb: var(--av-h-lb, 0.16);
-    --av-tilt: var(--av-h-tilt, -2deg); --av-tilt-x: var(--av-h-tilt-x, -1.6deg);
-    --av-conv: var(--av-h-conv, 2.2); --av-pd: var(--av-h-pd, 1.26);
-    --av-bl: var(--av-h-bl, 2.5); --av-glint: 1; --av-gs: 1.12;
-  }
-  #boot .de-avatar[data-av-aim="action"][data-emotion="look"] {
-    --av-lt: -0.05; --av-lt-x: -0.01; --av-lb: 0.14;
-    --av-tilt: -2.2deg; --av-tilt-x: -1.4deg;
-    --av-conv: 1.8; --av-pd: 1.26; --av-bl: 2.5; --av-glint: .98; --av-gs: 1.1;
-  }
-  #boot .de-avatar[data-av-aim="sheet"]:is([data-emotion="oops"], [data-emotion="idle"]) {
-    --av-lx: var(--av-h-lx, 0); --av-ly: var(--av-h-ly, 0);
-  }
+  #boot .de-avatar[data-av-aim]:not([data-emotion="press"]) .de-av-fx { transition: none; }
+  #boot .de-avatar[data-av-aim="avatar"]:not([data-emotion="press"]) :is(.de-av-eye, .de-av-conv, .de-av-pupil, .de-av-core, .de-av-glint, .de-av-sparkle, .de-av-lid--l, .de-av-lid--r, .de-av-lid--b, .de-av-smile, .de-av-brow, .de-av-cheek) { transition: none; }
   .av-shadow { width: 54px; height: 10px; margin-top: 4px; border-radius: 50%; corner-shape: round; pointer-events: none;
     background: radial-gradient(closest-side, var(--cast), color-mix(in srgb, var(--cast) 32%, transparent) 60%, transparent);
     transition: transform 280ms cubic-bezier(.22,1,.36,1), opacity 280ms cubic-bezier(.22,1,.36,1); }
@@ -471,7 +455,7 @@ export function shellPage({ repoRoot, version = null, accent: stored = null, the
       : theme === "light"
         ? `<meta name="theme-color" content="${DESK_LIGHT.ground}">`
         : `<meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)">\n<meta name="theme-color" content="${DESK_LIGHT.ground}" media="(prefers-color-scheme: light)">`
-  return `<!doctype html>
+  return stripShellComments(`<!doctype html>
 <html lang="en"${rootAttributes(accent, theme)}>
 <head>
 <meta charset="utf-8">
@@ -505,7 +489,6 @@ ${DESK_THEME_REGISTRATIONS}
     --strip-h: env(titlebar-area-height, 38px);
     /* Tab geometry (see .tabs). */
     --ext: 8px; --overlap: 10px; --tab-top: 5px;
-    transition: ${DESK_THEME_TRANSITION};
     color-scheme: dark;
   }
   :root[data-de-theme="light"] {
@@ -520,10 +503,13 @@ ${DESK_LIGHT_BLOCK("    ")}
 ${DESK_LIGHT_BLOCK("      ")}
     }
   }
-${accentRules()}  :root[data-de-theme-switching] *, :root[data-de-theme-switching] *::before, :root[data-de-theme-switching] *::after {
+${accentRules()}  :root[data-de-theme-switching] {
+    transition: ${DESK_THEME_TRANSITION};
+  }
+  :root[data-de-theme-switching] *, :root[data-de-theme-switching] *::before, :root[data-de-theme-switching] *::after {
     transition-property: transform, opacity !important;
   }
-  @media (prefers-reduced-motion: reduce) { :root { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { :root, :root[data-de-theme-switching] { transition: none; } }
   * { box-sizing: border-box; }
   @supports (corner-shape: round) {
     *, *::before, *::after { corner-shape: superellipse(2); }
@@ -578,13 +564,13 @@ ${accentRules()}  :root[data-de-theme-switching] *, :root[data-de-theme-switchin
   .tab.no-close { padding-inline: calc(var(--ext) + 10px) calc(var(--ext) + 10px); }
   .tab + .tab { margin-left: calc(-1 * var(--overlap)); }
   .tab::before { content: ""; position: absolute; z-index: -1; left: var(--ext); right: var(--ext);
-    top: var(--tab-top); bottom: 5px; border-radius: 8px; transition: background-color .12s; }
+    top: var(--tab-top); bottom: 0; border-radius: 8px 8px 0 0; transition: background-color .12s; }
   .tab:hover { color: var(--ink); }
-  .tab:hover::before { background: var(--wash); }
+  .tab:not([aria-selected="true"]):hover::before { background: var(--wash); bottom: 5px; border-radius: 8px; }
   .tab[aria-selected="true"] { color: var(--ink);
     background: radial-gradient(circle at 0 0, transparent calc(var(--ext) - .5px), var(--tab) var(--ext)) left bottom / var(--ext) var(--ext) no-repeat,
       radial-gradient(circle at 100% 0, transparent calc(var(--ext) - .5px), var(--tab) var(--ext)) right bottom / var(--ext) var(--ext) no-repeat; }
-  .tab[aria-selected="true"]::before { background: var(--tab); bottom: 0; border-radius: 8px 8px 0 0; }
+  .tab[aria-selected="true"]::before { background: var(--tab); }
   .tab::after { content: ""; position: absolute; left: calc(var(--overlap) / 2 - 1px); top: 14px; width: 2px; height: 16px;
     border-radius: 1px; background: var(--hair-2); transition: opacity .12s; }
   .tab:first-child::after, .tab[aria-selected="true"]::after, .tab:hover::after, .tab.lifted::after, .tab.incoming::after,
@@ -898,8 +884,19 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function uid() { return Math.random().toString(36).slice(2, 9) }
   const readLocal = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }
   const hasTabs = (s) => Array.isArray(s?.tabs) && s.tabs.length > 0
-  // The frame showing a tab, once it has one.
-  const frameOf = (id) => framesEl.querySelector('iframe[data-id="' + id + '"]')
+  // The frame showing a tab, once it has one (O(1) map lookup instead of DOM querySelector).
+  const frameMap = new Map()
+  const frameOf = (id) => {
+    const f = frameMap.get(id)
+    if (f && f.parentNode === framesEl) return f
+    if (f) frameMap.delete(id)
+    return null
+  }
+  const removeFrame = (id) => {
+    const f = frameOf(id)
+    frameMap.delete(id)
+    if (f) f.remove()
+  }
   // What of a tab is saved, and carried to another window (TAB_FIELDS).
   const pick = (t) => Object.fromEntries(TAB_FIELDS.map((field) => [field, field === "icon" ? cleanIcon(t[field], MAX_SAVED_ICON_DATA) : t[field]]))
 
@@ -1217,7 +1214,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   function attachTabIcon(glyphEl, t) {
     const icon = displayIconOf(t)
-    if (!icon) { iconNodes.delete(t.id); return }
+    if (!icon) {
+      iconNodes.delete(t.id)
+      const old = glyphEl.querySelector(".favicon")
+      if (old) old.remove()
+      if (glyphEl.classList.contains("has-icon")) glyphEl.classList.remove("has-icon")
+      return
+    }
     let entry = iconNodes.get(t.id)
     if (!entry || entry.url !== icon) {
       const img = document.createElement("img")
@@ -1245,8 +1248,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       img.src = icon
       if (img.complete && (img.naturalWidth > 0 || img.naturalHeight > 0)) entry.loaded = true
     }
-    glyphEl.append(entry.img)
-    if (entry.loaded) glyphEl.classList.add("has-icon")
+    if (entry.img.parentElement !== glyphEl) {
+      const old = glyphEl.querySelector(".favicon")
+      if (old) old.remove()
+      glyphEl.append(entry.img)
+    }
+    if (glyphEl.classList.contains("has-icon") !== entry.loaded) glyphEl.classList.toggle("has-icon", entry.loaded)
   }
   // Drop an in-page fragment anchor (#teams, #faq, trailing #) so a reload
   // anchors at the top of the page. Hash-router routes (#/checkout, #!/page)
@@ -1459,10 +1466,15 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       adopt({ ...s, closedAt: 0 })
       forget(w)
     }
-    for (const [w, s] of keep) {
-      const ok = await fetch("/api/windows/open", { method: "POST", body: JSON.stringify({ window: w }) })
-        .then((r) => r.json()).then((r) => r.ok === true).catch(() => false)
-      if (ok) continue
+    const opened = await Promise.all(
+      keep.map(([w]) =>
+        fetch("/api/windows/open", { method: "POST", body: JSON.stringify({ window: w }) })
+          .then((r) => r.json()).then((r) => r.ok === true).catch(() => false)
+      )
+    )
+    for (let i = 0; i < keep.length; i += 1) {
+      if (opened[i]) continue
+      const [w, s] = keep[i]
       // This window's own tab on an editor wins over the one joining it.
       for (const t of s.tabs) if (!(t.kind === "editor" && tabs.some((x) => x.kind === "editor" && x.url === onLocalhost(t.url)))) {
         tabs.push({ ...t, url: onLocalhost(t.url), src: onLocalhost(t.src), icon: t.kind === "editor" ? cleanIcon(t.icon) : undefined })
@@ -1472,23 +1484,25 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     render()
   }
 
-  const tabState = () => {
+  const tabStateWithBody = () => {
     const picked = tabs.map(pick)
     const state = { tabs: picked, active }
+    const body = JSON.stringify(state)
     // Keep persisted state well under the desk's 64 KB PUT /api/tabs limit
     // even when many tabs carry inline data: favicons.
-    if (JSON.stringify(state).length > 48 * 1024) {
-      return { tabs: picked.map((t) => (t.icon && t.icon.startsWith("data:") ? { ...t, icon: undefined } : t)), active }
+    if (body.length > 48 * 1024) {
+      const trimmed = { tabs: picked.map((t) => (t.icon && t.icon.startsWith("data:") ? { ...t, icon: undefined } : t)), active }
+      return { state: trimmed, body: JSON.stringify(trimmed) }
     }
-    return state
+    return { state, body }
   }
+  const tabState = () => tabStateWithBody().state
   // The body last sent to the desk, or null to send the next one whatever it is.
   let mirrored = null
   function persist() {
     if (persistence !== "mirroring") return
-    const state = tabState()
+    const { state, body } = tabStateWithBody()
     // Stamped only when something changed: render runs on every poll.
-    const body = JSON.stringify(state)
     if (body === mirrored) return
     mirrored = body
     const stamped = { ...state, savedAt: Date.now() }
@@ -1519,20 +1533,49 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function post(message) {
     if (channel) try { channel.postMessage({ ...message, from: identified() ? wid : probeId }) } catch {}
   }
+  // Cached strip bounding rect so announce() never triggers a forced sync layout after render().
+  const stripEl = $("strip")
+  let cachedStripRect = null
+  function stripRect() {
+    if (cachedStripRect) return cachedStripRect
+    const r = stripEl.getBoundingClientRect()
+    if (r.width > 0 || r.height > 0) {
+      cachedStripRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+      return cachedStripRect
+    }
+    return r
+  }
+  if (typeof ResizeObserver === "function") {
+    try {
+      new ResizeObserver(() => { cachedStripRect = null; cachedRoom = null }).observe(stripEl)
+    } catch {}
+  }
+  let lastAnnounced = "", lastAnnouncedAt = 0
   // What the other windows need to know about this one.
-  function announce() {
+  function announce(force = false) {
     if (!identified() || isGone()) return
     const cur = tabs.find((t) => t.id === active)
     const name = cur ? labelOf(cur) : "New"
-    post({ t: "state", tabs: tabs.map((t) => ({ id: t.id, kind: t.kind, url: t.url, app: t.kind === "editor" ? appKeyOf(t) : null, live: t.kind === "editor" ? (!listed || tabStatus(t) !== "stopped") : true })),
-      title: tabs.length > 1 ? name + " and " + (tabs.length - 1) + (tabs.length === 2 ? " other tab" : " other tabs") : name, focusedAt, geo: geometry() })
+    const payload = {
+      t: "state",
+      tabs: tabs.map((t) => ({ id: t.id, kind: t.kind, url: t.url, app: t.kind === "editor" ? appKeyOf(t) : null, live: t.kind === "editor" ? (!listed || tabStatus(t) !== "stopped") : true })),
+      title: tabs.length > 1 ? name + " and " + (tabs.length - 1) + (tabs.length === 2 ? " other tab" : " other tabs") : name,
+      focusedAt,
+      geo: geometry(),
+    }
+    const sig = JSON.stringify(payload)
+    const now = Date.now()
+    if (!force && sig === lastAnnounced && now - lastAnnouncedAt < 5000) return
+    lastAnnounced = sig
+    lastAnnouncedAt = now
+    post(payload)
   }
   // Where this page's viewport and tab strip are on screen. Measured from a
   // pointer event when there has been one; until then, the window's frame is
   // taken to be all above the page, as it is with no title bar.
   let calibrated = null
   function geometry() {
-    const r = $("strip").getBoundingClientRect()
+    const r = stripRect()
     const cal = calibrated || { x: 0, y: outerHeight - innerHeight }
     return { x: screenX + cal.x, y: screenY + cal.y, w: innerWidth, h: innerHeight,
       strip: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } }
@@ -1674,65 +1717,165 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   const EDIT_GLYPH = ${JSON.stringify(glyph("web_asset", 16))}
   const X = ${JSON.stringify(glyph("close", 16))}
 
+  // Keyed tab DOM nodes + event delegation on tabsEl so idle polls and tab
+  // switches never destroy/reparse SVGs, re-attach closures, or drop focus.
+  const tabNodes = new Map()
+  let lastTabCount = ""
+  let incomingEl = null
+  tabsEl.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 1) return
+    const el = ev.target && ev.target.closest ? ev.target.closest(".tab[data-id]") : null
+    if (!el) return
+    ev.preventDefault()
+    closeByMouse(el.dataset.id)
+  })
+  tabsEl.addEventListener("click", (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest(".tab[data-id]") : null
+    if (!el) return
+    if (ev.target.closest(".close")) closeByMouse(el.dataset.id)
+    else select(el.dataset.id)
+  })
+  tabsEl.addEventListener("contextmenu", (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest(".tab[data-id]") : null
+    if (!el) return
+    ev.preventDefault()
+    openMenu(el.dataset.id, ev.clientX, ev.clientY)
+  })
+  tabsEl.addEventListener("dblclick", (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest(".tab[data-id]") : null
+    if (!el || ev.target.closest(".close")) return
+    startRename(el.dataset.id)
+  })
+  tabsEl.addEventListener("keydown", (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest(".tab[data-id]") : null
+    if (!el) return
+    const id = el.dataset.id
+    const i = tabs.findIndex((x) => x.id === id)
+    if (i < 0) return
+    if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+      ev.preventDefault()
+      // ⌘⇧← and ⌘⇧→ move the tab; the arrows alone move between tabs.
+      if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey) return moveTab(id, ev.key === "ArrowRight" ? 1 : -1)
+      const n = (i + (ev.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length
+      select(tabs[n].id); focusTab(tabs[n].id)
+    } else if (ev.key === "F2") {
+      ev.preventDefault()
+      startRename(id)
+    } else if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
+      ev.preventDefault()
+      const r = el.getBoundingClientRect()
+      openMenu(id, r.left, r.bottom + 4, true)
+    }
+  })
+
+  function buildTabNode(t, hasClose) {
+    const el = document.createElement("div")
+    el.className = hasClose ? "tab" : "tab no-close"
+    el.setAttribute("role", "tab")
+    el.dataset.id = t.id
+    el.dataset.tipId = "tab:" + t.id
+    el.innerHTML = '<span class="glyph">' + (t.kind === "home" ? NEW_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
+      (hasClose ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
+    return {
+      el,
+      glyphEl: el.querySelector(".glyph"),
+      labelEl: el.querySelector(".label"),
+      kind: t.kind,
+      hasClose,
+      stateClass: "",
+      selected: null,
+      name: null,
+      detail: null,
+    }
+  }
+
   let toastFront = null
   function render() {
+    if (typeof document === "undefined" || !document) return
     // A tab being pressed or dragged keeps its element: the strip is rebuilt
     // when the drag ends.
     // A tab being renamed keeps its field, and what is typed in it, until the
     // name is saved or let go.
     if (press || drag || renaming) { syncFrames(); tellAllTabs(); persist(); announce(); return }
-    // The strip is rebuilt on every poll, which used to drop focus from the tab
-    // the keyboard was on. That tab is focused again in the new strip. A tab a
-    // pointer pressed is not: its focus goes to the editor in front (focusFront).
     const kept = keyboardTab()
-    tabsEl.textContent = ""
-    tabs.forEach((t, i) => {
-      if (incoming && incoming.index === i) tabsEl.append(incomingTab())
-      const b = document.createElement("div")
+    const seen = new Set()
+    const desired = []
+    let tipAnchorChanged = false
+    const incNode = incoming ? incomingTab() : null
+    for (let i = 0; i < tabs.length; i += 1) {
+      const t = tabs[i]
+      if (incNode && incoming.index === i) desired.push(incNode)
+      seen.add(t.id)
       const hasClose = tabs.length > 1 && t.kind !== "home"
-      b.className = hasClose ? "tab" : "tab no-close"
-      b.setAttribute("role", "tab"); b.tabIndex = t.id === active ? 0 : -1
-      b.dataset.id = t.id
-      b.setAttribute("aria-selected", String(t.id === active))
-      if (tabStatus(t) === "stopped" && health) b.classList.add(isArchived(t) ? "archived" : "dead")
-      const name = labelOf(t)
-      tipData(b, "tab:" + t.id, name, t.kind === "home" ? hostOf(homeUrl) : appAddress(editors.find((e) => e.url === t.url)))
-      b.innerHTML = '<span class="glyph">' + (t.kind === "home" ? NEW_GLYPH : EDIT_GLYPH) + '</span><span class="label"></span>' +
-        // New carries no close mark: a ✕ on the tab that holds the app list
-        // invited closing it. Its menu, ⌘W and a middle click still close it.
-        (hasClose ? '<span class="close" role="button" aria-label="Close tab">' + X + "</span>" : "")
-      if (t.kind === "editor") attachTabIcon(b.querySelector(".glyph"), t)
-      b.querySelector(".label").textContent = name
-      b.onmousedown = (ev) => { if (ev.button === 1) { ev.preventDefault(); closeByMouse(t.id) } }
-      b.onclick = (ev) => { if (ev.target.closest(".close")) closeByMouse(t.id); else select(t.id) }
-      b.oncontextmenu = (ev) => { ev.preventDefault(); openMenu(t.id, ev.clientX, ev.clientY) }
-      // A double-click on the name renames the tab, as in Figma's and VS
-      // Code's tabs; Home is always Home.
-      b.ondblclick = (ev) => { if (!ev.target.closest(".close")) startRename(t.id) }
-      b.onkeydown = (ev) => {
-        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
-          ev.preventDefault()
-          // ⌘⇧← and ⌘⇧→ move the tab; the arrows alone move between tabs.
-          if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey) return moveTab(t.id, ev.key === "ArrowRight" ? 1 : -1)
-          const n = (i + (ev.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length
-          select(tabs[n].id); focusTab(tabs[n].id)
-        } else if (ev.key === "F2") {
-          ev.preventDefault()
-          startRename(t.id)
-        } else if (ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) {
-          ev.preventDefault()
-          const r = b.getBoundingClientRect()
-          openMenu(t.id, r.left, r.bottom + 4, true)
-        }
+      let rec = tabNodes.get(t.id)
+      if (!rec || rec.kind !== t.kind || rec.hasClose !== hasClose || !rec.labelEl.isConnected) {
+        if (rec && rec.el.parentNode === tabsEl) rec.el.remove()
+        rec = buildTabNode(t, hasClose)
+        tabNodes.set(t.id, rec)
+        if (tipFor === "tab:" + t.id) tipAnchorChanged = true
       }
-      tabsEl.append(b)
-    })
-    if (incoming && incoming.index >= tabs.length) tabsEl.append(incomingTab())
-    tabsEl.style.setProperty("--n", String(tabs.length + (incoming ? 1 : 0)))
+      const isSelected = t.id === active
+      if (rec.selected !== isSelected) {
+        rec.selected = isSelected
+        rec.el.tabIndex = isSelected ? 0 : -1
+        rec.el.setAttribute("aria-selected", String(isSelected))
+      }
+      const stateClass = tabStatus(t) === "stopped" && health ? (isArchived(t) ? "archived" : "dead") : ""
+      if (rec.stateClass !== stateClass) {
+        if (rec.stateClass) rec.el.classList.remove(rec.stateClass)
+        if (stateClass) rec.el.classList.add(stateClass)
+        rec.stateClass = stateClass
+      }
+      const name = labelOf(t)
+      const detail = t.kind === "home" ? hostOf(homeUrl) || "" : appAddress(editors.find((e) => e.url === t.url)) || ""
+      if (rec.name !== name) {
+        rec.name = name
+        rec.labelEl.textContent = name
+        rec.el.dataset.tipName = name
+        if (tipFor === "tab:" + t.id) tipAnchorChanged = true
+      }
+      if (rec.detail !== detail) {
+        rec.detail = detail
+        rec.el.dataset.tipDetail = detail
+        if (tipFor === "tab:" + t.id) tipAnchorChanged = true
+      }
+      if (t.kind === "editor") attachTabIcon(rec.glyphEl, t)
+      desired.push(rec.el)
+    }
+    if (incNode && incoming.index >= tabs.length) desired.push(incNode)
+    for (const [id, rec] of tabNodes) {
+      if (!seen.has(id)) {
+        if (rec.el.parentNode === tabsEl) rec.el.remove()
+        tabNodes.delete(id)
+        if (tipFor === "tab:" + id) tipAnchorChanged = true
+      }
+    }
+    if (incomingEl && incomingEl !== incNode && incomingEl.parentNode === tabsEl) incomingEl.remove()
+    incomingEl = incNode
+    // Reconcile child order in place: no DOM writes when order is unchanged.
+    let orderSame = tabsEl.children.length === desired.length
+    if (orderSame) {
+      for (let i = 0; i < desired.length; i += 1) {
+        if (tabsEl.children[i] !== desired[i]) { orderSame = false; break }
+      }
+    }
+    if (!orderSame) {
+      for (let i = 0; i < desired.length; i += 1) {
+        const want = desired[i]
+        const cur = tabsEl.children[i]
+        if (cur !== want) tabsEl.insertBefore(want, cur || null)
+      }
+      while (tabsEl.children.length > desired.length) tabsEl.lastChild.remove()
+      if (tipFor) tipAnchorChanged = true
+    }
+    const nStr = String(desired.length)
+    if (lastTabCount !== nStr) {
+      lastTabCount = nStr
+      tabsEl.style.setProperty("--n", nStr)
+    }
     layoutTabs()
-    if (kept) focusTab(kept)
-    // The tab under the pointer is a new element now: keep its tip on it.
-    if (tipFor) {
+    if (kept && document.activeElement !== tabNodes.get(kept)?.el) focusTab(kept)
+    if (tipFor && tipAnchorChanged) {
       const el = [...tabsEl.children].find((c) => c.dataset.tipId === tipFor)
       if (el) showTip(el); else hideTip()
     }
@@ -1741,12 +1884,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     persist()
     announce()
   }
-  const focusTab = (id) => tabsEl.querySelector('.tab[data-id="' + id + '"]')?.focus()
+  const focusTab = (id) => (tabNodes.get(id)?.el || tabsEl.querySelector('.tab[data-id="' + id + '"]'))?.focus()
   // Whether the keyboard, not a pointer, put focus on "el". The try is for an
   // engine that cannot parse :focus-visible.
   const byKeyboard = (el) => { try { return el.matches(":focus-visible") } catch { return false } }
   // The tab the keyboard is on, if any.
   function keyboardTab() {
+    if (typeof document === "undefined" || !document) return null
     const el = document.activeElement?.closest?.(".tab[data-id]")
     return el && byKeyboard(el) ? el.dataset.id : null
   }
@@ -1989,7 +2133,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const f = frameOf(t.id)
     if (f) {
       const nextUrl = tabUrl(t)
-      if (opts && opts.replaceFrame && nextUrl && nextUrl.includes("#")) { f.remove(); syncFrames() }
+      if (opts && opts.replaceFrame && nextUrl && nextUrl.includes("#")) { removeFrame(t.id); syncFrames() }
       else f.src = nextUrl
     }
   }
@@ -2198,7 +2342,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     showingIn.delete(t.id)
     resetTabIcon(t)
     restartGrace(t)
-    frameOf(t.id)?.remove()
+    removeFrame(t.id)
     render()
   }
   // What the poll does for the revival: ends it once the list named the
@@ -2435,29 +2579,95 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     render()
   }
 
+  // Tier B active-first staggered iframe mounting: mount the active tab (and
+  // Home) immediately, and stagger background editor iframes sequentially so
+  // 11 localhost editors sharing one Chromium renderer do not stampede boot.
+  let bgMountTimer = 0
+  let bgMountWaitFrame = null
+  function clearBgMount() {
+    if (bgMountTimer) { clearTimeout(bgMountTimer); bgMountTimer = 0 }
+    bgMountWaitFrame = null
+  }
+  function createTabFrame(t, url) {
+    const f = document.createElement("iframe")
+    f.dataset.id = t.id
+    // The editor inside reads its window.name to know it is in the app, and
+    // leaves "Open in Mac app" out of its toolbar (src/shell/desk.ts).
+    f.name = "dezzi-desk:" + t.id
+    f.allow = "clipboard-read; clipboard-write; fullscreen"
+    f.title = t.kind === "home" ? "Dezzi start screen" : labelOf(t) || "Editor"
+    f.hidden = t.id !== active
+    f.src = url
+    frameMap.set(t.id, f)
+    framesEl.append(f)
+    return f
+  }
+  function desiredFrameUrl(t) {
+    return !identified() || (t.kind === "editor" && !listed) ? null : t.stale ? "about:blank" : tabUrl(t)
+  }
+  function nextPendingBgTab() {
+    for (const t of tabs) {
+      if (t.id === active || t.kind !== "editor") continue
+      if (frameOf(t.id) || (revival && revival.id === t.id)) continue
+      const url = desiredFrameUrl(t)
+      if (url) return { t, url }
+    }
+    return null
+  }
+  function mountNextBg(delayMs) {
+    clearBgMount()
+    const next = nextPendingBgTab()
+    if (!next) return
+    const f = createTabFrame(next.t, next.url)
+    tellName(next.t); tellTheme(next.t); tellAccent(next.t); tellCursor(next.t)
+    if (!nextPendingBgTab()) return
+    bgMountWaitFrame = f
+    bgMountTimer = setTimeout(() => mountNextBg(delayMs), delayMs)
+  }
+  framesEl.addEventListener("load", (ev) => {
+    if (ev.target && ev.target === bgMountWaitFrame) {
+      const stillMany = tabs.filter((t) => t.id !== active && t.kind === "editor" && !frameOf(t.id)).length > 2
+      mountNextBg(stillMany ? 120 : 8)
+    }
+  }, true)
+
   function syncFrames() {
     followFront()
     const live = new Set(tabs.map((t) => t.id))
-    for (const f of framesEl.querySelectorAll("iframe")) if (!live.has(f.dataset.id)) f.remove()
+    for (const [id, f] of [...frameMap]) {
+      if (!live.has(id)) { frameMap.delete(id); f.remove() }
+    }
+    for (const f of framesEl.querySelectorAll("iframe")) {
+      if (!live.has(f.dataset.id)) { frameMap.delete(f.dataset.id); f.remove() }
+    }
+    const pendingBg = []
     for (const t of tabs) {
       let f = frameOf(t.id)
       // A stale tab is made empty, for the same reason applyEditors empties one.
       // Nothing loads before the window knows which window it is: a second
       // window opening on "/" would otherwise load the main window's editors
       // and take their sockets.
-      const url = !identified() || (t.kind === "editor" && !listed) ? null : t.stale ? "about:blank" : tabUrl(t)
+      const url = desiredFrameUrl(t)
       if (!f && url && !(revival && revival.id === t.id)) {
-        f = document.createElement("iframe")
-        f.dataset.id = t.id
-        // The editor inside reads its window.name to know it is in the app, and
-        // leaves "Open in Mac app" out of its toolbar (src/shell/desk.ts).
-        f.name = "dezzi-desk:" + t.id
-        f.allow = "clipboard-read; clipboard-write; fullscreen"
-        f.title = t.kind === "home" ? "Dezzi start screen" : labelOf(t) || "Editor"
-        f.src = url
-        framesEl.append(f)
+        if (t.id === active || t.kind === "home") {
+          f = createTabFrame(t, url)
+        } else {
+          pendingBg.push({ t, url })
+        }
       }
-      if (f) f.hidden = t.id !== active
+      const hide = t.id !== active
+      if (f && f.hidden !== hide) f.hidden = hide
+    }
+    if (pendingBg.length === 0) {
+      clearBgMount()
+    } else if (pendingBg.length <= 3 && !bgMountTimer) {
+      // With <= 3 background editor tabs, mount directly after the active tab.
+      clearBgMount()
+      for (const item of pendingBg) createTabFrame(item.t, item.url)
+    } else if (!bgMountTimer) {
+      const activeFrame = frameOf(active)
+      bgMountWaitFrame = activeFrame || null
+      bgMountTimer = setTimeout(() => mountNextBg(120), 300)
     }
     for (const t of tabs) { tellName(t); tellTheme(t); tellAccent(t); tellCursor(t) }
     // Another tab in front: a Home's Undo left behind no longer holds the
@@ -2495,10 +2705,13 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (ev.detail === 0 && ev.target?.closest?.("#update")) return
     if (!ev.target?.closest?.("#boot, #toast, #updatePanel")) focusFront()
   })
-  addEventListener("focus", () => { focusFront(); refreshFrontHome(); void refreshNames() })
+  addEventListener("focus", () => { syncAvatarPause(); focusFront(); refreshFrontHome(); sseDirty = true; void poll(); void refreshNames() })
   document.addEventListener("visibilitychange", () => {
+    syncAvatarPause()
     if (document.visibilityState === "visible") {
       refreshFrontHome()
+      sseDirty = true
+      void poll()
       if (identified()) post({ t: "ping" })
     }
   })
@@ -2557,19 +2770,34 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     { key: "c", rx:  0.12, ry: -0.01, px:  0.996, py: -0.083, sd:  1, tau: 98 },
     { key: "d", rx:  0.05, ry:  0.12, px:  0.385, py:  0.923, sd:  1, tau: 122 },
   ]
-  const AV_FACE_PROPS = [
-    "--av-h-lx", "--av-h-ly", "--de-av-look-x", "--de-av-look-y",
-    "--av-h-lt", "--av-h-lt-x", "--av-h-lb", "--av-h-tilt", "--av-h-tilt-x",
-    "--av-h-conv", "--av-h-pd", "--av-h-bl",
-  ]
-  const AV_FUR_PROPS = [
-    "--av-fx-a", "--av-fx-b", "--av-fx-c", "--av-fx-d",
-    "--av-fxs-a", "--av-fxs-b", "--av-fxs-c", "--av-fxs-d",
-  ]
   const avFur = AV_ZONES.map(() => ({ deg: 0, sc: 1, tDeg: 0, tSc: 1 }))
   const avStageEl = $("bootStage")
   const avBodyEl = avatarEl ? avatarEl.querySelector(".de-av-body") : null
+  const avFxEls = avatarEl ? AV_ZONES.map((z) => avatarEl.querySelector(".de-av-fur-" + z.key + " .de-av-fx")) : []
+  const avFxPrev = AV_ZONES.map(() => "")
+  function collectEyeRig(root, side) {
+    if (!root) return null
+    return {
+      side,
+      eye: root.querySelector(".de-av-eye"),
+      conv: root.querySelector(".de-av-conv"),
+      pupil: root.querySelector(".de-av-pupil"),
+      core: root.querySelector(".de-av-core"),
+      glint: root.querySelector(".de-av-glint"),
+      sparkle: root.querySelector(".de-av-sparkle"),
+      lidT: root.querySelector(side < 0 ? ".de-av-lid--l" : ".de-av-lid--r"),
+      lidB: root.querySelector(".de-av-lid--b"),
+      smile: root.querySelector(".de-av-smile"),
+      brow: root.querySelector(".de-av-brow"),
+      cheek: root.querySelector(".de-av-cheek"),
+      prev: {},
+    }
+  }
+  const avEyes = avatarEl
+    ? [collectEyeRig(avatarEl.querySelector(".de-av-side-l"), -1), collectEyeRig(avatarEl.querySelector(".de-av-side-r"), 1)]
+    : [null, null]
   let avPerk = false, avRaf = 0, avPending = null, avFurRaf = 0, avFurLast = 0, avLastPt = null, avCurPt = null, avVx = 0, avVy = 0, oopsSettleTimer = 0
+  let avRect = null, avBodyTransform = "", avEyeDirty = false
   function clearArriving() {
     clearTimeout(arrivingTimer)
     arrivingTimer = 0
@@ -2602,7 +2830,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       }
     }
   }
-  addEventListener("pagehide", () => { clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(themeSwitchTimer); clearTimeout(oopsSettleTimer); cancelGreeting(); clearArriving(); clearAvatarHover(true); clearTimeout(homeActionTimer) })
+  addEventListener("pagehide", () => { clearBgMount(); if (polling) polling.abort.abort(); clearTimeout(bootTimer); clearTimeout(holdTimer); clearTimeout(themeSwitchTimer); clearTimeout(oopsSettleTimer); cancelGreeting(); clearArriving(); clearAvatarHover(true); clearTimeout(homeActionTimer) })
   // The hold ends by its clock, by the person (the tab then shows at once,
   // with no fade), or because this window is not the launch (notLaunched).
   function endHold(atOnce) {
@@ -2691,15 +2919,43 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     $("boot") && !$("boot").hidden && !$("boot").classList.contains("leaving") &&
     !greeting && !arriving && (wantEmotion === "oops" || wantEmotion === "idle")
   )
+  // Pause #boot SVG idle animations when unfocused or hidden so background
+  // windows do not run 62.7 SVG layouts/s on the main thread.
+  function syncAvatarPause() {
+    if (!avatarEl) return
+    const paused = Boolean(avatarEl.__avOff) || document.hidden || !document.hasFocus()
+    if (paused) avatarEl.setAttribute("data-av-paused", "")
+    else avatarEl.removeAttribute("data-av-paused")
+  }
   function syncAvatarBlink() {
     if (!avatarEl) return
     if (avInteractive()) avatarEl.setAttribute("data-blink", "")
     else avatarEl.removeAttribute("data-blink")
+    syncAvatarPause()
   }
   function settleOops() {
     clearTimeout(oopsSettleTimer)
     oopsSettleTimer = 0
     if (avatarEl && wantEmotion === "oops") avatarEl.setAttribute("data-av-settled", "")
+  }
+  function clearFurInline() {
+    for (let i = 0; i < avFxEls.length; i++) {
+      if (avFxEls[i]) avFxEls[i].style.transform = ""
+      avFxPrev[i] = ""
+    }
+  }
+  function clearEyeProps() {
+    if (!avEyeDirty) return
+    avEyeDirty = false
+    for (const rig of avEyes) {
+      if (!rig) continue
+      for (const k of ["eye", "conv", "pupil", "core", "glint", "lidT", "lidB", "brow", "cheek"]) {
+        if (rig[k]) rig[k].style.transform = ""
+      }
+      if (rig.sparkle) rig.sparkle.style.opacity = ""
+      if (rig.smile) rig.smile.style.opacity = ""
+      rig.prev = {}
+    }
   }
   function updateFurTargets(dx, dy, rx, ry, w, mode) {
     const R = w * 0.58
@@ -2729,9 +2985,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   function writeFur() {
     if (!avatarEl) return
     for (let i = 0; i < AV_ZONES.length; i++) {
-      const z = AV_ZONES[i], st = avFur[i]
-      avatarEl.style.setProperty("--av-fx-" + z.key, st.deg.toFixed(2) + "deg")
-      avatarEl.style.setProperty("--av-fxs-" + z.key, st.sc.toFixed(4))
+      const el = avFxEls[i]
+      if (!el) continue
+      const st = avFur[i]
+      const next = "rotate(" + st.deg.toFixed(2) + "deg) scale(" + st.sc.toFixed(4) + ")"
+      if (avFxPrev[i] !== next) {
+        avFxPrev[i] = next
+        el.style.transform = next
+      }
     }
   }
   function stepFur(dt) {
@@ -2768,7 +3029,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         for (const st of avFur) { st.deg = 0; st.sc = 1; st.tDeg = 0; st.tSc = 1 }
         if (avatarEl && avatarEl.isConnected) {
           avatarEl.removeAttribute("data-av-aim")
-          for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+          clearFurInline()
         }
         return
       }
@@ -2776,7 +3037,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
         avFurRaf = requestAnimationFrame(tick)
       } else if (!avCurPt) {
         avatarEl.removeAttribute("data-av-aim")
-        for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+        clearFurInline()
       }
     })
   }
@@ -2785,13 +3046,14 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     avPending = null
     avLastPt = null
     avCurPt = null
+    avRect = null
     avVx = 0
     avVy = 0
     const wasPerk = avPerk
     avPerk = false
     if (!avatarEl) return
-    for (const p of AV_FACE_PROPS) avatarEl.style.removeProperty(p)
-    if (avBodyEl) avBodyEl.style.transform = ""
+    clearEyeProps(false)
+    if (avBodyEl && avBodyTransform) { avBodyEl.style.transform = ""; avBodyTransform = "" }
     if (avStageEl) avStageEl.classList.remove("perked")
     if (wasPerk && !greeting && !arriving && avatarEl.getAttribute("data-emotion") !== wantEmotion) {
       settleOops()
@@ -2807,14 +3069,49 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (avFurRaf) { cancelAnimationFrame(avFurRaf); avFurRaf = 0 }
       for (const st of avFur) { st.deg = 0; st.sc = 1; st.tDeg = 0; st.tSc = 1 }
       avatarEl.removeAttribute("data-av-aim")
-      for (const p of AV_FUR_PROPS) avatarEl.style.removeProperty(p)
+      clearFurInline()
     }
+  }
+  function setRigProp(rig, key, prop, val) {
+    const el = rig[key]
+    if (!el || rig.prev[key] === val) return
+    rig.prev[key] = val
+    el.style[prop] = val
+  }
+  // Write direct inline transform/opacity onto the 11 leaf eye nodes per side
+  // instead of mutating inherited CSS custom properties on <svg> or .de-av-side-l/r
+  // (which hold 264 SVG hair/iris descendants).
+  function paintEyeRig(rig, esBase, lx, ly, ltE, lbE, tiltE, conv, pd, bl, glint, gs) {
+    if (!rig) return
+    const side = rig.side
+    const esEff = esBase + side * lx * 0.025
+    setRigProp(rig, "eye", "transform", "scale(" + esEff.toFixed(4) + ")")
+    setRigProp(rig, "conv", "transform", "translateX(" + (-(4 + conv) * side).toFixed(2) + "px)")
+    setRigProp(rig, "pupil", "transform", "translate(" + (lx * 12).toFixed(2) + "px, " + (ly * 22).toFixed(2) + "px)")
+    setRigProp(rig, "core", "transform", "scale(" + pd.toFixed(3) + ")")
+    setRigProp(rig, "glint", "transform", "translate(" + (lx * -7.2).toFixed(2) + "px, " + (ly * -13.2).toFixed(2) + "px) scale(" + gs.toFixed(3) + ")")
+    setRigProp(rig, "sparkle", "opacity", String(glint))
+    const tClamped = Math.max(-0.06, Math.min(1.05, ltE + Math.min(0, ly) * 0.085 + Math.max(0, ly - 0.5) * 0.07))
+    setRigProp(rig, "lidT", "transform", "rotate(" + tiltE.toFixed(2) + "deg) translateY(" + (tClamped * 136).toFixed(2) + "px)")
+    const bVal = lbE - ly * 0.04
+    const bClamped = Math.max(-0.02, Math.min(0.55, bVal))
+    setRigProp(rig, "lidB", "transform", "translateY(" + (-bClamped * 136).toFixed(2) + "px)")
+    const sOp = Math.max(0, Math.min(1, (bVal - 0.12) * 25))
+    setRigProp(rig, "smile", "opacity", sOp.toFixed(3))
+    const browY = ltE * 11 + ly * 3 - bl
+    setRigProp(rig, "brow", "transform", "translateY(" + browY.toFixed(2) + "px) rotate(" + (tiltE * 0.6).toFixed(2) + "deg)")
+    setRigProp(rig, "cheek", "transform", "translateY(" + (lbE * -18).toFixed(2) + "px) scale(" + (1 + lbE * 0.06).toFixed(4) + ")")
+  }
+  function setEyePair(lx, ly, lt, ltX, lb, tilt, tiltX, conv, pd, bl, glint, gs) {
+    avEyeDirty = true
+    paintEyeRig(avEyes[0], 1.12, lx, ly, lt + ltX, lb + 0.01, tilt + tiltX, conv, pd, bl, glint, gs)
+    paintEyeRig(avEyes[1], 1.08, lx, ly, lt - ltX, lb - 0.01, -(tilt - tiltX), conv, pd, bl, glint, gs)
   }
   function aimAvatar(x, y, mode) {
     if (!avInteractive()) return
     if (avatarEl.getAttribute("data-emotion") === "press") return
-    const b = avatarEl.getBoundingClientRect()
-    if (!b.width) return
+    const b = avRect || (avRect = avatarEl.getBoundingClientRect())
+    if (!b.width) { avRect = null; return }
     settleOops()
     const cx = b.left + b.width / 2, cy = b.top + b.height / 2
     const dx = x - cx, dy = y - cy
@@ -2836,38 +3133,51 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     avLastPt = { x, y }
     avCurPt = { dx, dy, rx, ry, w, mode }
     const perk = mode === "avatar" || mode === "action"
-    avPerk = perk
-    avatarEl.setAttribute("data-av-aim", mode)
-    if (avStageEl) avStageEl.classList.toggle("perked", perk)
+    if (avPerk !== perk) {
+      avPerk = perk
+      if (avStageEl) avStageEl.classList.toggle("perked", perk)
+    }
+    if (avatarEl.getAttribute("data-av-aim") !== mode) avatarEl.setAttribute("data-av-aim", mode)
     const bodyReach = w * 2.4
     const bx = Math.tanh(dx / bodyReach), by = Math.tanh(dy / bodyReach)
     if (avBodyEl) {
       const tx = (bx * 4).toFixed(1), ty = (by * 2.5).toFixed(1), deg = (bx * (mode === "action" ? 0.8 : 0.7)).toFixed(2)
-      avBodyEl.style.transform = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg)"
+      const nextBody = "translate(" + tx + "px, " + ty + "px) rotate(" + deg + "deg)"
+      if (avBodyTransform !== nextBody) {
+        avBodyTransform = nextBody
+        avBodyEl.style.transform = nextBody
+      }
     }
     if (mode === "avatar") {
       const close = Math.max(0, 1 - dist / (w * 0.85))
       const sideBias = Math.tanh(dx / (w * 0.55))
-      avatarEl.style.setProperty("--de-av-look-x", (rx * 0.95).toFixed(2))
-      avatarEl.style.setProperty("--de-av-look-y", (ry * 0.95).toFixed(2))
-      avatarEl.style.setProperty("--av-h-lt", (-0.04 + close * 0.03 + Math.max(0, ry) * 0.04).toFixed(3))
-      avatarEl.style.setProperty("--av-h-lt-x", (-0.01 + sideBias * 0.055).toFixed(3))
-      avatarEl.style.setProperty("--av-h-lb", (0.15 + close * 0.07).toFixed(3))
-      avatarEl.style.setProperty("--av-h-tilt", (-2.0 - close * 1.8).toFixed(2) + "deg")
-      avatarEl.style.setProperty("--av-h-tilt-x", (-1.2 + sideBias * 4.2).toFixed(2) + "deg")
-      avatarEl.style.setProperty("--av-h-conv", (1.6 + close * 2.2).toFixed(2))
-      avatarEl.style.setProperty("--av-h-pd", (1.22 + close * 0.10).toFixed(2))
-      avatarEl.style.setProperty("--av-h-bl", (2.2 + close * 2.8 + Math.max(0, -ry) * 2.0).toFixed(2))
+      setEyePair(
+        rx * 0.95,
+        ry * 0.95,
+        -0.04 + close * 0.03 + Math.max(0, ry) * 0.04,
+        -0.01 + sideBias * 0.055,
+        0.15 + close * 0.07,
+        -2.0 - close * 1.8,
+        -1.2 + sideBias * 4.2,
+        1.6 + close * 2.2,
+        1.22 + close * 0.10,
+        2.2 + close * 2.8 + Math.max(0, -ry) * 2.0,
+        1,
+        1.12
+      )
       if (avatarEl.getAttribute("data-emotion") !== "look") avatarEl.setAttribute("data-emotion", "look")
     } else if (mode === "action") {
-      avatarEl.style.setProperty("--de-av-look-x", rx.toFixed(2))
-      avatarEl.style.setProperty("--de-av-look-y", ry.toFixed(2))
+      setEyePair(rx, ry, -0.05, -0.01, 0.14, -2.2, -1.4, 1.8, 1.26, 2.5, 0.98, 1.1)
       if (avatarEl.getAttribute("data-emotion") !== "look") avatarEl.setAttribute("data-emotion", "look")
     } else {
-      avatarEl.style.removeProperty("--de-av-look-x")
-      avatarEl.style.removeProperty("--de-av-look-y")
-      avatarEl.style.setProperty("--av-h-lx", rx.toFixed(2))
-      avatarEl.style.setProperty("--av-h-ly", ry.toFixed(2))
+      avEyeDirty = true
+      if (wantEmotion === "oops") {
+        paintEyeRig(avEyes[0], 1.16, rx, ry, 0.2, 0, -17, 1.5, 0.5, 7, 0.95, 1.15)
+        paintEyeRig(avEyes[1], 1.09, rx, ry, 0.16, 0.02, 15, 1.5, 0.5, 7, 0.95, 1.15)
+      } else {
+        paintEyeRig(avEyes[0], 1, rx, ry, 0.015, 0.03, 1.5, 0, 1, 0, 0.45, 1)
+        paintEyeRig(avEyes[1], 1.01, rx, ry, 0.01, 0.02, 0, 0, 1, 0, 0.45, 1)
+      }
       if (avatarEl.getAttribute("data-emotion") !== wantEmotion) avatarEl.setAttribute("data-emotion", wantEmotion)
     }
     updateFurTargets(dx, dy, rx, ry, w, mode)
@@ -2902,6 +3212,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     avatarEl.addEventListener("pointerdown", (ev) => {
       if (ev.pointerType === "touch" || !avInteractive() || !window.deAvatar) return
       settleOops()
+      clearEyeProps(false)
+      clearFurInline()
       avatarEl.__avR = avPerk ? "look" : wantEmotion
       window.deAvatar.play(avatarEl, "press", 180)
     })
@@ -2959,13 +3271,20 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   function applyBoot(state, cur) {
     const sheet = $("boot")
-    if (state === "ready") { const a = $("bootAction"); a.hidden = true; a.onclick = null; a.removeAttribute("aria-label"); leaveBoot(); return }
+    if (state === "ready") {
+      const a = $("bootAction")
+      if (!a.hidden) { a.hidden = true; a.onclick = null; a.removeAttribute("aria-label") }
+      else if (a.hasAttribute("aria-label")) a.removeAttribute("aria-label")
+      if (!sheet.hidden) leaveBoot()
+      return
+    }
     if (sheet.classList.contains("leaving")) {
       clearTimeout(bootTimer)
       bootTimer = 0
       sheet.classList.remove("leaving")
       sheet.inert = false
     }
+    if (sheet.hidden) avRect = null
     sheet.hidden = false
     showEmotion(BOOT_EMOTION[state] || "think")
     const name = cur ? labelOf(cur) : ""
@@ -3061,7 +3380,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     const at = was.findIndex((x) => x.id === active)
     tabs = was.filter((x) => !doomed.includes(x))
     for (const x of doomed) {
-      frameOf(x.id)?.remove()
+      removeFrame(x.id)
       pruneTabMeta(x.id)
     }
     if (!tabs.length) {
@@ -3092,6 +3411,12 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // the refused connection, and the revival's load is its only one.
   function select(id) {
     const changed = active !== id
+    // Blur the outgoing focused iframe before render() mutates aria-selected
+    // or hidden, so hiding the old frame never forces a synchronous Blink layout.
+    if (changed) {
+      const focusedEl = document.activeElement
+      if (focusedEl && focusedEl.tagName === "IFRAME" && focusedEl.dataset.id !== id) focusedEl.blur()
+    }
     active = id
     const t = tabs.find((x) => x.id === id)
     if (revivable(t)) revive(t)
@@ -3110,23 +3435,64 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // layout to measure (a test) keeps the stylesheet's equal widths.
   const measureEl = $("measure")
   const px = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback)
-  const overlapPx = () => px(getComputedStyle(tabsEl).getPropertyValue("--overlap"), 10)
+  let cachedOverlap = null, cachedTabMetrics = null, cachedRoom = null, lastLayoutSig = ""
+  const overlapPx = () => {
+    if (cachedOverlap !== null) return cachedOverlap
+    const v = px(getComputedStyle(tabsEl).getPropertyValue("--overlap"), 10)
+    if (cachedTabMetrics) cachedOverlap = v
+    return v
+  }
+  // OffscreenCanvas 2D measureText avoids N forced sync layouts per render without
+  // creating a DOM canvas (which also avoids JSDOM's unimplemented getContext error).
+  const textWidthCache = new Map()
+  let measureCtx = null, measureFont = ""
+  function getMeasureCtx() {
+    if (measureCtx !== null) return measureCtx
+    try {
+      if (typeof OffscreenCanvas === "function") {
+        measureCtx = new OffscreenCanvas(1, 1).getContext("2d") || false
+      } else {
+        measureCtx = false
+      }
+    } catch { measureCtx = false }
+    return measureCtx
+  }
   function textWidth(text) {
+    if (!text) return 0
+    const ctx = getMeasureCtx()
+    if (ctx) {
+      if (!measureFont) {
+        const cs = getComputedStyle(measureEl)
+        measureFont = cs.font || ((cs.fontSize || "12px") + " " + (cs.fontFamily || "sans-serif"))
+        ctx.font = measureFont
+      }
+      const hit = textWidthCache.get(text)
+      if (hit !== undefined) return hit
+      const w = ctx.measureText(text).width
+      if (w > 0) {
+        if (textWidthCache.size > 512) textWidthCache.clear()
+        textWidthCache.set(text, w)
+        return w
+      }
+    }
     measureEl.textContent = text
     return measureEl.getBoundingClientRect().width
   }
   // The strip's width less everything else in it, the spacer at its least.
   function roomForTabs() {
-    const strip = $("strip"), cs = getComputedStyle(strip)
-    let room = strip.getBoundingClientRect().width - px(cs.paddingLeft, 0) - px(cs.paddingRight, 6), shown = 0
-    for (const c of strip.children) {
+    if (cachedRoom !== null) return cachedRoom
+    const cs = getComputedStyle(stripEl)
+    let room = stripRect().width - px(cs.paddingLeft, 0) - px(cs.paddingRight, 6), shown = 0
+    for (const c of stripEl.children) {
       if (c !== tabsEl && (c.hidden || getComputedStyle(c).display === "none")) continue
       shown += 1
       if (c === tabsEl) continue
       const ccs = getComputedStyle(c)
       room -= c.classList.contains("spacer") ? px(ccs.minWidth, 24) : c.getBoundingClientRect().width + px(ccs.marginLeft, 0) + px(ccs.marginRight, 0)
     }
-    return room - px(cs.columnGap, 2) * (shown - 1)
+    const result = room - px(cs.columnGap, 2) * (shown - 1)
+    if (result > 0) cachedRoom = result
+    return result
   }
   // Widths no wider than each tab needs, capped so the row fits the room: the
   // cap falls until it does, so only the widest tabs are cut.
@@ -3139,36 +3505,98 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     return wants.map((want) => Math.max(least, Math.min(want, Math.floor(lo * 100) / 100)))
   }
   function setWidths(els, widths, overlap) {
-    els.forEach((el, i) => { el.style.flex = "none"; el.style.width = widths[i] + "px" })
-    tabsEl.style.width = widths.reduce((total, w) => total + w, 0) - overlap * (widths.length - 1) + "px"
+    for (let i = 0; i < els.length; i += 1) {
+      const el = els[i], next = widths[i] + "px"
+      if (el.style.flex !== "none") el.style.flex = "none"
+      if (el.style.width !== next) el.style.width = next
+    }
+    const rowWidth = widths.reduce((total, w) => total + w, 0) - overlap * (widths.length - 1) + "px"
+    if (tabsEl.style.width !== rowWidth) tabsEl.style.width = rowWidth
   }
   function layoutTabs() {
     const els = [...tabsEl.children]
-    if (closing && (tabs.length > closing.count || tabs.length < 2)) closing = null
+    if (closing && (tabs.length > closing.count || tabs.length < 2)) { closing = null; lastLayoutSig = "" }
     if (closing) {
+      lastLayoutSig = ""
       return setWidths(els, els.map((el) => closing.widths.get(el.dataset.id) ?? el.getBoundingClientRect().width), overlapPx())
     }
-    for (const el of els) { el.style.flex = ""; el.style.width = "" }
-    tabsEl.style.width = ""
-    if (!els.length) return
-    const names = els.map((el) => textWidth(el.querySelector(".label")?.textContent || ""))
-    if (!names.some((w) => w > 0)) return
-    const cs = getComputedStyle(els[0])
-    const gap = px(cs.columnGap, 6), least = px(cs.minWidth, 72)
+    if (!els.length) { tabsEl.style.width = ""; lastLayoutSig = ""; return }
+    const sigParts = [String(innerWidth), updateBtn.hidden ? "0" : updateBtn.className + ":" + updateLabelEl.textContent]
+    const labels = new Array(els.length)
+    for (let i = 0; i < els.length; i += 1) {
+      const el = els[i]
+      const rec = el.dataset.id ? tabNodes.get(el.dataset.id) : null
+      const text = rec ? rec.name || "" : (el.querySelector(".label")?.textContent || "")
+      labels[i] = text
+      sigParts.push((el.dataset.id || "inc") + ":" + (el.classList.contains("no-close") ? "0" : "1") + ":" + text)
+    }
+    const sig = sigParts.join("|")
+    if (sig === lastLayoutSig) return
+    const names = labels.map(textWidth)
+    if (!names.some((w) => w > 0)) {
+      for (const el of els) { el.style.flex = ""; el.style.width = "" }
+      tabsEl.style.width = ""
+      return
+    }
+    if (!cachedTabMetrics) {
+      const cs = getComputedStyle(els[0])
+      const gap = px(cs.columnGap, 6), least = px(cs.minWidth, 72)
+      const sides = (el, noClose) => {
+        const ecs = getComputedStyle(el)
+        return px(ecs.paddingLeft, noClose ? 18 : 17) + px(ecs.paddingRight, noClose ? 18 : 14)
+      }
+      let sidesClose = null, sidesNoClose = null
+      for (const el of els) {
+        const nc = el.classList.contains("no-close")
+        if (nc && sidesNoClose === null) sidesNoClose = sides(el, true)
+        else if (!nc && sidesClose === null) sidesClose = sides(el, false)
+        if (sidesClose !== null && sidesNoClose !== null) break
+      }
+      cachedTabMetrics = { gap, least, sidesClose, sidesNoClose }
+    }
+    const { gap, least } = cachedTabMetrics
     const sidesOf = (el) => {
-      const ecs = getComputedStyle(el)
-      const noClose = el.classList.contains("no-close")
-      return px(ecs.paddingLeft, noClose ? 18 : 17) + px(ecs.paddingRight, noClose ? 18 : 14)
+      const nc = el.classList.contains("no-close")
+      if (nc) {
+        if (cachedTabMetrics.sidesNoClose === null) {
+          const ecs = getComputedStyle(el)
+          cachedTabMetrics.sidesNoClose = px(ecs.paddingLeft, 18) + px(ecs.paddingRight, 18)
+        }
+        return cachedTabMetrics.sidesNoClose
+      }
+      if (cachedTabMetrics.sidesClose === null) {
+        const ecs = getComputedStyle(el)
+        cachedTabMetrics.sidesClose = px(ecs.paddingLeft, 17) + px(ecs.paddingRight, 14)
+      }
+      return cachedTabMetrics.sidesClose
     }
     const overlap = overlapPx()
     // The glyph, the name (a pixel spare, so rounding never cuts it), and the close button.
-    const wants = els.map((el, i) => sidesOf(el) + 16 + gap + Math.ceil(names[i]) + 1 + (el.querySelector(".close") ? gap + 16 : 0))
+    const wants = els.map((el, i) => sidesOf(el) + 16 + gap + Math.ceil(names[i]) + 1 + (el.classList.contains("no-close") ? 0 : gap + 16))
     const room = roomForTabs()
     let widths = wants.map((w) => Math.max(least, w))
     if (widths.reduce((t, w) => t + w, 0) - overlap * (widths.length - 1) > room) widths = fitWidths(wants, room, least, overlap)
     setWidths(els, widths, overlap)
+    lastLayoutSig = sig
   }
-  addEventListener("resize", () => { if (!closing && !press && !drag) render() })
+  let resizeRaf = 0
+  addEventListener("resize", () => {
+    avRect = null
+    cachedStripRect = null
+    cachedRoom = null
+    lastLayoutSig = ""
+    endClosing()
+    if (press || drag) return
+    if (typeof requestAnimationFrame !== "function") {
+      if (!closing && !press && !drag) { layoutTabs(); focusFront() }
+      return
+    }
+    if (resizeRaf) return
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0
+      if (!closing && !press && !drag) { layoutTabs(); focusFront() }
+    })
+  })
 
   // Closing tabs with the mouse, as Chrome does (TabContainerImpl,
   // EnterTabClosingMode and UpdateClosingModeOnRemovedTab). While the pointer
@@ -3213,7 +3641,6 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // Not when the frame in front takes focus, which blurs this page too: closing
   // a tab hands focus to the next one (focusFront).
   addEventListener("blur", () => { if (document.activeElement?.tagName !== "IFRAME") endClosing() })
-  addEventListener("resize", () => endClosing())
   // A window's only tab has no close button and its menu's Close tab is off;
   // ⌘W on it does nothing either. It used to swap the tab for a fresh Home tab.
   function close(id) {
@@ -3262,8 +3689,26 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // given up: the next tick starts a new one, and the old one's answers,
   // whenever they come, are dropped by its generation.
   const POLL_DEADLINE = 8000
+  const SSE_RECONCILE_MS = 15000
   let pollGeneration = 0, polling = null
+  let sseOpen = false, sseDirty = false, lastPollAt = 0
   function poll() {
+    if (
+      sseOpen &&
+      !sseDirty &&
+      !deskDown &&
+      !revival &&
+      !updateFastPoll &&
+      updatePanelEl.hidden &&
+      listed &&
+      persistence === "mirroring" &&
+      pendingNames.size === 0 &&
+      !unnamedSince.size &&
+      Date.now() - lastPollAt < SSE_RECONCILE_MS
+    ) {
+      return Promise.resolve()
+    }
+    sseDirty = false
     if (polling && Date.now() - polling.at < POLL_DEADLINE) return polling.done
     if (polling) polling.abort.abort()
     const generation = ++pollGeneration
@@ -3274,29 +3719,34 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     return run.done
   }
   async function pollOnce(generation, signal) {
-    await identifying
     const current = () => generation === pollGeneration && !signal.aborted
     const downBefore = deskDown
+    // Fire all read-only desk fetches in parallel and overlap them with the
+    // 150 ms identifying window; state only commits once identifying settles.
+    const epoch = archivedEpoch
+    const fetches = Promise.all([
+      fetch("/api/health", { cache: "no-store", signal }).then((r) => r.json()),
+      fetch("/api/editors", { cache: "no-store", signal }).then((r) => r.json()),
+      !namesLoaded
+        ? fetch("/api/names", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null)
+        : Promise.resolve(null),
+      fetch("/api/apps", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null),
+    ])
+    // Attach a rejection handler immediately so if identifying rejects or aborts
+    // there is never an unhandled rejection.
+    fetches.catch(() => {})
+    await identifying
+    if (!current()) return
     try {
-      const [h, list] = await Promise.all([
-        fetch("/api/health", { cache: "no-store", signal }).then((r) => r.json()),
-        fetch("/api/editors", { cache: "no-store", signal }).then((r) => r.json()),
-      ])
+      const [h, list, namesRes, apps] = await fetches
       if (!current()) return
       // An update restarted the desk on new files: this page is the old one.
       if (VERSION && h.version && h.version !== VERSION) { location.reload(); return }
       const nextEditors = (list.editors || []).map((e) => ({ ...e, url: onLocalhost(e.url) }))
-      let nextNames = null
-      if (!namesLoaded) {
-        const r = await fetch("/api/names", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null)
-        if (!current()) return
-        if (r && r.names && typeof r.names === "object") nextNames = r.names
-      }
-      const epoch = archivedEpoch
-      const apps = await fetch("/api/apps", { cache: "no-store", signal }).then((x) => x.json()).catch(() => null)
-      if (!current()) return
+      const nextNames = namesRes && namesRes.names && typeof namesRes.names === "object" ? namesRes.names : null
       // Commit the poll snapshot atomically only once all fetches settled under current().
       deskDown = false
+      lastPollAt = Date.now()
       health = h
       editors = nextEditors
       if (nextNames) { takeDeskNames(nextNames); namesLoaded = true }
@@ -3511,8 +3961,10 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (u?.state === "updating") updateActionError = ""
 
     const hide = (deskDown && !updateRestarting && !updateApplying) || (!u && !updateChecking && !updateRestarting && !updateApplying) || u?.state === "off"
+    const prevUpdateSig = updateBtn.hidden ? "0" : updateBtn.className + ":" + updateLabelEl.textContent
     updateBtn.hidden = hide
     if (hide) {
+      if (prevUpdateSig !== "0") { cachedRoom = null; lastLayoutSig = "" }
       closeUpdatePanel()
       syncUpdatePolling()
       return
@@ -3543,6 +3995,8 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     updateLabelEl.textContent = pillText
     updateBtn.setAttribute("aria-label", ariaLabel)
     updateBtn.title = titleText
+    const nextUpdateSig = updateBtn.className + ":" + pillText
+    if (nextUpdateSig !== prevUpdateSig) { cachedRoom = null; lastLayoutSig = "" }
 
     if (!updatePanelEl.hidden) renderUpdatePanel(u, eff)
     syncUpdatePolling()
@@ -3629,6 +4083,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       else if (body.state === "error" && body.failed === "update") { updateApplying = false; updateRestarting = false }
       else if (body.state === "current") { updateApplying = false; updateRestarting = false }
       applyUpdate()
+      sseDirty = true
       poll()
     } catch {
       updateApplying = false
@@ -3675,6 +4130,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The tab whose frame posted a message, or nothing for a message from any
   // other window.
   const tabOfSource = (source) => {
+    for (const [id, f] of frameMap) {
+      if (f.parentNode === framesEl && f.contentWindow === source) return tabs.find((x) => x.id === id)
+    }
     const f = [...framesEl.querySelectorAll("iframe")].find((x) => x.contentWindow === source)
     return f ? tabs.find((x) => x.id === f.dataset.id) : undefined
   }
@@ -4098,7 +4556,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     showingIn.delete(t.id)
     resetTabIcon(t)
     restartGrace(t)
-    f.remove()
+    removeFrame(active)
     syncFrames()
   }
   $("reload").onclick = reloadActive
@@ -4114,21 +4572,30 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   // The tabs sit in the title bar whenever the Electron Window Controls Overlay
   // is active; a normal browser tab never has it.
   if ("windowControlsOverlay" in navigator) {
-    const wco = () => document.body.classList.toggle("wco", navigator.windowControlsOverlay.visible)
+    const wco = () => {
+      document.body.classList.toggle("wco", navigator.windowControlsOverlay.visible)
+      cachedStripRect = null
+      cachedRoom = null
+      lastLayoutSig = ""
+    }
     navigator.windowControlsOverlay.addEventListener("geometrychange", wco); wco()
   }
   // Dims the buttons while the window is in the background. Focus inside an
   // editor frame never blurs this window again, so this also polls. The window
   // used last is the one a page from "Open in Mac app" opens in.
   const syncActive = () => {
+    if (document.hidden) { syncAvatarPause(); return }
     const has = document.hasFocus()
-    document.body.classList.toggle("inactive", !has)
-    if (has && !syncActive.had) { focusedAt = Date.now(); announce() }
-    syncActive.had = has
+    if (syncActive.had !== has) {
+      document.body.classList.toggle("inactive", !has)
+      syncAvatarPause()
+      if (has) { focusedAt = Date.now(); announce() }
+      syncActive.had = has
+    }
   }
   addEventListener("focus", syncActive)
-  addEventListener("blur", () => setTimeout(syncActive))
-  setInterval(syncActive, 250)
+  addEventListener("blur", () => { syncAvatarPause(); setTimeout(syncActive) })
+  setInterval(syncActive, 500)
   syncActive()
 
   // ---- Windows talking to each other ----
@@ -4139,7 +4606,7 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       if (!m || typeof m !== "object" || m.from === (identified() ? wid : probeId)) return
       if (m.to && m.to !== wid) return
       if (m.t === "hello" || m.t === "ping") {
-        if (identified()) announce()
+        if (identified()) announce(true)
         else if (m.t === "hello" && m.want === wid && String(m.from) < probeId) yielded = true
         return
       }
@@ -4320,7 +4787,9 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
   }
   function closeWindow() {
     setPersistence("closing")
+    clearBgMount()
     post({ t: "bye" })
+    frameMap.clear()
     for (const f of framesEl.querySelectorAll("iframe")) f.remove()
     // The desk hears first: a request sent as the window closes is dropped.
     Promise.race([forget(wid), new Promise((r) => setTimeout(r, 1000))]).then(() => {
@@ -4558,6 +5027,11 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
       return
     }
     const was = p.el.getBoundingClientRect().left
+    // Keyed render() reuses tab DOM nodes, so clear drag-time inline transforms and classes explicitly.
+    for (const el of d.els) {
+      el.style.transform = ""
+      el.classList.remove("lifted", "away")
+    }
     if (cancel || !d.out) {
       // By id: a window still restoring its tabs can replace the list while
       // a tab is dragged, and splicing at the old object's index (-1) took
@@ -4669,14 +5143,35 @@ ${avatarKit ? bootAvatar(avatarKit) : `      <img src="/icons/mark.svg" alt="">
     if (!("EventSource" in window)) return
     const electron = navigator.userAgent.split(" ").includes("DezziMac")
     const kind = matchMedia("(display-mode: browser)").matches && !electron ? "tab" : "app"
-    new EventSource("/api/events?client=" + kind).addEventListener("open-url", (ev) => {
+    const es = new EventSource("/api/events?client=" + kind)
+    es.addEventListener("open", () => { sseOpen = true })
+    es.addEventListener("error", () => { sseOpen = false })
+    es.addEventListener("state", () => { sseDirty = true; poll() })
+    es.addEventListener("open-url", (ev) => {
       try { const url = JSON.parse(ev.data).url; if (opensHere(url)) openUrl(url) } catch {}
     })
   })
 })()
 </script>
 </body>
-</html>`
+</html>`)
+}
+
+// Strips CSS block comments from <style> and full-line // comments from the
+// shell's main <script> without touching strings, regexes, URLs, or executable lines.
+function stripShellComments(html) {
+  let out = html.replace(/<style>([\s\S]*?)<\/style>/, (_m, css) =>
+    `<style>${css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n[ \t]*\n+/g, "\n")}</style>`
+  )
+  const scriptStart = out.lastIndexOf("<script>\n(() => {")
+  const scriptEnd = out.lastIndexOf("</script>")
+  if (scriptStart >= 0 && scriptEnd > scriptStart) {
+    const body = out.slice(scriptStart, scriptEnd)
+      .replace(/^[ \t]*\/\/[^\n]*\n?/gm, "")
+      .replace(/\n[ \t]*\n+/g, "\n")
+    out = out.slice(0, scriptStart) + body + out.slice(scriptEnd)
+  }
+  return out
 }
 
 /**

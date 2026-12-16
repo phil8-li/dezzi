@@ -88,10 +88,128 @@
  * one ready before its own Sonner is listening.
  */
 
-import { TOAST_FALLBACK_ATTR, TOAST_FALLBACK_CARD_ATTR, toasterCss } from "./css/toast"
+import { LAUNCHER_CLEARANCE } from "./css/launcher"
+import { CONTROL_RADIUS } from "./css/panels"
 import { after, CHROME_ATTR } from "./dom"
 import { withDezziListeners } from "./focus"
+import { tokens as t } from "./tokens"
 import { mountChrome } from "./top-layer"
+
+/** The fallback list and one of its cards (`showFallback` below). */
+export const TOAST_FALLBACK_ATTR = "data-de-toast-fallback"
+export const TOAST_FALLBACK_CARD_ATTR = "data-de-toast-card"
+
+const LAYER = 2147483646
+const HALO = t.color.accentHalo
+const FOCUS_RING = `inset 0 0 0 1px ${t.color.accent}, 0 0 0 3px ${HALO}`
+const CARD_RADIUS = t.radius["3xl"]
+const CLOSE_RADIUS = t.radius.sm
+const TITLE_LINE = Math.round(parseFloat(t.type.body) * t.type.leadingRow)
+const BUTTON_BLEED = (TITLE_LINE - t.size.rowHeight) / 2
+
+/**
+ * Fallback card stylesheet kept in `dist/dezzi.js` (~2 KB); Sonner's full
+ * 28 KB stylesheet (`css/toast.ts`) ships only inside the lazy `dist/toaster.js`
+ * module and replaces this shadow `<style>` when `toaster-view.ts` mounts.
+ */
+export const toastFallbackCss = `
+[${TOAST_FALLBACK_ATTR}] {
+  position: fixed;
+  right: ${t.size.panelInset}px;
+  bottom: ${LAUNCHER_CLEARANCE + t.space.sm}px;
+  z-index: ${LAYER};
+  width: 300px;
+  font-family: ${t.font.ui};
+}
+[${TOAST_FALLBACK_ATTR}] > ol {
+  display: flex;
+  flex-direction: column;
+  gap: ${t.space.sm}px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[${TOAST_FALLBACK_CARD_ATTR}]:nth-last-child(n + 4) { display: none; }
+[${TOAST_FALLBACK_CARD_ATTR}] {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  padding: ${t.space.md}px ${t.space.sm}px ${t.space.md}px ${t.space.md}px;
+  border-radius: ${CARD_RADIUS};
+  corner-shape: ${t.cornerShape};
+  background: ${t.color.bgRaised};
+  color: ${t.color.text};
+  box-shadow: ${t.shadow.popover};
+  font-size: ${t.type.body};
+  line-height: ${t.type.leadingRow};
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-title] {
+  grid-area: 1 / 2;
+  font-weight: ${t.type.weightSection};
+  text-wrap: pretty;
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-description] {
+  grid-area: 2 / 2;
+  margin-top: ${t.space["3xs"]}px;
+  color: ${t.color.textMuted};
+  font-size: ${t.type.caption};
+  font-weight: ${t.type.weightBody};
+  line-height: ${t.type.leadingBody};
+  text-wrap: pretty;
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-icon] {
+  grid-area: 1 / 1;
+  display: flex;
+  height: ${t.icon.inline}px;
+  width: ${t.icon.inline}px;
+  margin: 0 ${t.space.md}px 0 0;
+  color: ${t.color.danger};
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-icon] > svg {
+  height: ${t.icon.inline}px;
+  width: ${t.icon.inline}px;
+}
+[${TOAST_FALLBACK_CARD_ATTR}] button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: ${t.size.rowHeight}px;
+  margin: ${BUTTON_BLEED}px 0 ${BUTTON_BLEED}px ${t.space.sm}px;
+  border: none;
+  corner-shape: ${t.cornerShape};
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  transition: background-color ${t.duration.hover} ${t.ease}, box-shadow ${t.duration.hover} ${t.ease},
+    transform ${t.duration.hover} ${t.ease};
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-button] {
+  grid-area: 1 / 3;
+  padding: 0 ${t.space.sm}px;
+  border-radius: ${CONTROL_RADIUS};
+  font-size: ${t.type.body};
+  font-weight: ${t.type.weightValue};
+  color: ${t.color.accentText};
+}
+[${TOAST_FALLBACK_CARD_ATTR}] [data-close-button] {
+  grid-area: 1 / 4;
+  align-self: start;
+  width: ${t.size.rowHeight}px;
+  padding: 0;
+  border-radius: ${CLOSE_RADIUS};
+  color: ${t.color.text};
+}
+@media (hover: hover) and (pointer: fine) {
+  [${TOAST_FALLBACK_CARD_ATTR}] button:hover { background: ${t.color.bgRaisedHover}; }
+}
+[${TOAST_FALLBACK_CARD_ATTR}] button:active { transform: scale(0.98); }
+[${TOAST_FALLBACK_CARD_ATTR}] button:focus-visible { box-shadow: ${FOCUS_RING}; }
+@media (prefers-reduced-motion: reduce) {
+  [${TOAST_FALLBACK_CARD_ATTR}] button:active { transform: none; }
+}
+`
 
 type View = typeof import("./toaster-view")
 
@@ -333,7 +451,7 @@ function createMount(generation: number): Mount {
 
   const shadow = host.attachShadow({ mode: "open" })
   const style = document.createElement("style")
-  style.textContent = toasterCss
+  style.textContent = `:host { display: contents; }\n${toastFallbackCss}`
   const mountPoint = document.createElement("div")
   shadow.append(style, mountPoint)
   mountChrome(host)

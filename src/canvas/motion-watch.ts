@@ -80,7 +80,13 @@ const ELSEWHERE = new Set([
  * page that had not moved. The rest of what it writes there — the inset classes
  * above all — does move the app, and still wakes it.
  */
-const STYLES_CHROME_ONLY = new Set(["data-de-theme", "data-de-theme-switching", "data-de-modality"])
+const STYLES_CHROME_ONLY = new Set([
+  "data-de-theme",
+  "data-de-theme-switching",
+  "data-de-modality",
+  "data-de-pointer-down",
+  "data-de-drawing",
+])
 const cannotMove = (record: MutationRecord): boolean =>
   record.type === "attributes" &&
   record.target === document.documentElement &&
@@ -107,10 +113,14 @@ export function moving(tracked: readonly Element[]): boolean {
     const effect = animation.effect as KeyframeEffect | null
     const target = effect?.target ?? null
     if (!target || ours(target)) continue
-    const properties =
-      typeof CSSTransition !== "undefined" && animation instanceof CSSTransition
-        ? [animation.transitionProperty]
-        : effect!.getKeyframes().flatMap((frame) => Object.keys(frame))
+    const isTransition = typeof CSSTransition !== "undefined" && animation instanceof CSSTransition
+    // Dezzi's own palette `--de-*` transitions on `:root` never move host layout boxes.
+    if (isTransition && target === document.documentElement && animation.transitionProperty.startsWith("--de-")) {
+      continue
+    }
+    const properties = isTransition
+      ? [animation.transitionProperty]
+      : effect!.getKeyframes().flatMap((frame) => Object.keys(frame))
     for (const property of properties) {
       if (NOT_PROPERTIES.has(property)) continue
       const name = property.replace(/-/g, "").toLowerCase()

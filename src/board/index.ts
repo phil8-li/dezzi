@@ -64,8 +64,9 @@ import {
   boardExitTo,
   boardTrustedVtCss,
 } from "../core/css/board"
-import { after, el, unref } from "../core/dom"
+import { after, el } from "../core/dom"
 import { focusControl, withDezziListeners } from "../core/focus"
+import { onRouteChange as subscribeRouteChange } from "../core/store"
 import { icon } from "../core/icons"
 import { tokens } from "../core/tokens"
 import { isTextEntryEvent } from "../core/keymap"
@@ -362,6 +363,9 @@ export function installBoard(context: EditorContext): Board {
   let navController: AbortController | null = null
 
   const pool = createFramePool({
+    // Empirical optimum for 4+ local React frames: overlaps network/Vite work
+    // without saturating the single renderer main thread.
+    concurrency: 2,
     // The host's dev chrome and the companions' UI are "not the product" by the
     // same declaration the canvas lane already honours, so frames hide them too.
     hideSelector: config.chrome.trustedSelector,
@@ -533,8 +537,17 @@ export function installBoard(context: EditorContext): Board {
     view.tag.hidden = !current
   }
 
+  /** Bumped whenever frames or rects change so `applyCamera` refreshes scale-dependent widths. */
+  let layoutVersion = 0
+  let lastLayoutVersion = -1
+  let lastScale = -1
+  let lastPitch = 24
+  let lastZoomText = ""
+  let lastCompact: boolean | null = null
+
   /** Brings the frames and labels in line with `list`, without touching live iframes. */
   const reconcile = (list: PageEntry[]) => {
+    layoutVersion += 1
     pages = list
     order = list.map((page) => page.path)
     const keep = new Set(order)
@@ -562,6 +575,7 @@ export function installBoard(context: EditorContext): Board {
   let rowGap = Infinity
 
   const layout = (size: Size) => {
+    layoutVersion += 1
     frameSize = size
     const result = layoutFrames(order.length, size, size)
     bounds = result.bounds
@@ -614,11 +628,16 @@ export function installBoard(context: EditorContext): Board {
   const GRID = 24
   const applyCamera = () => {
     world.style.transform = toCss(camera)
+    const scaleChanged = camera.scale !== lastScale || layoutVersion !== lastLayoutVersion
+    if (scaleChanged) {
+      lastScale = camera.scale
+      lastLayoutVersion = layoutVersion
+    }
     for (const [path, view] of labelViews) {
       const rect = rects.get(path)
       if (!rect) continue
       const box = rectToScreen(camera, rect)
-      view.label.style.width = `${Math.max(0, box.width)}px`
+      if (scaleChanged) view.label.style.width = `${Math.max(0, box.width)}px`
       view.label.style.transform = `translate3d(${box.x}px, ${box.y}px, 0) translateY(-100%)`
       view.live.style.transform = `translate3d(${box.x + box.width - 8}px, ${box.y + 8}px, 0) translateX(-100%)`
     }
@@ -629,15 +648,26 @@ export function installBoard(context: EditorContext): Board {
       hoverBox.style.height = `${box.height}px`
       hoverBox.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`
     }
-    let pitch = GRID * camera.scale
-    while (pitch < 12) pitch *= 2
-    while (pitch > 48) pitch /= 2
-    root.style.backgroundSize = `${pitch}px ${pitch}px`
-    root.style.backgroundPosition = `${camera.x % pitch}px ${camera.y % pitch}px`
-    zoomValue.textContent = `${Math.round(camera.scale * 100)}%`
-    // A label sits above its frame; zoomed far out, a second line of it lands
-    // on the frame in the row above.
-    root.toggleAttribute("data-compact-labels", rowGap * camera.scale < COMPACT_LABEL_GAP)
+    if (scaleChanged) {
+      let pitch = GRID * camera.scale
+      while (pitch < 12) pitch *= 2
+      while (pitch > 48) pitch /= 2
+      lastPitch = pitch
+      root.style.backgroundSize = `${pitch}px ${pitch}px`
+      const zoomText = `${Math.round(camera.scale * 100)}%`
+      if (zoomText !== lastZoomText) {
+        lastZoomText = zoomText
+        zoomValue.textContent = zoomText
+      }
+      // A label sits above its frame; zoomed far out, a second line of it lands
+      // on the frame in the row above.
+      const compact = rowGap * camera.scale < COMPACT_LABEL_GAP
+      if (compact !== lastCompact) {
+        lastCompact = compact
+        root.toggleAttribute("data-compact-labels", compact)
+      }
+    }
+    root.style.backgroundPosition = `${camera.x % lastPitch}px ${camera.y % lastPitch}px`
   }
 
   let navigating = false
@@ -922,7 +952,11 @@ export function installBoard(context: EditorContext): Board {
    * `settling` when a view transition is still growing the page back: the
    * board is gone for everyone, and a new request waits for the transition.
    */
+  /** Timestamp of the most recent close, so focus restoration never bounces back into `prewarm()`. */
+  let lastClosedAt = -Infinity
+
   const markClosed = (next: Phase = { kind: "closed" }) => {
+    lastClosedAt = performance.now()
     setPhase(next)
     clearTimeout(leaveTimer)
     pool.release(IDLE_RELEASE_MS)
@@ -1010,7 +1044,9 @@ export function installBoard(context: EditorContext): Board {
             "de-vt-enter"
           )
         }
-        pool.holdFresh(FRESH_LOAD_MS)
+        // Keep an already-navigating current page frame instead of cancelling
+        // and double-loading it right inside the transition's reveal callback.
+        pool.holdFresh(FRESH_LOAD_MS, currentPath)
         transition = startViewTransition(() => reveal(target))
         if (!transition) clearVt()
       }
@@ -1405,7 +1441,7 @@ export function installBoard(context: EditorContext): Board {
     lastVisitedRoute = next
     rememberVisit(next)
   }
-  const visitPoll = unref(setInterval(onRouteChange, 250))
+  const stopRoute = subscribeRouteChange(onRouteChange)
 
   const listeners: Array<[string, EventListener, AddEventListenerOptions]> = [
     ["wheel", onWheel as EventListener, { capture: true, passive: false }],
@@ -1418,8 +1454,6 @@ export function installBoard(context: EditorContext): Board {
     ["keydown", onKeyDown as EventListener, { capture: true }],
     ["keyup", onKeyUp as EventListener, { capture: true }],
     ["blur", resetInput as EventListener, { capture: false }],
-    ["hashchange", onRouteChange as EventListener, { capture: false }],
-    ["popstate", onRouteChange as EventListener, { capture: false }],
   ]
   withDezziListeners(() => {
     for (const [type, fn, options] of listeners) window.addEventListener(type, fn, options)
@@ -1498,7 +1532,7 @@ export function installBoard(context: EditorContext): Board {
       void tweenCamera(fitTarget(), FIT_MS)
     },
     prewarm() {
-      if (up()) return
+      if (up() || performance.now() - lastClosedAt < 150) return
       try {
         currentPath = liveRoute()
         liveScroll = { x: window.scrollX, y: window.scrollY }
@@ -1525,7 +1559,7 @@ export function installBoard(context: EditorContext): Board {
       unsubscribe()
       unsubscribeInsets()
       window.removeEventListener("resize", onResize)
-      clearInterval(visitPoll)
+      stopRoute()
       for (const timer of titleTimers) clearTimeout(timer)
       titleTimers.clear()
       if (idleAskHandle !== null) {

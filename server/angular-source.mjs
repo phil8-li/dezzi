@@ -17,10 +17,12 @@
  */
 
 import fs from "node:fs"
+import fsp from "node:fs/promises"
 import path from "node:path"
 
 import { resolveInsideProject } from "../runtime/source-guard.mjs"
 import { matchNode } from "./element-match.mjs"
+import { createLimiter, dirsFresh, stampDir } from "./file-io.mjs"
 
 /**
  * Re-exported because `matchNode` is the Angular lane's own answer to "which
@@ -179,7 +181,7 @@ function scanComponentFile(absolutePath, source) {
   return found
 }
 
-function walkSources(root, onFile) {
+function walkSources(root, onFile, dirs = null) {
   let scanned = 0
   const queue = [root]
   while (queue.length) {
@@ -189,6 +191,10 @@ function walkSources(root, onFile) {
       entries = fs.readdirSync(directory, { withFileTypes: true })
     } catch {
       continue
+    }
+    if (dirs) {
+      const stamp = stampDir(directory)
+      if (stamp) dirs.push(stamp)
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
@@ -203,6 +209,44 @@ function walkSources(root, onFile) {
       onFile(path.join(directory, entry.name))
     }
   }
+}
+
+async function walkSourcesAsync(root, dirs = null) {
+  const files = []
+  const listDir = (dir) => fsp.readdir(dir, { withFileTypes: true }).catch(() => null)
+  const queue = [[root, listDir(root)]]
+  let next = 0
+  while (next < queue.length) {
+    const [directory, listing] = queue[next++]
+    const entries = await listing
+    if (!entries) continue
+    if (dirs) {
+      const stamp = stampDir(directory)
+      if (stamp) dirs.push(stamp)
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith(".") || SKIP_DIRECTORIES.has(entry.name)) continue
+        const child = path.join(directory, entry.name)
+        queue.push([child, listDir(child)])
+        continue
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".ts")) continue
+      if (entry.name.endsWith(".spec.ts") || entry.name.endsWith(".d.ts")) continue
+      if (files.length >= MAX_SCANNED_FILES) return files
+      files.push(path.join(directory, entry.name))
+    }
+  }
+  return files
+}
+
+/** Normalized stem of a class name or `.ts` filename (`CardComponent` / `card.component.ts` -> `card`). */
+function normalizeStem(value) {
+  return value
+    .replace(/\.(?:component|directive|page)?\.ts$/i, "")
+    .replace(/(?:Component|Directive|Page)$/, "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toLowerCase()
 }
 
 /* -------------------------------------------------------------------------
@@ -407,11 +451,13 @@ function lineColumnAt(source, offset) {
 
 export function createAngularSource(config) {
   const root = config.projectRoot
-  /** class name -> component record. Built on first use, rebuilt on a miss. */
+  /** class name -> component record. Built lazily (filename-hinted first, full walk on miss). */
   let index = null
+  let fullBuilt = false
+  let walkCache = null // { dirs, files, byStem: Map<stem, string[]> }
   /**
    * absolute `.ts` path -> `{ mtimeMs, size, components }`, so a rebuild costs
-   * a walk and a stat per file and rescans only the files that changed.
+   * a stat per file and rescans only the files that changed.
    */
   const scans = new Map()
   /**
@@ -423,44 +469,84 @@ export function createAngularSource(config) {
    */
   const misses = new Map()
 
+  const buildStemMap = (files) => {
+    const byStem = new Map()
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i]
+      const stem = normalizeStem(path.basename(file))
+      if (!stem) continue
+      const list = byStem.get(stem)
+      if (list) list.push(file)
+      else byStem.set(stem, [file])
+    }
+    return byStem
+  }
+
+  const listFilesSync = () => {
+    if (walkCache && dirsFresh(walkCache.dirs)) return walkCache
+    const dirs = []
+    const files = []
+    walkSources(root, (file) => files.push(file), dirs)
+    walkCache = { dirs, files, byStem: buildStemMap(files) }
+    fullBuilt = false
+    return walkCache
+  }
+
+  const listFilesAsync = async () => {
+    if (walkCache && dirsFresh(walkCache.dirs)) return walkCache
+    const dirs = []
+    const files = await walkSourcesAsync(root, dirs)
+    walkCache = { dirs, files, byStem: buildStemMap(files) }
+    fullBuilt = false
+    return walkCache
+  }
+
+  const scanFileSync = (file) => {
+    let stat
+    try {
+      stat = fs.statSync(file)
+    } catch {
+      scans.delete(file)
+      return null
+    }
+    let scan = scans.get(file)
+    if (!scan || scan.mtimeMs !== stat.mtimeMs || scan.size !== stat.size) {
+      let source
+      try {
+        source = fs.readFileSync(file, "utf8")
+      } catch {
+        scans.delete(file)
+        return null
+      }
+      const components = source.includes("@Component")
+        ? scanComponentFile(file, source).map((component) => ({
+            ...component,
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+          }))
+        : []
+      scan = { mtimeMs: stat.mtimeMs, size: stat.size, components, changed: true }
+      scans.set(file, scan)
+      return scan
+    }
+    return { ...scan, changed: false }
+  }
+
   const build = () => {
+    const walked = listFilesSync()
     const next = new Map()
     const seen = new Set()
     let changed = false
-    walkSources(root, (file) => {
-      // Stat before read: a write landing in between leaves a record older than
-      // its text, which the next lookup's stat catches — never the reverse.
-      let stat
-      try {
-        stat = fs.statSync(file)
-      } catch {
-        return
-      }
+    for (let i = 0; i < walked.files.length; i += 1) {
+      const file = walked.files[i]
+      const scan = scanFileSync(file)
+      if (!scan) continue
       seen.add(file)
-      let scan = scans.get(file)
-      if (!scan || scan.mtimeMs !== stat.mtimeMs || scan.size !== stat.size) {
-        let source
-        try {
-          source = fs.readFileSync(file, "utf8")
-        } catch {
-          scans.delete(file)
-          return
-        }
-        const components = source.includes("@Component")
-          ? scanComponentFile(file, source).map((component) => ({
-              ...component,
-              mtimeMs: stat.mtimeMs,
-              size: stat.size,
-            }))
-          : []
-        scan = { mtimeMs: stat.mtimeMs, size: stat.size, components }
-        scans.set(file, scan)
-        changed = true
-      }
+      if (scan.changed) changed = true
       for (const component of scan.components) {
         if (!next.has(component.componentName)) next.set(component.componentName, component)
       }
-    })
+    }
     for (const file of scans.keys()) {
       if (!seen.has(file)) {
         scans.delete(file)
@@ -469,6 +555,74 @@ export function createAngularSource(config) {
     }
     if (changed) misses.clear()
     index = next
+    fullBuilt = true
+    return next
+  }
+
+  const buildAsync = async () => {
+    const walked = await listFilesAsync()
+    const gate = createLimiter(32)
+    const next = new Map()
+    const seen = new Set()
+    let changed = false
+    const pending = []
+    const results = new Array(walked.files.length)
+    for (let i = 0; i < walked.files.length; i += 1) {
+      const file = walked.files[i]
+      let stat
+      try {
+        stat = fs.statSync(file)
+      } catch {
+        scans.delete(file)
+        continue
+      }
+      seen.add(file)
+      const existing = scans.get(file)
+      if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) {
+        results[i] = existing
+        continue
+      }
+      const slot = i
+      pending.push(
+        gate(async () => {
+          let source
+          try {
+            source = await fsp.readFile(file, "utf8")
+          } catch {
+            scans.delete(file)
+            return
+          }
+          const components = source.includes("@Component")
+            ? scanComponentFile(file, source).map((component) => ({
+                ...component,
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+              }))
+            : []
+          const scan = { mtimeMs: stat.mtimeMs, size: stat.size, components }
+          scans.set(file, scan)
+          results[slot] = scan
+          changed = true
+        })
+      )
+    }
+    if (pending.length) await Promise.all(pending)
+    for (let i = 0; i < results.length; i += 1) {
+      const scan = results[i]
+      if (!scan) continue
+      for (const component of scan.components) {
+        if (!next.has(component.componentName)) next.set(component.componentName, component)
+      }
+    }
+    for (const file of scans.keys()) {
+      if (!seen.has(file)) {
+        scans.delete(file)
+        changed = true
+      }
+    }
+    if (changed) misses.clear()
+    index = next
+    fullBuilt = true
     return next
   }
 
@@ -490,6 +644,41 @@ export function createAngularSource(config) {
     }
   }
 
+  const candidatesFor = (rawName) => {
+    const candidates = [rawName]
+    const unprefixed = rawName.replace(/^_+/, "")
+    if (unprefixed !== rawName) candidates.push(unprefixed)
+    const unsuffixed = unprefixed.replace(/\$?\d+$/, "")
+    if (unsuffixed && unsuffixed !== unprefixed) candidates.push(unsuffixed)
+    return candidates
+  }
+
+  const findIn = (table, candidates) => {
+    for (const candidate of candidates) {
+      const found = table.get(candidate)
+      if (found) return found
+    }
+    return null
+  }
+
+  /** Fast stem-based probe: scans only `.ts` files whose basename matches `candidates`. */
+  const probeStemSync = (walked, candidates) => {
+    const table = index ?? (index = new Map())
+    for (const candidate of candidates) {
+      const stem = normalizeStem(candidate)
+      const matches = walked.byStem.get(stem)
+      if (!matches) continue
+      for (const file of matches) {
+        const scan = scanFileSync(file)
+        if (!scan) continue
+        for (const component of scan.components) {
+          table.set(component.componentName, component)
+        }
+      }
+    }
+    return findIn(table, candidates)
+  }
+
   /**
    * Angular class names survive bundling, but not untouched: esbuild renames a
    * class it has to keep alive, and the usual result is a `_` prefix
@@ -499,29 +688,46 @@ export function createAngularSource(config) {
    */
   const lookup = (rawName) => {
     if (typeof rawName !== "string" || !rawName) return null
-    const candidates = [rawName]
-    const unprefixed = rawName.replace(/^_+/, "")
-    if (unprefixed !== rawName) candidates.push(unprefixed)
-    const unsuffixed = unprefixed.replace(/\$?\d+$/, "")
-    if (unsuffixed && unsuffixed !== unprefixed) candidates.push(unsuffixed)
+    const candidates = candidatesFor(rawName)
 
-    const find = (table) => {
-      for (const candidate of candidates) {
-        const found = table.get(candidate)
-        if (found) return found
-      }
-      return null
-    }
-
-    // A cached index may be stale; a record found in it is trusted only while
-    // its file's stat still matches, and a miss is trusted only briefly.
     if (index) {
-      const found = find(index)
+      const found = findIn(index, candidates)
       if (found && current(found)) return found
       const missedAt = misses.get(rawName)
-      if (!found && missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS) return null
+      if (!found && fullBuilt && missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS && walkCache && dirsFresh(walkCache.dirs)) {
+        return null
+      }
     }
-    const found = find(build())
+    // Check filename-matching `.ts` files first (1-2 file reads vs 500-4,000!).
+    const walked = listFilesSync()
+    const hinted = probeStemSync(walked, candidates)
+    if (hinted && current(hinted)) return hinted
+
+    const found = findIn(build(), candidates)
+    if (!found) {
+      if (misses.size >= 200) misses.delete(misses.keys().next().value)
+      misses.set(rawName, Date.now())
+    }
+    return found
+  }
+
+  const lookupAsync = async (rawName) => {
+    if (typeof rawName !== "string" || !rawName) return null
+    const candidates = candidatesFor(rawName)
+
+    if (index) {
+      const found = findIn(index, candidates)
+      if (found && current(found)) return found
+      const missedAt = misses.get(rawName)
+      if (!found && fullBuilt && missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS && walkCache && dirsFresh(walkCache.dirs)) {
+        return null
+      }
+    }
+    const walked = await listFilesAsync()
+    const hinted = probeStemSync(walked, candidates)
+    if (hinted && current(hinted)) return hinted
+
+    const found = findIn(await buildAsync(), candidates)
     if (!found) {
       if (misses.size >= 200) misses.delete(misses.keys().next().value)
       misses.set(rawName, Date.now())
@@ -605,6 +811,52 @@ export function createAngularSource(config) {
     return { ok: true, component, template, node, position }
   }
 
+  const formatResolved = (found) => {
+    if (found.ok) {
+      return {
+        filePath: relative(found.template.file),
+        lineNumber: found.position.lineNumber,
+        columnNumber: found.position.columnNumber,
+        componentName: found.component.componentName,
+        located: true,
+      }
+    }
+    const component = found.component
+    if (!component) return null
+    const safeTemplate = component.templateFile ? resolveInsideProject(root, component.templateFile) : null
+    return {
+      filePath: relative(safeTemplate ?? component.tsFile),
+      lineNumber: 0,
+      columnNumber: 0,
+      componentName: component.componentName,
+      located: false,
+      reason: found.reason,
+    }
+  }
+
+  const locateWith = (component, componentName, descriptor) => {
+    if (!component) return { ok: false, component: null, reason: `no component class named ${componentName}` }
+    let template
+    try {
+      template = templateOf(component)
+    } catch (error) {
+      return { ok: false, component, reason: `template unreadable (${error.message})` }
+    }
+    if (template?.escaped) return { ok: false, component, reason: `${component.componentName} template is outside the project` }
+    if (!template) return { ok: false, component, reason: `${component.componentName} has no template` }
+    const node = matchNode(scanTemplate(template.text), descriptor ?? {})
+    if (!node) {
+      return {
+        ok: false,
+        component,
+        template,
+        reason: `no unique <${descriptor?.tagName ?? "?"}> in ${path.basename(template.file)}`,
+      }
+    }
+    const position = lineColumnAt(template.whole ?? template.text, template.offset + node.start)
+    return { ok: true, component, template, node, position }
+  }
+
   return {
     /** The component record for a class name the browser read off an instance. */
     component(componentName) {
@@ -624,39 +876,22 @@ export function createAngularSource(config) {
     /**
      * Where an element is written: the template file and the line of its start
      * tag, or the component's `.ts` when the element cannot be placed inside it.
-     *
-     * The degraded answer is deliberate. Naming the component's own file is
-     * true and useful — the inspector header and the agent's brief both want
-     * somewhere to point — while `located: false` says the line is not a
-     * position anybody verified.
      */
     resolve(componentName, descriptor) {
-      const found = locate(componentName, descriptor)
-      if (found.ok) {
-        return {
-          filePath: relative(found.template.file),
-          lineNumber: found.position.lineNumber,
-          columnNumber: found.position.columnNumber,
-          componentName: found.component.componentName,
-          located: true,
-        }
-      }
-      const component = found.component
-      if (!component) return null
-      const safeTemplate = component.templateFile ? resolveInsideProject(root, component.templateFile) : null
-      return {
-        filePath: relative(safeTemplate ?? component.tsFile),
-        lineNumber: 0,
-        columnNumber: 0,
-        componentName: component.componentName,
-        located: false,
-        reason: found.reason,
-      }
+      return formatResolved(locate(componentName, descriptor))
+    },
+
+    /** Non-blocking async variant used by HTTP routes so fallback scans never stall the event loop. */
+    async resolveAsync(componentName, descriptor) {
+      const component = await lookupAsync(componentName)
+      return formatResolved(locateWith(component, componentName, descriptor))
     },
 
     /** Test seam: drops the cached component index, file scans, and negative lookup cache. */
     reset() {
       index = null
+      fullBuilt = false
+      walkCache = null
       scans.clear()
       misses.clear()
     },

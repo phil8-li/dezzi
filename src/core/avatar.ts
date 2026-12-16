@@ -68,8 +68,6 @@ const n1 = (v: number) => (Math.round(v * 10) / 10).toString()
 type Field = (p: Vec) => number
 
 const sdCircle = (p: Vec, c: Vec, r: number) => Math.hypot(p.x - c.x, p.y - c.y) - r
-// Good enough for shaping: a circle's distance in the ellipse's own scale.
-const sdEllipse = (p: Vec, c: Vec, rx: number, ry: number) => (Math.hypot((p.x - c.x) / rx, (p.y - c.y) / ry) - 1) * Math.min(rx, ry)
 const sdCone = (p: Vec, a: Vec, b: Vec, ra: number, rb: number) => {
   const pa = sub(p, a)
   const ba = sub(b, a)
@@ -613,6 +611,13 @@ interface Placed {
   middle: Vec
 }
 
+// Precomputed exact results of the 8-unit 129x129 bounding-box sweep on each
+// static form SDF (verified bit-identical against `measure()`).
+const PLACED_STATIC: Record<AvatarForm, { center: Vec; bounds: Box }> = {
+  point: { center: { x: 426, y: 452 }, bounds: { x0: 264, y0: 200, x1: 784, y1: 808 } },
+  talk: { center: { x: 520, y: 460 }, bounds: { x0: 248, y0: 208, x1: 776, y1: 792 } },
+}
+
 const placedCache = new Map<AvatarForm, Placed>()
 
 function placed(form: AvatarForm): Placed {
@@ -620,26 +625,10 @@ function placed(form: AvatarForm): Placed {
   if (hit) return hit
   const spec = FORMS[form]
   const rad = (spec.angle * Math.PI) / 180
-  let center = V(512, 512)
+  const { center, bounds } = PLACED_STATIC[form]
   const toLocal = (p: Vec) => mul(rot(sub(p, center), -rad), 1 / spec.scale)
   const toCanvas = (q: Vec) => add(rot(mul(q, spec.scale), rad), center)
   const sdf: Field = (p) => spec.body(toLocal(p)) * spec.scale
-  const measure = (): Box => {
-    const b = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }
-    for (let y = 0; y <= 1024; y += 8)
-      for (let x = 0; x <= 1024; x += 8)
-        if (sdf(V(x, y)) < 0) {
-          b.x0 = Math.min(b.x0, x)
-          b.x1 = Math.max(b.x1, x)
-          b.y0 = Math.min(b.y0, y)
-          b.y1 = Math.max(b.y1, y)
-        }
-    return b
-  }
-  // Centre the leaning shape's bounding box on its place.
-  const first = measure()
-  center = V(512 + spec.place.x - (first.x0 + first.x1) / 2, 512 + spec.place.y - (first.y0 + first.y1) / 2)
-  const bounds = measure()
   const middle = spec.middle ? toCanvas(spec.middle) : V((bounds.x0 + bounds.x1) / 2, (bounds.y0 + bounds.y1) / 2)
   const result: Placed = { spec, rad, center, sdf, toCanvas, toLocal, bounds, middle }
   placedCache.set(form, result)
@@ -785,81 +774,13 @@ function eyeCenters(form: AvatarForm, scale: number, spread = 1 + (scale - 1) * 
  * a triangle, and its gradient flips across a ridge inside each flank of the
  * pointer: hair combed by it parted in a trench down both flanks.
  */
-function groomAt(at: Placed, eyes: { l: Vec; r: Vec; scale: number }, reach: number, flare: number, p: Vec, pts: Vec[]): number[] {
-  const spec = at.spec
-  const gr = spec.groom
-  const q = at.toLocal(p)
-  const raw = spec.body(q) * spec.scale
-  if (raw > 24) return [0, -1, 0, -1, 1, raw, 1e3, 0, -1]
-  let min2 = 1e18
-  for (const o of pts) min2 = Math.min(min2, (o.x - p.x) ** 2 + (o.y - p.y) ** 2)
-  const minD = Math.sqrt(min2)
-  // Tight at the outline (its own normal), broad inside (a smooth dome).
-  const sigma = 10 + 24 * smoothstep(4, 75, minD)
-  let wx = 0
-  let wy = 0
-  let ws = 0
-  for (const o of pts) {
-    const dx = o.x - p.x
-    const dy = o.y - p.y
-    const dist = Math.hypot(dx, dy)
-    if (dist - minD > sigma * 3.5) continue
-    const w = Math.exp(-(dist - minD) / sigma)
-    if (dist > 1e-4) {
-      wx += (dx / dist) * w
-      wy += (dy / dist) * w
-    }
-    ws += w
-  }
-  const outward = raw < 0 ? 1 : -1
-  const wl = Math.hypot(wx, wy)
-  const dome = ws > 1e-6 ? clamp(wl / ws, 0, 1) : 0
-  const N = wl > 1e-5 ? V((wx / wl) * outward, (wy / wl) * outward) : V(0, -1)
-  const Nl = rot(N, -at.rad)
-  const e = smoothstep(-reach, -2, raw < 0 ? -minD : minD)
-  const tipKeep = smoothstep(14, 145, len(sub(q, spec.tip)))
-
-  // Out of the whorl, into the sinks, along the seams, with a little gravity.
-  let g = norm(sub(q, gr.whorl))
-  for (const s of gr.sinks) {
-    const w = s.gain * smoothstep(s.r, 24, len(sub(q, s.at)))
-    if (w > 0) g = norm(add(g, mul(norm(sub(s.at, q)), w)))
-  }
-  for (const s of gr.seams) {
-    const w = s.gain * smoothstep(s.r, 18, len(sub(q, s.at)))
-    if (w > 0) g = norm(add(g, mul(s.dir(q), w)))
-  }
-  g = norm(add(g, mul(rot(V(0, 1), -at.rad), 0.14)))
-  const bare = g
-  // Hair never grows into an eye: it flows round it.
-  const rx = EYE_RX * eyes.scale
-  const ry = EYE_RY * eyes.scale
-  const eye = Math.min(sdEllipse(q, eyes.l, rx, ry), sdEllipse(q, eyes.r, rx, ry)) * spec.scale
-  for (const E of [eyes.l, eyes.r]) {
-    const rho = Math.hypot((q.x - E.x) / (1.2 * rx), (q.y - E.y) / (1.2 * ry))
-    if (rho < 2.2) {
-      const n = norm(sub(q, E))
-      const f = smoothstep(2.2, 0.96, rho)
-      const into = dot(g, n)
-      if (into < 0) g = sub(g, mul(n, into * f * 1.15))
-      g = norm(add(g, mul(perp(n), 0.13 * f * Math.sign(E.x || 1))))
-    }
-  }
-  // A slow wander and a finer one (soft locks, never a rigid comb), then a
-  // smooth fan out at the rim: weighted by the dome, so no parting forms.
-  const wander = 0.17 * vnoise(q.x / 118, q.y / 118, spec.seed + 17) + 0.11 * vnoise(q.x / 46, q.y / 46, spec.seed + 53)
-  const fan = flare * smoothstep(0.08, 1, e) * lerp(0.42, 1, tipKeep) * dome
-  const soft = 0.22 * smoothstep(0.35, 1, e) * lerp(0.45, 1, tipKeep) * dome
-  const finish = (h: Vec) => {
-    h = rot(h, wander)
-    h = norm(add(mul(h, 1 - fan), mul(Nl, fan)))
-    const gn = dot(h, Nl)
-    if (gn < soft) h = norm(add(h, mul(Nl, (soft - gn) * smoothstep(0.25, 0.85, e))))
-    return rot(h, at.rad)
-  }
-  const G = finish(g)
-  const B = finish(bare)
-  return [G.x, G.y, N.x * dome, N.y * dome, e, raw, eye, B.x, B.y]
+interface BaseGrid {
+  x0: number
+  y0: number
+  nx: number
+  ny: number
+  /** 13 floats per cell: raw, minD, Nx, Ny, dome, Nlx, Nly, tipKeep, gxV, gyV, wander, qx, qy. */
+  base: Float64Array
 }
 
 interface Grid {
@@ -870,7 +791,195 @@ interface Grid {
   data: Float32Array
 }
 const GRID = 14
+const baseGridCache = new Map<AvatarForm, BaseGrid>()
 const gridCache = new Map<string, Grid>()
+
+/**
+ * Unordered marching-squares edge crossings for `fieldGrid`, avoiding string-key
+ * loop stitching while yielding the exact same vertex set as `contourLoops().flat()`.
+ */
+function contourPointsFast(f: Field, box: Box, cell: number): { px: Float64Array; py: Float64Array; n: number } {
+  const nx = Math.ceil((box.x1 - box.x0) / cell)
+  const ny = Math.ceil((box.y1 - box.y0) / cell)
+  const stride = nx + 1
+  const val = new Float64Array(stride * (ny + 1))
+  const pTmp = { x: 0, y: 0 }
+  for (let j = 0; j <= ny; j++) {
+    pTmp.y = box.y0 + j * cell
+    const rowOff = j * stride
+    for (let i = 0; i <= nx; i++) {
+      pTmp.x = box.x0 + i * cell
+      val[rowOff + i] = f(pTmp)
+    }
+  }
+  const seen = new Set<number>()
+  const xs: number[] = []
+  const ys: number[] = []
+  const push = (x: number, y: number) => {
+    const k = ((Math.round(x * 8) + 32768) << 16) | (Math.round(y * 8) + 32768)
+    if (seen.has(k)) return
+    seen.add(k)
+    xs.push(x)
+    ys.push(y)
+  }
+  for (let j = 0; j < ny; j++) {
+    const y0 = box.y0 + j * cell
+    const y1 = y0 + cell
+    const r0 = j * stride
+    const r1 = r0 + stride
+    for (let i = 0; i < nx; i++) {
+      const v0 = val[r0 + i]
+      const v1 = val[r0 + i + 1]
+      const v2 = val[r1 + i + 1]
+      const v3 = val[r1 + i]
+      const b0 = v0 < 0
+      const b1 = v1 < 0
+      const b2 = v2 < 0
+      const b3 = v3 < 0
+      if (b0 === b1 && b1 === b2 && b2 === b3) continue
+      const x0 = box.x0 + i * cell
+      const x1 = x0 + cell
+      if (b0 !== b1) push(x0 + cell * (v0 / (v0 - v1)), y0)
+      if (b1 !== b2) push(x1, y0 + cell * (v1 / (v1 - v2)))
+      if (b2 !== b3) push(x1 - cell * (v2 / (v2 - v3)), y1)
+      if (b3 !== b0) push(x0, y1 - cell * (v3 / (v3 - v0)))
+    }
+  }
+  return { px: Float64Array.from(xs), py: Float64Array.from(ys), n: xs.length }
+}
+
+/**
+ * Tier-independent groom geometry cached once per form so switching between
+ * cursor, composer, launcher and hero tiers reuses contour normals, dome,
+ * whorl/sink/seam flow and noise instead of recomputing O(N_grid * N_pts).
+ */
+function baseGrid(form: AvatarForm): BaseGrid {
+  const hit = baseGridCache.get(form)
+  if (hit) return hit
+  const at = placed(form)
+  const spec = at.spec
+  const gr = spec.groom
+  const box = spec.box
+  const { px, py, n: nPts } = contourPointsFast(at.sdf, box, 12)
+  const nx = Math.ceil((box.x1 - box.x0) / GRID) + 2
+  const ny = Math.ceil((box.y1 - box.y0) / GRID) + 2
+  const base = new Float64Array(nx * ny * 13)
+  const cosR = Math.cos(at.rad)
+  const sinR = Math.sin(at.rad)
+  const invScale = 1 / spec.scale
+  const cx = at.center.x
+  const cy = at.center.y
+  const gravX = sinR * 0.14
+  const gravY = cosR * 0.14
+  const qTmp = { x: 0, y: 0 }
+  for (let j = 0; j < ny; j++) {
+    const gy = box.y0 + j * GRID
+    const dyC = gy - cy
+    for (let i = 0; i < nx; i++) {
+      const gx = box.x0 + i * GRID
+      const dxC = gx - cx
+      const qx = (dxC * cosR + dyC * sinR) * invScale
+      const qy = (-dxC * sinR + dyC * cosR) * invScale
+      qTmp.x = qx
+      qTmp.y = qy
+      const off = (j * nx + i) * 13
+      const raw = spec.body(qTmp) * spec.scale
+      base[off] = raw
+      if (raw > 24) continue
+      let min2 = 1e18
+      for (let k = 0; k < nPts; k++) {
+        const dx = px[k] - gx
+        const dy = py[k] - gy
+        const d2 = dx * dx + dy * dy
+        if (d2 < min2) min2 = d2
+      }
+      const minD = Math.sqrt(min2)
+      const sigma = 10 + 24 * smoothstep(4, 75, minD)
+      const cutoff = minD + sigma * 3.5
+      const cutoff2 = cutoff * cutoff
+      const invSigma = -1 / sigma
+      let wx = 0
+      let wy = 0
+      let ws = 0
+      for (let k = 0; k < nPts; k++) {
+        const dx = px[k] - gx
+        const dy = py[k] - gy
+        const d2 = dx * dx + dy * dy
+        if (d2 > cutoff2) continue
+        const dist = Math.sqrt(d2)
+        const w = Math.exp((dist - minD) * invSigma)
+        if (dist > 1e-4) {
+          const inv = w / dist
+          wx += dx * inv
+          wy += dy * inv
+        }
+        ws += w
+      }
+      const outward = raw < 0 ? 1 : -1
+      const wl = Math.sqrt(wx * wx + wy * wy)
+      const dome = ws > 1e-6 ? clamp(wl / ws, 0, 1) : 0
+      const Nx = wl > 1e-5 ? (wx / wl) * outward : 0
+      const Ny = wl > 1e-5 ? (wy / wl) * outward : -1
+      const Nlx = Nx * cosR + Ny * sinR
+      const Nly = -Nx * sinR + Ny * cosR
+      const tipKeep = smoothstep(14, 145, Math.hypot(qx - spec.tip.x, qy - spec.tip.y))
+      const gdx = qx - gr.whorl.x
+      const gdy = qy - gr.whorl.y
+      let gl = Math.sqrt(gdx * gdx + gdy * gdy) || 1
+      let gxV = gdx / gl
+      let gyV = gdy / gl
+      for (let si = 0; si < gr.sinks.length; si++) {
+        const s = gr.sinks[si]
+        const sx = s.at.x - qx
+        const sy = s.at.y - qy
+        const sd = Math.sqrt(sx * sx + sy * sy)
+        const w = s.gain * smoothstep(s.r, 24, sd)
+        if (w > 0) {
+          const sl = sd || 1
+          gxV += (sx / sl) * w
+          gyV += (sy / sl) * w
+          gl = Math.sqrt(gxV * gxV + gyV * gyV) || 1
+          gxV /= gl
+          gyV /= gl
+        }
+      }
+      for (let si = 0; si < gr.seams.length; si++) {
+        const s = gr.seams[si]
+        const sd = Math.hypot(qx - s.at.x, qy - s.at.y)
+        const w = s.gain * smoothstep(s.r, 18, sd)
+        if (w > 0) {
+          const sdV = s.dir(qTmp)
+          gxV += sdV.x * w
+          gyV += sdV.y * w
+          gl = Math.sqrt(gxV * gxV + gyV * gyV) || 1
+          gxV /= gl
+          gyV /= gl
+        }
+      }
+      gxV += gravX
+      gyV += gravY
+      gl = Math.sqrt(gxV * gxV + gyV * gyV) || 1
+      gxV /= gl
+      gyV /= gl
+      const wander = 0.17 * vnoise(qx / 118, qy / 118, spec.seed + 17) + 0.11 * vnoise(qx / 46, qy / 46, spec.seed + 53)
+      base[off + 1] = minD
+      base[off + 2] = Nx
+      base[off + 3] = Ny
+      base[off + 4] = dome
+      base[off + 5] = Nlx
+      base[off + 6] = Nly
+      base[off + 7] = tipKeep
+      base[off + 8] = gxV
+      base[off + 9] = gyV
+      base[off + 10] = wander
+      base[off + 11] = qx
+      base[off + 12] = qy
+    }
+  }
+  const res: BaseGrid = { x0: box.x0, y0: box.y0, nx, ny, base }
+  baseGridCache.set(form, res)
+  return res
+}
 
 /** The groom on a 14-unit grid over the form's box, so a hair costs a lookup. */
 function fieldGrid(form: AvatarForm, t: Tier): Grid {
@@ -878,14 +987,148 @@ function fieldGrid(form: AvatarForm, t: Tier): Grid {
   const hit = gridCache.get(key)
   if (hit) return hit
   const at = placed(form)
-  const box = at.spec.box
+  const spec = at.spec
+  const bg = baseGrid(form)
+  const { nx, ny, base } = bg
   const eyes = eyeCenters(form, t.eyeScale)
-  const pts = contourLoops(at.sdf, box, 12, 0).flat()
-  const nx = Math.ceil((box.x1 - box.x0) / GRID) + 2
-  const ny = Math.ceil((box.y1 - box.y0) / GRID) + 2
+  const rx = EYE_RX * eyes.scale
+  const ry = EYE_RY * eyes.scale
+  const minR = Math.min(rx, ry)
+  const invRx = 1 / rx
+  const invRy = 1 / ry
+  const inv12rx = 1 / (1.2 * rx)
+  const inv12ry = 1 / (1.2 * ry)
   const data = new Float32Array(nx * ny * 9)
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) data.set(groomAt(at, eyes, t.reach, t.flare, V(box.x0 + i * GRID, box.y0 + j * GRID), pts), (j * nx + i) * 9)
-  const grid: Grid = { x0: box.x0, y0: box.y0, nx, ny, data }
+  const cosR = Math.cos(at.rad)
+  const sinR = Math.sin(at.rad)
+  const elx = eyes.l.x
+  const ely = eyes.l.y
+  const erx = eyes.r.x
+  const ery = eyes.r.y
+  for (let idx = 0, total = nx * ny; idx < total; idx++) {
+    const off = idx * 13
+    const out = idx * 9
+    const raw = base[off]
+    if (raw > 24) {
+      data[out] = 0
+      data[out + 1] = -1
+      data[out + 2] = 0
+      data[out + 3] = -1
+      data[out + 4] = 1
+      data[out + 5] = raw
+      data[out + 6] = 1e3
+      data[out + 7] = 0
+      data[out + 8] = -1
+      continue
+    }
+    const minD = base[off + 1]
+    const Nx = base[off + 2]
+    const Ny = base[off + 3]
+    const dome = base[off + 4]
+    const Nlx = base[off + 5]
+    const Nly = base[off + 6]
+    const tipKeep = base[off + 7]
+    const bx = base[off + 8]
+    const by = base[off + 9]
+    const wander = base[off + 10]
+    const qx = base[off + 11]
+    const qy = base[off + 12]
+    const e = smoothstep(-t.reach, -2, raw < 0 ? -minD : minD)
+    let gx = bx
+    let gy = by
+    const dlx = qx - elx
+    const dly = qy - ely
+    const drx = qx - erx
+    const dry = qy - ery
+    const eL = (Math.hypot(dlx * invRx, dly * invRy) - 1) * minR
+    const eR = (Math.hypot(drx * invRx, dry * invRy) - 1) * minR
+    const eye = (eL < eR ? eL : eR) * spec.scale
+    const rhoL = Math.hypot(dlx * inv12rx, dly * inv12ry)
+    if (rhoL < 2.2) {
+      const dl = Math.sqrt(dlx * dlx + dly * dly) || 1
+      const nxE = dlx / dl
+      const nyE = dly / dl
+      const f = smoothstep(2.2, 0.96, rhoL)
+      const into = gx * nxE + gy * nyE
+      if (into < 0) {
+        gx -= nxE * into * f * 1.15
+        gy -= nyE * into * f * 1.15
+      }
+      const sgn = elx < 0 ? -1 : 1
+      gx += -nyE * 0.13 * f * sgn
+      gy += nxE * 0.13 * f * sgn
+      const gl = Math.sqrt(gx * gx + gy * gy) || 1
+      gx /= gl
+      gy /= gl
+    }
+    const rhoR = Math.hypot(drx * inv12rx, dry * inv12ry)
+    if (rhoR < 2.2) {
+      const dl = Math.sqrt(drx * drx + dry * dry) || 1
+      const nxE = drx / dl
+      const nyE = dry / dl
+      const f = smoothstep(2.2, 0.96, rhoR)
+      const into = gx * nxE + gy * nyE
+      if (into < 0) {
+        gx -= nxE * into * f * 1.15
+        gy -= nyE * into * f * 1.15
+      }
+      const sgn = erx < 0 ? -1 : 1
+      gx += -nyE * 0.13 * f * sgn
+      gy += nxE * 0.13 * f * sgn
+      const gl = Math.sqrt(gx * gx + gy * gy) || 1
+      gx /= gl
+      gy /= gl
+    }
+    const fan = t.flare * smoothstep(0.08, 1, e) * lerp(0.42, 1, tipKeep) * dome
+    const soft = 0.22 * smoothstep(0.35, 1, e) * lerp(0.45, 1, tipKeep) * dome
+    const cw = Math.cos(wander)
+    const sw = Math.sin(wander)
+    const eSoft = smoothstep(0.25, 0.85, e)
+    let hx = gx * cw - gy * sw
+    let hy = gx * sw + gy * cw
+    hx = hx * (1 - fan) + Nlx * fan
+    hy = hy * (1 - fan) + Nly * fan
+    let hl = Math.sqrt(hx * hx + hy * hy) || 1
+    hx /= hl
+    hy /= hl
+    let gn = hx * Nlx + hy * Nly
+    if (gn < soft) {
+      hx += Nlx * (soft - gn) * eSoft
+      hy += Nly * (soft - gn) * eSoft
+      hl = Math.sqrt(hx * hx + hy * hy) || 1
+      hx /= hl
+      hy /= hl
+    }
+    const Gx = hx * cosR - hy * sinR
+    const Gy = hx * sinR + hy * cosR
+    let hbx = bx * cw - by * sw
+    let hby = bx * sw + by * cw
+    hbx = hbx * (1 - fan) + Nlx * fan
+    hby = hby * (1 - fan) + Nly * fan
+    hl = Math.sqrt(hbx * hbx + hby * hby) || 1
+    hbx /= hl
+    hby /= hl
+    gn = hbx * Nlx + hby * Nly
+    if (gn < soft) {
+      hbx += Nlx * (soft - gn) * eSoft
+      hby += Nly * (soft - gn) * eSoft
+      hl = Math.sqrt(hbx * hbx + hby * hby) || 1
+      hbx /= hl
+      hby /= hl
+    }
+    const Bx = hbx * cosR - hby * sinR
+    const By = hbx * sinR + hby * cosR
+    data[out] = Gx
+    data[out + 1] = Gy
+    data[out + 2] = Nx * dome
+    data[out + 3] = Ny * dome
+    data[out + 4] = e
+    data[out + 5] = raw
+    data[out + 6] = eye
+    data[out + 7] = Bx
+    data[out + 8] = By
+  }
+  const grid: Grid = { x0: bg.x0, y0: bg.y0, nx, ny, data }
   gridCache.set(key, grid)
   return grid
 }
@@ -920,18 +1163,33 @@ const norm3 = (x: number, y: number, z: number) => {
 }
 const LIGHT = norm3(-0.52, -0.76, 0.44)
 const HALF = norm3(LIGHT[0], LIGHT[1], LIGHT[2] + 1)
-const dot3 = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+const LIGHT_X = LIGHT[0]
+const LIGHT_Y = LIGHT[1]
+const LIGHT_Z = LIGHT[2]
+const HALF_X = HALF[0]
+const HALF_Y = HALF[1]
+const HALF_Z = HALF[2]
 
 /** A hair's light for its direction (tx, ty) on a dome whose normal tilts by (nx, ny): diffuse, a sharp sheen lobe and a broad one. */
 function hairLight(tx: number, ty: number, nx: number, ny: number, e: number): { diff: number; s1: number; s2: number } {
   const tilt = Math.pow(e, 0.82)
-  const n = [nx * tilt, ny * tilt, 0]
-  n[2] = Math.sqrt(Math.max(0, 1 - n[0] * n[0] - n[1] * n[1]))
-  const u = norm3(tx, ty, -(tx * n[0] + ty * n[1]) / Math.max(n[2], 0.35))
-  const nl = Math.max(0, dot3(n, LIGHT))
-  const tl = dot3(u, LIGHT)
+  const n0 = nx * tilt
+  const n1 = ny * tilt
+  const n2 = Math.sqrt(Math.max(0, 1 - n0 * n0 - n1 * n1))
+  const uzRaw = -(tx * n0 + ty * n1) / Math.max(n2, 0.35)
+  const uk = Math.hypot(tx, ty, uzRaw) || 1
+  const u0 = tx / uk
+  const u1 = ty / uk
+  const u2 = uzRaw / uk
+  const nl = Math.max(0, n0 * LIGHT_X + n1 * LIGHT_Y + n2 * LIGHT_Z)
+  const tl = u0 * LIGHT_X + u1 * LIGHT_Y + u2 * LIGHT_Z
   const lobe = (shift: number, power: number) => {
-    const th = dot3(norm3(u[0] + n[0] * shift, u[1] + n[1] * shift, u[2] + n[2] * shift), HALF)
+    const lx = u0 + n0 * shift
+    const ly = u1 + n1 * shift
+    const lz = u2 + n2 * shift
+    const lk = Math.hypot(lx, ly, lz) || 1
+    const th = (lx * HALF_X + ly * HALF_Y + lz * HALF_Z) / lk
     return Math.pow(Math.sqrt(Math.max(0, 1 - th * th)), power)
   }
   // Plush fur scatters light between strands, so a hair never goes black:
@@ -1007,6 +1265,7 @@ const hairs = (b: Bucket, width: number, opacity: number): Hairs[] => {
 }
 
 const drawnCache = new Map<string, Drawn>()
+const underCache = new Map<string, string>()
 
 const TILE: Box = { x0: 80, y0: 60, x1: 960, y1: 960 }
 
@@ -1071,17 +1330,22 @@ function draw(form: AvatarForm, t: Tier): Drawn {
     const ix = Math.floor(x / cs)
     const iy = Math.floor(y / cs)
     let best = 1e18
-    let k = zero
+    let bx = 0
+    let by = 0
     for (let j = iy - 1; j <= iy + 1; j++)
       for (let i = ix - 1; i <= ix + 1; i++) {
-        const c = V((i + 0.5 + 0.4 * hash2(i, j, spec.seed + 7)) * cs, (j + 0.5 + 0.4 * hash2(i, j, spec.seed + 9)) * cs)
-        const d2 = (c.x - x) ** 2 + (c.y - y) ** 2
+        const cx = (i + 0.5 + 0.4 * hash2(i, j, spec.seed + 7)) * cs
+        const cy = (j + 0.5 + 0.4 * hash2(i, j, spec.seed + 9)) * cs
+        const dx = cx - x
+        const dy = cy - y
+        const d2 = dx * dx + dy * dy
         if (d2 < best) {
           best = d2
-          k = c
+          bx = cx
+          by = cy
         }
       }
-    return k
+    return best < 1e18 ? V(bx, by) : zero
   }
   /**
    * One hair from (x, y) along `d`, `L` long: its control, its tip, the
@@ -1116,7 +1380,8 @@ function draw(form: AvatarForm, t: Tier): Drawn {
     let b = -1
     let da = 1e9
     let db = 1e9
-    sites.forEach((z, i) => {
+    for (let i = 0; i < sites.length; i++) {
+      const z = sites[i]
       const d = Math.hypot(x - z.site.x, y - z.site.y)
       if (d < da) {
         b = a
@@ -1127,7 +1392,7 @@ function draw(form: AvatarForm, t: Tier): Drawn {
         b = i
         db = d
       }
-    })
+    }
     // A 30-unit band of single hairs from both zones, so two zones that sway
     // apart part like fur, never along a line.
     return db - da < 30 && rnd() < 0.5 * (1 - (db - da) / 30) ? b : a
@@ -1314,10 +1579,15 @@ function draw(form: AvatarForm, t: Tier): Drawn {
       ...(t.wisp.length ? [...hairs(zLit[i], t.wisp[1], t.wisp[3]), ...hairs(zFine[i], t.wisp[2], 0.4), ...hairs(zDark[i], t.wisp[1] * 1.1, 0.55)] : []),
     ],
   }))
-  const under = smoothPath(
-    contourLoops(at.sdf, box, t.cell, t.inset).map((loop) => simplifyLoop(loop, t.rdp, t.band === "small" ? 3 : Math.max(2, Math.round(28 / t.cell)))),
-    (v) => Math.round(v).toString(),
-  )
+  const uKey = `${form}:${t.cell}:${t.inset}:${t.rdp}:${t.band}`
+  let under = underCache.get(uKey)
+  if (!under) {
+    under = smoothPath(
+      contourLoops(at.sdf, box, t.cell, t.inset).map((loop) => simplifyLoop(loop, t.rdp, t.band === "small" ? 3 : Math.max(2, Math.round(28 / t.cell)))),
+      (v) => Math.round(v).toString(),
+    )
+    underCache.set(uKey, under)
+  }
 
   // ── The face's fur, in each eye's own frame (EYE_RX is 45 units).
   const scaleE = eyes.scale * spec.scale
@@ -2633,9 +2903,21 @@ export function avatarCursor(form: AvatarForm, pressed: boolean, hex: string, sc
   const hit = cursorCache.get(cacheKey)
   if (hit) return hit
   const size = 32
+  // Generate the 1x SVG once per (form, pressed, hex); other scales only swap
+  // the outer width/height attributes, avoiding a full procedural redraw.
+  if (scale !== 1) {
+    const base = avatarCursor(form, pressed, hex, 1)
+    const scaled = {
+      url: base.url.replace(`width='${size}' height='${size}'`, `width='${size * scale}' height='${size * scale}'`),
+      x: base.x,
+      y: base.y,
+    }
+    cursorCache.set(cacheKey, scaled)
+    return scaled
+  }
   const view = cursorView(form)
   // The coat of a 32px avatar, whatever the device scale: a cursor is one drawing.
-  const svg = avatarSvg({ form, size, emotion: pressed ? "press" : "idle", tones: accentRamp(hex), id: "c", edge: true, view }).replace(`width="${size}" height="${size}"`, `width="${size * scale}" height="${size * scale}"`)
+  const svg = avatarSvg({ form, size, emotion: pressed ? "press" : "idle", tones: accentRamp(hex), id: "c", edge: true, view })
   const spot = avatarHotSpot(form, size, view)
   // Only what a quoted CSS url() cannot hold is escaped: a third the size of a full encode.
   const packed = svg.replace(/"/g, "'").replace(/%/g, "%25").replace(/#/g, "%23").replace(/</g, "%3C").replace(/>/g, "%3E")
@@ -2817,12 +3099,73 @@ function watcher(doc: Document): Watcher {
   return result
 }
 
+interface AvatarTemplateEntry {
+  svg: SVGSVGElement
+  id: string
+  primaryLive: boolean
+}
+
+const mountTemplates = new WeakMap<Document, Map<string, AvatarTemplateEntry>>()
+let cloneIdSeq = 0
+
+function rewriteAvatarIds(root: SVGSVGElement, fromId: string, toId: string): void {
+  const urlFrom = `url(#${fromId}`
+  const urlTo = `url(#${toId}`
+  const hashFrom = `#${fromId}`
+  const hashTo = `#${toId}`
+  for (const el of root.querySelectorAll("[id],[href],[clip-path],[mask],[filter],[fill^='url(#'],[stroke^='url(#']")) {
+    const id = el.getAttribute("id")
+    if (id && id.startsWith(fromId)) el.setAttribute("id", toId + id.slice(fromId.length))
+    const href = el.getAttribute("href")
+    if (href && href.startsWith(hashFrom)) el.setAttribute("href", hashTo + href.slice(hashFrom.length))
+    for (const attr of ["fill", "stroke", "clip-path", "mask", "filter"] as const) {
+      const v = el.getAttribute(attr)
+      if (v && v.startsWith(urlFrom)) el.setAttribute(attr, urlTo + v.slice(urlFrom.length))
+    }
+  }
+}
+
 /** A live avatar in `host`'s document, with the calls that drive it. */
 export function mountAvatar(host: Element, options: AvatarOptions = {}): AvatarHandle {
   const doc = host.ownerDocument
-  const template = doc.createElement("template")
-  template.innerHTML = avatarSvg(options)
-  const node = template.content.firstElementChild as SVGSVGElement
+  let node: SVGSVGElement
+  let releasePrimary: (() => void) | null = null
+  const cacheable = !options.tones && !options.id && !options.tile && !options.coatRef
+  if (cacheable) {
+    const form = options.form ?? "point"
+    const size = options.size ?? 40
+    const emotion: AvatarEmotion = options.emotion ?? "idle"
+    const viewKey = options.view ? `${options.view.x},${options.view.y},${options.view.size}` : ""
+    const key = `${form}|${size}|${options.edge ? 1 : 0}|${options.className ?? ""}|${options.label ?? ""}|${viewKey}`
+    let perDoc = mountTemplates.get(doc)
+    if (!perDoc) {
+      perDoc = new Map()
+      mountTemplates.set(doc, perDoc)
+    }
+    let entry = perDoc.get(key)
+    if (!entry) {
+      const baseId = `avt${++cloneIdSeq}`
+      const template = doc.createElement("template")
+      template.innerHTML = avatarSvg({ ...options, emotion: "idle", id: baseId })
+      entry = { svg: template.content.firstElementChild as SVGSVGElement, id: baseId, primaryLive: false }
+      perDoc.set(key, entry)
+    }
+    node = entry.svg.cloneNode(true) as SVGSVGElement
+    if (emotion !== "idle") node.setAttribute("data-emotion", emotion)
+    if (!entry.primaryLive) {
+      entry.primaryLive = true
+      const held = entry
+      releasePrimary = () => {
+        held.primaryLive = false
+      }
+    } else {
+      rewriteAvatarIds(node, entry.id, `avc${++cloneIdSeq}`)
+    }
+  } else {
+    const template = doc.createElement("template")
+    template.innerHTML = avatarSvg(options)
+    node = template.content.firstElementChild as SVGSVGElement
+  }
   host.appendChild(node)
   const watch = watcher(doc)
   watch.observe(node)
@@ -2857,6 +3200,8 @@ export function mountAvatar(host: Element, options: AvatarOptions = {}): AvatarH
       clear()
       watch.forget(node)
       node.remove()
+      releasePrimary?.()
+      releasePrimary = null
     },
   }
 }

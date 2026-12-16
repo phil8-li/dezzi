@@ -1838,8 +1838,8 @@ await suite.check("INV-BOOT-01..04 & Structural Proofs (INV-HIST-NO-SELF-RECORD,
   probeDoc.body.append(sprite, root)
   assert.equal(C.hostReadiness.findHostClaim(probeDoc, "react"), root, "INV-BOOT-04: findHostClaim must locate #root past >150 inline SVG nodes")
 
-  // INV-PANEL-19: SOURCE_SECTIONS ⊆ PRIMARY_ONLY in src/panels/inspector/index.ts
-  const inspSrc = fs.readFileSync(path.join(PACKAGE_DIR, "src/panels/inspector/index.ts"), "utf8")
+  // INV-PANEL-19: SOURCE_SECTIONS ⊆ PRIMARY_ONLY in src/panels/inspector/sections-bundle.ts
+  const inspSrc = fs.readFileSync(path.join(PACKAGE_DIR, "src/panels/inspector/sections-bundle.ts"), "utf8")
   const primaryMatch = inspSrc.match(/PRIMARY_ONLY\s*=\s*new Set(?:<[^>]+>)?\(\[([\s\S]*?)\]\)/)
   const sourceMatch = inspSrc.match(/SOURCE_SECTIONS(?:\s*:\s*[^=]+)?\s*=\s*\[([\s\S]*?)\]/)
   assert.ok(primaryMatch && sourceMatch)

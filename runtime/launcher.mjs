@@ -18,6 +18,7 @@
  * to the vendor patch.
  */
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
@@ -32,7 +33,7 @@ import {
 import { PLUGINS, hostParse } from "../server/babel.mjs"
 import { jsxSiblings } from "../server/react-source.mjs"
 import { appName, givenAppName } from "./app-name.mjs"
-import { ensureCurrentChromeBundle } from "./bundle-stamp.mjs"
+import { ensureCurrentChromeBundle, statSignature } from "./bundle-stamp.mjs"
 import { chooserUrlFromEnv, isLoopbackHost, isLoopbackOrigin } from "./chooser-url.mjs"
 import { probePort, urlHost } from "./dev-server.mjs"
 import { publishEditor, withdrawEditor } from "./editor-registry.mjs"
@@ -51,7 +52,7 @@ import {
 } from "./project-facts.mjs"
 import { patchProxyRetries } from "./proxy-retry.mjs"
 import { resolveEditableSource } from "./source-guard.mjs"
-import { writeFileAtomic } from "./state-dir.mjs"
+import { stateRoot, writeFileAtomic } from "./state-dir.mjs"
 import { patchOverlay } from "./vendor-patch.mjs"
 import { deferVendorTransform } from "./vendor-lazy.mjs"
 // Required, not imported: an ES import of `node:http` reads its lazy getters
@@ -728,6 +729,45 @@ let stopListening = false
  * not the endpoint file: that write goes into the project folder, which is not
  * always a folder this process is allowed to write to.
  */
+const VENDOR_PATCH_FILE = fileURLToPath(new URL("./vendor-patch.mjs", import.meta.url))
+
+/**
+ * Returns the patched vendor overlay, reusing a cached copy under
+ * `stateRoot()/cache/` keyed on the vendor overlay's `mtimeMs:size`,
+ * `vendor-patch.mjs`'s `mtimeMs:size`, and `config.chrome.trustedSelector`.
+ *
+ * A cache miss runs `patchOverlay()` synchronously so any splice mismatch still
+ * fails the launch immediately with the patch's exact error.
+ */
+function readOrPatchOverlay(vendorOverlayPath, config) {
+  const overlayStamp = statSignature(vendorOverlayPath)
+  const patchStamp = statSignature(VENDOR_PATCH_FILE)
+  const selector = config?.chrome?.trustedSelector ?? ""
+  let cacheFile = null
+  if (overlayStamp && patchStamp) {
+    const hash = createHash("sha1")
+      .update(`${overlayStamp}\n${patchStamp}\n${selector}`)
+      .digest("hex")
+      .slice(0, 16)
+    cacheFile = path.join(stateRoot(), "cache", `patched-overlay-${hash}.js`)
+    try {
+      const hit = fs.readFileSync(cacheFile, "utf8")
+      if (hit.length > 0) return hit
+    } catch {
+      // Cache miss or unreadable cache dir: patch fresh below.
+    }
+  }
+  const patched = patchOverlay(fs.readFileSync(vendorOverlayPath, "utf8"), config)
+  if (cacheFile) {
+    try {
+      writeFileAtomic(cacheFile, patched)
+    } catch {
+      // Cache persistence is best-effort; never fail launch on read-only HOME.
+    }
+  }
+  return patched
+}
+
 export async function launch(config, { appPort, host, open, verbose = false, onReady = () => {}, devServer = null, hubToken = null }) {
   // Before `onReady` can fire: the supervisor sends its stop message only to
   // an editor that said it is ready.
@@ -738,11 +778,10 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
 
   const vendor = resolveVendor(config)
 
-  // Patched here, before anything binds, so a vendor build the splices do not
-  // fit — a host pinning another `react-rewrite-cli`, a configured
-  // `vendor.overlayPath` — fails the launch with the patch's own message. Done
-  // lazily on the first request it was an uncaught throw mid-page-load.
-  const patchedOverlay = patchOverlay(fs.readFileSync(vendor.overlay, "utf8"), config)
+  // Patched here (or loaded from exact-keyed cache under `stateRoot()/cache/`),
+  // before anything binds, so a vendor build the splices do not fit still fails
+  // the launch with the patch's own message.
+  const patchedOverlay = readOrPatchOverlay(vendor.overlay, config)
 
   // The patches below rewrite `WebSocketServer.prototype.handleUpgrade`, which
   // only reaches the vendor if both resolve to the SAME `ws` instance. Resolve it
@@ -753,11 +792,20 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
   } catch {
     // Falls back to this package's own `ws`, which is the hoisted copy.
   }
-  // `ws` is CommonJS, and its named exports are only statically detectable when
-  // it is imported by package specifier — not by resolved path. The routes load
-  // alongside it: neither depends on the other or on any patch below, and the
-  // proxy cannot bind until both are in.
-  const [wsModule, routes] = await Promise.all([import(wsSpecifier), loadRoutes(config)])
+  // Load `ws` ahead of proxy bind; defer `server/routes.mjs` past proxy bind so
+  // its 20+ domain modules (and `undici`) stay off the launch critical path.
+  const wsModule = await import(wsSpecifier)
+  let routes = null
+  let routesPromise = null
+  const ensureRoutes = () => {
+    if (!routesPromise) {
+      routesPromise = loadRoutes(config).then((loaded) => {
+        routes = loaded
+        return loaded
+      })
+    }
+    return routesPromise
+  }
   const WebSocketServer =
     wsModule.WebSocketServer ??
     wsModule.Server ??
@@ -951,13 +999,13 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
           // open on an MCP endpoint. By this line both numbers are already taken.
           // The token is an argument, never in `runtime` (the prelude reads
           // that) nor in process.env (see takeHubToken in cli.mjs).
+          void ensureRoutes()
           void startMcpEndpoint(config, runtime, hubToken)
-          // Both ports are in the prelude now, so the body the first page will
-          // ask for is final: build and compress it while nobody is waiting —
-          // which is a beat from now, not this instant, when the readiness
-          // check and the first page are on their way. Building it is ~10ms
-          // of synchronous work, and a page that arrives first builds it then.
-          setTimeout(() => overlay.warm(), 100).unref()
+          // Both ports are in the prelude now, and `overlay.js` is only ~166 KB
+          // (while `chrome.js` and `toaster.js` serve build-time `.br` files),
+          // so warming immediately in `setImmediate` takes ~1.5 ms and ensures
+          // a browser connecting right after bind hits a warm cache.
+          overlay.warm()
           // This is the editing URL. The dev server's own URL still works and
           // still has no editor on it, so the one worth opening is this one.
           if (open) openBrowser(url)
@@ -1024,11 +1072,25 @@ export async function launch(config, { appPort, host, open, verbose = false, onR
 
     const routed = (req, res) => {
       if (overlay.respond(req, res)) return
-      if (routes?.handle(req, res)) return
-      // A board frame skips the overlay anyway, so it is not sent the tag that
-      // would make it download and compile ~3MB to skip; a page is sent the
-      // versioned URL, so a reload runs it from cache without a round trip.
-      rewriteOverlayInjection(req, res, overlay.versionedPath)
+      if (routes) {
+        if (routes.handle(req, res)) return
+      } else if (
+        req.url &&
+        (req.url === config.apiPrefix ||
+          req.url.startsWith(`${config.apiPrefix}/`) ||
+          req.url.startsWith(`${config.apiPrefix}?`))
+      ) {
+        void ensureRoutes().then((loaded) => {
+          if (res.destroyed || res.writableEnded) return
+          if (loaded?.handle(req, res)) return
+          rewriteOverlayInjection(req, res, overlay.versionedPath, overlay.versionedChromePath)
+          handler(req, res)
+        })
+        return
+      }
+      // A board frame skips both overlay and chrome scripts; a page is sent
+      // versioned URLs so reloads run straight from immutable cache.
+      rewriteOverlayInjection(req, res, overlay.versionedPath, overlay.versionedChromePath)
       return handler(req, res)
     }
 

@@ -26,6 +26,14 @@ import { variantsCss } from "./css/variants"
 import { shortcutsCss } from "./css/shortcuts"
 import { tooltipCss } from "./css/tooltip"
 import { avatarCss } from "./avatar"
+import {
+  bootShellCss,
+  ensureSheet,
+  installSheetSlots,
+  LAZY_SHEET_ORDER,
+  registerLazySheetResolver,
+  type LazySheetName,
+} from "./css-slots"
 
 /**
  * Concatenated in source order so the cascade is unchanged. Each module is
@@ -118,4 +126,21 @@ export const shellCss =
    */
   tooltipCss
 
-export { vendorChromeCss }
+const LAZY_SHEET_TEXT: Record<LazySheetName, () => string> = {
+  avatar: () => avatarCss(),
+  "app-chooser": () => appChooserCss,
+  annotations: () => annotationsCss,
+  options: () => optionsCss,
+  libraries: () => librariesCss,
+  lint: () => lintCss,
+  "lint-markers": () => lintMarkersCss,
+  launcher: () => launcherCss,
+  "token-picker": () => tokenPickerCss,
+  variants: () => variantsCss,
+  shortcuts: () => shortcutsCss,
+}
+
+registerLazySheetResolver((name) => LAZY_SHEET_TEXT[name]())
+
+export { bootShellCss, LAZY_SHEET_ORDER, installSheetSlots, ensureSheet, vendorChromeCss }
+export type { LazySheetName }

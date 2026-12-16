@@ -626,5 +626,137 @@ await check("hover mirroring names an edit pin by the edit's id", async () => {
   assert.ok(pins()[0].classList.contains("de-ann-marker--active"), "the row's hover did not light the edit pin")
 })
 
+console.log("\nJumping from an Actions row")
+
+await check("dezzi:annotation-edit scrolls a note into view, opens the composer in-bounds, and follows smooth scroll", async () => {
+  reset()
+  CORNERS.set(button, [120, 2200])
+  const scrollCalls = []
+  button.scrollIntoView = (opts) => scrollCalls.push(opts)
+  const created = editor.addAnnotation({
+    kind: "element",
+    comment: "Scroll to me",
+    url: window.location.href,
+    rect: { x: 120, y: 2200, width: 120, height: 40 },
+    target: {
+      tagName: "button",
+      componentName: null,
+      className: "btn",
+      id: null,
+      selector: "button.btn",
+      text: "Save",
+      filePath: null,
+      lineNumber: null,
+      computed: {},
+      components: [],
+    },
+    selectedText: null,
+    // Simulate a reloaded note whose live element was dropped before the click.
+    element: null,
+  })
+
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-edit", { detail: { id: created.id } }))
+  assert.equal(scrollCalls.length, 1, "clicking the note row did not scroll its element into view")
+  assert.deepEqual(scrollCalls[0], { block: "center", inline: "nearest", behavior: "smooth" })
+
+  const box = window.document.querySelector(".de-ann-composer")
+  assert.ok(box, "clicking the note row did not open the composer")
+  assert.equal(box.querySelector("textarea").value, "Scroll to me")
+  const initialTop = Number.parseFloat(box.style.top)
+  assert.ok(initialTop >= 8 && initialTop <= window.innerHeight - 8, `initial composer top ${initialTop} escaped viewport`)
+
+  // Simulate smooth scroll finishing with the button centered in the viewport.
+  CORNERS.set(button, [120, 360])
+  window.dispatchEvent(new window.Event("scroll"))
+  await settle()
+  window.dispatchEvent(new window.Event("scrollend"))
+  await settle()
+  assert.equal(Number.parseFloat(box.style.top), 360 + 40 + 8, "composer did not follow the scrolled note")
+
+  // Close composer so follow listeners detach cleanly.
+  Array.from(box.querySelectorAll("button"))
+    .find((b) => b.textContent === "Cancel")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))
+  delete button.scrollIntoView
+  CORNERS.set(button, [100, 100])
+})
+
+await check("dezzi:annotation-edit aligns tall containers to their top and scrolls stored rects when no element exists", async () => {
+  reset()
+  SIZES.set(lede, [240, 700])
+  CORNERS.set(lede, [100, 1600])
+  const tallCalls = []
+  lede.scrollIntoView = (opts) => tallCalls.push(opts)
+  const tall = editor.addAnnotation({
+    kind: "element",
+    comment: "Tall section note",
+    url: window.location.href,
+    rect: { x: 100, y: 1600, width: 240, height: 700 },
+    target: null,
+    selectedText: null,
+    element: lede,
+  })
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-edit", { detail: { id: tall.id } }))
+  assert.equal(tallCalls.length, 1)
+  assert.equal(tallCalls[0].block, "start", "a container taller than 75% of the viewport should align to its top")
+
+  const winScrolls = []
+  const origScrollTo = window.scrollTo
+  window.scrollTo = (opts) => winScrolls.push(opts)
+  const region = editor.addAnnotation({
+    kind: "region",
+    comment: "Region note",
+    url: window.location.href,
+    rect: { x: 80, y: 2000, width: 100, height: 40 },
+    target: null,
+    selectedText: null,
+    element: null,
+  })
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-edit", { detail: { id: region.id } }))
+  assert.equal(winScrolls.length, 1, "a region note did not scroll window to its stored rect")
+  assert.ok(winScrolls[0].top > 1500, `expected centered window scroll top > 1500, got ${winScrolls[0].top}`)
+  assert.equal(window.document.querySelector(".de-ann-composer textarea").value, "Region note")
+
+  window.scrollTo = origScrollTo
+  delete lede.scrollIntoView
+  SIZES.delete(lede)
+  CORNERS.set(lede, [100, 200])
+})
+
+await check("dezzi:annotation-focus dismisses any open composer, scrolls to the edit, selects it, and handles missing or deleted elements", async () => {
+  reset()
+  noteOn(button, "Open before focusing edit")
+  await settle()
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-edit", { detail: { id: editor.annotations()[0].id } }))
+  assert.ok(window.document.querySelector(".de-ann-composer"), "precondition: note composer should be open")
+
+  const calls = []
+  lede.scrollIntoView = (opts) => calls.push(opts)
+  editOn(lede, "opacity", "0.5")
+  const editId = editor.edits()[0].id
+
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-focus", { detail: { id: editId } }))
+  assert.equal(window.document.querySelector(".de-ann-composer"), null, "focusing an edit left the note composer open")
+  assert.equal(calls.length, 1, "focusing an edit did not scroll its element into view")
+  assert.deepEqual(calls[0], { block: "center", inline: "nearest", behavior: "smooth" })
+  assert.equal(editor.getState().selection.length, 1)
+  assert.equal(editor.getState().selection[0].element, lede)
+  delete lede.scrollIntoView
+
+  // An edit whose element was detached from the page toasts instead of silently failing.
+  const toasts = []
+  const origToast = bridge.toast
+  bridge.toast = (msg, kind) => toasts.push({ msg, kind })
+  const ghost = window.document.createElement("div")
+  window.document.body.append(ghost)
+  editOn(ghost, "opacity", "0.4")
+  const ghostEditId = editor.edits()[editor.edits().length - 1].id
+  ghost.remove()
+  window.dispatchEvent(new window.CustomEvent("dezzi:annotation-focus", { detail: { id: ghostEditId } }))
+  assert.equal(toasts.length, 1)
+  assert.match(toasts[0].msg, /not on this page/i)
+  bridge.toast = origToast
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

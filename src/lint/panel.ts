@@ -79,6 +79,9 @@
  * surface should have to import the other to exist.
  */
 
+import { ensureSheet } from "../core/css-slots"
+import { lintCss } from "../core/css/lint"
+import { optionsCss } from "../core/css/options"
 import { clear, el } from "../core/dom"
 import { smoothScroll } from "../core/motion"
 import { holdScroll } from "../core/scroll"
@@ -179,6 +182,8 @@ function byRule(findings: readonly LintFinding[]): Array<{ rule: string; rows: L
 }
 
 export function dsLintSection(editor: EditorContext): { node: HTMLElement; update(): void } {
+  ensureSheet("options", optionsCss)
+  ensureSheet("lint", lintCss)
   /*
    * View state, and all of it belongs in the closure rather than in the store.
    *

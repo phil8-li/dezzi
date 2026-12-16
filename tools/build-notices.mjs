@@ -12,9 +12,9 @@
  * with every copy of the code. So the test is whether a copy of somebody
  * else's code leaves this repository with it.
  *
- *   - BUNDLED. `dist/dezzi.js` is one IIFE with Motion compiled into it,
- *     served into the host page, and `dist/toaster.js` is the module React
- *     and Sonner are compiled into, loaded beside it. `build.mjs` drops legal
+ *   - BUNDLED. `dist/dezzi.js` is the plain-DOM editor IIFE served into the
+ *     host page, and `dist/toaster.js` is the module React and Sonner are
+ *     compiled into, loaded beside it. `build.mjs` drops legal
  *     comments to keep `dist/` readable, so this file is where those notices
  *     live. The list is read from esbuild's metafiles, not written by hand: a
  *     new import that pulls a package in shows up here on the next run, and
@@ -103,7 +103,6 @@ SOFTWARE.`,
 
 /** Installed dependencies that deserve more than a one-line entry. */
 const NOTES = {
-  motion: "Umbrella package; the parts of it the editor uses are bundled as framer-motion, motion-dom and motion-utils above.",
   "@babel/parser": "Parses component source on the local server.",
   esbuild: "Builds `dist/` from `src/` when the package is installed (`prepare`).",
   ws: "WebSockets for the local server and for library sign-in.",

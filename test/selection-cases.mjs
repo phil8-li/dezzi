@@ -633,8 +633,9 @@ console.log("\nLevel 1 — keymap")
 
 async function canvasCases(window) {
   console.log("\nLevel 2 — canvas lane")
-  const { createContext, installCanvas, installLayersPanel, getState, setState, setMode, history, runCommand } = await load(`
+  const { createContext, getResolver, installCanvas, installLayersPanel, getState, setState, setMode, history, runCommand } = await load(`
     export { createContext } from "./src/core/context"
+    export { getResolver } from "./src/core/resolve"
     export { installCanvas } from "./src/canvas/index"
     export { installLayersPanel } from "./src/panels/layers"
     export { getState, setState, setMode } from "./src/core/store"
@@ -1236,6 +1237,68 @@ async function canvasCases(window) {
       selectedRows.map((row) => row.querySelector(".de-layer-name").textContent),
       ["Card", "Homecoming"]
     )
+  })
+
+  check("stretched pseudo-element buttons never hijack Select hover, click, or hitStack outside their own box", () => {
+    reset()
+    const fig = window.document.createElement("figure")
+    fig.id = "stretched-card"
+    const slot = window.document.createElement("div")
+    slot.id = "stretched-slot"
+    const art = window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    art.id = "stretched-svg"
+    const path = window.document.createElementNS("http://www.w3.org/2000/svg", "path")
+    art.append(path)
+    slot.append(art)
+    const cap = window.document.createElement("figcaption")
+    cap.id = "stretched-cap"
+    const titleBtn = window.document.createElement("button")
+    titleBtn.id = "stretched-title-btn"
+    titleBtn.textContent = "Make the first mark"
+    const desc = window.document.createElement("p")
+    desc.id = "stretched-desc"
+    desc.textContent = "A short pencil makes the first stroke."
+    cap.append(titleBtn, desc)
+    fig.append(slot, cap)
+    $("wrap").append(fig)
+
+    BOXES.set(fig, box(47, 485, 261, 328))
+    BOXES.set(slot, box(48, 486, 259, 204))
+    BOXES.set(art, box(68, 506, 219, 164))
+    BOXES.set(path, box(145, 529, 102, 77))
+    BOXES.set(cap, box(48, 690, 259, 122))
+    BOXES.set(titleBtn, box(62, 690, 138, 23))
+    BOXES.set(desc, box(62, 717, 231, 41))
+
+    try {
+      // Point over the illustration SVG while titleBtn::after sits first in the stack.
+      const resolver = getResolver(bridge)
+      window.__stack = [titleBtn, path, art, slot, fig]
+      const overArt = resolver.hitStack(178, 588).map(nameOf)
+      assert.ok(!overArt.includes("stretched-title-btn"), `hitStack at (178,588) falsely included distant titleBtn: ${overArt}`)
+      assert.ok(overArt.includes("stretched-svg"), `hitStack at (178,588) missed stretched-svg: ${overArt}`)
+
+      // Pointer move + click with event.target = titleBtn (from ::after) at (178,588) must resolve to the illustration slot (not distant titleBtn); Cmd+click reaches the SVG directly.
+      titleBtn.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, clientX: 178, clientY: 588 }))
+      assert.equal(nameOf(store.getState().hovered), "stretched-slot", "Select hover was hijacked by distant stretched ::after button")
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 178, clientY: 588 }))
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 178, clientY: 588 }))
+      assert.deepEqual(selection(), ["stretched-slot"], "Select click over illustration selected distant titleBtn instead of stretched-slot")
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 2, metaKey: true, clientX: 178, clientY: 588 }))
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 2, metaKey: true, clientX: 178, clientY: 588 }))
+      assert.deepEqual(selection(), ["stretched-svg"], "Cmd+click over illustration failed to deep-select stretched-svg")
+
+      // Point directly inside titleBtn's own box still includes and selects titleBtn.
+      window.__stack = [titleBtn, cap, fig]
+      const overTitle = resolver.hitStack(130, 701).map(nameOf)
+      assert.ok(overTitle.includes("stretched-title-btn"), `hitStack at (130,701) missed stretched-title-btn: ${overTitle}`)
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 3, clientX: 130, clientY: 701 }))
+      titleBtn.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 3, clientX: 130, clientY: 701 }))
+      assert.deepEqual(selection(), ["stretched-title-btn"], "Select click inside titleBtn failed to select it")
+    } finally {
+      for (const n of [fig, slot, art, path, cap, titleBtn, desc]) BOXES.delete(n)
+      fig.remove()
+    }
   })
 }
 

@@ -787,7 +787,7 @@ await suite.check("[C03 be609ff INV-SCOPE-01] monotonic updatedAt, 60 KiB UTF-8 
   const syncedNote = {
     id: "tab-sync-1",
     comment: "From peer tab",
-    createdAt: "2026-12-09T00:00:00.000Z",
+    createdAt: new Date().toISOString(),
     rect: { x: 10, y: 10, width: 80, height: 24 },
     target: { name: "button", tagName: "button", selector: "#b", path: "body > button", filePath: null },
   }

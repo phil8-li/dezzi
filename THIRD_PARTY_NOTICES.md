@@ -15,10 +15,6 @@ below.
 | Project | Version | License | Where |
 | --- | --- | --- | --- |
 | [@phosphor-icons/core](https://github.com/phosphor-icons/phosphor-core) | 2.1.1 | MIT | `src/core/icons.ts` (icon path data, from its SVG assets) |
-| [framer-motion](https://github.com/motiondivision/motion) | 14.9.0 | MIT | bundled into `dist/dezzi.js` |
-| [motion-dom](https://github.com/motiondivision/motion) | 14.9.0 | MIT | bundled into `dist/dezzi.js` |
-| [motion-panels](https://github.com/letstri/motion-panels) | 0.6.1 | MIT | bundled into `dist/dezzi.js` |
-| [motion-utils](https://github.com/motiondivision/motion) | 14.7.0 | MIT | bundled into `dist/dezzi.js` |
 | [react](https://github.com/react/react) | 19.3.1 | MIT | bundled into `dist/toaster.js` |
 | [react-dom](https://github.com/react/react) | 19.3.1 | MIT | bundled into `dist/toaster.js` |
 | [react-rewrite-cli](https://github.com/donghaxkim/react-rewrite) | 0.1.1 | MIT | installed from npm and pinned exactly: the dev proxy, the page engine and source mapping (its write-back engine stays installed but is never called). `runtime/vendor-patch.mjs` quotes short fragments of its bundle to patch the installed copy in memory |
@@ -38,7 +34,6 @@ completeness.
 | --- | --- | --- | --- |
 | [@babel/parser](https://github.com/babel/babel) | 8.0.10 | MIT | Parses component source on the local server. |
 | [esbuild](https://github.com/evanw/esbuild) | 0.28.2 | MIT | Builds `dist/` from `src/` when the package is installed (`prepare`). |
-| [motion](https://github.com/motiondivision/motion) | 14.9.0 | MIT | Umbrella package; the parts of it the editor uses are bundled as framer-motion, motion-dom and motion-utils above. |
 | [ws](https://github.com/websockets/ws) | 8.22.0 | MIT | WebSockets for the local server and for library sign-in. |
 
 Development only, never shipped: @types/react (MIT), @types/react-dom (MIT), jsdom (MIT), typescript (Apache-2.0).
@@ -51,110 +46,6 @@ Development only, never shipped: @types/react (MIT), @types/react-dom (MIT), jsd
 MIT License
 
 Copyright (c) 2023 Phosphor Icons
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### framer-motion 14.9.0
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2018 Framer B.V.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### motion-dom 14.9.0
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2024 [Motion](https://motion.dev) B.V.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### motion-panels 0.6.1
-
-```
-MIT License
-
-Copyright (c) 2026 Valerii Strilets
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### motion-utils 14.7.0
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2024 [Motion](https://motion.dev) B.V.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

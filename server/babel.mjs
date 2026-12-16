@@ -26,12 +26,24 @@ export function bundledParse() {
   return ourParse
 }
 
-/** The host project's `parse` when it installs `@babel/parser`, ours otherwise. */
-export function hostParse(projectRoot) {
+function resolveHostParse(projectRoot) {
   try {
     return createRequire(path.join(projectRoot, "package.json"))("@babel/parser").parse
   } catch {
     return bundledParse()
+  }
+}
+
+/**
+ * The host project's `parse` when it installs `@babel/parser`, ours otherwise.
+ * Resolved lazily on the first actual parse call so constructing server modules
+ * at startup never pays `@babel/parser`'s synchronous load cost.
+ */
+export function hostParse(projectRoot) {
+  let parse = null
+  return (source, options) => {
+    if (!parse) parse = resolveHostParse(projectRoot)
+    return parse(source, options)
   }
 }
 

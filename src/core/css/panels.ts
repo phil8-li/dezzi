@@ -167,6 +167,7 @@ export const panelsCss = `/* ---------- panels ---------- */
   border-radius: 0;
   box-shadow: none;
   overflow: hidden;
+  contain: layout style;
 }
 /*
  * The inner edge is the one hairline in the chrome drawn against a colour we

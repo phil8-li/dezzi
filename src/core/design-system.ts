@@ -8,6 +8,7 @@ import {
   type TrackingUnit,
 } from "./config"
 import { activeDesignSystem } from "../libraries/store"
+import { normalizeSrgbCss } from "./color-math"
 import { splitVariantChain } from "./responsive"
 
 /**
@@ -332,8 +333,8 @@ export function tokensForProperty(
   property: DesignTokenProperty,
   registry: DesignSystemCatalog = activeDesignSystem()
 ): DesignSystemToken[] {
-  if (property === "text-style") return [...registry.textStyles, ...registry.uiTextStyles]
-  const tokens = registry[PROPERTY_CATEGORY[property]] as DesignSystemToken[]
+  if (property === "text-style") return [...(registry.textStyles ?? []), ...(registry.uiTextStyles ?? [])]
+  const tokens = (registry[PROPERTY_CATEGORY[property]] ?? []) as DesignSystemToken[]
   // A negative step exists for pulling a margin in; as a padding or a gap it is
   // an invalid declaration the browser drops, so those pickers do not offer it.
   if (NO_NEGATIVE.test(property)) {
@@ -371,12 +372,41 @@ function negativeFree(tokens: DesignSystemToken[]): DesignSystemToken[] {
  * the sequence the old per-property scan produced, and the matches come back
  * in the same order.
  */
+interface ComputedTokenEntry {
+  token: DesignSystemToken
+  vars: string[]
+  literals: string[]
+  normLiterals: string[]
+  scalarLiterals: number[]
+}
+
+interface ComputedPropertyIndex {
+  entries: ComputedTokenEntry[]
+  /** Indices of entries that match a given normalized raw literal (O(1) lookup). */
+  byNormLiteral: Map<string, number[]>
+  /** Indices of entries that match a given normalized CSS color literal (O(1) lookup). */
+  byNormColor: Map<string, number[]> | null
+  byNormColorEpoch: number
+  /** Indices of entries that have at least one numeric scalar literal. */
+  numericEntries: number[]
+  /** Unique CSS variable names across all tokens in this property -> entry indices. */
+  varToEntries: Map<string, number[]>
+}
+
 interface CatalogIndex {
   byId: Map<string, DesignSystemToken>
   byVar: Map<string, DesignSystemToken[]>
   /** First alias per variable name, as `Array.find` answered it. */
   aliasByVar: Map<string, DesignSystemCatalog["aliases"]["cssVariables"][number]>
-  byProperty: Map<DesignTokenProperty, { tokens: Set<DesignSystemToken>; ids: Set<string> }>
+  byProperty: Map<
+    DesignTokenProperty,
+    {
+      tokens: Set<DesignSystemToken>
+      ids: Set<string>
+      aliasByUtility: Map<string, TailwindTokenAlias[]>
+    }
+  >
+  computedByProperty: Map<DesignTokenProperty, ComputedPropertyIndex>
 }
 
 const catalogIndexes = new WeakMap<DesignSystemCatalog, CatalogIndex>()
@@ -385,15 +415,15 @@ function catalogIndex(registry: DesignSystemCatalog): CatalogIndex {
   const cached = catalogIndexes.get(registry)
   if (cached) return cached
   const all = [
-    ...registry.colors,
-    ...registry.spacing,
-    ...registry.radii,
-    ...registry.textStyles,
-    ...registry.uiTextStyles,
-    ...registry.effects,
-    ...registry.icons,
-    ...registry.motion,
-    ...registry.breakpoints,
+    ...(registry.colors ?? []),
+    ...(registry.spacing ?? []),
+    ...(registry.radii ?? []),
+    ...(registry.textStyles ?? []),
+    ...(registry.uiTextStyles ?? []),
+    ...(registry.effects ?? []),
+    ...(registry.icons ?? []),
+    ...(registry.motion ?? []),
+    ...(registry.breakpoints ?? []),
   ]
   const byVar = new Map<string, DesignSystemToken[]>()
   for (const token of all) {
@@ -404,7 +434,7 @@ function catalogIndex(registry: DesignSystemCatalog): CatalogIndex {
     }
   }
   const aliasByVar: CatalogIndex["aliasByVar"] = new Map()
-  for (const alias of registry.aliases.cssVariables) {
+  for (const alias of registry.aliases?.cssVariables ?? []) {
     if (!aliasByVar.has(alias.name)) aliasByVar.set(alias.name, alias)
   }
   const index: CatalogIndex = {
@@ -412,6 +442,7 @@ function catalogIndex(registry: DesignSystemCatalog): CatalogIndex {
     byVar,
     aliasByVar,
     byProperty: new Map(),
+    computedByProperty: new Map(),
   }
   catalogIndexes.set(registry, index)
   return index
@@ -421,11 +452,23 @@ function propertyTokens(
   index: CatalogIndex,
   property: DesignTokenProperty,
   registry: DesignSystemCatalog
-): { tokens: Set<DesignSystemToken>; ids: Set<string> } {
+): {
+  tokens: Set<DesignSystemToken>
+  ids: Set<string>
+  aliasByUtility: Map<string, TailwindTokenAlias[]>
+} {
   let entry = index.byProperty.get(property)
   if (!entry) {
     const tokens = tokensForProperty(property, registry)
-    entry = { tokens: new Set(tokens), ids: new Set(tokens.map((token) => token.id)) }
+    const aliasByUtility = new Map<string, TailwindTokenAlias[]>()
+    for (const alias of registry.aliases?.tailwind ?? []) {
+      const utility = aliasUtility(property, alias)
+      if (!utility) continue
+      const list = aliasByUtility.get(utility)
+      if (list) list.push(alias)
+      else aliasByUtility.set(utility, [alias])
+    }
+    entry = { tokens: new Set(tokens), ids: new Set(tokens.map((token) => token.id)), aliasByUtility }
     index.byProperty.set(property, entry)
   }
   return entry
@@ -575,8 +618,9 @@ export function authoredTokenMatches(
       const alias = index.aliasByVar.get(variable)
       if (alias) add(alias.tokenIds, `.${utility}`, !alias.ambiguous)
     }
-    for (const alias of registry.aliases.tailwind) {
-      if (aliasUtility(property, alias) === utility) {
+    const matchedAliases = own.aliasByUtility.get(utility)
+    if (matchedAliases) {
+      for (const alias of matchedAliases) {
         add(alias.tokenIds, `.${utility}`, !alias.ambiguous)
       }
     }
@@ -763,14 +807,21 @@ function rawTokenValues(
  * `forgetNormalizedCssValues` exists: the inspector calls it on every refresh,
  * and a stylesheet rescan should too.
  */
-const normalizedCache = new Map<string, string>()
+const literalNormalizedCache = new Map<string, string>()
+const contextNormalizedCache = new Map<string, string>()
+const LITERAL_CACHE_CAP = 4096
 let normalizedContext = ""
+let normalizedEpoch = 0
 let probe: HTMLElement | null = null
+let colorCanvasCtx: CanvasRenderingContext2D | null | undefined = undefined
 const PLAIN_PX = /^(?:0|[1-9]\d{0,3})(?:\.\d?[1-9])?px$/
+const CONTEXT_COLOR_RE = /\b(?:var|currentcolor|inherit|initial|unset|revert|revert-layer|light-dark|color-mix|env)\b/i
+const WIDE_GAMUT_COLOR_RE = /^(?:oklch|oklab|lab|lch|color)\(/i
 
 export function forgetNormalizedCssValues(): void {
-  normalizedCache.clear()
+  contextNormalizedCache.clear()
   normalizedContext = ""
+  normalizedEpoch += 1
 }
 
 function cssContextKey(): string {
@@ -778,18 +829,46 @@ function cssContextKey(): string {
   return `${root?.getAttribute("data-de-theme") ?? ""}|${root?.className ?? ""}|${document.styleSheets?.length ?? 0}`
 }
 
-export function normalizedCssValue(property: DesignTokenProperty, raw: string): string {
-  const css = tokenCssProperty(property)
-  const category = PROPERTY_CATEGORY[property]
-  if ((category === "spacing" || category === "radii") && PLAIN_PX.test(raw)) return raw
-  const contextKey = cssContextKey()
-  if (contextKey !== normalizedContext) {
-    normalizedCache.clear()
-    normalizedContext = contextKey
+function canvasCtx(): CanvasRenderingContext2D | null {
+  if (colorCanvasCtx !== undefined) return colorCanvasCtx
+  try {
+    const canvas = document.createElement("canvas")
+    canvas.width = 1
+    canvas.height = 1
+    colorCanvasCtx = canvas.getContext("2d")
+  } catch {
+    colorCanvasCtx = null
   }
-  const key = `${css}|${raw}`
-  const cached = normalizedCache.get(key)
-  if (cached !== undefined) return cached
+  return colorCanvasCtx
+}
+
+/**
+ * Normalizes sRGB named and translucent colors via an offscreen 1x1 Canvas2D
+ * context (same Blink serializer as `getComputedStyle`, zero DOM recalcs).
+ */
+function normalizeCanvasColor(raw: string): string | null {
+  if (WIDE_GAMUT_COLOR_RE.test(raw)) return null
+  const ctx = canvasCtx()
+  if (!ctx) return null
+  ctx.fillStyle = "#010203"
+  ctx.fillStyle = raw
+  let result = String(ctx.fillStyle)
+  if (result === "#010203") {
+    ctx.fillStyle = "#040506"
+    ctx.fillStyle = raw
+    result = String(ctx.fillStyle)
+    if (result === "#040506") return null
+  }
+  if (result.length === 7 && result.charCodeAt(0) === 35 /* # */) {
+    const r = Number.parseInt(result.slice(1, 3), 16)
+    const g = Number.parseInt(result.slice(3, 5), 16)
+    const b = Number.parseInt(result.slice(5, 7), 16)
+    return `rgb(${r}, ${g}, ${b})`
+  }
+  return result
+}
+
+function probeCssValue(css: string, raw: string): string {
   if (!probe) {
     probe = document.createElement("span")
     probe.setAttribute("data-dezzi", "")
@@ -806,42 +885,239 @@ export function normalizedCssValue(property: DesignTokenProperty, raw: string): 
   probe.style.setProperty(css, raw)
   const resolved = getComputedStyle(probe).getPropertyValue(css).trim() || raw
   probe.style.removeProperty(css)
-  normalizedCache.set(key, resolved)
   return resolved
 }
+
+export function normalizedCssValue(property: DesignTokenProperty, raw: string): string {
+  const css = tokenCssProperty(property)
+  const category = PROPERTY_CATEGORY[property]
+  if ((category === "spacing" || category === "radii") && PLAIN_PX.test(raw)) return raw
+  // All standard CSS color properties normalize pure color literals identically;
+  // share one cache key across color/background-color/border-color/fill/stroke
+  // and keep pure literals warm across `forgetNormalizedCssValues()`.
+  if (category === "colors" && !css.startsWith("--")) {
+    const trimmed = raw.trim()
+    if (trimmed && !CONTEXT_COLOR_RE.test(trimmed)) {
+      const key = `color|${trimmed}`
+      const cached = literalNormalizedCache.get(key)
+      if (cached !== undefined) return cached
+      const resolved =
+        normalizeSrgbCss(trimmed) ??
+        normalizeCanvasColor(trimmed) ??
+        probeCssValue("color", trimmed)
+      if (literalNormalizedCache.size >= LITERAL_CACHE_CAP) literalNormalizedCache.clear()
+      literalNormalizedCache.set(key, resolved)
+      return resolved
+    }
+  }
+  const contextKey = cssContextKey()
+  if (contextKey !== normalizedContext) {
+    contextNormalizedCache.clear()
+    normalizedContext = contextKey
+    normalizedEpoch += 1
+  }
+  const key = `${css}|${raw}`
+  const cached = contextNormalizedCache.get(key)
+  if (cached !== undefined) return cached
+  const resolved = probeCssValue(css, raw)
+  contextNormalizedCache.set(key, resolved)
+  return resolved
+}
+
+/** Shared color normalizer so callers hit `computedTokenMatches`'s O(1) color index. */
+export const normalizeColorLiteral = (literal: string): string => normalizedCssValue("fill-color", literal)
+
+function addIndexBucket(map: Map<string, number[]>, key: string, entryIndex: number): void {
+  const list = map.get(key)
+  if (list) {
+    if (list[list.length - 1] !== entryIndex) list.push(entryIndex)
+  } else {
+    map.set(key, [entryIndex])
+  }
+}
+
+function computedPropertyIndex(
+  index: CatalogIndex,
+  property: DesignTokenProperty,
+  registry: DesignSystemCatalog
+): ComputedPropertyIndex {
+  let cached = index.computedByProperty.get(property)
+  if (cached) return cached
+  const trackingUnit = registry.trackingUnit ?? "em"
+  const tokens = tokensForProperty(property, registry)
+  const entries: ComputedTokenEntry[] = []
+  const byNormLiteral = new Map<string, number[]>()
+  const numericEntries: number[] = []
+  const varToEntries = new Map<string, number[]>()
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]
+    const vars = tokenVariables(token)
+    const literals = rawTokenValues(property, token, trackingUnit)
+    const normLiterals: string[] = []
+    const scalarLiterals: number[] = []
+    let hasNumeric = false
+    for (const literal of literals) {
+      if (!literal) continue
+      const norm = normalized(literal)
+      normLiterals.push(norm)
+      addIndexBucket(byNormLiteral, norm, i)
+      const num = scalar(literal)
+      if (num !== null) {
+        scalarLiterals.push(num)
+        hasNumeric = true
+      }
+    }
+    if (hasNumeric) numericEntries.push(i)
+    for (const variable of vars) addIndexBucket(varToEntries, variable, i)
+    entries.push({ token, vars, literals, normLiterals, scalarLiterals })
+  }
+  cached = {
+    entries,
+    byNormLiteral,
+    byNormColor: null,
+    byNormColorEpoch: -1,
+    numericEntries,
+    varToEntries,
+  }
+  index.computedByProperty.set(property, cached)
+  return cached
+}
+
+function colorReverseIndex(
+  propIndex: ComputedPropertyIndex,
+  property: DesignTokenProperty
+): Map<string, number[]> {
+  if (propIndex.byNormColor && propIndex.byNormColorEpoch === normalizedEpoch) {
+    return propIndex.byNormColor
+  }
+  const map = new Map<string, number[]>()
+  for (let i = 0; i < propIndex.entries.length; i += 1) {
+    for (const literal of propIndex.entries[i].literals) {
+      if (!literal) continue
+      const resolved = normalizedCssValue(property, literal)
+      if (resolved) addIndexBucket(map, normalized(resolved), i)
+    }
+  }
+  propIndex.byNormColor = map
+  propIndex.byNormColorEpoch = normalizedEpoch
+  return map
+}
+
+const DEFAULT_RESOLVE_VAR = (name: string) => `var(${name})`
+const DEFAULT_NORMALIZE_LITERAL = (literal: string) => literal
 
 /** Computed-value fallback. Every equal candidate is returned; no arbitrary winner. */
 export function computedTokenMatches(
   property: DesignTokenProperty,
   computedValue: string,
   registry: DesignSystemCatalog = activeDesignSystem(),
-  resolveCssVar: (name: string) => string = (name) => `var(${name})`,
-  normalizeLiteral: (literal: string) => string = (literal) => literal
+  resolveCssVar: (name: string) => string = DEFAULT_RESOLVE_VAR,
+  normalizeLiteral: (literal: string) => string = DEFAULT_NORMALIZE_LITERAL
 ): DesignSystemMatch[] {
   const evidence = property === "text-style" ? textEvidence(computedValue) : null
   const target = evidence ? evidence.signature : computedValue
+  const targetNorm = normalized(target)
   const targetNumber = scalar(target)
-  const trackingUnit = registry.trackingUnit ?? "em"
   const colors = PROPERTY_CATEGORY[property] === "colors"
-  return tokensForProperty(property, registry).flatMap((token) => {
-    if (evidence && contradictsEvidence(token, evidence.family, evidence.style)) return []
-    const literals = rawTokenValues(property, token, trackingUnit)
-    const candidates = [
-      ...tokenVariables(token).map((name) => resolveCssVar(name)),
-      ...literals,
-      ...(colors ? literals.map(normalizeLiteral) : []),
-    ].filter(Boolean)
-    const equal = candidates.some((candidate) => {
-      const candidateNumber = scalar(candidate)
-      if (targetNumber !== null && candidateNumber !== null) {
-        return Math.abs(targetNumber - candidateNumber) < 0.01
+  const propIndex = computedPropertyIndex(catalogIndex(registry), property, registry)
+  if (!propIndex.entries.length) return []
+
+  // Resolve each unique CSS variable at most once for this call.
+  const resolvedVars = new Map<string, string>()
+  const matchedIndices = new Set<number>()
+  for (const [variable, indices] of propIndex.varToEntries) {
+    const resolved = resolveCssVar(variable)
+    if (!resolved) continue
+    resolvedVars.set(variable, resolved)
+    const num = targetNumber !== null ? scalar(resolved) : null
+    const equal =
+      targetNumber !== null && num !== null
+        ? Math.abs(targetNumber - num) < 0.01
+        : normalized(resolved) === targetNorm
+    if (equal) {
+      for (const idx of indices) matchedIndices.add(idx)
+    }
+  }
+
+  // O(1) lookup for exact normalized raw literals.
+  const exactBucket = propIndex.byNormLiteral.get(targetNorm)
+  if (exactBucket) {
+    for (const idx of exactBucket) matchedIndices.add(idx)
+  }
+
+  // Numeric epsilon match for scalar targets (`< 0.01`).
+  if (targetNumber !== null) {
+    for (const idx of propIndex.numericEntries) {
+      if (matchedIndices.has(idx)) continue
+      const nums = propIndex.entries[idx].scalarLiterals
+      for (let j = 0; j < nums.length; j += 1) {
+        if (Math.abs(targetNumber - nums[j]) < 0.01) {
+          matchedIndices.add(idx)
+          break
+        }
       }
-      return normalized(candidate) === normalized(target)
+    }
+  }
+
+  // Color literal normalization: O(1) reverse index when using standard CSS
+  // normalization; zero-alloc loop for custom test normalizers.
+  if (colors && normalizeLiteral !== DEFAULT_NORMALIZE_LITERAL) {
+    if (normalizeLiteral === normalizeColorLiteral) {
+      const colorBucket = colorReverseIndex(propIndex, property).get(targetNorm)
+      if (colorBucket) {
+        for (const idx of colorBucket) matchedIndices.add(idx)
+      }
+    } else {
+      for (let i = 0; i < propIndex.entries.length; i += 1) {
+        if (matchedIndices.has(i)) continue
+        const literals = propIndex.entries[i].literals
+        for (let j = 0; j < literals.length; j += 1) {
+          const resolved = normalizeLiteral(literals[j])
+          if (!resolved) continue
+          const num = targetNumber !== null ? scalar(resolved) : null
+          const equal =
+            targetNumber !== null && num !== null
+              ? Math.abs(targetNumber - num) < 0.01
+              : normalized(resolved) === targetNorm
+          if (equal) {
+            matchedIndices.add(i)
+            break
+          }
+        }
+      }
+    }
+  }
+
+  if (matchedIndices.size === 0) return []
+
+  // Preserve exact catalog order and source string formatting for matched entries.
+  const ordered = matchedIndices.size === 1 ? [...matchedIndices] : [...matchedIndices].sort((a, b) => a - b)
+  const matches: DesignSystemMatch[] = []
+  for (const idx of ordered) {
+    const entry = propIndex.entries[idx]
+    if (evidence && contradictsEvidence(entry.token, evidence.family, evidence.style)) continue
+    const candidates: string[] = []
+    for (const variable of entry.vars) {
+      const resolved = resolvedVars.get(variable)
+      if (resolved) candidates.push(resolved)
+    }
+    for (const literal of entry.literals) {
+      if (literal) candidates.push(literal)
+    }
+    if (colors) {
+      for (const literal of entry.literals) {
+        const resolved = normalizeLiteral(literal)
+        if (resolved) candidates.push(resolved)
+      }
+    }
+    matches.push({
+      token: entry.token,
+      via: "computed",
+      source: unique(candidates).join(" · "),
+      ambiguous: false,
     })
-    return equal
-      ? [{ token, via: "computed" as const, source: unique(candidates).join(" · "), ambiguous: false }]
-      : []
-  })
+  }
+  return matches
 }
 
 function spring(token: DesignSystemToken): { visualDuration: number; bounce: number } | null {

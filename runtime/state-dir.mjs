@@ -140,6 +140,10 @@ export async function writeFileAtomicAsync(file, text, { mode } = {}) {
   }
 }
 
+const REAL_ROOT_TTL_MS = 30_000
+const REAL_ROOT_MAX = 512
+const realRootCache = new Map()
+
 /*
  * One project has many spellings: a symlinked folder, a trailing slash, a
  * relative path. The supervisor, the start screen and each editor's config all
@@ -153,9 +157,22 @@ export async function writeFileAtomicAsync(file, text, { mode } = {}) {
  */
 export function realRoot(projectRoot) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0) return ""
+  const now = Date.now()
+  const hit = realRootCache.get(projectRoot)
+  if (hit && now - hit.at < REAL_ROOT_TTL_MS) {
+    // Refresh LRU recency.
+    realRootCache.delete(projectRoot)
+    realRootCache.set(projectRoot, hit)
+    return hit.value
+  }
   try {
-    return fs.realpathSync(projectRoot)
+    const resolved = fs.realpathSync(projectRoot)
+    if (hit) realRootCache.delete(projectRoot)
+    else if (realRootCache.size >= REAL_ROOT_MAX) realRootCache.delete(realRootCache.keys().next().value)
+    realRootCache.set(projectRoot, { value: resolved, at: now })
+    return resolved
   } catch {
+    if (hit) realRootCache.delete(projectRoot)
     return path.resolve(projectRoot)
   }
 }

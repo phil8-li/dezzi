@@ -665,11 +665,34 @@ export function runCard(options: RunCardOptions): RunCard {
    * when it is longer than a whole line. Then the longest middle cut that
    * fits, found by halving: measured, not counted, so it holds in any face.
    */
-  function fitValue(value: HTMLElement): void {
+  function fitValue(value: HTMLElement, ch: number, clientWidth: number): void {
     const full = value.dataset.deFull ?? ""
-    if (value.scrollWidth <= value.clientWidth + 1) return
+    if (full.length <= 3) return
+    // Start from the monospace character-width estimate so exact fitting takes
+    // 1–2 layout checks instead of a 10-step binary search across the full string.
     let low = 3
     let high = full.length - 1
+    const guess = Math.max(low, Math.min(high, Math.floor(clientWidth / ch)))
+    setText(value, middleCut(full, guess))
+    if (value.scrollWidth <= value.clientWidth + 1) {
+      low = guess
+      // Monospace estimate is typically within 1–2 chars; probe a small window
+      // upward before falling back to full binary search.
+      const probe = Math.min(high, guess + 2)
+      if (probe > low) {
+        setText(value, middleCut(full, probe))
+        if (value.scrollWidth <= value.clientWidth + 1) low = probe
+        else high = probe - 1
+      }
+    } else {
+      high = guess - 1
+      const probe = Math.max(low, guess - 2)
+      if (probe < guess && probe >= low) {
+        setText(value, middleCut(full, probe))
+        if (value.scrollWidth <= value.clientWidth + 1) low = probe
+        else high = probe - 1
+      }
+    }
     while (low < high) {
       const mid = Math.ceil((low + high) / 2)
       setText(value, middleCut(full, mid))
@@ -687,6 +710,9 @@ export function runCard(options: RunCardOptions): RunCard {
       for (const value of row.querySelectorAll<HTMLElement>("[data-de-full]")) setText(value, value.dataset.deFull ?? "")
     }
     if (!width || proofList.ownerDocument.activeElement === proofList) return
+    // Batch all initial layout measurements before applying any mutations.
+    const hideFolders: HTMLElement[] = []
+    const overflowing: Array<{ value: HTMLElement; ch: number; clientWidth: number }> = []
     for (const row of rows) {
       const dir = row.querySelector<HTMLElement>(".de-run-proof-dir")
       const file = row.querySelector<HTMLElement>(".de-run-proof-file")
@@ -694,9 +720,18 @@ export function runCard(options: RunCardOptions): RunCard {
       // The mono's own character width, read off the file name beside it.
       const ch = file.getBoundingClientRect().width / file.textContent.length
       if (!ch) continue
-      for (const value of row.querySelectorAll<HTMLElement>("[data-de-full]")) fitValue(value)
-      if (dir && dir.scrollWidth > dir.clientWidth && dir.getBoundingClientRect().width < 5 * ch) row.dataset.deFolders = "none"
+      for (const value of row.querySelectorAll<HTMLElement>("[data-de-full]")) {
+        const clientWidth = value.clientWidth
+        if (value.scrollWidth > clientWidth + 1) {
+          overflowing.push({ value, ch, clientWidth })
+        }
+      }
+      if (dir && dir.scrollWidth > dir.clientWidth && dir.getBoundingClientRect().width < 5 * ch) {
+        hideFolders.push(row)
+      }
     }
+    for (const row of hideFolders) row.dataset.deFolders = "none"
+    for (const entry of overflowing) fitValue(entry.value, entry.ch, entry.clientWidth)
   }
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
@@ -1050,7 +1085,9 @@ export function runCard(options: RunCardOptions): RunCard {
             : null
           const target = focusedLabel
             ? [...(row?.querySelectorAll<HTMLElement>("button") ?? [])].find((btn) => btn.getAttribute("aria-label") === focusedLabel)
-            : null
+            : focusedEl?.classList.contains("de-ann-item")
+              ? row
+              : null
           if (target) focusControl(target)
           else restoreToggle()
         }

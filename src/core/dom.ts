@@ -195,6 +195,29 @@ export function isCanvasElement(node: EventTarget | null): node is Element {
   return node !== document.documentElement && node !== document.body
 }
 
+const HIT_SLOP = 1
+
+/**
+ * True when `(x, y)` lies inside `element`'s own viewport border box (with 1px
+ * sub-pixel rounding tolerance).
+ *
+ * `document.elementsFromPoint(x, y)` and pointer `event.target` report an
+ * element whenever the pointer lands on its `::before`/`::after` pseudo-element,
+ * so stretched-link cards (`.card-title-btn::after { position: absolute; inset: 0 }`)
+ * put the title button ahead of the illustration, description, and card body even
+ * when the pointer is hundreds of pixels outside the title button's own box.
+ */
+export function boxContainsPoint(element: Element, x: number, y: number): boolean {
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  return (
+    x >= rect.left - HIT_SLOP &&
+    x <= rect.right + HIT_SLOP &&
+    y >= rect.top - HIT_SLOP &&
+    y <= rect.bottom + HIT_SLOP
+  )
+}
+
 export function clear(node: Element): void {
   while (node.firstChild) node.removeChild(node.firstChild)
 }

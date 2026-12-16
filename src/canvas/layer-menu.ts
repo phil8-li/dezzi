@@ -37,7 +37,7 @@ import { composeNote, passList, runPass } from "../annotations/passes"
 import { arrangeRef, canArrange, siblingLines, type ArrangeMove } from "../core/arrange"
 import { copyText, COPY_REFUSED } from "../core/clipboard"
 import { hasCommand, runCommand } from "../core/commands"
-import { el, isCanvasElement, isChrome } from "../core/dom"
+import { boxContainsPoint, el, isCanvasElement, isChrome } from "../core/dom"
 import { CODE_VIEWS, codeText, elementCode } from "../core/element-code"
 import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
@@ -459,7 +459,10 @@ export function installLayerMenu(context: EditorContext): void {
     event.stopPropagation()
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
-    const hit = isCanvasElement(event.target) ? event.target : stack[stack.length - 1]
+    const hit =
+      isCanvasElement(event.target) && boxContainsPoint(event.target, event.clientX, event.clientY)
+        ? event.target
+        : stack[stack.length - 1]
     const overSelection =
       onHandle ||
       context.getState().selection.some((entry) => entry.element === hit || entry.element.contains(hit))

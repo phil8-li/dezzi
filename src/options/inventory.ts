@@ -17,8 +17,9 @@
  * elements only by an explicit config binding.
  */
 
-import { after, round, unref } from "../core/dom"
+import { after, isChrome, round, unref } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
+import { onRouteChange } from "../core/store"
 import { discoveredStore, type DiscoveredAction, type DiscoveredActionKind } from "./discover"
 
 export type OptionAction = DiscoveredAction
@@ -686,10 +687,26 @@ export function controlValueAtPath(path: string): unknown {
 
 /** How often to look for stores that appeared, went, or changed. */
 const STORE_POLL_MS = 1000
-/** How often to check whether the page changed. A string compare, so cheap. */
-const ROUTE_POLL_MS = 250
+/** Debounce for host DOM mutations / interactions before rescanning discovered options. */
+const MUTATION_DEBOUNCE_MS = 120
 /** After a page change, look again at these delays: the new page mounts late. */
 const AFTER_ROUTE_MS = [150, 500, 1200]
+
+function isChromeMutation(record: MutationRecord): boolean {
+  const target = record.target
+  const host = target instanceof Element ? target : target.parentElement
+  if (host?.closest("[data-dezzi]")) return true
+  if (record.type === "childList") {
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element) || !node.closest("[data-dezzi]")) return false
+    }
+    for (const node of record.removedNodes) {
+      if (!(node instanceof Element) || !node.closest("[data-dezzi]")) return false
+    }
+    return true
+  }
+  return false
+}
 
 /**
  * Notifies on any store write, when the stores themselves change, when the
@@ -714,9 +731,12 @@ const AFTER_ROUTE_MS = [150, 500, 1200]
 export function subscribeToLeva(listener: () => void, isActive: () => boolean = () => true): () => void {
   let attached: LevaStoreLike[] = []
   let subscribed = new WeakSet<LevaStoreLike>()
+  let hasUnwatchedStore = false
   let detachers: Array<() => void> = []
   let signature = ""
   let storeSignature = ""
+  let domDirty = true
+  let mutationTimer: ReturnType<typeof setTimeout> | 0 = 0
   const where = () => (typeof window === "undefined" ? "" : window.location.href)
   let href = where()
   const later = new Set<ReturnType<typeof setTimeout>>()
@@ -727,6 +747,7 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
 
   /** Fingerprint for attached stores that offer no `useStore.subscribe`, so polling still sees in-place mutations. */
   const polledSignature = (): string => {
+    if (!hasUnwatchedStore) return ""
     const parts: string[] = []
     for (const store of attached) {
       if (subscribed.has(store)) continue
@@ -753,19 +774,27 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
     detachers = []
     subscribed = new WeakSet<LevaStoreLike>()
     attached = stores
+    let unwatched = false
     for (const store of stores) {
       const subscribe = store.useStore?.subscribe
-      if (!store.useStore || typeof subscribe !== "function") continue
+      if (!store.useStore || typeof subscribe !== "function") {
+        unwatched = true
+        continue
+      }
       try {
         const off = store.useStore.subscribe(listener)
         if (typeof off === "function") {
           detachers.push(off)
           subscribed.add(store)
+        } else {
+          unwatched = true
         }
       } catch {
+        unwatched = true
         // A store that refuses a listener is still readable; polling covers it.
       }
     }
+    hasUnwatchedStore = unwatched
     storeSignature = polledSignature()
     return true
   }
@@ -775,19 +804,34 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
   /** One look at everything. `force` repaints even when nothing seems to have changed. */
   const look = (force = false) => {
     let changed = attach() || force
+    if (changed) domDirty = true
     if (isActive() && visible()) {
-      const next = discoveredStore.signature()
-      if (next !== signature) {
-        signature = next
-        changed = true
+      if (domDirty || !domObserver) {
+        domDirty = false
+        const next = discoveredStore.signature()
+        if (next !== signature) {
+          signature = next
+          changed = true
+        }
       }
-      const nextPolled = polledSignature()
-      if (nextPolled !== storeSignature) {
-        storeSignature = nextPolled
-        changed = true
+      if (hasUnwatchedStore) {
+        const nextPolled = polledSignature()
+        if (nextPolled !== storeSignature) {
+          storeSignature = nextPolled
+          changed = true
+        }
       }
     }
     if (changed) listener()
+  }
+
+  const markDirty = (): void => {
+    domDirty = true
+    if (!isActive() || !visible() || mutationTimer) return
+    mutationTimer = after(MUTATION_DEBOUNCE_MS, () => {
+      mutationTimer = 0
+      look()
+    })
   }
 
   const followPage = () => {
@@ -795,35 +839,75 @@ export function subscribeToLeva(listener: () => void, isActive: () => boolean = 
     if (now === href) return
     href = now
     clearLater()
+    domDirty = true
     look(true)
     for (const delay of AFTER_ROUTE_MS) {
       const timer = after(delay, () => {
         later.delete(timer)
+        domDirty = true
         look()
       })
       later.add(timer)
     }
   }
   const onReturn = () => {
-    if (visible()) look(true)
+    if (visible()) {
+      domDirty = true
+      look(true)
+    }
+  }
+  const onHostInteraction = (event: Event) => {
+    if (isChrome(event.target)) return
+    markDirty()
   }
 
   attach()
-  const timers = [unref(setInterval(() => look(), STORE_POLL_MS)), unref(setInterval(followPage, ROUTE_POLL_MS))]
+  const storeTimer = unref(
+    setInterval(() => {
+      if (visible()) look()
+    }, STORE_POLL_MS)
+  )
+  const stopRoute = onRouteChange(followPage)
   const win = typeof window === "undefined" ? null : window
-  win?.addEventListener("popstate", followPage)
-  win?.addEventListener("hashchange", followPage)
   withDezziListeners(() => {
     win?.addEventListener("focus", onReturn)
+    win?.addEventListener("click", onHostInteraction, true)
+    win?.addEventListener("input", onHostInteraction, true)
+    win?.addEventListener("change", onHostInteraction, true)
   })
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onReturn)
 
+  let domObserver: MutationObserver | null = null
+  const observeRoot = typeof document !== "undefined" ? (document.body ?? document.documentElement) : null
+  const Observer =
+    typeof MutationObserver === "function"
+      ? MutationObserver
+      : (win as unknown as { MutationObserver?: typeof MutationObserver } | null)?.MutationObserver
+  if (observeRoot && typeof Observer === "function") {
+    domObserver = new Observer((records) => {
+      for (const record of records) {
+        if (isChromeMutation(record)) continue
+        markDirty()
+        return
+      }
+    })
+    domObserver.observe(observeRoot, { childList: true, subtree: true, attributes: true })
+  }
+
   return () => {
-    for (const timer of timers) clearInterval(timer)
+    clearInterval(storeTimer)
+    if (mutationTimer) {
+      clearTimeout(mutationTimer)
+      mutationTimer = 0
+    }
     clearLater()
-    win?.removeEventListener("popstate", followPage)
-    win?.removeEventListener("hashchange", followPage)
+    stopRoute()
+    domObserver?.disconnect()
+    domObserver = null
     win?.removeEventListener("focus", onReturn)
+    win?.removeEventListener("click", onHostInteraction, true)
+    win?.removeEventListener("input", onHostInteraction, true)
+    win?.removeEventListener("change", onHostInteraction, true)
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onReturn)
     for (const off of detachers) off()
   }

@@ -16,14 +16,16 @@
  * it does take it, it takes all of it.
  */
 
-import { after, CHROME_ATTR, clamp, el, isCanvasElement, isChrome, listen, releaseChromeFocus, unref } from "../core/dom"
+import { after, boxContainsPoint, CHROME_ATTR, clamp, el, isCanvasElement, isChrome, listen, releaseChromeFocus, unref } from "../core/dom"
 import { installChromeFocusShield, isHostAction, setChromeDragShield, setNotesCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { tokens } from "../core/tokens"
 import { mountChrome } from "../core/top-layer"
-import { arriveFrom, playExit, prefersReducedMotion } from "../core/motion"
-import { editorMarksShown, editorOwnsInput, editorStandDownChanged } from "../core/store"
+import { arriveFrom, playExit, prefersReducedMotion, smoothScroll } from "../core/motion"
+import { editorMarksShown, editorOwnsInput, editorStandDownChanged, onRouteChange } from "../core/store"
 import type { EditorContext } from "../core/context"
-import { MARKER } from "../core/css/annotations"
+import { ensureSheet } from "../core/css-slots"
+import { annotationsCss, MARKER } from "../core/css/annotations"
+import { preloadChunk } from "../core/lazy-chunks"
 import {
   annotationSettings,
   annotations,
@@ -44,7 +46,7 @@ import {
   type ComposerBox,
   type ComposerEdges,
 } from "./composer-avatar"
-import { editElement, editShownOn, findNoteElement, onEditsChange } from "./journal"
+import { editElement, editShownOn, edits, findEditElement, findNoteElement, onEditsChange } from "./journal"
 import { editNoteText } from "./edit-words"
 import { NOT_FOUND_SENTENCE, noteMissing, onChangeStates, rowView, setNoteMissing, type RowState } from "./change-state"
 import { canSend, composerSendHint, onSendChange, requestSend, sendMode, sendSavedNote, sendTarget, targetName } from "./handover"
@@ -120,8 +122,11 @@ const BLEED = 32
  *     and the panel lights the matching row.
  *
  *   `dezzi:annotation-edit`   panel -> canvas  `{ id: string }`
- *     Re-open that note's composer over the page, prefilled, saving back to
- *     the SAME note rather than writing a second one.
+ *     Scroll that note into view and re-open its composer over the page,
+ *     prefilled, saving back to the SAME note rather than writing a second one.
+ *
+ *   `dezzi:annotation-focus`  panel -> canvas  `{ id: string }`
+ *     Scroll that edit's element into view and select it on the page.
  *
  * `null` is a value in the hover pair rather than a second event, because the
  * two halves have to be handled by one code path: a listener that only ever
@@ -130,6 +135,7 @@ const BLEED = 32
 const HOVER_EVENT = "dezzi:annotation-hover"
 const MARKER_HOVER_EVENT = "dezzi:marker-hover"
 const EDIT_EVENT = "dezzi:annotation-edit"
+const FOCUS_EVENT = "dezzi:annotation-focus"
 /**
  * Another surface asks for a new note on an element: `{ element: Element }`.
  * The canvas menu's and the layer header's **Add a note…** send it. The
@@ -523,6 +529,8 @@ export function notesBusy(): boolean {
 }
 
 export function installAnnotations(context: EditorContext): () => void {
+  ensureSheet("annotations", annotationsCss)
+  preloadChunk("avatar")
   installChromeFocusShield()
   setNotesCanvasBlockGate(
     () => annotationSettings().scope === "app" && annotationSettings().blockPageInteractions
@@ -571,6 +579,7 @@ export function installAnnotations(context: EditorContext): () => void {
    * something it will not select.
    */
   let hovered: Element | null = null
+  let lastPointer: { x: number; y: number } | null = null
 
   /**
    * Whether the mode's transient surfaces are currently on screen.
@@ -684,19 +693,70 @@ export function installAnnotations(context: EditorContext): () => void {
   }
 
   /**
+   * Normalize a hit element to its selectable target under the active scope.
+   *
+   * Geometry primitives inside an `<svg>` (`<path>`, `<circle>`, `<rect>`,
+   * `<g>`) inherit `pointer-events: all` from `html.dezzi-inspecting svg` and
+   * must resolve up to their innermost `<svg>` layer, matching `toSelectable()`
+   * in `core/resolve.ts`. HTML descendants inside `<foreignObject>` are
+   * `HTMLElement`s and stay directly selectable.
+   */
+  const toTarget = (node: Element): Element | null => {
+    if (!targetable(node)) return null
+    if (node instanceof SVGElement && !(node instanceof SVGSVGElement)) {
+      for (let cur: Element | null = node.parentElement; cur; cur = cur.parentElement) {
+        if (cur instanceof SVGSVGElement) return targetable(cur) ? cur : null
+        if (cur instanceof HTMLElement) break
+      }
+    }
+    return node
+  }
+
+  /**
+   * Targetable elements under `(x, y)` in paint order, preferring elements whose
+   * own layout box contains the pointer over stretched `::before`/`::after`
+   * overlays whose box lies elsewhere, and normalizing SVG primitives to `<svg>`.
+   */
+  const targetsAt = (x: number, y: number): Element[] => {
+    const direct: Element[] = []
+    const fallback: Element[] = []
+    const seenDirect = new Set<Element>()
+    const seenFallback = new Set<Element>()
+    for (const node of document.elementsFromPoint(x, y)) {
+      const target = toTarget(node)
+      if (!target) continue
+      if (boxContainsPoint(node, x, y)) {
+        if (!seenDirect.has(target)) {
+          seenDirect.add(target)
+          direct.push(target)
+        }
+      } else if (!seenFallback.has(target)) {
+        seenFallback.add(target)
+        fallback.push(target)
+      }
+    }
+    return direct.length ? direct : fallback
+  }
+
+  /**
    * The topmost targetable element under a point.
    *
    * `elementsFromPoint` rather than `elementFromPoint` because our own pins,
    * the composer and the ink all sit over the page: the first hit is
    * regularly one of ours, and `targetable` walks past it to whatever is really
    * being pointed at — the app in app scope, the editor's chrome in editor
-   * scope.
+   * scope. Elements hit only through an expanded pseudo-element (`::after { inset: 0 }`)
+   * are deferred behind elements whose own layout box actually contains `(x, y)`.
    */
   const elementAt = (x: number, y: number): Element | null => {
+    let fallback: Element | null = null
     for (const node of document.elementsFromPoint(x, y)) {
-      if (targetable(node)) return node
+      const target = toTarget(node)
+      if (!target) continue
+      if (boxContainsPoint(node, x, y)) return target
+      if (!fallback) fallback = target
     }
-    return null
+    return fallback
   }
 
   const boxOf = (rect: DOMRect): Box => ({
@@ -870,7 +930,8 @@ export function installAnnotations(context: EditorContext): () => void {
     const left = clamp(anchor.left, min, max)
     const below = anchor.top + anchor.height + GAP
     const fits = below + box.height + EDGE <= window.innerHeight
-    const top = fits ? below : Math.max(EDGE, anchor.top - GAP - box.height)
+    const maxTop = Math.max(EDGE, window.innerHeight - EDGE - box.height)
+    const top = clamp(fits ? below : anchor.top - GAP - box.height, EDGE, maxTop)
     /*
      * Measured now, written when the caller says. `openComposer` focuses the
      * field between the two: focus reads layout to scroll the caret into view,
@@ -1375,24 +1436,175 @@ export function installAnnotations(context: EditorContext): () => void {
   }
 
   /**
+   * The box a note's composer anchors to: its live element (or drawing ink), or
+   * its stored page rect clamped inside the canvas when no live node exists.
+   */
+  const anchorForNote = (note: AnnotationRecord): Box => {
+    const live = note.element?.isConnected ? note.element : null
+    if (live) {
+      const rect = live.getBoundingClientRect()
+      return drawingBox(note, rect) ?? boxOf(rect)
+    }
+    return intoView({
+      left: note.rect.x - window.scrollX,
+      top: note.rect.y - window.scrollY,
+      width: note.rect.width,
+      height: note.rect.height,
+    })
+  }
+
+  /**
+   * Bring a live element into the unobstructed canvas. A container taller than
+   * most of the viewport aligns to its top edge so its top-left pin lands in
+   * view rather than scrolling above the screen.
+   */
+  const scrollElementIntoView = (element: Element): void => {
+    const rect = element.getBoundingClientRect()
+    const block: ScrollLogicalPosition = rect.height > window.innerHeight * 0.75 ? "start" : "center"
+    element.scrollIntoView?.({ block, inline: "nearest", behavior: smoothScroll() })
+  }
+
+  /** Center a page-coordinate box inside the canvas when no live element can scroll itself. */
+  const scrollWindowToPageRect = (rect: AnnotationRect): void => {
+    const edges = bounds()
+    const canvasW = Math.max(1, edges.right - edges.left)
+    const canvasH = Math.max(1, window.innerHeight - edges.top)
+    const top = Math.max(0, rect.y + rect.height / 2 - edges.top - canvasH / 2)
+    const inX = rect.x - window.scrollX >= edges.left && rect.x + rect.width - window.scrollX <= edges.right
+    const left = inX ? window.scrollX : Math.max(0, rect.x + rect.width / 2 - edges.left - canvasW / 2)
+    window.scrollTo?.({ top, left, behavior: smoothScroll() })
+  }
+
+  /**
+   * Scroll a drawing's ink into view. A drawing anchored to `<body>` or a tall
+   * section cannot rely on `anchor.scrollIntoView`, which centers the section
+   * rather than the strokes inside it.
+   */
+  const scrollToDrawing = (live: Element, ink: Box): void => {
+    const liveRect = live.getBoundingClientRect()
+    if (live !== document.body && live !== document.documentElement && liveRect.height <= window.innerHeight * 0.8) {
+      scrollElementIntoView(live)
+      return
+    }
+    const behavior = smoothScroll()
+    for (let anc = live.parentElement; anc && anc !== document.body && anc !== document.documentElement; anc = anc.parentElement) {
+      const cs = getComputedStyle(anc)
+      const canY = /(auto|scroll|overlay)/.test(cs.overflowY) && anc.scrollHeight > anc.clientHeight + 1
+      const canX = /(auto|scroll|overlay)/.test(cs.overflowX) && anc.scrollWidth > anc.clientWidth + 1
+      if (!canY && !canX) continue
+      const ar = anc.getBoundingClientRect()
+      const nextTop = canY ? Math.max(0, anc.scrollTop + (ink.top + ink.height / 2) - (ar.top + ar.height / 2)) : anc.scrollTop
+      const inX = ink.left >= ar.left && ink.left + ink.width <= ar.right
+      const nextLeft = canX && !inX ? Math.max(0, anc.scrollLeft + (ink.left + ink.width / 2) - (ar.left + ar.width / 2)) : anc.scrollLeft
+      anc.scrollTo?.({ top: nextTop, left: nextLeft, behavior })
+    }
+    scrollWindowToPageRect({
+      x: ink.left + window.scrollX,
+      y: ink.top + window.scrollY,
+      width: ink.width,
+      height: ink.height,
+    })
+  }
+
+  const scrollToNote = (note: AnnotationRecord): void => {
+    const live = note.element?.isConnected ? note.element : null
+    if (live) {
+      const ink = drawingBox(note, live.getBoundingClientRect())
+      if (ink) scrollToDrawing(live, ink)
+      else scrollElementIntoView(live)
+      return
+    }
+    scrollWindowToPageRect(note.rect)
+  }
+
+  /**
+   * Keep a just-reopened composer locked to its note while a smooth scroll
+   * carries the target into view. Stops once scrolling settles, after a hard
+   * ceiling, on manual wheel/touch input, or when the composer closes.
+   */
+  const followAutoScroll = (sync: () => void): (() => void) => {
+    let done = false
+    let frame = 0
+    let idleTimer: ReturnType<typeof setTimeout> | null = null
+    let maxTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelFrame = (): void => {
+      if (!frame) return
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+    const clearTimers = (): void => {
+      if (idleTimer !== null) clearTimeout(idleTimer)
+      if (maxTimer !== null) clearTimeout(maxTimer)
+      idleTimer = null
+      maxTimer = null
+    }
+    const stop = (): void => {
+      if (done) return
+      done = true
+      cancelFrame()
+      clearTimers()
+      window.removeEventListener("scroll", onScroll, true)
+      window.removeEventListener("scrollend", onScrollEnd, true)
+      window.removeEventListener("wheel", stop, true)
+      window.removeEventListener("touchstart", stop, true)
+    }
+    const run = (): void => {
+      if (done) return
+      frame = 0
+      sync()
+    }
+    const scheduleSync = (): void => {
+      if (done || frame) return
+      frame = requestAnimationFrame(run)
+    }
+    const armIdle = (ms: number): void => {
+      if (idleTimer !== null) clearTimeout(idleTimer)
+      idleTimer = after(ms, () => {
+        if (done) return
+        sync()
+        stop()
+      })
+    }
+    const onScroll = (): void => {
+      if (done) return
+      scheduleSync()
+      armIdle(180)
+    }
+    const onScrollEnd = (): void => {
+      if (done) return
+      cancelFrame()
+      sync()
+      // Nested scroll containers can fire `scrollend` before the outer scroller
+      // finishes; keep a brief quiet window so any continuing scroll stays synced.
+      armIdle(120)
+    }
+    withDezziListeners(() => {
+      window.addEventListener("scroll", onScroll, { capture: true, passive: true })
+      window.addEventListener("scrollend", onScrollEnd, { capture: true, passive: true })
+      window.addEventListener("wheel", stop, { capture: true, passive: true })
+      window.addEventListener("touchstart", stop, { capture: true, passive: true })
+    })
+    scheduleSync()
+    armIdle(220)
+    maxTimer = after(1200, () => {
+      if (done) return
+      sync()
+      stop()
+    })
+    return stop
+  }
+
+  /**
    * Re-opening a note edits it rather than starting another one.
    *
    * The live element wins when there still is one; a reload dropped every
    * node, so the stored page rect is all a rehydrated note has left, and it is
    * still enough to put the composer beside the place the note is about.
    */
-  const reopen = (note: AnnotationRecord): void => {
-    const live = note.element
-    // A drawing's composer goes under its ink, not under its anchor, which may
-    // be a whole section.
-    const anchor =
-      (live?.isConnected ? (drawingBox(note, live.getBoundingClientRect()) ?? boxOf(live.getBoundingClientRect())) : null) ??
-      intoView({
-        left: note.rect.x - window.scrollX,
-        top: note.rect.y - window.scrollY,
-        width: note.rect.width,
-        height: note.rect.height,
-      })
+  const reopen = (note: AnnotationRecord, scroll = false): void => {
+    if (!note.element?.isConnected) reattach(note)
+    if (scroll) scrollToNote(note)
+    const anchor = anchorForNote(note)
     // Closed first, so the composer it replaces cannot clear the mark set here.
     dismiss()
     const drawing = note.kind === "drawing"
@@ -1402,16 +1614,24 @@ export function installAnnotations(context: EditorContext): () => void {
       wake()
     }
     const pageKey = notesPageKey()
-    openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment, pageKey), {
-      pins: () => (drawing ? inkDiscs(anchor) : pinDiscs(live, false)),
-      onClose: drawing
-        ? () => {
-            if (editing === note.id) editing = null
-            inkDirty = true
-            wake()
-          }
-        : undefined,
+    let stopFollow = (): void => {}
+    const move = openComposer(anchor, note.comment, (comment) => rewriteNote(note.id, comment, pageKey), {
+      pins: () => (drawing ? inkDiscs(anchorForNote(note)) : pinDiscs(note.element, false)),
+      onClose: () => {
+        stopFollow()
+        if (drawing && editing === note.id) {
+          editing = null
+          inkDirty = true
+          wake()
+        }
+      },
     })
+    if (scroll) {
+      stopFollow = followAutoScroll(() => {
+        paintNow()
+        move(anchorForNote(note))
+      })
+    }
   }
 
   // ---------- drawings ----------
@@ -1457,24 +1677,41 @@ export function installAnnotations(context: EditorContext): () => void {
     else setDrawing(false)
   }
 
+  const MAX_CACHE_PROBES = 12
+  const PROBE_MIN_GAP = 16
+
   const cacheProbes = (drawn: Sample[], cache: Map<string, Element[]>): void => {
+    let probesUsed = 0
     const add = (x: number, y: number): void => {
+      if (probesUsed >= MAX_CACHE_PROBES) return
       const key = `${Math.round(x)},${Math.round(y)}`
       if (cache.has(key)) return
-      const els = document.elementsFromPoint(x - window.scrollX, y - window.scrollY).filter(targetable)
+      probesUsed += 1
+      const els = targetsAt(x - window.scrollX, y - window.scrollY)
       if (els.length) cache.set(key, els)
     }
-    for (const [x, y] of drawn) {
-      add(x, y)
-      add(x, y - 4)
+    // Probe endpoints first (arrow tail/head), then spatially decimated stroke
+    // samples (>=16px apart), then bounding-box samples, capped at 12 probes
+    // so releasing a long stroke never triggers ~100 synchronous hit-tests.
+    if (drawn.length > 0) {
+      add(drawn[0][0], drawn[0][1])
+      if (drawn.length > 1) add(drawn[drawn.length - 1][0], drawn[drawn.length - 1][1])
+      let lastX = drawn[0][0]
+      let lastY = drawn[0][1]
+      const strokeLimit = Math.min(MAX_CACHE_PROBES, 6)
+      for (let i = 1; i < drawn.length - 1 && probesUsed < strokeLimit; i += 1) {
+        const [x, y] = drawn[i]
+        if (Math.hypot(x - lastX, y - lastY) < PROBE_MIN_GAP) continue
+        lastX = x
+        lastY = y
+        add(x, y)
+      }
     }
     const b = strokesBox([drawn])
     for (const f of [0.25, 0.5, 0.75]) {
       const px = b.x + b.width * f
-      for (const py of [b.y + b.height / 2, b.y + b.height]) {
-        add(px, py)
-        add(px, py - 4)
-      }
+      add(px, b.y + b.height / 2)
+      add(px, b.y + b.height)
     }
   }
 
@@ -1482,7 +1719,7 @@ export function installAnnotations(context: EditorContext): () => void {
     const vx = x - window.scrollX
     const vy = y - window.scrollY
     if (vx >= 0 && vy >= 0 && vx <= window.innerWidth && vy <= window.innerHeight) {
-      const live = document.elementsFromPoint(vx, vy).filter(targetable)
+      const live = targetsAt(vx, vy)
       if (live.length) return live
     }
     return (cache.get(`${Math.round(x)},${Math.round(y)}`) ?? []).filter((n) => n.isConnected && targetable(n))
@@ -1647,6 +1884,7 @@ export function installAnnotations(context: EditorContext): () => void {
        * be looked at or changed again.
        */
       if (marker.dataset.kind === "edit") {
+        dismiss()
         const element = editElement(id) ?? editShownOn(id)
         if (element?.isConnected) context.select(element)
         return
@@ -2076,6 +2314,13 @@ export function installAnnotations(context: EditorContext): () => void {
     return d
   }
 
+  let cachedScrollX = window.scrollX
+  let cachedScrollY = window.scrollY
+  const syncScrollCache = (): void => {
+    cachedScrollX = window.scrollX
+    cachedScrollY = window.scrollY
+  }
+
   const paintInk = (inks: Ink[], drafting: boolean): void => {
     const dirty = inkDirty
     inkDirty = false
@@ -2086,6 +2331,8 @@ export function installAnnotations(context: EditorContext): () => void {
     if (!ink) {
       ink = svg("svg", "de-ann-ink")
       ink.setAttribute("aria-hidden", "true")
+      ink.style.contain = "strict"
+      ink.style.willChange = "transform"
     }
     const sheet = ink
     if (layer.firstChild !== sheet) layer.prepend(sheet)
@@ -2141,7 +2388,7 @@ export function installAnnotations(context: EditorContext): () => void {
         if (path.getAttribute("d") !== d) path.setAttribute("d", d)
       })
     }
-    const at = `translate(${r1(-window.scrollX)} ${r1(-window.scrollY)})`
+    const at = `translate(${r1(-cachedScrollX)} ${r1(-cachedScrollY)})`
     if (draftAt !== at) {
       draftAt = at
       group.setAttribute("transform", at)
@@ -2153,6 +2400,9 @@ export function installAnnotations(context: EditorContext): () => void {
     const shown = notePinsVisible() && editorMarksShown()
 
     const { pins, inks } = shown ? layout() : { pins: [], inks: [] }
+    if (showing && hovered && !hovered.isConnected && lastPointer && !draft && gesture.kind === "idle") {
+      hovered = elementAt(lastPointer.x, lastPointer.y)
+    }
     const hoverRect = showing && hovered?.isConnected ? hovered.getBoundingClientRect() : null
     const drafting = showing && (draft !== null || activeStroke() !== null)
     const next: number[] = [pins.length]
@@ -2279,8 +2529,10 @@ export function installAnnotations(context: EditorContext): () => void {
 
   let scheduler: PaintScheduler = { kind: "stopped" }
   let stillFrames = 0
-  const STILL_FRAMES = 30
+  const STILL_FRAMES = 6
   const IDLE_POLL_MS = 250
+  const MAX_IDLE_POLL_MS = 2000
+  let idlePollMs = IDLE_POLL_MS
 
   const cancelScheduled = (): void => {
     if (scheduler.kind === "raf") {
@@ -2307,6 +2559,7 @@ export function installAnnotations(context: EditorContext): () => void {
   /** Every event that may move something wakes the loop at once and resets the count. */
   const wake = (): void => {
     stillFrames = 0
+    idlePollMs = IDLE_POLL_MS
     schedule()
   }
   const paintNow = (): void => {
@@ -2336,7 +2589,10 @@ export function installAnnotations(context: EditorContext): () => void {
   function poll(): void {
     if (scheduler.kind === "destroyed") return
     cancelScheduled()
-    const timer = after(IDLE_POLL_MS, () => {
+    if (document.visibilityState === "hidden") return
+    const delay = idlePollMs
+    idlePollMs = Math.min(MAX_IDLE_POLL_MS, idlePollMs * 2)
+    const timer = after(delay, () => {
       if (scheduler.kind === "idle-poll" && scheduler.timer === timer) scheduler = { kind: "stopped" }
       if (!checkConnected()) return
       if (paint()) wake()
@@ -2362,6 +2618,7 @@ export function installAnnotations(context: EditorContext): () => void {
     outline?.remove()
     outline = null
     hovered = null
+    lastPointer = null
     clearSwallowClick()
     setGesture({ kind: "idle" })
     dropStroke()
@@ -2402,8 +2659,8 @@ export function installAnnotations(context: EditorContext): () => void {
     if (gesture.kind !== "drawing") return
     const current = gesture.stroke
     const last = current[current.length - 1]
-    const x = event.clientX + window.scrollX
-    const y = event.clientY + window.scrollY
+    const x = event.clientX + cachedScrollX
+    const y = event.clientY + cachedScrollY
     if (last && Math.hypot(x - last[0], y - last[1]) < SAMPLE_GAP) return
     const point = [x, y, Math.max(0, Math.round(event.timeStamp - gesture.strokeAt))]
     if (event.pointerType === "pen") point.push(Math.round(event.pressure * 100) / 100)
@@ -2430,7 +2687,8 @@ export function installAnnotations(context: EditorContext): () => void {
         }
         if (composer && !draft) dismiss()
         window.getSelection()?.removeAllRanges()
-        const firstPoint: Sample = [gesture.originX + window.scrollX, gesture.originY + window.scrollY, 0]
+        syncScrollCache()
+        const firstPoint: Sample = [gesture.originX + cachedScrollX, gesture.originY + cachedScrollY, 0]
         if (event.pointerType === "pen") firstPoint.push(Math.round(event.pressure * 100) / 100)
         setGesture({
           kind: "drawing",
@@ -2451,6 +2709,7 @@ export function installAnnotations(context: EditorContext): () => void {
 
     if (selectingComposerText) return
     const next = !draft && targetable(event.target) ? elementAt(event.clientX, event.clientY) : null
+    lastPointer = next ? { x: event.clientX, y: event.clientY } : null
     if (next === hovered) return
     hovered = next
     wake()
@@ -2607,7 +2866,26 @@ export function installAnnotations(context: EditorContext): () => void {
     const id = (event as CustomEvent<{ id?: string | null }>).detail?.id
     if (typeof id !== "string") return
     const note = annotations().find((entry) => entry.id === id)
-    if (note) reopen(note)
+    if (note) reopen(note, true)
+  }
+
+  const onPanelFocus = (event: Event): void => {
+    const id = (event as CustomEvent<{ id?: string | null }>).detail?.id
+    if (typeof id !== "string") return
+    const edit = edits().find((entry) => entry.id === id)
+    if (!edit) return
+    dismiss()
+    const found = editElement(id) ?? editShownOn(id) ?? (edit.property === "remove" ? null : findEditElement(edit))
+    const element = found && (found instanceof HTMLElement || found.tagName.toLowerCase() === "svg") ? (found as HTMLElement | SVGSVGElement) : null
+    if (!element?.isConnected) {
+      context.toast("This element is not on this page.", "info")
+      return
+    }
+    const hidden = edit.property === "remove" && getComputedStyle(element).display === "none"
+    const scrollTarget = hidden ? (element.parentElement?.isConnected ? element.parentElement : null) : element
+    if (scrollTarget) scrollElementIntoView(scrollTarget)
+    if (!hidden) context.select(element)
+    wake()
   }
 
   const onCompose = (event: Event): void => {
@@ -2623,9 +2901,14 @@ export function installAnnotations(context: EditorContext): () => void {
 
   window.addEventListener(HOVER_EVENT, onPanelHover, { signal })
   window.addEventListener(EDIT_EVENT, onPanelEdit, { signal })
+  window.addEventListener(FOCUS_EVENT, onPanelFocus, { signal })
   window.addEventListener(COMPOSE_EVENT, onCompose, { signal })
 
-  window.addEventListener("scroll", wake, { capture: true, passive: true, signal })
+  const onScroll = (): void => {
+    syncScrollCache()
+    wake()
+  }
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true, signal })
   window.addEventListener("resize", wake, { signal })
   const wakeOnPageInput = (event: Event): void => {
     if (isChrome(event.target)) return
@@ -2649,18 +2932,44 @@ export function installAnnotations(context: EditorContext): () => void {
     armJudge()
     wake()
   }
+  const checkRoute = (): void => {
+    if (window.location.pathname !== pagePath) onRoute()
+  }
   window.addEventListener("popstate", onRoute, { signal })
   window.addEventListener("hashchange", onRoute, { signal })
-  const routeTimer = unref(
-    setInterval(() => {
-      if (window.location.pathname !== pagePath) onRoute()
-      else armJudge()
-    }, 250)
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "visible") {
+        checkRoute()
+        wake()
+      }
+    },
+    { signal }
   )
+  const stopHistoryWatch = onRouteChange(checkRoute)
+  let routeTimer: ReturnType<typeof setInterval> | null = null
+  const syncRouteTimer = (): void => {
+    if (annotations().length > 0) {
+      if (routeTimer) return
+      routeTimer = unref(
+        setInterval(() => {
+          if (document.visibilityState === "hidden") return
+          if (window.location.pathname !== pagePath) onRoute()
+          else armJudge()
+        }, 1000)
+      )
+    } else if (routeTimer) {
+      clearInterval(routeTimer)
+      routeTimer = null
+    }
+  }
+  syncRouteTimer()
 
   const onNotes = (): void => {
     outbox = null
     attempted.clear()
+    syncRouteTimer()
     armJudge()
     wake()
   }
@@ -2698,7 +3007,11 @@ export function installAnnotations(context: EditorContext): () => void {
     stopSettings()
     stopStates()
     stopLayer()
-    clearInterval(routeTimer)
+    stopHistoryWatch()
+    if (routeTimer) {
+      clearInterval(routeTimer)
+      routeTimer = null
+    }
     reportMarkerHover(null)
     layer.remove()
   }

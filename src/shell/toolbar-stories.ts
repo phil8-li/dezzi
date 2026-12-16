@@ -11,7 +11,7 @@
  * while shipping pure-flat celestial defaults out of the box.
  */
 
-import { avatarGlyph, type AvatarGlyph } from "../core/avatar"
+import { CURSOR_BLINK } from "../core/icons"
 import { after } from "../core/dom"
 import { prefersReducedMotion } from "../core/motion"
 import { tokens } from "../core/tokens"
@@ -91,29 +91,17 @@ function shownSvg(button: HTMLElement): SVGSVGElement | null {
   return swap.querySelector<SVGSVGElement>(done ? ".de-swap-done" : ".de-swap-rest")
 }
 
-/**
- * The inks the `Cursor` glyph is baked at (outline, filled), pinned by
- * `test/icon-cases.mjs` to `tools/icons/legacy-glyphs.json`. The blink frame
- * comes from the same `avatarGlyph` call so shut lids land on the drawn eyes.
- */
-const CURSOR_INKS = { outline: 18, filled: 20 }
-let cursorGlyphs: AvatarGlyph[] | null = null
-
 function avatarBlink(
   svg: SVGSVGElement,
   filled: boolean
 ): { base: { all: SVGPathElement[]; eyes: SVGPathElement[] }; shut: SVGPathElement[] } | null {
-  cursorGlyphs ??= [
-    avatarGlyph("point", 24, CURSOR_INKS.outline, true),
-    avatarGlyph("point", 24, CURSOR_INKS.filled),
-  ]
+  if (!CURSOR_BLINK) return null
   const paths = Array.from(svg.querySelectorAll<SVGPathElement>(":scope > path"))
   if (filled) {
     const d = paths.length === 1 ? paths[0].getAttribute("d") : null
-    const glyph = cursorGlyphs.find((g) => g.body + g.eyes.join("") === d)
-    if (!glyph) return null
+    if (d !== CURSOR_BLINK.filledOpen) return null
     const lid = createSvgNode("path", {
-      d: glyph.body + glyph.shut.join(""),
+      d: CURSOR_BLINK.filledShut,
       "fill-rule": "evenodd",
       fill: "currentColor",
       stroke: "none",
@@ -121,9 +109,10 @@ function avatarBlink(
     return { base: { all: paths, eyes: [] }, shut: [lid] }
   }
   const eyes = paths.slice(1)
-  const glyph = cursorGlyphs.find((g) => eyes.length === 2 && g.eyes.every((d, i) => eyes[i].getAttribute("d") === d))
-  if (!glyph) return null
-  const shut = glyph.shut.map((d) => createSvgNode("path", { d, fill: "currentColor", stroke: "none" }))
+  if (eyes.length !== 2 || !CURSOR_BLINK.outlineEyes.every((d, i) => eyes[i].getAttribute("d") === d)) {
+    return null
+  }
+  const shut = CURSOR_BLINK.outlineShut.map((d) => createSvgNode("path", { d, fill: "currentColor", stroke: "none" }))
   return { base: { all: paths, eyes }, shut }
 }
 

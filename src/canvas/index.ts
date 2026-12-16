@@ -16,7 +16,7 @@
  */
 
 import { registerCommand, type CommandId } from "../core/commands"
-import { isCanvasElement, isChrome, listen, releaseChromeFocus } from "../core/dom"
+import { boxContainsPoint, isCanvasElement, isChrome, listen, releaseChromeFocus } from "../core/dom"
 import { installChromeFocusShield, isHostAction, setSelectionCanvasBlockGate, withDezziListeners } from "../core/focus"
 import { canvasAction, isDeepSelect, NUDGE, ownsCanvasKeys, type CanvasAction } from "../core/keymap"
 import { getResolver, isLayerCandidate, toSelectable } from "../core/resolve"
@@ -24,14 +24,14 @@ import { activeScope, clearSelection, isLocked, selectionOwnsInput, setScope } f
 import { createWriter } from "../core/writer"
 import type { EditorContext } from "../core/context"
 import type { LayerElement, Selection } from "../core/types"
-import { cancelGestures } from "./gesture"
+import { cancelGestures, gestureLive } from "./gesture"
 import { installModifiers } from "./modifiers"
 import { dipHoverOutline, installSelectionFrame, releaseHoverDip } from "./selection"
 import { installTransform, moveWrites, onDragStart } from "./transform"
 import { installSnapping } from "./snapping"
 import { installSpacingHandles } from "./spacing-handles"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { installMarquee } from "./marquee"
-import { installLayerMenu } from "./layer-menu"
 import { installTextEditNotes } from "./text-edit"
 
 /**
@@ -61,7 +61,36 @@ export function installCanvas(context: EditorContext): () => void {
   installTransform(context, writer)
   installSnapping(context)
   cleanups.push(installSpacingHandles(context, writer))
-  installLayerMenu(context)
+  const syncLayerMenu = getChunkSync("layerMenu")
+  if (syncLayerMenu) {
+    syncLayerMenu.installLayerMenu(context)
+  } else {
+    let menuLoaded = false
+    const onLazyContextMenu = (event: MouseEvent): void => {
+      if (menuLoaded || !selectionOwnsInput()) return
+      if (context.getState().tool !== "move") return
+      const onHandle = event.target instanceof Element && event.target.closest("[data-handle]") !== null
+      if (isChrome(event.target) && !onHandle) return
+      event.preventDefault()
+      event.stopPropagation()
+      menuLoaded = true
+      window.removeEventListener("contextmenu", onLazyContextMenu, true)
+      const target = event.target
+      const { clientX, clientY, button, buttons } = event
+      void loadChunk("layerMenu").then((mod) => {
+        mod.installLayerMenu(context)
+        if (target instanceof EventTarget) {
+          target.dispatchEvent(
+            new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY, button, buttons })
+          )
+        }
+      })
+    }
+    withDezziListeners(() => {
+      window.addEventListener("contextmenu", onLazyContextMenu, true)
+    })
+    cleanups.push(() => window.removeEventListener("contextmenu", onLazyContextMenu, true))
+  }
   cleanups.push(installTextEditNotes(context, writer))
 
   type HoverProbe =
@@ -72,17 +101,25 @@ export function installCanvas(context: EditorContext): () => void {
 
   let probe: HoverProbe = { kind: "unknown" }
 
-  const hitFor = (event: { target: EventTarget | null; clientX: number; clientY: number }) => {
-    if (isCanvasElement(event.target)) return event.target
-    return resolver.hitStack(event.clientX, event.clientY)[0] ?? null
-  }
-
   const topHit = (x: number, y: number): Element | null => {
+    let fallback: Element | null = null
     for (const raw of document.elementsFromPoint(x, y)) {
       if (isChrome(raw)) return null
-      if (isLayerCandidate(raw)) return raw
+      if (!isLayerCandidate(raw)) continue
+      if (boxContainsPoint(raw, x, y)) return raw
+      if (!fallback) fallback = raw
     }
-    return null
+    return fallback
+  }
+
+  const hitFor = (event: { target: EventTarget | null; clientX: number; clientY: number }) => {
+    if (isCanvasElement(event.target) && boxContainsPoint(event.target, event.clientX, event.clientY)) {
+      return event.target
+    }
+    const hit = topHit(event.clientX, event.clientY)
+    if (hit) return hit
+    if (isCanvasElement(event.target)) return event.target
+    return resolver.hitStack(event.clientX, event.clientY)[0] ?? null
   }
 
   let memo: { hit: Element; deep: boolean; scope: Element | null; found: LayerElement | null } | null = null
@@ -136,12 +173,18 @@ export function installCanvas(context: EditorContext): () => void {
   }
 
   const onPointerMove = (event: PointerEvent) => {
+    if (gestureLive()) return
     if (!selectionOwnsInput()) {
       probe = { kind: "stale", x: event.clientX, y: event.clientY }
       return
     }
     if (isChrome(event.target)) {
+      const wasChrome = probe.kind === "chrome"
       probe = { kind: "chrome", x: event.clientX, y: event.clientY }
+      // Clear stale canvas hover when entering chrome so selection painter does
+      // not keep tracking a host element while hovering toolbar/panels. Keep
+      // subsequent moves inside chrome untouched so Layers row hover stays live.
+      if (!wasChrome) setHovered(null)
       return
     }
     const hit = hitFor(event)

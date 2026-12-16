@@ -1,18 +1,17 @@
 /**
- * Cases for serving the overlay: the same bytes as before, now revalidated and
- * compressed.
+ * Cases for serving the split overlay and chrome bundles:
  *
- * The overlay is ~3MB and asked for on every page load. These pin what makes a
- * reload cheap — an ETag the browser can send back for a bodiless 304, and a
- * compressed copy whose length is the length on the wire — and the two things
- * that must not be lost to the cache: the body is byte-for-byte the guarded
- * concatenation the launcher always served, and a rebuilt companion (or a
- * prelude whose ports changed) is a new body on the next request.
+ *   - `OVERLAY_PATH` (`/__react-rewrite/overlay.js`): tiny blocking script
+ *     carrying prelude + versioned URLs + patched vendor overlay + early-boot.
+ *   - `CHROME_PATH` (`/__dezzi/chrome.js`): deferred editor chrome bundle plus
+ *     configured companions inside `guardBoardFrames`.
+ *   - `TOASTER_PATH` (`/__dezzi/toaster.js`): lazy React/Sonner toaster half.
+ *   - `CHUNK_PREFIX` (`/__dezzi/chunks/<name>.js`): versioned lazy ESM chunks.
  *
  * Over real sockets with `http.get`, because `fetch` decodes transparently and
  * would hide the very bytes being measured.
  *
- * Usage: node dezzi/test/overlay-delivery-cases.mjs
+ * Usage: node test/overlay-delivery-cases.mjs
  */
 
 import assert from "node:assert/strict"
@@ -26,10 +25,13 @@ import zlib from "node:zlib"
 import { browserPrelude, resolveConfig } from "../config.mjs"
 import { guardBoardFrames } from "../runtime/board-frame.mjs"
 import {
+  CHROME_PATH,
+  CHUNK_PREFIX,
   createOverlayResponder,
   OVERLAY_PATH,
   readChromeBundle,
   readCompanionBundles,
+  readEarlyBootBundle,
   TOASTER_PATH,
 } from "../runtime/overlay-responder.mjs"
 
@@ -81,32 +83,62 @@ function get(headers = {}, method = "GET", url = OVERLAY_PATH) {
   })
 }
 
-// The toaster's React half is its own module, and the overlay names it by a
-// URL that carries a hash of the module file's stamp — what the launcher keys
-// it on, so naming it never means reading it.
 const TOASTER = new URL("../dist/toaster.js", import.meta.url)
+const CHUNKS_DIR = new URL("../dist/chunks/", import.meta.url)
 const toasterUrl = () => {
   const stat = fs.statSync(TOASTER)
   return `${TOASTER_PATH}?v=${createHash("sha1").update(`${stat.mtimeMs}:${stat.size}`).digest("base64url")}`
 }
+const expectedChunkMap = () => {
+  const map = { chrome: overlay.versionedChromePath() }
+  if (!fs.existsSync(CHUNKS_DIR)) return map
+  const files = fs
+    .readdirSync(CHUNKS_DIR)
+    .filter((name) => /^[a-z0-9_-]+\.js$/i.test(name))
+    .sort()
+  for (const name of files) {
+    const stat = fs.statSync(new URL(name, CHUNKS_DIR))
+    const key = name.replace(/\.js$/i, "").replace(/-([a-z0-9])/gi, (_, ch) => ch.toUpperCase())
+    map[key] = `${CHUNK_PREFIX}${name}?v=${createHash("sha1").update(`${stat.mtimeMs}:${stat.size}`).digest("base64url")}`
+  }
+  return map
+}
 
-const expected = () =>
-  guardBoardFrames(
+const expectedOverlay = () => {
+  const early = readEarlyBootBundle()
+  const tail = early ? `\n;\n${early}` : ""
+  return guardBoardFrames(
     `${browserPrelude(config, runtime)}\nwindow.__DEZZI_TOASTER__=${JSON.stringify(toasterUrl())};\n` +
-      `${patchedOverlay}\n;\n${readChromeBundle()}\n;\n${readCompanionBundles(config)}`
+      `window.__DEZZI_CHUNKS__=${JSON.stringify(expectedChunkMap())};\n` +
+      `${patchedOverlay}${tail}`
   )
+}
+
+const expectedChrome = () =>
+  guardBoardFrames(`${readChromeBundle()}\n;\n${readCompanionBundles(config)}`)
 
 console.log("\nOverlay delivery")
 
-await check("the body is exactly the guarded concatenation, with a validator", async () => {
+await check("the blocking overlay body is prelude + urls + vendor + early-boot, with a validator", async () => {
   const response = await get({ "accept-encoding": "identity" })
   assert.equal(response.status, 200)
-  assert.equal(response.body.toString("utf8"), expected())
+  assert.equal(response.body.toString("utf8"), expectedOverlay())
   assert.equal(response.headers["content-type"], "application/javascript")
   assert.equal(response.headers["cache-control"], "no-cache")
   assert.equal(response.headers.vary, "Accept-Encoding")
   assert.match(response.headers.etag, /^"[^"]+"$/)
   assert.equal(response.headers["content-encoding"], undefined)
+  assert.equal(Number(response.headers["content-length"]), response.body.length)
+})
+
+await check("the deferred chrome bundle carries dezzi.js + companions inside guardBoardFrames", async () => {
+  const response = await get({ "accept-encoding": "identity" }, "GET", CHROME_PATH)
+  assert.equal(response.status, 200)
+  assert.equal(response.body.toString("utf8"), expectedChrome())
+  assert.equal(response.headers["content-type"], "application/javascript")
+  assert.equal(response.headers["cache-control"], "no-cache")
+  assert.equal(response.headers.vary, "Accept-Encoding")
+  assert.match(response.headers.etag, /^"[^"]+"$/)
   assert.equal(Number(response.headers["content-length"]), response.body.length)
 })
 
@@ -122,7 +154,12 @@ await check("br is preferred, its length is the wire length, and it decodes to t
   const response = await get({ "accept-encoding": "gzip, deflate, br" })
   assert.equal(response.headers["content-encoding"], "br")
   assert.equal(Number(response.headers["content-length"]), response.body.length)
-  assert.equal(zlib.brotliDecompressSync(response.body).toString("utf8"), expected())
+  assert.equal(zlib.brotliDecompressSync(response.body).toString("utf8"), expectedOverlay())
+
+  const chromeRes = await get({ "accept-encoding": "gzip, deflate, br" }, "GET", CHROME_PATH)
+  assert.equal(chromeRes.headers["content-encoding"], "br")
+  assert.equal(Number(chromeRes.headers["content-length"]), chromeRes.body.length)
+  assert.equal(zlib.brotliDecompressSync(chromeRes.body).toString("utf8"), expectedChrome())
 })
 
 await check("gzip when br is not accepted, or refused with q=0", async () => {
@@ -130,7 +167,7 @@ await check("gzip when br is not accepted, or refused with q=0", async () => {
     const response = await get({ "accept-encoding": header })
     assert.equal(response.headers["content-encoding"], "gzip", header)
     assert.equal(Number(response.headers["content-length"]), response.body.length, header)
-    assert.equal(zlib.gunzipSync(response.body).toString("utf8"), expected(), header)
+    assert.equal(zlib.gunzipSync(response.body).toString("utf8"), expectedOverlay(), header)
   }
 })
 
@@ -138,40 +175,49 @@ await check("HEAD answers the headers and no body", async () => {
   const response = await get({ "accept-encoding": "identity" }, "HEAD")
   assert.equal(response.status, 200)
   assert.equal(response.body.length, 0)
-  assert.equal(Number(response.headers["content-length"]), Buffer.byteLength(expected()))
+  assert.equal(Number(response.headers["content-length"]), Buffer.byteLength(expectedOverlay()))
 })
 
-await check("a rebuilt companion is a new body and a new ETag on the next request", async () => {
-  const before = await get({ "accept-encoding": "identity" })
+await check("a rebuilt companion is a new chrome body and a new ETag on the next request", async () => {
+  const beforeChrome = await get({ "accept-encoding": "identity" }, "GET", CHROME_PATH)
+  const beforeVersion = overlay.versionedChromePath()
   fs.writeFileSync(script, "window.toolbar = 2 // rebuilt", "utf8")
-  const after = await get({ "if-none-match": before.headers.etag, "accept-encoding": "identity" })
-  assert.equal(after.status, 200)
-  assert.notEqual(after.headers.etag, before.headers.etag)
-  assert.match(after.body.toString("utf8"), /window\.toolbar = 2 \/\/ rebuilt/)
-  assert.equal(after.body.toString("utf8"), expected())
+  const afterChrome = await get({ "if-none-match": beforeChrome.headers.etag, "accept-encoding": "identity" }, "GET", CHROME_PATH)
+  assert.equal(afterChrome.status, 200)
+  assert.notEqual(afterChrome.headers.etag, beforeChrome.headers.etag)
+  assert.notEqual(overlay.versionedChromePath(), beforeVersion)
+  assert.match(afterChrome.body.toString("utf8"), /window\.toolbar = 2 \/\/ rebuilt/)
+  assert.equal(afterChrome.body.toString("utf8"), expectedChrome())
 })
 
-await check("a prelude whose ports changed is a new body", async () => {
+await check("a prelude whose ports changed is a new overlay body", async () => {
   const before = await get({ "accept-encoding": "identity" })
   runtime.wsPort = 4457
   const after = await get({ "accept-encoding": "identity" })
   assert.notEqual(after.headers.etag, before.headers.etag)
-  assert.equal(after.body.toString("utf8"), expected())
+  assert.equal(after.body.toString("utf8"), expectedOverlay())
 })
 
-await check("the versioned URL is immutable; a stale or bare one revalidates", async () => {
-  const path = overlay.versionedPath()
-  assert.match(path, /^\/__react-rewrite\/overlay\.js\?v=[\w-]+$/)
-  const pinned = await get({ "accept-encoding": "identity" }, "GET", path)
+await check("the versioned URLs are immutable; a stale or bare one revalidates", async () => {
+  const overlayUrl = overlay.versionedPath()
+  assert.match(overlayUrl, /^\/__react-rewrite\/overlay\.js\?v=[\w-]+$/)
+  const pinned = await get({ "accept-encoding": "identity" }, "GET", overlayUrl)
   assert.equal(pinned.status, 200)
   assert.equal(pinned.headers["cache-control"], "public, max-age=31536000, immutable")
-  assert.equal(pinned.body.toString("utf8"), expected())
-  // The version names what the body is built from: a rebuild moves it, and
-  // the old URL stops being promised forever.
-  const stale = await get({ "accept-encoding": "identity" }, "GET", `${path}x`)
+  assert.equal(pinned.body.toString("utf8"), expectedOverlay())
+  const stale = await get({ "accept-encoding": "identity" }, "GET", `${overlayUrl}x`)
   assert.equal(stale.headers["cache-control"], "no-cache")
   const bare = await get({ "accept-encoding": "identity" })
   assert.equal(bare.headers["cache-control"], "no-cache")
+
+  const chromeUrl = overlay.versionedChromePath()
+  assert.match(chromeUrl, /^\/__dezzi\/chrome\.js\?v=[\w-]+$/)
+  const pinnedChrome = await get({ "accept-encoding": "identity" }, "GET", chromeUrl)
+  assert.equal(pinnedChrome.status, 200)
+  assert.equal(pinnedChrome.headers["cache-control"], "public, max-age=31536000, immutable")
+  assert.equal(pinnedChrome.body.toString("utf8"), expectedChrome())
+  const staleChrome = await get({ "accept-encoding": "identity" }, "GET", `${chromeUrl}x`)
+  assert.equal(staleChrome.headers["cache-control"], "no-cache")
 })
 
 await check("the toaster module is served at the URL the overlay names, immutably", async () => {
@@ -183,6 +229,13 @@ await check("the toaster module is served at the URL the overlay names, immutabl
   assert.equal(zlib.brotliDecompressSync(named.body).toString("utf8"), fs.readFileSync(TOASTER, "utf8"))
   const again = await get({ "if-none-match": named.headers.etag }, "GET", TOASTER_PATH)
   assert.equal(again.status, 304)
+})
+
+await check("chunk routes reject traversal and missing chunks cleanly", async () => {
+  for (const bad of ["../dezzi.js", "..%2Fdezzi.js", "missing-chunk.js", "sub/a.js"]) {
+    const response = await get({}, "GET", `${CHUNK_PREFIX}${bad}`)
+    assert.equal(response.status, 404, bad)
+  }
 })
 
 await check("any other path is left to the vendor", async () => {

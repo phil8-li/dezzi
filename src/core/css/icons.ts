@@ -2,6 +2,11 @@
 
 import { tokens as t } from "../tokens"
 
+/**
+ * How small a glyph gets while it is the one leaving in `.de-swap`.
+ */
+const SWAP_SCALE = 0.8
+
 export const iconsCss = `/* ---------- glyph weight ---------- */
 /*
  * On means heavier. Off means the rung's own weight. One rule, not 54 call sites.
@@ -76,8 +81,33 @@ export const iconsCss = `/* ---------- glyph weight ---------- */
   stroke-width: calc(var(--de-icon-stroke, 0) + 0.5);
 }
 
+/* ---------- swap mark (toolbar toggles and copy confirmations) ---------- */
+.de-swap {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: ${t.icon.marker}px; height: ${t.icon.marker}px;
+}
+[data-dezzi] .de-swap > svg[data-de-glyph] {
+  position: absolute; inset: 0;
+  transform-origin: center;
+  transition: opacity ${t.duration.reveal} ${t.easeReveal}, transform ${t.duration.reveal} ${t.easeReveal},
+    stroke-width ${t.duration.hover} ${t.ease};
+}
+.de-swap > .de-swap-done {
+  opacity: 0; transform: scale(${SWAP_SCALE}); color: ${t.color.success};
+}
+.de-swap--done > .de-swap-rest { opacity: 0; transform: scale(${SWAP_SCALE}); }
+.de-swap--done > .de-swap-done { opacity: 1; transform: scale(1); }
+.de-swap--plain > .de-swap-done { color: inherit; }
+
 @media (prefers-reduced-motion: reduce) {
   [data-dezzi] svg[data-de-glyph] { transition: none; }
+  [data-dezzi] .de-swap > svg[data-de-glyph] {
+    transition: opacity ${t.duration.hover} linear !important;
+  }
+  .de-swap > .de-swap-done,
+  .de-swap--done > .de-swap-rest { transform: none; }
 }
 
 /*

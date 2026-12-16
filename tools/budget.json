@@ -2,9 +2,9 @@
   "about": "The countable limits of the bloat budget (AGENTS.md, The budget). test/budget-cases.mjs fails when a count differs from its max. To raise a max, change it here in the same change as the addition and write why; when a count drops, lower the max in the same change. Recorded on the wave-4B integration tree, Nov 28 2026.",
   "limits": {
     "dependencies": {
-      "max": 9,
+      "max": 7,
       "what": "direct runtime dependencies in package.json",
-      "why": "Limit 1: no new runtime dependency. Nine at HEAD and today."
+      "why": "Limit 1: no new runtime dependency. Nine at HEAD; lowered to 7 on Dec 16 2026 after replacing motion-panels (197 KB / 161 files) in src/shell/resize.ts with a plain-DOM 1D panel seam resizer, removing motion and motion-panels."
     },
     "mcpTools": {
       "max": 11,

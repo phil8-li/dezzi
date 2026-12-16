@@ -92,11 +92,10 @@
  */
 
 import { el } from "../core/dom"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { smoothScroll } from "../core/motion"
 import { installTabPill } from "../core/travelling-surface"
 import { registerCommand } from "../core/commands"
-import { controlsTab } from "./controls"
-import { installAppChooser } from "./app-chooser"
 import { installPageReporter } from "./page-reporter"
 import { installLayersPanel } from "./layers"
 import { leftPaneOnScreen, leftPanelShown } from "./pane"
@@ -181,39 +180,86 @@ export function installLeftPanel(context: EditorContext): void {
   // Files this app's page for the next switch back to it, and names the Mac
   // app's tab. Its own module, mounted here beside the chooser that also asks
   // it to file the page as a switch starts.
-  const chooser = installAppChooser(context, installPageReporter(context))
-  context.slots.left.append(chooser.node, strip, layersPane, controlsPane)
+  const pageReporter = installPageReporter(context)
+  const syncChooser = getChunkSync("appChooser")
+  let chooserMounted = Boolean(syncChooser)
+  let chooserLoading = false
+  const chooserNode: HTMLElement = syncChooser
+    ? syncChooser.installAppChooser(context, pageReporter).node
+    : el("div", { class: "de-app-chooser-slot" })
+  const ensureAppChooser = (): void => {
+    if (chooserMounted || chooserLoading) return
+    const sync = getChunkSync("appChooser")
+    if (sync) {
+      chooserMounted = true
+      chooserNode.replaceWith(sync.installAppChooser(context, pageReporter).node)
+      return
+    }
+    chooserLoading = true
+    void loadChunk("appChooser").then(
+      (mod) => {
+        chooserLoading = false
+        if (chooserMounted) return
+        chooserMounted = true
+        chooserNode.replaceWith(mod.installAppChooser(context, pageReporter).node)
+      },
+      () => {
+        chooserLoading = false
+      }
+    )
+  }
+  context.slots.left.append(chooserNode, strip, layersPane, controlsPane)
   // The foot: "Open in Mac app", on a Mac with the app and outside it. After
   // the panes rather than inside one, so it stays put under every tab and the
   // tree scrolls above it (`panels/mac-app.ts`).
   const banner = macAppBanner(context)
   if (banner) context.slots.left.append(banner)
 
-  /*
-   * The tree mounts into its pane by being handed a context that says the pane
-   * IS the left slot.
-   *
-   * `installLayersPanel` appends its header, its filter and its tree into
-   * `context.slots.left` and reads nothing else off the slots, so a shallow
-   * copy with one substitution is the whole adapter. It is a copy and not a
-   * mutation of the real context because every other lane holds the original
-   * and expects `slots.left` to be the panel body: pointing the shared object
-   * at a pane would silently reparent anything mounted after this.
-   */
   installLayersPanel({ ...context, slots: { ...context.slots, left: layersPane } })
 
-  /*
-   * The controls pane takes the REAL context and appends itself, which is the
-   * other of the two mounting styles in this file.
-   *
-   * `controlsTab` hands its DOM back rather than writing into a slot: it is a
-   * view, not a panel, and the only thing it needs from the context is the
-   * store and the toast. It gets the REAL context, not the
-   * adapted one the tree takes — it touches no slot, so the substitution would
-   * be one with no effect, which the chooser's comment above refuses to make.
-   */
-  const controls = controlsTab(context, () => leftPaneOnScreen(context.getState(), "controls"))
-  controlsPane.append(controls.node)
+  const controlsPlaceholder = el("div", { class: "de-controls" })
+  controlsPane.append(controlsPlaceholder)
+  let controls: LeftPanelTab | null = null
+  let controlsLoading = false
+  let pendingControlsUpdate: { selectionOnly?: boolean } | null = null
+  const mountControlsFrom = (mod: NonNullable<ReturnType<typeof getChunkSync<"options">>>): LeftPanelTab => {
+    if (!controls) {
+      controls = mod.controlsTab(context, () => leftPaneOnScreen(context.getState(), "controls"))
+      controlsPlaceholder.replaceWith(controls.node)
+    }
+    return controls
+  }
+  const ensureControls = (selectionOnly?: boolean, runUpdate = false): LeftPanelTab | null => {
+    if (controls) {
+      if (runUpdate) controls.update(selectionOnly)
+      return controls
+    }
+    const sync = getChunkSync("options")
+    if (sync) {
+      const built = mountControlsFrom(sync)
+      if (runUpdate) built.update(selectionOnly)
+      return built
+    }
+    if (runUpdate) pendingControlsUpdate = { selectionOnly }
+    if (!controlsLoading) {
+      controlsLoading = true
+      void loadChunk("options").then(
+        (mod) => {
+          controlsLoading = false
+          const built = mountControlsFrom(mod)
+          if (pendingControlsUpdate) {
+            const pending = pendingControlsUpdate
+            pendingControlsUpdate = null
+            built.update(pending.selectionOnly)
+          }
+        },
+        () => {
+          controlsLoading = false
+        }
+      )
+    }
+    return null
+  }
 
   const tabs: TabDefinition[] = [
     /*
@@ -246,7 +292,9 @@ export function installLeftPanel(context: EditorContext): void {
       id: "controls",
       label: "Design options",
       pane: controlsPane,
-      update: (selectionOnly) => controls.update(selectionOnly),
+      update: (selectionOnly) => {
+        ensureControls(selectionOnly, true)
+      },
     },
   ]
 
@@ -331,6 +379,9 @@ export function installLeftPanel(context: EditorContext): void {
     // holds. Nothing here is async — the scroll is synchronous and `nearest`
     // usually does nothing at all — so this is still one frame.
     pill.track(buttons.get(id))
+    // Ensure the controls DOM exists when switched to (even if the panel is
+    // currently closed in a test harness), while still deferring its update.
+    if (id === "controls") ensureControls()
     // Defer tab work while the left panel is closed or chrome is hidden.
     if (offScreen()) {
       owedOnShow = true
@@ -378,6 +429,7 @@ export function installLeftPanel(context: EditorContext): void {
    */
   context.subscribe((next, previous) => {
     if (next.selection !== previous.selection) invalidate(true)
+    if (!offScreen(next)) ensureAppChooser()
     if (owedOnShow && offScreen(previous) && !offScreen(next)) {
       owedOnShow = false
       invalidate()
@@ -426,5 +478,8 @@ export function installLeftPanel(context: EditorContext): void {
   // until it is shown — the inspector's rule. Building Design options while the
   // left panel is closed would read the host's control inventory needlessly.
   if (offScreen()) owedOnShow = true
-  else chosen().update()
+  else {
+    ensureAppChooser()
+    chosen().update()
+  }
 }

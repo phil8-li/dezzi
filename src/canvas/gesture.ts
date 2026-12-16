@@ -126,6 +126,7 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
     if (state.kind === "ended") return
     const prev = state
     state = { kind: "ended" }
+    const hadLive = live.size > 0
     live.delete(entry)
     for (const [t, fn, cap] of winListeners) window.removeEventListener(t, fn, cap)
     unsubscribe()
@@ -135,6 +136,9 @@ export function trackPointer(press: PointerEvent, capture: Element | null, handl
       } catch {
         // A removed element has already released capture.
       }
+    }
+    if (hadLive && live.size === 0 && typeof window.CustomEvent === "function") {
+      window.dispatchEvent(new window.CustomEvent("dezzi:gesture-end"))
     }
   }
 

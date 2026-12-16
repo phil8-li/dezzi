@@ -64,7 +64,7 @@ import { installModifiers } from "./modifiers"
 import type { HandleId } from "./selection"
 
 /** Every inline declaration a gesture's preview can write, `transition` aside. */
-const PREVIEWED = ["transform", "width", "height", "flex", "flex-shrink", "display"]
+const PREVIEWED = ["transform", "width", "height", "flex", "flex-shrink", "display", "will-change"]
 
 interface DragTarget {
   /** The writer takes a Selection, not an element: it needs the source ref too. */
@@ -488,7 +488,12 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     // Dragging one member of a multi-selection carries the unlocked set, and the
     // primary stays the element the geometry and the guides are measured from.
     const movable = selection.filter((entry) => !isLocked(entry.element))
-    return { mode: "move", targets: targetsFor(movable), startRect: movable[0].element.getBoundingClientRect() }
+    const targets = targetsFor(movable)
+    // Promote moving elements to their own compositor layer for the duration of
+    // the drag so host siblings are not re-rasterized every frame; `restore()`
+    // puts any prior inline `will-change` back on commit or cancel.
+    for (const target of targets) target.element.style.willChange = "transform"
+    return { mode: "move", targets, startRect: movable[0].element.getBoundingClientRect() }
   }
 
   const onPointerDown = (event: PointerEvent) => {
@@ -517,6 +522,23 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     const layer = current.selection.find((entry) => !isLocked(entry.element) && entry.element.contains(target))?.element
     if (!layer) return
     transition({ kind: "pressed", press: { mode: "move", at: layer }, track: trackPointer(event, layer, handlers) })
+  }
+
+  let previewFrame = 0
+  let pendingDelta: { dx: number; dy: number } | null = null
+
+  const clearPendingPreview = () => {
+    if (previewFrame) {
+      cancelAnimationFrame(previewFrame)
+      previewFrame = 0
+    }
+    pendingDelta = null
+  }
+
+  const flushPendingPreview = (gesture: MoveGesture | ResizeGesture) => {
+    const delta = pendingDelta
+    clearPendingPreview()
+    if (delta) preview(gesture, delta.dx, delta.dy)
   }
 
   const onMove = (event: PointerEvent) => {
@@ -571,7 +593,24 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     }
     if (state.kind !== "dragging") return
     event.preventDefault()
-    preview(state.gesture, event.clientX - track.startX, event.clientY - track.startY)
+    const dx = event.clientX - track.startX
+    const dy = event.clientY - track.startY
+    // Leading-edge rAF coalescing: the first move in a frame previews immediately
+    // (preserving synchronous single-move drag fidelity), and high-rate bursts
+    // within the same frame coalesce to one paint on the next animation frame.
+    if (!previewFrame) {
+      preview(state.gesture, dx, dy)
+      previewFrame = requestAnimationFrame(() => {
+        previewFrame = 0
+        if (state.kind === "dragging" && pendingDelta) {
+          const next = pendingDelta
+          pendingDelta = null
+          preview(state.gesture, next.dx, next.dy)
+        }
+      })
+    } else {
+      pendingDelta = { dx, dy }
+    }
   }
 
   const preview = (gesture: MoveGesture | ResizeGesture, dx: number, dy: number) => {
@@ -704,6 +743,7 @@ export function installTransform(context: EditorContext, writer: Writer): void {
   const cancel = () => {
     const ending = state
     if (ending.kind === "idle") return
+    clearPendingPreview()
     transition({ kind: "idle" })
     ending.track.end()
     if (ending.kind !== "dragging") return
@@ -718,7 +758,13 @@ export function installTransform(context: EditorContext, writer: Writer): void {
     const ending = state
     if (ending.kind === "idle") return
     transition({ kind: "idle" })
-    if (ending.kind !== "dragging") return
+    if (ending.kind !== "dragging") {
+      clearPendingPreview()
+      return
+    }
+    // Always flush the final coalesced pointer position before committing so
+    // release coordinates match the exact pointer location.
+    flushPendingPreview(ending.gesture)
     // Before the hooks and the refresh: both read state the write produces —
     // the guides come down around a settled element, and the panels repaint
     // from the history and ledger entries this leaves behind.

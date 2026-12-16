@@ -22,9 +22,10 @@ import os from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath } from "node:url"
+import zlib from "node:zlib"
 
-import { readAccent, readDeskTheme } from "../../runtime/appearance.mjs"
-import { listEditors } from "../../runtime/editor-registry.mjs"
+import { readAppearance } from "../../runtime/appearance.mjs"
+import { listEditors, registryDir } from "../../runtime/editor-registry.mjs"
 import { DEFAULT_DESK_PORT, ensureSystemPath, readDeskNames, updateDeskNames } from "../../runtime/mac-desk.mjs"
 import { PREFERRED_START_SCREEN_PORT } from "../../runtime/start-screen.mjs"
 import { appName } from "../../runtime/app-name.mjs"
@@ -151,7 +152,7 @@ export function parseHtmlIcon(html, baseUrl, deskOrigin = null) {
   return bestIcon ?? bestTouch
 }
 
-function createIconProbe({ deskOrigin = () => null } = {}) {
+function createIconProbe({ deskOrigin = () => null, onIcon = null } = {}) {
   // cacheKey -> { icon: string | null, retryAt: number | null }
   const cache = new Map()
   const inflight = new Set()
@@ -198,6 +199,9 @@ function createIconProbe({ deskOrigin = () => null } = {}) {
           const chunks = []
           let size = 0
           let settled = false
+          // Scan only the new chunk plus a 7-byte overlap so chunked HTML stays O(N) instead of O(N^2).
+          const headDecoder = stopAtHead ? new StringDecoder("utf8") : null
+          let headTail = ""
           const finish = () => {
             if (settled) return
             settled = true
@@ -207,7 +211,13 @@ function createIconProbe({ deskOrigin = () => null } = {}) {
           res.on("data", (chunk) => {
             chunks.push(chunk)
             size += chunk.length
-            if (size >= maxBytes || (stopAtHead && Buffer.concat(chunks).toString("utf8").toLowerCase().includes("</head>"))) {
+            let foundHead = false
+            if (headDecoder) {
+              const scan = headTail + headDecoder.write(chunk)
+              if (/<\/head>/i.test(scan)) foundHead = true
+              else headTail = scan.length > 7 ? scan.slice(-7) : scan
+            }
+            if (size >= maxBytes || foundHead) {
               res.destroy()
               finish()
             }
@@ -227,11 +237,13 @@ function createIconProbe({ deskOrigin = () => null } = {}) {
   }
 
   function remember(key, icon, retryable) {
+    const prev = cache.get(key)?.icon
     if (cache.size >= MAX_ICON_CACHE && !cache.has(key)) {
       const oldest = cache.keys().next().value
       if (oldest !== undefined) cache.delete(oldest)
     }
     cache.set(key, { icon, retryAt: retryable ? Date.now() + ICON_PROBE_RETRY_MS : null })
+    if (icon && icon !== prev && onIcon) onIcon(key, icon)
   }
 
   async function probe(entry, key) {
@@ -268,8 +280,8 @@ function createIconProbe({ deskOrigin = () => null } = {}) {
   return {
     peek(entry) {
       if (closed || !entry?.url) return undefined
-      const pagePath = typeof entry.page === "string" && entry.page.startsWith("/") ? entry.page.split("#")[0] : "/"
-      const key = `${entry.url}#${entry.pid ?? ""}|${pagePath}`
+      // Key by editor origin + pid so SPA route changes do not re-probe HTML; live frames override via dezzi-desk:icon.
+      const key = `${entry.url}#${entry.pid ?? ""}`
       const hit = cache.get(key)
       if (hit && (!hit.retryAt || Date.now() < hit.retryAt)) return hit.icon
       if (!inflight.has(key)) {
@@ -337,7 +349,7 @@ export function reduceSupervisor(state, event) {
   }
 }
 
-function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
+function createSupervisor({ repoRoot, port, logDir, enabled, log, onChange = null }) {
   let phase = { kind: enabled ? "checking" : "disabled" }
   // Bumped by every move the tick did not make itself: an exit, a stop.
   let generation = 0
@@ -346,6 +358,8 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
   let timer = null
   let ticking = null
   let probing = null
+  let lastProbeAt = 0
+  let lastSnapSig = ""
   // Every editor the start screen runs (its /api/status rows), and its update
   // status (GET /api/update) or null. Both are relayed in /api/health.
   let editors = []
@@ -358,12 +372,36 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
   const probeUrl = () => child()?.url ?? `http://${LOOPBACK}:${port}`
   const logFile = () => path.join(logDir, "start-screen.log")
 
+  function buildSnapshot() {
+    const own = child()
+    return {
+      state: phase.kind,
+      ready: answering(),
+      url: answering() ? probeUrl() : null,
+      owned: Boolean(own),
+      pid: own?.pid ?? null,
+      restarts,
+      detail: phase.kind === "starting" ? "Starting the start screen…" : phase.kind === "backoff" ? phase.detail : null,
+      editors,
+      update,
+    }
+  }
+
+  function notifyIfChanged() {
+    if (!onChange) return
+    const sig = JSON.stringify(buildSnapshot())
+    if (sig === lastSnapSig) return
+    lastSnapSig = sig
+    onChange()
+  }
+
   function dispatch(event) {
     phase = reduceSupervisor(phase, event)
     if (phase.kind === "backoff" || phase.kind === "stopped") {
       editors = []
       update = null
     }
+    notifyIfChanged()
   }
 
   function schedule(ms) {
@@ -384,6 +422,7 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
       // The start screen's /api/status always carries `ready`; anything else on the port is not it.
       const ok = answer?.status === 200 && Boolean(answer.body) && "ready" in answer.body
       editors = ok && Array.isArray(answer.body.editors) ? answer.body.editors : []
+      lastProbeAt = Date.now()
       return ok
     })().finally(() => {
       probing = null
@@ -505,40 +544,39 @@ function createSupervisor({ repoRoot, port, logDir, enabled, log }) {
     return ticking
   }
 
+  async function refreshSync() {
+    const at = generation
+    const ok = await probe()
+    if (at !== generation) return
+    observe(ok)
+    if (phase.kind === "checking") schedule(0)
+  }
+
   return {
     /** The start screen as /api/health reports it. */
-    snapshot() {
-      const own = child()
-      return {
-        state: phase.kind,
-        ready: answering(),
-        url: answering() ? probeUrl() : null,
-        owned: Boolean(own),
-        pid: own?.pid ?? null,
-        restarts,
-        detail: phase.kind === "starting" ? "Starting the start screen…" : phase.kind === "backoff" ? phase.detail : null,
-        editors,
-        update,
-      }
-    },
+    snapshot: buildSnapshot,
     start() {
       tick()
     },
     /**
-     * Health reads call this so the page sees the start screen within one
-     * poll. It shares the probe in flight and never spawns: a start screen
-     * that went away is the next tick's to start, and a backoff keeps its wait.
+     * Health reads call this with `{ swr: true }` so multi-window polling and
+     * Electron launch never stall behind a slow start-screen port scan once a
+     * snapshot exists. Action routes omit `swr` for an immediate fresh probe.
      */
-    async refresh() {
+    async refresh({ swr = false } = {}) {
       if (phase.kind === "disabled" || phase.kind === "stopped" || phase.kind === "backoff") return
-      const at = generation
-      const ok = await probe()
-      if (at !== generation) return
-      observe(ok)
-      if (phase.kind === "checking") schedule(0)
+      if (swr && lastProbeAt > 0 && answering()) {
+        const ttl = fastUpdate() ? 500 : 2000
+        if (Date.now() - lastProbeAt < ttl || probing) return
+        void refreshSync().catch(() => {})
+        return
+      }
+      await refreshSync()
     },
     setUpdate(next) {
       update = next && next.state && next.state !== "off" ? next : null
+      lastProbeAt = Date.now()
+      notifyIfChanged()
       if (answering() && fastUpdate()) schedule(1000)
     },
     stop() {
@@ -620,15 +658,16 @@ export function createOpenQueue({ maxAgeMs = 60_000 } = {}) {
   let pending = []
   let nextId = 1
   const fresh = (item) => Date.now() - item.at < maxAgeMs
-  const safeWrite = (res, item) => {
+  const safeWriteEvent = (res, event, data) => {
     if (!res || res.writableEnded || res.destroyed) return false
     try {
-      res.write(`event: open-url\ndata: ${JSON.stringify(item)}\n\n`)
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
       return true
     } catch {
       return false
     }
   }
+  const safeWrite = (res, item) => safeWriteEvent(res, "open-url", item)
   return {
     request(url) {
       const item = { id: nextId++, url, at: Date.now() }
@@ -639,6 +678,9 @@ export function createOpenQueue({ maxAgeMs = 60_000 } = {}) {
       }
       if (delivered === 0) pending = [...pending.filter(fresh), item].slice(-10)
       return { item, delivered }
+    },
+    broadcast(event, data) {
+      for (const res of [...appClients, ...tabClients]) safeWriteEvent(res, event, data)
     },
     subscribe(res, { app = true } = {}) {
       const bucket = app ? appClients : tabClients
@@ -741,19 +783,47 @@ function writeJsonAtomic(file, value) {
 
 function createTabStore(file, { deskOrigin = () => null } = {}) {
   const isExpiredTombstone = (entry, now) => entry?.gone === true && !(now - Number(entry.goneAt) < TOMBSTONE_TTL_MS)
+  // Cache parsed raw windows keyed by (ino, mtimeMs, size) so repeated polls avoid sync read+JSON.parse while external edits or atomic renames invalidate immediately.
+  let cachedRaw = null
+  let cachedStat = null
 
-  // Every active entry and fresh tombstone; expired tombstones are pruned on every read.
-  function readEntries() {
-    let raw
+  function readRaw() {
+    let stat
+    try {
+      stat = fs.statSync(file)
+    } catch {
+      cachedRaw = null
+      cachedStat = null
+      return {}
+    }
+    if (
+      cachedRaw &&
+      cachedStat &&
+      cachedStat.ino === stat.ino &&
+      cachedStat.mtimeMs === stat.mtimeMs &&
+      cachedStat.size === stat.size
+    ) {
+      return cachedRaw
+    }
     try {
       const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+      let raw = {}
       if (saved && saved.windows && typeof saved.windows === "object" && !Array.isArray(saved.windows)) raw = saved.windows
       // The one-window file (before 2026-10-10). Remove this line after 2027-04-10.
       else if (saved && Array.isArray(saved.tabs)) raw = { main: saved }
-      else return {}
+      cachedRaw = raw
+      cachedStat = { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size }
+      return raw
     } catch {
+      cachedRaw = null
+      cachedStat = null
       return {}
     }
+  }
+
+  // Every active entry and fresh tombstone; expired tombstones are pruned on every read.
+  function readEntries() {
+    const raw = readRaw()
     const now = Date.now()
     const clean = {}
     for (const [id, entry] of Object.entries(raw)) {
@@ -770,6 +840,16 @@ function createTabStore(file, { deskOrigin = () => null } = {}) {
   function readGone() {
     return Object.fromEntries(Object.entries(readEntries()).filter(([, entry]) => entry?.gone).map(([id, entry]) => [id, entry.savedAt]))
   }
+  // Single-pass summary for GET /api/tabs?all=1 (avoids reading/filtering twice).
+  function readSummary() {
+    const windows = {}
+    const gone = {}
+    for (const [id, entry] of Object.entries(readEntries())) {
+      if (entry && Array.isArray(entry.tabs)) windows[id] = entry
+      else if (entry?.gone) gone[id] = entry.savedAt
+    }
+    return { windows, gone }
+  }
   function capWindows(windows) {
     const keys = Object.keys(windows)
     if (keys.length <= MAX_STORED_WINDOWS) return windows
@@ -782,7 +862,18 @@ function createTabStore(file, { deskOrigin = () => null } = {}) {
     }
     return windows
   }
-  const writeAll = (windows) => writeJsonAtomic(file, { windows: capWindows(windows) })
+  const writeAll = (windows) => {
+    const capped = capWindows(windows)
+    writeJsonAtomic(file, { windows: capped })
+    try {
+      const stat = fs.statSync(file)
+      cachedRaw = capped
+      cachedStat = { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size }
+    } catch {
+      cachedRaw = null
+      cachedStat = null
+    }
+  }
   const windowOf = (value) => {
     const id = value ?? "main"
     if (typeof id !== "string" || !WINDOW_ID.test(id)) throw Object.assign(new Error("Unknown window id"), { status: 400 })
@@ -794,6 +885,7 @@ function createTabStore(file, { deskOrigin = () => null } = {}) {
     },
     readAll,
     readGone,
+    readSummary,
     write(saved) {
       if (!saved || typeof saved !== "object") throw Object.assign(new Error("Saved tabs need a tabs list"), { status: 400 })
       const id = windowOf(saved.window)
@@ -857,13 +949,44 @@ function createTabStore(file, { deskOrigin = () => null } = {}) {
  * so the Mac app and start screen share identical normalization and capacity rules.
  */
 function createNameStore(file) {
+  let cachedNames = null
+  let cachedStat = null
   return {
-    read: () => readDeskNames(file),
+    read() {
+      let stat
+      try {
+        stat = fs.statSync(file)
+      } catch {
+        cachedNames = null
+        cachedStat = null
+        return readDeskNames(file)
+      }
+      if (
+        cachedNames &&
+        cachedStat &&
+        cachedStat.ino === stat.ino &&
+        cachedStat.mtimeMs === stat.mtimeMs &&
+        cachedStat.size === stat.size
+      ) {
+        return cachedNames
+      }
+      const next = readDeskNames(file)
+      cachedNames = next
+      cachedStat = { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size }
+      return next
+    },
     write(body) {
       const app = body && typeof body === "object" ? body.app : null
       if (typeof app !== "string" || !app || app.length > 4096) throw Object.assign(new Error("A name needs an app"), { status: 400 })
       const result = updateDeskNames(app, body.name, file)
       if (!result.ok) throw Object.assign(new Error(result.error || "A name needs an app"), { status: 400 })
+      cachedNames = result.names
+      try {
+        const stat = fs.statSync(file)
+        cachedStat = { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size }
+      } catch {
+        cachedStat = null
+      }
       return result.names
     },
   }
@@ -906,10 +1029,11 @@ export async function createDeskServer({
   // that happened (round 6 review S1). Shortened in tests.
   archiveTimeoutMs = 10000,
 } = {}) {
-  const supervisor = createSupervisor({ repoRoot, port: startScreenPort, logDir, enabled: supervise, log })
   const openQueue = createOpenQueue()
+  const notifyState = (kind) => openQueue.broadcast("state", { kind })
+  const supervisor = createSupervisor({ repoRoot, port: startScreenPort, logDir, enabled: supervise, log, onChange: () => notifyState("health") })
   const tabStore = createTabStore(path.join(stateDir, "desk-tabs.json"), { deskOrigin: () => (server?.address() ? origin() : null) })
-  const iconProbe = createIconProbe({ deskOrigin: () => (server?.address() ? origin() : null) })
+  const iconProbe = createIconProbe({ deskOrigin: () => (server?.address() ? origin() : null), onIcon: () => notifyState("editors") })
   const nameStore = createNameStore(path.join(stateDir, "desk-names.json"))
   const folderPicker = createFolderPicker()
   const picker = customPicker ?? (() => folderPicker.pick())
@@ -920,6 +1044,67 @@ export async function createDeskServer({
   // reloads when the commit it was served with is no longer this one.
   const version = currentCommit(repoRoot)
   const iconsDir = path.join(HERE, "icons")
+  // Cache static icon bytes in memory per server instance (avoids sync readFileSync per hit).
+  const iconBuffers = new Map()
+  function readIconBuffer(file) {
+    let buf = iconBuffers.get(file)
+    if (!buf) {
+      buf = fs.readFileSync(path.join(iconsDir, file))
+      iconBuffers.set(file, buf)
+    }
+    return buf
+  }
+  // Cache rendered + pre-gzipped shellPage() by (version, accent, theme).
+  const MAX_PAGE_CACHE = 16
+  const pageCache = new Map()
+  function cachedShellPage(accent, theme) {
+    const key = `${version ?? ""}|${accent ?? ""}|${theme ?? ""}`
+    let entry = pageCache.get(key)
+    if (!entry) {
+      const raw = Buffer.from(shellPage({ repoRoot, version, accent, theme }), "utf8")
+      const gz = zlib.gzipSync(raw, { level: 6 })
+      entry = { raw, gz }
+      if (pageCache.size >= MAX_PAGE_CACHE) {
+        const oldest = pageCache.keys().next().value
+        if (oldest !== undefined) pageCache.delete(oldest)
+      }
+      pageCache.set(key, entry)
+    }
+    return entry
+  }
+  // Cache electronInstalled() for 10s keyed by home dir so /api/health avoids repeated plist reads.
+  const INSTALLED_TTL_MS = 10_000
+  let installedCache = null
+  function cachedElectronInstalled() {
+    const home = os.homedir()
+    const now = Date.now()
+    if (installedCache && installedCache.home === home && now - installedCache.at < INSTALLED_TTL_MS) {
+      return installedCache.value
+    }
+    const value = electronInstalled(home)
+    installedCache = { home, value, at: now }
+    return value
+  }
+  // Unref'd fs.watch on editor registry pushes SSE state deltas within ~50ms when editors start/stop.
+  let registryWatcher = null
+  let registryDebounce = null
+  try {
+    const regDir = registryDir()
+    if (fs.existsSync(regDir)) {
+      registryWatcher = fs.watch(regDir, () => {
+        if (registryDebounce) return
+        registryDebounce = setTimeout(() => {
+          registryDebounce = null
+          notifyState("editors")
+        }, 50)
+        registryDebounce.unref?.()
+      })
+      registryWatcher.on("error", () => {})
+      registryWatcher.unref?.()
+    }
+  } catch {
+    registryWatcher = null
+  }
   const origin = () => `http://${DESK_HOST}:${server.address().port}`
   // Strictly the desk page itself: http://localhost:<port> or http://127.0.0.1:<port>.
   const fromDeskPage = (req) => {
@@ -958,34 +1143,35 @@ export async function createDeskServer({
     if (answer.status === 404) return sendJson(res, 404, { error: "The start screen has no record of this app." })
     const apps = [app.key, ...[...savedTabApps()].filter((other) => other !== app.key && appKey(other).key === app.key)]
     log(`[desk] ${action} ${app.key}: ${answer.status}`)
+    if (answer.status >= 200 && answer.status < 300) notifyState("apps")
     sendJson(res, answer.status, { ...answer.body, apps })
   }
 
   // The accent and Mac-app theme stored in the machine appearance store, read
-  // at each render so reloads and new windows paint with no flash.
-  const storedAccent = () => {
+  // in one O(1) pass at each render so reloads and new windows paint with no flash.
+  const storedAppearance = () => {
     try {
-      return readAccent()
+      return readAppearance()
     } catch {
-      return null
-    }
-  }
-  const storedTheme = () => {
-    try {
-      return readDeskTheme()
-    } catch {
-      return null
+      return { accent: null, deskTheme: null }
     }
   }
 
   const routes = {
-    "GET /": (_req, res) =>
-      send(res, 200, "text/html; charset=utf-8", shellPage({ repoRoot, version, accent: storedAccent(), theme: storedTheme() }), {
+    "GET /": (req, res) => {
+      const { accent, deskTheme } = storedAppearance()
+      const page = cachedShellPage(accent, deskTheme)
+      const acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] ?? ""))
+      const extra = {
         "content-security-policy": "frame-ancestors 'none'",
         "x-frame-options": "DENY",
-      }),
+        vary: "Accept-Encoding",
+        ...(acceptsGzip ? { "content-encoding": "gzip" } : {}),
+      }
+      send(res, 200, "text/html; charset=utf-8", acceptsGzip ? page.gz : page.raw, extra)
+    },
     "GET /api/health": async (_req, res) => {
-      await supervisor.refresh()
+      await supervisor.refresh({ swr: true })
       sendJson(res, 200, {
         ok: true,
         name: "dezzi-desk",
@@ -997,7 +1183,7 @@ export async function createDeskServer({
         // `editors` is every editor the start screen runs; the installer saves
         // them for resume before it restarts the desk (agent.mjs).
         startScreen: supervisor.snapshot(),
-        app: { installed: electronInstalled(), windows: openQueue.listening },
+        app: { installed: cachedElectronInstalled(), windows: openQueue.listening },
         appWindows: openQueue.appWindows,
       })
     },
@@ -1005,7 +1191,7 @@ export async function createDeskServer({
     // One window's tabs (?window=<id>, the main window's by default), or
     // every window's (?all=1) for the first window to reopen the others.
     "GET /api/tabs": (_req, res, url) => {
-      if (url.searchParams.get("all") === "1") return sendJson(res, 200, { windows: tabStore.readAll(), gone: tabStore.readGone() })
+      if (url.searchParams.get("all") === "1") return sendJson(res, 200, tabStore.readSummary())
       sendJson(res, 200, tabStore.read(url.searchParams.get("window") ?? undefined) ?? {})
     },
     "PUT /api/tabs": async (req, res) => {
@@ -1015,7 +1201,9 @@ export async function createDeskServer({
     "GET /api/names": (_req, res) => sendJson(res, 200, { names: nameStore.read() }),
     "PUT /api/names": async (req, res) => {
       if (!fromDeskPage(req)) return sendJson(res, 403, { error: "Only the desk page names its tabs" })
-      sendJson(res, 200, { names: nameStore.write(await readBody(req)) })
+      const names = nameStore.write(await readBody(req))
+      notifyState("names")
+      sendJson(res, 200, { names })
     },
     // A desk page asking for one more app window, on a saved window's tabs.
     "POST /api/windows/open": async (req, res) => {
@@ -1199,7 +1387,7 @@ export async function createDeskServer({
     const url = new URL(req.url ?? "/", `http://${LOOPBACK}`)
     const icon = req.method === "GET" && ICONS.get(url.pathname)
     if (icon) {
-      return send(res, 200, icon[1], fs.readFileSync(path.join(iconsDir, icon[0])), { "cache-control": "max-age=3600" })
+      return send(res, 200, icon[1], readIconBuffer(icon[0]), { "cache-control": "max-age=3600" })
     }
     const handler = routes[`${req.method} ${url.pathname}`]
     if (handler) return handler(req, res, url)
@@ -1232,6 +1420,10 @@ export async function createDeskServer({
     port: server.address().port,
     supervisor,
     close() {
+      if (registryDebounce) clearTimeout(registryDebounce)
+      try {
+        registryWatcher?.close()
+      } catch {}
       iconProbe.close()
       folderPicker.close()
       supervisor.stop()

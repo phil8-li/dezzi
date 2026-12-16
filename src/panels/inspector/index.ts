@@ -45,40 +45,30 @@
  * is never out of view, so `show()` has nothing to scroll into view.
  */
 
-import { registerCommand } from "../../core/commands"
+import { registerCommand, runCommand } from "../../core/commands"
+import { refreshAgents } from "../../annotations/agent-run"
+import { startChangeStates } from "../../annotations/change-state"
+import { startLanding } from "../../annotations/landing"
 import { onAnnotationsChange } from "../../annotations/store"
 import { onEditsChange } from "../../annotations/journal"
 import { owedCount } from "../../annotations/output"
 import { clear, el } from "../../core/dom"
+import { getChunkSync, loadChunk, preloadChunk, type LazyChunkMap, type LazyChunkName } from "../../core/lazy-chunks"
 import { holdScroll } from "../../core/scroll"
 import { installTabPill } from "../../core/travelling-surface"
-import { focusControl } from "../../core/focus"
+import { focusControl, withDezziListeners } from "../../core/focus"
 import { createWriter, type Writer } from "../../core/writer"
 import { tokens } from "../../core/tokens"
 import { forgetNormalizedCssValues } from "../../core/design-system"
 import type { EditorContext } from "../../core/context"
 import type { Selection } from "../../core/types"
 
-import { annotationsTab } from "./tab-annotations"
-import { designSystemTab } from "./tab-design-system"
-import { closeLayerHeaderMenus, layerHeaderSection } from "./section-layer-header"
-import { iconSection } from "./section-icon"
-import { instanceSection } from "./section-instance"
-import { positionSection, resetRotationShown } from "./section-position"
-import { installAutoLayoutCommands, unifiedLayoutSection } from "./section-unified-layout"
-import { responsiveSection } from "./section-responsive"
-import { appearanceSection } from "./section-appearance"
-import { fillSection } from "./section-fill"
-import { strokeSection } from "./section-stroke"
-import { effectsSection } from "./section-effects"
-import { selectionColorsSection } from "./section-selection-colors"
-import { typographySection } from "./section-typography"
-import { classesSection } from "./section-classes"
+import { loadLibraries } from "../../libraries/store"
+import { loadLintTools } from "../../lint/store"
 import { formatCount } from "../../core/format"
 import { fanOutWriter } from "./multi"
 import { followSelection } from "./follow"
 import { finishScrubs, releaseSurfaces } from "./field"
-import { closeTokenPicker } from "./token-picker"
 
 /** The contract every inspector tab keeps, Design included. */
 export interface InspectorTab {
@@ -130,67 +120,6 @@ export interface SectionContext {
 }
 
 export type InspectorSection = (context: SectionContext) => HTMLElement | null
-
-/** Figma's own top-to-bottom order, minus the sections with no DOM analogue. */
-const SECTIONS: InspectorSection[] = [
-  // Figma's layer header: the layer type and its actions, with no body.
-  layerHeaderSection,
-  // Then, like Figma's instance properties: the first question about a placed
-  // symbol is which symbol it is.
-  iconSection,
-  // Directly under it, the way Figma stacks an instance's block: which main
-  // component this is, then every property that component declares.
-  //
-  // One section and not two. The variant axes read out of the project's own
-  // source and the props an installed library documents used to be a block
-  // each, and a designer selecting one `<x-button>` got both — visibly about
-  // the same component, disagreeing about how much of it was editable. Two
-  // sources of truth is the right number to have and the wrong number to show,
-  // so `section-instance.ts` merges them by name and says, per row, which of
-  // them can actually be written.
-  instanceSection,
-  // Saved styles have no section of their own any more. Each is scoped to the
-  // properties one section edits — text styles in Typography, color styles in
-  // Fill, and so on — so it lives in that section's header, beside the controls
-  // it would change. `options/panel.ts` builds that control.
-  //
-  // From here down is Figma's order, read off its panel: Position, Layout,
-  // Appearance, Typography, then the paints (Fill, Stroke, Effects). Typography
-  // sits above Fill because in Figma a text layer's color IS its fill, so the
-  // type controls come first and the color right under them.
-  positionSection,
-  unifiedLayoutSection,
-  appearanceSection,
-  typographySection,
-  fillSection,
-  strokeSection,
-  effectsSection,
-  // Figma's next section: every colour the selection and its children paint.
-  selectionColorsSection,
-  // Below the paints, where Figma keeps Layout guide and Export: per-breakpoint
-  // overrides are a web concept with no Figma section, and at the top of the
-  // panel they pushed Position, the first thing a Figma user looks for, a full
-  // screen down.
-  responsiveSection,
-  classesSection,
-]
-
-/**
- * The sections that print `Selection.source` — Instance reads the file's
- * variant declarations, Classes shows the path. When the owner-stack resolver
- * fills a source in after the click (`sourceRevision` in `core/store.ts`),
- * these are re-run in place and the other nine are left standing, since
- * nothing else they show depends on where the element was written.
- */
-const SOURCE_SECTIONS: InspectorSection[] = [instanceSection, classesSection]
-
-/**
- * Sections about one element's identity rather than its look: which icon,
- * which component, its own class list, its own breakpoints. With several
- * layers picked they keep acting on the primary, so they get the plain writer;
- * every other section gets `fanOutWriter`, which spreads its edit over the set.
- */
-const PRIMARY_ONLY = new Set<InspectorSection>([iconSection, instanceSection, responsiveSection, classesSection])
 
 interface FocusMemory {
   /** `data-de-field` identity, when the control declared one. */
@@ -268,12 +197,91 @@ export function installInspector(editor: EditorContext): void {
   const writer = createWriter()
   const host = el("div")
 
+  let designDirty = true
+  let designSourceDirty = false
+
   /*
    * Design is a tab like the other two, but its body is built by `render()`
    * rather than by a controller — so it hands over the same `{node, update}`
    * shape and the strip below never has to know which is which.
    */
-  const design: InspectorTab = { node: host, update: () => render() }
+  const design: InspectorTab = {
+    node: host,
+    update: () => {
+      if (designDirty || !host.firstChild) {
+        designDirty = false
+        designSourceDirty = false
+        render()
+      } else if (designSourceDirty) {
+        designSourceDirty = false
+        renderSourceSections()
+      } else {
+        follow.wake()
+      }
+    },
+  }
+
+  function lazyChunkTab<K extends LazyChunkName>(
+    chunk: K,
+    buildFrom: (mod: LazyChunkMap[K]) => InspectorTab,
+    boot?: () => void
+  ): InspectorTab {
+    const placeholder = el("div")
+    let built: InspectorTab | null = null
+    let loading = false
+    let pendingUpdate = false
+    const mountFrom = (mod: LazyChunkMap[K]): void => {
+      if (built) return
+      built = buildFrom(mod)
+      placeholder.replaceWith(built.node)
+    }
+    return {
+      node: placeholder,
+      boot,
+      update() {
+        if (built) {
+          built.update()
+          return
+        }
+        const sync = getChunkSync(chunk)
+        if (sync) {
+          mountFrom(sync)
+          built!.update()
+          return
+        }
+        pendingUpdate = true
+        if (loading) return
+        loading = true
+        void loadChunk(chunk).then(
+          (mod) => {
+            loading = false
+            mountFrom(mod)
+            if (pendingUpdate) {
+              pendingUpdate = false
+              built?.update()
+            }
+          },
+          () => {
+            loading = false
+            editor.toast("Could not load panel tab. Reload the page or restart Dezzi.", "error")
+          }
+        )
+      },
+    }
+  }
+
+  const bootAnnotations = (): void => {
+    void refreshAgents(editor.apiBase)
+    startChangeStates({ apiBase: editor.apiBase, toast: editor.toast })
+    startLanding()
+  }
+
+  const bootDesignSystem = (): void => {
+    void loadLibraries(editor.apiBase)
+    const warm = () => void loadLintTools(editor.apiBase)
+    if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 3000 })
+    else setTimeout(warm, 1000)
+  }
   /*
    * The order is a claim about what the panel is for, and it is read left to
    * right as a widening scope: this element, then what you have done to it,
@@ -340,8 +348,8 @@ export function installInspector(editor: EditorContext): void {
 
   const tabs: TabDefinition[] = [
     { id: "design", label: "Design", tab: design },
-    { id: "annotations", label: "Actions", tab: annotationsTab(editor) },
-    { id: "system", label: "Design system", tab: designSystemTab(editor) },
+    { id: "annotations", label: "Actions", tab: lazyChunkTab("actions", (m) => m.annotationsTab(editor), bootAnnotations) },
+    { id: "system", label: "Design system", tab: lazyChunkTab("designSystem", (m) => m.designSystemTab(editor), bootDesignSystem) },
   ]
 
   /*
@@ -531,6 +539,8 @@ export function installInspector(editor: EditorContext): void {
     return !state.inspectorOpen || state.chromeHidden
   }
   const schedule = (full: boolean): void => {
+    if (full) designDirty = true
+    else designSourceDirty = true
     if (offScreen()) {
       stale = true
       return
@@ -548,7 +558,10 @@ export function installInspector(editor: EditorContext): void {
         return
       }
       if (wasFull) activeTab().tab.update()
-      else if (activeTab().id === "design") renderSourceSections()
+      else if (activeTab().id === "design") {
+        designSourceDirty = false
+        renderSourceSections()
+      }
     })
   }
   const invalidate = (): void => schedule(true)
@@ -582,6 +595,49 @@ export function installInspector(editor: EditorContext): void {
   let renderedContext: SectionContext | null = null
   const renderedNodes = new Map<InspectorSection, HTMLElement>()
 
+  let sectionsMod = getChunkSync("inspectorSections")
+  let sectionsLoading = false
+  let autoLayoutWired = false
+  const wireAutoLayout = (mod: LazyChunkMap["inspectorSections"]): void => {
+    if (autoLayoutWired) return
+    autoLayoutWired = true
+    mod.installAutoLayoutCommands(
+      editor,
+      (selections) => fanOutWriter(writer, selections ?? []),
+      invalidate
+    )
+  }
+  const ensureSectionsLoaded = (onReady?: (mod: LazyChunkMap["inspectorSections"]) => void): void => {
+    if (sectionsMod) {
+      wireAutoLayout(sectionsMod)
+      onReady?.(sectionsMod)
+      return
+    }
+    const sync = getChunkSync("inspectorSections")
+    if (sync) {
+      sectionsMod = sync
+      wireAutoLayout(sync)
+      onReady?.(sync)
+      return
+    }
+    if (sectionsLoading) {
+      if (onReady) void loadChunk("inspectorSections").then((mod) => { sectionsMod = mod; wireAutoLayout(mod); onReady(mod) })
+      return
+    }
+    sectionsLoading = true
+    void loadChunk("inspectorSections").then(
+      (mod) => {
+        sectionsLoading = false
+        sectionsMod = mod
+        wireAutoLayout(mod)
+        onReady?.(mod)
+      },
+      () => {
+        sectionsLoading = false
+      }
+    )
+  }
+
   /**
    * Ends the person's gestures on nodes about to leave: a label scrub commits,
    * and the token list closes if the field that opened it is among them. The
@@ -589,63 +645,29 @@ export function installInspector(editor: EditorContext): void {
    */
   function endGestures(leaving: HTMLElement): void {
     finishScrubs(leaving)
-    closeTokenPicker(leaving)
-    closeLayerHeaderMenus(leaving)
+    sectionsMod?.closeTokenPicker(leaving)
+    sectionsMod?.closeLayerHeaderMenus(leaving)
     releaseSurfaces(leaving)
   }
 
   function render(): void {
+    designDirty = false
+    designSourceDirty = false
     renderedContext = null
     renderedNodes.clear()
     const focus = captureFocus(host)
     const selections = editor.getState().selection
     const selection = editor.primarySelection()
-    /*
-     * Stay where the reader put us — but only while the panel is describing the
-     * same element.
-     *
-     * Every committed property rebuilds this whole host, and an emptied
-     * scroller is clamped to the top by the first layout that happens while it
-     * is empty — which the sections themselves force, since they read computed
-     * geometry as they build. So changing a weight from a row two thirds of the
-     * way down sent the panel back to the top with the control you had just
-     * used off screen. `core/scroll.ts` carries the mechanism and why the pin,
-     * rather than a scroll-back, is what does the work.
-     *
-     * A different element gets the top of the panel, which is both the old
-     * behaviour and the right one: the sections below are a different set
-     * describing a different box, so a remembered offset into the previous
-     * one points at nothing in particular.
-     */
     const key = selection?.key ?? null
-    const hold = key !== null && key === renderedKey ? holdScroll(host) : null
+    const hold = key !== null && key === renderedKey ? holdScroll(host, panels.get("design")) : null
     // A new element: the Spacing box's peek described the last one.
     if (key !== renderedKey && editor.getState().spacingPeek) editor.setState({ spacingPeek: null })
     renderedKey = key
     endGestures(host)
     clear(host)
 
-    /*
-     * Nothing selected is not nothing to do — but what there is to do is on the
-     * other side of the window now.
-     *
-     * This used to read "Browse all design options" and call
-     * `openOptionsBrowser(editor)` directly, and the comment here argued the
-     * directness at length: a `window` event went nowhere on a cold load
-     * because the floating browser mounted lazily and its listener did not yet
-     * exist. That whole problem is gone with the browser. What is left is a
-     * store write, which is how every other lane in this editor reaches
-     * another one, and it cannot be too early — `panels/left.ts` subscribes to
-     * `leftTab` at mount and the store is there before any panel is.
-     *
-     * The label leads with a verb and names the destination the left rail
-     * actually calls it: Design options. It used to be one of two names for one
-     * place — a `.de-button` saying "Browse all design options" here, a
-     * text link saying "All design options" in the footer — which is how a
-     * reader concludes there are two places.
-     */
     if (!selection) {
-      resetRotationShown()
+      sectionsMod?.resetRotationShown()
       follow.track([])
       host.append(
         el("div", { class: "de-empty" }, [
@@ -662,13 +684,21 @@ export function installInspector(editor: EditorContext): void {
           ),
         ])
       )
-      // Unreachable while a hold is only taken for an unchanged element — the
-      // empty state has no element at all — but released on the way out anyway,
-      // because a `min-height` left pinned would freeze the panel at the height
-      // of whatever was selected before it.
       hold?.release()
       return
     }
+
+    const mod = sectionsMod ?? getChunkSync("inspectorSections")
+    if (!mod) {
+      hold?.release()
+      ensureSectionsLoaded(() => {
+        if (editor.primarySelection()) render()
+      })
+      return
+    }
+    sectionsMod = mod
+    wireAutoLayout(mod)
+    mod.ensureSectionSheets()
 
     // The layer header (`section-layer-header.ts`) is the first section: Figma
     // users expect the layer type and its actions at the top, and the user
@@ -693,10 +723,10 @@ export function installInspector(editor: EditorContext): void {
      * where one does.
      */
     const built: HTMLElement[] = []
-    for (const section of SECTIONS) {
+    for (const section of mod.SECTIONS) {
       let node: HTMLElement | null = null
       try {
-        node = section(PRIMARY_ONLY.has(section) ? context : shared)
+        node = section(mod.PRIMARY_ONLY.has(section) ? context : shared)
       } catch (error) {
         console.warn("[dezzi] inspector section failed", error)
       }
@@ -728,6 +758,8 @@ export function installInspector(editor: EditorContext): void {
    * the next section that rendered, keeping `SECTIONS` order.
    */
   function renderSourceSections(): void {
+    const mod = sectionsMod ?? getChunkSync("inspectorSections")
+    if (!mod) return render()
     const context = renderedContext
     const selections = editor.getState().selection
     const primary = editor.primarySelection()
@@ -736,13 +768,13 @@ export function installInspector(editor: EditorContext): void {
     const shared: SectionContext = { ...fresh, writer: fanOutWriter(writer, selections) }
     renderedContext = fresh
     const focus = captureFocus(host)
-    const hold = holdScroll(host)
-    for (const section of SOURCE_SECTIONS) {
+    const hold = holdScroll(host, panels.get("design"))
+    for (const section of mod.SOURCE_SECTIONS) {
       const old = renderedNodes.get(section)
       if (old) endGestures(old)
       let node: HTMLElement | null = null
       try {
-        node = section(PRIMARY_ONLY.has(section) ? fresh : shared)
+        node = section(mod.PRIMARY_ONLY.has(section) ? fresh : shared)
       } catch (error) {
         console.warn("[dezzi] inspector section failed", error)
       }
@@ -750,7 +782,7 @@ export function installInspector(editor: EditorContext): void {
         if (node) old.replaceWith(node)
         else old.remove()
       } else if (node) {
-        const later = SECTIONS.slice(SECTIONS.indexOf(section) + 1)
+        const later = mod.SECTIONS.slice(mod.SECTIONS.indexOf(section) + 1)
           .map((candidate) => renderedNodes.get(candidate))
           .find(Boolean)
         host.insertBefore(node, later ?? null)
@@ -762,21 +794,35 @@ export function installInspector(editor: EditorContext): void {
     hold.release()
   }
 
-  // Rebuild only when what the inspector shows actually changed. `hovered` is
-  // written on every pointermove; rebuilding on it would tear the focused
-  // control out of the DOM mid-edit and drop a drag-scrub's pointer capture.
   // Register Shift+A and Option+Shift+A once against live selection & fan-out writer.
-  installAutoLayoutCommands(
-    editor,
-    (selections) => fanOutWriter(writer, selections ?? []),
-    invalidate
-  )
+  if (sectionsMod) {
+    wireAutoLayout(sectionsMod)
+  } else {
+    for (const cmd of ["layout.auto.add", "layout.auto.remove"] as const) {
+      registerCommand(cmd, () => {
+        ensureSectionsLoaded(() => void runCommand(cmd))
+      })
+    }
+    // Preload selection sections on first pointer/keyboard interaction so the
+    // chunk is already resident before the first element click lands.
+    const warmSections = () => {
+      preloadChunk("inspectorSections")
+      window.removeEventListener("pointermove", warmSections, true)
+      window.removeEventListener("pointerdown", warmSections, true)
+      window.removeEventListener("keydown", warmSections, true)
+    }
+    withDezziListeners(() => {
+      window.addEventListener("pointermove", warmSections, { capture: true, passive: true })
+      window.addEventListener("pointerdown", warmSections, { capture: true, passive: true })
+      window.addEventListener("keydown", warmSections, { capture: true, passive: true })
+    })
+  }
 
   editor.subscribe((next, previous) => {
     if (next.inspectorTab !== previous.inspectorTab) show(next.inspectorTab)
     if ((next.inspectorOpen !== previous.inspectorOpen || next.chromeHidden !== previous.chromeHidden) && offScreen()) {
       if (editor.getState().spacingPeek) editor.setState({ spacingPeek: null })
-      closeLayerHeaderMenus(host)
+      sectionsMod?.closeLayerHeaderMenus(host)
     }
     if (
       (next.inspectorOpen !== previous.inspectorOpen || next.chromeHidden !== previous.chromeHidden) &&
@@ -790,7 +836,7 @@ export function installInspector(editor: EditorContext): void {
       follow.wake()
     }
     if (next.selection !== previous.selection || next.optionSets !== previous.optionSets) {
-      if (next.selection.length === 0) resetRotationShown()
+      if (next.selection.length === 0) sectionsMod?.resetRotationShown()
       invalidate()
     } else if (next.sourceRevision !== previous.sourceRevision) {
       invalidateSource()

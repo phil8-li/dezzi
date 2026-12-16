@@ -138,7 +138,10 @@ import {
   setAccent,
   setAvatarCursor,
 } from "../../core/accent"
-import { mountAvatar, type AvatarHandle } from "../../core/avatar"
+import type { AvatarHandle } from "../../core/avatar"
+import { ensureSheet } from "../../core/css-slots"
+import { annotationsCss } from "../../core/css/annotations"
+import { getChunkSync, loadChunk, preloadChunk } from "../../core/lazy-chunks"
 import { plural } from "../../core/format"
 
 /*
@@ -218,6 +221,7 @@ const EDIT_NOTE = "Edit on page"
  */
 const HOVER_EVENT = "dezzi:annotation-hover"
 const EDIT_EVENT = "dezzi:annotation-edit"
+const FOCUS_EVENT = "dezzi:annotation-focus"
 
 /**
  * The mirror, coming back the other way: the pointer is on a PIN.
@@ -331,6 +335,8 @@ const COPIED_FOR = 2000
  */
 
 export function annotationsTab(editor: EditorContext): InspectorTab {
+  ensureSheet("annotations", annotationsCss)
+  preloadChunk("avatar")
   /*
    * ONE LIST, notes and edits interleaved in the order they happened. Each row
    * carries the shared number from `outboxNumbers`, so row 4, pin 4 and item 4
@@ -1161,7 +1167,46 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   const AVATAR_CURSOR_HINT = "Use the Dezzi avatar for the toolbar cursor and page pointer. Turn off for the standard cursor."
 
   const accentFaceHost = el("span", { class: "de-ann-accent-face", "aria-hidden": "true" })
-  const accentFace = mountAvatar(accentFaceHost, { form: "point", size: 20, emotion: "idle" })
+  let accentFace: AvatarHandle | null = null
+  let accentFaceLoading = false
+  let pendingCheer = false
+  const mountAccentFaceFrom = (mod: NonNullable<ReturnType<typeof getChunkSync<"avatar">>>): AvatarHandle => {
+    if (!accentFace) {
+      ensureSheet("avatar", mod.avatarCss())
+      accentFace = mod.mountAvatar(accentFaceHost, { form: "point", size: 20, emotion: "idle" })
+    }
+    return accentFace
+  }
+  const ensureAccentFace = (cheer = false): AvatarHandle | null => {
+    if (accentFace) {
+      if (cheer) accentFace.play("happy")
+      return accentFace
+    }
+    const sync = getChunkSync("avatar")
+    if (sync) {
+      const face = mountAccentFaceFrom(sync)
+      if (cheer) face.play("happy")
+      return face
+    }
+    if (cheer) pendingCheer = true
+    if (!accentFaceLoading) {
+      accentFaceLoading = true
+      void loadChunk("avatar").then(
+        (mod) => {
+          accentFaceLoading = false
+          const face = mountAccentFaceFrom(mod)
+          if (pendingCheer) {
+            pendingCheer = false
+            face.play("happy")
+          }
+        },
+        () => {
+          accentFaceLoading = false
+        }
+      )
+    }
+    return null
+  }
   const swatchButtons = ACCENT_COLORS.map((accent) =>
     el(
       "button",
@@ -1204,7 +1249,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     previewAccent(null)
     setAccent(id)
     // A pointer pick cheers once; keyboard arrows re-color without moving the avatar.
-    if (cheer) accentFace.play("happy")
+    if (cheer) ensureAccentFace(true)
   }
 
   swatchGroup.addEventListener("pointerover", (event) => {
@@ -1817,6 +1862,14 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     "Customize accent color and cursor style.",
     "actions.appearance"
   )
+  const appearanceFoldBody = appearanceSection.querySelector<HTMLElement>(".de-section-body")
+  if (appearanceFoldBody && !appearanceFoldBody.hidden) {
+    ensureAccentFace()
+  } else {
+    appearanceSection.querySelector(".de-section-header")?.addEventListener("click", () => {
+      if (appearanceFoldBody && !appearanceFoldBody.hidden) ensureAccentFace()
+    })
+  }
 
   function openAgentSettings(): void {
     const headerToggle = mcpSection.querySelector<HTMLButtonElement>(".de-section-toggle")
@@ -2040,6 +2093,33 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     return head
   }
 
+  /**
+   * Pointer and keyboard activation shared by note and edit rows. Clicking a
+   * trailing action button stays on that button; activating the row itself
+   * brings the target into view on the canvas (and opens the composer for notes).
+   */
+  function rowActivate(onActivate: () => void): {
+    tabindex: string
+    onclick: (event: Event) => void
+    onkeydown: (event: Event) => void
+  } {
+    return {
+      tabindex: "0",
+      onclick: (event: Event) => {
+        if ((event.target as Element | null)?.closest(".de-ann-item-actions")) return
+        onActivate()
+      },
+      onkeydown: (event: Event) => {
+        const key = event as KeyboardEvent
+        if (key.target !== key.currentTarget) return
+        if (key.repeat || key.metaKey || key.ctrlKey || key.altKey || key.shiftKey) return
+        if (key.key !== "Enter" && key.key !== " ") return
+        key.preventDefault()
+        onActivate()
+      },
+    }
+  }
+
   /** The row's tooltip: its long form, then the state as a sentence. */
   function rowTitle(lines: string[], item: OutboxItem): string {
     const sentence = rowView(item).sentence
@@ -2088,6 +2168,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * control you use on most rows in a session cannot ask twice every time.
      * The recovery is an UNDO instead — see `erase` below.
      */
+    const openNote = (): void => {
+      window.dispatchEvent(new CustomEvent(EDIT_EVENT, { detail: { id: note.id } }))
+    }
+
     const remove = el(
       "button",
       {
@@ -2101,6 +2185,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
          * both at once would race the rebuild against the row's departure.
          */
         onclick: (event: Event) => {
+          event.stopPropagation()
           const row = (event.currentTarget as HTMLElement).closest(".de-ann-item")
           const outcome = row instanceof HTMLElement ? leaveRow(row) : ({ kind: "instant" } as const)
           if (outcome.kind === "busy") return
@@ -2143,7 +2228,7 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * is about — so this asks for it back rather than growing a second editor
      * in a 260px panel that could not show the reader what they were writing
      * about. `EDIT_EVENT` is the whole of how it asks: the panel names the
-     * note, the canvas decides what reopening looks like.
+     * note, the canvas scrolls it into view and decides what reopening looks like.
      *
      * A PENCIL, where this drew the text mark. `Type` was chosen because the
      * set had no pencil and it was the closest thing to "the words" available —
@@ -2158,13 +2243,22 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
         type: "button",
         "data-de-tip": EDIT_NOTE,
         "aria-label": EDIT_NOTE,
-        onclick: () =>
-          window.dispatchEvent(new CustomEvent(EDIT_EVENT, { detail: { id: note.id } })),
+        onclick: (event: Event) => {
+          event.stopPropagation()
+          openNote()
+        },
       },
       [icon("Pencil", tokens.icon.marker)]
     )
     return trackHover(
-      el("div", { class: "de-ann-item de-ann-item--note", "data-de-state": state }, [
+      el(
+        "div",
+        {
+          class: "de-ann-item de-ann-item--note",
+          "data-de-state": state,
+          ...rowActivate(openNote),
+        },
+        [
         /*
          * No "Note" chip: the row carries a numbered disc matching its pin, and
          * its line is a sentence somebody typed. An edit row has the same disc
@@ -2193,7 +2287,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
           ]),
         ]),
         el("div", { class: "de-ann-item-actions" }, [edit, remove]),
-      ]),
+      ]
+      ),
       note.id
     )
   }
@@ -2222,6 +2317,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     const shared = sharedComponentWarning(edit.target?.componentName ?? "")
     const sharedPlaces = sharedComponentPlaces(edit.target?.componentName ?? "")
 
+    const focusEdit = (): void => {
+      window.dispatchEvent(new CustomEvent(FOCUS_EVENT, { detail: { id: edit.id } }))
+    }
+
     const remove = el(
       "button",
       {
@@ -2244,7 +2343,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
          * property afterwards, and collapse guarantees none did.
          */
         // The row disappears and the pixels go back, which says it all.
-        onclick: () => {
+        onclick: (event: Event) => {
+          event.stopPropagation()
           withdrawEdit(edit.id)
         },
       },
@@ -2257,12 +2357,16 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * A note row's edit reopens the composer the note was written in. An edit
      * row's sentence is the editor's record of what the Design panel did, and
      * the way to change it is to change the element again, which updates this
-     * row.
+     * row. Clicking the row itself scrolls its element into view and selects it.
      */
     return trackHover(
       el(
         "div",
-        { class: "de-ann-item de-ann-item--edit", "data-de-state": state },
+        {
+          class: "de-ann-item de-ann-item--edit",
+          "data-de-state": state,
+          ...rowActivate(focusEdit),
+        },
         [
           stateHead(item, index, sharedPlaces),
           el("div", { class: "de-ann-item-body" }, [
@@ -2305,7 +2409,10 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     ])
   }
   let emptyFace: AvatarHandle | null = null
+  let emptyFaceWanted = false
+  let emptyFaceLoading = false
   function paintEmptyFace(waiting: boolean): void {
+    emptyFaceWanted = waiting
     if (!waiting) {
       emptyFace?.destroy()
       emptyFace = null
@@ -2313,8 +2420,30 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
     }
     const host = empty.querySelector(".de-ann-empty-face")
     if (emptyFace || !host) return
-    emptyFace = mountAvatar(host, { form: "talk", size: 40, emotion: "idle" })
-    emptyFace.node.setAttribute("data-blink", "")
+    const mountFrom = (mod: NonNullable<ReturnType<typeof getChunkSync<"avatar">>>): void => {
+      if (!emptyFaceWanted || emptyFace) return
+      const currentHost = empty.querySelector(".de-ann-empty-face")
+      if (!currentHost) return
+      ensureSheet("avatar", mod.avatarCss())
+      emptyFace = mod.mountAvatar(currentHost, { form: "talk", size: 40, emotion: "idle" })
+      emptyFace.node.setAttribute("data-blink", "")
+    }
+    const sync = getChunkSync("avatar")
+    if (sync) {
+      mountFrom(sync)
+      return
+    }
+    if (emptyFaceLoading) return
+    emptyFaceLoading = true
+    void loadChunk("avatar").then(
+      (mod) => {
+        emptyFaceLoading = false
+        mountFrom(mod)
+      },
+      () => {
+        emptyFaceLoading = false
+      }
+    )
   }
 
 
@@ -2327,7 +2456,8 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
      * so without this the list jumps under the hand working in it.
      * `core/scroll.ts` carries the mechanism.
      */
-    const hold = holdScroll(node)
+    const scroller = node.parentElement?.classList.contains("de-tabpanel") ? node.parentElement : undefined
+    const hold = holdScroll(node, scroller)
     clear(list)
     const items = outboxItems()
     const filled = items.length > 0
@@ -2533,4 +2663,15 @@ export function annotationsTab(editor: EditorContext): InspectorTab {
   })
 
   return { node, update: render }
+}
+
+/**
+ * Boot-time background hooks for the Actions tab when the tab itself is built
+ * lazily on first open: starts change-state polling, landing calibration, and
+ * installed-agent discovery without constructing the hidden tab's DOM or avatars.
+ */
+export function bootAnnotationsTab(editor: EditorContext): void {
+  void refreshAgents(editor.apiBase)
+  startChangeStates({ apiBase: editor.apiBase, toast: (message, kind) => editor.toast(message, kind) })
+  startLanding()
 }

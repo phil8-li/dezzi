@@ -607,3 +607,111 @@ export function elementKey(el: LayerElement, componentName: string, line: number
   }
   return `${componentName || "?"}:${line}:${path.join("/")}`
 }
+
+/*
+ * Shared event-driven navigation bus.
+ *
+ * Replaces three independent `setInterval` route pollers (`board`,
+ * `options/inventory`, `page-reporter`) with zero idle timers: listens to
+ * `popstate`, `hashchange`, Chrome's `window.navigation` `navigatesuccess`,
+ * and wrapped `history.pushState`/`replaceState`. Listeners fire at most once
+ * per distinct `window.location.href` change, and all hooks detach cleanly when
+ * the last subscriber unsubscribes.
+ */
+type RouteListener = () => void
+const routeListeners = new Set<RouteListener>()
+let routeTeardown: (() => void) | null = null
+let routeLastHref = ""
+
+function currentHref(): string {
+  if (typeof window === "undefined") return ""
+  const loc = window.location
+  return `${loc.origin ?? ""}${loc.pathname ?? ""}${loc.search ?? ""}${loc.hash ?? ""}`
+}
+
+function notifyRouteListeners(): void {
+  for (const listener of [...routeListeners]) {
+    try {
+      listener()
+    } catch {
+      // Isolate per-listener failures so other route subscribers still run.
+    }
+  }
+}
+
+function dispatchRouteCheck(): void {
+  const href = currentHref()
+  if (href === routeLastHref) return
+  routeLastHref = href
+  notifyRouteListeners()
+}
+
+function dispatchRouteEvent(): void {
+  routeLastHref = currentHref()
+  notifyRouteListeners()
+}
+
+function installRouteBus(): () => void {
+  if (typeof window === "undefined") return () => {}
+  routeLastHref = currentHref()
+  const stops: Array<() => void> = []
+  window.addEventListener("popstate", dispatchRouteEvent)
+  window.addEventListener("hashchange", dispatchRouteEvent)
+  stops.push(() => {
+    window.removeEventListener("popstate", dispatchRouteEvent)
+    window.removeEventListener("hashchange", dispatchRouteEvent)
+  })
+  const nav = (window as unknown as { navigation?: EventTarget }).navigation
+  if (nav && typeof nav.addEventListener === "function") {
+    nav.addEventListener("navigatesuccess", dispatchRouteCheck)
+    stops.push(() => nav.removeEventListener("navigatesuccess", dispatchRouteCheck))
+  }
+  let wrappedHistory = false
+  try {
+    const history = window.history
+    if (history && typeof history.pushState === "function" && typeof history.replaceState === "function") {
+      const origPush = history.pushState
+      const origReplace = history.replaceState
+      const wrappedPush = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const result = origPush.apply(this, args)
+        dispatchRouteCheck()
+        return result
+      }
+      const wrappedReplace = function (this: History, ...args: Parameters<History["replaceState"]>) {
+        const result = origReplace.apply(this, args)
+        dispatchRouteCheck()
+        return result
+      }
+      history.pushState = wrappedPush
+      history.replaceState = wrappedReplace
+      wrappedHistory = true
+      stops.push(() => {
+        if (history.pushState === wrappedPush) history.pushState = origPush
+        if (history.replaceState === wrappedReplace) history.replaceState = origReplace
+      })
+    }
+  } catch {
+    // Frozen or restricted History object; fall back below only if navigation API is also absent.
+  }
+  if (!wrappedHistory && !(nav && typeof nav.addEventListener === "function")) {
+    const timer = setInterval(dispatchRouteCheck, 2000) as unknown as { unref?: () => void }
+    timer?.unref?.()
+    stops.push(() => clearInterval(timer as unknown as ReturnType<typeof setInterval>))
+  }
+  return () => {
+    for (const stop of stops) stop()
+  }
+}
+
+export function onRouteChange(listener: RouteListener): () => void {
+  routeListeners.add(listener)
+  if (!routeTeardown) routeTeardown = installRouteBus()
+  return () => {
+    routeListeners.delete(listener)
+    if (routeListeners.size === 0 && routeTeardown) {
+      const stop = routeTeardown
+      routeTeardown = null
+      stop()
+    }
+  }
+}

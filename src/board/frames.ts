@@ -119,7 +119,7 @@ interface FramePool {
    * so it starts again on the next `schedule`. For a view transition about to
    * capture the page: see `open` in ./index.
    */
-  holdFresh(ms: number): void
+  holdFresh(ms: number, excludePath?: string): void
   /**
    * Sends every frame back to about:blank after `ms`, unless `schedule` is
    * called first. For a board that has closed, or a prewarm nobody followed.
@@ -130,6 +130,8 @@ interface FramePool {
 
 interface FramePoolOptions {
   max?: number
+  /** Maximum concurrent in-flight frame loads (default 1; board passes 2). */
+  concurrency?: number
   /** Test seam: how long a load may take before the frame is failed. */
   loadTimeoutMs?: number
   /** Extra selectors to hide inside every frame — the host's dev chrome and the companions'. */
@@ -139,11 +141,12 @@ interface FramePoolOptions {
 
 export function createFramePool(options: FramePoolOptions = {}): FramePool {
   const max = Math.max(1, options.max ?? MAX_LOADED_FRAMES)
+  const concurrency = Math.max(1, options.concurrency ?? 1)
   const views = new Map<
     string,
     FrameView & { statusLine: HTMLElement; timer: number; startedAt: number; before: Document | null; pendingBlank: boolean }
   >()
-  let loading: string | null = null
+  const loading = new Set<string>()
   let desired: string[] = []
   let idleTimer = 0
 
@@ -173,7 +176,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     cleanFrameDocument(view.iframe, options.hideSelector)
     setStatus(view, "loaded")
     readTitle(view)
-    if (loading === path) loading = null
+    loading.delete(path)
     try {
       options.onLoad?.(view)
     } catch (error) {
@@ -185,7 +188,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
   const start = (path: string) => {
     const view = views.get(path)
     if (!view) return
-    loading = path
+    loading.add(path)
     setStatus(view, "loading")
     view.startedAt = performance.now()
     view.before = view.iframe.contentDocument
@@ -196,7 +199,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
   const fail = (path: string) => {
     const view = views.get(path)
     if (!view || view.status !== "loading") return
-    if (loading === path) loading = null
+    loading.delete(path)
     view.pendingBlank = true
     view.iframe.setAttribute("src", "about:blank")
     view.title = ""
@@ -208,7 +211,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     const view = views.get(path)
     if (!view) return
     clearTimeout(view.timer)
-    if (loading === path) loading = null
+    loading.delete(path)
     view.pendingBlank = true
     view.iframe.setAttribute("src", "about:blank")
     view.title = ""
@@ -224,27 +227,28 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
     for (const view of views.values()) {
       if (view.status === "idle") view.statusLine.textContent = statusText(wanted.includes(view.path) ? "idle" : "evicted")
     }
-    if (loading) return
-    const next = wanted.find((path) => {
-      const status = views.get(path)!.status
-      return status !== "loaded" && status !== "failed"
-    })
-    if (!next) return
-    const live = loaded()
-    if (live.length >= max) {
-      // Farthest first: the loaded frame latest in the priority order, and any
-      // frame not in it at all before that.
-      const rank = (path: string) => {
-        const index = desired.indexOf(path)
-        return index === -1 ? Number.MAX_SAFE_INTEGER : index
+    while (loading.size < concurrency) {
+      const next = wanted.find((path) => {
+        const status = views.get(path)!.status
+        return status !== "loaded" && status !== "failed" && status !== "loading"
+      })
+      if (!next) return
+      const live = loaded()
+      if (live.length + loading.size >= max) {
+        // Farthest first: the loaded frame latest in the priority order, and any
+        // frame not in it at all before that.
+        const rank = (path: string) => {
+          const index = desired.indexOf(path)
+          return index === -1 ? Number.MAX_SAFE_INTEGER : index
+        }
+        const victim = live
+          .filter((view) => !wanted.includes(view.path))
+          .sort((a, b) => rank(b.path) - rank(a.path))[0]
+        if (!victim) return
+        evict(victim.path)
       }
-      const victim = live
-        .filter((view) => !wanted.includes(view.path))
-        .sort((a, b) => rank(b.path) - rank(a.path))[0]
-      if (!victim) return
-      evict(victim.path)
+      start(next)
     }
-    start(next)
   }
 
   return {
@@ -328,7 +332,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
       const view = views.get(path)
       if (!view) return
       clearTimeout(view.timer)
-      if (loading === path) loading = null
+      loading.delete(path)
       view.element.remove()
       views.delete(path)
       pump()
@@ -344,23 +348,26 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
 
     loadedCount: () => loaded().length,
 
-    holdFresh(ms) {
-      const view = loading ? views.get(loading) : undefined
-      if (!view || view.status !== "loading" || performance.now() - view.startedAt >= ms) return
-      // Still the document it had before `src` was set: nothing has committed.
-      if (view.iframe.contentDocument !== view.before) return
-      clearTimeout(view.timer)
-      loading = null
-      view.pendingBlank = true
-      view.iframe.setAttribute("src", "about:blank")
-      setStatus(view, "idle")
+    holdFresh(ms, excludePath) {
+      for (const path of [...loading]) {
+        if (excludePath && path === excludePath) continue
+        const view = views.get(path)
+        if (!view || view.status !== "loading" || performance.now() - view.startedAt >= ms) continue
+        // Still the document it had before `src` was set: nothing has committed.
+        if (view.iframe.contentDocument !== view.before) continue
+        clearTimeout(view.timer)
+        loading.delete(path)
+        view.pendingBlank = true
+        view.iframe.setAttribute("src", "about:blank")
+        setStatus(view, "idle")
+      }
     },
 
     release(ms) {
       clearTimeout(idleTimer)
       desired = []
       idleTimer = after(ms, () => {
-        loading = null
+        loading.clear()
         for (const view of views.values()) {
           if (
             view.status !== "loaded" &&
@@ -388,7 +395,7 @@ export function createFramePool(options: FramePoolOptions = {}): FramePool {
         view.element.remove()
       }
       views.clear()
-      loading = null
+      loading.clear()
       desired = []
     },
   }

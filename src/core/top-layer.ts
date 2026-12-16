@@ -63,7 +63,13 @@ const remember = (node: Element): void => {
  * The token picker's search field is one.
  */
 export function mountChrome(...nodes: Node[]): void {
-  for (const node of nodes) shieldChromeRoot(node)
+  const theme = document.documentElement.getAttribute("data-de-theme") || "dark"
+  for (const node of nodes) {
+    shieldChromeRoot(node)
+    if (node instanceof Element && node.hasAttribute(CHROME_ATTR) && !node.hasAttribute("data-de-theme")) {
+      node.setAttribute("data-de-theme", theme)
+    }
+  }
   ;(currentBox() ?? document.body).append(...nodes)
 }
 

@@ -2,7 +2,7 @@
   "name": "dezzi",
   "version": "0.1.0",
   "private": true,
-  "description": "A Figma-like visual editor that attaches to your running React or Angular app and turns every edit into a note your coding agent makes in source.",
+  "description": "Open-source agentic design tool: edit your running React, Angular, or HTML app like Figma and let your coding agent write every change in source via MCP.",
   "license": "MIT",
   "author": "Haoyang (Phil) Li",
   "repository": {
@@ -12,18 +12,27 @@
   "bugs": {
     "url": "https://github.com/phil8-li/dezzi/issues"
   },
-  "homepage": "https://github.com/phil8-li/dezzi#readme",
+  "homepage": "https://phil8-li.github.io/dezzi-landing-page/",
   "keywords": [
-    "nextjs",
-    "angular",
-    "tailwindcss",
+    "agentic-design",
+    "agentic-design-tool",
+    "ai-design-tool",
     "visual-editor",
+    "vibe-coding",
+    "coding-agent",
+    "mcp",
+    "mcp-server",
+    "mcp-apps",
     "design-tools",
     "design-systems",
     "design-tokens",
     "devtools",
-    "mcp",
-    "react"
+    "react",
+    "nextjs",
+    "angular",
+    "tailwindcss",
+    "local-first",
+    "figma"
   ],
   "type": "module",
   "bin": {
@@ -63,8 +72,6 @@
   "dependencies": {
     "@babel/parser": "^8.0.10",
     "esbuild": "^0.28.1",
-    "motion": "^14.9.0",
-    "motion-panels": "^0.6.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-rewrite-cli": "0.1.1",

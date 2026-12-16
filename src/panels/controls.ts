@@ -40,6 +40,10 @@
  * styles are a different thing and are never called options here.
  */
 
+import { ensureSheet } from "../core/css-slots"
+import { optionsCss } from "../core/css/options"
+import { tokenPickerCss } from "../core/css/token-picker"
+import { variantsCss } from "../core/css/variants"
 import { after, clear, cssEscape, el } from "../core/dom"
 import { icon } from "../core/icons"
 import type { EditorContext } from "../core/context"
@@ -719,6 +723,9 @@ function emptyState(title: string | null, text: string, action: HTMLElement | nu
  * asking the document whether any ancestor is hidden.
  */
 export function controlsTab(editor: EditorContext, onScreen?: () => boolean): LeftPanelTab {
+  ensureSheet("options", optionsCss)
+  ensureSheet("token-picker", tokenPickerCss)
+  ensureSheet("variants", variantsCss)
   const filter = el("input", {
     class: "de-opt-filter",
     type: "search",

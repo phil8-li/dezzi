@@ -30,14 +30,14 @@
  *     the next ask.
  */
 
-import { realpathSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 
 import { isEditableSourcePath, resolveEditableSource } from "../config.mjs"
 import { PLUGINS, hostParse } from "./babel.mjs"
 import { collectFiles } from "./component-usage.mjs"
-import { createLimiter } from "./file-io.mjs"
+import { createLimiter, dirsFresh } from "./file-io.mjs"
 import { jsxName } from "./react-source.mjs"
 
 /** The walk is `component-usage.mjs`'s; the file cap is higher because a miss here costs an agent minutes. */
@@ -409,7 +409,7 @@ function analyze(ast, { jsx }) {
   }
 
   const visitChildren = (node, ctx) => {
-    for (const key of Object.keys(node)) {
+    for (const key in node) {
       if (key === "loc" || key === "leadingComments" || key === "trailingComments" || key === "innerComments") continue
       const value = node[key]
       if (value && typeof value === "object") visit(value, ctx)
@@ -564,7 +564,7 @@ export function createSourceLocator(config, options = {}) {
   const maxFiles = options.maxFiles ?? MAX_FILES
   const budgetMs = options.budgetMs ?? BUDGET_MS
   const parse = options.parse ?? hostParse(root)
-  const gate = createLimiter()
+  const gate = createLimiter(32)
 
   const files = new Map()
   let listing = null
@@ -579,47 +579,44 @@ export function createSourceLocator(config, options = {}) {
 
   /**
    * Every code file, `src/` and `app/` first.
-   *
-   * A real prototype measured at 3,800 code files, 2,900 of them under `src/`
-   * and the rest in vendored copies, storybooks and scripts; walked in plain
-   * name order the cap ran out in a storybook folder before `src/` was
-   * reached. The folders an app's components live in are walked first, so a
-   * cap that bites drops the extras rather than the app.
    */
   async function list() {
-    if (listing && Date.now() - listing.at < LISTING_TTL_MS) return listing
+    if (listing && (Date.now() - listing.at < LISTING_TTL_MS || dirsFresh(listing.dirs))) return listing
     const firsts = []
     for (const name of PRIORITY_FOLDERS) {
       const folder = path.join(root, name)
       const stat = await fs.lstat(folder).catch(() => null)
       if (stat?.isDirectory()) firsts.push(folder)
     }
-    const accepts = (file) => {
-      const relative = path.relative(root, file)
-      return (
-        CODE_EXTENSIONS.has(path.extname(file).toLowerCase()) &&
-        isEditableSourcePath(config, file, relative, canonicalRoot ? path.join(canonicalRoot, relative) : undefined)
-      )
+    const accepts = (file, walkedRelative) => {
+      if (!CODE_EXTENSIONS.has(path.extname(file).toLowerCase())) return false
+      const relative = walkedRelative && !path.isAbsolute(walkedRelative) ? walkedRelative : path.relative(root, file)
+      return isEditableSourcePath(config, file, relative, canonicalRoot ? path.join(canonicalRoot, relative) : undefined)
     }
     const all = []
+    const dirs = []
     let truncated = false
     for (const folder of firsts) {
-      const walked = await collectFiles(folder, accepts, { maxFiles: maxFiles - all.length, maxDepth: MAX_DEPTH })
+      const prefixRel = path.relative(root, folder)
+      const folderAccepts = (file, rel) => accepts(file, rel ? `${prefixRel}${path.sep}${rel}` : prefixRel)
+      const walked = await collectFiles(folder, folderAccepts, { maxFiles: maxFiles - all.length, maxDepth: MAX_DEPTH, dirs })
       all.push(...walked.files)
       truncated ||= walked.truncated
     }
-    const inFirst = (file) => firsts.some((folder) => file.startsWith(folder + path.sep))
-    const rest = await collectFiles(root, (file) => !inFirst(file) && accepts(file), {
+    const skipDirs = new Set(firsts)
+    const rest = await collectFiles(root, accepts, {
       maxFiles: Math.max(0, maxFiles - all.length),
       maxDepth: MAX_DEPTH,
+      skipDirs,
+      dirs,
     })
     all.push(...rest.files)
     truncated ||= rest.truncated
-    const walked = { files: all, truncated }
-    listing = { at: Date.now(), files: walked.files, truncated: walked.truncated }
+    const jsxFiles = all.filter((file) => JSX_EXTENSIONS.has(path.extname(file).toLowerCase()))
+    listing = { at: Date.now(), files: all, jsxFiles, dirs, truncated }
     // Forget files the walk no longer reaches, so the cache stays the size of the project.
-    if (!walked.truncated) {
-      const seen = new Set(walked.files)
+    if (!truncated) {
+      const seen = new Set(all)
       for (const file of files.keys()) if (!seen.has(file)) files.delete(file)
     }
     return listing
@@ -632,17 +629,27 @@ export function createSourceLocator(config, options = {}) {
    *   | { kind: "invalid", file, mtimeMs, size }
    * `source` is released as soon as the file parses (or fails to parse).
    */
-  async function load(file) {
-    const stat = await fs.stat(file).catch(() => null)
-    if (!stat || !stat.isFile() || stat.size > MAX_FILE_BYTES) return null
-    let entry = files.get(file)
-    if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+  function loadSyncOrAsync(file) {
+    let stat
+    try {
+      stat = statSync(file)
+    } catch {
+      return null
+    }
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null
+    const existing = files.get(file)
+    if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) return existing
+    return gate(async () => {
       const source = await fs.readFile(file, "utf8").catch(() => null)
       if (source === null) return null
-      entry = { kind: "raw", file, mtimeMs: stat.mtimeMs, size: stat.size, source }
+      const entry = { kind: "raw", file, mtimeMs: stat.mtimeMs, size: stat.size, source }
       files.set(file, entry)
-    }
-    return entry
+      return entry
+    })
+  }
+
+  async function load(file) {
+    return await loadSyncOrAsync(file)
   }
 
   function analysisOf(entry) {
@@ -670,7 +677,21 @@ export function createSourceLocator(config, options = {}) {
     }
   }
 
-  const loadAll = (paths) => Promise.all(paths.map((file) => gate(() => load(file))))
+  const loadAll = async (paths) => {
+    const results = new Array(paths.length)
+    const pending = []
+    for (let i = 0; i < paths.length; i += 1) {
+      const res = loadSyncOrAsync(paths[i])
+      if (res && typeof res.then === "function") {
+        const slot = i
+        pending.push(res.then((val) => { results[slot] = val }))
+      } else {
+        results[i] = res
+      }
+    }
+    if (pending.length) await Promise.all(pending)
+    return results
+  }
 
   /** The file a relative import names, inside the project, or null. */
   async function importTarget(fromFile, specifier) {
@@ -764,20 +785,64 @@ export function createSourceLocator(config, options = {}) {
       if (Date.now() > deadline) throw OVER_BUDGET
     }
 
-    const walked = await list()
-    spent()
-    const jsxFiles = walked.files.filter((file) => JSX_EXTENSIONS.has(path.extname(file).toLowerCase()))
     const hinted = query.file ? resolveEditableSource(config, query.file) : null
+    let walked = null
+    const ensureList = async () => {
+      if (!walked) {
+        walked = await list()
+        spent()
+      }
+      return walked
+    }
     const finish = async (answer) => {
       // The analysis between the last batch and here can outlast a tight
       // budget on a loaded machine; the answer is still the budget's.
       spent()
-      const texts = query.wantText ? await textSources(walked.files, query.text, spent) : []
-      return { ...base, ...answer, textSources: texts, truncated: walked.truncated, ms: Date.now() - started }
+      const texts = query.wantText ? await textSources((await ensureList()).files, query.text, spent) : []
+      return { ...base, ...answer, textSources: texts, truncated: walked?.truncated ?? false, ms: Date.now() - started }
+    }
+
+    const scoreAndFinish = async (searched, inOwner, owner, skipped, fromStack) => {
+      if (!searched.length) {
+        return finish({ confidence: "none", reason: (fromStack ? query.components : query.owners).some(Boolean) ? "component not found in the project" : "no component" })
+      }
+      let matches = []
+      for (const entry of searched) {
+        const analysis = analysisOf(entry)
+        matches.push(...(await scoreIn(entry, analysis.hosts.filter(inOwner), query)))
+        spent()
+      }
+      let outside = false
+      if (!matches.length) {
+        // JSX in a helper outside the component body (a module-level render
+        // function), in the same files. Never exact: it is not where the owner's
+        // own body writes it.
+        for (const entry of searched) {
+          const analysis = analysisOf(entry)
+          matches.push(...(await scoreIn(entry, analysis.hosts.filter((candidate) => !inOwner(candidate)), query)))
+        }
+        outside = matches.length > 0
+      }
+      rank(matches)
+
+      if (!matches.length) return finish({ confidence: "none", owner, reason: "no written element matches" })
+      const top = describe(matches[0])
+      const ownerName = owner ?? top.owner
+      if (matches.length === 1 && !outside && !skipped) {
+        return finish({ confidence: "exact", via: fromStack ? "stack" : "owner", ...top, owner: ownerName })
+      }
+      return finish({
+        confidence: "likely",
+        via: fromStack ? "stack" : "owner",
+        owner: ownerName,
+        candidates: matches.slice(0, MAX_CANDIDATES).map(describe),
+        reason: matches.length > 1 ? `${matches.length} written elements match` : skipped ? "the nearest owner is not in the project" : "written outside the component body",
+      })
     }
 
     // React 18 and older stamp the element's own position on its fiber. Taken
     // as exact when that line of that file writes an element of this tag.
+    // Checked BEFORE walking the repository so a hinted hit costs one file read.
     if (hinted && query.line) {
       const entry = await load(hinted)
       const analysis = entry && analysisOf(entry)
@@ -797,15 +862,48 @@ export function createSourceLocator(config, options = {}) {
     // component stack above the element (the owner is always among them).
     const fromStack = !query.owners.length
     const names = fromStack ? query.components : query.owners
-    const entries = await loadAll(jsxFiles)
+
+    // React 19 fast path: when React gave us `query.file` (`hinted`), check that
+    // single file before walking the project. By the tie-breaker rule below, if
+    // `hinted` declares `names[0]` (or `names[0]` is anonymous), `hinted` is
+    // guaranteed to be the sole file searched — no full-repo walk or parse needed.
+    if (!fromStack && hinted) {
+      if (!names[0]) {
+        const entry = await load(hinted)
+        if (entry && analysisOf(entry)) {
+          return scoreAndFinish([entry], () => true, null, false, false)
+        }
+        return finish({ confidence: "none", reason: names.some(Boolean) ? "component not found in the project" : "no component" })
+      }
+      if (JSX_EXTENSIONS.has(path.extname(hinted).toLowerCase())) {
+        const entry = await load(hinted)
+        const analysis = entry && analysisOf(entry)
+        if (analysis?.components.has(names[0])) {
+          const targetName = names[0]
+          return scoreAndFinish([entry], (candidate) => Boolean(candidate.component?.includes(targetName)), targetName, false, false)
+        }
+      }
+    } else if (!fromStack && !names[0]) {
+      return finish({ confidence: "none", reason: names.some(Boolean) ? "component not found in the project" : "no component" })
+    }
+
+    const currentWalk = await ensureList()
+    const entries = await loadAll(currentWalk.jsxFiles)
     spent()
     const declaring = (name) => {
       if (!name) return []
+      const escaped = name.replace(/\$/g, "\\$")
+      // Conservative declaration pre-filter: avoids Babel-parsing every file that
+      // merely imports or renders `<Name />`, while keeping `\u` escapes safe.
+      const declPattern = new RegExp(`(?:\\b(?:function|class|const|let|var)\\s+${escaped}\\b|\\b${escaped}\\s*=|function\\s*\\*\\s*${escaped}\\b)`)
       const hits = []
       for (const entry of entries) {
         spent()
         if (!entry || entry.kind === "invalid") continue
-        if (entry.kind === "raw" && !entry.source.includes(name)) continue
+        if (entry.kind === "raw") {
+          if (!entry.source.includes(name) && !entry.source.includes("\\u")) continue
+          if (!declPattern.test(entry.source) && !entry.source.includes("\\u")) continue
+        }
         if (analysisOf(entry)?.components.has(name)) hits.push(entry)
       }
       return hits
@@ -816,29 +914,20 @@ export function createSourceLocator(config, options = {}) {
     let searched = []
     let inOwner = null
     if (!fromStack) {
-      if (!names[0]) {
-        // An anonymous component: React 19 still names its file.
-        const entry = hinted ? await load(hinted) : null
-        if (entry && analysisOf(entry)) {
-          searched = [entry]
-          inOwner = () => true
+      for (const [index, name] of names.entries()) {
+        if (!name) continue
+        let found = declaring(name)
+        if (!found.length) continue
+        // The same name in two files: React's own file for the element decides.
+        if (found.length > 1 && hinted) {
+          const pick = found.filter((entry) => entry.file === hinted)
+          if (pick.length) found = pick
         }
-      } else {
-        for (const [index, name] of names.entries()) {
-          if (!name) continue
-          let found = declaring(name)
-          if (!found.length) continue
-          // The same name in two files: React's own file for the element decides.
-          if (found.length > 1 && hinted) {
-            const pick = found.filter((entry) => entry.file === hinted)
-            if (pick.length) found = pick
-          }
-          owner = name
-          skipped = index > 0
-          searched = found
-          inOwner = (candidate) => Boolean(candidate.component?.includes(name))
-          break
-        }
+        owner = name
+        skipped = index > 0
+        searched = found
+        inOwner = (candidate) => Boolean(candidate.component?.includes(name))
+        break
       }
     } else {
       const set = new Set(names)
@@ -846,42 +935,7 @@ export function createSourceLocator(config, options = {}) {
       inOwner = (candidate) => Boolean(candidate.component?.some((name) => set.has(name)))
     }
 
-    if (!searched.length) {
-      return finish({ confidence: "none", reason: names.some(Boolean) ? "component not found in the project" : "no component" })
-    }
-
-    let matches = []
-    for (const entry of searched) {
-      const analysis = analysisOf(entry)
-      matches.push(...(await scoreIn(entry, analysis.hosts.filter(inOwner), query)))
-      spent()
-    }
-    let outside = false
-    if (!matches.length) {
-      // JSX in a helper outside the component body (a module-level render
-      // function), in the same files. Never exact: it is not where the owner's
-      // own body writes it.
-      for (const entry of searched) {
-        const analysis = analysisOf(entry)
-        matches.push(...(await scoreIn(entry, analysis.hosts.filter((candidate) => !inOwner(candidate)), query)))
-      }
-      outside = matches.length > 0
-    }
-    rank(matches)
-
-    if (!matches.length) return finish({ confidence: "none", owner, reason: "no written element matches" })
-    const top = describe(matches[0])
-    const ownerName = owner ?? top.owner
-    if (matches.length === 1 && !outside && !skipped) {
-      return finish({ confidence: "exact", via: fromStack ? "stack" : "owner", ...top, owner: ownerName })
-    }
-    return finish({
-      confidence: "likely",
-      via: fromStack ? "stack" : "owner",
-      owner: ownerName,
-      candidates: matches.slice(0, MAX_CANDIDATES).map(describe),
-      reason: matches.length > 1 ? `${matches.length} written elements match` : skipped ? "the nearest owner is not in the project" : "written outside the component body",
-    })
+    return scoreAndFinish(searched, inOwner, owner, skipped, fromStack)
   }
 
   return {

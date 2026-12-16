@@ -10,7 +10,8 @@
  */
 
 import type { EditorContext } from "../core/context"
-import { FIND_HIGHLIGHT_CSS } from "../core/css/shortcuts"
+import { ensureSheet } from "../core/css-slots"
+import { FIND_HIGHLIGHT_CSS, shortcutsCss } from "../core/css/shortcuts"
 import { el, isChrome, listen } from "../core/dom"
 import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
@@ -59,10 +60,13 @@ interface TextSpan {
   /** Normalized character range `[start, end)` inside `TextSegment.text`. */
   start: number
   end: number
-  /** Raw `node.data` start offset for each normalized character in `[start, end)`. */
-  rawStarts: number[]
-  /** Raw `node.data` end offset (exclusive) for each normalized character in `[start, end)`. */
-  rawEnds: number[]
+  /** True when normalized indices map 1:1 to `node.data` offsets (O(1) lookup). */
+  verbatim: boolean
+  /** Collapsed-whitespace state entering this text node, so raw offsets compute lazily on match only. */
+  prevWasSpace: boolean
+  hadPriorText: boolean
+  /** True only when an ancestor had suspicious zero-size / `display: contents` styling needing `getClientRects()`. */
+  checkRect: boolean
 }
 
 export interface TextSegment {
@@ -70,6 +74,8 @@ export interface TextSegment {
   win: Window
   frame: HTMLIFrameElement | null
   text: string
+  /** Pre-lowercased `text` so cached typing scans avoid repeated lowercasing. */
+  haystack: string
   spans: TextSpan[]
 }
 
@@ -146,59 +152,66 @@ export function collectTextSegments(
 
   const flush = (): void => {
     if (curSpans.length > 0 && curText.length > 0) {
-      segments.push({ doc: rootDoc, win: rootWin, frame, text: curText, spans: curSpans })
+      segments.push({
+        doc: rootDoc,
+        win: rootWin,
+        frame,
+        text: curText,
+        haystack: curText.toLowerCase(),
+        spans: curSpans,
+      })
     }
     curText = ""
     curSpans = []
     prevWasSpace = false
   }
 
-  const pushText = (node: Text, preserveSpace: boolean): void => {
+  const pushText = (node: Text, preserveSpace: boolean, checkRect: boolean): void => {
     const raw = node.data
     if (!raw) return
     const start = curText.length
-    const rawStarts: number[] = []
-    const rawEnds: number[] = []
+    const entryPrevSpace = prevWasSpace
+    const hadPriorText = start > 0
     let out = ""
 
     if (preserveSpace) {
-      for (let i = 0; i < raw.length; i += 1) {
-        out += raw[i]
-        rawStarts.push(i)
-        rawEnds.push(i + 1)
-      }
+      out = raw
       prevWasSpace = raw.length > 0 && isAsciiSpace(raw.charCodeAt(raw.length - 1))
     } else {
       let i = 0
       while (i < raw.length) {
         if (isAsciiSpace(raw.charCodeAt(i))) {
-          const runStart = i
           while (i < raw.length && isAsciiSpace(raw.charCodeAt(i))) i += 1
-          if (!prevWasSpace && (curText.length > 0 || out.length > 0)) {
+          if (!prevWasSpace && (hadPriorText || out.length > 0)) {
             out += " "
-            rawStarts.push(runStart)
-            rawEnds.push(i)
             prevWasSpace = true
           }
         } else {
-          out += raw[i]
-          rawStarts.push(i)
-          rawEnds.push(i + 1)
+          const runStart = i
+          while (i < raw.length && !isAsciiSpace(raw.charCodeAt(i))) i += 1
+          out += raw.slice(runStart, i)
           prevWasSpace = false
-          i += 1
         }
       }
     }
 
     if (out.length === 0) return
     curText += out
-    curSpans.push({ node, start, end: curText.length, rawStarts, rawEnds })
+    curSpans.push({
+      node,
+      start,
+      end: curText.length,
+      verbatim: preserveSpace || out === raw,
+      prevWasSpace: entryPrevSpace,
+      hadPriorText,
+      checkRect,
+    })
   }
 
-  const walkChildren = (parent: ParentNode, visible: boolean, preserveSpace: boolean): void => {
+  const walkChildren = (parent: ParentNode, visible: boolean, preserveSpace: boolean, checkRect: boolean): void => {
     for (let child = parent.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === 3) {
-        if (visible) pushText(child as Text, preserveSpace)
+        if (visible) pushText(child as Text, preserveSpace, checkRect)
         continue
       }
       if (child.nodeType !== 1) continue
@@ -211,6 +224,14 @@ export function collectTextSegments(
       if (tag === "BR" || tag === "HR") {
         flush()
         continue
+      }
+
+      // Skip empty leaf elements (e.g. `<img>`, `<input>`, spacer `<div>`) when
+      // there is no open text run to split, and skip text-free `<svg>` subtrees
+      // before calling `getComputedStyle`.
+      if (tag !== "IFRAME" && !element.shadowRoot) {
+        if (!element.firstChild && curText.length === 0) continue
+        if ((tag === "svg" || tag === "SVG") && !element.textContent?.trim()) continue
       }
 
       const cs = rootWin.getComputedStyle(element)
@@ -241,19 +262,55 @@ export function collectTextSegments(
             : visible
       const nextPreserve = PRESERVE_SPACE.test(cs.whiteSpace)
       const isInline = INLINE_DISPLAY.test(cs.display)
+      const nextCheckRect =
+        checkRect ||
+        cs.display === "contents" ||
+        cs.fontSize === "0px" ||
+        cs.width === "0px" ||
+        cs.height === "0px"
 
       if (!isInline) flush()
       if (element.shadowRoot) {
-        walkChildren(element.shadowRoot, nextVisible, nextPreserve)
+        walkChildren(element.shadowRoot, nextVisible, nextPreserve, nextCheckRect)
       }
-      walkChildren(element, nextVisible, nextPreserve)
+      if (element.firstChild) {
+        walkChildren(element, nextVisible, nextPreserve, nextCheckRect)
+      }
       if (!isInline) flush()
     }
   }
 
-  walkChildren(body, true, false)
+  walkChildren(body, true, false, false)
   flush()
   return segments
+}
+
+/** Lazily computes the raw `node.data` offset for one normalized character index in `span`. */
+function rawOffsetFor(span: TextSpan, normIndex: number, isEnd: boolean): number {
+  if (span.verbatim) return isEnd ? normIndex + 1 : normIndex
+  const raw = span.node.data
+  let prev = span.prevWasSpace
+  let emitted = span.hadPriorText
+  let pos = 0
+  let i = 0
+  while (i < raw.length) {
+    if (isAsciiSpace(raw.charCodeAt(i))) {
+      const runStart = i
+      while (i < raw.length && isAsciiSpace(raw.charCodeAt(i))) i += 1
+      if (!prev && emitted) {
+        if (pos === normIndex) return isEnd ? i : runStart
+        pos += 1
+        prev = true
+      }
+    } else {
+      if (pos === normIndex) return isEnd ? i + 1 : i
+      pos += 1
+      prev = false
+      emitted = true
+      i += 1
+    }
+  }
+  return raw.length
 }
 
 function findSpanAt(spans: TextSpan[], index: number): TextSpan | null {
@@ -278,16 +335,13 @@ function rangeHasVisibleRect(range: Range): boolean {
   return false
 }
 
-/** Finds case-insensitive non-overlapping matches in the prototype's rendered text. */
-export function findMatchesInDocument(
+function findMatchesInSegments(
   query: string,
-  rootDoc: Document = document,
-  rootWin: Window = window,
+  segments: readonly TextSegment[],
   maxMatches: number = MAX_MATCHES
 ): FindResult {
   if (!query) return { matches: [], capped: false }
   const needle = query.toLowerCase()
-  const segments = collectTextSegments(rootDoc, rootWin, null)
   const matches: FindMatch[] = []
   let capped = false
   const layoutCache = new WeakMap<Document, boolean>()
@@ -299,8 +353,9 @@ export function findMatchesInDocument(
     return value
   }
 
-  for (const segment of segments) {
-    const haystack = segment.text.toLowerCase()
+  for (let s = 0; s < segments.length; s += 1) {
+    const segment = segments[s]
+    const haystack = segment.haystack
     let from = 0
     while (from <= haystack.length - needle.length) {
       const at = haystack.indexOf(needle, from)
@@ -310,13 +365,15 @@ export function findMatchesInDocument(
       const startSpan = findSpanAt(segment.spans, at)
       const endSpan = findSpanAt(segment.spans, end - 1)
       if (!startSpan || !endSpan) continue
-      const startOffset = startSpan.rawStarts[at - startSpan.start]
-      const endOffset = endSpan.rawEnds[end - 1 - endSpan.start]
+      const startOffset = rawOffsetFor(startSpan, at - startSpan.start, false)
+      const endOffset = rawOffsetFor(endSpan, end - 1 - endSpan.start, true)
       try {
         const range = segment.doc.createRange()
         range.setStart(startSpan.node, startOffset)
         range.setEnd(endSpan.node, endOffset)
-        if (docHasLayout(segment.doc) && !rangeHasVisibleRect(range)) continue
+        if ((startSpan.checkRect || endSpan.checkRect) && docHasLayout(segment.doc) && !rangeHasVisibleRect(range)) {
+          continue
+        }
         matches.push({ range, doc: segment.doc, win: segment.win, frame: segment.frame })
         if (matches.length >= maxMatches) {
           capped = true
@@ -328,6 +385,17 @@ export function findMatchesInDocument(
     }
   }
   return { matches, capped }
+}
+
+/** Finds case-insensitive non-overlapping matches in the prototype's rendered text. */
+export function findMatchesInDocument(
+  query: string,
+  rootDoc: Document = document,
+  rootWin: Window = window,
+  maxMatches: number = MAX_MATCHES
+): FindResult {
+  if (!query) return { matches: [], capped: false }
+  return findMatchesInSegments(query, collectTextSegments(rootDoc, rootWin, null), maxMatches)
 }
 
 function highlightRegistry(win: Window): HighlightRegistryLike | null {
@@ -408,7 +476,7 @@ function hasInnerOverlayOpen(): boolean {
   return false
 }
 
-export function installFind(context: EditorContext): () => void {
+export function installFind(context: EditorContext, initialAction?: FindAction): () => void {
   let root: HTMLElement | null = null
   let input: HTMLInputElement | null = null
   let countEl: HTMLElement | null = null
@@ -422,10 +490,15 @@ export function installFind(context: EditorContext): () => void {
   let activeIndex = -1
   let returnFocus: Element | null = null
   let observer: MutationObserver | null = null
+  let cachedSegments: TextSegment[] | null = null
   let mutationTimer: ReturnType<typeof setTimeout> | null = null
   let announceTimer: ReturnType<typeof setTimeout> | null = null
   const touchedWindows = new Set<Window>()
   const adoptedFrames = new WeakSet<Window>()
+
+  const invalidateSegments = (): void => {
+    cachedSegments = null
+  }
 
   const isOpen = (): boolean => root !== null && root.isConnected
 
@@ -675,7 +748,8 @@ export function installFind(context: EditorContext): () => void {
       return
     }
 
-    const result = findMatchesInDocument(query, document, window)
+    if (!cachedSegments) cachedSegments = collectTextSegments(document, window, null)
+    const result = findMatchesInSegments(query, cachedSegments)
     matches = result.matches
     capped = result.capped
     if (matches.length === 0) {
@@ -725,9 +799,11 @@ export function installFind(context: EditorContext): () => void {
   const startObserver = (): void => {
     if (observer || !document.body || typeof MutationObserver !== "function") return
     observer = new MutationObserver((records) => {
-      if (!isOpen() || !lastQuery) return
+      if (!isOpen()) return
       const hostChanged = records.some((record) => !isChrome(record.target))
       if (!hostChanged) return
+      invalidateSegments()
+      if (!lastQuery) return
       if (mutationTimer !== null) clearTimeout(mutationTimer)
       mutationTimer = setTimeout(() => {
         mutationTimer = null
@@ -735,7 +811,13 @@ export function installFind(context: EditorContext): () => void {
         runSearch(lastQuery, { scroll: false, announceNow: false, preserveAnchor: true })
       }, MUTATION_DEBOUNCE_MS)
     })
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden"],
+    })
   }
 
   const stopObserver = (): void => {
@@ -840,6 +922,7 @@ export function installFind(context: EditorContext): () => void {
 
   const openFind = ({ seedFromSelection = true, focusInput = true } = {}): void => {
     if (context.getState().canvasView) return
+    ensureSheet("shortcuts", shortcutsCss)
     const wasOpen = isOpen()
     if (!wasOpen) {
       const current = document.activeElement
@@ -879,6 +962,7 @@ export function installFind(context: EditorContext): () => void {
   const closeFind = ({ restoreFocus = false } = {}): void => {
     clearTimers()
     stopObserver()
+    invalidateSegments()
     clearHighlights()
     matches = []
     capped = false
@@ -989,7 +1073,10 @@ export function installFind(context: EditorContext): () => void {
       frameStops.push(listen(win!, "keydown", onKeyDown as EventListener, true))
     })
   }
-  const onFrameLoad = (event: Event): void => adoptFrame(event.target)
+  const onFrameLoad = (event: Event): void => {
+    invalidateSegments()
+    adoptFrame(event.target)
+  }
 
   const unsubscribe = context.subscribe((state, previous) => {
     if (!isOpen()) return
@@ -1001,9 +1088,11 @@ export function installFind(context: EditorContext): () => void {
   const stops = withDezziListeners(() => [
     listen(window, "keydown", onKeyDown as EventListener, true),
     listen(window, "message", onMessage as EventListener),
+    listen(window, "resize", invalidateSegments, { passive: true }),
     listen(document, "load", onFrameLoad, true),
   ])
   for (const frame of Array.from(document.querySelectorAll("iframe"))) adoptFrame(frame)
+  if (initialAction) handleAction(initialAction)
 
   return () => {
     closeFind({ restoreFocus: false })

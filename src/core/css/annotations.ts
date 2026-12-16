@@ -38,17 +38,6 @@ export const MARKER = 22
 const INDEX = 16
 
 /**
- * How small a glyph gets while it is the one leaving.
- *
- * Agentation's own number, and it is worth keeping rather than rounding to a
- * token: at 0.8 a 12px mark loses 2.4px across its diagonal, which the eye
- * reads as a direction without ever resolving a size. Deeper and the outgoing
- * glyph collapses to a dot; shallower and the two marks look like one mark
- * blurring into another.
- */
-const SWAP_SCALE = 0.8
-
-/**
  * The composer card, the textarea filling its top, and the Save button in its
  * bottom corner.
  *
@@ -721,8 +710,10 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
      solid. Every other surface here is single-line and inherits nothing. */
   line-height: ${t.type.leadingBody};
   color: ${t.color.text};
+  cursor: pointer;
   transition: background ${t.duration.hover} ${t.ease}, border-color ${t.duration.hover} ${t.ease};
 }
+.de-ann-item:focus-visible { outline: none; box-shadow: ${FOCUS_RING}; }
 /*
  * THREE ways in, ONE highlight — this rule is the correspondence.
  *
@@ -1176,6 +1167,7 @@ html[data-de-drawing], html[data-de-drawing] * { user-select: none !important; -
 .de-run-sent-list > .de-ann-item + .de-ann-item,
 .de-run-sent-list > .de-run-sent-row + .de-run-sent-row { border-top: 1px solid ${t.color.hairline}; }
 .de-run-sent-list .de-ann-item:is(:focus-within, .de-ann-item--hover) { background: ${t.color.fieldHover}; border-color: ${t.color.hairline}; }
+.de-run-sent-list .de-ann-item:focus-visible { outline: 2px solid ${t.color.accent}; outline-offset: -2px; box-shadow: none; }
 .de-run:is([data-de-run-state="failed"], [data-de-run-state="needs-sign-in"]) .de-run-sent-list .de-ann-state-detail { display: none; }
 .de-run-sent-row { display: flex; align-items: center; gap: ${t.space.sm}px; padding: ${t.space.sm}px; border-radius: 0; background: transparent; color: ${t.color.text}; line-height: ${t.type.leadingBody}; }
 .de-run-sent-row-text { flex: 1 1 auto; min-width: 0; }
@@ -1429,7 +1421,7 @@ html.dezzi-chrome-hidden .de-ann-empty-face :is(.de-av-hover,.de-av-fur) { anima
  * this panel, answers a copy on the button itself, and two products on one
  * screen confirming the same gesture two different ways reads as two products.
  * So this is its treatment, matched deliberately: both marks in one box,
- * crossfaded, the outgoing one shrinking to ${SWAP_SCALE} and the incoming one arriving at
+ * crossfaded, the outgoing one shrinking to 0.8 and the incoming one arriving at
  * full size. Its numbers are 200ms and 0.8; ours are \`duration.reveal\` and the
  * same 0.8.
  *
@@ -1444,66 +1436,10 @@ html.dezzi-chrome-hidden .de-ann-empty-face :is(.de-av-hover,.de-av-fur) { anima
  * the only channel saying the press LANDED rather than merely registered, and
  * the scale is the second — so it survives greyscale, and it survives the
  * reduced-motion rule below that takes the scale away.
- */
-.de-swap {
-  position: relative;
-  flex: none;
-  display: inline-block;
-  width: ${t.icon.marker}px; height: ${t.icon.marker}px;
-}
-/*
- * NO BLUR. There was a 4px one here, softening the outgoing mark and resolving
- * the incoming one, and the kit's grammar is that nothing blurs in or out. The
- * scale already separates the two drawings through the overlap — the leaving
- * one is at ${SWAP_SCALE} while the arriving one is near full size — so at every frame
- * one of them is visibly the smaller.
- */
-/*
- * The selector carries \`[data-dezzi]\` and \`[data-de-glyph]\` for one
- * reason, and it is the reason this crossfade never ran.
  *
- * \`css/icons.ts\` declares \`transition: stroke-width\` on
- * \`[data-dezzi] svg[data-de-glyph]\`, which is (0,2,1) against the
- * (0,1,1) this rule used to be — and \`transition\` is a shorthand, so that rule
- * did not add a property to this list, it replaced the list. Every glyph in
- * this box was transitioning \`stroke-width\` and nothing else, so the tick
- * appeared at full size and full opacity in one frame: the jump this whole
- * module exists to prevent, described in detail directly above it, and not
- * happening.
- *
- * (0,3,1) settles it outright rather than by import order. \`stroke-width\` is
- * restated because taking the declaration also means taking responsibility for
- * what it was doing — a glyph inside this box still thickens when its control
- * turns on.
+ * The \`.de-swap\` rules themselves live in \`css/icons.ts\` so they are present in
+ * \`bootShellCss\` for the toolbar's own toggle icons before the lazy Actions sheet loads.
  */
-[data-dezzi] .de-swap > svg[data-de-glyph] {
-  position: absolute; inset: 0;
-  transform-origin: center;
-  transition: opacity ${t.duration.reveal} ${t.easeReveal}, transform ${t.duration.reveal} ${t.easeReveal},
-    stroke-width ${t.duration.hover} ${t.ease};
-}
-.de-swap > .de-swap-done {
-  opacity: 0; transform: scale(${SWAP_SCALE}); color: ${t.color.success};
-}
-.de-swap--done > .de-swap-rest { opacity: 0; transform: scale(${SWAP_SCALE}); }
-.de-swap--done > .de-swap-done { opacity: 1; transform: scale(1); }
-/*
- * A TOGGLE KEEPS ITS OWN INK, and that is the entire difference between the two
- * uses of this box.
- *
- * The green above is what makes a confirmation a confirmation: on a plain pill
- * the colour is the only channel saying the press LANDED rather than merely
- * registered. A toolbar tool turning on is not a confirmation — the accent
- * surface underneath has already said which state it is in — and a green glyph
- * on that surface would be a second, contrary claim about what just happened.
- * So the toggle variant inherits, and takes only the crossfade from the rule
- * above.
- *
- * The box is sized here for the panel's \`icon.marker\` glyphs; the toolbar's are
- * \`icon.action\`, and \`core/swap-mark.ts\` writes that one case inline rather
- * than growing a second class for one number.
- */
-.de-swap--plain > .de-swap-done { color: inherit; }
 /*
  * Clear-all, waiting for its second click.
  *
@@ -1923,19 +1859,6 @@ html.dezzi-chrome-hidden .de-ann-empty-face :is(.de-av-hover,.de-av-fur) { anima
    * already at the other end, and nothing under a press squeezes.
    */
   .de-ann-toggle::after { transition: background-color ${t.duration.hover} linear !important; }
-  /*
-   * Copy's tick keeps the crossfade and gives up the squeeze — the same trade
-   * the composer makes two rules up. The fade is the frame that says the mark
-   * CHANGED rather than that the panel repainted, and cutting it leaves a green
-   * tick that was simply always there; the scale is decoration and goes. Both
-   * halves are stated, because \`transform: none\` alone would leave the outgoing
-   * glyph mid-transition at whatever scale the blanket rule froze it at.
-   */
-  [data-dezzi] .de-swap > svg[data-de-glyph] {
-    transition: opacity ${t.duration.hover} linear !important;
-  }
-  .de-swap > .de-swap-done,
-  .de-swap--done > .de-swap-rest { transform: none; }
   /* \`.de-ann-format:active\` stood beside this one until the four-segment format
      strip became a row and a \`selectField\`. Nothing wears that class now, and a
      reduced-motion exemption for a control that does not exist is one more

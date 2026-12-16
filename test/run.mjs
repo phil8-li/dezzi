@@ -70,8 +70,9 @@ const EXCLUDED = {
 // purpose: bundle-freshness (rebuilds and stubs dist/), start-screen (binds
 // 3455, scans machine ports, real HOME), ui-change (Levels 4-5 need a live editor),
 // icon-set and options (fixed folders under test/), cli, dev-flow, mcp-app,
-// mcp-hub, multi-editor, zero-config (free-port races, real HOME), updater
-// (git and builds in clones), desk (fixed sleeps against timers), the
+// mcp-hub, multi-editor, zero-config (free-port races, real HOME), proxy-retry
+// (free-port race and loopback socket reuse/connect timing under parallel load),
+// updater (git and builds in clones), desk (fixed sleeps against timers), the
 // host-pinned token, picker and responsive suites, and library-signin-live
 // (real Chrome).
 const PARALLEL_SAFE = new Set([
@@ -129,7 +130,7 @@ const PARALLEL_SAFE = new Set([
   "test/mixed-selection-cases", "test/multi-align-cases",
   "test/overlay-delivery-cases", "test/pages-cases",
   "test/paint-sections-cases", "test/position-cases",
-  "test/proxy-retry-cases", "test/resize-cases", "test/routes-cases",
+  "test/resize-cases", "test/routes-cases",
   "test/selection-cases", "test/selection-colors-cases",
   "test/selection-shell-cases", "test/shortcut-cases",
   "test/source-guard-cases", "test/spacing-handles-cases",

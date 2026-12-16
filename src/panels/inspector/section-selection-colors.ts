@@ -24,6 +24,7 @@ import {
   authoredTokenMatches,
   computedTokenMatches,
   landedValue,
+  normalizeColorLiteral,
   normalizedCssValue,
   tokenDisplayName,
   tokenNameParts,
@@ -87,8 +88,12 @@ function widthOf(computed: CSSStyleDeclaration, side: string): number {
 }
 
 /** The colours one element paints, as `[property, value]` pairs. */
-function paintsOf(element: LayerElement): Array<[string, string]> {
-  const computed = getComputedStyle(element)
+function paintsOf(
+  element: LayerElement,
+  styles?: Map<LayerElement, CSSStyleDeclaration>
+): Array<[string, string]> {
+  const computed = styles?.get(element) ?? getComputedStyle(element)
+  styles?.set(element, computed)
   const out: Array<[string, string]> = []
   if (element instanceof SVGSVGElement) {
     const shapes = Array.from(element.querySelectorAll(SHAPES))
@@ -130,7 +135,10 @@ function isChromeRoot(element: Element): boolean {
  * Every colour painted by the selection and its descendants, primary first,
  * then document order. Exported for the suite.
  */
-export function collectSelectionColors(roots: LayerElement[]): ColorGroup[] {
+export function collectSelectionColors(
+  roots: LayerElement[],
+  styles?: Map<LayerElement, CSSStyleDeclaration>
+): ColorGroup[] {
   const groups = new Map<string, ColorGroup>()
   const seen = new Set<Element>()
   let budget = WALK_LIMIT
@@ -138,7 +146,7 @@ export function collectSelectionColors(roots: LayerElement[]): ColorGroup[] {
     if (budget <= 0 || seen.has(element) || isChromeRoot(element)) return
     seen.add(element)
     budget -= 1
-    for (const [property, value] of paintsOf(element)) {
+    for (const [property, value] of paintsOf(element, styles)) {
       const key = groupKey(value)
       const group = groups.get(key) ?? { key, value, members: [] }
       group.members.push({ element, property })
@@ -183,24 +191,59 @@ function batchFor(
   return [...byElement.values()]
 }
 
+interface SharedColorTokens {
+  byId: Map<string, DesignSystemToken>
+  writableIds: Set<string>
+  choices: TokenChoice[]
+}
+
+function buildSharedColorTokens(): SharedColorTokens | null {
+  const stocked = tokensForProperty("fill-color")
+  if (!stocked.length) return null
+  const byId = new Map<string, DesignSystemToken>()
+  const writableIds = new Set<string>()
+  const choices: TokenChoice[] = stocked.map((token) => {
+    byId.set(token.id, token)
+    const writable = tokenStyleWrites("fill-color", token).length > 0
+    if (writable) writableIds.add(token.id)
+    const { group: path, leaf } = tokenNameParts(token)
+    const css = tokenSwatchCss(token)
+    return {
+      id: token.id,
+      group: path,
+      leaf,
+      name: tokenDisplayName(token),
+      preview: css ? { kind: "color", css } : { kind: "none" },
+      detail: "",
+      disabled: !writable,
+    }
+  })
+  return { byId, writableIds, choices }
+}
+
 /** The token every member is bound to, or "" when they disagree or none is certain. */
-function boundToken(group: ColorGroup): string {
+function boundToken(group: ColorGroup, styles: Map<LayerElement, CSSStyleDeclaration>): string {
+  const registry = activeDesignSystem()
   let bound: string | null = null
   for (const member of group.members) {
     const axis = axisOf(member.property)
-    const style = getComputedStyle(member.element)
+    let style = styles.get(member.element)
+    if (!style) {
+      style = getComputedStyle(member.element)
+      styles.set(member.element, style)
+    }
     const inline = member.element.style.getPropertyValue(member.property)
-    let matches = authoredTokenMatches(axis, inline, Array.from(member.element.classList))
+    let matches = authoredTokenMatches(axis, inline, Array.from(member.element.classList), registry)
     if (!matches.length) {
       matches = computedTokenMatches(
         axis,
         inline.trim() || style.getPropertyValue(member.property).trim(),
-        activeDesignSystem(),
+        registry,
         (variable) => {
           const raw = style.getPropertyValue(variable).trim()
           return raw ? normalizedCssValue(axis, raw) : ""
         },
-        (literal) => normalizedCssValue(axis, literal)
+        normalizeColorLiteral
       )
     }
     const id = matches.length === 1 && !matches[0].ambiguous ? matches[0].token.id : ""
@@ -220,6 +263,19 @@ function boundToken(group: ColorGroup): string {
 function matchedTokenFor(context: SectionContext, group: ColorGroup): string {
   let found = ""
   for (const member of group.members) {
+    // Fast gate mirroring `rawLiteral()` in `token-row.ts`: without a non-var
+    // inline value or an arbitrary bracket class (`[...]`), `matchedTokenOf`
+    // is guaranteed to answer null — skip `selectionFor` + `getComputedStyle`.
+    const inline = member.element.style.getPropertyValue(member.property).trim()
+    if (inline) {
+      if (inline.includes("var(")) return ""
+    } else {
+      const cls =
+        typeof member.element.className === "string"
+          ? member.element.className
+          : member.element.getAttribute("class") ?? ""
+      if (!cls.includes("[")) return ""
+    }
     const token = matchedTokenOf(describe(context, member.element), axisOf(member.property), member.property)
     if (!token || (found && found !== token.id)) return ""
     found = token.id
@@ -238,43 +294,30 @@ function tokenBinding(
   context: SectionContext,
   group: ColorGroup,
   index: number,
+  sharedTokens: SharedColorTokens | null,
+  styles: Map<LayerElement, CSSStyleDeclaration>,
   commit: (summary: string, valueFor: (member: ColorMember) => string) => void
 ): HTMLElement | null {
-  const stocked = tokensForProperty("fill-color")
-  if (!stocked.length) return null
+  if (!sharedTokens) return null
   const writeOf = (token: DesignSystemToken, member: ColorMember) => {
     const [write] = tokenStyleWrites(axisOf(member.property), token)
     return write ? landedValue(write, getComputedStyle(member.element)) : null
   }
-  const writable = (token: DesignSystemToken) => tokenStyleWrites("fill-color", token).length > 0
-  const choices: TokenChoice[] = stocked.map((token) => {
-    const { group: path, leaf } = tokenNameParts(token)
-    const css = tokenSwatchCss(token)
-    return {
-      id: token.id,
-      group: path,
-      leaf,
-      name: tokenDisplayName(token),
-      preview: css ? { kind: "color", css } : { kind: "none" },
-      detail: "",
-      disabled: !writable(token),
-    }
-  })
   const matchId = matchedTokenFor(context, group)
   return tokenField({
     id: `selcolor.${index}.token`,
     title: "Selection color",
     paint: true,
-    selectedId: matchId ? "" : boundToken(group),
+    selectedId: matchId ? "" : boundToken(group, styles),
     matchId: matchId || undefined,
-    choices,
+    choices: sharedTokens.choices,
     fallback: {
       preview: { kind: "color", css: group.value },
       text: colorText(group.value),
     },
     onCommit: (id) => {
-      const token = stocked.find((entry) => entry.id === id)
-      if (!token || !writable(token)) return
+      const token = sharedTokens.byId.get(id)
+      if (!token || !sharedTokens.writableIds.has(id)) return
       commit(`Apply ${tokenDisplayName(token)}`, (member) => writeOf(token, member) ?? group.value)
     },
   })
@@ -288,7 +331,13 @@ const idOf = (element: Element): number => {
   return ids.get(element) as number
 }
 
-function colorRow(context: SectionContext, group: ColorGroup, index: number): HTMLElement {
+function colorRow(
+  context: SectionContext,
+  group: ColorGroup,
+  index: number,
+  sharedTokens: SharedColorTokens | null,
+  styles: Map<LayerElement, CSSStyleDeclaration>
+): HTMLElement {
   const commit = (summary: string, valueFor: (member: ColorMember) => string) => {
     context.writer.applyStylesBatch(batchFor(context, group, valueFor), summary)
     context.invalidate()
@@ -318,7 +367,7 @@ function colorRow(context: SectionContext, group: ColorGroup, index: number): HT
     label: "Selection color",
     value: group.value,
     live: true,
-    binding: tokenBinding(context, group, index, commit),
+    binding: tokenBinding(context, group, index, sharedTokens, styles, commit),
     hexId: `selcolor.${index}.hex`,
     onColor: recolor,
     preview: (next) => {
@@ -358,14 +407,16 @@ function summary(groups: ColorGroup[]): HTMLElement {
 
 export const selectionColorsSection: InspectorSection = (context) => {
   const picked = context.selections?.length ? context.selections : [context.selection]
-  const groups = collectSelectionColors(picked.map((entry) => entry.element))
+  const styles = new Map<LayerElement, CSSStyleDeclaration>()
+  const groups = collectSelectionColors(picked.map((entry) => entry.element), styles)
   // Figma adds nothing for one plain rectangle: its single colour is the Fill row.
   if (!groups.length || (groups.length < 2 && picked.length < 2)) return null
   // One element whose every colour is its own: Fill and Stroke already show each.
   const only = picked.length === 1 ? picked[0].element : null
   if (only && groups.every((group) => group.members.every((member) => member.element === only))) return null
 
-  const body = el("div", { class: "de-stack" }, groups.map((group, index) => colorRow(context, group, index)))
+  const sharedTokens = buildSharedColorTokens()
+  const body = el("div", { class: "de-stack" }, groups.map((group, index) => colorRow(context, group, index, sharedTokens, styles)))
   // Folded above four colours until the user presses the header; `section()`
   // keeps that a default, so their choice wins once they make one.
   const node = section(TITLE, body, summary(groups), groups.length > UNFOLDED_MAX)

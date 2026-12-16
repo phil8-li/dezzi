@@ -143,8 +143,10 @@ function spacingSnap(
 
 export function installSnapping(context: EditorContext): void {
   const layer = context.slots.overlay
-  const lines = createNodePool(layer, "de-guide")
-  const badges = createNodePool(layer, "de-badge de-badge--measure")
+  // Visibility-pooled so appearing/disappearing snap guides and spacing badges
+  // never trigger overlay layout passes during 60fps drag/resize frames.
+  const lines = createNodePool(layer, "de-guide", "visibility")
+  const badges = createNodePool(layer, "de-badge de-badge--measure", "visibility")
 
   type SnapState =
     | { kind: "idle" }

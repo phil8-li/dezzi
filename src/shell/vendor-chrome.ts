@@ -42,7 +42,7 @@
  * here is `!important`, and the vendor bundle contains no `!important` at all.
  */
 
-import { vendorChromeCss } from "../core/css"
+import { vendorChromeCss } from "../core/css/base"
 
 /** The vendor's mount point. It sets this id before calling `attachShadow`. */
 const HOST_ID = "react-rewrite-root"

@@ -124,7 +124,6 @@ function installTravellingSurface(
       if (!container.hasAttribute(options.flag)) container.setAttribute(options.flag, "")
     }
   }
-  const measure = (): void => read()?.()
 
   /*
    * A measurement has to be re-taken when the thing it measured changes shape,
@@ -138,7 +137,7 @@ function installTravellingSurface(
    * and `measure` would refuse the result anyway.
    */
   const observer =
-    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure())
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => placeSoon(read))
   observer?.observe(container)
   // Each item once. Re-observing the whole strip on every `track` made the
   // observer re-deliver for all of it, so every tab switch measured twice.

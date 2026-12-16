@@ -158,7 +158,6 @@ ${themeRegistrations()}
  * \`:root\` in the blanket below, which it originally did not: this selector is
  * \`<html>\`, and \`<html>\` is not \`[data-dezzi]\`.
  */
-:root,
 [data-dezzi][data-de-theme] {
   transition: ${themeProperties()
     .map((property) => `${property} ${t.duration.reveal} ${t.ease}`)
@@ -200,12 +199,10 @@ ${themeRegistrations()}
  * selectors the suites find each block by (\`token-cases\`, \`tools/contrast\`)
  * still read exactly as they did.
  */
-body > :not([data-dezzi]),
 :root,
 [data-dezzi][data-de-theme="dark"] {
 ${themeDeclarations("dark")}
 }
-:root[data-de-theme="light"] body > :not([data-dezzi]),
 :root[data-de-theme="light"],
 [data-dezzi][data-de-theme="light"] {
 ${themeDeclarations("light")}
@@ -403,6 +400,21 @@ html.dezzi-active :is(.cdk-overlay-container, .cdk-overlay-popover) {
  */
 html.dezzi-inspecting svg {
   pointer-events: all;
+}
+
+/*
+ * Disabled Tailwind/shadcn controls routinely ship \`disabled:pointer-events-none\`,
+ * making them invisible to Inspect and Notes hit-testing while still painted on
+ * screen. Restoring \`pointer-events: auto\` only on host disabled controls while
+ * inspecting keeps hidden/invisible layers untouched and restores native host
+ * behavior in Interactive mode and Hold Space.
+ */
+html.dezzi-inspecting button:disabled:not([data-dezzi]),
+html.dezzi-inspecting input:disabled:not([data-dezzi]),
+html.dezzi-inspecting select:disabled:not([data-dezzi]),
+html.dezzi-inspecting textarea:disabled:not([data-dezzi]),
+html.dezzi-inspecting [aria-disabled="true"]:not([data-dezzi]) {
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

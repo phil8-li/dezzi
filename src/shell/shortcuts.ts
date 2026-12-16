@@ -77,7 +77,8 @@ import { playExit, smoothScroll } from "../core/motion"
 import { getResolver } from "../core/resolve"
 import { annotationSettings, markersVisible, updateSettings } from "../annotations/store"
 import { requestSend } from "../annotations/handover"
-import { notesBusy } from "../annotations/canvas"
+import { ensureSheet } from "../core/css-slots"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { gestureLive } from "../canvas/gesture"
 import { createWriter } from "../core/writer"
 import { editorMode, endSpaceHold, startSpaceHold, type EditorMode } from "../core/store"
@@ -97,6 +98,8 @@ import type { EditorContext } from "../core/context"
  * and not worth coupling two panels to avoid.
  */
 const restoreDisplay = new WeakMap<Element, string>()
+
+const notesBusy = (): boolean => getChunkSync("annotationsCanvas")?.notesBusy() ?? false
 
 /** Another surface asking for a send (no detail): a toast's **Send**, a menu. */
 const SEND_REQUEST_EVENT = "dezzi:send-request"
@@ -649,6 +652,9 @@ function shortcutsPanel(): ShortcutsPanel {
 
   const show = (): void => {
     if (root) return
+    const syncCss = getChunkSync("shortcutsCss")
+    if (syncCss) ensureSheet("shortcuts", syncCss.shortcutsCss)
+    else void loadChunk("shortcutsCss").then((mod) => ensureSheet("shortcuts", mod.shortcutsCss))
     returnFocus = document.activeElement
     const card = build()
     root = card

@@ -14,15 +14,15 @@
  * know.
  */
 
-import { mergeEntries, readEntries } from "./app-storage.mjs"
+import { mergeEntries, readEntry } from "./app-storage.mjs"
 
 export const APPEARANCE_KEY = "dezzi.appearance"
 
 const ID = /^[a-z]{1,24}$/
 
 function stored() {
-  const entry = readEntries().find((item) => item.key === APPEARANCE_KEY && !item.deleted)
-  if (!entry) return {}
+  const entry = readEntry(APPEARANCE_KEY)
+  if (!entry || entry.deleted) return {}
   try {
     const value = JSON.parse(entry.value)
     return value && typeof value === "object" && !Array.isArray(value) ? value : {}
@@ -31,16 +31,22 @@ function stored() {
   }
 }
 
+/** Both appearance settings in a single O(1) read. */
+export function readAppearance() {
+  const data = stored()
+  const accent = typeof data.accent === "string" && ID.test(data.accent) ? data.accent : null
+  const deskTheme = data.deskTheme === "light" || data.deskTheme === "dark" ? data.deskTheme : null
+  return { accent, deskTheme }
+}
+
 /** The stored accent id, or null when none is stored or the store cannot be read. */
 export function readAccent() {
-  const { accent } = stored()
-  return typeof accent === "string" && ID.test(accent) ? accent : null
+  return readAppearance().accent
 }
 
 /** The stored Mac-app theme ("light" or "dark"), or null to follow the Mac's appearance. */
 export function readDeskTheme() {
-  const { deskTheme } = stored()
-  return deskTheme === "light" || deskTheme === "dark" ? deskTheme : null
+  return readAppearance().deskTheme
 }
 
 /**

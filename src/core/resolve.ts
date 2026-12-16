@@ -12,7 +12,7 @@
  * Layers all walk the same filtered HTML graph.
  */
 
-import { DELETED_ATTRIBUTE, isCanvasElement } from "./dom"
+import { boxContainsPoint, DELETED_ATTRIBUTE, isCanvasElement } from "./dom"
 import { iconNameOf } from "./icon-set"
 import type { LayerElement } from "./types"
 import type { RewriteElementInfo } from "./bridge"
@@ -155,17 +155,20 @@ function createResolver(bridge: LayerBridge): Resolver {
    * attribute and, on a leaf, a short `textContent`.
    */
   const fiberCache = new WeakMap<Element, Pick<LayerMeta, "info" | "isRoot">>()
+  const EMPTY_FIBER: Pick<LayerMeta, "info" | "isRoot"> = { info: null, isRoot: false }
 
   const fiber = (element: Element): Pick<LayerMeta, "info" | "isRoot"> => {
     const cached = fiberCache.get(element)
     if (cached) return cached
     const info = bridge.elementInfo(element)
+    // Do not memoize null info so transient pre-hydration/HMR lookups retry,
+    // and bail before climbing parents so non-React subtrees stay O(1) per node.
+    if (!info) return EMPTY_FIBER
     const parent = element.parentElement
     const outer = parent && isLayerCandidate(parent) ? fiber(parent).info : null
-    const isRoot = Boolean(info?.componentName && ownerPath(info) !== ownerPath(outer))
+    const isRoot = Boolean(info.componentName && ownerPath(info) !== ownerPath(outer))
     const value = { info, isRoot }
-    // Do not memoize null info so transient pre-hydration/HMR lookups retry.
-    if (info) fiberCache.set(element, value)
+    fiberCache.set(element, value)
     return value
   }
 
@@ -333,15 +336,21 @@ function createResolver(bridge: LayerBridge): Resolver {
   }
 
   const hitStack = (x: number, y: number): LayerElement[] => {
-    const seen = new Set<LayerElement>()
-    const stack: LayerElement[] = []
-    for (const raw of document.elementsFromPoint(x, y)) {
-      if (!isLayerCandidate(raw) || isHidden(raw)) continue
-      const node = toSelectable(raw)
-      if (!node || seen.has(node) || isHidden(node)) continue
-      seen.add(node)
-      stack.push(node)
+    const collect = (requireContains: boolean): LayerElement[] => {
+      const seen = new Set<LayerElement>()
+      const stack: LayerElement[] = []
+      for (const raw of document.elementsFromPoint(x, y)) {
+        if (!isLayerCandidate(raw) || isHidden(raw)) continue
+        if (requireContains && !boxContainsPoint(raw, x, y)) continue
+        const node = toSelectable(raw)
+        if (!node || seen.has(node) || isHidden(node)) continue
+        seen.add(node)
+        stack.push(node)
+      }
+      return stack
     }
+    const direct = collect(true)
+    const stack = direct.length ? direct : collect(false)
     // The Select layer menu follows Layers order. Within a nested stack that
     // means parent before child; disjoint overlaps retain document order too.
     stack.sort((a, b) => {

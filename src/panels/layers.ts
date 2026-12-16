@@ -337,9 +337,73 @@ export function installLayersPanel(context: EditorContext): void {
   const rowByElement = new Map<LayerElement, HTMLElement>()
   const rowInfo = new WeakMap<HTMLElement, Row>()
   const metaCache = new WeakMap<LayerElement, Meta>()
+  /** Cached computed Look per element, invalidated on refresh/visibility/settle. */
+  const lookCache = new WeakMap<LayerElement, { epoch: number; look: Look }>()
+  let lookEpoch = 0
   /** What `display` to put back when the eye is un-hidden; see `toggleVisible`. */
   const restoreDisplay = new WeakMap<LayerElement, string>()
-  let filter: { query: string; reveal: Set<LayerElement>; matched: Set<LayerElement> } | null = null
+  interface FilterResult {
+    query: string
+    reveal: Set<LayerElement>
+    matched: Set<LayerElement>
+    parents: Map<LayerElement, LayerElement | null>
+    exhausted: boolean
+  }
+  let filter: FilterResult | null = null
+  /** Search-session caches for filter typing; invalidated on clear, refresh, or host DOM mutation. */
+  let filterSessionMeta: WeakMap<LayerElement, { meta: Meta; nameLower: string }> | null = null
+  let filterSessionKids: Map<Element, LayerElement[]> | null = null
+  let filterObserver: MutationObserver | null = null
+
+  function dropFilterSession(): void {
+    filter = null
+    filterSessionMeta = null
+    filterSessionKids = null
+    filterObserver?.disconnect()
+    filterObserver = null
+  }
+
+  function ensureFilterSession(): void {
+    if (!filterSessionMeta) filterSessionMeta = new WeakMap()
+    if (!filterSessionKids) filterSessionKids = new Map()
+    const Observer =
+      typeof MutationObserver === "function"
+        ? MutationObserver
+        : (typeof window !== "undefined"
+            ? (window as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
+            : undefined)
+    if (!filterObserver && typeof Observer === "function" && document.body) {
+      filterObserver = new Observer((records) => {
+        for (const record of records) {
+          const target = record.target
+          const host = target instanceof Element ? target : target.parentElement
+          if (host?.closest("[data-dezzi]")) continue
+          if (record.type === "childList") {
+            let sawHost = false
+            for (const node of record.addedNodes) {
+              if (!(node instanceof Element) || !node.closest("[data-dezzi]")) {
+                sawHost = true
+                break
+              }
+            }
+            if (!sawHost) {
+              for (const node of record.removedNodes) {
+                if (!(node instanceof Element) || !node.closest("[data-dezzi]")) {
+                  sawHost = true
+                  break
+                }
+              }
+            }
+            if (!sawHost) continue
+          }
+          dropFilterSession()
+          return
+        }
+      })
+      filterObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
+    }
+  }
+
   let visible: Row[] = [], focused: LayerElement | null = null, anchor: LayerElement | null = null
   /**
    * Element key -> how many saved styles it has, rebuilt at the top of every
@@ -358,45 +422,94 @@ export function installLayersPanel(context: EditorContext): void {
    * line to move, and its host component a line to move it within.
    */
   function metaOf(element: LayerElement): Meta {
+    const sessionHit = filterSessionMeta?.get(element)
+    if (sessionHit) return sessionHit.meta
     const { info, name, isRoot } = resolver.meta(element)
     // The name is read fresh every time, the way the resolver reads it: its
     // text part is live (a counter, a label), and a cached copy kept the first
     // text the row ever showed. What is cached is only what the fiber decides,
     // which the resolver has already memoized and cannot change for the node.
     const cached = metaCache.get(element)
-    if (cached) return cached.name === name ? cached : { ...cached, name }
-    const host = info?.stack[1]
-    const drag =
-      isRoot && info?.filePath && info.lineNumber && host?.filePath && host.lineNumber
-        ? { filePath: info.filePath, fromLine: info.lineNumber, parentPath: host.filePath, parentLine: host.lineNumber }
-        : null
-    const meta = { name, tag: element.tagName.toLowerCase(), promoted: isRoot, drag }
-    metaCache.set(element, meta)
+    let meta: Meta
+    if (cached) {
+      meta = cached.name === name ? cached : { ...cached, name }
+    } else {
+      const host = info?.stack[1]
+      const drag =
+        isRoot && info?.filePath && info.lineNumber && host?.filePath && host.lineNumber
+          ? { filePath: info.filePath, fromLine: info.lineNumber, parentPath: host.filePath, parentLine: host.lineNumber }
+          : null
+      meta = { name, tag: element.tagName.toLowerCase(), promoted: isRoot, drag }
+      metaCache.set(element, meta)
+    }
+    if (filterSessionMeta) filterSessionMeta.set(element, { meta, nameLower: meta.name.toLowerCase() })
     return meta
   }
 
-  function filterFor(query: string) {
+  function filterMetaOf(element: LayerElement): { meta: Meta; nameLower: string } {
+    const sessionHit = filterSessionMeta?.get(element)
+    if (sessionHit) return sessionHit
+    const meta = metaOf(element)
+    const entry = filterSessionMeta?.get(element) ?? { meta, nameLower: meta.name.toLowerCase() }
+    return entry
+  }
+
+  function filterFor(query: string): FilterResult {
+    ensureFilterSession()
+    // Prefix narrowing: when the new query extends the previous non-exhausted
+    // query with no intervening DOM mutation, every match is a strict subset of
+    // the previous `matched` set — zero DOM traversal or React fiber lookups.
+    if (filter && !filter.exhausted && query.startsWith(filter.query)) {
+      const reveal = new Set<LayerElement>()
+      const matched = new Set<LayerElement>()
+      const parents = filter.parents
+      for (const element of filter.matched) {
+        const { meta, nameLower } = filterMetaOf(element)
+        if (nameLower.includes(query) || meta.tag.startsWith(query)) {
+          matched.add(element)
+          let cur: LayerElement | null | undefined = element
+          while (cur && !reveal.has(cur)) {
+            reveal.add(cur)
+            cur = parents.get(cur)
+          }
+        }
+      }
+      return { query, reveal, matched, parents, exhausted: false }
+    }
     const reveal = new Set<LayerElement>()
     const matched = new Set<LayerElement>()
+    const parents = new Map<LayerElement, LayerElement | null>()
     let budget = FILTER_BUDGET
-    const visit = (element: LayerElement, depth: number): boolean => {
-      if (budget-- <= 0 || depth > MAX_DEPTH) return false
+    let exhausted = false
+    const visit = (element: LayerElement, parent: LayerElement | null, depth: number): boolean => {
+      if (budget-- <= 0) {
+        exhausted = true
+        return false
+      }
+      if (depth > MAX_DEPTH) return false
       // The tag also matches: rows used to be named by tag, and a search for
       // "button" should still find a button named by its text.
-      const meta = metaOf(element)
-      let hit = meta.name.toLowerCase().includes(query) || meta.tag.startsWith(query)
-      if (hit) matched.add(element)
-      for (const child of childrenOf(element)) if (visit(child, depth + 1)) hit = true
-      if (hit) reveal.add(element)
+      const { meta, nameLower } = filterMetaOf(element)
+      let hit = nameLower.includes(query) || meta.tag.startsWith(query)
+      if (hit) {
+        matched.add(element)
+        parents.set(element, parent)
+      }
+      for (const child of childrenOf(element)) if (visit(child, element, depth + 1)) hit = true
+      if (hit) {
+        reveal.add(element)
+        if (!parents.has(element)) parents.set(element, parent)
+      }
       return hit
     }
-    for (const root of childrenOf(document.body)) visit(root, 0)
-    return { query, reveal, matched }
+    for (const root of childrenOf(document.body)) visit(root, null, 0)
+    return { query, reveal, matched, parents, exhausted }
   }
 
   /** The rows that should be on screen. Collapsed branches are never walked. */
   function flatten(): Row[] {
     const query = search.value.trim().toLowerCase()
+    if (!query && (filter || filterSessionMeta)) dropFilterSession()
     const found = query ? (filter?.query === query ? filter : (filter = filterFor(query))) : null
     const rows: Row[] = []
     anyOpen = false
@@ -583,35 +696,59 @@ export function installLayersPanel(context: EditorContext): void {
   }
 
   /**
-   * Figma's selection block, as one class suffix per visible row.
+   * Figma's selection block, as one class suffix per row in `[start, end)`.
    *
-   * A selected row's open descendants share a lighter tint, and the whole run
-   * reads as one rounded block: a row joined to the lit row above or below it
-   * drops the corners on that side. Adjacent selected siblings join the same
-   * way, which is how Figma draws a range.
+   * Tracks `anchorDepth` from row 0 so a slice starting inside a selected
+   * ancestor's open subtree gets exact `de-layer--in-selection` / join classes
+   * while allocating only `end - start` strings instead of `rows.length`.
    */
-  function selectionBlocks(rows: Row[], selected: Set<LayerElement>): string[] {
-    if (selected.size === 0) return rows.map(() => "")
-    const lit: boolean[] = []
-    const child: boolean[] = []
+  function selectionBlocksSlice(rows: Row[], selected: Set<LayerElement>, start: number, end: number): string[] {
+    const sliceLen = Math.max(0, end - start)
+    if (selected.size === 0 || sliceLen === 0) return new Array<string>(sliceLen).fill("")
+    const windowStart = Math.max(0, start - 1)
+    const windowEnd = Math.min(rows.length, end + 1)
+    const windowLen = windowEnd - windowStart
+    const lit = new Uint8Array(windowLen)
+    const child = new Uint8Array(windowLen)
     let anchorDepth = -1
-    rows.forEach((row, index) => {
+    for (let i = 0; i < windowEnd; i += 1) {
+      const row = rows[i]
       if (anchorDepth >= 0 && row.depth <= anchorDepth) anchorDepth = -1
       const isSelected = selected.has(row.element)
-      child[index] = anchorDepth >= 0
+      const isChild = anchorDepth >= 0
       if (isSelected && anchorDepth < 0) anchorDepth = row.depth
-      lit[index] = isSelected || child[index]
-    })
-    return rows.map((_, index) => !lit[index] ? "" :
-      `${child[index] ? " de-layer--in-selection" : ""}` +
-      `${lit[index - 1] ? " de-layer--join-up" : ""}${lit[index + 1] ? " de-layer--join-down" : ""}`)
+      if (i >= windowStart) {
+        const w = i - windowStart
+        child[w] = isChild ? 1 : 0
+        lit[w] = isSelected || isChild ? 1 : 0
+      }
+    }
+    const out = new Array<string>(sliceLen)
+    for (let i = 0; i < sliceLen; i += 1) {
+      const w = start + i - windowStart
+      if (!lit[w]) {
+        out[i] = ""
+        continue
+      }
+      out[i] =
+        `${child[w] ? " de-layer--in-selection" : ""}` +
+        `${w > 0 && lit[w - 1] ? " de-layer--join-up" : ""}` +
+        `${w + 1 < windowLen && lit[w + 1] ? " de-layer--join-down" : ""}`
+    }
+    return out
   }
 
   function render(): void {
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     behind = false
-    kidsMemo = new Map()
+    const hasQuery = search.value.trim() !== ""
+    if (hasQuery) {
+      ensureFilterSession()
+      kidsMemo = filterSessionKids
+    } else {
+      kidsMemo = new Map()
+    }
     try {
       visible = flatten()
     } finally {
@@ -710,16 +847,20 @@ export function installLayersPanel(context: EditorContext): void {
         return { display: (row.element as HTMLElement).hidden === true ? "none" : inline?.display ?? "",
           flexDirection: inline?.flexDirection ?? "" }
       }
+      const cached = lookCache.get(row.element)
+      if (cached && cached.epoch === lookEpoch) return cached.look
       const style = getComputedStyle(row.element)
-      return { display: style.display, flexDirection: style.flexDirection }
+      const look = { display: style.display, flexDirection: style.flexDirection }
+      lookCache.set(row.element, { epoch: lookEpoch, look })
+      return look
     })
-    const blocks = selectionBlocks(visible, selected)
+    const blocks = selectionBlocksSlice(visible, selected, start, end)
     tree.style.paddingTop = start > 0 ? `${start * ROW}px` : ""
     tree.style.paddingBottom = end < total ? `${(total - end) * ROW + tokens.space.sm}px` : ""
     let cursor = indicator.nextSibling
     rows.forEach((row, index) => {
       const look = looks[index]
-      const node = buildRow(row, selected, focusTarget, look.display === "none", look, blocks[start + index])
+      const node = buildRow(row, selected, focusTarget, look.display === "none", look, blocks[index])
       if (node === cursor) cursor = cursor.nextSibling
       else tree.insertBefore(node, cursor)
     })
@@ -746,7 +887,15 @@ export function installLayersPanel(context: EditorContext): void {
       rowByElement.get(reveal)?.scrollIntoView({ block: "nearest" })
       if (sideways && sideways.scrollLeft !== left) sideways.scrollLeft = left
     }
-    if (reveal) revealSideways(reveal, revealSoft)
+    if (reveal) {
+      const target = reveal
+      const soft = revealSoft
+      if (revealFrame) cancelAnimationFrame(revealFrame)
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = 0
+        if (showing()) revealSideways(target, soft)
+      })
+    }
     reveal = null
     revealSoft = false
   }
@@ -803,7 +952,7 @@ export function installLayersPanel(context: EditorContext): void {
    * A store change that IS visible still paints synchronously, because the
    * canvas and the tests read the rows straight after selecting.
    */
-  let batching = 0, owed = false, behind = false, frame = 0
+  let batching = 0, owed = false, behind = false, frame = 0, revealFrame = 0
   /** Whether the page has had its first frame since the tree was installed. */
   let settled = false
   /** The row to bring into view on the next paint; set by a selection change. */
@@ -881,6 +1030,7 @@ export function installLayersPanel(context: EditorContext): void {
     if (!hidden) restoreDisplay.set(row.element, shown)
     const value = hidden ? restoreDisplay.get(row.element) ?? "block" : "none"
     const summary = `${hidden ? "Show" : "Hide"} ${row.meta.name}`
+    lookEpoch += 1
     // Through `refresh`, not just this tree's own paint: the writer notifies no
     // panel, and the Design tab would go on showing the display it had before.
     batch(() => {
@@ -1293,7 +1443,10 @@ export function installLayersPanel(context: EditorContext): void {
     }
     // Shown again after missing a paint: catch up, and bring the selected row
     // into view now that there is a view to bring it into.
-    if (behind && showing(state) && !showing(previous)) changed = true
+    if (behind && showing(state) && !showing(previous)) {
+      lookEpoch += 1
+      changed = true
+    }
     if (changed) request()
   })
 
@@ -1301,7 +1454,8 @@ export function installLayersPanel(context: EditorContext): void {
     // `filter` memoises a DOM walk, so a refresh must drop it. `metaCache` is
     // keyed on the element itself and holds the fiber-resolved drag reference,
     // which a nudge or a drag cannot change; names are re-read per render.
-    filter = null
+    dropFilterSession()
+    lookEpoch += 1
     if (batching) owed = true
     else if (!frame) frame = requestAnimationFrame(() => {
       frame = 0
@@ -1327,6 +1481,7 @@ export function installLayersPanel(context: EditorContext): void {
    */
   requestAnimationFrame(() => setTimeout(() => {
     settled = true
+    lookEpoch += 1
     request()
   }))
 }

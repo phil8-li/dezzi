@@ -88,6 +88,12 @@ function bakeGlyph({ avatarGlyph }) {
     origin: "avatar/point",
     shapes: [["path", { d: outline.body, fill: "none" }], ...outline.eyes.map((d) => ["path", { d, fill: "currentColor", stroke: "none" }])],
     filled: [["path", { d: filled.body + filled.eyes.join(""), "fill-rule": "evenodd", fill: "currentColor", stroke: "none" }]],
+    blink: {
+      outlineEyes: outline.eyes,
+      outlineShut: outline.shut,
+      filledOpen: filled.body + filled.eyes.join(""),
+      filledShut: filled.body + filled.shut.join(""),
+    },
   }
   // One space of indent: the form the file is kept in, so only this entry changes.
   return JSON.stringify(glyphs, null, 1) + "\n"

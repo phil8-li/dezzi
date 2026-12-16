@@ -115,6 +115,8 @@ import { unsentEditCount } from "../annotations/journal"
 import { appDisplayName, onAppNameChange } from "../core/app-name"
 import { readStored, writeStored } from "../core/app-scope"
 import { config } from "../core/config"
+import { ensureSheet } from "../core/css-slots"
+import { appChooserCss } from "../core/css/app-chooser"
 import { after, el, freeId, isRecord } from "../core/dom"
 import { focusControl, withDezziListeners } from "../core/focus"
 import { icon } from "../core/icons"
@@ -404,6 +406,7 @@ export function installAppChooser(
   node: HTMLElement
   destroy(): void
 } {
+  ensureSheet("app-chooser", appChooserCss)
   const ownPages = pages ? null : installPageReporter(context)
   const reporter = pages ?? (ownPages as PageReporter)
   const menuId = freeMenuId()
