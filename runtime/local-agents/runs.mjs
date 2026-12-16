@@ -1216,7 +1216,9 @@ export function createAgentRuns({
       entry.client = createHttpAgentClient({
         baseUrl: target.baseUrl ?? null,
         socketPath: target.socketPath ?? null,
+        deliverSocketPath: target.deliverSocketPath ?? null,
         webUrl: target.webUrl ?? null,
+        command: agent.command ?? null,
         headers: target.headers ?? null,
         env,
         cwd: run.workspaceRoot,
@@ -1746,7 +1748,7 @@ export function createAgentRuns({
   async function probeFallback(agent, cwd, cause, timeoutMs, withOptions) {
     const target = await fallbackTarget(agent, cwd, cause.reason)
     if (!target) return null
-    const probe = target.state === "needs-auth" || target.state === "healthy" ? target : await probeLocalHttpServer(target, { env, timeoutMs: Math.min(timeoutMs, 5_000), name: agent.name })
+    const probe = target.state === "needs-auth" || target.state === "healthy" ? target : await probeLocalHttpServer(target, { env, command: agent.command, timeoutMs: Math.min(timeoutMs, 5_000), name: agent.name })
     if (probe.state === "healthy") {
       return { ok: true, agentInfo: { name: "local-server", title: "Local server", version: probe.version ?? null }, transport: "http", fallback: cause.reason, ...(withOptions ? { configOptions: [] } : {}) }
     }

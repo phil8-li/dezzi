@@ -2514,6 +2514,113 @@ await check("runView exposes errorCode and bare recoveryCommand on needs-sign-in
   }
 })
 
+await check("agent-service falls back to local daemon.sock + peer socket when a blocked agent has no unauthenticated HTTP port", async () => {
+  const stateHome = fs.mkdtempSync(path.join("/tmp", "dla-svc-"))
+  const cmdName = "dezzi-svc-daemon"
+  const runDir = path.join(stateHome, cmdName, "run")
+  fs.mkdirSync(runDir, { recursive: true })
+  const peerPath = path.join(runDir, `peer-${process.pid}.sock`)
+  const daemonPath = path.join(runDir, "daemon.sock")
+  const sigkillBin = path.join(tmp, cmdName)
+  fs.writeFileSync(sigkillBin, "#!/bin/sh\nkill -9 $$\n", { mode: 0o755 })
+  const messages = new Map()
+  const sse = new Set()
+  let seq = 0
+
+  const readJson = (req) =>
+    new Promise((resolve) => {
+      const chunks = []
+      req.on("data", (c) => chunks.push(c))
+      req.on("end", () => {
+        try {
+          resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {})
+        } catch {
+          resolve({})
+        }
+      })
+    })
+  const emit = (ev) => {
+    const line = `data: ${JSON.stringify(ev)}\n\n`
+    for (const r of sse) r.write(line)
+  }
+
+  const peer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://mock")
+    const json = (s, v) => {
+      res.writeHead(s, { "content-type": "application/json" })
+      res.end(JSON.stringify(v))
+    }
+    if (req.method === "GET" && url.pathname === "/global/health") return json(200, { healthy: true, version: "1.0.34" })
+    if (req.method === "GET" && url.pathname === "/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      res.write('data: {"type":"server.connected","properties":{}}\n\n')
+      sse.add(res)
+      req.on("close", () => sse.delete(res))
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/session") {
+      const id = `ses_svc_${++seq}`
+      messages.set(id, [])
+      return json(200, { id, directory: url.searchParams.get("directory") })
+    }
+    if (req.method === "GET" && url.pathname === "/session/status") return json(200, {})
+    const mm = /^\/session\/([^/]+)\/message$/.exec(url.pathname)
+    if (req.method === "GET" && mm) return json(200, messages.get(decodeURIComponent(mm[1])) ?? [])
+    if (req.method === "POST" && mm) return json(409, { name: "PeerMoved", data: { message: "Not running here" } })
+    json(404, {})
+  })
+  const daemon = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://mock")
+    const body = req.method === "POST" ? await readJson(req) : null
+    const json = (s, v) => {
+      res.writeHead(s, { "content-type": "application/json" })
+      res.end(JSON.stringify(v))
+    }
+    if (req.method === "GET" && url.pathname === "/status") return json(200, { running: true, pid: process.pid, version: "1.0.34" })
+    if (req.method === "POST" && url.pathname === "/deliver") {
+      if (body?.dry_run) return json(200, { status: "ok", peers: true, refusals: true })
+      if (body?.mode === "status") return json(200, { sessionId: body.sessionId, status: "ok" })
+      const messageId = `msg_svc_${++seq}`
+      const asstId = `msg_asst_${++seq}`
+      const sid = body.sessionId
+      messages.set(sid, [
+        { info: { id: messageId, sessionID: sid, role: "user" }, parts: [{ id: `p_u_${seq}`, sessionID: sid, messageID: messageId, type: "text", text: body.text }] },
+        { info: { id: asstId, sessionID: sid, parentID: messageId, role: "assistant", finish: "stop", time: { completed: Date.now() } }, parts: [{ id: `p_a_${seq}`, sessionID: sid, messageID: asstId, type: "text", text: "Done over daemon." }] },
+      ])
+      json(202, { sessionId: sid, messageId, status: "local" })
+      queueMicrotask(() => {
+        emit({ type: "session.status", properties: { sessionID: sid, status: { type: "busy" } } })
+        emit({ type: "session.status", properties: { sessionID: sid, status: { type: "idle" } } })
+        emit({ type: "session.idle", properties: { sessionID: sid } })
+      })
+      return
+    }
+    json(404, {})
+  })
+  await new Promise((resolve) => peer.listen(peerPath, resolve))
+  await new Promise((resolve) => daemon.listen(daemonPath, resolve))
+
+  const root = repo()
+  const svc = service({
+    agents: [{ id: "ccdaemon", name: "CC Daemon", command: sigkillBin, args: [] }],
+    openCodeUrl: true,
+    env: { ...process.env, HOME: stateHome, XDG_STATE_HOME: stateHome },
+  })
+  try {
+    const started = await send(svc.service, root, { agentId: "ccdaemon" })
+    const view = await settledChange(svc.service, started.changeId, root)
+    assert.equal(view.run.state, "done", view.run.message ?? "")
+    assert.equal(view.summary, "Done over daemon.")
+  } finally {
+    await svc.service.close()
+    for (const r of sse) r.end()
+    peer.closeAllConnections?.()
+    daemon.closeAllConnections?.()
+    await Promise.all([new Promise((resolve) => peer.close(resolve)), new Promise((resolve) => daemon.close(resolve))])
+    fs.rmSync(stateHome, { recursive: true, force: true })
+  }
+})
+
 await check("open-source hygiene: only generic /global/ endpoints and no personal paths in backend runtime/server modules", async () => {
   const repoRoot = fileURLToPath(new URL("..", import.meta.url))
   const files = [

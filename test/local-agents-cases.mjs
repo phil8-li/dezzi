@@ -37,7 +37,7 @@ process.env.HOME = path.join(tmp, "home")
 fs.mkdirSync(process.env.HOME)
 
 const agents = await import("../runtime/local-agents/index.mjs")
-const { assignHttpSessionGroup, createAcpClient, createAgentRuns, createHttpAgentClient, discoverServerProjects, failureSentence, findLocalHttpServer, findLocalHttpServers, isBlockedExit, NO_CHECKPOINT, probeLocalHttpServer, readServerGroups, readServerWorkspaceEntries, readServerWorkspaces, recoveryFor } = agents
+const { assignHttpSessionGroup, createAcpClient, createAgentRuns, createHttpAgentClient, discoverServerProjects, failureSentence, findLocalHttpServer, findLocalHttpServers, isBlockedExit, NO_CHECKPOINT, probeDaemonDeliverTarget, probeLocalHttpServer, readServerGroups, readServerWorkspaceEntries, readServerWorkspaces, recoveryFor, serverHeaders } = agents
 const runCheckpoint = await import("../runtime/run-checkpoint.mjs")
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -992,6 +992,363 @@ await check("allow-binary names the app's local server only when a run of that a
     } finally {
       await runs.close()
     }
+  }
+})
+
+await check("serverHeaders accepts <COMMAND>_SERVER_PASSWORD (default user <command>) as well as OPENCODE_SERVER_PASSWORD", async () => {
+  assert.equal(serverHeaders({}).authorization, undefined)
+  assert.equal(
+    serverHeaders({ CLOUDCODE_SERVER_PASSWORD: "cc-pw" }, { command: "cloudcode" }).authorization,
+    `Basic ${Buffer.from("cloudcode:cc-pw", "utf8").toString("base64")}`,
+  )
+  assert.equal(
+    serverHeaders({ CLOUDCODE_SERVER_USERNAME: "phil", CLOUDCODE_SERVER_PASSWORD: "cc-pw" }, { command: "cloudcode" }).authorization,
+    `Basic ${Buffer.from("phil:cc-pw", "utf8").toString("base64")}`,
+  )
+  // A server protected by cloudcode:<pw> answers healthy with CLOUDCODE_SERVER_PASSWORD when command is named.
+  const locked = http.createServer((req, res) => {
+    const want = `Basic ${Buffer.from("cloudcode:cc-pw", "utf8").toString("base64")}`
+    if (req.headers.authorization !== want) {
+      res.writeHead(401, { "www-authenticate": 'Basic realm="Secure Area"' })
+      res.end("Unauthorized")
+      return
+    }
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ healthy: true, version: "1.0.34" }))
+  })
+  await new Promise((resolve) => locked.listen(0, "127.0.0.1", resolve))
+  const baseUrl = `http://127.0.0.1:${locked.address().port}`
+  try {
+    assert.equal((await probeLocalHttpServer(baseUrl, { env: {}, command: "cloudcode" })).state, "needs-auth")
+    const ok = await probeLocalHttpServer(baseUrl, { env: { CLOUDCODE_SERVER_PASSWORD: "cc-pw" }, command: "cloudcode" })
+    assert.equal(ok.state, "healthy")
+    assert.equal(ok.version, "1.0.34")
+  } finally {
+    locked.closeAllConnections?.()
+    await new Promise((resolve) => locked.close(resolve))
+  }
+})
+
+/** Mock CloudCode daemon pair: daemon.sock (/status, /deliver) + peer-<pid>.sock (rejects direct /message with 409 PeerMoved). */
+async function startDaemonPair(runDir, { onDeliver = null, deliverMissing = false } = {}) {
+  const peerPath = path.join(runDir, `peer-${process.pid}.sock`)
+  const daemonPath = path.join(runDir, "daemon.sock")
+  const sessions = new Map()
+  const messagesBySession = new Map()
+  const busySessions = new Set()
+  const refusals = new Map()
+  const sseClients = new Set()
+  const permissionReplies = new Map()
+  const permissionWaiters = new Map()
+  const abortWaiters = new Map()
+  const deliverLog = []
+  const peerLog = []
+  let seq = 0
+
+  const emit = (event) => {
+    const chunk = `data: ${JSON.stringify(event)}\n\n`
+    for (const res of sseClients) res.write(chunk)
+  }
+
+  const readJson = (req) =>
+    new Promise((resolve) => {
+      const chunks = []
+      req.on("data", (chunk) => chunks.push(chunk))
+      req.on("end", () => {
+        try {
+          resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {})
+        } catch {
+          resolve({})
+        }
+      })
+    })
+
+  const peerServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://mock")
+    const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : null
+    peerLog.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body })
+    const json = (status, value) => {
+      res.writeHead(status, { "content-type": "application/json" })
+      res.end(JSON.stringify(value))
+    }
+    if (req.method === "GET" && url.pathname === "/global/health") return json(200, { healthy: true, version: "1.0.34" })
+    if (req.method === "GET" && url.pathname === "/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      res.write('data: {"type":"server.connected","properties":{}}\n\n')
+      sseClients.add(res)
+      req.on("close", () => sseClients.delete(res))
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/session") {
+      const id = `ses_daemon_${++seq}`
+      const directory = url.searchParams.get("directory") ?? process.cwd()
+      sessions.set(id, { id, directory, title: body?.title ?? null, groupID: null })
+      messagesBySession.set(id, [])
+      return json(200, { id, directory })
+    }
+    const patchMatch = /^\/session\/([^/]+)$/.exec(url.pathname)
+    if (req.method === "PATCH" && patchMatch) {
+      const entry = sessions.get(decodeURIComponent(patchMatch[1]))
+      if (!entry) return json(404, {})
+      entry.groupID = body?.groupID ?? null
+      return json(200, entry)
+    }
+    if (req.method === "GET" && url.pathname === "/session/status") {
+      const out = {}
+      for (const sid of busySessions) out[sid] = { type: "busy" }
+      return json(200, out)
+    }
+    const msgMatch = /^\/session\/([^/]+)\/message$/.exec(url.pathname)
+    if (req.method === "GET" && msgMatch) {
+      const sid = decodeURIComponent(msgMatch[1])
+      return json(200, messagesBySession.get(sid) ?? [])
+    }
+    if (req.method === "POST" && msgMatch) {
+      // Matches real CloudCode PeerForward.middleware: new sessions over peer-<pid>.sock return 409 PeerMoved.
+      return json(409, { name: "PeerMoved", data: { message: "Not running here" } })
+    }
+    const abortMatch = /^\/session\/([^/]+)\/abort$/.exec(url.pathname)
+    if (req.method === "POST" && abortMatch) {
+      const sid = decodeURIComponent(abortMatch[1])
+      busySessions.delete(sid)
+      emit({ type: "session.status", properties: { sessionID: sid, status: { type: "idle" } } })
+      emit({ type: "session.idle", properties: { sessionID: sid } })
+      abortWaiters.get(sid)?.()
+      return json(200, true)
+    }
+    const permMatch = /^\/session\/([^/]+)\/permissions\/([^/]+)$/.exec(url.pathname)
+    if (req.method === "POST" && permMatch) {
+      const pid = decodeURIComponent(permMatch[2])
+      permissionReplies.set(pid, body?.response ?? null)
+      permissionWaiters.get(pid)?.(body?.response ?? null)
+      return json(200, true)
+    }
+    json(404, {})
+  })
+
+  const daemonServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://mock")
+    const body = req.method === "POST" ? await readJson(req) : null
+    const json = (status, value) => {
+      res.writeHead(status, { "content-type": "application/json" })
+      res.end(JSON.stringify(value))
+    }
+    if (req.method === "GET" && url.pathname === "/status") {
+      return json(200, { running: true, pid: process.pid, version: "1.0.34" })
+    }
+    if (req.method === "POST" && url.pathname === "/deliver") {
+      if (deliverMissing) return json(404, { error: "Not Found" })
+      deliverLog.push(body)
+      if (body?.dry_run) return json(200, { status: "ok", peers: true, refusals: true })
+      if (body?.mode === "status") {
+        const refused = refusals.get(body.messageId)
+        if (refused) return json(200, { sessionId: body.sessionId, status: "error", error: refused })
+        return json(200, { sessionId: body.sessionId, status: "ok" })
+      }
+      if (body?.mode === "cancel") {
+        busySessions.delete(body.sessionId)
+        emit({ type: "session.status", properties: { sessionID: body.sessionId, status: { type: "idle" } } })
+        emit({ type: "session.idle", properties: { sessionID: body.sessionId } })
+        abortWaiters.get(body.sessionId)?.()
+        return json(200, { sessionId: body.sessionId, status: "cancelled" })
+      }
+      const sid = body?.sessionId
+      const session = sessions.get(sid)
+      if (!session) return json(422, { status: "error", error: `No session ${sid}` })
+      const messageId = `msg_user_${++seq}`
+      json(202, { sessionId: sid, messageId, status: "local" })
+      const ctx = {
+        sid,
+        directory: session.directory,
+        messageId,
+        text: body.text,
+        emit,
+        setBusy: (on) => {
+          if (on) {
+            busySessions.add(sid)
+            emit({ type: "session.status", properties: { sessionID: sid, status: { type: "busy" } } })
+          } else {
+            busySessions.delete(sid)
+            emit({ type: "session.status", properties: { sessionID: sid, status: { type: "idle" } } })
+            emit({ type: "session.idle", properties: { sessionID: sid } })
+          }
+        },
+        addMessage: (msg) => {
+          const list = messagesBySession.get(sid) ?? []
+          list.push(msg)
+          messagesBySession.set(sid, list)
+        },
+        refuse: (error) => refusals.set(messageId, error),
+        waitPermission: (pid) =>
+          permissionReplies.has(pid) ? Promise.resolve(permissionReplies.get(pid)) : new Promise((resolve) => permissionWaiters.set(pid, resolve)),
+        waitAbort: () => new Promise((resolve) => abortWaiters.set(sid, resolve)),
+      }
+      queueMicrotask(() => onDeliver?.(ctx))
+      return
+    }
+    json(404, {})
+  })
+
+  await new Promise((resolve) => peerServer.listen(peerPath, resolve))
+  await new Promise((resolve) => daemonServer.listen(daemonPath, resolve))
+  return {
+    peerPath,
+    daemonPath,
+    sessions,
+    deliverLog,
+    peerLog,
+    permissionReplies,
+    async close() {
+      for (const res of sseClients) res.end()
+      peerServer.closeAllConnections?.()
+      daemonServer.closeAllConnections?.()
+      await Promise.all([
+        new Promise((resolve) => peerServer.close(resolve)),
+        new Promise((resolve) => daemonServer.close(resolve)),
+      ])
+    },
+  }
+}
+
+await check("when the web port asks for a password, findLocalHttpServer falls back to the healthy local daemon (preserving webUrl) and runs turns via POST /deliver", async () => {
+  const stateHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
+  const runDir = path.join(stateHome, "dezzi-test-daemon", "run")
+  fs.mkdirSync(runDir, { recursive: true })
+  const lockedWeb = await startMock({ password: "web-password" })
+  const lockedPort = Number(new URL(lockedWeb.baseUrl).port)
+  let turnNum = 0
+  const daemon = await startDaemonPair(runDir, {
+    onDeliver: async ({ sid, directory, messageId, text, emit, setBusy, addMessage, waitPermission }) => {
+      turnNum += 1
+      setBusy(true)
+      const assistantId = `msg_asst_${turnNum}`
+      addMessage({ info: { id: messageId, sessionID: sid, role: "user" }, parts: [{ id: `prt_u_${turnNum}`, sessionID: sid, messageID: messageId, type: "text", text }] })
+      emit({ type: "message.updated", properties: { info: { id: assistantId, sessionID: sid, parentID: messageId, role: "assistant" } } })
+      if (turnNum === 1) {
+        const pid = `per_${sid}_1`
+        emit({ type: "permission.asked", properties: { id: pid, sessionID: sid, messageID: assistantId, callID: "call_1", permission: "edit", title: "Edit card.tsx", metadata: { filePath: path.join(directory, "card.tsx") } } })
+        const reply = await waitPermission(pid)
+        assert.equal(reply, "once")
+      }
+      const out = turnNum === 1 ? "Removed hover effect." : `Follow-up: ${text}`
+      emit({ type: "message.part.updated", properties: { part: { id: `prt_a_${turnNum}`, sessionID: sid, messageID: assistantId, type: "text", text: out } } })
+      addMessage({
+        info: { id: assistantId, sessionID: sid, parentID: messageId, role: "assistant", finish: "stop", time: { completed: Date.now() } },
+        parts: [{ id: `prt_a_${turnNum}`, sessionID: sid, messageID: assistantId, type: "text", text: out }],
+      })
+      setBusy(false)
+    },
+  })
+  const env = { XDG_STATE_HOME: stateHome }
+  const root = project()
+  try {
+    // 1) Discovery: TCP port is 401 needs-auth, so findLocalHttpServer picks daemon.sock + peer-<pid>.sock and keeps webUrl.
+    const found = await findLocalHttpServer({ command: "dezzi-test-daemon", env, ports: [lockedPort] })
+    assert.equal(found?.state, "healthy")
+    assert.equal(found?.socketPath, daemon.peerPath)
+    assert.equal(found?.deliverSocketPath, daemon.daemonPath)
+    assert.equal(found?.webUrl, `http://localhost:${lockedPort}`)
+    // With daemon: false, discovery falls back to needs-auth on the locked TCP port.
+    const noDaemon = await findLocalHttpServer({ command: "dezzi-test-daemon", env, ports: [lockedPort], daemon: false })
+    assert.equal(noDaemon?.state, "needs-auth")
+    // probeDaemonDeliverTarget works directly too.
+    const direct = await probeDaemonDeliverTarget("dezzi-test-daemon", { env, webUrl: lockedWeb.baseUrl })
+    assert.equal(direct?.deliverSocketPath, daemon.daemonPath)
+    assert.equal(direct?.webUrl, `http://localhost:${lockedPort}`)
+
+    // 2) End-to-end run + sidebar group + permission + Open chat webUrl + follow-up turn.
+    const runs = createAgentRuns({
+      agents: [BLOCKED],
+      env,
+      killGraceMs: 500,
+      httpFallback: () => findLocalHttpServer({ command: "dezzi-test-daemon", env, ports: [lockedPort] }),
+    })
+    try {
+      const probe = await runs.probe("blocked")
+      assert.equal(probe.ok, true)
+      assert.equal(probe.transport, "http")
+
+      const first = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "remove the hover effect", permission: "all", groupId: "grp_cards", title: "Card hover" }))
+      assert.equal(first.state, "done", first.message ?? "")
+      assert.equal(first.transport, "http")
+      assert.equal(first.text, "Removed hover effect.")
+      assert.equal(first.sessionUrl, `http://localhost:${lockedPort}/${Buffer.from(root).toString("base64url")}/session/${first.sessionId}`)
+      assert.equal(daemon.sessions.get(first.sessionId)?.groupID, "grp_cards")
+      const turnDeliver = daemon.deliverLog.find((entry) => entry.mode === "turn")
+      assert.equal(turnDeliver?.plain, true)
+      assert.equal(turnDeliver?.autoAccept, false)
+      assert.equal(turnDeliver?.sessionId, first.sessionId)
+      // Direct POST /session/:id/message was never called (it would 409 PeerMoved).
+      assert.equal(daemon.peerLog.some((entry) => entry.method === "POST" && entry.path.endsWith("/message")), false)
+
+      // Follow-up turn on the same warm session reads only the second turn's reply.
+      const second = await settled(runs, runs.start({ projectRoot: root, agentId: "blocked", prompt: "also tighten padding", permission: "all", groupId: "grp_cards", continueSession: true }))
+      assert.equal(second.state, "done", second.message ?? "")
+      assert.equal(second.sessionId, first.sessionId)
+      assert.equal(second.text, "Follow-up: also tighten padding")
+    } finally {
+      await runs.close()
+    }
+  } finally {
+    await daemon.close()
+    await lockedWeb.close()
+    fs.rmSync(stateHome, { recursive: true, force: true })
+  }
+})
+
+await check("daemon deliver handles cancel, pre-start refusal, and daemons without /deliver cleanly", async () => {
+  const stateHome = fs.mkdtempSync(path.join("/tmp", "dla-"))
+  // 1) Daemon without POST /deliver (404) is skipped by discovery.
+  const oldRunDir = path.join(stateHome, "dezzi-test-old-daemon", "run")
+  fs.mkdirSync(oldRunDir, { recursive: true })
+  const oldDaemon = await startDaemonPair(oldRunDir, { deliverMissing: true })
+  try {
+    assert.equal(await probeDaemonDeliverTarget("dezzi-test-old-daemon", { env: { XDG_STATE_HOME: stateHome } }), null)
+  } finally {
+    await oldDaemon.close()
+  }
+
+  // 2) Cancel and pre-start refusal on a live deliver daemon.
+  const runDir = path.join(stateHome, "dezzi-test-daemon-err", "run")
+  fs.mkdirSync(runDir, { recursive: true })
+  let resolveDelivered
+  const deliveredHang = new Promise((resolve) => (resolveDelivered = resolve))
+  const daemon = await startDaemonPair(runDir, {
+    onDeliver: async ({ text, setBusy, refuse, waitAbort }) => {
+      if (text === "refuse-me") {
+        refuse("No agent named 'bad'")
+        return
+      }
+      setBusy(true)
+      resolveDelivered()
+      await waitAbort()
+    },
+  })
+  const env = { XDG_STATE_HOME: stateHome }
+  const runs = createAgentRuns({
+    agents: [BLOCKED],
+    env,
+    killGraceMs: 500,
+    stopGraceMs: 2_000,
+    httpFallback: () => findLocalHttpServer({ command: "dezzi-test-daemon-err", env, ports: [] }),
+  })
+  try {
+    // Pre-start refusal settles as failed with the daemon's error.
+    const refused = await settled(runs, runs.start({ projectRoot: project(), agentId: "blocked", prompt: "refuse-me" }))
+    assert.equal(refused.state, "failed")
+    assert.match(refused.message, /No agent named 'bad'/)
+
+    // Cancel settles as stopped and posts mode: "cancel" to daemon.sock.
+    const runId = runs.start({ projectRoot: project(), agentId: "blocked", prompt: "hang-forever" })
+    await deliveredHang
+    runs.stop(runId)
+    const stopped = await settled(runs, runId)
+    assert.equal(stopped.state, "stopped")
+    assert.equal(daemon.deliverLog.some((entry) => entry.mode === "cancel"), true)
+  } finally {
+    await runs.close()
+    await daemon.close()
+    fs.rmSync(stateHome, { recursive: true, force: true })
   }
 })
 

@@ -309,6 +309,8 @@ export type ServerTarget = string | { baseUrl?: string | null; socketPath?: stri
 export interface ServerProbe {
   baseUrl: string | null
   socketPath: string | null
+  /** Present when turns should be delivered via the daemon's `POST /deliver` socket instead of `POST /session/:id/message`. */
+  deliverSocketPath?: string | null
   state: ServerState
   status: number
   version: string | null
@@ -333,7 +335,9 @@ export interface ServerProject {
 export interface HttpClientOptions extends ClientHandlers {
   baseUrl?: string | null
   socketPath?: string | null
+  deliverSocketPath?: string | null
   webUrl?: string | null
+  command?: string | null
   env?: Env
   headers?: Record<string, string> | null
   cwd?: string
@@ -345,6 +349,7 @@ export interface HttpAgentClient extends AgentClient {
   readonly transport: "http"
   readonly baseUrl: string | null
   readonly socketPath: string | null
+  readonly deliverSocketPath: string | null
   answerPermission(requestId: string, optionId: string | null): boolean
   sessionUrl(sessionId: string): string | null
 }
@@ -353,15 +358,16 @@ export declare const SERVER_STATES: readonly ServerState[]
 export declare const DEFAULT_SERVER_PORT: number
 export declare function loopbackHttpBase(raw: unknown): string | null
 export declare function browserOrigin(baseUrl: string): string
-export declare function serverHeaders(env?: Env): Record<string, string>
+export declare function serverHeaders(env?: Env, options?: { command?: string | null }): Record<string, string>
 export declare function serverTarget(target: unknown): { baseUrl: string | null; socketPath: string | null } | null
 export declare function serverRecovery(state: ServerState, options?: { name?: string }): Recovery | null
-export declare function probeLocalHttpServer(target: ServerTarget, options?: { env?: Env; headers?: Record<string, string> | null; timeoutMs?: number; name?: string }): Promise<ServerProbe>
+export declare function probeLocalHttpServer(target: ServerTarget, options?: { env?: Env; headers?: Record<string, string> | null; command?: string | null; timeoutMs?: number; name?: string }): Promise<ServerProbe>
+export declare function probeDaemonDeliverTarget(command: string, options?: { env?: Env; timeoutMs?: number; webUrl?: string | null }): Promise<ServerProbe | null>
 export declare function listeningPortsForCommand(commandName: string): Promise<number[]>
 export declare function listeningPortsForPid(pid: number): Promise<number[]>
 export declare function peerSocketsOf(command: string, options?: { env?: Env }): string[]
 export declare function findLocalHttpServers(options?: { command?: string | null; pid?: number | null; explicit?: string | null; env?: Env; ports?: number[]; sockets?: boolean; timeoutMs?: number }): Promise<ServerProbe[]>
-export declare function findLocalHttpServer(options?: { command?: string | null; pid?: number | null; explicit?: string | null; env?: Env; ports?: number[]; sockets?: boolean; timeoutMs?: number }): Promise<ServerProbe | null>
+export declare function findLocalHttpServer(options?: { command?: string | null; pid?: number | null; explicit?: string | null; env?: Env; ports?: number[]; sockets?: boolean; daemon?: boolean; timeoutMs?: number }): Promise<ServerProbe | null>
 export declare function isTempPath(dir: string): boolean
 export declare function isUsableProjectDir(dir: unknown, home: string | null | undefined, options?: { allowTemp?: boolean; allowHome?: boolean }): boolean
 export declare function parseServerProjects(payload: unknown, options?: { home?: string; allowTemp?: boolean }): ServerProject[]
@@ -471,6 +477,7 @@ export interface UndoResult {
 export interface FallbackTarget {
   baseUrl?: string | null
   socketPath?: string | null
+  deliverSocketPath?: string | null
   webUrl?: string | null
   headers?: Record<string, string> | null
   /** A probe result may be returned as is; "needs-auth" fails the run with set-server-password. */
