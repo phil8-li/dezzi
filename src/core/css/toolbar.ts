@@ -200,6 +200,7 @@ export const toolbarCss = `/* ---------- toolbar ---------- */
   cursor: grab;
   user-select: none;
   touch-action: none;
+  contain: layout style;
 }
 /*
  * While it is moving, the whole pill is one object and nothing inside it is.

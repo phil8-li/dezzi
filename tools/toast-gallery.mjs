@@ -148,6 +148,7 @@ export const EVENTS = [
       { event: "Library scan failed", message: { title: "Could not scan this project", description: "Add a design-system file by path below." }, kind: "error", source: "src/libraries/libraries-section.ts", find: 'title: "Could not scan this project"' },
       { event: "Add a library with an empty link", message: "Paste a link first", kind: "error", source: "src/libraries/libraries-section.ts", find: '"Paste a link first"' },
       { event: "Turn a library on or off, failed", message: "Could not turn Acme UI off. Try again.", kind: "error", source: "src/libraries/libraries-section.ts", find: "`Could not turn ${library.name} ${next ? \"on\" : \"off\"}. Try again.`" },
+      { event: "Inspector tab chunk failed to load", message: "Could not load panel tab. Reload the page or restart Dezzi.", kind: "error", source: "src/panels/inspector/index.ts", find: '"Could not load panel tab. Reload the page or restart Dezzi."' },
     ],
   },
   {

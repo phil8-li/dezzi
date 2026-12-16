@@ -49,6 +49,7 @@
  */
 
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 
@@ -56,6 +57,7 @@ import { httpError as badRequest } from "../runtime/http-error.mjs"
 import { writeFileAtomicAsync } from "../runtime/state-dir.mjs"
 
 import { importedStylesheetFiles } from "./design-system-detect.mjs"
+import { createLimiter, dirsFresh, stampDir } from "./file-io.mjs"
 import { looksLikeComponentLibrary, scanComponentLibrary } from "./library-components.mjs"
 import { describeCatalog, emptyCatalog, isEmptyCatalog, totalTokens, worthOffering } from "./library-catalog.mjs"
 import {
@@ -851,25 +853,61 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
    * `withFileTypes` reports a symlink as neither, so the scan cannot be led out
    * of the project by one and never offers a candidate `add` would then refuse.
    */
+  // Caches for `scan()`: per-file parsed candidate cache (keyed by mtime+size+ino)
+  // and last complete scan (reused whenever every visited directory and candidate
+  // file stat is unchanged).
+  const candidateFileCache = new Map()
+  let lastScanCache = null
+
+  function statStamp(file) {
+    try {
+      const s = statSync(file)
+      return s.isFile() ? { size: s.size, stamp: `${s.mtimeMs}:${s.size}:${s.ino}` } : null
+    } catch {
+      return null
+    }
+  }
+
   async function scan(installed) {
+    // Fast path: reuse last scan if every visited dir and every candidate file is unchanged.
+    if (
+      lastScanCache &&
+      dirsFresh(lastScanCache.dirs) &&
+      lastScanCache.fileStamps.every(([file, stamp]) => statStamp(file)?.stamp === stamp)
+    ) {
+      return lastScanCache.sorted.map(({ candidate }) => ({ ...candidate, installed: installed.has(candidate.path) }))
+    }
+
     const found = []
     const componentDirs = []
+    const visitedDirs = []
+    const fileStamps = []
     let visited = 0
     let walked = 0
     let probed = 0
+    const gate = createLimiter(32)
 
     const fileCandidate = async (absolute, relative) => {
       const extension = path.extname(relative).toLowerCase()
       if (!SOURCE_EXTENSIONS.has(extension)) return null
       if (extension === ".json" && SKIP_JSON.test(path.posix.basename(relative))) return null
 
+      const info = statStamp(absolute)
+      if (!info || info.size > MAX_SOURCE_BYTES) return null
+      fileStamps.push([absolute, info.stamp])
+
+      const cached = candidateFileCache.get(absolute)
+      if (cached && cached.stamp === info.stamp && !cached.hasImport) {
+        return cached.result
+      }
+
       let text
+      let hasImport = false
       try {
-        const stat = await fs.stat(absolute)
-        if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) return null
         text = await fs.readFile(absolute, "utf8")
         // Offered as it would be read once added: with what it imports.
         if (extension === ".css" && /@import\b/.test(text)) {
+          hasImport = true
           const parts = await importedInProject(absolute, text)
           text = [...parts.map((part) => part.text), text].join("\n")
         }
@@ -877,30 +915,37 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
         return null
       }
 
-      // A file that cannot be detected or parsed is not a candidate. Discovery
-      // is a suggestion, so it stays silent about anything it is unsure of
-      // rather than offering a card whose Add button would fail.
+      let result = null
       try {
         const kind = detectLibraryKind(relative, text)
-        if (!kind) return null
-        const fallback = nameFromPath(relative)
-        const catalog = parseLibrary(kind, text, { name: fallback })
-        const counts = libraryCounts(catalog)
-        if (!worthOffering(kind, counts)) return null
-        const name = typeof catalog?.name === "string" && catalog.name.trim() ? catalog.name : fallback
-        return {
-          weight: totalTokens(counts),
-          candidate: {
-            path: relative,
-            kind,
-            name: name.slice(0, MAX_NAME),
-            detail: describeCatalog(catalog),
-            installed: false,
-          },
+        if (kind) {
+          const fallback = nameFromPath(relative)
+          const catalog = parseLibrary(kind, text, { name: fallback })
+          const counts = libraryCounts(catalog)
+          if (worthOffering(kind, counts)) {
+            const name = typeof catalog?.name === "string" && catalog.name.trim() ? catalog.name : fallback
+            result = {
+              weight: totalTokens(counts),
+              candidate: {
+                path: relative,
+                kind,
+                name: name.slice(0, MAX_NAME),
+                detail: describeCatalog(catalog),
+                installed: false,
+              },
+            }
+          }
         }
       } catch {
-        return null
+        result = null
       }
+      if (!hasImport) {
+        if (candidateFileCache.size >= MAX_VISITED_FILES * 2) {
+          candidateFileCache.delete(candidateFileCache.keys().next().value)
+        }
+        candidateFileCache.set(absolute, { stamp: info.stamp, hasImport: false, result })
+      }
+      return result
     }
 
     const componentCandidate = async (absolute, relative) => {
@@ -942,88 +987,93 @@ export function createLibraryStore(config, urlOptions = {}, authStore = null) {
       }
     }
 
-    /**
-     * Returns whether a component library was taken at or below `directory`,
-     * which is how the DEEPEST qualifying directory becomes the candidate.
-     *
-     * `looksLikeComponentLibrary` reads a directory's own files and one level
-     * below them, because a library that gives each component its own folder is
-     * a real layout. That generosity is why a qualifying directory cannot be
-     * claimed on the way down: `src/` passes the probe on the strength of
-     * `src/components/*.tsx`, and claiming it there would offer a designer their
-     * whole source tree as one library — and, because a claimed directory is not
-     * descended into, would hide every stylesheet under it as well. Going down
-     * first and claiming on the way back up names `src/components`, which is
-     * what the designer meant.
-     *
-     * Files are collected on the way down regardless, so a component library
-     * that also ships a `tokens.css` offers both.
-     */
-    const walk = async (directory, relative) => {
+    // Pipeline directory listings and run file/subdir work concurrently through `gate`
+    // while keeping post-order `claimedBelow` semantics identical (deepest qualifying
+    // component directory wins, deterministic budget caps).
+    const listDir = (dir) => fs.readdir(dir, { withFileTypes: true }).catch(() => null)
+
+    const walk = async (directory, relative, listing) => {
       if (visited >= MAX_VISITED_FILES || found.length >= MAX_CANDIDATES) return false
       if (walked >= MAX_VISITED_DIRECTORIES) return false
       walked += 1
-      let entries
-      try {
-        entries = await fs.readdir(directory, { withFileTypes: true })
-      } catch {
-        // A directory this process may not read is a directory with no
-        // libraries in it, not a reason to abandon the scan.
-        return false
-      }
-      entries.sort((first, second) => first.name.localeCompare(second.name))
+      const entries = await listing
+      if (!entries) return false
+      const dirStamp = stampDir(directory)
+      if (dirStamp) visitedDirs.push(dirStamp)
+      entries.sort((first, second) => (first.name < second.name ? -1 : first.name > second.name ? 1 : 0))
 
       const subdirectories = []
+      const fileTasks = []
       for (const entry of entries) {
         if (entry.name.startsWith(".") || SKIP_DIRECTORIES.has(entry.name)) continue
         const childRelative = relative ? `${relative}/${entry.name}` : entry.name
         if (entry.isDirectory()) {
-          subdirectories.push([path.join(directory, entry.name), childRelative])
+          const childFull = path.join(directory, entry.name)
+          subdirectories.push([childFull, childRelative, listDir(childFull)])
           continue
         }
         if (!entry.isFile()) continue
-        // The budget is spent on files this walk would actually open. A name and
-        // an extension are already in hand from `readdir`, so rejecting an image
-        // here costs nothing and must not be charged for — see
-        // `MAX_VISITED_FILES`.
         if (!SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue
         if (visited >= MAX_VISITED_FILES) break
         visited += 1
-        const hit = await fileCandidate(path.join(directory, entry.name), childRelative)
-        if (hit) found.push(hit)
-        if (found.length >= MAX_CANDIDATES) return false
+        const full = path.join(directory, entry.name)
+        fileTasks.push(gate(() => fileCandidate(full, childRelative)))
       }
 
-      let claimedBelow = false
-      for (const [child, childRelative] of subdirectories) {
-        if (await walk(child, childRelative)) claimedBelow = true
+      if (fileTasks.length > 0) {
+        const hits = await Promise.all(fileTasks)
+        for (const hit of hits) {
+          if (hit) {
+            found.push(hit)
+            if (found.length >= MAX_CANDIDATES) return false
+          }
+        }
       }
+
+      // Subdirectory `readdir` calls are already in flight (`listDir` above).
+      // Walk them in deterministic order so `MAX_COMPONENT_CANDIDATES` stops
+      // probing the moment 8 component libraries are found instead of fanning
+      // out 30+ redundant `scanComponentLibrary` calls across wide trees.
+      let claimedBelow = false
+      for (const [child, childRelative, childListing] of subdirectories) {
+        if (await walk(child, childRelative, childListing)) claimedBelow = true
+      }
+
       if (claimedBelow || relative === "") return claimedBelow
       if (componentDirs.length >= MAX_COMPONENT_CANDIDATES || probed >= MAX_COMPONENT_PROBES) {
         return false
       }
 
       probed += 1
-      if (!(await qualifiesAsComponents(directory))) return false
+      const ok = await qualifiesAsComponents(directory)
+      if (!ok) return false
       const hit = await componentCandidate(directory, relative)
       if (!hit) return false
+      if (componentDirs.length >= MAX_COMPONENT_CANDIDATES) return false
       componentDirs.push(hit)
       return true
     }
 
-    await walk(projectRoot, "")
+    await walk(projectRoot, "", listDir(projectRoot))
 
-    return [...found, ...componentDirs]
-      .sort((first, second) => {
-        const byKind =
-          KIND_RANK.indexOf(first.candidate.kind) - KIND_RANK.indexOf(second.candidate.kind)
-        if (byKind !== 0) return byKind
-        const byPlace =
-          Number(conventionallyPlaced(second.candidate.path)) -
-          Number(conventionallyPlaced(first.candidate.path))
-        return byPlace !== 0 ? byPlace : second.weight - first.weight
-      })
-      .map(({ candidate }) => ({ ...candidate, installed: installed.has(candidate.path) }))
+    const sorted = [...found, ...componentDirs].sort((first, second) => {
+      const byKind =
+        KIND_RANK.indexOf(first.candidate.kind) - KIND_RANK.indexOf(second.candidate.kind)
+      if (byKind !== 0) return byKind
+      const byPlace =
+        Number(conventionallyPlaced(second.candidate.path)) -
+        Number(conventionallyPlaced(first.candidate.path))
+      return byPlace !== 0 ? byPlace : second.weight - first.weight
+    })
+
+    // Cache only when the scan stayed within caps (full project view).
+    if (visited < MAX_VISITED_FILES && walked < MAX_VISITED_DIRECTORIES && found.length < MAX_CANDIDATES) {
+      lastScanCache = { dirs: visitedDirs, fileStamps, sorted }
+    } else {
+      lastScanCache = null
+    }
+
+    return sorted.map(({ candidate }) => ({ ...candidate, installed: installed.has(candidate.path) }))
   }
 
   return {

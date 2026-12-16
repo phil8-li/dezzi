@@ -180,6 +180,7 @@ await check("a proxy built without an agent reuses upstream sockets; one with an
 
   const server = http.createServer((req, res) => proxy.web(req, res))
   const port = await listen(server)
+  const clientSockets = new Set()
   try {
     for (let i = 0; i < 5; i++) {
       // A fresh client socket each time, saying keep-alive as a browser does:
@@ -187,6 +188,7 @@ await check("a proxy built without an agent reuses upstream sockets; one with an
       const status = await new Promise((resolve, reject) => {
         http
           .get({ host: "127.0.0.1", port, path: "/m.js", agent: false, headers: { connection: "keep-alive" } }, (res) => {
+            if (res.socket) clientSockets.add(res.socket)
             res.resume()
             res.on("end", () => resolve(res.statusCode))
           })
@@ -196,6 +198,7 @@ await check("a proxy built without an agent reuses upstream sockets; one with an
     }
     assert.equal(sockets.size, 1, `${sockets.size} upstream connections for 5 requests`)
   } finally {
+    for (const socket of clientSockets) socket.destroy()
     sharedKeepAliveAgent().destroy()
     await close(server)
     await close(upstream)

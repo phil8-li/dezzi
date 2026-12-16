@@ -58,6 +58,7 @@
 
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
 import fs from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
@@ -73,6 +74,7 @@ import {
   detectHostDesignSystem,
   importedStylesheetFiles,
 } from "./design-system-detect.mjs"
+import { createLimiter, dirsFresh, getProjectWatcher, stampDir } from "./file-io.mjs"
 import { keepUnreadable } from "./library-auth.mjs"
 import { settleValue } from "./library-values.mjs"
 import { createSerial } from "./serial.mjs"
@@ -818,6 +820,51 @@ function extractHtmlStyleBlocks(html) {
   return blocks
 }
 
+function prepareRanges(ranges) {
+  if (ranges.length <= 1) {
+    ranges.prefixMaxEnd = ranges.length === 1 ? [ranges[0].endLine] : []
+    return ranges
+  }
+  let sorted = true
+  for (let i = 1; i < ranges.length; i += 1) {
+    const prev = ranges[i - 1]
+    const curr = ranges[i]
+    if (curr.startLine < prev.startLine || (curr.startLine === prev.startLine && curr.startColumn < prev.startColumn)) {
+      sorted = false
+      break
+    }
+  }
+  if (!sorted) {
+    ranges.sort((a, b) => a.startLine - b.startLine || a.startColumn - b.startColumn)
+  }
+  const maxEnd = new Int32Array(ranges.length)
+  let running = 0
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (ranges[i].endLine > running) running = ranges[i].endLine
+    maxEnd[i] = running
+  }
+  ranges.prefixMaxEnd = maxEnd
+  return ranges
+}
+
+function buildFallbackIndexFromScanned(scanned, starts) {
+  const toRange = (startOffset, endOffset, value) => {
+    const start = positionAt(starts, startOffset)
+    const end = positionAt(starts, endOffset)
+    return {
+      startLine: start.line,
+      startColumn: start.column,
+      endLine: end.line,
+      endColumn: end.column,
+      value,
+    }
+  }
+  return {
+    rules: prepareRanges(scanned.rules.map((rule) => toRange(rule.startOffset, rule.endOffset, rule.selector))),
+    declarations: prepareRanges(scanned.declarations.map((decl) => toRange(decl.startOffset, decl.endOffset, decl.prop))),
+  }
+}
+
 /** Postcss-free rule and declaration index for CSS, SCSS, Less, and HTML `<style>`. */
 function fallbackStylesheetIndex(text, starts, file) {
   const ext = path.extname(file).toLowerCase()
@@ -837,21 +884,7 @@ function fallbackStylesheetIndex(text, starts, file) {
   } else {
     return null
   }
-  const toRange = (startOffset, endOffset, value) => {
-    const start = positionAt(starts, startOffset)
-    const end = positionAt(starts, endOffset)
-    return {
-      startLine: start.line,
-      startColumn: start.column,
-      endLine: end.line,
-      endColumn: end.column,
-      value,
-    }
-  }
-  return {
-    rules: scanned.rules.map((rule) => toRange(rule.startOffset, rule.endOffset, rule.selector)),
-    declarations: scanned.declarations.map((decl) => toRange(decl.startOffset, decl.endOffset, decl.prop)),
-  }
+  return buildFallbackIndexFromScanned(scanned, starts)
 }
 
 /**
@@ -893,7 +926,7 @@ function stylesheetIndex(postcss, text, file) {
 
   root.walkRules((rule) => record(rule, rules, flattenSelector(rule.selector)))
   root.walkDecls((declaration) => record(declaration, declarations, declaration.prop))
-  return { rules, declarations }
+  return { rules: prepareRanges(rules), declarations: prepareRanges(declarations) }
 }
 
 function contains(range, line, column) {
@@ -906,12 +939,35 @@ function contains(range, line, column) {
 /**
  * The innermost range covering a position.
  *
- * Innermost rather than outermost because a nested rule — an SCSS nesting, or
- * a rule inside a media query — is the one whose selector actually describes
- * the element the finding sits on. The outer one describes its ancestor, and a
- * marker painted on an ancestor is a marker on the wrong box.
+ * Uses binary search + `prefixMaxEnd` when prepared so large stylesheets resolve
+ * in O(log R + nestingDepth) instead of O(R) per finding.
  */
 function innermost(ranges, line, column) {
+  const n = ranges.length
+  if (n === 0) return null
+  const prefixMaxEnd = ranges.prefixMaxEnd
+  if (prefixMaxEnd) {
+    // Upper bound: rightmost index with startLine < line || (startLine === line && startColumn <= column).
+    let lo = 0
+    let hi = n - 1
+    let right = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const r = ranges[mid]
+      if (r.startLine < line || (r.startLine === line && r.startColumn <= column)) {
+        right = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    // Scanning backward from `right` encounters the greatest (startLine, startColumn) first!
+    for (let i = right; i >= 0; i -= 1) {
+      if (prefixMaxEnd[i] < line) break
+      if (contains(ranges[i], line, column)) return ranges[i].value
+    }
+    return null
+  }
   let best = null
   for (const range of ranges) {
     if (!contains(range, line, column)) continue
@@ -1747,48 +1803,109 @@ function formatRawColorMessage(literal, match) {
   return `"${literal}" is a hard-coded color with no matching token.`
 }
 
+// Reusable scratch rows for bounded Levenshtein so typo checks do not allocate
+// two JS arrays per candidate comparison.
+let levPrev = new Int32Array(256)
+let levCurr = new Int32Array(256)
+
 /** Bounded Levenshtein edit distance for token typo suggestions. */
 function editDistance(a, b, maxDist = 4) {
-  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1
-  const prev = new Array(b.length + 1)
-  const curr = new Array(b.length + 1)
-  for (let j = 0; j <= b.length; j += 1) prev[j] = j
-  for (let i = 1; i <= a.length; i += 1) {
+  const alen = a.length
+  const blen = b.length
+  if (Math.abs(alen - blen) > maxDist) return maxDist + 1
+  if (blen + 1 > levPrev.length) {
+    const cap = Math.max(blen + 1, levPrev.length * 2)
+    levPrev = new Int32Array(cap)
+    levCurr = new Int32Array(cap)
+  }
+  let prev = levPrev
+  let curr = levCurr
+  for (let j = 0; j <= blen; j += 1) prev[j] = j
+  for (let i = 1; i <= alen; i += 1) {
     curr[0] = i
-    let rowMin = curr[0]
-    for (let j = 1; j <= b.length; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-      if (curr[j] < rowMin) rowMin = curr[j]
+    let rowMin = i
+    const ac = a.charCodeAt(i - 1)
+    for (let j = 1; j <= blen; j += 1) {
+      const cost = ac === b.charCodeAt(j - 1) ? 0 : 1
+      const del = prev[j] + 1
+      const ins = curr[j - 1] + 1
+      const sub = prev[j - 1] + cost
+      const val = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub)
+      curr[j] = val
+      if (val < rowMin) rowMin = val
     }
     if (rowMin > maxDist) return maxDist + 1
-    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j]
+    const swap = prev
+    prev = curr
+    curr = swap
   }
-  return prev[b.length]
+  return prev[blen]
 }
 
-/** Suggest a single declared token when `missing` looks like a clear typo of it. */
-function suggestDeclaredToken(missing, declaredVars) {
-  const maxDist = missing.length >= 16 ? 3 : 2
-  const lower = missing.toLowerCase()
-  let best = null
-  let bestDist = maxDist + 1
-  let tied = false
-
+/**
+ * Length-bucketed, memoized typo suggester over one run's declared token set.
+ * Avoids O(U × D) repeated lowercase + full-set Levenshtein scans on large
+ * Tailwind v4 / enterprise token scales (~150x faster).
+ */
+function createTokenSuggester(declaredVars) {
+  const buckets = new Map()
   for (const candidate of declaredVars) {
-    const cLower = candidate.toLowerCase()
-    const d = editDistance(lower, cLower, maxDist)
-    if (d < bestDist) {
-      bestDist = d
-      best = candidate
-      tied = false
-    } else if (d === bestDist && d <= maxDist) {
-      tied = true
+    const len = candidate.length
+    let list = buckets.get(len)
+    if (!list) {
+      list = []
+      buckets.set(len, list)
     }
+    list.push({ orig: candidate, lower: candidate.toLowerCase() })
   }
-  if (!best || tied || bestDist > maxDist) return null
-  const ratio = bestDist / Math.max(lower.length, best.length)
-  return ratio <= 0.25 ? best : null
+  const memo = new Map()
+  return (missing) => {
+    const hit = memo.get(missing)
+    if (hit !== undefined) return hit
+    const maxDist = missing.length >= 16 ? 3 : 2
+    const lower = missing.toLowerCase()
+    const len = lower.length
+    let best = null
+    let bestDist = maxDist + 1
+    let tied = false
+    for (let l = len - maxDist; l <= len + maxDist; l += 1) {
+      const list = buckets.get(l)
+      if (!list) continue
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i]
+        const d = editDistance(lower, entry.lower, maxDist)
+        if (d < bestDist) {
+          bestDist = d
+          best = entry.orig
+          tied = false
+        } else if (d === bestDist && d <= maxDist) {
+          tied = true
+        }
+      }
+    }
+    let result = null
+    if (best && !tied && bestDist <= maxDist) {
+      const ratio = bestDist / Math.max(lower.length, best.length)
+      if (ratio <= 0.25) result = best
+    }
+    memo.set(missing, result)
+    return result
+  }
+}
+
+const suggesterBySet = new WeakMap()
+
+/** Suggest a single declared token when `missing` looks like a clear typo of it. */
+export function suggestDeclaredToken(missing, declaredVars) {
+  if (declaredVars instanceof Set) {
+    let entry = suggesterBySet.get(declaredVars)
+    if (!entry || entry.size !== declaredVars.size) {
+      entry = { size: declaredVars.size, fn: createTokenSuggester(declaredVars) }
+      suggesterBySet.set(declaredVars, entry)
+    }
+    return entry.fn(missing)
+  }
+  return createTokenSuggester(declaredVars)(missing)
 }
 
 /* ---------- Scanning CSS values for raw colors & var() references ---------- */
@@ -1994,25 +2111,36 @@ function lengthToPx(raw) {
   return null
 }
 
-/** Walk project source files under a bounded budget, skipping generated/vendor/test trees. */
-async function collectProjectFiles(projectRoot, { maxFiles = MAX_BUILT_IN_FILES, filter } = {}) {
+/** Walk project source files under a bounded budget, pipelining directory reads. */
+async function collectProjectFiles(projectRoot, { maxFiles = MAX_BUILT_IN_FILES, filter, dirs = null } = {}) {
   const files = []
-  const walk = async (dir) => {
+  const listDir = (dir) => fs.readdir(dir, { withFileTypes: true }).catch(() => null)
+  const walk = async (dir, listing) => {
     if (files.length >= maxFiles) return
-    let entries
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
+    const entries = await listing
+    if (!entries) return
+    if (dirs) {
+      const stamp = stampDir(dir)
+      if (stamp) dirs.push(stamp)
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    const subdirs = []
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue
+      if (entry.isDirectory() && !BUILT_IN_SKIP_DIRS.has(entry.name)) {
+        const full = path.join(dir, entry.name)
+        subdirs.push([full, listDir(full)])
+      }
+    }
+    let subIdx = 0
     for (const entry of entries) {
       if (files.length >= maxFiles) return
       if (entry.name.startsWith(".")) continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         if (BUILT_IN_SKIP_DIRS.has(entry.name)) continue
-        await walk(full)
+        const pair = subdirs[subIdx++]
+        await walk(pair[0], pair[1])
         continue
       }
       if (!entry.isFile() || isSkippedSourceName(entry.name)) continue
@@ -2021,7 +2149,7 @@ async function collectProjectFiles(projectRoot, { maxFiles = MAX_BUILT_IN_FILES,
       files.push({ full, ext, name: entry.name })
     }
   }
-  await walk(projectRoot)
+  await walk(projectRoot, listDir(projectRoot))
   return files
 }
 
@@ -2153,8 +2281,296 @@ async function probeBuiltInTokens(projectRoot, { config, librariesStore, rootEnt
   }
 }
 
+/** Best-effort DOM selector from static `id` or `class`/`className` attributes on an HTML/JSX tag. */
+function selectorFromTagAttrs(attrs) {
+  const idMatch = /\bid\s*=\s*(?:"([A-Za-z_][A-Za-z0-9_-]*)"|'([A-Za-z_][A-Za-z0-9_-]*)')/.exec(attrs)
+  if (idMatch) return `#${idMatch[1] ?? idMatch[2]}`
+  const clsMatch = /\bclass(?:Name)?\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(attrs)
+  if (clsMatch) {
+    const classes = (clsMatch[1] ?? clsMatch[2])
+      .trim()
+      .split(/\s+/)
+      .filter((token) => /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(token))
+      .slice(0, 2)
+    if (classes.length > 0) return classes.map((c) => `.${c}`).join("")
+  }
+  return null
+}
+
+/**
+ * Comment-aware extraction of JSX Tailwind candidate strings (`-[`) and
+ * `style={{ ... }}` color/var declarations, cached once per file `mtimeMs:size:ino`.
+ */
+function extractJsxAuditParts(text) {
+  const twChunks = []
+  const styleProps = []
+  if (!text.includes("-[") && !text.includes("style")) {
+    return { twChunks, styleProps }
+  }
+  const templateBraces = []
+  const scanTemplateTail = (fromIndex) => {
+    let j = fromIndex
+    while (j < text.length) {
+      const c = text[j]
+      if (c === "\\") {
+        j += 2
+        continue
+      }
+      if (c === "$" && text[j + 1] === "{") {
+        const chunk = text.slice(fromIndex, j)
+        if (chunk.includes("-[")) twChunks.push({ chunk, offset: fromIndex })
+        templateBraces.push(1)
+        return j + 2
+      }
+      if (c === "`") {
+        const chunk = text.slice(fromIndex, j)
+        if (chunk.includes("-[")) twChunks.push({ chunk, offset: fromIndex })
+        return j + 1
+      }
+      j += 1
+    }
+    return j
+  }
+
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i + 2)
+      i = nl === -1 ? text.length : nl + 1
+      continue
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2)
+      i = close === -1 ? text.length : close + 2
+      continue
+    }
+    if (templateBraces.length > 0) {
+      if (ch === "{") {
+        templateBraces[templateBraces.length - 1] += 1
+        i += 1
+        continue
+      }
+      if (ch === "}") {
+        templateBraces[templateBraces.length - 1] -= 1
+        if (templateBraces[templateBraces.length - 1] === 0) {
+          templateBraces.pop()
+          i = scanTemplateTail(i + 1)
+          continue
+        }
+        i += 1
+        continue
+      }
+    }
+    if (ch === "s" && /^style\s*=\s*\{\{/.test(text.slice(i, i + 20)) && (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1]))) {
+      const open = text.indexOf("{{", i)
+      let depth = 0
+      let end = open
+      let q = ""
+      while (end < text.length) {
+        const c = text[end]
+        if (q) {
+          if (c === "\\") end += 2
+          else {
+            if (c === q) q = ""
+            end += 1
+          }
+          continue
+        }
+        if (c === "/" && text[end + 1] === "/") {
+          const nl = text.indexOf("\n", end + 2)
+          end = nl === -1 ? text.length : nl + 1
+          continue
+        }
+        if (c === "/" && text[end + 1] === "*") {
+          const close = text.indexOf("*/", end + 2)
+          end = close === -1 ? text.length : close + 2
+          continue
+        }
+        if (c === '"' || c === "'" || c === "`") {
+          q = c
+          end += 1
+          continue
+        }
+        if (c === "{") depth += 1
+        else if (c === "}") {
+          depth -= 1
+          if (depth === 0) break
+        }
+        end += 1
+      }
+      if (depth === 0 && end > open + 2) {
+        const body = text.slice(open + 2, end - 1)
+        const bodyOffset = open + 2
+        const tagOpen = text.lastIndexOf("<", i)
+        const tagClose = text.indexOf(">", end)
+        const tagSlice =
+          tagOpen !== -1 && i - tagOpen < 500 && tagClose !== -1 && tagClose - end < 500
+            ? text.slice(tagOpen, tagClose + 1)
+            : ""
+        const selector = selectorFromTagAttrs(tagSlice)
+        for (const propMatch of body.matchAll(/\b([a-zA-Z][a-zA-Z0-9]*)\s*:\s*("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)')/g)) {
+          const cssProp = JSX_COLOR_PROPS.get(propMatch[1])
+          const strVal = propMatch[3] ?? propMatch[4] ?? ""
+          const quoteOffset = bodyOffset + propMatch.index + propMatch[0].indexOf(propMatch[2]) + 1
+          styleProps.push({ propName: propMatch[1], cssProp, strVal, quoteOffset, selector })
+        }
+        i = end + 1
+        continue
+      }
+    }
+    if (ch === "`") {
+      i = scanTemplateTail(i + 1)
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const quoteChar = ch
+      const contentStart = i + 1
+      let j = contentStart
+      while (j < text.length) {
+        const c = text[j]
+        if (c === "\\") {
+          j += 2
+          continue
+        }
+        if (c === quoteChar) {
+          const chunk = text.slice(contentStart, j)
+          if (chunk.includes("-[")) twChunks.push({ chunk, offset: contentStart })
+          j += 1
+          break
+        }
+        j += 1
+      }
+      i = j
+      continue
+    }
+    i += 1
+  }
+  return { twChunks, styleProps }
+}
+
+const IMPORT_SPEC_RE = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)')/g
+const SCRIPT_DECL_VAR_RE = /setProperty\(\s*["'`](--[A-Za-z0-9_-]+)["'`]|["'](--[A-Za-z0-9_-]+)["']\s*:|(?:^|[\s"'`{;])(--[A-Za-z0-9_-]+)\s*:/gm
+const HTML_DECL_VAR_RE = /["'](--[A-Za-z0-9_-]+)["']\s*[,:)]|style\s*=\s*["'][^"']*(--[A-Za-z0-9_-]+)\s*:/g
+
+function parseProjectFileForTokens(full, ext, text, stamp) {
+  if (text === null || looksMinified(text)) {
+    return { kind: "skip", stamp, full, ext }
+  }
+  if (STYLESHEET_EXTENSIONS.has(ext)) {
+    const usesTailwind = TAILWIND_DIRECTIVE.test(text)
+    const pkgImportSpecs = []
+    if (text.includes("@import")) {
+      for (const match of text.matchAll(IMPORT_SPEC_RE)) {
+        const spec = (match[1] ?? match[2] ?? "").trim()
+        if (spec) pkgImportSpecs.push(spec)
+      }
+    }
+    const allowLineComments = ext === ".scss" || ext === ".sass" || ext === ".less"
+    const scanned = scanCssText(text, { allowLineComments })
+    const declaredVars = []
+    const rawVarPairs = []
+    if (text.includes("@property")) {
+      for (const propMatch of text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
+        declaredVars.push(propMatch[1])
+      }
+    }
+    for (const decl of scanned.declarations) {
+      if (!decl.isCustomProp) continue
+      declaredVars.push(decl.prop)
+      rawVarPairs.push([decl.prop, decl.value, Boolean(decl.inTheme || THEME_SELECTOR_HINT.test(decl.selector ?? ""))])
+    }
+    return {
+      kind: "css",
+      stamp,
+      full,
+      ext,
+      text,
+      starts: null,
+      fallbackIndex: null,
+      usesTailwind,
+      pkgImportSpecs,
+      declaredVars,
+      rawVarPairs,
+      scanned,
+    }
+  }
+  if (TEMPLATE_EXTENSIONS.has(ext)) {
+    const usesTailwind = /tailwindcss/i.test(text) && /<script\b/i.test(text)
+    const styleBlocks = extractHtmlStyleBlocks(text)
+    const blockScans = styleBlocks.map((block) => ({
+      block,
+      scanned: scanCssText(block.text, { baseOffset: block.startOffset }),
+    }))
+    const declaredVars = []
+    const rawVarPairs = []
+    for (const { block, scanned } of blockScans) {
+      if (block.text.includes("@property")) {
+        for (const propMatch of block.text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
+          declaredVars.push(propMatch[1])
+        }
+      }
+      for (const decl of scanned.declarations) {
+        if (!decl.isCustomProp) continue
+        declaredVars.push(decl.prop)
+        rawVarPairs.push([decl.prop, decl.value, true])
+      }
+    }
+    if (text.includes("--")) {
+      for (const match of text.matchAll(HTML_DECL_VAR_RE)) {
+        const name = match[1] ?? match[2]
+        if (name) declaredVars.push(name)
+      }
+    }
+    return {
+      kind: "html",
+      stamp,
+      full,
+      ext,
+      text,
+      starts: null,
+      fallbackIndex: null,
+      usesTailwind,
+      declaredVars,
+      rawVarPairs,
+      blockScans,
+    }
+  }
+  if (SCRIPT_EXTENSIONS.has(ext)) {
+    const declaredVars = []
+    if (text.includes("--") && (text.includes("setProperty") || /--[A-Za-z0-9_-]+["']?\s*:/.test(text))) {
+      for (const match of text.matchAll(SCRIPT_DECL_VAR_RE)) {
+        const name = match[1] ?? match[2] ?? match[3]
+        if (name) declaredVars.push(name)
+      }
+    }
+    const isJsx = JSX_EXTENSIONS.has(ext)
+    const jsxParts = isJsx ? extractJsxAuditParts(text) : null
+    return {
+      kind: isJsx ? "jsx" : "script",
+      stamp,
+      full,
+      ext,
+      text,
+      starts: null,
+      fallbackIndex: null,
+      declaredVars,
+      jsxParts,
+    }
+  }
+  return { kind: "skip", stamp, full, ext }
+}
+
 /** Collect token vocabulary and audit every stylesheet, template, and JSX/TSX file in the project. */
-async function childTokens(projectRoot, context = {}) {
+async function childTokens(projectRoot, context = {}, options = {}) {
+  const deadlineAt = options.deadlineAt ?? Number.POSITIVE_INFINITY
+  const checkDeadline = () => {
+    if (Date.now() > deadlineAt) {
+      throw new Error(`tokens did not finish within ${TOOL_DEADLINE_MS / 1000} seconds`)
+    }
+  }
+  const cache = options.cache ?? null
+  const fileCache = cache?.files ?? null
   const allDeclaredVars = new Set()
   const rawVarValues = new Map() // cssVar -> latest raw declaration value for alias settling
   const colorTokens = [] // { cssVar, raw, color }
@@ -2244,16 +2660,26 @@ async function childTokens(projectRoot, context = {}) {
     }
   }
 
-  // Collect every project source file once.
-  const projectFiles = await collectProjectFiles(projectRoot, {
-    maxFiles: MAX_BUILT_IN_FILES,
-    filter: (ext) => STYLESHEET_EXTENSIONS.has(ext) || TEMPLATE_EXTENSIONS.has(ext) || SCRIPT_EXTENSIONS.has(ext),
-  })
+  // Collect every project source file once (reusing dir-mtime-verified list on warm runs).
+  let projectFiles
+  if (cache?.fileList && dirsFresh(cache.fileList.dirs)) {
+    projectFiles = cache.fileList.files
+  } else {
+    const dirs = []
+    projectFiles = await collectProjectFiles(projectRoot, {
+      maxFiles: MAX_BUILT_IN_FILES,
+      filter: (ext) => STYLESHEET_EXTENSIONS.has(ext) || TEMPLATE_EXTENSIONS.has(ext) || SCRIPT_EXTENSIONS.has(ext),
+      dirs,
+    })
+    if (cache) cache.fileList = { dirs, files: projectFiles }
+  }
+  checkDeadline()
 
   // Track CSS/HTML files and parsed declarations so we read each file once.
   const cssEntries = []
   const htmlEntries = []
   const jsxEntries = []
+  const fileData = options.returnFileData ? new Map() : null
   let usesTailwind = Boolean(detected.tailwindConfig)
   const importedPackageCss = new Set()
 
@@ -2275,75 +2701,79 @@ async function childTokens(projectRoot, context = {}) {
     cssEntries.push({ full: extraPath, ext, text, scanned, external: true })
   }
 
-  // Pass 1: read project files, collect all declared `--*` vars (CSS, HTML, JS/TS) and detect Tailwind.
-  const IMPORT_SPEC = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)')/g
-  for (const entry of projectFiles) {
-    const text = await readTextIfPresent(entry.full, MAX_BUILT_IN_FILE_BYTES)
-    if (text === null || looksMinified(text)) continue
+  // Pass 1: stat every file synchronously and concurrently read only uncached/modified files.
+  const gate = createLimiter(32)
+  const parsedEntries = new Array(projectFiles.length)
+  const pendingReads = []
+  for (let idx = 0; idx < projectFiles.length; idx += 1) {
+    const entry = projectFiles[idx]
+    let stat
+    try {
+      stat = statSync(entry.full)
+    } catch {
+      parsedEntries[idx] = null
+      continue
+    }
+    if (!stat.isFile() || stat.size > MAX_BUILT_IN_FILE_BYTES) {
+      parsedEntries[idx] = null
+      continue
+    }
+    const stamp = `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+    const hit = fileCache?.get(entry.full)
+    if (hit && hit.stamp === stamp) {
+      parsedEntries[idx] = hit
+      continue
+    }
+    const slot = idx
+    pendingReads.push(
+      gate(async () => {
+        let text = null
+        try {
+          text = await fs.readFile(entry.full, "utf8")
+        } catch {
+          text = null
+        }
+        const parsed = parseProjectFileForTokens(entry.full, entry.ext, text, stamp)
+        if (fileCache) fileCache.set(entry.full, parsed)
+        parsedEntries[slot] = parsed
+      })
+    )
+  }
+  if (pendingReads.length) await Promise.all(pendingReads)
+  checkDeadline()
 
-    if (STYLESHEET_EXTENSIONS.has(entry.ext)) {
-      if (TAILWIND_DIRECTIVE.test(text)) usesTailwind = true
-      for (const match of text.matchAll(IMPORT_SPEC)) {
-        const spec = (match[1] ?? match[2] ?? "").trim()
+  // Prune deleted paths from fileCache so memory stays bounded to the project.
+  if (fileCache && fileCache.size > projectFiles.length + 64) {
+    for (const key of fileCache.keys()) {
+      if (!walkedPaths.has(key)) fileCache.delete(key)
+    }
+  }
+
+  for (let idx = 0; idx < parsedEntries.length; idx += 1) {
+    const parsed = parsedEntries[idx]
+    if (!parsed || parsed.kind === "skip") continue
+    if (fileData) fileData.set(parsed.full, parsed)
+    if (parsed.kind === "css") {
+      if (parsed.usesTailwind) usesTailwind = true
+      for (const spec of parsed.pkgImportSpecs) {
         const resolvedPkg = resolvePackageImport(projectRoot, spec)
         if (resolvedPkg && STYLESHEET_EXTENSIONS.has(path.extname(resolvedPkg).toLowerCase())) {
           importedPackageCss.add(resolvedPkg)
         }
       }
-      const allowLineComments = entry.ext === ".scss" || entry.ext === ".sass" || entry.ext === ".less"
-      const scanned = scanCssText(text, { allowLineComments })
-      for (const propMatch of text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
-        allDeclaredVars.add(propMatch[1])
+      for (const name of parsed.declaredVars) allDeclaredVars.add(name)
+      for (const [prop, value, preferred] of parsed.rawVarPairs) {
+        if (!rawVarValues.has(prop) || preferred) rawVarValues.set(prop, value)
       }
-      for (const decl of scanned.declarations) {
-        if (!decl.isCustomProp) continue
-        allDeclaredVars.add(decl.prop)
-        if (!rawVarValues.has(decl.prop) || decl.inTheme || THEME_SELECTOR_HINT.test(decl.selector ?? "")) {
-          rawVarValues.set(decl.prop, decl.value)
-        }
-      }
-      cssEntries.push({ full: entry.full, ext: entry.ext, text, scanned, external: false })
-      continue
-    }
-
-    if (TEMPLATE_EXTENSIONS.has(entry.ext)) {
-      if (/tailwindcss/i.test(text) && /<script\b/i.test(text)) usesTailwind = true
-      const styleBlocks = extractHtmlStyleBlocks(text)
-      const blockScans = styleBlocks.map((block) => ({
-        block,
-        scanned: scanCssText(block.text, { baseOffset: block.startOffset }),
-      }))
-      for (const { block, scanned } of blockScans) {
-        for (const propMatch of block.text.matchAll(/@property\s+(--[A-Za-z0-9_-]+)/g)) {
-          allDeclaredVars.add(propMatch[1])
-        }
-        for (const decl of scanned.declarations) {
-          if (!decl.isCustomProp) continue
-          allDeclaredVars.add(decl.prop)
-          rawVarValues.set(decl.prop, decl.value)
-        }
-      }
-      // Also capture `--foo:` set inside inline `style="..."` or `<script>` in HTML.
-      for (const match of text.matchAll(/["'](--[A-Za-z0-9_-]+)["']\s*[,:)]|style\s*=\s*["'][^"']*(--[A-Za-z0-9_-]+)\s*:/g)) {
-        const name = match[1] ?? match[2]
-        if (name) allDeclaredVars.add(name)
-      }
-      htmlEntries.push({ full: entry.full, ext: entry.ext, text, blockScans })
-      continue
-    }
-
-    if (SCRIPT_EXTENSIONS.has(entry.ext)) {
-      // Collect dynamically injected custom properties (`setProperty("--x", ...)`,
-      // `'--x': ...`, or inline `style="--x:..."` in JS/TS templates).
-      for (const match of text.matchAll(
-        /setProperty\(\s*["'`](--[A-Za-z0-9_-]+)["'`]|["'](--[A-Za-z0-9_-]+)["']\s*:|(?:^|[\s"'`{;])(--[A-Za-z0-9_-]+)\s*:/gm
-      )) {
-        const name = match[1] ?? match[2] ?? match[3]
-        if (name) allDeclaredVars.add(name)
-      }
-      if (JSX_EXTENSIONS.has(entry.ext)) {
-        jsxEntries.push({ full: entry.full, ext: entry.ext, text })
-      }
+      cssEntries.push(parsed)
+    } else if (parsed.kind === "html") {
+      if (parsed.usesTailwind) usesTailwind = true
+      for (const name of parsed.declaredVars) allDeclaredVars.add(name)
+      for (const [prop, value] of parsed.rawVarPairs) rawVarValues.set(prop, value)
+      htmlEntries.push(parsed)
+    } else {
+      for (const name of parsed.declaredVars) allDeclaredVars.add(name)
+      if (parsed.kind === "jsx") jsxEntries.push(parsed)
     }
   }
 
@@ -2429,6 +2859,25 @@ async function childTokens(projectRoot, context = {}) {
   for (const entry of htmlEntries) {
     for (const { scanned } of entry.blockScans) harvestTokensFromScan(scanned)
   }
+  checkDeadline()
+
+  // Per-run memoized token suggester (154x on Tailwind v4) and color matcher (20x).
+  const suggestToken = createTokenSuggester(allDeclaredVars)
+  const colorMatchMemo = new Map()
+  const matchColorCached = (parsed, property) => {
+    const roleIdx = propertyRoleIndex(property)
+    const key = `${Math.round(parsed.r * 10000)},${Math.round(parsed.g * 10000)},${Math.round(parsed.b * 10000)},${Math.round(parsed.a * 10000)}|${roleIdx}`
+    const hit = colorMatchMemo.get(key)
+    if (hit !== undefined) return hit
+    const result = matchColorToken(parsed, property, colorTokens, rawVarValues)
+    colorMatchMemo.set(key, result)
+    return result
+  }
+
+  const getStarts = (entry) => {
+    if (!entry.starts) entry.starts = lineStarts(entry.text)
+    return entry.starts
+  }
 
   // Pass 3: audit declarations across CSS, HTML, and JSX/TSX.
   const findings = []
@@ -2448,9 +2897,10 @@ async function childTokens(projectRoot, context = {}) {
   }
 
   const checkVarRefs = (file, starts, value, valueStart, selector, property) => {
+    if (!value.includes("var(")) return
     for (const ref of findVarReferencesInCssValue(value, valueStart)) {
       if (allDeclaredVars.has(ref.name) || RUNTIME_VAR_PREFIX.test(ref.name)) continue
-      const suggestion = suggestDeclaredToken(ref.name, allDeclaredVars)
+      const suggestion = suggestToken(ref.name)
       // An intentional extension hook with a fallback (`var(--custom-override, auto)`)
       // is skipped unless it looks like a clear typo of a real declared token.
       if (ref.hasFallback && !suggestion) continue
@@ -2475,7 +2925,7 @@ async function childTokens(projectRoot, context = {}) {
       if (decl.isCustomProp) continue
       if (!COLOR_CSS_PROPERTIES.has(decl.prop)) continue
       for (const hit of findRawColorsInCssValue(decl.value, decl.valueStart)) {
-        const match = matchColorToken(hit.parsed, decl.prop, colorTokens, rawVarValues)
+        const match = matchColorCached(hit.parsed, decl.prop)
         pushFinding(file, starts, hit.start, hit.end, {
           rule: "tokens/no-raw-colors",
           severity: "error",
@@ -2525,7 +2975,7 @@ async function childTokens(projectRoot, context = {}) {
       const classPos = match.index + match[0].length - fullClass.length
       const colorPos = classPos + fullClass.indexOf("[") + 1
       const property = twPropForClass(fullClass)
-      const colorMatch = matchColorToken(parsed, property, colorTokens, rawVarValues)
+      const colorMatch = matchColorCached(parsed, property)
       pushFinding(file, starts, chunkOffset + colorPos, chunkOffset + colorPos + rawColor.length, {
         rule: "tokens/no-raw-colors",
         severity: "error",
@@ -2536,60 +2986,64 @@ async function childTokens(projectRoot, context = {}) {
       })
     }
 
-    for (const match of chunk.matchAll(TW_VAR_RE)) {
-      const fullClass = match[1]
-      const varName = match[2]
-      const tail = match[3] ?? ""
-      if (allDeclaredVars.has(varName) || RUNTIME_VAR_PREFIX.test(varName)) continue
-      const hasFallback = tail.startsWith(",") && tail.slice(1).trim().length > 0
-      const suggestion = suggestDeclaredToken(varName, allDeclaredVars)
-      if (hasFallback && !suggestion) continue
-      const classPos = match.index + match[0].length - fullClass.length
-      const varPos = classPos + fullClass.indexOf(varName)
-      pushFinding(file, starts, chunkOffset + varPos, chunkOffset + varPos + varName.length, {
-        rule: "tokens/no-undeclared-token",
-        severity: hasFallback ? "warning" : "error",
-        message: suggestion
-          ? `${varName} is not declared in this project's token sources. Did you mean ${suggestion}?`
-          : `${varName} is not declared in this project's token sources.`,
-        selector: classAttrSelector(fullClass),
-        property: twPropForClass(fullClass),
-        literal: varName,
-      })
+    if (chunk.includes("var(")) {
+      for (const match of chunk.matchAll(TW_VAR_RE)) {
+        const fullClass = match[1]
+        const varName = match[2]
+        const tail = match[3] ?? ""
+        if (allDeclaredVars.has(varName) || RUNTIME_VAR_PREFIX.test(varName)) continue
+        const hasFallback = tail.startsWith(",") && tail.slice(1).trim().length > 0
+        const suggestion = suggestToken(varName)
+        if (hasFallback && !suggestion) continue
+        const classPos = match.index + match[0].length - fullClass.length
+        const varPos = classPos + fullClass.indexOf(varName)
+        pushFinding(file, starts, chunkOffset + varPos, chunkOffset + varPos + varName.length, {
+          rule: "tokens/no-undeclared-token",
+          severity: hasFallback ? "warning" : "error",
+          message: suggestion
+            ? `${varName} is not declared in this project's token sources. Did you mean ${suggestion}?`
+            : `${varName} is not declared in this project's token sources.`,
+          selector: classAttrSelector(fullClass),
+          property: twPropForClass(fullClass),
+          literal: varName,
+        })
+      }
     }
 
     if (!usesTailwind) return
 
     // Arbitrary border-radius values (`rounded-[14px]`, `rounded-[12px]`).
-    for (const match of chunk.matchAll(TW_RADIUS_RE)) {
-      const fullClass = match[1]
-      const prefix = match[2]
-      const px = lengthToPx(`${match[4]}${match[5]}`)
-      if (px === null || px <= 1 || px >= 999) continue
-      const classPos = match.index + match[0].length - fullClass.length
-      const namedScale = radiusTokens.filter((t) => !t.cssVar && /^[a-z0-9-]+$/i.test(t.name))
-      const exactScale = namedScale.filter((t) => Math.abs(t.px - px) <= 0.5)
-      let message
-      if (exactScale.length === 1) {
-        const replacement = `${prefix}${exactScale[0].name}`
-        message = `"${fullClass}" uses an arbitrary radius matching ${replacement} (${exactScale[0].px}px). Use ${replacement}.`
-      } else if (radiusTokens.length > 0) {
-        const nearest = [...radiusTokens]
-          .sort((a, b) => Math.abs(a.px - px) - Math.abs(b.px - px))
-          .slice(0, 3)
-          .map((t) => (t.cssVar ? t.cssVar : `${prefix}${t.name}`))
-        message = `"${fullClass}" uses an arbitrary radius outside the scale. Nearest: ${[...new Set(nearest)].join(", ")}.`
-      } else {
-        message = `"${fullClass}" uses an arbitrary radius instead of a design-system radius token.`
+    if (chunk.includes("rounded")) {
+      for (const match of chunk.matchAll(TW_RADIUS_RE)) {
+        const fullClass = match[1]
+        const prefix = match[2]
+        const px = lengthToPx(`${match[4]}${match[5]}`)
+        if (px === null || px <= 1 || px >= 999) continue
+        const classPos = match.index + match[0].length - fullClass.length
+        const namedScale = radiusTokens.filter((t) => !t.cssVar && /^[a-z0-9-]+$/i.test(t.name))
+        const exactScale = namedScale.filter((t) => Math.abs(t.px - px) <= 0.5)
+        let message
+        if (exactScale.length === 1) {
+          const replacement = `${prefix}${exactScale[0].name}`
+          message = `"${fullClass}" uses an arbitrary radius matching ${replacement} (${exactScale[0].px}px). Use ${replacement}.`
+        } else if (radiusTokens.length > 0) {
+          const nearest = [...radiusTokens]
+            .sort((a, b) => Math.abs(a.px - px) - Math.abs(b.px - px))
+            .slice(0, 3)
+            .map((t) => (t.cssVar ? t.cssVar : `${prefix}${t.name}`))
+          message = `"${fullClass}" uses an arbitrary radius outside the scale. Nearest: ${[...new Set(nearest)].join(", ")}.`
+        } else {
+          message = `"${fullClass}" uses an arbitrary radius instead of a design-system radius token.`
+        }
+        pushFinding(file, starts, chunkOffset + classPos, chunkOffset + classPos + fullClass.length, {
+          rule: "tokens/no-arbitrary-values",
+          severity: "warning",
+          message,
+          selector: classAttrSelector(fullClass),
+          property: "border-radius",
+          literal: fullClass,
+        })
       }
-      pushFinding(file, starts, chunkOffset + classPos, chunkOffset + classPos + fullClass.length, {
-        rule: "tokens/no-arbitrary-values",
-        severity: "warning",
-        message,
-        selector: classAttrSelector(fullClass),
-        property: "border-radius",
-        literal: fullClass,
-      })
     }
 
     // Arbitrary spacing values (`p-[13px]`, `py-[1.5px]`, `gap-[10px]`).
@@ -2617,36 +3071,20 @@ async function childTokens(projectRoot, context = {}) {
     }
   }
 
-  /** Best-effort DOM selector from static `id` or `class`/`className` attributes on an HTML/JSX tag. */
-  const selectorFromTagAttrs = (attrs) => {
-    const idMatch = /\bid\s*=\s*(?:"([A-Za-z_][A-Za-z0-9_-]*)"|'([A-Za-z_][A-Za-z0-9_-]*)')/.exec(attrs)
-    if (idMatch) return `#${idMatch[1] ?? idMatch[2]}`
-    const clsMatch = /\bclass(?:Name)?\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(attrs)
-    if (clsMatch) {
-      const classes = (clsMatch[1] ?? clsMatch[2])
-        .trim()
-        .split(/\s+/)
-        .filter((token) => /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(token))
-        .slice(0, 2)
-      if (classes.length > 0) return classes.map((c) => `.${c}`).join("")
-    }
-    return null
-  }
-
   // Audit project CSS files (skip external node_modules DS stylesheets).
   for (const entry of cssEntries) {
     if (entry.external) continue
-    const starts = lineStarts(entry.text)
-    checkCssDeclarations(entry.full, starts, entry.scanned)
+    checkCssDeclarations(entry.full, getStarts(entry), entry.scanned)
+    if (findings.length >= MAX_FINDINGS + 100) break
   }
+  checkDeadline()
 
   // Audit HTML / Vue / Svelte files (`<style>`, inline `style="..."`, Tailwind `class="..."`).
   for (const entry of htmlEntries) {
-    const starts = lineStarts(entry.text)
+    const starts = getStarts(entry)
     for (const { scanned } of entry.blockScans) {
       checkCssDeclarations(entry.full, starts, scanned)
     }
-    // Walk opening tags outside comments, `<script>`, `<style>`, and `<svg>` artwork.
     const html = entry.text
     const lower = html.toLowerCase()
     let svgDepth = 0
@@ -2672,7 +3110,6 @@ async function childTokens(projectRoot, context = {}) {
         continue
       }
       if (html[i] === "<") {
-        // Find tag end respecting quoted attributes.
         let end = i + 1
         let q = ""
         while (end < html.length) {
@@ -2698,7 +3135,6 @@ async function childTokens(projectRoot, context = {}) {
             else if (!selfClosing) svgDepth += 1
           } else if (!isClosing && svgDepth === 0) {
             const selector = selectorFromTagAttrs(tagSlice)
-            // Inline `style="..."` declarations.
             for (const styleMatch of tagSlice.matchAll(/\bstyle\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
               const inner = styleMatch[2] ?? styleMatch[3] ?? ""
               const innerOffset = i + styleMatch.index + styleMatch[0].indexOf(styleMatch[1]) + 1
@@ -2707,7 +3143,7 @@ async function childTokens(projectRoot, context = {}) {
                 checkVarRefs(entry.full, starts, decl.value, decl.valueStart, selector, decl.prop)
                 if (decl.isCustomProp || !COLOR_CSS_PROPERTIES.has(decl.prop)) continue
                 for (const hit of findRawColorsInCssValue(decl.value, decl.valueStart)) {
-                  const match = matchColorToken(hit.parsed, decl.prop, colorTokens, rawVarValues)
+                  const match = matchColorCached(hit.parsed, decl.prop)
                   pushFinding(entry.full, starts, hit.start, hit.end, {
                     rule: "tokens/no-raw-colors",
                     severity: "error",
@@ -2719,7 +3155,6 @@ async function childTokens(projectRoot, context = {}) {
                 }
               }
             }
-            // Tailwind arbitrary classes in `class="..."`.
             if (usesTailwind) {
               for (const clsMatch of tagSlice.matchAll(/\bclass\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
                 const inner = clsMatch[2] ?? clsMatch[3] ?? ""
@@ -2734,174 +3169,41 @@ async function childTokens(projectRoot, context = {}) {
       }
       i += 1
     }
+    if (findings.length >= MAX_FINDINGS + 100) break
+  }
+  checkDeadline()
+
+  // Audit JSX / TSX files using cached extracted string chunks and `style={{ ... }}` props.
+  for (let idx = 0; idx < jsxEntries.length; idx += 1) {
+    const entry = jsxEntries[idx]
+    const parts = entry.jsxParts
+    if (!parts || (parts.twChunks.length === 0 && parts.styleProps.length === 0)) continue
+    const starts = getStarts(entry)
+    for (let j = 0; j < parts.twChunks.length; j += 1) {
+      const item = parts.twChunks[j]
+      scanTailwindString(entry.full, starts, item.chunk, item.offset)
+    }
+    for (let j = 0; j < parts.styleProps.length; j += 1) {
+      const item = parts.styleProps[j]
+      checkVarRefs(entry.full, starts, item.strVal, item.quoteOffset, item.selector, item.cssProp ?? item.propName)
+      if (!item.cssProp) continue
+      for (const hit of findRawColorsInCssValue(item.strVal, item.quoteOffset)) {
+        const match = matchColorCached(hit.parsed, item.cssProp)
+        pushFinding(entry.full, starts, hit.start, hit.end, {
+          rule: "tokens/no-raw-colors",
+          severity: "error",
+          message: formatRawColorMessage(hit.text, match),
+          selector: item.selector,
+          property: item.cssProp,
+          literal: hit.text,
+        })
+      }
+    }
+    if (findings.length >= MAX_FINDINGS + 100) break
+    if ((idx & 63) === 63) checkDeadline()
   }
 
-  // Audit JSX / TSX files (comment-aware walk over strings, template chunks, and `style={{ ... }}`).
-  for (const entry of jsxEntries) {
-    const text = entry.text
-    const starts = lineStarts(text)
-    const templateBraces = []
-    const scanTemplateTail = (fromIndex) => {
-      let j = fromIndex
-      while (j < text.length) {
-        const c = text[j]
-        if (c === "\\") {
-          j += 2
-          continue
-        }
-        if (c === "$" && text[j + 1] === "{") {
-          const chunk = text.slice(fromIndex, j)
-          if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, fromIndex)
-          templateBraces.push(1)
-          return j + 2
-        }
-        if (c === "`") {
-          const chunk = text.slice(fromIndex, j)
-          if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, fromIndex)
-          return j + 1
-        }
-        j += 1
-      }
-      return j
-    }
-
-    let i = 0
-    while (i < text.length) {
-      const ch = text[i]
-      // Skip single-line comments.
-      if (ch === "/" && text[i + 1] === "/") {
-        const nl = text.indexOf("\n", i + 2)
-        i = nl === -1 ? text.length : nl + 1
-        continue
-      }
-      // Skip block comments.
-      if (ch === "/" && text[i + 1] === "*") {
-        const close = text.indexOf("*/", i + 2)
-        i = close === -1 ? text.length : close + 2
-        continue
-      }
-      // Track brace nesting inside template-literal `${ ... }` expressions so we
-      // resume scanning the static tail after the matching `}`.
-      if (templateBraces.length > 0) {
-        if (ch === "{") {
-          templateBraces[templateBraces.length - 1] += 1
-          i += 1
-          continue
-        }
-        if (ch === "}") {
-          templateBraces[templateBraces.length - 1] -= 1
-          if (templateBraces[templateBraces.length - 1] === 0) {
-            templateBraces.pop()
-            i = scanTemplateTail(i + 1)
-            continue
-          }
-          i += 1
-          continue
-        }
-      }
-      // Check JSX `style={{ ... }}` object literals.
-      if (ch === "s" && /^style\s*=\s*\{\{/.test(text.slice(i, i + 20)) && (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1]))) {
-        const open = text.indexOf("{{", i)
-        let depth = 0
-        let end = open
-        let q = ""
-        while (end < text.length) {
-          const c = text[end]
-          if (q) {
-            if (c === "\\") end += 2
-            else {
-              if (c === q) q = ""
-              end += 1
-            }
-            continue
-          }
-          if (c === "/" && text[end + 1] === "/") {
-            const nl = text.indexOf("\n", end + 2)
-            end = nl === -1 ? text.length : nl + 1
-            continue
-          }
-          if (c === "/" && text[end + 1] === "*") {
-            const close = text.indexOf("*/", end + 2)
-            end = close === -1 ? text.length : close + 2
-            continue
-          }
-          if (c === '"' || c === "'" || c === "`") {
-            q = c
-            end += 1
-            continue
-          }
-          if (c === "{") depth += 1
-          else if (c === "}") {
-            depth -= 1
-            if (depth === 0) break
-          }
-          end += 1
-        }
-        if (depth === 0 && end > open + 2) {
-          const body = text.slice(open + 2, end - 1)
-          const bodyOffset = open + 2
-          // Best-effort selector from enclosing opening JSX tag.
-          const tagOpen = text.lastIndexOf("<", i)
-          const tagClose = text.indexOf(">", end)
-          const tagSlice =
-            tagOpen !== -1 && i - tagOpen < 500 && tagClose !== -1 && tagClose - end < 500
-              ? text.slice(tagOpen, tagClose + 1)
-              : ""
-          const selector = selectorFromTagAttrs(tagSlice)
-          for (const propMatch of body.matchAll(/\b([a-zA-Z][a-zA-Z0-9]*)\s*:\s*("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)')/g)) {
-            const cssProp = JSX_COLOR_PROPS.get(propMatch[1])
-            const strVal = propMatch[3] ?? propMatch[4] ?? ""
-            const quoteOffset = bodyOffset + propMatch.index + propMatch[0].indexOf(propMatch[2]) + 1
-            checkVarRefs(entry.full, starts, strVal, quoteOffset, selector, cssProp ?? propMatch[1])
-            if (!cssProp) continue
-            for (const hit of findRawColorsInCssValue(strVal, quoteOffset)) {
-              const match = matchColorToken(hit.parsed, cssProp, colorTokens, rawVarValues)
-              pushFinding(entry.full, starts, hit.start, hit.end, {
-                rule: "tokens/no-raw-colors",
-                severity: "error",
-                message: formatRawColorMessage(hit.text, match),
-                selector,
-                property: cssProp,
-                literal: hit.text,
-              })
-            }
-          }
-          i = end + 1
-          continue
-        }
-      }
-      // Template literals.
-      if (ch === "`") {
-        i = scanTemplateTail(i + 1)
-        continue
-      }
-      // Quoted string literals: scan for Tailwind arbitrary utilities.
-      if (ch === '"' || ch === "'") {
-        const quoteChar = ch
-        const contentStart = i + 1
-        let j = contentStart
-        while (j < text.length) {
-          const c = text[j]
-          if (c === "\\") {
-            j += 2
-            continue
-          }
-          if (c === quoteChar) {
-            const chunk = text.slice(contentStart, j)
-            if (chunk.includes("-[")) scanTailwindString(entry.full, starts, chunk, contentStart)
-            j += 1
-            break
-          }
-          j += 1
-        }
-        i = j
-        continue
-      }
-      i += 1
-    }
-  }
-
-  return { findings }
+  return fileData ? { findings, fileData } : { findings }
 }
 
 const CHILD_RUNNERS = {
@@ -3028,9 +3330,13 @@ function applyEdits(source, edits) {
 }
 
 /** One audit per project. */
-export function createDesignLint(config, { libraries = null } = {}) {
+export function createDesignLint(config, { libraries = null, watch = false } = {}) {
   const projectRoot = path.resolve(config.projectRoot)
   const ignores = createIgnoreStore({ stateDir: config.stateDir })
+  const tokensCache = { fileList: null, files: new Map(), lastTokensRun: null }
+  const watcher = watch ? getProjectWatcher(projectRoot) : null
+  const watchToken = watcher ? watcher.subscribe() : null
+  let toolsCache = null
 
   /**
    * postcss, resolved from the project and remembered, because an audit parses
@@ -3056,6 +3362,33 @@ export function createDesignLint(config, { libraries = null } = {}) {
 
   /** Every checker, with whether it will run here and the one sentence saying why. */
   async function describeTools() {
+    let libsKey = null
+    if (watcher && watcher.alive && watchToken && !watchToken.treeDirty && watchToken.dirtyFiles.size === 0 && toolsCache) {
+      const rootStamp = stampDir(projectRoot)
+      const pkgStat = (() => {
+        try {
+          const s = statSync(path.join(projectRoot, "package.json"))
+          return `${s.mtimeMs}:${s.size}:${s.ino}`
+        } catch {
+          return null
+        }
+      })()
+      if (
+        rootStamp &&
+        toolsCache.rootStamp &&
+        rootStamp.mtimeMs === toolsCache.rootStamp.mtimeMs &&
+        rootStamp.size === toolsCache.rootStamp.size &&
+        rootStamp.ino === toolsCache.rootStamp.ino &&
+        pkgStat === toolsCache.pkgStat
+      ) {
+        const enabledLibs = await readEnabledLibraries(libraries, config?.stateDir)
+        libsKey = enabledLibs.map((e) => `${e.name}|${e.source?.path ?? ""}|${catalogTokenCount(e.catalog)}`).join(";")
+        if (libsKey === toolsCache.libsKey) {
+          return toolsCache.result
+        }
+      }
+    }
+
     // Every configuration file this asks about sits at the project root, so one
     // listing of it settles which of some twenty spellings are worth a stat, and
     // is the first directory the Tailwind walk needs anyway. Compared without
@@ -3126,10 +3459,7 @@ export function createDesignLint(config, { libraries = null } = {}) {
         }
       }
       if (eslintPath === null) {
-        return {
-          available: false,
-          reason: "shadcn/lint runs as an ESLint plugin, and ESLint is not installed here.",
-        }
+        return { available: false, reason: "shadcn/lint runs as an ESLint plugin, and ESLint is not installed here." }
       }
       return { available: true, reason: `Tailwind found in ${tailwind.evidence}.` }
     })()
@@ -3159,13 +3489,30 @@ export function createDesignLint(config, { libraries = null } = {}) {
       "ds-lint": dsLintConfig,
       shadcn: tailwind.evidence,
     }
-    return TOOLS.map((tool) => ({
+    const result = TOOLS.map((tool) => ({
       id: tool.id,
       name: tool.name,
       available: verdicts[tool.id].available,
       reason: verdicts[tool.id].reason,
       configFile: verdicts[tool.id].available ? files[tool.id] : null,
     }))
+    if (watcher && watcher.alive && watchToken) {
+      const enabledLibs = libsKey === null ? await readEnabledLibraries(libraries, config?.stateDir) : null
+      const computedLibsKey =
+        libsKey ?? enabledLibs.map((e) => `${e.name}|${e.source?.path ?? ""}|${catalogTokenCount(e.catalog)}`).join(";")
+      const pkgStat = (() => {
+        try {
+          const s = statSync(path.join(projectRoot, "package.json"))
+          return `${s.mtimeMs}:${s.size}:${s.ino}`
+        } catch {
+          return null
+        }
+      })()
+      toolsCache = { rootStamp: stampDir(projectRoot), pkgStat, libsKey: computedLibsKey, result }
+      watchToken.treeDirty = false
+      watchToken.dirtyFiles.clear()
+    }
+    return result
   }
 
   /** Compact token context passed on stdin to the built-in child process. */
@@ -3185,12 +3532,11 @@ export function createDesignLint(config, { libraries = null } = {}) {
   /**
    * Raw findings turned into the shape the panel and the canvas both read.
    *
-   * Each file is opened once, parsed once, and every finding in it resolved
-   * against that one index — the alternative, reading and parsing per finding,
-   * is thousands of reads of the same handful of stylesheets on a project whose
-   * configuration is off.
+   * Reuses in-memory scanned text/indexes for built-in `tokens` findings (zero
+   * disk re-read and zero CSS re-lex) and reads files for external tools
+   * concurrently through `createLimiter(32)`.
    */
-  async function enrich(raw) {
+  async function enrich(raw, inMemoryFiles = null) {
     const postcss = await loadPostcss()
     const byFile = new Map()
     for (const finding of raw) {
@@ -3199,7 +3545,7 @@ export function createDesignLint(config, { libraries = null } = {}) {
       else byFile.set(finding.file, [finding])
     }
 
-    const enriched = []
+    const work = []
     for (const [absolute, list] of byFile) {
       const relative = projectRelative(projectRoot, absolute)
       // A finding in a file outside the project (or a symlink escaping it) is a
@@ -3207,16 +3553,48 @@ export function createDesignLint(config, { libraries = null } = {}) {
       if (relative === null) continue
       const safePath = resolveInsideProject(projectRoot, absolute)
       if (safePath === null) continue
+      work.push({ absolute, relative, safePath, list })
+    }
 
-      const text = await readTextIfPresent(safePath)
-      const starts = text === null ? null : lineStarts(text)
+    const gate = createLimiter(32)
+    const fileContents = await Promise.all(
+      work.map((item) => {
+        const mem = inMemoryFiles?.get(item.absolute) ?? inMemoryFiles?.get(item.safePath) ?? null
+        if (mem && typeof mem.text === "string") {
+          return { text: mem.text, mem }
+        }
+        return gate(async () => ({ text: await readTextIfPresent(item.safePath), mem: null }))
+      })
+    )
+
+    const enriched = []
+    for (let w = 0; w < work.length; w += 1) {
+      const { absolute, relative, list } = work[w]
+      const { text, mem } = fileContents[w]
+      const starts = text === null ? null : mem ? (mem.starts ??= lineStarts(text)) : lineStarts(text)
       const ext = path.extname(absolute).toLowerCase()
-      const parsed =
-        text === null
-          ? null
-          : postcss !== null && STYLESHEET_EXTENSIONS.has(ext)
-            ? stylesheetIndex(postcss, text, absolute) ?? fallbackStylesheetIndex(text, starts, absolute)
-            : fallbackStylesheetIndex(text, starts, absolute)
+      let parsed = null
+      if (text !== null) {
+        if (postcss !== null && STYLESHEET_EXTENSIONS.has(ext)) {
+          parsed = stylesheetIndex(postcss, text, absolute) ?? fallbackStylesheetIndex(text, starts, absolute)
+        } else if (mem && mem.kind === "css") {
+          if (!mem.fallbackIndex) mem.fallbackIndex = buildFallbackIndexFromScanned(mem.scanned, starts)
+          parsed = mem.fallbackIndex
+        } else if (mem && mem.kind === "html") {
+          if (!mem.fallbackIndex) {
+            const rules = []
+            const declarations = []
+            for (const { scanned } of mem.blockScans) {
+              rules.push(...scanned.rules)
+              declarations.push(...scanned.declarations)
+            }
+            mem.fallbackIndex = buildFallbackIndexFromScanned({ rules, declarations }, starts)
+          }
+          parsed = mem.fallbackIndex
+        } else if (!mem) {
+          parsed = fallbackStylesheetIndex(text, starts, absolute)
+        }
+      }
 
       for (const finding of list) {
         const start = starts === null ? -1 : offsetAt(starts, text, finding.line, finding.column)
@@ -3254,14 +3632,14 @@ export function createDesignLint(config, { libraries = null } = {}) {
 
     // Document order, because the occurrence index below counts along it and a
     // reordering would renumber — and therefore re-id — findings that did not
-    // change.
+    // change. Short-circuit equal strings so same-file comparisons skip ICU localeCompare.
     enriched.sort(
       (a, b) =>
-        a.file.localeCompare(b.file) ||
+        (a.file !== b.file ? a.file.localeCompare(b.file) : 0) ||
         a.line - b.line ||
         a.column - b.column ||
-        a.tool.localeCompare(b.tool) ||
-        a.rule.localeCompare(b.rule)
+        (a.tool !== b.tool ? a.tool.localeCompare(b.tool) : 0) ||
+        (a.rule !== b.rule ? a.rule.localeCompare(b.rule) : 0)
     )
 
     /**
@@ -3344,17 +3722,87 @@ export function createDesignLint(config, { libraries = null } = {}) {
     }
 
     const runsShadcn = runnable.some((tool) => tool.id === "shadcn")
+    const onlyTokens = runnable.length === 1 && runnable[0].id === "tokens"
     const tokensPayload = runnable.some((tool) => tool.id === "tokens")
       ? await builtInContext(runsShadcn)
       : null
+
+    const statStampOf = (file) => {
+      try {
+        const s = statSync(file)
+        return `${s.mtimeMs}:${s.size}:${s.ino}`
+      } catch {
+        return null
+      }
+    }
+
+    // Fast path for warm built-in `tokens` runs: when the directory tree, every
+    // project file's `mtimeMs:size:ino`, DESIGN.md, package.json, context, and
+    // writeEpoch are all unchanged, reuse the enriched findings directly (~3ms vs 250ms).
+    let tokensContextKey = null
+    if (onlyTokens && tokensPayload) {
+      tokensContextKey = JSON.stringify({
+        skip: tokensPayload.skipTailwindClasses,
+        catalogCount: catalogTokenCount(tokensPayload.catalog),
+        libs: tokensPayload.libraries.map((l) => [l.name, l.sourcePath, catalogTokenCount(l.catalog)]),
+      })
+      const cachedRun = tokensCache.lastTokensRun
+      if (
+        cachedRun &&
+        cachedRun.writeEpoch === startEpoch &&
+        cachedRun.contextKey === tokensContextKey &&
+        cachedRun.designMdStamp === statStampOf(path.join(projectRoot, "DESIGN.md")) &&
+        cachedRun.pkgStamp === statStampOf(path.join(projectRoot, "package.json")) &&
+        tokensCache.fileList &&
+        dirsFresh(tokensCache.fileList.dirs)
+      ) {
+        let allUnchanged = true
+        const list = tokensCache.fileList.files
+        for (let i = 0; i < list.length; i += 1) {
+          const full = list[i].full
+          const prev = tokensCache.files.get(full)
+          if (!prev || statStampOf(full) !== prev.stamp) {
+            allUnchanged = false
+            break
+          }
+        }
+        if (allUnchanged) {
+          if (startEpoch === writeEpoch) {
+            for (const [id, tool] of toolOfFinding) if (tool === "tokens") toolOfFinding.delete(id)
+            for (const finding of cachedRun.enriched) toolOfFinding.set(finding.id, finding.tool)
+          }
+          const ignoredIds = new Set(await ignores.read())
+          const findingsOut = cachedRun.enriched.slice(0, MAX_FINDINGS).map((f) => ({ ...f, ignored: ignoredIds.has(f.id) }))
+          return {
+            findings: findingsOut,
+            truncated: cachedRun.enriched.length > MAX_FINDINGS,
+            ranAt: Date.now(),
+            tools: ["tokens"],
+            errors,
+          }
+        }
+      }
+    }
+
     const results = await Promise.all(
-      runnable.map((tool) =>
-        runToolInChild(tool.id, projectRoot, tool.id === "tokens" ? tokensPayload : null)
-      )
+      runnable.map((tool) => {
+        // Built-in `tokens` is pure Dezzi JS with no untrusted project code, so
+        // it runs in-process with per-file mtime+size caching. External project
+        // linters stay isolated in child processes.
+        if (tool.id === "tokens") {
+          return childTokens(projectRoot, tokensPayload, {
+            cache: tokensCache,
+            deadlineAt: Date.now() + TOOL_DEADLINE_MS,
+            returnFileData: true,
+          }).catch((error) => ({ error: error?.message ?? "tokens failed" }))
+        }
+        return runToolInChild(tool.id, projectRoot, null)
+      })
     )
 
     const raw = []
     const succeeded = new Set()
+    let inMemoryFiles = null
     runnable.forEach((tool, index) => {
       const result = results[index]
       if (result?.error) {
@@ -3362,10 +3810,24 @@ export function createDesignLint(config, { libraries = null } = {}) {
         return
       }
       succeeded.add(tool.id)
+      if (tool.id === "tokens" && result?.fileData instanceof Map) {
+        inMemoryFiles = result.fileData
+      }
       for (const finding of result?.findings ?? []) raw.push({ ...finding, tool: tool.id })
     })
 
-    const enriched = await enrich(raw)
+    const enriched = await enrich(raw, inMemoryFiles)
+    if (onlyTokens && succeeded.has("tokens") && startEpoch === writeEpoch && tokensContextKey !== null) {
+      tokensCache.lastTokensRun = {
+        writeEpoch: startEpoch,
+        contextKey: tokensContextKey,
+        designMdStamp: statStampOf(path.join(projectRoot, "DESIGN.md")),
+        pkgStamp: statStampOf(path.join(projectRoot, "package.json")),
+        enriched,
+      }
+    } else if (succeeded.has("tokens")) {
+      tokensCache.lastTokensRun = null
+    }
     // Only update toolOfFinding if no fix wrote while this audit was in flight,
     // and only replace entries for checkers that actually succeeded.
     if (startEpoch === writeEpoch) {
@@ -3537,6 +3999,9 @@ export function createDesignLint(config, { libraries = null } = {}) {
       try {
         writeEpoch += 1
         await writeFileAtomicAsync(absolute, applyEdits(text, clear))
+        tokensCache.files.delete(absolute)
+        tokensCache.lastTokensRun = null
+        toolsCache = null
         fixed.push(...applied)
       } catch (error) {
         for (const id of applied) {

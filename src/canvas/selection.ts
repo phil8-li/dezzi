@@ -95,23 +95,42 @@ function setShown(node: HTMLElement, shown: boolean): void {
 }
 
 /** Overlay nodes are pooled so the per-frame painters never allocate DOM. */
-export function createNodePool(parent: HTMLElement, className: string): NodePool {
+export function createNodePool(
+  parent: HTMLElement,
+  className: string,
+  mode: "display" | "visibility" = "display"
+): NodePool {
   const nodes: HTMLElement[] = []
   let used = 0
+  const show = (node: HTMLElement, shown: boolean) => {
+    if (mode === "visibility") {
+      const next = shown ? "visible" : "hidden"
+      if (node.style.visibility === next) return
+      node.style.visibility = next
+      node.style.opacity = shown ? "" : "0"
+      return
+    }
+    setShown(node, shown)
+  }
   return {
     take() {
       let node = nodes[used]
       if (!node) {
         node = el("div", { class: className })
+        if (mode === "visibility") {
+          node.style.display = "block"
+          node.style.visibility = "hidden"
+          node.style.opacity = "0"
+        }
         parent.append(node)
         nodes.push(node)
       }
-      setShown(node, true)
+      show(node, true)
       used += 1
       return node
     },
     flush() {
-      for (let index = used; index < nodes.length; index += 1) setShown(nodes[index], false)
+      for (let index = used; index < nodes.length; index += 1) show(nodes[index], false)
       used = 0
     },
   }
@@ -125,15 +144,23 @@ export function placeNode(
   width?: number,
   height?: number
 ): void {
-  node.style.transform = `translate(${x}px, ${y}px)`
-  if (width !== undefined) node.style.width = `${width}px`
-  if (height !== undefined) node.style.height = `${height}px`
+  const transform = `translate(${x}px, ${y}px)`
+  if (node.style.transform !== transform) node.style.transform = transform
+  if (width !== undefined) {
+    const w = `${width}px`
+    if (node.style.width !== w) node.style.width = w
+  }
+  if (height !== undefined) {
+    const h = `${height}px`
+    if (node.style.height !== h) node.style.height = h
+  }
 }
 
 /** Centres an auto-sized badge on a point. */
 export function placeBadge(node: HTMLElement, x: number, y: number, text: string): void {
-  node.textContent = text
-  node.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`
+  if (node.textContent !== text) node.textContent = text
+  const transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`
+  if (node.style.transform !== transform) node.style.transform = transform
 }
 
 /** The selection outline's box in window pixels, or null while none shows. */
@@ -504,6 +531,8 @@ export function installSelectionFrame(context: EditorContext): () => void {
   let loop: LoopState = { kind: "stopped" }
   const STILL_FRAMES = 6
   const REST_POLL_MS = 250
+  const MAX_REST_POLL_MS = 2000
+  let restPollMs = REST_POLL_MS
 
   /** What the loop follows. Detached nodes are excluded so rest polling stops cleanly. */
   const tracked = (): Element[] => {
@@ -516,11 +545,13 @@ export function installSelectionFrame(context: EditorContext): () => void {
   const schedule = (still = 0) => {
     if (loop.kind === "destroyed" || loop.kind === "running") return
     if (loop.kind === "resting") clearTimeout(loop.timer)
+    restPollMs = REST_POLL_MS
     watch.disarm()
     loop = { kind: "running", frame: requestAnimationFrame(draw), still }
   }
   /** Something may have moved: back to a frame per frame, from the next one. */
   const wake = () => {
+    restPollMs = REST_POLL_MS
     if (loop.kind === "running") {
       loop.still = 0
       return
@@ -546,7 +577,14 @@ export function installSelectionFrame(context: EditorContext): () => void {
     if (loop.kind === "destroyed") return
     if (loop.kind === "resting") clearTimeout(loop.timer)
     watch.arm()
-    const timer = after(REST_POLL_MS, () => {
+    // A hidden tab cannot be seen; `watchForMotion` wakes on `visibilitychange`.
+    if (document.visibilityState === "hidden") {
+      loop = { kind: "stopped" }
+      return
+    }
+    const delay = restPollMs
+    restPollMs = Math.min(MAX_REST_POLL_MS, restPollMs * 2)
+    const timer = after(delay, () => {
       if (loop.kind !== "resting" || loop.timer !== timer) return
       loop = { kind: "stopped" }
       if (!alive()) return

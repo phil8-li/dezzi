@@ -1,22 +1,30 @@
 /**
- * The overlay script every proxied page loads, served by Dezzi rather
- * than by the vendor: the browser prelude, the patched vendor overlay, the
- * editor's chrome bundle and the configured companions, all inside
- * `guardBoardFrames`, with an ETag, compression and an immutable versioned URL.
- * The toaster's React half is served beside it.
+ * The overlay and editor chrome scripts every proxied page loads, served by
+ * Dezzi rather than by the vendor:
  *
- * Its own module, apart from the launcher, because nothing here patches the
- * process: it reads files and answers requests, and its cases drive it with a
- * plain `http` server (`test/overlay-delivery-cases.mjs`).
+ *   - `OVERLAY_PATH` (`/__react-rewrite/overlay.js`): tiny blocking script
+ *     carrying prelude + versioned URLs + patched vendor overlay + early-boot
+ *     shim (~166 KB raw / ~46 KB br5), so host HTML parsing and `<script
+ *     type="module">` execution never block on the full editor chrome.
+ *   - `CHROME_PATH` (`/__dezzi/chrome.js`): the full editor chrome bundle plus
+ *     configured companions inside `guardBoardFrames`, loaded with
+ *     `<script defer>`. Served directly from build-time Brotli-11 `dist/chrome.br`
+ *     when stamps match and no companions are configured.
+ *   - `TOASTER_PATH` (`/__dezzi/toaster.js`): the toaster's React/Sonner half,
+ *     served from build-time Brotli-11 `dist/toaster.js.br` when stamps match.
+ *   - `CHUNK_PREFIX` (`/__dezzi/chunks/<name>.js`): versioned lazy ESM chunks
+ *     under `dist/chunks/`, each with immutable caching, ETag 304, and
+ *     validated build-time `.br` fast path.
  *
- * The cache, as a machine: `cached` is empty, then the body for one key; a
- * request whose key (prelude text plus the `mtimeMs:size` of every input)
- * differs builds the body for the new key. Each body carries its own map of
- * compressed copies, one promise per encoding.
+ * Every pre-compressed `.br` file is checked against `dist/.br-stamps.json`
+ * (`mtimeMs:size` of source, guard, and `.br`); any mismatch transparently
+ * falls back to live Brotli-5 / Gzip-6 compression so stale bytes are never
+ * served.
  */
 
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import zlib from "node:zlib"
@@ -26,11 +34,16 @@ import { wrapCompanion } from "../server/companions.mjs"
 import { guardBoardFrames } from "./board-frame.mjs"
 import { statSignature } from "./bundle-stamp.mjs"
 
-const CHROME_BUNDLE = fileURLToPath(
-  new URL("../dist/dezzi.js", import.meta.url)
-)
+const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url))
+const CHROME_BUNDLE = path.join(DIST_DIR, "dezzi.js")
+const CHROME_BR = path.join(DIST_DIR, "chrome.br")
+const EARLY_BOOT_BUNDLE = path.join(DIST_DIR, "early-boot.js")
 // The toaster's React half, built as a module of its own (see `build.mjs`).
-const TOASTER_BUNDLE = fileURLToPath(new URL("../dist/toaster.js", import.meta.url))
+const TOASTER_BUNDLE = path.join(DIST_DIR, "toaster.js")
+const TOASTER_BR = path.join(DIST_DIR, "toaster.js.br")
+const CHUNKS_DIR = path.join(DIST_DIR, "chunks")
+const BR_STAMPS_FILE = path.join(DIST_DIR, ".br-stamps.json")
+const BOARD_FRAME_MODULE = fileURLToPath(new URL("./board-frame.mjs", import.meta.url))
 
 export function readChromeBundle() {
   try {
@@ -43,20 +56,20 @@ export function readChromeBundle() {
   }
 }
 
+export function readEarlyBootBundle() {
+  try {
+    return fs.readFileSync(EARLY_BOOT_BUNDLE, "utf8")
+  } catch {
+    return ""
+  }
+}
+
 /**
  * The configured companions, concatenated after the editor's own chrome.
  *
  * After, because the editor is the thing this package is responsible for: a
  * companion that blows up on evaluation must not be able to take it with it,
- * and `wrapCompanion` fences each one for the same reason. Not cached across
- * changes: `createOverlayResponder` keys its cache on each companion script's
- * mtime and size, so rebuilding a companion's bundle shows up on the next
- * reload — the editor's own dist is checked at launch as well, because a stale
- * dist is a fact about this tree that nobody rebuilds by hand mid-session.
- *
- * A companion that has gone missing since launch warns and is skipped. The
- * alternative is a 500 on the overlay, which takes down the editor over a file
- * that belongs to somebody else.
+ * and `wrapCompanion` fences each one for the same reason.
  */
 export function readCompanionBundles(config) {
   return (config.companions ?? [])
@@ -74,7 +87,11 @@ export function readCompanionBundles(config) {
 }
 
 export const OVERLAY_PATH = "/__react-rewrite/overlay.js"
+export const CHROME_PATH = "/__dezzi/chrome.js"
 export const TOASTER_PATH = "/__dezzi/toaster.js"
+export const CHUNK_PREFIX = "/__dezzi/chunks/"
+
+const CHUNK_NAME_PATTERN = /^[a-z0-9_-]+\.js$/i
 
 const brotli = promisify(zlib.brotliCompress)
 const gzip = promisify(zlib.gzip)
@@ -82,6 +99,13 @@ const gzip = promisify(zlib.gzip)
 /** `mtimeMs:size`, or a fixed word for a file that is not there right now. */
 function fileStamp(file) {
   return statSignature(file) ?? "missing"
+}
+
+/** Converts a kebab-case chunk filename (e.g. `design-system.js`) to its camelCase map key. */
+function chunkKeyOf(filename) {
+  return filename
+    .replace(/\.js$/i, "")
+    .replace(/-([a-z0-9])/gi, (_, ch) => ch.toUpperCase())
 }
 
 /** The best encoding the request accepts: br, then gzip, then none. `q=0` refuses. */
@@ -97,104 +121,190 @@ function pickEncoding(header) {
   return null
 }
 
-/**
- * Serves `/__react-rewrite/overlay.js` itself, ahead of the vendor's handler.
- *
- * The vendor writes the overlay with a bare `Content-Type` and nothing else: no
- * validator, no compression. So every page load re-downloaded ~3MB and, with
- * nothing to revalidate against, Chrome threw away its V8 code cache for the
- * script each time — measured at ~20ms of top-level compile against ~0.1ms
- * with cached data, before the eager compile of the functions that run. By the
- * time the vendor's `createReadStream` runs it has already called `writeHead`,
- * so a 304 is impossible from there; it has to be answered before the vendor
- * sees the request.
- *
- * The body is exactly what was served before — prelude, patched vendor overlay,
- * chrome, companions, all inside `guardBoardFrames` — built once per key. The
- * key is every input that can change while this process lives: the prelude
- * text (its ports are filled in at bind), and `mtimeMs:size` of the chrome
- * bundle and of each companion script, so a rebuilt companion still shows up
- * on the next reload. A handful of `stat`s per request is the whole cost of a
- * hit. The ETag is the body's own hash, so a rebuild that produces the same
- * bytes keeps the browser's cache, and each encoding is compressed once per
- * body, off the main thread.
- *
- * The toaster's React half is served the same way at `TOASTER_PATH`: its own
- * file, keyed by its stamp. The overlay names its versioned URL in
- * `window.__DEZZI_TOASTER__`, so the first toast of a session imports
- * exactly the build the page was served beside, and every later page takes it
- * from cache.
- *
- * Returns `respond(req, res)`, true when it took the request; `warm()`, which
- * builds the current body and its brotli copy ahead of the first page; and
- * `versionedPath()`, the URL a page is handed, which is served as immutable — a
- * reload then runs the script from cache without even the 304's round trip.
- * Its `?v=` is a hash of the key rather than of the body: the key already
- * changes whenever the body can, and naming it costs a few `stat`s, where
- * hashing the body meant building it inside the first page's response.
- */
 export function createOverlayResponder({ config, runtime, patchedOverlay }) {
-  let cached = null
-  let toaster = null
+  let cachedOverlay = null
+  let cachedChrome = null
+  let cachedToaster = null
+  let cachedBrStamps = { stamp: null, data: null }
+  const cachedChunks = new Map()
 
   const versionOf = (key) => createHash("sha1").update(key).digest("base64url")
 
-  function entryFor(key, text) {
+  function readBrStamps() {
+    const stamp = fileStamp(BR_STAMPS_FILE)
+    if (stamp === "missing") {
+      cachedBrStamps = { stamp, data: null }
+      return null
+    }
+    if (cachedBrStamps.stamp === stamp) return cachedBrStamps.data
+    try {
+      const parsed = JSON.parse(fs.readFileSync(BR_STAMPS_FILE, "utf8"))
+      cachedBrStamps = { stamp, data: parsed && typeof parsed === "object" ? parsed : null }
+    } catch {
+      cachedBrStamps = { stamp, data: null }
+    }
+    return cachedBrStamps.data
+  }
+
+  /**
+   * Reads a build-time Brotli-11 sibling buffer iff its recorded source, guard,
+   * and `.br` file signatures all match disk right now; returns null otherwise.
+   */
+  function readPrecompressedBr(stampKey, brPath, sourceStamp, guardStamp = null) {
+    if (!sourceStamp || sourceStamp === "missing") return null
+    const stamps = readBrStamps()
+    const record = stamps?.[stampKey]
+    if (!record || typeof record !== "object") return null
+    if (record.source !== sourceStamp) return null
+    if (guardStamp !== null && record.guard !== guardStamp) return null
+    const brStamp = fileStamp(brPath)
+    if (brStamp === "missing" || record.br !== brStamp) return null
+    try {
+      return fs.readFileSync(brPath)
+    } catch {
+      return null
+    }
+  }
+
+  function entryFor(key, text, precompressedBr = null) {
     const body = Buffer.from(text)
     const etag = `"${createHash("sha1").update(body).digest("base64url")}"`
-    return { key, body, version: versionOf(key), etag, encoded: new Map() }
+    const encoded = new Map()
+    if (precompressedBr) encoded.set("br", Promise.resolve(precompressedBr))
+    return { key, body, version: versionOf(key), etag, encoded }
+  }
+
+  /** Lists any lazy ESM chunk files under `dist/chunks/*.js`, sorted by name. */
+  function listChunks() {
+    let files
+    try {
+      files = fs.readdirSync(CHUNKS_DIR)
+    } catch {
+      return []
+    }
+    return files
+      .filter((name) => CHUNK_NAME_PATTERN.test(name))
+      .sort()
+      .map((name) => {
+        const file = path.join(CHUNKS_DIR, name)
+        const stamp = fileStamp(file)
+        return { name, key: chunkKeyOf(name), file, stamp }
+      })
+      .filter((chunk) => chunk.stamp !== "missing")
+  }
+
+  /** Key for `CHROME_PATH`: `dist/dezzi.js`, `board-frame.mjs`, and configured companions. */
+  function chromeKey() {
+    const chromeStamp = fileStamp(CHROME_BUNDLE)
+    const guardStamp = fileStamp(BOARD_FRAME_MODULE)
+    const companions = config.companions ?? []
+    const key = [
+      chromeStamp,
+      guardStamp,
+      ...companions.map((companion) => fileStamp(companion.script)),
+    ].join("\n")
+    return { chromeStamp, guardStamp, hasCompanions: companions.length > 0, key }
+  }
+
+  function currentChrome() {
+    const { chromeStamp, guardStamp, hasCompanions, key } = chromeKey()
+    if (cachedChrome?.key === key) return cachedChrome
+    const precompressed = hasCompanions
+      ? null
+      : readPrecompressedBr("chrome.br", CHROME_BR, chromeStamp, guardStamp)
+    cachedChrome = entryFor(
+      key,
+      guardBoardFrames(`${readChromeBundle()}\n;\n${readCompanionBundles(config)}`),
+      precompressed
+    )
+    return cachedChrome
   }
 
   /** The toaster module's entry, or null while `dist/` has none. */
   function currentToaster() {
     const key = fileStamp(TOASTER_BUNDLE)
-    if (key === "missing") return (toaster = null)
-    if (toaster?.key === key) return toaster
+    if (key === "missing") return (cachedToaster = null)
+    if (cachedToaster?.key === key) return cachedToaster
     let text = null
     try {
       text = fs.readFileSync(TOASTER_BUNDLE, "utf8")
     } catch {
       // No module, no URL: `core/toast.ts` falls back to its plain import.
     }
-    toaster = text === null ? null : entryFor(key, text)
-    return toaster
+    if (text === null) return (cachedToaster = null)
+    const precompressed = readPrecompressedBr("toaster.js.br", TOASTER_BR, key)
+    cachedToaster = entryFor(key, text, precompressed)
+    return cachedToaster
   }
 
-  /** Everything the body is made from, as one string; see the header. */
+  /** A single lazy ESM chunk under `dist/chunks/<filename>`, or null if absent/invalid. */
+  function currentChunk(filename) {
+    if (!CHUNK_NAME_PATTERN.test(filename)) return null
+    const file = path.join(CHUNKS_DIR, filename)
+    const key = fileStamp(file)
+    if (key === "missing") {
+      cachedChunks.delete(filename)
+      return null
+    }
+    const existing = cachedChunks.get(filename)
+    if (existing?.key === key) return existing
+    let text = null
+    try {
+      text = fs.readFileSync(file, "utf8")
+    } catch {
+      cachedChunks.delete(filename)
+      return null
+    }
+    const precompressed = readPrecompressedBr(`chunks/${filename}.br`, `${file}.br`, key)
+    const entry = entryFor(key, text, precompressed)
+    cachedChunks.set(filename, entry)
+    return entry
+  }
+
+  /** Everything the blocking overlay body is made from, as one string. */
   function overlayKey() {
     const prelude = browserPrelude(config, runtime)
+    const earlyStamp = fileStamp(EARLY_BOOT_BUNDLE)
     const toasterStamp = fileStamp(TOASTER_BUNDLE)
+    const chrome = chromeKey()
+    const chunks = listChunks()
     const key = [
       prelude,
-      fileStamp(CHROME_BUNDLE),
+      earlyStamp,
       toasterStamp,
-      ...(config.companions ?? []).map((companion) => fileStamp(companion.script)),
+      chrome.key,
+      ...chunks.map((chunk) => `${chunk.name}=${chunk.stamp}`),
     ].join("\n")
-    return { prelude, toasterStamp, key }
+    return { prelude, toasterStamp, chromeVersion: versionOf(chrome.key), chunks, key }
   }
 
   function current() {
-    const { prelude, toasterStamp, key } = overlayKey()
-    if (cached?.key === key) return cached
-    const named =
+    const { prelude, toasterStamp, chromeVersion, chunks, key } = overlayKey()
+    if (cachedOverlay?.key === key) return cachedOverlay
+    const toasterLine =
       toasterStamp === "missing"
         ? ""
         : `window.__DEZZI_TOASTER__=${JSON.stringify(`${TOASTER_PATH}?v=${versionOf(toasterStamp)}`)};\n`
-    cached = entryFor(
+    const chunkMap = {
+      chrome: `${CHROME_PATH}?v=${chromeVersion}`,
+    }
+    for (const chunk of chunks) {
+      chunkMap[chunk.key] = `${CHUNK_PREFIX}${chunk.name}?v=${versionOf(chunk.stamp)}`
+    }
+    const chunksLine = `window.__DEZZI_CHUNKS__=${JSON.stringify(chunkMap)};\n`
+    const earlyBoot = readEarlyBootBundle()
+    const tail = earlyBoot ? `\n;\n${earlyBoot}` : ""
+    cachedOverlay = entryFor(
       key,
-      guardBoardFrames(
-        `${prelude}\n${named}${patchedOverlay}\n;\n${readChromeBundle()}\n;\n${readCompanionBundles(config)}`
-      )
+      guardBoardFrames(`${prelude}\n${toasterLine}${chunksLine}${patchedOverlay}${tail}`)
     )
-    return cached
+    return cachedOverlay
   }
 
   function encodedBody(entry, encoding) {
     if (!encoding) return Promise.resolve(entry.body)
     let pending = entry.encoded.get(encoding)
     if (!pending) {
-      // Brotli 5 is the measured sweet spot: 679KB in ~35ms, against gzip's
-      // 751KB in ~55ms. Higher qualities cost seconds for a few percent.
       pending =
         encoding === "br"
           ? brotli(entry.body, {
@@ -211,17 +321,22 @@ export function createOverlayResponder({ config, runtime, patchedOverlay }) {
     return pending
   }
 
+  function entryForPath(pathname) {
+    if (pathname === OVERLAY_PATH) return current()
+    if (pathname === CHROME_PATH) return currentChrome()
+    if (pathname === TOASTER_PATH) return currentToaster()
+    if (pathname.startsWith(CHUNK_PREFIX)) {
+      return currentChunk(pathname.slice(CHUNK_PREFIX.length))
+    }
+    return null
+  }
+
   function respond(req, res) {
     const url = new URL(req.url || "/", "http://localhost")
-    const entry =
-      url.pathname === OVERLAY_PATH ? current() : url.pathname === TOASTER_PATH ? currentToaster() : null
+    const entry = entryForPath(url.pathname)
     if (!entry) return false
     const headers = {
       "Content-Type": "application/javascript",
-      // The URL a page is handed names this exact body (`versionedPath`), so it
-      // can never go stale: the browser keeps it without asking again. Any
-      // other spelling — the bare path, a version from before a rebuild —
-      // revalidates against the ETag.
       "Cache-Control":
         url.searchParams.get("v") === entry.version ? "public, max-age=31536000, immutable" : "no-cache",
       ETag: entry.etag,
@@ -252,6 +367,7 @@ export function createOverlayResponder({ config, runtime, patchedOverlay }) {
   function warm() {
     try {
       void encodedBody(current(), "br")
+      void encodedBody(currentChrome(), "br")
       const view = currentToaster()
       if (view) void encodedBody(view, "br")
     } catch {
@@ -259,10 +375,15 @@ export function createOverlayResponder({ config, runtime, patchedOverlay }) {
     }
   }
 
-  /** The overlay's URL for a page being served now, naming the body it gets. */
+  /** The blocking overlay's URL for a page being served now, naming the body it gets. */
   function versionedPath() {
     return `${OVERLAY_PATH}?v=${versionOf(overlayKey().key)}`
   }
 
-  return { respond, warm, versionedPath }
+  /** The deferred editor chrome's URL for a page being served now, naming the body it gets. */
+  function versionedChromePath() {
+    return `${CHROME_PATH}?v=${versionOf(chromeKey().key)}`
+  }
+
+  return { respond, warm, versionedPath, versionedChromePath }
 }

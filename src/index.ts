@@ -23,74 +23,76 @@
 import { installAccent } from "./core/accent"
 import { hydrateScoped } from "./core/app-scope"
 import { whenBridgeReady } from "./core/bridge"
+import { installChunkRuntime } from "./core/chunk-runtime"
+import { registerCommand, runCommand } from "./core/commands"
 import { installCompanionApi } from "./core/companion-api"
-import { createContext } from "./core/context"
+import { createContext, type EditorContext } from "./core/context"
 import { whenHostHydrated } from "./core/host-readiness"
+import { everywhereShortcut, isMac } from "./core/keymap"
+import { getChunkSync, loadChunk } from "./core/lazy-chunks"
+import { onRouteChange, setMode } from "./core/store"
 import { mirrorVendorToasts, notify, prepareToasterOnFirstInput, retract } from "./core/toast"
+import type { DezziEarlyHandoff } from "./early-boot"
 import { mountShell } from "./shell/shell"
 import { installAppViewport } from "./shell/app-viewport"
 import { installRulers } from "./shell/rulers"
 import { installVendorChromeSuppression } from "./shell/vendor-chrome"
 import { installToolbar } from "./shell/toolbar"
-import { installFind } from "./shell/find"
 import { installShortcuts } from "./shell/shortcuts"
 import { installWayBack } from "./shell/way-back"
-import { followDeskName } from "./shell/desk"
+import { DESK_FIND_MESSAGE, followDeskName, handToDesk, isDeskOrigin, isInDesk } from "./shell/desk"
 import { installAgentHost, listenForAgentHost } from "./shell/agent-host"
 import { installChromeFocusShield, withDezziListeners } from "./core/focus"
 import { installTooltips } from "./core/tooltip"
 import { installCanvas } from "./canvas"
-import { installAnnotations } from "./annotations/canvas"
-import { installLintMarkers } from "./lint/markers"
-import { installBoard } from "./board"
+import { annotations, markerLayer, onAnnotationsChange, onMarkerLayerChange } from "./annotations/store"
+import { edits, onEditsChange } from "./annotations/journal"
+import { lintFindings, subscribeToLint } from "./lint/store"
 import { isBoardFrame } from "./board/frames"
+import { rememberVisit, routeOf } from "./board/pages"
 import { installLeftPanel } from "./panels/left"
 import { installInspector } from "./panels/inspector"
 
-/*
- * Inside one of canvas view's frames the editor does not exist.
- *
- * A frame is a copy of the page for the board to show, and the launcher keeps
- * this whole bundle out of it (runtime/board-frame.mjs). This is the second
- * line, for an editor process started before that guard: it serves this bundle
- * fresh from dist/ inside its old wrapper, and a frame that booted it would
- * draw a second set of panels into the picture of the page. Computed first so
- * vendor chrome suppression below does not mirror toasts (and mount React /
- * `#dezzi-toaster`) inside a board iframe.
- */
+installChunkRuntime()
+
 const IN_BOARD_FRAME = isBoardFrame()
+const early: DezziEarlyHandoff | undefined = window.__DEZZI_EARLY__
 
-/*
- * Before anything is awaited, and deliberately outside `boot`.
- *
- * Suppression owned by the shell was always one flash late: the vendor painted
- * its own toolbar before the shell mounted (see `shell/vendor-chrome.ts`). At
- * module scope it runs while the concatenated bundle is still evaluating,
- * which is before the vendor's root exists — `boot` is what starts the vendor
- * now — and that is the only time that is never late.
- *
- * It is not released with the shell either. The reason to hide that chrome is
- * that the editor is LOADED, not that its panels are currently mounted: hiding
- * the editor with ⌘. must not hand the page back wearing the vendor's UI.
- */
-installVendorChromeSuppression(IN_BOARD_FRAME ? {} : { onRoot: mirrorVendorToasts })
+// Stop early-boot's pre-chrome `addEventListener` wrapper before any Dezzi
+// chrome listener registers, handing over cleanly to `installChromeFocusShield`.
+early?.stopPreChromeWrapping()
 
-/*
- * ⌘. is heard from here on: before `boot` awaits anything, and before the
- * app's own modules have run, so it is first in line on the window and no
- * listener of the app's can swallow it. Until `boot` registers the command the
- * press finds nothing to run and is left to the page. See `shell/way-back.ts`.
- */
-if (!IN_BOARD_FRAME) installWayBack()
-// The Mac app sends the tab's name when the frame says what it shows, which can
-// be before `boot` has drawn anything, so this listens from here too.
-if (!IN_BOARD_FRAME) followDeskName()
-// A coding agent's panel says hello as soon as its frame has loaded, which is
-// well before the app under the editor has rendered. See `shell/agent-host.ts`.
-if (!IN_BOARD_FRAME) listenForAgentHost()
-// Ahead of the app's own window/document focus traps, so an open modal or
-// popover cannot yank focus back out of the note composer or chrome fields.
+if (early?.vendorSuppressionInstalled) {
+  if (!IN_BOARD_FRAME) early.onVendorRoot = mirrorVendorToasts
+} else {
+  installVendorChromeSuppression(IN_BOARD_FRAME ? {} : { onRoot: mirrorVendorToasts })
+}
+
 if (!IN_BOARD_FRAME) installChromeFocusShield()
+
+if (!IN_BOARD_FRAME) {
+  if (early?.wayBackInstalled) {
+    // Keep ⌘. and Mac desk tab keys in the first-in-line capture slot installed
+    // by `early-boot.ts` ahead of host modules; stopImmediatePropagation keeps
+    // `way-back.ts`'s own listener from handling the same press a second time.
+    early.onWayBackKey = (event: KeyboardEvent): boolean => {
+      if (handToDesk(event)) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return true
+      }
+      const shortcut = everywhereShortcut(event)
+      if (!shortcut || !runCommand(shortcut.command)) return false
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return true
+    }
+  }
+  installWayBack()
+  followDeskName()
+  listenForAgentHost()
+  early?.flushMessages()
+}
 
 /*
  * No toaster is mounted here, though one used to be, at module scope, so the
@@ -139,12 +141,13 @@ declare global {
  * attribute on `<html>`: writing on `<html>` before the host has hydrated is
  * what `core/host-readiness.ts` forbids (a hydration mismatch in the app).
  */
-let phase: BootPhase | null = null
+let phase: BootPhase | null = early && window.__dezzi?.boot === "waiting" ? "waiting" : null
 let bootState: BootState = { kind: "idle" }
 
 function setPhase(next: BootPhase): void {
   if (phase === next || phase === "attached" || phase === "failed") return
   phase = next
+  if (early) early.boot = next
   window.__dezzi = { ...window.__dezzi, boot: next }
   window.dispatchEvent(new CustomEvent("dezzi:boot", { detail: next }))
 }
@@ -190,6 +193,7 @@ async function boot(): Promise<void> {
    * `core/app-scope.ts` for why the notes need it.
    */
   const hydrated = hydrateScoped()
+  if (early) early.hydratedScoped = hydrated
   let bridge
   /*
    * THE WAIT SAYS SO, AND SO DOES GIVING UP.
@@ -251,6 +255,252 @@ async function boot(): Promise<void> {
   console.info("[dezzi] Figma-style overlay ready")
 }
 
+function installLazyFind(context: EditorContext): () => void {
+  const sync = getChunkSync("find")
+  if (sync) return sync.installFind(context)
+  let realDispose: (() => void) | null = null
+  let destroyed = false
+  let loading = false
+
+  const bootWith = (action: "open" | "next" | "prev" | "use-selection"): void => {
+    if (destroyed || loading || realDispose) return
+    loading = true
+    void loadChunk("find").then(
+      (mod) => {
+        loading = false
+        if (destroyed) return
+        stopStub()
+        realDispose = mod.installFind(context, action)
+      },
+      () => {
+        loading = false
+        if (destroyed) return
+        notify({ title: "Could not load Find. Reload the page or restart Dezzi.", id: "chunk-find" }, "error")
+      }
+    )
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || event.altKey) return
+    const state = context.getState()
+    if (state.canvasView) return
+    const key = event.key.toLowerCase()
+    const mod = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    if (!mod) return
+    if (!event.shiftKey && key === "f") {
+      if (state.chromeHidden && !isInDesk()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      bootWith("open")
+      return
+    }
+    if (isMac() && !event.shiftKey && key === "e") {
+      if (state.chromeHidden && !isInDesk()) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      bootWith("use-selection")
+    }
+  }
+
+  const onMessage = (event: MessageEvent): void => {
+    if (window.parent === window || event.source !== window.parent) return
+    if (!isDeskOrigin(event.origin)) return
+    const data = event.data as Record<string, unknown> | null
+    if (!data || typeof data !== "object" || data.type !== DESK_FIND_MESSAGE) return
+    const action = data.action
+    if (action === "open" || action === "next" || action === "prev" || action === "use-selection") {
+      bootWith(action)
+    }
+  }
+
+  const stopStub = (): void => {
+    window.removeEventListener("keydown", onKeyDown, true)
+    window.removeEventListener("message", onMessage)
+  }
+  withDezziListeners(() => {
+    window.addEventListener("keydown", onKeyDown, true)
+    window.addEventListener("message", onMessage)
+  })
+  return () => {
+    destroyed = true
+    stopStub()
+    realDispose?.()
+  }
+}
+
+const ANNOTATION_EVENTS = [
+  "dezzi:annotation-compose",
+  "dezzi:annotation-hover",
+  "dezzi:annotation-edit",
+  "dezzi:annotation-focus",
+] as const
+
+function installLazyAnnotations(context: EditorContext): () => void {
+  const sync = getChunkSync("annotationsCanvas")
+  if (sync) return sync.installAnnotations(context)
+  let realDispose: (() => void) | null = null
+  let destroyed = false
+  let loading = false
+  const pendingEvents: Array<{ type: string; detail: unknown }> = []
+
+  const activate = (): void => {
+    if (destroyed || loading || realDispose) return
+    loading = true
+    void loadChunk("annotationsCanvas").then(
+      (mod) => {
+        loading = false
+        if (destroyed) return
+        stopTriggers()
+        realDispose = mod.installAnnotations(context)
+        for (const item of pendingEvents.splice(0)) {
+          window.dispatchEvent(new CustomEvent(item.type, { detail: item.detail }))
+        }
+      },
+      () => {
+        loading = false
+        pendingEvents.length = 0
+        if (destroyed) return
+        if (context.getState().annotating) setMode("inspecting")
+        notify({ title: "Could not load Notes. Reload the page or restart Dezzi.", id: "chunk-annotations" }, "error")
+      }
+    )
+  }
+
+  const onEvent = (event: Event): void => {
+    pendingEvents.push({ type: event.type, detail: (event as CustomEvent).detail })
+    activate()
+  }
+  const unsubState = context.subscribe((state) => {
+    if (state.annotating) activate()
+  })
+  const unsubNotes = onAnnotationsChange(() => {
+    if (annotations().length > 0) activate()
+  })
+  const unsubEdits = onEditsChange(() => {
+    if (edits().length > 0) activate()
+  })
+  withDezziListeners(() => {
+    for (const type of ANNOTATION_EVENTS) window.addEventListener(type, onEvent)
+  })
+  const stopTriggers = (): void => {
+    unsubState()
+    unsubNotes()
+    unsubEdits()
+    for (const type of ANNOTATION_EVENTS) window.removeEventListener(type, onEvent)
+  }
+
+  if (context.getState().annotating || annotations().length > 0 || edits().length > 0) {
+    activate()
+  }
+  return () => {
+    destroyed = true
+    stopTriggers()
+    realDispose?.()
+  }
+}
+
+function installLazyLintMarkers(context: EditorContext): () => void {
+  const sync = getChunkSync("lintMarkers")
+  if (sync) {
+    sync.installLintMarkers(context)
+    return () => {}
+  }
+  let mounted = false
+  let loading = false
+  let destroyed = false
+  const activate = (): void => {
+    if (mounted || loading || destroyed) return
+    loading = true
+    void loadChunk("lintMarkers").then(
+      (mod) => {
+        loading = false
+        if (destroyed || mounted) return
+        mounted = true
+        stopTriggers()
+        mod.installLintMarkers(context)
+      },
+      () => {
+        loading = false
+      }
+    )
+  }
+  const unsubLayer = onMarkerLayerChange(() => {
+    if (markerLayer() === "audit") activate()
+  })
+  const unsubLint = subscribeToLint(() => {
+    if (lintFindings().length > 0) activate()
+  })
+  const stopTriggers = (): void => {
+    unsubLayer()
+    unsubLint()
+  }
+  if (markerLayer() === "audit" || lintFindings().length > 0) activate()
+  return () => {
+    destroyed = true
+    stopTriggers()
+  }
+}
+
+function installLazyBoard(context: EditorContext): () => void {
+  const sync = getChunkSync("board")
+  if (sync) {
+    const board = sync.installBoard(context)
+    return () => board.destroy()
+  }
+  let boardDestroy: (() => void) | null = null
+  let destroyed = false
+  let loading: Promise<boolean> | null = null
+
+  let lastRoute = routeOf(window.location)
+  rememberVisit(lastRoute)
+  const stopVisit = onRouteChange(() => {
+    const next = routeOf(window.location)
+    if (next === lastRoute) return
+    lastRoute = next
+    rememberVisit(next)
+  })
+
+  const ensureBoard = (): Promise<boolean> => {
+    if (boardDestroy) return Promise.resolve(true)
+    if (destroyed) return Promise.resolve(false)
+    if (!loading) {
+      loading = loadChunk("board").then(
+        (mod) => {
+          loading = null
+          if (destroyed || boardDestroy) return false
+          stopVisit()
+          const board = mod.installBoard(context)
+          boardDestroy = () => board.destroy()
+          return true
+        },
+        () => {
+          loading = null
+          if (!destroyed) {
+            notify({ title: "Could not load Canvas view. Reload the page or restart Dezzi.", id: "chunk-board" }, "error")
+          }
+          return false
+        }
+      )
+    }
+    return loading
+  }
+
+  const disposers = (["view.canvas", "view.canvas.toggle", "view.canvas.prewarm"] as const).map((cmd) =>
+    registerCommand(cmd, () => {
+      void ensureBoard().then((ok) => {
+        if (ok && !destroyed) void runCommand(cmd)
+      })
+    })
+  )
+
+  return () => {
+    destroyed = true
+    stopVisit()
+    for (const dispose of disposers) dispose()
+    boardDestroy?.()
+  }
+}
+
 async function attach(
   bridge: Awaited<ReturnType<typeof whenBridgeReady>>,
   hydrated: Promise<unknown>,
@@ -273,7 +523,7 @@ async function attach(
     const lanes = [
       installTooltips,
       () => installToolbar(context),
-      () => installFind(context),
+      () => installLazyFind(context),
       () => installLeftPanel(context),
       () => installInspector(context),
       () => installCanvas(context),
@@ -290,10 +540,10 @@ async function attach(
                 ? `${selection.length} elements selected`
                 : `${selection[0].componentName || selection[0].tagName} selected`
         }),
-      () => installAnnotations(context),
-      () => installLintMarkers(context),
+      () => installLazyAnnotations(context),
+      () => installLazyLintMarkers(context),
       () => installAgentHost(context),
-      () => installBoard(context),
+      () => installLazyBoard(context),
       () => installShortcuts(context),
       prepareToasterOnFirstInput,
     ]

@@ -16,7 +16,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
-import { createLimiter, readKnownSize } from "./file-io.mjs"
+import { createLimiter, dirsFresh, getProjectWatcher, stampDir } from "./file-io.mjs"
 
 /**
  * Guards on a hand-written tree, not product limits.
@@ -34,9 +34,9 @@ const MAX_SOURCE_BYTES = 256 * 1024
 const MAX_SCANNED_BYTES = 32 * 1024 * 1024
 
 // Reads a source walk starts between turns of the event loop; see `walkReading`.
-// Measured on a 1,500-file `src/`: 4 to 16 were alike, and no turns at all was
-// slower than the old synchronous walk.
-const YIELD_EVERY = 8
+// 64 keeps the event loop responsive while avoiding ~180 setImmediate stalls on
+// a 1,500-file `src/`.
+const YIELD_EVERY = 64
 
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".next", "dist", "build", ".git", "out", "coverage"])
 const PAGE_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js", ".mdx"])
@@ -64,7 +64,7 @@ const ANGULAR_PATH = /\bpath\s*:\s*(["'`])([^"'`\n]*)\1/g
  * budget must reach first, and sorting makes a truncated answer the same one on
  * every read rather than whatever order the disk lists in.
  */
-function walk(root, budget, visit) {
+function walk(root, budget, visit, dirs = null) {
   const pending = [root]
   for (let next = 0; next < pending.length; next += 1) {
     const directory = pending[next]
@@ -74,6 +74,10 @@ function walk(root, budget, visit) {
     } catch {
       // Unreadable, missing, or a guarded folder: fewer routes, not an error.
       continue
+    }
+    if (dirs) {
+      const stamp = stampDir(directory)
+      if (stamp) dirs.push(stamp)
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
@@ -97,18 +101,8 @@ function walk(root, budget, visit) {
 /**
  * `walk` for a walk that reads what it finds: directories are listed on the
  * thread pool, ahead of the walk, and the event loop gets a turn every few reads.
- *
- * A file read is several trips through the pool, and each trip's callback,
- * which starts the next, runs on this thread. A walk that holds the thread from
- * start to end lets the gate's first reads open their files and then stall
- * there until it is over: on a 1,500-file `src/` the pool sat idle for most of
- * the walk, and the reads only really began after it. Of what the walk itself
- * spends on this thread, the listings were the largest part (~5ms there, each a
- * directory open), so each folder is listed as soon as it is found and the walk
- * takes the listing when it gets there. The order — and with it the budget and
- * a truncated answer — is the same as `walk`'s.
  */
-async function walkReading(root, budget, visit) {
+async function walkReading(root, budget, visit, dirs = null, collected = null) {
   const list = (directory) => fs.promises.readdir(directory, { withFileTypes: true }).catch(() => null)
   const pending = [[root, list(root)]]
   let reads = 0
@@ -117,6 +111,10 @@ async function walkReading(root, budget, visit) {
     const entries = await listing
     // Unreadable, missing, or a guarded folder: fewer routes, not an error.
     if (!entries) continue
+    if (dirs) {
+      const stamp = stampDir(directory)
+      if (stamp) dirs.push(stamp)
+    }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       if (budget.remaining <= 0) {
@@ -130,6 +128,7 @@ async function walkReading(root, budget, visit) {
         if (entry.name.startsWith(".") || SKIPPED_DIRECTORIES.has(entry.name)) continue
         pending.push([full, list(full)])
       } else if (entry.isFile()) {
+        if (collected) collected.push([full, entry.name])
         // Only while there are reads to keep moving: a repeat answered from the
         // cache walks straight through.
         reads += visit(full, entry.name)
@@ -181,7 +180,7 @@ function scanFile(file, budget, cache, extract, gate) {
   budget.bytes += stats.size
   const cached = cache.get(file)
   if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.literals
-  return gate(() => readKnownSize(file, stats.size)).then(
+  return gate(() => fs.promises.readFile(file, "utf8")).then(
     (source) => {
       const literals = extract(source)
       cache.set(file, { mtimeMs: stats.mtimeMs, size: stats.size, literals })
@@ -207,23 +206,37 @@ function isDynamicPath(routePath) {
   return routePath.split("/").some((segment) => /^\[.+\]$/.test(segment) || /^[:$]/.test(segment))
 }
 
+const REACT_ROUTER_PACKAGES = ["react-router", "react-router-dom", "@tanstack/react-router"]
+
 /**
  * Next only counts as the framework when the project depends on it. A Vite app
  * with a `src/pages/` folder of screen components is common, and reading those
  * as a Pages Router would fill the board with URLs that 404.
  */
-function usesNext(projectRoot) {
+function readPackageRouting(projectRoot) {
+  let hasPackageJson = false
+  let hasNext = false
+  let hasReactRouter = false
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"))
+    hasPackageJson = true
     for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-      if (pkg?.[field] && Object.hasOwn(pkg[field], "next")) return true
+      const deps = pkg?.[field]
+      if (!deps || typeof deps !== "object") continue
+      if (Object.hasOwn(deps, "next")) hasNext = true
+      for (const name of REACT_ROUTER_PACKAGES) {
+        if (Object.hasOwn(deps, name)) hasReactRouter = true
+      }
     }
   } catch {
     // No readable manifest: fall through to the config-file check.
   }
-  return ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"].some((name) =>
-    fs.existsSync(path.join(projectRoot, name))
-  )
+  if (!hasNext) {
+    hasNext = ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"].some((name) =>
+      fs.existsSync(path.join(projectRoot, name))
+    )
+  }
+  return { next: hasNext, hasPackageJson, hasReactRouter }
 }
 
 /**
@@ -231,7 +244,7 @@ function usesNext(projectRoot) {
  * no URL segment; private `_x`, parallel `@slot`, and intercepting `(.)x`
  * folders are not addressable pages of their own, so their subtrees are skipped.
  */
-function nextAppRoutes(projectRoot, budget, add) {
+function nextAppRoutes(projectRoot, budget, add, dirs = null) {
   for (const base of ["app", "src/app"]) {
     const root = path.join(projectRoot, base)
     if (!isDirectory(root)) continue
@@ -246,7 +259,7 @@ function nextAppRoutes(projectRoot, budget, add) {
         kept.push(segment)
       }
       add("next-app", normalizeRoutePath(kept.join("/")), file)
-    })
+    }, dirs)
   }
 }
 
@@ -255,7 +268,7 @@ function nextAppRoutes(projectRoot, budget, add) {
  * `_document`, and other `_` files are framework hooks, `api/` is server-only,
  * and `404`/`500` are error pages nobody navigates to on purpose.
  */
-function nextPagesRoutes(projectRoot, budget, add) {
+function nextPagesRoutes(projectRoot, budget, add, dirs = null) {
   for (const base of ["pages", "src/pages"]) {
     const root = path.join(projectRoot, base)
     if (!isDirectory(root)) continue
@@ -269,7 +282,7 @@ function nextPagesRoutes(projectRoot, budget, add) {
       if (segments.length === 1 && (last === "404" || last === "500")) return
       if (last === "index") segments.pop()
       add("next-pages", normalizeRoutePath(segments.join("/")), file)
-    })
+    }, dirs)
   }
 }
 
@@ -313,14 +326,17 @@ function angularLiterals(source) {
  * bare catalog, as the cases build) runs both. Walking once matters beyond the
  * time: two walks shared one budget, so the first starved the second.
  */
-async function sourceRoutes(projectRoot, framework, budget, caches, add) {
+async function sourceRoutes(projectRoot, framework, budget, caches, add, treeCache) {
   const root = path.join(projectRoot, "src")
-  if (!isDirectory(root)) return
+  if (!isDirectory(root)) {
+    treeCache.src = null
+    return
+  }
   const react = framework !== "angular"
   const angular = framework !== "react"
   const gate = createLimiter()
   const found = []
-  await walkReading(root, budget, (file, name) => {
+  const visitFile = (file, name) => {
     const before = found.length
     if (react && SCRIPT_EXTENSIONS.has(path.extname(name)) && !name.endsWith(".d.ts")) {
       found.push(["react-router", file, scanFile(file, budget, caches.react, reactRouterLiterals, gate)])
@@ -328,12 +344,31 @@ async function sourceRoutes(projectRoot, framework, budget, caches, add) {
     if (angular && /(?:\.routes|-routing\.module)\.ts$/.test(name)) {
       found.push(["angular", file, scanFile(file, budget, caches.angular, angularLiterals, gate)])
     }
-    // How many reads this file started, for `walkReading`'s turns: a promise is
-    // a read, an array an answer from the cache.
     let reads = 0
     for (let index = before; index < found.length; index += 1) if (found[index][2] instanceof Promise) reads += 1
     return reads
-  })
+  }
+
+  const cachedSrc = treeCache.src
+  if (cachedSrc && !cachedSrc.exhausted && cachedSrc.entriesUsed <= budget.remaining && dirsFresh(cachedSrc.dirs)) {
+    budget.remaining -= cachedSrc.entriesUsed
+    for (let i = 0; i < cachedSrc.files.length; i += 1) {
+      const [file, name] = cachedSrc.files[i]
+      visitFile(file, name)
+    }
+  } else {
+    const dirs = []
+    const files = []
+    const beforeRemaining = budget.remaining
+    const beforeExhausted = budget.exhausted
+    await walkReading(root, budget, visitFile, dirs, files)
+    treeCache.src = {
+      dirs,
+      files,
+      entriesUsed: beforeRemaining - budget.remaining,
+      exhausted: !beforeExhausted && budget.exhausted,
+    }
+  }
   // Added in walk order once every read is back, as when each was read in turn.
   const literals = await Promise.all(found.map((entry) => entry[2]))
   found.forEach(([strategy, file], index) => {
@@ -348,19 +383,51 @@ function compareRoutes(a, b) {
   return a.path < b.path ? -1 : 1
 }
 
-export function createPageCatalog(config) {
+function statSignature(file) {
+  try {
+    const s = fs.statSync(file)
+    return `${s.mtimeMs}:${s.size}:${s.ino}`
+  } catch {
+    return null
+  }
+}
+
+export function createPageCatalog(config, options = {}) {
   const projectRoot = config.projectRoot
   const hostFramework = config.host?.framework
   // Per-file route literals, one map per strategy since each reads a file for
   // a different pattern. See `scanFile`.
   const caches = { react: new Map(), angular: new Map() }
+  const treeCache = { src: null }
+  const useWatcher = options.watch === true
+  const watcher = useWatcher ? getProjectWatcher(projectRoot) : null
+  const watchToken = watcher ? watcher.subscribe() : null
+  let fastAnswer = null
 
   return {
     /** Never rejects: an unreadable project answers `unknown` with no routes. */
     async read() {
+      // HTTP-layer fast path when FSEvents watcher confirms zero dirty files and
+      // every stamped directory + package.json + matched route file is unchanged.
+      if (
+        fastAnswer &&
+        watcher &&
+        watcher.alive &&
+        watchToken &&
+        !watchToken.treeDirty &&
+        watchToken.dirtyFiles.size === 0 &&
+        dirsFresh(fastAnswer.dirs) &&
+        statSignature(path.join(projectRoot, "package.json")) === fastAnswer.pkgStamp &&
+        fastAnswer.routeFiles.every(([file, stamp]) => statSignature(file) === stamp)
+      ) {
+        return fastAnswer.result
+      }
+
       const budget = { remaining: MAX_WALKED_ENTRIES, exhausted: false, bytes: 0, seen: new Set() }
       const found = Object.fromEntries(FRAMEWORKS.map((framework) => [framework, []]))
+      const matchedFiles = new Set()
       const add = (framework, routePath, file) => {
+        matchedFiles.add(file)
         found[framework].push({
           path: routePath,
           file: toPosix(path.relative(projectRoot, file)),
@@ -369,12 +436,23 @@ export function createPageCatalog(config) {
       }
 
       let failed = false
+      const watchedDirs = []
+      const rootStamp = stampDir(projectRoot)
+      if (rootStamp) watchedDirs.push(rootStamp)
+      const pkgStamp = statSignature(path.join(projectRoot, "package.json"))
       try {
-        if (usesNext(projectRoot)) {
-          nextAppRoutes(projectRoot, budget, add)
-          nextPagesRoutes(projectRoot, budget, add)
+        const pkgInfo = readPackageRouting(projectRoot)
+        if (pkgInfo.next) {
+          nextAppRoutes(projectRoot, budget, add, watchedDirs)
+          nextPagesRoutes(projectRoot, budget, add, watchedDirs)
         }
-        await sourceRoutes(projectRoot, hostFramework, budget, caches, add)
+        const hasNextRoutes = found["next-app"].length > 0 || found["next-pages"].length > 0
+        // Pure Next.js app with routes and no React Router dependency in package.json:
+        // skip scanning `src/` for React Router tables.
+        const skipSrc = pkgInfo.next && hasNextRoutes && pkgInfo.hasPackageJson && !pkgInfo.hasReactRouter && hostFramework !== "angular"
+        if (!skipSrc) {
+          await sourceRoutes(projectRoot, hostFramework, budget, caches, add, treeCache)
+        }
       } catch {
         failed = true
         // Discovery is best-effort; whatever was gathered before the fault stands.
@@ -406,11 +484,27 @@ export function createPageCatalog(config) {
       }
 
       routes.sort(compareRoutes)
-      return {
+      const result = {
         framework,
         routes: routes.slice(0, MAX_ROUTES),
         truncated: budget.exhausted || routes.length > MAX_ROUTES,
       }
+
+      if (!failed && watchToken && watcher?.alive) {
+        const allDirs = treeCache.src?.dirs ? [...watchedDirs, ...treeCache.src.dirs] : watchedDirs
+        fastAnswer = {
+          dirs: allDirs,
+          pkgStamp,
+          routeFiles: [...matchedFiles].map((file) => [file, statSignature(file)]),
+          result,
+        }
+        watchToken.treeDirty = false
+        watchToken.dirtyFiles.clear()
+      } else {
+        fastAnswer = null
+      }
+
+      return result
     },
   }
 }

@@ -54,6 +54,7 @@ interface ScrollHold {
 const RELEASED: ScrollHold = { release: () => {} }
 
 const SCROLLS = new Set(["auto", "scroll", "overlay"])
+const scrollerCache = new WeakMap<HTMLElement, { parent: HTMLElement | null; scroller: HTMLElement }>()
 
 /**
  * The pane `content` actually scrolls inside.
@@ -70,11 +71,25 @@ const SCROLLS = new Set(["auto", "scroll", "overlay"])
  * otherwise find no scroller anywhere and quietly assert nothing.
  */
 export function scrollerFor(content: HTMLElement): HTMLElement | null {
-  for (let node = content.parentElement; node; node = node.parentElement) {
-    const overflow = getComputedStyle(node).overflowY
-    if (SCROLLS.has(overflow)) return node
+  const parent = content.parentElement
+  if (!parent) return null
+  if (parent.classList.contains("de-tabpanel")) return parent
+  const cached = scrollerCache.get(content)
+  if (cached && cached.parent === parent && cached.scroller.isConnected && cached.scroller.contains(content)) {
+    return cached.scroller
   }
-  return content.parentElement
+  for (let node: HTMLElement | null = parent; node; node = node.parentElement) {
+    if (node.classList.contains("de-tabpanel")) {
+      scrollerCache.set(content, { parent, scroller: node })
+      return node
+    }
+    const overflow = getComputedStyle(node).overflowY
+    if (SCROLLS.has(overflow)) {
+      scrollerCache.set(content, { parent, scroller: node })
+      return node
+    }
+  }
+  return parent
 }
 
 /**

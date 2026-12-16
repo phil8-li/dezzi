@@ -40,6 +40,8 @@
  * drawn over an app somebody is still trying to use.
  */
 
+import { ensureSheet } from "../core/css-slots"
+import { lintMarkersCss } from "../core/css/lint-markers"
 import { after, el, isChrome } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
 import { editorMarksShown, editorStandDownChanged } from "../core/store"
@@ -108,6 +110,7 @@ interface Placement {
 const worst = (finding: LintFinding): number => (finding.severity === "error" ? 1 : 0)
 
 export function installLintMarkers(context: EditorContext): void {
+  ensureSheet("lint-markers", lintMarkersCss)
   const layer = el("div", { class: "de-lint-marker-layer" })
   context.slots.overlay.append(layer)
 

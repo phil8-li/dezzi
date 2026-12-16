@@ -40,6 +40,7 @@
  *   any       --track([])-->         idle
  */
 
+import { gestureLive } from "../../canvas/gesture"
 import { after, listen, unref } from "../../core/dom"
 import { withDezziListeners } from "../../core/focus"
 
@@ -121,7 +122,7 @@ export function followSelection(options: {
   let menu: HTMLSelectElement | null = null
 
   const held = (): boolean => {
-    if (pressed) return true
+    if (pressed || gestureLive()) return true
     const active = document.activeElement
     if (active && host.contains(active) && typing(active)) return true
     if (menu && menu === active) return true
@@ -182,6 +183,7 @@ export function followSelection(options: {
   }
   const stops: Array<() => void> = [
     listen(window, "resize", soon),
+    listen(window, "dezzi:gesture-end", soon),
     listen(document, "visibilitychange", onVisibility),
     ...withDezziListeners(() => [
       listen(window, "pointerdown", onPointerDown, true),
@@ -196,6 +198,30 @@ export function followSelection(options: {
   const same = (next: readonly Element[]): boolean =>
     next.length === tracked.length && next.every((element, index) => element === tracked[index])
 
+  // Normal-flow elements with ResizeObserver + MutationObserver need no idle
+  // poll; keep the 500ms backstop only when ResizeObserver is absent (JSDOM)
+  // or a tracked element is absolute/fixed (whose containing block can shift
+  // without resizing the element itself).
+  const needsPoll = (elements: readonly Element[]): boolean => {
+    if (elements.length === 0) return false
+    if (!resized) return true
+    for (const element of elements) {
+      if (!(element instanceof HTMLElement)) continue
+      const pos = getComputedStyle(element).position
+      if (pos === "absolute" || pos === "fixed") return true
+    }
+    return false
+  }
+
+  const syncPoll = (elements: readonly Element[]): void => {
+    if (needsPoll(elements)) {
+      if (!poll) poll = unref(setInterval(soon, POLL_MS)) as unknown as number
+    } else if (poll) {
+      clearInterval(poll)
+      poll = 0
+    }
+  }
+
   return {
     track(elements) {
       if (destroyed) return
@@ -208,17 +234,14 @@ export function followSelection(options: {
           mutated?.observe(element, { attributes: true, attributeFilter: ["style", "class"] })
         }
         tracked = next
-        clearInterval(poll)
-        poll = 0
-        if (next.length) {
-          poll = unref(setInterval(soon, POLL_MS)) as unknown as number
-        } else {
+        if (!next.length) {
           if (frame) cancelAnimationFrame(frame)
           frame = 0
           clearTimeout(trailing)
           trailing = 0
         }
       }
+      syncPoll(tracked)
       shown = describeGeometry(tracked)
     },
     wake: soon,

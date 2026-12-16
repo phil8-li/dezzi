@@ -23,8 +23,9 @@
 
 import { config } from "../core/config"
 import type { EditorContext } from "../core/context"
-import { isChrome, listen, unref } from "../core/dom"
+import { isChrome, listen } from "../core/dom"
 import { withDezziListeners } from "../core/focus"
+import { onRouteChange as subscribeRouteChange } from "../core/store"
 import { isInDesk, tellDesk, tellDeskIcon } from "../shell/desk"
 
 export interface PageReporter {
@@ -199,6 +200,7 @@ export function installPageReporter(context: EditorContext): PageReporter {
     if (isChrome(event.target)) return
     used = true
     removeUseListeners()
+    reportPage()
   }
   let reported = ""
   const reportPage = (beacon = false): void => {
@@ -232,7 +234,7 @@ export function installPageReporter(context: EditorContext): PageReporter {
     reportPage()
     tellDeskPage()
   }
-  const pageTimer = unref(setInterval(onRouteChange, 2000))
+  const stopRoute = subscribeRouteChange(onRouteChange)
   tellDeskPage()
   let destroyed = false
   let toldIcon: string | null | undefined = undefined
@@ -300,8 +302,7 @@ export function installPageReporter(context: EditorContext): PageReporter {
   ])
   const stops = [
     listen(window, "pagehide", onPageHide),
-    listen(window, "hashchange", onRouteChange),
-    listen(window, "popstate", onRouteChange),
+    stopRoute,
   ]
 
   return {
@@ -313,7 +314,6 @@ export function installPageReporter(context: EditorContext): PageReporter {
       for (const stop of iconStops) stop()
       removeUseListeners()
       for (const stop of stops) stop()
-      clearInterval(pageTimer)
     },
   }
 }

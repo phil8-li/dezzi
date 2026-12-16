@@ -26,8 +26,10 @@
  * own speed, and the after-image follows. Reduced motion has no after-image.
  */
 
-import { AVATAR_ONE_SHOT, mountAvatar, type AvatarHandle } from "../core/avatar"
+import type { AvatarHandle } from "../core/avatar"
+import { ensureSheet } from "../core/css-slots"
 import { after } from "../core/dom"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { prefersReducedMotion } from "../core/motion"
 import { tokens } from "../core/tokens"
 
@@ -141,13 +143,26 @@ const union = (a: ComposerBox, b: ComposerBox): ComposerBox => ({
 })
 
 export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges: () => ComposerEdges): ComposerAvatar {
-  const face: AvatarHandle = mountAvatar(card, {
-    form: "talk",
-    size: COMPOSER_AVATAR_SIZE,
-    emotion: "idle",
-    className: "de-ann-composer-avatar",
-  })
-  const node = face.node
+  let face: AvatarHandle | null = null
+  let node: SVGSVGElement | null = null
+  let pendingSeatAnchor: ComposerAnchor | undefined
+  let hasSeated = false
+  let pendingClose = false
+
+  const attachFace = (mod: NonNullable<ReturnType<typeof getChunkSync<"avatar">>>): void => {
+    if (face || pendingClose) return
+    ensureSheet("avatar", mod.avatarCss())
+    face = mod.mountAvatar(card, {
+      form: "talk",
+      size: COMPOSER_AVATAR_SIZE,
+      emotion: "idle",
+      className: "de-ann-composer-avatar",
+    })
+    node = face.node
+  }
+
+  const syncAvatar = getChunkSync("avatar")
+  if (syncAvatar) attachFace(syncAvatar)
 
   // Once: the card opens with the caret in the field, and a glance at it says
   // "I'm listening". Refocusing after a click elsewhere is not a new cause.
@@ -157,6 +172,7 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
   let heard = false
   let corner = ""
   const glance = (): void => {
+    if (!face) return
     const box = field.getBoundingClientRect()
     face.look(box.left + Math.min(24, box.width / 2), box.top + box.height / 2)
   }
@@ -266,6 +282,7 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     [...room.avoid, ...room.pins, ...(target && away ? [target] : [])].some((other) => meets(box, other))
 
   const apply = (box: ComposerBox, room: ComposerEdges): void => {
+    if (!node) return
     if (!chosen) {
       if (node.style.display !== "none") node.style.display = "none"
       return
@@ -287,6 +304,9 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
 
 
   const seat = (anchor?: ComposerAnchor): void => {
+    pendingSeatAnchor = anchor ?? pendingSeatAnchor
+    hasSeated = true
+    if (!node) return
     const box = card.getBoundingClientRect()
     const room = edges()
     lastRoom = room
@@ -312,6 +332,14 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     if (heard && chosen) glance()
   }
 
+  if (!syncAvatar) {
+    void loadChunk("avatar").then((mod) => {
+      if (pendingClose || !card.isConnected) return
+      attachFace(mod)
+      if (hasSeated) seat(pendingSeatAnchor)
+    })
+  }
+
   type SeatPhase = "unseated" | "seated" | "closing" | "closed"
   let phase: SeatPhase = "unseated"
 
@@ -327,33 +355,41 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
     },
     close(saved, exit, layer) {
       if (phase === "closing" || phase === "closed") return
+      pendingClose = true
       phase = "closing"
-      const box = node.getBoundingClientRect()
+      if (!face || !node) {
+        exit()
+        phase = "closed"
+        return
+      }
+      const activeFace = face
+      const activeNode = node
+      const box = activeNode.getBoundingClientRect()
       // No seat had room, or the chrome, the target or the new pin is under
       // it now: the save is answered by the pin, as under reduced motion.
       const hidden = !chosen || blocked(edges(), box)
       // Out of the card before its copy is made: the copy drops every id, and
       // the eyes' clip paths are found by id.
-      node.remove()
+      activeNode.remove()
       exit()
       if (!saved) {
         // On the copy the exit fades, at the same offsets, so it leaves with
         // the card and is removed with it. No copy (no animation, or reduced
         // data): gone with the card.
         const ghost = card.nextElementSibling
-        if (ghost instanceof HTMLElement && ghost.hasAttribute("data-de-leaving")) ghost.append(node)
-        else face.destroy()
+        if (ghost instanceof HTMLElement && ghost.hasAttribute("data-de-leaving")) ghost.append(activeNode)
+        else activeFace.destroy()
         phase = "closed"
         return
       }
       if (prefersReducedMotion() || !box.width || hidden) {
-        face.destroy()
+        activeFace.destroy()
         phase = "closed"
         return
       }
       // Where it was, on the overlay layer (fixed at the window's origin).
-      Object.assign(node.style, { left: `${box.left}px`, top: `${box.top}px`, right: "auto", bottom: "auto" })
-      layer.append(node)
+      Object.assign(activeNode.style, { left: `${box.left}px`, top: `${box.top}px`, right: "auto", bottom: "auto" })
+      layer.append(activeNode)
       let hop: ReturnType<typeof setTimeout> | undefined
       let fade: ReturnType<typeof setTimeout> | undefined
       let done: ReturnType<typeof setTimeout> | undefined
@@ -366,17 +402,17 @@ export function mountComposerAvatar(card: HTMLElement, field: HTMLElement, edges
         window.removeEventListener("scroll", stop, true)
         window.removeEventListener("resize", stop)
         playing.delete(stop)
-        face.destroy()
+        activeFace.destroy()
       }
       playing.add(stop)
       window.addEventListener("scroll", stop, { capture: true, passive: true })
       window.addEventListener("resize", stop)
-      const held = AVATAR_ONE_SHOT.happy ?? 900
+      const held = getChunkSync("avatar")?.AVATAR_ONE_SHOT.happy ?? 900
       hop = after(EXIT_MS, () => {
-        face.set("happy")
+        activeFace.set("happy")
         fade = after(held - EXIT_MS, () => {
-          node.style.transition = `opacity ${tokens.duration.exit} ${tokens.easeExit}`
-          node.style.opacity = "0"
+          activeNode.style.transition = `opacity ${tokens.duration.exit} ${tokens.easeExit}`
+          activeNode.style.opacity = "0"
         })
         done = after(held, stop)
       })

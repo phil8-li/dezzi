@@ -57,7 +57,7 @@ import { tip } from "../core/tooltip"
 import { trackPointer, type PointerTrack } from "./gesture"
 import { boxOf, formatDistance, type Axis, type Box } from "./measure"
 import { heldModifiers, installModifiers, onModifiersChange, type Modifiers } from "./modifiers"
-import { createNodePool, placeBadge, placeNode } from "./selection"
+import { createNodePool, onSelectionBounds, placeBadge, placeNode, type SelectionBounds } from "./selection"
 import { onDragEnd, onDragStart } from "./transform"
 
 export type Side = "top" | "right" | "bottom" | "left"
@@ -542,6 +542,50 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
   let pointerY = Number.NaN
   let state: SpacingState = { kind: "hidden" }
   let frame = 0
+  let lastBounds: SelectionBounds | null = null
+  let cachedSpacing: {
+    element: Element
+    boundsKey: string
+    styleAttr: string | null
+    classAttr: string | null
+    dataRect: string | null
+    input: SpacingInput
+    zones: SpacingZone[]
+    maxMargin: number
+  } | null = null
+
+  const boundsKeyOf = (b: SelectionBounds | null): string =>
+    b ? `${b.left},${b.top},${b.right},${b.bottom}` : ""
+
+  const invalidateSpacingCache = () => {
+    cachedSpacing = null
+  }
+
+  const readCachedSpacing = (element: Element): { input: SpacingInput; zones: SpacingZone[] } | null => {
+    const bKey = boundsKeyOf(lastBounds)
+    const styleAttr = element.getAttribute("style")
+    const classAttr = element.getAttribute("class")
+    const dataRect = element.getAttribute("data-rect")
+    if (
+      cachedSpacing &&
+      cachedSpacing.element === element &&
+      cachedSpacing.boundsKey === bKey &&
+      cachedSpacing.styleAttr === styleAttr &&
+      cachedSpacing.classAttr === classAttr &&
+      cachedSpacing.dataRect === dataRect
+    ) {
+      return { input: cachedSpacing.input, zones: cachedSpacing.zones }
+    }
+    const input = readSpacing(element)
+    if (!input) {
+      cachedSpacing = null
+      return null
+    }
+    const zones = spacingZones(input)
+    const maxMargin = Math.max(0, input.margin.top, input.margin.right, input.margin.bottom, input.margin.left)
+    cachedSpacing = { element, boundsKey: bKey, styleAttr, classAttr, dataRect, input, zones, maxMargin }
+    return { input, zones }
+  }
 
   /** The one place the machine moves; see the table in the header. */
   const transition = (next: SpacingState) => {
@@ -664,14 +708,31 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
 
   const paintHover = () => {
     const selection = target()
-    const input = selection && state.kind !== "suspended" ? readSpacing(selection.element) : null
-    if (!selection || !input) {
+    if (!selection || state.kind === "suspended") {
       if (state.kind === "hover") transition({ kind: "hidden" })
       hideAll()
       return
     }
-    const keepSide = state.kind === "drag" && state.drag.zone.kind === "margin" ? state.drag.zone.side : undefined
-    const zones = spacingZones(input, keepSide)
+    let input: SpacingInput | null = null
+    let zones: SpacingZone[] | null = null
+    if (state.kind === "drag") {
+      input = readSpacing(selection.element)
+      if (!input) {
+        hideAll()
+        return
+      }
+      const keepSide = state.drag.zone.kind === "margin" ? state.drag.zone.side : undefined
+      zones = spacingZones(input, keepSide)
+    } else {
+      const cached = readCachedSpacing(selection.element)
+      if (!cached) {
+        if (state.kind === "hover") transition({ kind: "hidden" })
+        hideAll()
+        return
+      }
+      input = cached.input
+      zones = cached.zones
+    }
     if (state.kind === "drag") {
       const current = state.drag
       const key = (zone: SpacingZone) => (zone.kind === "gap" ? "gap" : `${zone.kind}-${zone.side}`)
@@ -806,6 +867,28 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
     if ((isChrome(event.target) && !layer.contains(event.target as Node)) || event.buttons !== 0) {
       pointerX = Number.NaN
       pointerY = Number.NaN
+      if (state.kind === "hidden" && !context.getState().spacingPeek) return
+      schedule()
+      return
+    }
+    if (state.kind === "hidden" && !context.getState().spacingPeek) {
+      const sel = target()
+      if (!sel) return
+      // O(1) proximity reject against the cached selection box + margin: avoids
+      // scheduling an rAF or calling `readSpacing()` when the pointer is outside.
+      const cached = cachedSpacing
+      if (cached && cached.element === sel.element) {
+        const b = lastBounds ?? cached.input.box
+        const pad = cached.maxMargin + BAR_HIT_THICKNESS + 2
+        if (
+          pointerX < b.left - pad ||
+          pointerX > b.right + pad ||
+          pointerY < b.top - pad ||
+          pointerY > b.bottom + pad
+        ) {
+          return
+        }
+      }
     }
     schedule()
   }
@@ -816,6 +899,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
     const finished = state.drag
     state.track.end()
     transition({ kind: "hidden" })
+    invalidateSpacingCache()
     const writes = changedWrites(finished.start, finished.values, finished.step)
     finished.releaseTransitions()
     restore(finished, true)
@@ -828,7 +912,23 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
     schedule()
   }
 
+  const onScroll = () => {
+    invalidateSpacingCache()
+    if (state.kind === "hidden" && !context.getState().spacingPeek) return
+    schedule()
+  }
+
+  const onResizeOrRefresh = () => {
+    invalidateSpacingCache()
+    if (state.kind === "hidden" && !context.getState().spacingPeek && !target()) return
+    schedule()
+  }
+
   const stops: Array<() => void> = [
+    onSelectionBounds((bounds) => {
+      lastBounds = bounds
+      invalidateSpacingCache()
+    }),
     onModifiersChange(() => {
       if (state.kind === "drag") update(state.drag)
     }),
@@ -839,18 +939,21 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
         if (event.relatedTarget || state.kind === "drag") return
         pointerX = Number.NaN
         pointerY = Number.NaN
+        if (state.kind === "hidden") return
         schedule()
       }) as EventListener),
     ]),
-    listen(window, "scroll", schedule, { capture: true, passive: true }),
-    listen(window, "resize", schedule, { passive: true }),
-    context.onRefresh(schedule),
+    listen(window, "scroll", onScroll, { capture: true, passive: true }),
+    listen(window, "resize", onResizeOrRefresh, { passive: true }),
+    context.onRefresh(onResizeOrRefresh),
     onDragStart(() => {
       finish(false)
+      invalidateSpacingCache()
       transition({ kind: "suspended" })
       schedule()
     }),
     onDragEnd(() => {
+      invalidateSpacingCache()
       if (state.kind === "suspended") transition({ kind: "hidden" })
       schedule()
     }),
@@ -862,6 +965,7 @@ export function installSpacingHandles(context: EditorContext, writer: Writer): (
         next.locked !== previous.locked ||
         editorStandDownChanged(next, previous)
       ) {
+        invalidateSpacingCache()
         schedule()
       }
     }),

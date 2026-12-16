@@ -72,6 +72,13 @@ function readFile(file) {
   }
 }
 
+/** One entry by key (O(1) direct file read, tombstones included), or null. */
+export function readEntry(key) {
+  if (typeof key !== "string" || !key.startsWith(KEY_PREFIX) || key.length > MAX_KEY_LENGTH) return null
+  const entry = readFile(fileFor(key))
+  return entry && entry.key === key ? entry : null
+}
+
 /** Every entry on disk, tombstones included. */
 export function readEntries() {
   let names

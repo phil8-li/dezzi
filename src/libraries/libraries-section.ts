@@ -85,6 +85,9 @@ import type {
   LibraryCredentialScheme,
   LibrarySignIn,
 } from "./types"
+import { ensureSheet } from "../core/css-slots"
+import { librariesCss } from "../core/css/libraries"
+import { optionsCss } from "../core/css/options"
 import type { EditorContext } from "../core/context"
 import { formatDate } from "../core/format"
 
@@ -470,6 +473,8 @@ const BASIC_NOTE =
   "Sent as an Authorization header. If the site refuses it, try a session cookie from a signed-in browser."
 
 export function librariesSection(editor: EditorContext): { node: HTMLElement; update(): void } {
+  ensureSheet("options", optionsCss)
+  ensureSheet("libraries", librariesCss)
   /*
    * Everything the section remembers between renders, and it is all view state.
    *

@@ -61,7 +61,7 @@
  * is reading and parsing files that have not changed.
  */
 
-import { realpathSync } from "node:fs"
+import { realpathSync, statSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 
@@ -69,7 +69,7 @@ import { isEditableSourcePath, resolveEditableSource } from "../config.mjs"
 import { httpError as refusal } from "../runtime/http-error.mjs"
 import { scanTemplate } from "./angular-source.mjs"
 import { PLUGINS, hostParse } from "./babel.mjs"
-import { createLimiter } from "./file-io.mjs"
+import { createLimiter, dirsFresh, getProjectWatcher, stampDir } from "./file-io.mjs"
 import { scanJsx } from "./react-source.mjs"
 
 /**
@@ -234,6 +234,652 @@ function declaredNames(ast) {
   return names
 }
 
+const EXPR_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "yield",
+  "await",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "of",
+  "new",
+  "else",
+  "do",
+  "default",
+  "export",
+])
+
+function isIdentStart(code) {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  )
+}
+
+function isIdentPart(code) {
+  return isIdentStart(code) || (code >= 48 && code <= 57)
+}
+
+function isSpace(code) {
+  return code === 32 || code === 9 || code === 13 || code === 10 || code === 12 || code === 11
+}
+
+/**
+ * Linear-time comment/string/template/JSX-aware scanner for JSX opening tags
+ * (`REACT_TAG`) and top-level declarations (`function`, `class`, `const`/`let`/`var`).
+ *
+ * Returns `{ tags, declares }` when the file parses cleanly with zero ambiguity,
+ * or `null` to fall back to `@babel/parser` (broken syntax, TS generic angle
+ * brackets on JSX/arrow functions, unusual escapes, multi-declarator edge cases).
+ */
+export function scanJsxFast(source) {
+  const len = source.length
+  const tags = new Map()
+  const declares = new Set()
+  const pushTag = (tag, line) => {
+    const list = tags.get(tag)
+    if (list) list.push(line)
+    else tags.set(tag, [line])
+  }
+
+  let i = 0
+  let line = 1
+  let braceDepth = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  // "expr": next `<` or `/` can start JSX or a regex literal.
+  // "value": preceded by an operand (`x`, `)`, `]`, literal), so `<` is comparison/generic.
+  let prev = "expr"
+  let prevWasEquals = false
+  let expectDecl = "" // "function" | "class" | "var" | ""
+  let inTopVarInit = false
+  // Stack frames: { kind: "template" | "jsx-attr" | "jsx-child-expr", braceDepth }
+  // or { kind: "jsx-children", tagName }
+  const stack = []
+
+  const skipWsAndComments = () => {
+    while (i < len) {
+      const ch = source.charCodeAt(i)
+      if (ch === 10) {
+        line += 1
+        i += 1
+        continue
+      }
+      if (isSpace(ch)) {
+        i += 1
+        continue
+      }
+      if (ch === 47 && i + 1 < len) {
+        const next = source.charCodeAt(i + 1)
+        if (next === 47) {
+          i += 2
+          while (i < len && source.charCodeAt(i) !== 10) i += 1
+          continue
+        }
+        if (next === 42) {
+          i += 2
+          let closed = false
+          while (i + 1 < len) {
+            const c = source.charCodeAt(i)
+            if (c === 10) line += 1
+            if (c === 42 && source.charCodeAt(i + 1) === 47) {
+              i += 2
+              closed = true
+              break
+            }
+            i += 1
+          }
+          if (!closed) return false
+          continue
+        }
+      }
+      break
+    }
+    return true
+  }
+
+  const readIdent = () => {
+    const start = i
+    if (i >= len || !isIdentStart(source.charCodeAt(i))) return ""
+    i += 1
+    while (i < len && isIdentPart(source.charCodeAt(i))) i += 1
+    return source.slice(start, i)
+  }
+
+  const scanTemplateBody = () => {
+    while (i < len) {
+      const ch = source.charCodeAt(i)
+      if (ch === 92) {
+        if (i + 1 < len && source.charCodeAt(i + 1) === 10) line += 1
+        i += 2
+        continue
+      }
+      if (ch === 10) {
+        line += 1
+        i += 1
+        continue
+      }
+      if (ch === 96) {
+        i += 1
+        prev = "value"
+        return true
+      }
+      if (ch === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+        i += 2
+        braceDepth += 1
+        stack.push({ kind: "template", braceDepth })
+        prev = "expr"
+        return true
+      }
+      i += 1
+    }
+    return false
+  }
+
+  const scanJsxOpenTag = () => {
+    const tagLine = line
+    // `<` was already consumed.
+    if (i < len && source.charCodeAt(i) === 62) {
+      // Fragment `<>`
+      i += 1
+      stack.push({ kind: "jsx-children", tagName: "" })
+      return true
+    }
+    if (i >= len || !isIdentStart(source.charCodeAt(i))) return false
+    const start = i
+    i += 1
+    while (i < len) {
+      const c = source.charCodeAt(i)
+      if (isIdentPart(c) || c === 45 || c === 58 || c === 46) i += 1
+      else break
+    }
+    const tagName = source.slice(start, i)
+    // Reject `<T,` or `<T<` (TS generic arrow function / generic JSX element) -> Babel fallback.
+    if (i < len) {
+      const after = source.charCodeAt(i)
+      if (after === 44 || after === 60 || after === 61) return false
+    }
+    if (tagName.charCodeAt(0) >= 65 && tagName.charCodeAt(0) <= 90 && REACT_TAG.test(tagName)) {
+      pushTag(tagName, tagLine)
+    }
+
+    // Scan attributes up to `>` or `/>`.
+    while (i < len) {
+      if (!skipWsAndComments()) return false
+      if (i >= len) return false
+      const ch = source.charCodeAt(i)
+      if (ch === 47 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+        i += 2
+        prev = "value"
+        return true
+      }
+      if (ch === 62) {
+        i += 1
+        stack.push({ kind: "jsx-children", tagName })
+        return true
+      }
+      if (ch === 123) {
+        // `{...props}` spread or attribute expression
+        i += 1
+        braceDepth += 1
+        stack.push({ kind: "jsx-attr", braceDepth, tagName })
+        prev = "expr"
+        return true
+      }
+      // Attribute name
+      if (!isIdentStart(ch)) return false
+      const attrStart = i
+      i += 1
+      while (i < len) {
+        const c = source.charCodeAt(i)
+        if (isIdentPart(c) || c === 45 || c === 58) i += 1
+        else break
+      }
+      const attrName = source.slice(attrStart, i)
+      // `<T extends Foo>` is a TS generic, not a JSX attribute named `extends` with a bare type after it.
+      if (attrName === "extends") return false
+      if (!skipWsAndComments()) return false
+      if (i < len && source.charCodeAt(i) === 61) {
+        i += 1
+        if (!skipWsAndComments()) return false
+        if (i >= len) return false
+        const val = source.charCodeAt(i)
+        if (val === 34 || val === 39) {
+          i += 1
+          let closed = false
+          while (i < len) {
+            const c = source.charCodeAt(i)
+            if (c === 10) line += 1
+            if (c === val) {
+              i += 1
+              closed = true
+              break
+            }
+            i += 1
+          }
+          if (!closed) return false
+        } else if (val === 123) {
+          i += 1
+          braceDepth += 1
+          stack.push({ kind: "jsx-attr", braceDepth, tagName })
+          prev = "expr"
+          return true
+        } else {
+          return false
+        }
+      }
+    }
+    return false
+  }
+
+  const continueJsxOpenTag = (tagName) => {
+    while (i < len) {
+      if (!skipWsAndComments()) return false
+      if (i >= len) return false
+      const ch = source.charCodeAt(i)
+      if (ch === 47 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+        i += 2
+        prev = "value"
+        return true
+      }
+      if (ch === 62) {
+        i += 1
+        stack.push({ kind: "jsx-children", tagName })
+        return true
+      }
+      if (ch === 123) {
+        i += 1
+        braceDepth += 1
+        stack.push({ kind: "jsx-attr", braceDepth, tagName })
+        prev = "expr"
+        return true
+      }
+      if (!isIdentStart(ch)) return false
+      i += 1
+      while (i < len) {
+        const c = source.charCodeAt(i)
+        if (isIdentPart(c) || c === 45 || c === 58) i += 1
+        else break
+      }
+      if (!skipWsAndComments()) return false
+      if (i < len && source.charCodeAt(i) === 61) {
+        i += 1
+        if (!skipWsAndComments()) return false
+        if (i >= len) return false
+        const val = source.charCodeAt(i)
+        if (val === 34 || val === 39) {
+          i += 1
+          let closed = false
+          while (i < len) {
+            const c = source.charCodeAt(i)
+            if (c === 10) line += 1
+            if (c === val) {
+              i += 1
+              closed = true
+              break
+            }
+            i += 1
+          }
+          if (!closed) return false
+        } else if (val === 123) {
+          i += 1
+          braceDepth += 1
+          stack.push({ kind: "jsx-attr", braceDepth, tagName })
+          prev = "expr"
+          return true
+        } else {
+          return false
+        }
+      }
+    }
+    return false
+  }
+
+  while (i < len) {
+    const top = stack.length ? stack[stack.length - 1] : null
+    if (top && top.kind === "jsx-children") {
+      const ch = source.charCodeAt(i)
+      if (ch === 10) {
+        line += 1
+        i += 1
+        continue
+      }
+      if (ch === 123) {
+        i += 1
+        braceDepth += 1
+        stack.push({ kind: "jsx-child-expr", braceDepth })
+        prev = "expr"
+        continue
+      }
+      if (ch === 60) {
+        if (i + 1 < len && source.charCodeAt(i + 1) === 47) {
+          // Closing tag `</...>`
+          i += 2
+          while (i < len && isSpace(source.charCodeAt(i))) {
+            if (source.charCodeAt(i) === 10) line += 1
+            i += 1
+          }
+          const closeStart = i
+          while (i < len) {
+            const c = source.charCodeAt(i)
+            if (isIdentPart(c) || c === 45 || c === 58 || c === 46) i += 1
+            else break
+          }
+          const closeName = source.slice(closeStart, i)
+          while (i < len && isSpace(source.charCodeAt(i))) {
+            if (source.charCodeAt(i) === 10) line += 1
+            i += 1
+          }
+          if (i >= len || source.charCodeAt(i) !== 62 || closeName !== top.tagName) return null
+          i += 1
+          stack.pop()
+          prev = "value"
+          continue
+        }
+        i += 1
+        if (!scanJsxOpenTag()) return null
+        continue
+      }
+      i += 1
+      continue
+    }
+
+    // JS / TS code mode
+    const ch = source.charCodeAt(i)
+    if (ch === 10) {
+      line += 1
+      i += 1
+      continue
+    }
+    if (isSpace(ch)) {
+      i += 1
+      continue
+    }
+
+    // Comments or regex or division
+    if (ch === 47) {
+      const next = i + 1 < len ? source.charCodeAt(i + 1) : 0
+      if (next === 47) {
+        i += 2
+        while (i < len && source.charCodeAt(i) !== 10) i += 1
+        continue
+      }
+      if (next === 42) {
+        i += 2
+        let closed = false
+        while (i + 1 < len) {
+          const c = source.charCodeAt(i)
+          if (c === 10) line += 1
+          if (c === 42 && source.charCodeAt(i + 1) === 47) {
+            i += 2
+            closed = true
+            break
+          }
+          i += 1
+        }
+        if (!closed) return null
+        continue
+      }
+      if (prev === "expr") {
+        // Regex literal
+        i += 1
+        let inClass = false
+        let closed = false
+        while (i < len) {
+          const c = source.charCodeAt(i)
+          if (c === 10) return null
+          if (c === 92) {
+            i += 2
+            continue
+          }
+          if (c === 91) inClass = true
+          else if (c === 93) inClass = false
+          else if (c === 47 && !inClass) {
+            i += 1
+            while (i < len && isIdentPart(source.charCodeAt(i))) i += 1
+            closed = true
+            break
+          }
+          i += 1
+        }
+        if (!closed) return null
+        prev = "value"
+        continue
+      }
+      i += 1
+      prev = "expr"
+      continue
+    }
+
+    // String literals
+    if (ch === 34 || ch === 39) {
+      prevWasEquals = false
+      if (expectDecl) return null
+      i += 1
+      let closed = false
+      while (i < len) {
+        const c = source.charCodeAt(i)
+        if (c === 92) {
+          if (i + 1 < len && source.charCodeAt(i + 1) === 10) line += 1
+          i += 2
+          continue
+        }
+        if (c === 10) return null
+        if (c === ch) {
+          i += 1
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if (!closed) return null
+      prev = "value"
+      continue
+    }
+
+    // Template literals
+    if (ch === 96) {
+      prevWasEquals = false
+      if (expectDecl) return null
+      i += 1
+      if (!scanTemplateBody()) return null
+      continue
+    }
+
+    // Potential JSX opening tag
+    if (ch === 60) {
+      prevWasEquals = false
+      if (expectDecl) return null
+      if (prev === "expr") {
+        const next = i + 1 < len ? source.charCodeAt(i + 1) : 0
+        if (next === 62 || isIdentStart(next)) {
+          i += 1
+          if (!scanJsxOpenTag()) return null
+          continue
+        }
+      }
+      i += 1
+      prev = "expr"
+      continue
+    }
+
+    // Braces / Parens / Brackets
+    if (ch === 123) {
+      prevWasEquals = false
+      if (expectDecl === "var") expectDecl = ""
+      else if (expectDecl) return null
+      braceDepth += 1
+      i += 1
+      prev = "expr"
+      continue
+    }
+    if (ch === 125) {
+      if (expectDecl) return null
+      const frame = stack.length ? stack[stack.length - 1] : null
+      if (frame && frame.braceDepth === braceDepth) {
+        stack.pop()
+        braceDepth -= 1
+        i += 1
+        if (frame.kind === "template") {
+          if (!scanTemplateBody()) return null
+        } else if (frame.kind === "jsx-attr") {
+          if (!continueJsxOpenTag(frame.tagName)) return null
+        }
+        continue
+      }
+      braceDepth -= 1
+      if (braceDepth < 0) return null
+      i += 1
+      prev = "expr"
+      continue
+    }
+    if (ch === 40) {
+      prevWasEquals = false
+      // Anonymous `export default function()` is valid.
+      if (expectDecl === "function") expectDecl = ""
+      else if (expectDecl) return null
+      parenDepth += 1
+      i += 1
+      prev = "expr"
+      continue
+    }
+    if (ch === 41) {
+      if (expectDecl) return null
+      parenDepth -= 1
+      if (parenDepth < 0) return null
+      i += 1
+      prev = "value"
+      continue
+    }
+    if (ch === 91) {
+      prevWasEquals = false
+      if (expectDecl === "var") expectDecl = ""
+      else if (expectDecl) return null
+      bracketDepth += 1
+      i += 1
+      prev = "expr"
+      continue
+    }
+    if (ch === 93) {
+      if (expectDecl) return null
+      bracketDepth -= 1
+      if (bracketDepth < 0) return null
+      i += 1
+      prev = "value"
+      continue
+    }
+
+    // Identifiers and keywords
+    if (isIdentStart(ch)) {
+      prevWasEquals = false
+      const word = readIdent()
+      const atTop = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0
+      if (expectDecl) {
+        if (expectDecl === "function" || expectDecl === "class") {
+          if (word !== "extends" && word !== "implements") declares.add(word)
+          expectDecl = ""
+        } else if (expectDecl === "var") {
+          declares.add(word)
+          expectDecl = ""
+          inTopVarInit = true
+        }
+        prev = "value"
+        continue
+      }
+      if (atTop) {
+        if (word === "function") {
+          expectDecl = "function"
+          prev = "expr"
+          continue
+        }
+        if (word === "class") {
+          expectDecl = "class"
+          prev = "expr"
+          continue
+        }
+        if (word === "const" || word === "let" || word === "var") {
+          expectDecl = "var"
+          inTopVarInit = false
+          prev = "expr"
+          continue
+        }
+        if (word === "import" || word === "export" || word === "return" || word === "if" || word === "for" || word === "while" || word === "switch" || word === "try" || word === "type" || word === "interface") {
+          inTopVarInit = false
+        }
+      }
+      prev = EXPR_KEYWORDS.has(word) ? "expr" : "value"
+      continue
+    }
+
+    // Numbers
+    if (ch >= 48 && ch <= 57) {
+      prevWasEquals = false
+      if (expectDecl) return null
+      i += 1
+      while (i < len && (isIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 46)) i += 1
+      prev = "value"
+      continue
+    }
+
+    // Generator `*` right after `function`
+    if (ch === 42 && expectDecl === "function") {
+      i += 1
+      continue
+    }
+
+    // Top-level comma inside `const a = 1, b = 2` -> let Babel handle multi-declarator cleanly
+    if (ch === 44 && inTopVarInit && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      return null
+    }
+
+    if (ch === 59) {
+      inTopVarInit = false
+      if (expectDecl) return null
+      i += 1
+      prev = "expr"
+      continue
+    }
+
+    // Invalid token right after `const`/`let`/`var`/`function`/`class` (e.g. `const = = =`)
+    if (expectDecl) return null
+
+    // Operators: `++`, `--` preserve value-ishness; `=>`, `=`, etc. expect an expression
+    if ((ch === 43 || ch === 45) && i + 1 < len && source.charCodeAt(i + 1) === ch) {
+      i += 2
+      prev = "value"
+      continue
+    }
+    // Reject `= =` (syntax error like `const = = = <Button />`) while allowing
+    // `const x: Array<Button> = []` where `=` follows `>`.
+    if (ch === 61 && prevWasEquals) return null
+    if (ch === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+      i += 2
+      prev = "expr"
+      prevWasEquals = false
+      continue
+    }
+    if (ch === 61 && i + 1 < len && source.charCodeAt(i + 1) === 61) {
+      i += source.charCodeAt(i + 2) === 61 ? 3 : 2
+      prev = "expr"
+      prevWasEquals = false
+      continue
+    }
+    prevWasEquals = ch === 61
+    i += 1
+    prev = "expr"
+  }
+
+  if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0 || stack.length !== 0 || expectDecl) {
+    return null
+  }
+  return { tags, declares }
+}
+
 /**
  * Every candidate file under the project root, bounded in both directions.
  *
@@ -255,7 +901,7 @@ function declaredNames(ast) {
  * where an element is written: two walks with different skip lists would see
  * two different projects.
  */
-export async function collectFiles(root, accepts, { maxFiles, maxDepth }, onFile = () => {}) {
+export async function collectFiles(root, accepts, { maxFiles, maxDepth, skipDirs = null, dirs = null }, onFile = () => {}) {
   const files = []
   // Project-relative beside each absolute path, built up a name at a time: the
   // counting loop and the editable gate both want it for every file, and
@@ -277,7 +923,11 @@ export async function collectFiles(root, accepts, { maxFiles, maxDepth }, onFile
     const { dir, relative, depth, listing } = queue.shift()
     const entries = await listing
     if (!entries) continue
-    entries.sort((a, b) => a.name.localeCompare(b.name))
+    if (dirs) {
+      const stamp = stampDir(dir)
+      if (stamp) dirs.push(stamp)
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
@@ -289,6 +939,7 @@ export async function collectFiles(root, accepts, { maxFiles, maxDepth }, onFile
         // anyway. Skipping the whole class keeps a `.venv` or a `.yarn` out of
         // the budget the real source files need.
         if (entry.name.startsWith(".") || SKIP_DIRECTORIES.has(entry.name)) continue
+        if (skipDirs?.has(full)) continue
         if (depth >= maxDepth) {
           truncated = true
           continue
@@ -323,7 +974,12 @@ export function createComponentUsage(config, options = {}) {
   const maxFiles = options.maxFiles ?? MAX_FILES
   const maxDepth = options.maxDepth ?? MAX_DEPTH
   const maxUsages = options.maxUsages ?? MAX_USAGES
+  const customParse = typeof options.parse === "function"
   const parse = options.parse ?? hostParse(root)
+  const useWatcher = options.watch === true
+  const watcher = useWatcher ? getProjectWatcher(root) : null
+  const watchToken = watcher ? watcher.subscribe() : null
+  const walkCache = { jsx: null, template: null }
 
   /**
    * A client-supplied defining file, made absolute and proven to be inside the
@@ -394,17 +1050,24 @@ export function createComponentUsage(config, options = {}) {
         const lines = linesAt(entry.source, nodes.map((node) => node.start))
         for (const node of nodes) push(node.tagName, lines.get(node.start) ?? 0)
         entry.declares = new Set()
+        entry.tags = tags
       } else {
-        const ast = parse(entry.source, {
-          sourceType: "module",
-          allowReturnOutsideFunction: true,
-          errorRecovery: true,
-          plugins: PLUGINS,
-        })
-        for (const node of scanJsx(ast)) push(node.tagName, node.line)
-        entry.declares = declaredNames(ast)
+        const fast = customParse ? null : scanJsxFast(entry.source)
+        if (fast) {
+          entry.tags = fast.tags
+          entry.declares = fast.declares
+        } else {
+          const ast = parse(entry.source, {
+            sourceType: "module",
+            allowReturnOutsideFunction: true,
+            errorRecovery: true,
+            plugins: PLUGINS,
+          })
+          for (const node of scanJsx(ast)) push(node.tagName, node.line)
+          entry.declares = declaredNames(ast)
+          entry.tags = tags
+        }
       }
-      entry.tags = tags
     } catch {
       // One file mid-edit must not cost the whole answer — and the file being
       // edited is the likeliest one to be half-written, because it is the one
@@ -415,34 +1078,36 @@ export function createComponentUsage(config, options = {}) {
   }
 
   /**
-   * The cache entry for one walked file, or null for a skip, analyzed for
-   * `name` when its text mentions it.
+   * Synchronous stat fast-path + async read only on miss or change.
    *
-   * Parsing here rather than in the counting loop is what lets the parser run
-   * while the next files are still being read: the files are loaded a few
-   * dozen at a time as the walk finds them, and each is parsed the moment its
-   * text arrives.
+   * `fs.statSync` on 1,500 files takes ~3 ms with zero libuv threadpool hops,
+   * whereas 1,500 async `fs.stat` promises through a limiter cost ~7.8 ms.
    */
-  const load = async (file, name, lane) => {
-    const stat = await fs.stat(file).catch(() => null)
-    if (!stat || stat.size > MAX_FILE_BYTES) return null
-    let entry = files.get(file)
-    if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+  const loadSyncOrAsync = (file, name, lane, gate) => {
+    let stat
+    try {
+      stat = statSync(file)
+    } catch {
+      return null
+    }
+    if (stat.size > MAX_FILE_BYTES) return null
+    const cached = files.get(file)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      if (cached.tags === undefined && cached.source.includes(name)) analyze(cached, lane)
+      return cached
+    }
+    return gate(async () => {
       let source
       try {
         source = await fs.readFile(file, "utf8")
       } catch {
         return null
       }
-      entry = { mtimeMs: stat.mtimeMs, size: stat.size, source, tags: undefined, declares: null }
+      const entry = { mtimeMs: stat.mtimeMs, size: stat.size, source, tags: undefined, declares: null }
       files.set(file, entry)
-    }
-    // The cheapest possible gate, and it decides how expensive the first lookup
-    // is: a file whose text does not contain the name anywhere cannot contain a
-    // tag for it, and is never handed to a parser until some other name is
-    // asked about.
-    if (entry.tags === undefined && entry.source.includes(name)) analyze(entry, lane)
-    return entry
+      if (entry.source.includes(name)) analyze(entry, lane)
+      return entry
+    })
   }
 
   return {
@@ -490,13 +1155,69 @@ export function createComponentUsage(config, options = {}) {
       const accepts = (file, relative) =>
         extensions.has(path.extname(file).toLowerCase()) && isEditable(file, relative, canonicalRoot)
 
-      // Each file is loaded the moment the walk keeps it, so reading and parsing
-      // run alongside the rest of the walk rather than after it.
+      // Reuse the walked file list whenever every visited directory's mtime+size+ino
+      // is unchanged (0.06 ms vs 6 ms re-walk). Under HTTP watcher mode, also skip
+      // re-statting unchanged files when FSEvents reported no edits.
       const gate = createLimiter()
-      const loading = []
-      const walked = await collectFiles(root, accepts, { maxFiles, maxDepth }, (file) =>
-        loading.push(gate(() => load(file, name, lane)))
-      )
+      let walked = walkCache[lane]
+      let entries
+      const canTrustWalk = walked && dirsFresh(walked.dirs)
+      if (canTrustWalk) {
+        if (watcher && watcher.alive && watchToken && !watchToken.treeDirty) {
+          const dirty = watchToken.dirtyFiles
+          const pending = []
+          entries = new Array(walked.files.length)
+          for (let index = 0; index < walked.files.length; index += 1) {
+            const file = walked.files[index]
+            const existing = files.get(file)
+            if (existing && !dirty.has(file)) {
+              if (existing.tags === undefined && existing.source.includes(name)) analyze(existing, lane)
+              entries[index] = existing
+            } else {
+              const res = loadSyncOrAsync(file, name, lane, gate)
+              if (res && typeof res.then === "function") {
+                const slot = index
+                pending.push(res.then((val) => { entries[slot] = val }))
+              } else {
+                entries[index] = res
+              }
+            }
+          }
+          dirty.clear()
+          if (pending.length) await Promise.all(pending)
+        } else {
+          const pending = []
+          entries = new Array(walked.files.length)
+          for (let index = 0; index < walked.files.length; index += 1) {
+            const res = loadSyncOrAsync(walked.files[index], name, lane, gate)
+            if (res && typeof res.then === "function") {
+              const slot = index
+              pending.push(res.then((val) => { entries[slot] = val }))
+            } else {
+              entries[index] = res
+            }
+          }
+          if (pending.length) await Promise.all(pending)
+          if (watchToken && watcher?.alive) {
+            watchToken.treeDirty = false
+            watchToken.dirtyFiles.clear()
+          }
+        }
+      } else {
+        const dirs = []
+        const loading = []
+        walked = await collectFiles(root, accepts, { maxFiles, maxDepth, dirs }, (file) =>
+          loading.push(loadSyncOrAsync(file, name, lane, gate))
+        )
+        walked.dirs = dirs
+        walked.posixRelatives = walked.relatives.map((rel) => rel.split(path.sep).join("/"))
+        walkCache[lane] = walked
+        entries = await Promise.all(loading)
+        if (watchToken && watcher?.alive) {
+          watchToken.treeDirty = false
+          watchToken.dirtyFiles.clear()
+        }
+      }
       // A member path is not a declarable name — nothing declares `Card.Header`
       // at the top level of a file — so the definition search is skipped rather
       // than run and always answered no.
@@ -507,17 +1228,19 @@ export function createComponentUsage(config, options = {}) {
       let count = 0
       let scanned = 0
 
-      const entries = await Promise.all(loading)
       for (let index = 0; index < walked.files.length; index += 1) {
         const entry = entries[index]
         if (!entry) continue
         scanned += 1
         if (entry.tags === undefined || entry.tags === null) continue
 
-        const relative = walked.relatives[index].split(path.sep).join("/")
-        for (const line of entry.tags.get(name) ?? []) {
-          count += 1
-          if (usages.length < maxUsages) usages.push({ file: relative, line })
+        const relative = walked.posixRelatives[index]
+        const lines = entry.tags.get(name)
+        if (lines) {
+          for (let j = 0; j < lines.length; j += 1) {
+            count += 1
+            if (usages.length < maxUsages) usages.push({ file: relative, line: lines[j] })
+          }
         }
         if (searchable && definitions.length < MAX_DEFINITIONS && entry.declares.has(name)) {
           definitions.push(relative)

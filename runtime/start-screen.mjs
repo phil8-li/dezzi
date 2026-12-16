@@ -76,7 +76,7 @@ import {
   setPrototypeCommands,
 } from "./prototypes.mjs"
 import { realRoot } from "./state-dir.mjs"
-import { readAccent, readDeskTheme } from "./appearance.mjs"
+import { readAppearance } from "./appearance.mjs"
 import { pageAccent, startScreenPage } from "./start-screen-page.mjs"
 
 const OWN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -118,6 +118,8 @@ const MAX_BODY_BYTES = 16 * 1024
 const MAX_BRIEF_BYTES = 1024 * 1024
 /** How long one app scan answers repeat asks. See `scanApps`. */
 const SCAN_REUSE_MS = 3000
+/** Past `SCAN_REUSE_MS`, serve the previous real scan while refreshing in the background. */
+const SCAN_SWR_MS = 15_000
 /*
  * How long an archive waits to say whether the app still runs. A warm scan is
  * ~50ms; one with a dev server compiling takes seconds, and the archive is
@@ -318,11 +320,15 @@ export async function createStartScreen({
     commands: (key, commands) => chores.ask("POST", "/api/prototypes/commands", { key, commands }),
   }
 
-  // Imported only when asked for: it brings the MCP server and the config
-  // defaults with it, which no other caller of this screen needs.
-  const mcpHub = mcp
-    ? (await import("./mcp-hub.mjs")).createMcpHub({ ...mcp, isLocalRequest, log, startScreenUrl: () => ownUrl(), chores })
-    : null
+  // Loaded AFTER `server.listen()` so `GET /` answers immediately instead of
+  // waiting ~23ms for `mcp-hub.mjs` + `agent-service.mjs` to parse.
+  let mcpHub = null
+  let mcpHubReady = null
+
+  async function ensureHub() {
+    if (mcpHubReady) await mcpHubReady
+    return mcpHub
+  }
 
   /**
    * The hub's routes answer only an editor this screen started, or the
@@ -332,15 +338,16 @@ export async function createStartScreen({
    * preflight, which this server never answers. `scope.root` is the folder an
    * editor's token acts on, null for the screen's own.
    */
-  function hubFor(req) {
-    const scope = mcpHub?.resolveToken(req.headers["x-dezzi-token"]) ?? null
+  async function hubFor(req) {
+    const hub = await ensureHub()
+    const scope = hub?.resolveToken(req.headers["x-dezzi-token"]) ?? null
     if (!scope) throw badRequest("Only an editor this start screen started can use its MCP endpoint.", 403)
-    return { hub: mcpHub, scope }
+    return { hub, scope }
   }
 
   /** One `/api/agent/*` route, checked against the token before the body is read. */
   async function agentRoute(req, name, read) {
-    const { hub, scope } = hubFor(req)
+    const { hub, scope } = await hubFor(req)
     return hub.agentRoute(name, await read(), scope)
   }
 
@@ -639,20 +646,28 @@ export async function createStartScreen({
       .filter((entry) => entry.page)
     return [...live, ...external]
   }
-  function scanApps() {
+  function scanApps({ fresh = false } = {}) {
     const editors = readRegistry()
     const extraPorts = knownAppPorts(editors)
     const remembered = rememberedApps(editors)
     const rememberedSig = remembered.map((entry) => `${entry.port}|${entry.projectRoot}|${entry.page}`).join("\n")
-    if (
+    const cacheMatches =
       lastScan &&
-      Date.now() - lastScan.at < SCAN_REUSE_MS &&
       extraPorts.every((port) => lastScan.ports.has(port)) &&
       lastScan.rememberedSig === rememberedSig
-    ) {
-      return Promise.resolve(lastScan.apps)
+    if (!fresh && cacheMatches) {
+      const age = Date.now() - lastScan.at
+      if (age < SCAN_REUSE_MS) return Promise.resolve(lastScan.apps)
+      // Stale-while-revalidate so repeat opens past `SCAN_REUSE_MS` answer in
+      // <5ms while refreshing the listener list in the background (`?fresh=1` bypasses).
+      if (age < SCAN_SWR_MS) {
+        if (!scanning || scanning.gen !== scanGen || scanning.rememberedSig !== rememberedSig) {
+          void scanApps({ fresh: true }).catch(() => {})
+        }
+        return Promise.resolve(lastScan.apps)
+      }
     }
-    if (scanning && scanning.gen === scanGen && scanning.rememberedSig === rememberedSig) return scanning.promise
+    if (!fresh && scanning && scanning.gen === scanGen && scanning.rememberedSig === rememberedSig) return scanning.promise
     const gen = scanGen
     const scanPorts = [...new Set([...DEFAULT_SCAN_PORTS, ...extraPorts])]
     const wrapperPorts = new Set()
@@ -1545,16 +1560,32 @@ export async function createStartScreen({
   // — which are the point — `POST /api/agents`, the update, and the MCP
   // routes at the end, which only an editor can call.
   const routes = {
-    "GET /": (_req, res) => send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(readAccent()), readDeskTheme())),
+    "GET /": (_req, res) => {
+      if (scan === scanLocalApps && !lastScan && !scanning && !closed) {
+        void scanApps().catch(() => {})
+      }
+      const { accent, deskTheme } = readAppearance()
+      send(res, 200, "text/html; charset=utf-8", pageFor(pageAccent(accent), deskTheme))
+    },
     /*
      * Each row also says whether that app already has an editor, so opening it
      * goes to that editor instead of starting another. Worked out per answer,
      * not cached with the scan: editors come and go faster than it expires.
      */
-    "GET /api/apps": async (_req, res) => {
-      const apps = await scanApps()
+    "GET /api/apps": async (_req, res, url) => {
+      const fresh = url?.searchParams?.get("fresh") === "1"
+      const apps = await scanApps({ fresh })
       const registry = readRegistry()
       const names = { ...deskNames() }
+      const described = new Map()
+      const projectInfo = (folder) => {
+        let info = described.get(folder)
+        if (!info) {
+          info = describeProject(folder)
+          described.set(folder, info)
+        }
+        return info
+      }
       rememberRegistry(registry)
       const resolvedApps = apps
         .map((raw) => projectFromEditor(raw, registry))
@@ -1579,7 +1610,7 @@ export async function createStartScreen({
       const busyPorts = new Set(rows.map((row) => row.port))
       const nonHtmlBusyPorts = new Set(
         rows
-          .filter((row) => !row.projectRoot || describeProject(row.projectRoot).hostFramework !== "html")
+          .filter((row) => !row.projectRoot || projectInfo(row.projectRoot).hostFramework !== "html")
           .map((row) => row.port)
       )
       const records = [...prototypes.values()]
@@ -1588,7 +1619,7 @@ export async function createStartScreen({
       const canShowRecentPort = (record) =>
         !busyPorts.has(record.appPort) ||
         (!nonHtmlBusyPorts.has(record.appPort) &&
-          describeProject(record.projectRoot).hostFramework === "html" &&
+          projectInfo(record.projectRoot).hostFramework === "html" &&
           Boolean(lastPage({ port: record.appPort, projectRoot: record.projectRoot })))
       const seenRecentRoots = new Set()
       const recentRecords = [...records, ...historical]
@@ -2152,34 +2183,37 @@ export async function createStartScreen({
      * id that the hub checks; nothing in it is run or used as a path. A
      * screen without the hub starts no agents.
      */
-    "GET /api/agents": async (_req, res) => sendJson(res, 200, mcpHub ? await mcpHub.agentConnections() : { agents: [] }),
+    "GET /api/agents": async (_req, res) => {
+      const hub = await ensureHub()
+      sendJson(res, 200, hub ? await hub.agentConnections() : { agents: [] })
+    },
     "POST /api/agents": async (req, res) => {
-      const body = await readJsonBody(req)
-      if (!mcpHub) throw badRequest("This start screen does not start agents, so nothing was changed.", 503)
-      sendJson(res, ...(await mcpHub.connectAgent(body)))
+      const [hub, body] = await Promise.all([ensureHub(), readJsonBody(req)])
+      if (!hub) throw badRequest("This start screen does not start agents, so nothing was changed.", 503)
+      sendJson(res, ...(await hub.connectAgent(body)))
     },
     // "Stay on between apps": where the endpoint is, a send to record on it,
     // and the switch itself. See runtime/mcp-hub.mjs.
-    "GET /api/mcp": (req, res) => {
-      const { hub, scope } = hubFor(req)
+    "GET /api/mcp": async (req, res) => {
+      const { hub, scope } = await hubFor(req)
       sendJson(res, 200, hub.status(scope))
     },
     "POST /api/mcp/push": async (req, res) => {
-      const { hub, scope } = hubFor(req)
+      const { hub, scope } = await hubFor(req)
       sendJson(res, 200, hub.push((await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}, scope))
     },
     // The loop back to the page: a chat's send registered for its agent to
     // resolve, and the states the editors' pages poll. See runtime/mcp-hub.mjs.
     "POST /api/mcp/register": async (req, res) => {
-      const { hub, scope } = hubFor(req)
+      const { hub, scope } = await hubFor(req)
       sendJson(res, 200, hub.register((await readJsonBody(req)) ?? {}, scope))
     },
-    "GET /api/mcp/changes": (req, res, url) => {
-      const { hub, scope } = hubFor(req)
+    "GET /api/mcp/changes": async (req, res, url) => {
+      const { hub, scope } = await hubFor(req)
       sendJson(res, 200, hub.changes(url.searchParams.get("ids"), url.searchParams.get("root"), scope))
     },
     "POST /api/mcp/stay": async (req, res) => {
-      const { hub, scope } = hubFor(req)
+      const { hub, scope } = await hubFor(req)
       // The changes an editor hands over carry briefs, so the cap is a brief's.
       const body = (await readJsonBody(req, MAX_BRIEF_BYTES)) ?? {}
       sendJson(res, 200, await hub.stay(body.on === true, Array.isArray(body.pending) ? body.pending : [], scope))
@@ -2282,7 +2316,22 @@ export async function createStartScreen({
     await listenOn(0)
   }
 
-  await mcpHub?.boot()
+  // Server is bound and already serving `GET /`; now boot the MCP hub and
+  // overlap the initial OS app scan with hub import + browser HTML parse.
+  if (mcp && scan === scanLocalApps) {
+    setImmediate(() => {
+      if (!closed && !lastScan && !scanning) void scanApps().catch(() => {})
+    }).unref?.()
+  }
+  if (mcp) {
+    mcpHubReady = import("./mcp-hub.mjs").then(async ({ createMcpHub }) => {
+      const hub = createMcpHub({ ...mcp, isLocalRequest, log, startScreenUrl: () => ownUrl(), chores })
+      mcpHub = hub
+      await hub.boot()
+      return hub
+    })
+    await mcpHubReady
+  }
 
   return {
     url: `http://${host}:${server.address().port}`,

@@ -14,10 +14,12 @@
  * too.
  */
 
-import { mountAvatar } from "../core/avatar"
+import type { AvatarHandle } from "../core/avatar"
+import { ensureSheet } from "../core/css-slots"
 import { LAUNCHER_INSET } from "../core/css/launcher"
 import { TOOLBAR_HEIGHT } from "../core/css/toolbar"
 import { el } from "../core/dom"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { readJsonPref, writeJsonPref } from "../core/prefs"
 import { DRAG_SLACK, installDrag, type Point } from "./drag"
 
@@ -44,6 +46,8 @@ const SIZE = TOOLBAR_HEIGHT
 
 interface Launcher {
   element: HTMLButtonElement
+  /** Mounts the 28px sleeping avatar on demand (idempotent). */
+  ensureAvatar(): void
   destroy(): void
 }
 
@@ -67,7 +71,10 @@ function matchesFocusVisible(node: Element): boolean {
   }
 }
 
-export function createLauncher(onActivate: () => void): Launcher {
+export function createLauncher(
+  onActivate: () => void,
+  options?: { lazyAvatar?: boolean }
+): Launcher {
   const element = el(
     "button",
     {
@@ -87,12 +94,43 @@ export function createLauncher(onActivate: () => void): Launcher {
    * blinks shut with a squash while pressed. 28 in the toolbar-high disc
    * leaves room for its coat, which draws outside its box. Decoration: the
    * button keeps its name, and the drawing is `aria-hidden`.
+   *
+   * When `lazyAvatar` is set (initial shell boot while chrome is visible), the
+   * `<button>` still mounts for its 60ms entrance transition while the 28px
+   * SVG waits until chrome first hides (`ensureAvatar()`).
    */
-  const avatar = mountAvatar(element, { form: "point", size: 28, emotion: "sleep", className: "de-launcher-avatar" })
+  let avatar: AvatarHandle | null = null
+  let avatarLoading = false
+  let destroyed = false
   let hovered = false
   let focused = false
   let pressed = false
-  const pose = (): void => avatar.set(pressed ? "press" : hovered || focused ? "idle" : "sleep")
+  const pose = (): void => avatar?.set(pressed ? "press" : hovered || focused ? "idle" : "sleep")
+  const mountFrom = (mod: NonNullable<ReturnType<typeof getChunkSync<"avatar">>>): void => {
+    if (destroyed || avatar) return
+    ensureSheet("avatar", mod.avatarCss())
+    avatar = mod.mountAvatar(element, { form: "point", size: 28, emotion: "sleep", className: "de-launcher-avatar" })
+    pose()
+  }
+  const ensureAvatar = (): void => {
+    if (avatar || avatarLoading || destroyed) return
+    const sync = getChunkSync("avatar")
+    if (sync) {
+      mountFrom(sync)
+      return
+    }
+    avatarLoading = true
+    void loadChunk("avatar").then(
+      (mod) => {
+        avatarLoading = false
+        mountFrom(mod)
+      },
+      () => {
+        avatarLoading = false
+      }
+    )
+  }
+  if (!options?.lazyAvatar) ensureAvatar()
   element.addEventListener("pointerenter", (event) => {
     if (event.pointerType === "touch") return
     hovered = true
@@ -196,9 +234,12 @@ export function createLauncher(onActivate: () => void): Launcher {
 
   return {
     element,
+    ensureAvatar,
     destroy() {
+      destroyed = true
       drag.destroy()
-      avatar.destroy()
+      avatar?.destroy()
+      avatar = null
       element.remove()
     },
   }

@@ -15,33 +15,32 @@
  * and handed to `route` as one `deps` object; a new one is a new key there.
  */
 
-import { resolveConfig } from "../config.mjs"
+import path from "node:path"
+
+import { isEditableSourcePath, resolveConfig } from "../config.mjs"
+import { mergeEntries as mergeStorageEntries, readEntries as readStorageEntries } from "../runtime/app-storage.mjs"
 import { httpError as badRequest } from "../runtime/http-error.mjs"
 import { isLocalRequest } from "../runtime/loopback.mjs"
-import { mergeEntries as mergeStorageEntries, readEntries as readStorageEntries } from "../runtime/app-storage.mjs"
-import { createAgent } from "./agent.mjs"
-import { createAngularSource } from "./angular-source.mjs"
-import { verifyTicket } from "./app-ticket.mjs"
-import { createAppSwitcher } from "./apps.mjs"
-import { createComponentUsage } from "./component-usage.mjs"
-import { createControlDefaults, refusingControlDefaults } from "./control-defaults.mjs"
-import { createDesignLint } from "./design-lint.mjs"
 import { createHostState } from "./host-state.mjs"
 import { contentTypeRefusal, readBody, sendJson } from "./http-json.mjs"
-import { createIconSet } from "./icon-set.mjs"
-import { createAuthStore } from "./library-auth.mjs"
-import { completeSignIn, createBrowserSignIn } from "./library-signin.mjs"
-import { createLibraryStore } from "./libraries.mjs"
-import { fetchLibraryUrl } from "./library-url.mjs"
-import { agentControl } from "./agent-control.mjs"
-import { CHANGE_IDS_REFUSAL, parseChangeIds } from "./handoff.mjs"
-import { mcpControl } from "./mcp-control.mjs"
-import { createOptionsStore, normalizeOptionSet } from "./options-store.mjs"
-import { createPageCatalog } from "./pages.mjs"
-import { createSourceLocator } from "./source-locate.mjs"
-import { createVariantCatalog } from "./variants.mjs"
 
 export { isLocalRequest }
+
+/** Memoizes an async factory so a heavy route domain loads only when first hit. */
+function lazy(load) {
+  let pending = null
+  return () => {
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(load)
+        .catch((error) => {
+          pending = null
+          throw error
+        })
+    }
+    return pending
+  }
+}
 
 const MAX_BODY_BYTES = 1024 * 1024
 /** The longest one POST /host/commands holds its caller: under a client's 60 s abort. */
@@ -117,165 +116,106 @@ function libraryRouteId(segment) {
  * `{ refresh: true }` — this layer checks only that it was handed an object,
  * because every rule about what is IN that object lives one module down.
  */
-function libraryRoutes({ libraries, auth, signin }, rest, req, res, url) {
+async function libraryRoutes({ getLibraries, getAuth, getSignin, getLibraryUrl }, rest, req, res, url) {
   const readBody = () => readJsonBody(req)
   if (rest !== "/libraries" && !rest.startsWith("/libraries/")) return null
 
   if (rest === "/libraries" && req.method === "GET") {
-    return libraries.list().then((payload) => sendJson(res, 200, payload))
+    const libraries = await getLibraries()
+    return sendJson(res, 200, await libraries.list())
   }
 
   if (rest === "/libraries" && req.method === "POST") {
-    return readBody().then(async (body) => {
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw badRequest("Adding a library needs a path inside the project, or a url")
-      }
-      sendJson(res, 200, await libraries.add(body))
-    })
+    const [libraries, body] = await Promise.all([getLibraries(), readBody()])
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw badRequest("Adding a library needs a path inside the project, or a url")
+    }
+    return sendJson(res, 200, await libraries.add(body))
   }
 
   // Before the `<id>` patterns, on purpose. See the header comment.
   if (rest === "/libraries/available" && req.method === "GET") {
-    return libraries.discover().then((payload) => sendJson(res, 200, payload))
+    const libraries = await getLibraries()
+    return sendJson(res, 200, await libraries.discover())
   }
 
-  /*
-   * Signing in by opening the SITE'S OWN sign-in, which is the path a designer
-   * should ever see.
-   *
-   * `POST /libraries/auth` below takes a credential the designer went and found
-   * — a bearer token, a cookie out of dev tools. That route still exists, for
-   * the sites this one cannot open, but it is not the offer any more: nobody
-   * building a component list should have to learn what an audience is or how
-   * their company mints an identity token. Here the editor opens the wall in a
-   * browser window, the provider runs the sign-in it always runs, and the
-   * session that produces is captured on the designer's behalf.
-   *
-   * It ends in exactly the same place as the paste — verified against the live
-   * URL, then stored — because the invariant that makes the panel trustworthy
-   * is that a stored credential has been seen to work, and how it was obtained
-   * does not change that.
-   */
   if (rest === "/libraries/auth/signin" && req.method === "POST") {
-    return readBody().then(async (body) => {
-      const target = String(body?.url ?? "").trim()
-      if (!target) throw badRequest("Signing in needs the url that was refused")
+    const [{ signin, completeSignIn }, auth, fetchLibraryUrl, body] = await Promise.all([
+      getSignin(),
+      getAuth(),
+      getLibraryUrl(),
+      readBody(),
+    ])
+    const target = String(body?.url ?? "").trim()
+    if (!target) throw badRequest("Signing in needs the url that was refused")
 
-      // The caller closes the request when it cancels or unloads (Cancel, the
-      // panel's deadline, a closed tab; closing the Libraries panel keeps it
-      // open), and the window it opened should not wait for nobody.
-      const controller = new AbortController()
-      res.on("close", () => {
-        if (!res.writableEnded) controller.abort()
-      })
-      /*
-       * `completeSignIn` runs the window, verifies the captured session against
-       * the live URL inside the run's own `verifying` phase, and stores it only
-       * if the wall opened: a verify still in flight when the person pressed
-       * Cancel is dropped, not stored behind their back. `cancelled` means the
-       * request is already gone, so there is nobody to answer.
-       */
-      const outcome = await completeSignIn(
-        { signin, probe: fetchLibraryUrl, save: (entry) => auth.saveCredential(entry) },
-        target,
-        { signal: controller.signal }
-      )
-      if (outcome.code === "cancelled") return
-      return sendJson(
-        res,
-        200,
-        outcome.ok
-          ? outcome
-          : { ok: false, code: outcome.code, reason: outcome.reason, budgetMs: outcome.budgetMs }
-      )
+    const controller = new AbortController()
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort()
     })
+    const outcome = await completeSignIn(
+      { signin, probe: fetchLibraryUrl, save: (entry) => auth.saveCredential(entry) },
+      target,
+      { signal: controller.signal }
+    )
+    if (outcome.code === "cancelled") return
+    return sendJson(
+      res,
+      200,
+      outcome.ok
+        ? outcome
+        : { ok: false, code: outcome.code, reason: outcome.reason, budgetMs: outcome.budgetMs }
+    )
   }
 
   /** Whether this machine can open a sign-in window at all, for the panel's offer. */
   if (rest === "/libraries/auth/signin" && req.method === "GET") {
-    return signin.status().then((status) => sendJson(res, 200, status))
+    const { signin } = await getSignin()
+    return sendJson(res, 200, await signin.status())
   }
 
-  /*
-   * The credential a designer went and found, for the sites the window above
-   * cannot open, and the reason it is three verbs on one path.
-   *
-   * A credential belongs to an ORIGIN, not to a library: two deep links into
-   * one Storybook are two libraries and one sign-in, and signing in for the
-   * second after adding the first must not mean holding the same token twice.
-   * So the resource here is the origin, and libraries merely benefit.
-   *
-   * Also before the `<id>` patterns — `auth` is a legal library id shape, and
-   * `/libraries/auth` would otherwise be read as a library called "auth".
-   */
   if (rest === "/libraries/auth") {
     if (req.method === "GET") {
-      return auth.listOrigins().then((origins) => sendJson(res, 200, { origins }))
+      const auth = await getAuth()
+      return sendJson(res, 200, { origins: await auth.listOrigins() })
     }
 
     if (req.method === "POST") {
-      return readBody().then(async (body) => {
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw badRequest("Signing in needs a url, a scheme and a value")
-        }
-        /*
-         * VERIFIED BEFORE IT IS STORED, and this is the line that makes the
-         * whole flow trustworthy.
-         *
-         * A credential that does not work, stored anyway, produces a panel
-         * that says the designer is signed in to an origin whose libraries
-         * still refuse to load — and they will then look for the fault
-         * anywhere except the token they just pasted. So the wall has to
-         * actually open, here, before anything touches the disk.
-         */
-        const probe = await fetchLibraryUrl(String(body.url ?? ""), {
-          credential: { scheme: body.scheme, value: body.value },
-        })
-        if (probe.sso) {
-          throw badRequest(
-            "The site refused that credential and still asked for sign-in. Check that it has not " +
-              "expired, and that it belongs to this site."
-          )
-        }
-        if (!probe.ok) {
-          throw badRequest(
-            `That credential did not get through: ${probe.error || `the site answered HTTP ${probe.status}`}`
-          )
-        }
-        sendJson(res, 200, await auth.saveCredential(body))
+      const [auth, fetchLibraryUrl, body] = await Promise.all([getAuth(), getLibraryUrl(), readBody()])
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw badRequest("Signing in needs a url, a scheme and a value")
+      }
+      const probe = await fetchLibraryUrl(String(body.url ?? ""), {
+        credential: { scheme: body.scheme, value: body.value },
       })
+      if (probe.sso) {
+        throw badRequest(
+          "The site refused that credential and still asked for sign-in. Check that it has not " +
+            "expired, and that it belongs to this site."
+        )
+      }
+      if (!probe.ok) {
+        throw badRequest(
+          `That credential did not get through: ${probe.error || `the site answered HTTP ${probe.status}`}`
+        )
+      }
+      return sendJson(res, 200, await auth.saveCredential(body))
     }
 
     if (req.method === "DELETE") {
-      // The origin rides in the body rather than the path, the way
-      // `/lint/ignore` carries its ids: an origin contains slashes and a colon,
-      // and a path segment holding an encoded URL is a thing two layers then
-      // have to agree about how to unescape.
-      return readBody().then(async (body) => {
-        const origin = String(body?.origin ?? "").trim()
-        if (!origin) throw badRequest("Forgetting a sign-in needs the origin it belongs to")
-        const forgotten = await auth.forgetCredential(origin)
-        /*
-         * And the session in the browser profile, which is the half that makes
-         * the promise true.
-         *
-         * Not awaited into the answer's success: the credential is already
-         * gone, which is what the panel reports and what stops the libraries
-         * loading. If the browser cannot be opened to finish the job, the right
-         * outcome is a forget that happened rather than an error about a
-         * cleanup step the designer never asked about by name.
-         */
-        void signin.forgetOrigin(origin).catch(() => {})
-        sendJson(res, 200, forgotten)
-      })
+      const [auth, { signin }, body] = await Promise.all([getAuth(), getSignin(), readBody()])
+      const origin = String(body?.origin ?? "").trim()
+      if (!origin) throw badRequest("Forgetting a sign-in needs the origin it belongs to")
+      const forgotten = await auth.forgetCredential(origin)
+      void signin.forgetOrigin(origin).catch(() => {})
+      return sendJson(res, 200, forgotten)
     }
   }
 
   const drawings = /^\/libraries\/([^/]+)\/icons$/.exec(rest)
   if (drawings && req.method === "GET") {
-    return libraries
-      .icons(libraryRouteId(drawings[1]))
-      .then((payload) => sendJson(res, 200, payload))
+    const libraries = await getLibraries()
+    return sendJson(res, 200, await libraries.icons(libraryRouteId(drawings[1])))
   }
 
   const keyed = /^\/libraries\/([^/]+)$/.exec(rest)
@@ -283,15 +223,15 @@ function libraryRoutes({ libraries, auth, signin }, rest, req, res, url) {
     const id = libraryRouteId(keyed[1])
 
     if (req.method === "PATCH") {
-      return readBody().then(async (body) => {
-        if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
-          throw badRequest("A library update needs an object")
-        }
-        sendJson(res, 200, await libraries.update(id, body ?? {}))
-      })
+      const [libraries, body] = await Promise.all([getLibraries(), readBody()])
+      if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
+        throw badRequest("A library update needs an object")
+      }
+      return sendJson(res, 200, await libraries.update(id, body ?? {}))
     }
     if (req.method === "DELETE") {
-      return libraries.remove(id).then((payload) => sendJson(res, 200, payload))
+      const libraries = await getLibraries()
+      return sendJson(res, 200, await libraries.remove(id))
     }
   }
 
@@ -313,36 +253,40 @@ function libraryRoutes({ libraries, auth, signin }, rest, req, res, url) {
  * store knows what shape of id it minted, and a second opinion about it here
  * would be one more thing to keep in step.
  */
-function lintRoutes({ lint }, rest, req, res, url) {
+async function lintRoutes({ getLint }, rest, req, res, url) {
   const readBody = () => readJsonBody(req)
   if (rest !== "/lint" && !rest.startsWith("/lint/")) return null
 
   if (rest === "/lint/tools" && req.method === "GET") {
-    return lint.tools().then((payload) => sendJson(res, 200, payload))
+    const lint = await getLint()
+    return sendJson(res, 200, await lint.tools())
   }
 
   if (rest === "/lint/run" && req.method === "POST") {
-    return readBody().then(async (body) => {
-      if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
-        throw badRequest("An audit run needs an object")
-      }
-      sendJson(res, 200, await lint.run(body ?? {}))
-    })
+    const [lint, body] = await Promise.all([getLint(), readBody()])
+    if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
+      throw badRequest("An audit run needs an object")
+    }
+    return sendJson(res, 200, await lint.run(body ?? {}))
   }
 
   if (rest === "/lint/fix" && req.method === "POST") {
-    return readBody().then(async (body) => sendJson(res, 200, await lint.fix(body ?? {})))
+    const [lint, body] = await Promise.all([getLint(), readBody()])
+    return sendJson(res, 200, await lint.fix(body ?? {}))
   }
 
   if (rest === "/lint/ignore") {
     if (req.method === "GET") {
-      return lint.ignored().then((payload) => sendJson(res, 200, payload))
+      const lint = await getLint()
+      return sendJson(res, 200, await lint.ignored())
     }
     if (req.method === "POST") {
-      return readBody().then(async (body) => sendJson(res, 200, await lint.ignore(body ?? {})))
+      const [lint, body] = await Promise.all([getLint(), readBody()])
+      return sendJson(res, 200, await lint.ignore(body ?? {}))
     }
     if (req.method === "DELETE") {
-      return readBody().then(async (body) => sendJson(res, 200, await lint.unignore(body ?? {})))
+      const [lint, body] = await Promise.all([getLint(), readBody()])
+      return sendJson(res, 200, await lint.unignore(body ?? {}))
     }
   }
 
@@ -367,7 +311,7 @@ function controlTarget(searchParams) {
  * a component CLASS NAME off Angular's `ng` global, and turning that into a
  * file means reading the project, which only this side can do.
  */
-function angularRoutes({ angular, framework }, rest, req, res, url) {
+async function angularRoutes({ getAngular, framework }, rest, req, res, url) {
   if (!rest.startsWith("/angular/")) return null
   if (framework !== "angular") {
     throw badRequest("This project is not an Angular host", 409)
@@ -385,7 +329,8 @@ function angularRoutes({ angular, framework }, rest, req, res, url) {
         throw badRequest("Angular target descriptor is not valid JSON")
       }
     }
-    return sendJson(res, 200, { source: angular.resolve(componentName, descriptor) })
+    const angular = await getAngular()
+    return sendJson(res, 200, { source: await angular.resolveAsync(componentName, descriptor) })
   }
 
   throw badRequest(`No dezzi route for ${req.method} ${url.pathname}`, 404)
@@ -406,9 +351,10 @@ function runIdOf(value) {
  * only on runs of this editor's project folder. Returns null when no route
  * matched.
  */
-async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
-  const control = agentControl(projectRoot)
+async function agentRunRoutes(deps, rest, req, res, searchParams, projectRoot) {
+  const controlFor = async () => (await deps.getAgentControl()).agentControl(projectRoot)
   if (rest === "/agent/agents" && req.method === "GET") {
+    const control = await controlFor()
     const rawOptions = searchParams.get("options")
     const probeAgentId = typeof rawOptions === "string" && /^[a-z0-9_-]{1,40}$/i.test(rawOptions) ? rawOptions : null
     const [{ agents, projects, options }, connections] = await Promise.all([control.agentsAndProjects({ probeAgentId }), control.connections()])
@@ -416,7 +362,7 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/agents" && req.method === "POST") {
-    const body = await readJsonBody(req)
+    const [control, body] = await Promise.all([controlFor(), readJsonBody(req)])
     const valid =
       body &&
       typeof body === "object" &&
@@ -430,6 +376,7 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/run" && req.method === "GET") {
+    const control = await controlFor()
     const id = searchParams.get("id")
     const view = typeof id === "string" && RUN_ID.test(id) ? await control.runLog(id) : null
     if (!view) {
@@ -440,7 +387,8 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/run/stop" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
+    const [control, rawBody] = await Promise.all([controlFor(), readJsonBody(req)])
+    const body = rawBody ?? {}
     if (typeof body.id !== "string" || !RUN_ID.test(body.id)) {
       sendJson(res, 200, { ok: false, message: "That run is not known here." })
       return true
@@ -449,7 +397,8 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/run/permission" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
+    const [control, rawBody] = await Promise.all([controlFor(), readJsonBody(req)])
+    const body = rawBody ?? {}
     const optionId = body.optionId === null ? null : typeof body.optionId === "string" && body.optionId.length <= 200 ? body.optionId : undefined
     if (typeof body.id !== "string" || !RUN_ID.test(body.id) || typeof body.requestId !== "string" || !REQUEST_ID.test(body.requestId) || optionId === undefined) {
       sendJson(res, 200, { ok: false, message: "That question was already answered." })
@@ -459,7 +408,8 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/run/reply" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
+    const [control, rawBody] = await Promise.all([controlFor(), readJsonBody(req)])
+    const body = rawBody ?? {}
     if (typeof body.id !== "string" || !RUN_ID.test(body.id) || typeof body.text !== "string") {
       sendJson(res, 200, { ok: false, message: "That run is not known here." })
       return true
@@ -475,7 +425,8 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
     return true
   }
   if (rest === "/agent/run/undo" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
+    const [control, rawBody] = await Promise.all([controlFor(), readJsonBody(req)])
+    const body = rawBody ?? {}
     const { status = 200, ...answer } = await control.undo(runIdOf(body.id), body.partial === true)
     sendJson(res, status, answer)
     return true
@@ -484,20 +435,21 @@ async function agentRunRoutes(rest, req, res, searchParams, projectRoot) {
 }
 
 async function route(deps, req, res, url) {
-  const { store, defaults, agent, icons, variants, pages, usage, apps, prefix, mcpPort, host } = deps
+  const { prefix, mcpPort, host } = deps
   const { pathname, searchParams } = url
   const rest = pathname.slice(prefix.length)
 
-  const handled = angularRoutes(deps, rest, req, res, url)
+  const handled = await angularRoutes(deps, rest, req, res, url)
   if (handled !== null) return handled
 
-  const library = libraryRoutes(deps, rest, req, res, url)
+  const library = await libraryRoutes(deps, rest, req, res, url)
   if (library !== null) return library
 
-  const audit = lintRoutes(deps, rest, req, res, url)
+  const audit = await lintRoutes(deps, rest, req, res, url)
   if (audit !== null) return audit
 
   if (rest === "/options" && req.method === "GET") {
+    const { store } = await deps.getOptions()
     sendJson(res, 200, await store.readOptionSets())
     return
   }
@@ -505,11 +457,12 @@ async function route(deps, req, res, url) {
   if (rest === "/control-default") {
     const { group, key } = controlTarget(searchParams)
     if (req.method === "GET") {
+      const defaults = await deps.getDefaults()
       sendJson(res, 200, await defaults.read(group, key))
       return
     }
     if (req.method === "PUT") {
-      const body = await readJsonBody(req)
+      const [defaults, body] = await Promise.all([deps.getDefaults(), readJsonBody(req)])
       if (!body || typeof body !== "object" || !("value" in body)) {
         throw badRequest("Control default PUT needs a value")
       }
@@ -517,6 +470,7 @@ async function route(deps, req, res, url) {
       return
     }
     if (req.method === "DELETE") {
+      const defaults = await deps.getDefaults()
       sendJson(res, 200, await defaults.remove(group, key))
       return
     }
@@ -528,119 +482,67 @@ async function route(deps, req, res, url) {
     if (!key) throw badRequest("Invalid option key")
 
     if (req.method === "PUT") {
-      const set = normalizeOptionSet(await readJsonBody(req), key)
+      const [{ store, normalizeOptionSet }, body] = await Promise.all([deps.getOptions(), readJsonBody(req)])
+      const set = normalizeOptionSet(body, key)
       if (!set) throw badRequest("Invalid option set")
       sendJson(res, 200, await store.writeOptionSet(set))
       return
     }
     if (req.method === "DELETE") {
+      const { store } = await deps.getOptions()
       sendJson(res, 200, { ok: await store.deleteOptionSet(key) })
       return
     }
   }
 
   if (rest === "/icons" && req.method === "GET") {
+    const icons = await deps.getIcons()
     sendJson(res, 200, icons.read())
     return
   }
 
-  // The variant axes a component declares. Read-only, and behind the same
-  // loopback guard as everything else: it reads a project file, which is
-  // exactly the capability the guard exists to keep on this machine.
   if (rest === "/variants" && req.method === "GET") {
+    const variants = await deps.getVariants()
     sendJson(res, 200, variants.read(searchParams.get("file") ?? ""))
     return
   }
 
-  // The host app's routes, which canvas mode lays out as one frame each. The
-  // tree is walked on every request and only unchanged files are answered from
-  // cache, because the designer adding a page while the board is open is the
-  // case it must show.
   if (rest === "/pages" && req.method === "GET") {
+    const pages = await deps.getPages()
     sendJson(res, 200, await pages.read())
     return
   }
 
-  // How many places render this component, which the inspector asks before it
-  // lets a designer edit a shared one. Read-only, and loopback-only like every
-  // other route: it walks the whole project, which is precisely the capability
-  // the guard exists to keep on this machine.
-  /*
-   * Where a React element is written: the page sends what it read off the
-   * element (owner chain, tag, classes, text) when a note or an edit is made,
-   * and the answer is stored on the record for the brief. Read-only and
-   * loopback-only; the locator reads only files `isEditableSourcePath`
-   * accepts, and answers within its own time budget.
-   */
   if (rest === "/source/locate" && req.method === "POST") {
     if (deps.framework !== "react") throw badRequest("This project is not a React host", 409)
-    sendJson(res, 200, await deps.locator.locate((await readJsonBody(req)) ?? {}))
+    const [locator, body] = await Promise.all([deps.getLocator(), readJsonBody(req)])
+    sendJson(res, 200, await locator.locate(body ?? {}))
     return
   }
 
   if (rest === "/component/usage" && req.method === "GET") {
+    const usage = await deps.getUsage()
     const found = await usage.read(searchParams.get("name") ?? "", searchParams.get("definedIn") ?? "")
     sendJson(res, 200, found)
     return
   }
 
-  /*
-   * Where to point a coding agent, and whether one has turned up.
-   *
-   * The whole of MCP setup, as far as a designer is concerned, is one URL that
-   * has to get into their agent's config file — and then the question nobody
-   * could previously answer from inside the editor: did that work? The launcher
-   * prints the URL once at startup, in a terminal most designers never see, and
-   * the browser is deliberately unable to probe the MCP port itself (`mcp.mjs`
-   * refuses a non-JSON content type precisely so a page cannot reach it). So
-   * this route relays what the server already knows.
-   *
-   * The payload is `mcp-control.mjs`'s `status()`, which reports facts that
-   * fail independently, because a designer needs to know which one is missing:
-   * `listening` (the endpoint's port is up; false means nothing can connect
-   * and the address is not worth copying), `agents` (how many MCP clients have
-   * been heard from recently or are parked in a call — not the bound port,
-   * which the panel once read as "connected" and so told every user they were
-   * set up before they were), `waiting` (parked in `wait_for_change` right
-   * now), `pending`, and `stay` / `canStay` / `shared` / `reason` for the "Stay
-   * on between apps" switch. An agent attached but mid-turn counts in `agents`
-   * and not in `waiting`, which is a working setup and must not read as a
-   * broken one.
-   *
-   * `url` is null when the port never bound — taken, or disabled by config —
-   * and the panel says that instead of printing an address nothing answers.
-   * The configured port alone is not evidence: a second editor started on the
-   * default port logs that it is taken, and printing it anyway pointed the
-   * designer's agent at the FIRST editor's project. `mcpPort` is only the
-   * fallback for a process whose launcher never configured the control.
-   */
   if (rest === "/mcp/status" && req.method === "GET") {
+    const { mcpControl } = await deps.getMcpControl()
     sendJson(res, 200, await mcpControl().status(mcpPort))
     return
   }
 
   // "Stay on between apps": move the endpoint to the start screen, or back.
   if (rest === "/mcp/stay" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
-    await mcpControl().setStay(body.on === true)
+    const [{ mcpControl }, body] = await Promise.all([deps.getMcpControl(), readJsonBody(req)])
+    await mcpControl().setStay((body ?? {}).on === true)
     sendJson(res, 200, await mcpControl().status(mcpPort))
     return
   }
 
-  // The other apps running on this machine, and the request to move to one of
-  // them. Both are the start screen's answers, relayed by this process rather
-  // than fetched by the page: the screen is a different origin, it sends no
-  // CORS headers, and the headers that would let this page reach a server that
-  // spawns processes would let every other page reach it too. Relayed, the
-  // browser never leaves its own origin and the loopback guard above keeps
-  // covering the whole conversation.
-  //
-  // The list answers 200 even when there is no chooser behind this session or
-  // the chooser has stopped. "There is nothing to choose" is an answer the menu
-  // can put on screen; a 500 is a page that says something went wrong without
-  // saying what. The switch does throw, because a switch that did not happen
-  // has to be a failure the caller can see.
   if (rest === "/apps" && req.method === "GET") {
+    const apps = await deps.getApps()
     sendJson(res, 200, await apps.list())
     return
   }
@@ -648,18 +550,21 @@ async function route(deps, req, res, url) {
   // Where this app's page is, so a switch back to it lands there from any
   // surface. See runtime/last-pages.mjs.
   if (rest === "/apps/page" && req.method === "POST") {
-    sendJson(res, 200, apps.rememberPage((await readJsonBody(req)) ?? {}))
+    const [apps, body] = await Promise.all([deps.getApps(), readJsonBody(req)])
+    sendJson(res, 200, apps.rememberPage(body ?? {}))
     return
   }
 
   if (rest === "/apps/switch" && req.method === "POST") {
-    sendJson(res, 200, await apps.switchTo((await readJsonBody(req)) ?? {}))
+    const [apps, body] = await Promise.all([deps.getApps(), readJsonBody(req)])
+    sendJson(res, 200, await apps.switchTo(body ?? {}))
     return
   }
 
   // The editor a switch started runs beside this one, so the page polls here
   // until it is ready and then goes to it.
   if (rest === "/apps/started" && req.method === "GET") {
+    const apps = await deps.getApps()
     sendJson(res, 200, await apps.started(url.searchParams.get("id")))
     return
   }
@@ -680,40 +585,28 @@ async function route(deps, req, res, url) {
   }
 
   if (rest === "/agent" && req.method === "POST") {
-    sendJson(res, 200, await agent.runAgent((await readJsonBody(req)) ?? {}))
+    const [agent, body] = await Promise.all([deps.getAgent(), readJsonBody(req)])
+    sendJson(res, 200, await agent.runAgent(body ?? {}))
     return
   }
 
-  const run = await agentRunRoutes(rest, req, res, searchParams, deps.projectRoot)
+  const run = await agentRunRoutes(deps, rest, req, res, searchParams, deps.projectRoot)
   if (run !== null) return run
 
-  /*
-   * The state of the changes this page sent: sent, working, done, rejected,
-   * or unknown for an id the endpoint does not hold (a restart). Answered by
-   * whichever process holds the queue (`mcpControl().changes`), and 200 even
-   * when none does: "the queue is away" is every id unknown, never a 5xx the
-   * page would read as a broken server.
-   */
   if (rest === "/changes" && req.method === "GET") {
+    const [{ CHANGE_IDS_REFUSAL, parseChangeIds }, { mcpControl }] = await Promise.all([
+      deps.getHandoff(),
+      deps.getMcpControl(),
+    ])
     const ids = parseChangeIds(searchParams.get("ids"))
     if (!ids) throw badRequest(CHANGE_IDS_REFUSAL)
     sendJson(res, 200, { changes: await mcpControl().changes(ids) })
     return
   }
 
-  /*
-   * The agent's panel around this page (server/mcp-app.mjs).
-   *
-   * A coding agent that shows MCP apps renders the editor in a frame of its
-   * own, and the page inside then hands that frame the designer's brief and
-   * what they have selected. Any page on the web can frame an editor too, so
-   * the page asks here first: the frame shows a ticket, and only one this
-   * machine's Dezzi minted opens the bridge (server/app-ticket.mjs).
-   * The page never judges the ticket itself; it cannot hold the secret.
-   */
   if (rest === "/host/attach" && req.method === "POST") {
-    const body = (await readJsonBody(req)) ?? {}
-    if (!verifyTicket(body.ticket)) {
+    const [{ verifyTicket }, body] = await Promise.all([deps.getAppTicket(), readJsonBody(req)])
+    if (!verifyTicket((body ?? {}).ticket)) {
       throw badRequest("That panel’s ticket is not one this Dezzi issued.", 403)
     }
     sendJson(res, 200, { ok: true })
@@ -788,7 +681,24 @@ async function route(deps, req, res, url) {
  * bad config key took `/agent`, `/mcp/status`, `/storage` and every other
  * route down with it. It now costs only the route it configures.
  */
-function controlDefaultsFor(config) {
+function checkControlDefaultsPath(config) {
+  const target = config.controls?.leva?.sourceDefaults ?? null
+  if (!target) return null
+  const file = path.resolve(config.projectRoot, target.file)
+  const relative = path.relative(config.projectRoot, file)
+  if (relative.startsWith("..") || path.isAbsolute(relative) || !isEditableSourcePath(config, file, relative)) {
+    const reason = "Source-backed control defaults are off: Configured control-default file is outside editable source roots"
+    console.warn(`[dezzi] ${reason}`)
+    const refuse = async () => {
+      throw badRequest(reason, 403)
+    }
+    return { configured: false, read: refuse, write: refuse, remove: refuse }
+  }
+  return null
+}
+
+async function controlDefaultsFor(config) {
+  const { createControlDefaults, refusingControlDefaults } = await import("./control-defaults.mjs")
   try {
     return createControlDefaults(config)
   } catch (error) {
@@ -805,56 +715,60 @@ function controlDefaultsFor(config) {
  */
 export function createDezziRoutes(config = resolveConfig(), overrides = {}) {
   const prefix = config.apiPrefix
-  const store = createOptionsStore({ stateDir: config.stateDir })
-  const defaults = controlDefaultsFor(config)
-  const agent = createAgent(config)
-  const icons = createIconSet(config)
-  const auth = createAuthStore(config)
-  // The browser that opens a site's own sign-in. Built here beside the store it
-  // fills, because the two halves of "signed in to an origin" are the session
-  // the provider grants and the credential this editor then reuses.
-  const signin = overrides.signin ?? createBrowserSignIn(config)
-  // The library store looks a credential up per fetch, so a sign-in that
-  // happens while the editor is open reaches the very next refresh.
-  const libraries = createLibraryStore(
-    config,
-    { fetchCommand: config.libraries?.fetchCommand ?? [] },
-    auth
-  )
-  const lint = createDesignLint(config, { libraries })
-  // The checkers asked about once, off the request path, so the Audit panel's
-  // first question finds the package lookups and the module's own code warm:
-  // that first answer cost twice every later one (~3ms against ~1.5ms), all of
-  // it resolver caches and first compiles. Nothing is kept — each request
-  // still asks the disk afresh — and a project that is gone by then answers
-  // "not installed" into the void.
-  setTimeout(() => lint.tools().catch(() => {}), 0).unref?.()
-  const variants = createVariantCatalog(config)
-  const pages = createPageCatalog(config)
-  const usage = createComponentUsage(config)
-  // No config of its own: which chooser this session belongs to is a fact about
-  // how the process was started, and the launcher reads it from the same
-  // environment variable this does.
-  const apps = createAppSwitcher()
-  const angular = createAngularSource(config)
+  const badDefaults = checkControlDefaultsPath(config)
+  const getOptions = lazy(async () => {
+    const { createOptionsStore, normalizeOptionSet } = await import("./options-store.mjs")
+    return { store: createOptionsStore({ stateDir: config.stateDir }), normalizeOptionSet }
+  })
+  const getDefaults = badDefaults ? async () => badDefaults : lazy(() => controlDefaultsFor(config))
+  const getAgent = lazy(async () => (await import("./agent.mjs")).createAgent(config))
+  const getIcons = lazy(async () => (await import("./icon-set.mjs")).createIconSet(config))
+  const getAuth = lazy(async () => (await import("./library-auth.mjs")).createAuthStore(config))
+  const getSignin = lazy(async () => {
+    const { completeSignIn, createBrowserSignIn } = await import("./library-signin.mjs")
+    return { signin: overrides.signin ?? createBrowserSignIn(config), completeSignIn }
+  })
+  const getLibraryUrl = lazy(async () => (await import("./library-url.mjs")).fetchLibraryUrl)
+  const getLibraries = lazy(async () => {
+    const [{ createLibraryStore }, auth] = await Promise.all([import("./libraries.mjs"), getAuth()])
+    return createLibraryStore(config, { fetchCommand: config.libraries?.fetchCommand ?? [] }, auth)
+  })
+  const getLint = lazy(async () => {
+    const [{ createDesignLint }, libraries] = await Promise.all([import("./design-lint.mjs"), getLibraries()])
+    return createDesignLint(config, { libraries, watch: true })
+  })
+  const getVariants = lazy(async () => (await import("./variants.mjs")).createVariantCatalog(config))
+  const getPages = lazy(async () => (await import("./pages.mjs")).createPageCatalog(config, { watch: true }))
+  const getUsage = lazy(async () => (await import("./component-usage.mjs")).createComponentUsage(config, { watch: true }))
+  const getApps = lazy(async () => (await import("./apps.mjs")).createAppSwitcher())
+  const getAngular = lazy(async () => (await import("./angular-source.mjs")).createAngularSource(config))
+  const getLocator = lazy(async () => (await import("./source-locate.mjs")).createSourceLocator(config))
+  const getAgentControl = lazy(() => import("./agent-control.mjs"))
+  const getMcpControl = lazy(() => import("./mcp-control.mjs"))
+  const getHandoff = lazy(() => import("./handoff.mjs"))
+  const getAppTicket = lazy(() => import("./app-ticket.mjs"))
   const framework = config.host?.framework ?? "react"
-  const locator = createSourceLocator(config)
   const deps = {
-    store,
-    defaults,
-    agent,
-    icons,
-    libraries,
-    auth,
-    signin,
-    lint,
-    variants,
-    pages,
-    usage,
-    apps,
-    angular,
+    getOptions,
+    getDefaults,
+    getAgent,
+    getIcons,
+    getLibraries,
+    getAuth,
+    getSignin,
+    getLibraryUrl,
+    getLint,
+    getVariants,
+    getPages,
+    getUsage,
+    getApps,
+    getAngular,
+    getLocator,
+    getAgentControl,
+    getMcpControl,
+    getHandoff,
+    getAppTicket,
     framework,
-    locator,
     prefix,
     // Whose runs this editor's run routes may name; never read from a request.
     projectRoot: config.projectRoot,

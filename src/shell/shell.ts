@@ -8,7 +8,7 @@
  */
 
 import { config } from "../core/config"
-import { shellCss } from "../core/css"
+import { bootShellCss, installSheetSlots, removeLazySheets } from "../core/css-slots"
 import { CHROME_ATTR, el, listen } from "../core/dom"
 import {
   focusControl,
@@ -218,9 +218,10 @@ export { appInsets, canvasWidth, onInsetsChange } from "./insets"
 export function mountShell(): Shell {
   if (!document.getElementById(STYLE_ID)) {
     const style = el("style", { id: STYLE_ID })
-    style.textContent = shellCss
+    style.textContent = bootShellCss
     document.head.append(style)
   }
+  installSheetSlots(document.head)
 
   const overlay = el("div", { class: "de-overlay-layer" })
   /*
@@ -270,7 +271,7 @@ export function mountShell(): Shell {
    * at the end of its own exit (see `css/launcher.ts`) it is inert and
    * untabbable until the editor actually stands down.
    */
-  const launcher = createLauncher(() => setChromeHidden(false))
+  const launcher = createLauncher(() => setChromeHidden(false), { lazyAvatar: true })
 
   /*
    * The panels stop being two independent slabs and become a row.
@@ -409,7 +410,7 @@ export function mountShell(): Shell {
   const releaseScrolling = markScrolling()
   const releaseLeftBar = mountOverlayScrollbar(leftPanel, SCROLL_IDLE_MS)
   const releaseRightBar = mountOverlayScrollbar(rightPanel, SCROLL_IDLE_MS)
-  const releaseViewportBar = mountViewportScrollbar(root, SCROLL_IDLE_MS)
+  const releaseViewportBar = mountViewportScrollbar(root, SCROLL_IDLE_MS, { deferInitial: true })
 
   /**
    * Which panels exist right now. Separate from the insets below, because a
@@ -493,7 +494,7 @@ export function mountShell(): Shell {
   // → V, and the app's icons could not be selected until the next mode change.
   // Notes mode gets its own class beside it, in the same write, and the
   // cursor module draws the avatar form the mode needs (`./cursor`).
-  const cursor = installCursor()
+  const cursor = installCursor(undefined, { defer: true, shieldParent: overlay })
   const syncMode = () => {
     const owns = editorOwnsInput()
     document.documentElement.classList.toggle("dezzi-inspecting", owns)
@@ -512,10 +513,9 @@ export function mountShell(): Shell {
    * toggle needs.
    */
   const syncChrome = () => {
-    document.documentElement.classList.toggle(
-      "dezzi-chrome-hidden",
-      getState().chromeHidden
-    )
+    const hidden = getState().chromeHidden
+    if (hidden) launcher.ensureAvatar()
+    document.documentElement.classList.toggle("dezzi-chrome-hidden", hidden)
   }
 
 
@@ -591,6 +591,7 @@ export function mountShell(): Shell {
         docEl.style.removeProperty(prop)
       }
       document.getElementById(STYLE_ID)?.remove()
+      removeLazySheets(document.head)
     },
   }
 }

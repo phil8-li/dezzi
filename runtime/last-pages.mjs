@@ -33,6 +33,15 @@ import { realRoot, stateRoot, writeFileAtomic } from "./state-dir.mjs"
 
 const MAX_REMEMBERED_PAGES = 200
 const MAX_PAGE_LENGTH = 4096
+const PAGE_CACHE_MAX = 512
+
+// mtime+size+ino cache for per-app page files and legacy pages.json.
+const pageFileCache = new Map()
+let legacyCache = null
+
+function statKey(stat) {
+  return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+}
 
 /**
  * The pre-split file every app's page used to share. Read, never written.
@@ -65,12 +74,38 @@ function fileFor(key) {
 }
 
 function readLegacy() {
+  const file = pagesFile()
+  const root = stateRoot()
+  let rootMtime = null
   try {
-    const parsed = JSON.parse(fs.readFileSync(pagesFile(), "utf8"))
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
+    rootMtime = fs.statSync(root).mtimeMs
   } catch {
+    legacyCache = null
     return {}
   }
+  if (legacyCache && legacyCache.file === file && legacyCache.missing && legacyCache.rootMtime === rootMtime) {
+    return legacyCache.data
+  }
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    legacyCache = { file, missing: true, rootMtime, stamp: null, data: {} }
+    return {}
+  }
+  const stamp = statKey(stat)
+  if (legacyCache && legacyCache.file === file && !legacyCache.missing && legacyCache.stamp === stamp) {
+    return legacyCache.data
+  }
+  let data = {}
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
+    data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    data = {}
+  }
+  legacyCache = { file, missing: false, rootMtime, stamp, data }
+  return data
 }
 
 // Drops the files nobody has written in longest once there are too many. Two
@@ -111,6 +146,7 @@ export function rememberPage({ port, projectRoot, page }) {
   const file = fileFor(key)
   try {
     writeFileAtomic(file, `${JSON.stringify({ key, page })}\n`)
+    pageFileCache.delete(file)
     prune(path.dirname(file))
   } catch {
     // Never throws: see the top of this file.
@@ -127,8 +163,9 @@ export function lastPage({ port, projectRoot }) {
     const page = readPage(candidate)
     if (page !== undefined) return isPage(page) ? page : null
   }
+  const legacyMap = readLegacy()
   let legacy = null
-  for (const candidate of keys) legacy ??= readLegacy()[candidate] ?? null
+  for (const candidate of keys) legacy ??= legacyMap[candidate] ?? null
   return isPage(legacy) ? legacy : null
 }
 
@@ -166,12 +203,28 @@ export function rememberedPages({ withTime = false } = {}) {
 
 // The page in one key's file; undefined when there is no file for it.
 function readPage(key) {
+  const file = fileFor(key)
+  let stat
   try {
-    const entry = JSON.parse(fs.readFileSync(fileFor(key), "utf8"))
+    stat = fs.statSync(file)
+  } catch {
+    pageFileCache.delete(file)
+    return undefined
+  }
+  const stamp = statKey(stat)
+  const cached = pageFileCache.get(file)
+  if (cached && cached.stamp === stamp) {
+    return cached.entry?.key === key ? cached.entry.page : null
+  }
+  try {
+    const entry = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (pageFileCache.size >= PAGE_CACHE_MAX) pageFileCache.delete(pageFileCache.keys().next().value)
+    pageFileCache.set(file, { stamp, entry })
     // The key is stored too, so a hash collision reads as no page, not as
     // another app's.
     return entry?.key === key ? entry.page : null
   } catch {
+    pageFileCache.delete(file)
     return undefined
   }
 }

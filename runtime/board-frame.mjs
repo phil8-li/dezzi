@@ -104,9 +104,9 @@ function frameLoader(tags) {
  * rewritten and the length recounted. Anything else — a script, a 502, a body
  * that is streamed — is passed straight through.
  */
-export function rewriteOverlayInjection(request, response, versioned) {
+export function rewriteOverlayInjection(request, response, versioned, versionedChrome) {
   const frame = isBoardFrameRequest(request)
-  if (!frame && !versioned) return
+  if (!frame && !versioned && !versionedChrome) return
   const { writeHead, write, end } = response
   /** @type {{ kind: "watching" } | { kind: "holding", args: any[] } | { kind: "done" }} */
   let state = { kind: "watching" }
@@ -148,7 +148,10 @@ export function rewriteOverlayInjection(request, response, versioned) {
       const text = wasBuffer ? chunk.toString("utf8") : chunk
       if (INJECTED_TAGS.test(text)) {
         const rewritten = text.replace(INJECTED_TAGS, (tags) => {
-          const served = versioned ? tags.replace(OVERLAY_SRC, `src="${versioned()}"`) : tags
+          let served = versioned ? tags.replace(OVERLAY_SRC, `src="${versioned()}"`) : tags
+          if (versionedChrome) {
+            served += `\n<script defer src="${versionedChrome()}"></script>`
+          }
           return frame ? frameLoader(served) : served
         })
         chunk = wasBuffer ? Buffer.from(rewritten, "utf8") : rewritten

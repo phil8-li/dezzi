@@ -154,8 +154,8 @@ await check("accentCss declares each other accent once per theme and nothing for
 })
 
 await check("the editor stylesheet has the accent rules after both theme blocks, and the default blocks are unchanged", () => {
-  const dark = shellCss.indexOf('body > :not([data-dezzi]),\n:root,\n[data-dezzi][data-de-theme="dark"] {')
-  const light = shellCss.indexOf(':root[data-de-theme="light"] body > :not([data-dezzi]),')
+  const dark = shellCss.indexOf(':root,\n[data-dezzi][data-de-theme="dark"] {')
+  const light = shellCss.indexOf(':root[data-de-theme="light"],\n[data-dezzi][data-de-theme="light"] {')
   const accent = shellCss.indexOf(accentCss())
   assert.ok(dark !== -1 && light > dark && accent > light, "the accent CSS is not after the theme blocks")
   assert.ok(shellCss.includes(`[data-dezzi][data-de-theme="dark"] {\n${themeDeclarations("dark")}\n}`))

@@ -234,24 +234,37 @@ export function discardSnapshot(snapshot) {
  * to it would be missing from the checkpoint. Cleared in the copy only. Two
  * calls: update-index applies one of the two flags per invocation.
  */
-async function clearIndexBits(root, env, left) {
-  const listed = await git(["ls-files", "-v", "-z"], { cwd: root, env, timeoutMs: left() })
-  if (!listed.ok) return listed
+function parseIndexBits(stdout) {
   const assumed = []
   const skipped = []
-  for (const item of listed.stdout.split("\0")) {
+  for (const item of stdout.split("\0")) {
     if (item.length < 3) continue
     const tag = item[0]
     const file = item.slice(2)
     if (tag === "S" || tag === "s") skipped.push(file)
     if (tag !== tag.toUpperCase()) assumed.push(file)
   }
+  return { assumed, skipped }
+}
+
+async function applyClearedIndexBits(root, env, left, assumed, skipped) {
   for (const [flag, files] of [["--no-assume-unchanged", assumed], ["--no-skip-worktree", skipped]]) {
     if (files.length === 0) continue
     const cleared = await git(["update-index", flag, "-z", "--stdin"], { cwd: root, env, timeoutMs: left(), input: `${files.join("\0")}\0` })
     if (!cleared.ok) return cleared
   }
-  return { ok: true }
+  return { ok: true, hadBits: assumed.length > 0 || skipped.length > 0 }
+}
+
+async function clearIndexBits(root, env, left, preRead = null) {
+  if (preRead && preRead.ok) {
+    const { assumed, skipped } = parseIndexBits(preRead.stdout)
+    return applyClearedIndexBits(root, env, left, assumed, skipped)
+  }
+  const listed = await git(["ls-files", "-v", "-z"], { cwd: root, env, timeoutMs: left() })
+  if (!listed.ok) return listed
+  const { assumed, skipped } = parseIndexBits(listed.stdout)
+  return applyClearedIndexBits(root, env, left, assumed, skipped)
 }
 
 /*
@@ -297,6 +310,15 @@ async function repoFilters(root, left) {
   return { ok: true }
 }
 
+function fileStamp(file) {
+  try {
+    const s = fs.statSync(file)
+    return `${s.mtimeMs}:${s.size}:${s.ino}`
+  } catch {
+    return null
+  }
+}
+
 /**
  * The project's working tree as one git tree id, without touching the
  * repository's index, refs, objects or files. Never throws. A snapshot that
@@ -305,28 +327,72 @@ async function repoFilters(root, left) {
  * @returns {Promise<{available: true, kind: "git", root, top, prefix, tree, store, submodules, takenAt, ms}
  *                  | {available: false, reason}>}
  */
-export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_TIMEOUT_MS, depth = 0 } = {}) {
+export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_TIMEOUT_MS, depth = 0, _repo = null } = {}) {
   const started = Date.now()
   const root = nativeRoot(projectRoot)
   if (!root || !isDirectory(root)) return { available: false, reason: "The project folder does not exist." }
   const left = () => timeoutMs - (Date.now() - started)
   const tooSlow = () => ({ available: false, reason: `Taking a checkpoint took longer than ${Math.round(timeoutMs / 1000)} s, so this run cannot be undone.` })
 
-  const where = await git(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects"], { cwd: root, timeoutMs: left() })
-  if (!where.ok) {
-    if (where.missing) return { available: false, reason: "Git is not installed, so this run cannot be undone." }
-    if (where.timedOut) return tooSlow()
-    return { available: false, reason: "The project is not a git repository, so this run cannot be undone." }
+  let top
+  let realIndex
+  let realObjects
+  let prefix
+  let repoMeta = null
+  const reuseRepo =
+    _repo &&
+    _repo.root === root &&
+    isDirectory(_repo.realObjects) &&
+    fileStamp(_repo.realConfig) === _repo.configStamp &&
+    fileStamp(_repo.realWorktreeConfig) === _repo.worktreeConfigStamp
+
+  let preListedBits = null
+  let preIndexStamp = null
+  if (reuseRepo) {
+    ;({ top, realIndex, realObjects, prefix } = _repo)
+    repoMeta = _repo
+  } else {
+    // Run `rev-parse`, `repoFilters`, and read-only `ls-files -v -z` concurrently
+    // so index-bit inspection overlaps repo discovery (~14ms saved across a run).
+    const maybeIndex = path.join(root, ".git", "index")
+    preIndexStamp = fileStamp(maybeIndex)
+    const [where, filters, bitsRead] = await Promise.all([
+      git(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects", "--git-path", "config", "--git-path", "config.worktree"], { cwd: root, timeoutMs: left() }),
+      repoFilters(root, left),
+      preIndexStamp ? git(["ls-files", "-v", "-z"], { cwd: root, timeoutMs: left() }) : null,
+    ])
+    if (!where.ok) {
+      if (where.missing) return { available: false, reason: "Git is not installed, so this run cannot be undone." }
+      if (where.timedOut) return tooSlow()
+      return { available: false, reason: "The project is not a git repository, so this run cannot be undone." }
+    }
+    const [topLine = "", indexLine = "", objectsLine = "", configLine = "", worktreeConfigLine = ""] = where.stdout.split("\n")
+    top = nativeRoot(topLine.trim())
+    realIndex = path.resolve(root, indexLine.trim())
+    realObjects = path.resolve(root, objectsLine.trim())
+    const realConfig = path.resolve(root, configLine.trim())
+    const realWorktreeConfig = path.resolve(root, worktreeConfigLine.trim())
+    prefix = toPosix(path.relative(top, root))
+    if (prefix.startsWith("..") || path.isAbsolute(prefix)) return { available: false, reason: "The project is outside its git repository." }
+    if (filters.timedOut) return tooSlow()
+    if (!filters.ok) return { available: false, reason: filters.reason }
+    if (bitsRead && realIndex === maybeIndex && preIndexStamp && fileStamp(realIndex) === preIndexStamp) {
+      preListedBits = bitsRead
+    }
+    repoMeta = {
+      root,
+      top,
+      realIndex,
+      realObjects,
+      prefix,
+      realConfig,
+      configStamp: fileStamp(realConfig),
+      realWorktreeConfig,
+      worktreeConfigStamp: fileStamp(realWorktreeConfig),
+      indexStamp: null,
+      hadIndexBits: true,
+    }
   }
-  const [topLine = "", indexLine = "", objectsLine = ""] = where.stdout.split("\n")
-  const top = nativeRoot(topLine.trim())
-  const realIndex = path.resolve(root, indexLine.trim())
-  const realObjects = path.resolve(root, objectsLine.trim())
-  const prefix = toPosix(path.relative(top, root))
-  if (prefix.startsWith("..") || path.isAbsolute(prefix)) return { available: false, reason: "The project is outside its git repository." }
-  const filters = await repoFilters(root, left)
-  if (filters.timedOut) return tooSlow()
-  if (!filters.ok) return { available: false, reason: filters.reason }
 
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dezzi-checkpoint-"))
   const tempIndex = path.join(temp, "index")
@@ -337,10 +403,12 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
     store = quarantine(realObjects)
     const env = gitEnv({ GIT_INDEX_FILE: tempIndex, ...(store?.env ?? {}) })
     const excluded = []
+    let listedFiles = null
     // Seeded from the real index (read, never written) so `add -A` re-hashes
     // only files whose stat changed; an empty index would hash the whole tree.
     const attempt = async (seed) => {
       fs.rmSync(tempIndex, { force: true })
+      listedFiles = null
       if (seed === "copy") {
         // Git hashes an entry whose file is not older than the index file
         // itself ("racily clean") and trusts the stat of every other one. A
@@ -350,9 +418,22 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
         // the real index's mtime back (ms-truncated, so never newer) before
         // `add -A` reads it.
         const indexStat = fs.statSync(realIndex)
+        const currentIndexStamp = `${indexStat.mtimeMs}:${indexStat.size}:${indexStat.ino}`
         fs.copyFileSync(realIndex, tempIndex)
-        const cleared = await clearIndexBits(root, env, left)
-        if (!cleared.ok) return cleared
+        const skipBits =
+          reuseRepo &&
+          _repo.hadIndexBits === false &&
+          _repo.indexStamp !== null &&
+          _repo.indexStamp === currentIndexStamp
+        if (!skipBits) {
+          const validPreRead = preListedBits && preIndexStamp === currentIndexStamp ? preListedBits : null
+          const cleared = await clearIndexBits(root, env, left, validPreRead)
+          if (!cleared.ok) return cleared
+          if (repoMeta) {
+            repoMeta.indexStamp = currentIndexStamp
+            repoMeta.hadIndexBits = cleared.hadBits
+          }
+        }
         fs.utimesSync(tempIndex, indexStat.atime, new Date(Math.floor(indexStat.mtimeMs)))
       } else if (seed === "head") {
         const head = await git(["rev-parse", "--verify", "-q", "HEAD^{tree}"], { cwd: root, env, timeoutMs: left() })
@@ -370,7 +451,13 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
         if (!unborn || excluded.length >= 50 || excluded.includes(unborn[1])) return added
         excluded.push(unborn[1])
       }
-      return git(["write-tree"], { cwd: root, env, timeoutMs: left() })
+      // Both `write-tree` and `ls-files -s -z` only read `tempIndex`: run in parallel (~7.5ms saved).
+      const [written, listed] = await Promise.all([
+        git(["write-tree"], { cwd: root, env, timeoutMs: left() }),
+        depth < MAX_NESTED_DEPTH ? git(["ls-files", "-s", "-z"], { cwd: root, env, timeoutMs: left() }) : null,
+      ])
+      listedFiles = listed
+      return written
     }
     let written = fs.existsSync(realIndex) ? await attempt("copy") : { ok: false }
     if (!written.ok && !written.timedOut && left() > 0) written = await attempt("head")
@@ -384,7 +471,7 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
     // working tree is snapshotted separately so an edit inside it is seen.
     const submodules = {}
     if (depth < MAX_NESTED_DEPTH) {
-      const listed = await git(["ls-files", "-s", "-z"], { cwd: root, env, timeoutMs: left() })
+      const listed = listedFiles ?? (await git(["ls-files", "-s", "-z"], { cwd: root, env, timeoutMs: left() }))
       if (!listed.ok) return listed.timedOut ? tooSlow() : { available: false, reason: "Git could not list the project's files." }
       for (const item of listed.stdout.split("\0")) {
         if (!item.startsWith("160000 ")) continue
@@ -403,7 +490,7 @@ export async function takeSnapshot(projectRoot, { timeoutMs = DEFAULT_SNAPSHOT_T
       }
     }
     keep = true
-    return { available: true, kind: "git", root, top, prefix, tree, store: store?.dir ?? null, excluded, submodules, nested, takenAt: Date.now(), ms: Date.now() - started }
+    return { available: true, kind: "git", root, top, prefix, tree, store: store?.dir ?? null, excluded, submodules, nested, _repo: repoMeta, takenAt: Date.now(), ms: Date.now() - started }
   } catch (error) {
     return { available: false, reason: `Git could not take a checkpoint: ${error.message}` }
   } finally {
@@ -778,7 +865,10 @@ async function lineFacts(before, after, env, left) {
   const budget = () => Math.min(FACTS_MS, Math.max(1, left()))
   const scope = before.prefix ? ["--", `:(literal)${before.prefix}`] : []
   const base = ["diff-tree", "-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"]
-  const counted = await git([...base, "-z", "--numstat", before.tree, after.tree, ...scope], { cwd: before.top, env, timeoutMs: budget() })
+  const [counted, patch] = await Promise.all([
+    git([...base, "-z", "--numstat", before.tree, after.tree, ...scope], { cwd: before.top, env, timeoutMs: budget() }),
+    git([...base, "-p", "-U0", before.tree, after.tree, ...scope], { cwd: before.top, env, maxBuffer: PATCH_BYTES, timeoutMs: budget() }),
+  ])
   let added = null
   let removed = null
   if (counted.ok) {
@@ -791,9 +881,7 @@ async function lineFacts(before, after, env, left) {
       if (match[2] !== "-") removed += Number(match[2])
     }
   }
-  let proof = null
-  const patch = await git([...base, "-p", "-U0", before.tree, after.tree, ...scope], { cwd: before.top, env, maxBuffer: PATCH_BYTES, timeoutMs: budget() })
-  if (patch.ok) proof = proofFromPatch(patch.stdout, before.prefix)
+  const proof = patch.ok ? proofFromPatch(patch.stdout, before.prefix) : null
   return { added, removed, proof }
 }
 
@@ -825,10 +913,16 @@ export async function finishCheckpoint({ runId, before, limits = {}, timeoutMs =
   let written = false
   try {
     dir = checkpointDir(runId)
-    after = await takeSnapshot(before.root, { timeoutMs })
+    after = await takeSnapshot(before.root, { timeoutMs, _repo: before._repo ?? null })
     if (!after.available) return { available: false, reason: after.reason }
     const env = readEnv(before, after)
-    const entries = await changedEntries(before, after, env, Math.max(1, left()))
+    const sameTree = before.tree === after.tree
+    // Run `changedEntries` and `lineFacts` (`--numstat` + `-p -U0`) concurrently
+    // whenever the tree OID changed (~14ms saved).
+    const factsPromise = sameTree
+      ? Promise.resolve({ added: 0, removed: 0, proof: { lines: [], moreLines: 0, moreFiles: 0 } })
+      : lineFacts(before, after, env, left)
+    const entries = sameTree ? [] : await changedEntries(before, after, env, Math.max(1, left()))
     const reportedSet = Array.isArray(reported) ? new Set(reported.filter((item) => typeof item === "string").map((item) => toPosix(path.relative(before.root, realOf(path.isAbsolute(item) ? item : path.join(before.root, item)))))) : null
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true, mode: 0o700 })
     for (const folder of [runsRoot(), dir, path.join(dir, "blobs")]) {
@@ -838,10 +932,9 @@ export async function finishCheckpoint({ runId, before, limits = {}, timeoutMs =
         /* best effort: the files inside are 0600 anyway */
       }
     }
-    let stored = 0
-    const files = []
-    for (const entry of entries) {
-      if (left() <= 0) return tooSlow
+
+    // Prepare file metadata and kick off `git cat-file --filters` concurrently (max 8 in flight).
+    const prepared = entries.map((entry) => {
       const existedBefore = entry.oldMode !== ZERO_MODE
       const existsAfter = entry.newMode !== ZERO_MODE
       const change = !existedBefore ? "created" : !existsAfter ? "deleted" : "modified"
@@ -869,19 +962,47 @@ export async function finishCheckpoint({ runId, before, limits = {}, timeoutMs =
           file.after.executable = now.executable
         }
       }
+      return { entry, existedBefore, file, notUndoable }
+    })
+
+    const blobTargets = prepared.filter((item) => item.existedBefore && item.file.undoable)
+    const blobResults = new Map()
+    const CONCURRENCY = 8
+    for (let i = 0; i < blobTargets.length; i += CONCURRENCY) {
+      if (left() <= 0) return tooSlow
+      const batch = blobTargets.slice(i, i + CONCURRENCY)
+      const fetched = await Promise.all(
+        batch.map((item) => {
+          const repoPath = before.prefix ? `${before.prefix}/${item.entry.path}` : item.entry.path
+          return git(["cat-file", "--filters", `--path=${repoPath}`, item.entry.oldOid], {
+            cwd: before.top,
+            env,
+            buffer: true,
+            maxBuffer: Math.min(caps.maxFileBytes, caps.maxRunBytes),
+            timeoutMs: Math.max(1, left()),
+          })
+        })
+      )
+      batch.forEach((item, idx) => blobResults.set(item, fetched[idx]))
+    }
+
+    let stored = 0
+    const files = []
+    for (const item of prepared) {
+      if (left() <= 0) return tooSlow
+      const { existedBefore, file, notUndoable } = item
       if (existedBefore && file.undoable) {
         const room = caps.maxRunBytes - stored
         const cap = Math.min(caps.maxFileBytes, room)
         if (room <= 0) notUndoable("run-too-large")
         else {
-          // `--filters`: the bytes a checkout writes (line endings, smudge
-          // filters), not git's cleaned copy, which is not what was on disk.
-          const repoPath = before.prefix ? `${before.prefix}/${entry.path}` : entry.path
-          const blob = await git(["cat-file", "--filters", `--path=${repoPath}`, entry.oldOid], { cwd: before.top, env, buffer: true, maxBuffer: cap, timeoutMs: Math.max(1, left()) })
+          const blob = blobResults.get(item)
           if (blob.overflow) notUndoable(cap === caps.maxFileBytes ? "too-large" : "run-too-large")
           else if (!blob.ok) {
             if (blob.timedOut || left() <= 0) return tooSlow
             notUndoable("unreadable")
+          } else if (blob.stdout.length > cap) {
+            notUndoable(cap === caps.maxFileBytes ? "too-large" : "run-too-large")
           } else {
             const bytes = blob.stdout.length
             const digest = sha256(blob.stdout)
@@ -903,11 +1024,10 @@ export async function finishCheckpoint({ runId, before, limits = {}, timeoutMs =
     }
     if (Array.isArray(reported)) files.push(...(await unseenEntries(before, files, reported, left)))
     if (left() <= 0) return tooSlow
-    // Facts for the card, never needed to undo: a run with no changes, or a
-    // diff git cannot give in time, simply shows none.
-    // The undo data above is complete, so a diff that ran out of time costs
-    // the card its facts, never the run its Undo.
-    const facts = entries.length > 0 && left() > 0 ? await lineFacts(before, after, env, left) : { added: 0, removed: 0, proof: entries.length > 0 ? null : { lines: [], moreLines: 0, moreFiles: 0 } }
+    const facts =
+      entries.length > 0
+        ? await factsPromise
+        : (await factsPromise.catch(() => null), { added: 0, removed: 0, proof: { lines: [], moreLines: 0, moreFiles: 0 } })
     const record = { version: 2, state: "ready", runId, projectRoot: before.root, createdAt: Date.now(), beforeTree: before.tree, afterTree: after.tree, files, added: facts.added, removed: facts.removed, proof: facts.proof, undoneAt: null }
     writeFileAtomic(path.join(dir, "checkpoint.json"), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
     written = true

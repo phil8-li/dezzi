@@ -115,8 +115,13 @@ import { DRAG_SLACK, installDrag, type Point } from "./drag"
 import { hostTheme, inAgentPanel, onHostBridgeChange } from "./agent-host"
 import { deskTheme, deskThemeExplicit, isInDesk, onDeskThemeChange, tellDeskTheme } from "./desk"
 import { onInsetsChange } from "./insets"
+import { getChunkSync, loadChunk } from "../core/lazy-chunks"
 import { playEclipseTransition, runMoonHover, runSunHover } from "./theme-eclipse"
-import { attachHoverStory, resetHoverStory, type HoverStoryDelegates } from "./toolbar-stories"
+import type { HoverStoryDelegates } from "./toolbar-stories"
+
+const resetHoverStory = (button: HTMLElement): void => {
+  getChunkSync("toolbarStories")?.resetHoverStory(button)
+}
 
 /**
  * The one size every glyph in this strip is drawn at.
@@ -361,6 +366,9 @@ function applyTheme(theme: ThemeName, animate = false): void {
   }
   docEl.setAttribute("data-de-theme", theme)
   document.querySelector(".de-root")?.setAttribute("data-de-theme", theme)
+  for (const root of document.querySelectorAll("[data-dezzi][data-de-theme]")) {
+    if (root.getAttribute("data-de-theme") !== theme) root.setAttribute("data-de-theme", theme)
+  }
 }
 
 export function installToolbar(context: EditorContext): () => void {
@@ -1237,8 +1245,34 @@ export function installToolbar(context: EditorContext): () => void {
     Sun: (ctx) => runSunHover(ctx.svg),
     Moon: (ctx) => runMoonHover(ctx.svg),
   }
-  for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
-    cleanups.push(attachHoverStory(button, slots.toolbar, hoverDelegates))
+  const syncStories = getChunkSync("toolbarStories")
+  if (syncStories) {
+    for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
+      cleanups.push(syncStories.attachHoverStory(button, slots.toolbar, hoverDelegates))
+    }
+  } else {
+    let storiesAttached = false
+    let destroyedToolbar = false
+    const onFirstHover = (event: PointerEvent): void => {
+      if (storiesAttached || destroyedToolbar || event.pointerType === "touch") return
+      storiesAttached = true
+      slots.toolbar.removeEventListener("pointerenter", onFirstHover, true)
+      const hoveredBtn = (event.target as Element | null)?.closest<HTMLButtonElement>("button.de-tool") ?? null
+      void loadChunk("toolbarStories").then((mod) => {
+        if (destroyedToolbar) return
+        for (const button of slots.toolbar.querySelectorAll<HTMLButtonElement>("button.de-tool")) {
+          cleanups.push(mod.attachHoverStory(button, slots.toolbar, hoverDelegates))
+        }
+        if (hoveredBtn && hoveredBtn.isConnected && hoveredBtn.matches(":hover")) {
+          hoveredBtn.dispatchEvent(new PointerEvent("pointerenter", { pointerType: event.pointerType }))
+        }
+      })
+    }
+    slots.toolbar.addEventListener("pointerenter", onFirstHover, true)
+    cleanups.push(() => {
+      destroyedToolbar = true
+      slots.toolbar.removeEventListener("pointerenter", onFirstHover, true)
+    })
   }
 
   return () => {

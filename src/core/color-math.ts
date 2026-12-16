@@ -218,3 +218,126 @@ export function parseTypedColor(raw: string, fallbackWithoutCssSupports = false)
   }
   return CSS.supports("color", text) ? text : null
 }
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)))
+}
+
+function parseAngleDeg(raw: string): number | null {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(raw)
+  if (!match) return null
+  const value = Number.parseFloat(match[1])
+  if (!Number.isFinite(value)) return null
+  const unit = (match[2] ?? "deg").toLowerCase()
+  const deg = unit === "rad" ? (value * 180) / Math.PI : unit === "grad" ? value * 0.9 : unit === "turn" ? value * 360 : value
+  return ((deg % 360) + 360) % 360
+}
+
+function parsePercent01(raw: string): number | null {
+  if (!raw.endsWith("%")) return null
+  const value = Number.parseFloat(raw.slice(0, -1))
+  return Number.isFinite(value) ? clamp01(value / 100) : null
+}
+
+function parseAlpha(raw: string): number | null {
+  const value = raw.endsWith("%") ? Number.parseFloat(raw.slice(0, -1)) / 100 : Number.parseFloat(raw)
+  return Number.isFinite(value) ? clamp01(value) : null
+}
+
+/**
+ * Pure-JS normalization of opaque sRGB literals (`#hex`, `rgb()`, `hsl()`,
+ * `transparent`) into the exact `rgb(r, g, b)` / `rgba(0, 0, 0, 0)` spelling
+ * Chrome's `getComputedStyle` produces, without touching the DOM or forcing a
+ * style recalculation. Returns null for translucent, wide-gamut, named, or
+ * context-dependent values so the caller can use Canvas2D or the DOM probe.
+ */
+export function normalizeSrgbCss(raw: string): string | null {
+  const v = raw.trim()
+  if (!v) return null
+  const lower = v.toLowerCase()
+  if (lower === "transparent") return "rgba(0, 0, 0, 0)"
+  if (v.charCodeAt(0) === 35 /* # */) {
+    const hex = v.slice(1)
+    if (!/^[0-9a-f]+$/i.test(hex)) return null
+    if (hex.length === 3) {
+      const r = Number.parseInt(hex[0] + hex[0], 16)
+      const g = Number.parseInt(hex[1] + hex[1], 16)
+      const b = Number.parseInt(hex[2] + hex[2], 16)
+      return `rgb(${r}, ${g}, ${b})`
+    }
+    if (hex.length === 6) {
+      const r = Number.parseInt(hex.slice(0, 2), 16)
+      const g = Number.parseInt(hex.slice(2, 4), 16)
+      const b = Number.parseInt(hex.slice(4, 6), 16)
+      return `rgb(${r}, ${g}, ${b})`
+    }
+    if (hex.length === 4 && (hex[3] === "f" || hex[3] === "F")) {
+      const r = Number.parseInt(hex[0] + hex[0], 16)
+      const g = Number.parseInt(hex[1] + hex[1], 16)
+      const b = Number.parseInt(hex[2] + hex[2], 16)
+      return `rgb(${r}, ${g}, ${b})`
+    }
+    if (hex.length === 8 && (hex.slice(6, 8) === "ff" || hex.slice(6, 8) === "FF")) {
+      const r = Number.parseInt(hex.slice(0, 2), 16)
+      const g = Number.parseInt(hex.slice(2, 4), 16)
+      const b = Number.parseInt(hex.slice(4, 6), 16)
+      return `rgb(${r}, ${g}, ${b})`
+    }
+    return null
+  }
+  const fn = /^(rgba?|hsla?)\(([^()]*)\)$/i.exec(v)
+  if (!fn) return null
+  const name = fn[1].toLowerCase()
+  const body = fn[2].trim()
+  if (!body || /none/i.test(body)) return null
+  const slashIndex = body.indexOf("/")
+  let main = body
+  let alphaPart: string | undefined
+  if (slashIndex !== -1) {
+    if (body.indexOf("/", slashIndex + 1) !== -1) return null
+    main = body.slice(0, slashIndex).trim()
+    alphaPart = body.slice(slashIndex + 1).trim()
+  }
+  const parts = main.includes(",") ? main.split(",").map((p) => p.trim()) : main.split(/\s+/)
+  if (parts.some((p) => !p)) return null
+  if (alphaPart === undefined && parts.length === 4) {
+    alphaPart = parts[3]
+  } else if (parts.length !== 3) {
+    return null
+  }
+  const alpha = alphaPart === undefined ? 1 : parseAlpha(alphaPart)
+  if (alpha === null) return null
+  // Translucent alpha serialization varies slightly across engines; only
+  // short-circuit opaque (a === 1) and fully transparent (a === 0) here.
+  if (alpha > 0 && alpha < 1) return null
+
+  if (name === "rgb" || name === "rgba") {
+    const channels: number[] = []
+    for (let i = 0; i < 3; i += 1) {
+      const p = parts[i]
+      const n = p.endsWith("%") ? (Number.parseFloat(p.slice(0, -1)) / 100) * 255 : Number.parseFloat(p)
+      if (!Number.isFinite(n)) return null
+      channels.push(clampByte(n))
+    }
+    return alpha === 0 ? `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, 0)` : `rgb(${channels[0]}, ${channels[1]}, ${channels[2]})`
+  }
+
+  const h = parseAngleDeg(parts[0])
+  const s = parsePercent01(parts[1])
+  const l = parsePercent01(parts[2])
+  if (h === null || s === null || l === null) return null
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = l - c / 2
+  let r1 = 0, g1 = 0, b1 = 0
+  if (h < 60) { r1 = c; g1 = x }
+  else if (h < 120) { r1 = x; g1 = c }
+  else if (h < 180) { g1 = c; b1 = x }
+  else if (h < 240) { g1 = x; b1 = c }
+  else if (h < 300) { r1 = x; b1 = c }
+  else { r1 = c; b1 = x }
+  const r = clampByte((r1 + m) * 255)
+  const g = clampByte((g1 + m) * 255)
+  const b = clampByte((b1 + m) * 255)
+  return alpha === 0 ? `rgba(${r}, ${g}, ${b}, 0)` : `rgb(${r}, ${g}, ${b})`
+}

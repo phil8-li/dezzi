@@ -2,14 +2,34 @@
   "name": "dezzi",
   "displayName": "Dezzi",
   "version": "0.1.0",
-  "description": "Connects your coding agent to Dezzi, the visual editor around your running app: the designer's notes and edits arrive as briefs, and the agent makes them in source.",
+  "description": "Connects your coding agent to Dezzi, the open-source local visual editor and MCP App for running React, Angular, and HTML apps: visual edits and notes arrive as briefs to write in source.",
   "author": {
     "name": "Haoyang (Phil) Li"
   },
-  "homepage": "https://github.com/phil8-li/dezzi#readme",
+  "homepage": "https://phil8-li.github.io/dezzi-landing-page/",
   "repository": "https://github.com/phil8-li/dezzi",
   "license": "MIT",
-  "keywords": ["dezzi", "design", "visual-editor", "design-to-code", "mcp", "react", "angular"],
+  "keywords": [
+    "dezzi",
+    "agentic-design",
+    "agentic-design-tool",
+    "visual-editor",
+    "design-to-code",
+    "design-tokens",
+    "design-systems",
+    "vibe-coding",
+    "coding-agent",
+    "mcp",
+    "mcp-server",
+    "mcp-apps",
+    "react",
+    "nextjs",
+    "angular",
+    "html",
+    "tailwindcss",
+    "local-first",
+    "figma"
+  ],
   "mcpServers": {
     "dezzi": {
       "type": "http",

@@ -209,6 +209,8 @@ export function playEclipseTransition(
     strokeWidth: "var(--de-icon-stroke, 1.85)",
     pointerEvents: "none",
     overflow: "visible",
+    contain: "strict",
+    willChange: "transform",
   })
 
   // SVG `<mask>` carves the upper-right limb with the dark `r=6.0` occluder;
@@ -316,6 +318,7 @@ export function playEclipseTransition(
   }
 
   const paintRay = (index: number, extension: number, ringR: number): void => {
+    raysHidden = false
     const line = rayLines[index]
     const k = clamp01(extension)
     if (k <= 0.02) {
@@ -334,7 +337,10 @@ export function playEclipseTransition(
     line.setAttribute("opacity", alpha.toFixed(3))
   }
 
+  let raysHidden = false
   const hideAllRays = (): void => {
+    if (raysHidden) return
+    raysHidden = true
     for (const line of rayLines) line.setAttribute("opacity", "0")
   }
 

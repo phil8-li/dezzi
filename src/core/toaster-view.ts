@@ -19,9 +19,10 @@ import { createRoot } from "react-dom/client"
 import { Toaster, toast as sonner } from "sonner"
 
 import { LAUNCHER_CLEARANCE } from "./css/launcher"
+import { toasterCss } from "./css/toast"
 import { tokens as t } from "./tokens"
 
-export { sonner }
+export { sonner, toasterCss }
 
 /** Stacked beyond this and the newest is behind two cards nobody can read. */
 const VISIBLE_TOASTS = 3
@@ -61,6 +62,18 @@ function ReadyGate({ onReady }: { onReady(): void }): null {
  * destroy reports to a mount that no longer exists, and is ignored there.
  */
 export function mountToaster(mountPoint: Element, onReady: () => void): () => void {
+  // Upgrade the shadow root's initial fallback stylesheet to Sonner's full sheet
+  // once the lazy toaster module has loaded.
+  const rootNode = mountPoint.getRootNode?.()
+  if (rootNode && "host" in rootNode && typeof (rootNode as ShadowRoot).querySelector === "function") {
+    const shadow = rootNode as ShadowRoot
+    let style = shadow.querySelector("style")
+    if (!style) {
+      style = document.createElement("style")
+      shadow.prepend(style)
+    }
+    style.textContent = toasterCss
+  }
   const root = createRoot(mountPoint)
   root.render(
     createElement(Fragment, null, [

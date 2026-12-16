@@ -707,9 +707,22 @@ const serialiseShapes = (shapes) =>
     })
     .join("\n")
 
+const isSimpleFilledPath = ({ shapes, filled, stroke }) =>
+  stroke === undefined &&
+  !filled &&
+  shapes.length === 1 &&
+  shapes[0][0] === "path" &&
+  Object.keys(shapes[0][1]).length === 2 &&
+  shapes[0][1].fill === "currentColor" &&
+  typeof shapes[0][1].d === "string"
+
 const body = entries
-  .map(
-    ({ name, origin, shapes, box, filled, filledBox, stroke }) => `  ${JSON.stringify(name)}: {
+  .map((entry) => {
+    const { name, origin, shapes, box, filled, filledBox, stroke } = entry
+    if (isSimpleFilledPath(entry)) {
+      return `  // ${origin} — inks ${box.width.toFixed(1)}x${box.height.toFixed(1)} of ${GRID}\n  ${JSON.stringify(name)}: ${JSON.stringify(shapes[0][1].d)},`
+    }
+    return `  ${JSON.stringify(name)}: {
     // ${origin} — inks ${box.width.toFixed(1)}x${box.height.toFixed(1)} of ${GRID}${
       stroke === undefined ? "" : `\n    stroke: ${stroke},`
     }
@@ -725,8 +738,10 @@ ${serialiseShapes(filled)}
         : ""
     }
   },`
-  )
+  })
   .join("\n")
+
+const cursorBlink = LEGACY.Cursor?.blink ?? null
 
 const strokeTable = Object.entries(STROKE_FOR_SIZE)
   .map(([size, width]) => `  ${size}: ${width},`)
@@ -834,9 +849,18 @@ export const ICON_STROKE_VARIABLE = "--de-icon-stroke"
  */
 export const ICON_MARKER_ATTRIBUTE = "data-de-glyph"
 
+type CompactIconEntry = string | IconData
+
 const ICONS = {
 ${body}
-} as const satisfies Record<string, IconData>
+} as const satisfies Record<string, CompactIconEntry>
+
+/**
+ * Baked \`Cursor\` avatar blink frames from \`tools/build-avatar.mjs\` so the
+ * toolbar hover story plays without pulling the full procedural avatar engine
+ * into the initial bundle.
+ */
+export const CURSOR_BLINK = ${JSON.stringify(cursorBlink)} as const
 
 export type IconName = keyof typeof ICONS
 
@@ -897,6 +921,13 @@ export function drawIcon(data: IconData, size: IconSize = 16, weight: IconWeight
   return svg
 }
 
+const iconTemplates = new WeakMap<Document, Map<string, SVGSVGElement>>()
+
+function resolveIconData(entry: CompactIconEntry): IconData {
+  if (typeof entry === "string") return { shapes: [["path", { d: entry, fill: "currentColor" }]] }
+  return entry
+}
+
 /**
  * One glyph, sized and decorative.
  *
@@ -905,15 +936,25 @@ export function drawIcon(data: IconData, size: IconSize = 16, weight: IconWeight
  * which.
  */
 export function icon(name: IconName, size: IconSize = 16, weight: IconWeight = "auto"): SVGSVGElement {
-  const svg = drawIcon(ICONS[name], size, weight)
-  /*
-   * The marker carries the NAME, so a stylesheet can say something about one
-   * mark — the optical correction for \`Cursor\` in \`css/icons.ts\`. Set here
-   * and not in \`drawIcon\`, because \`drawIcon\` also renders the HOST app's own
-   * icons, whose names belong to a set this package did not author.
-   */
-  svg.setAttribute(ICON_MARKER_ATTRIBUTE, name)
-  return svg
+  const key = \`\${name}:\${size}:\${weight}\`
+  let perDoc = iconTemplates.get(document)
+  if (!perDoc) {
+    perDoc = new Map()
+    iconTemplates.set(document, perDoc)
+  }
+  let template = perDoc.get(key)
+  if (!template) {
+    template = drawIcon(resolveIconData(ICONS[name]), size, weight)
+    /*
+     * The marker carries the NAME, so a stylesheet can say something about one
+     * mark — the optical correction for \`Cursor\` in \`css/icons.ts\`. Set here
+     * and not in \`drawIcon\`, because \`drawIcon\` also renders the HOST app's own
+     * icons, whose names belong to a set this package did not author.
+     */
+    template.setAttribute(ICON_MARKER_ATTRIBUTE, name)
+    perDoc.set(key, template)
+  }
+  return template.cloneNode(true) as SVGSVGElement
 }
 
 /**

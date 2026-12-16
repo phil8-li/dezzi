@@ -210,6 +210,7 @@ const bundled = await build({
       // The sheet that used to silently outrank the swap crossfade. Exported so
       // the relationship between the two can be asserted rather than described.
       export { iconsCss } from "./src/core/css/icons"
+      export { baseCss } from "./src/core/css/base"
       export { createContext } from "./src/core/context"
       export { getState, setState, selectionOwnsInput } from "./src/core/store"
       export { config } from "./src/core/config"
@@ -2627,18 +2628,18 @@ check("the copy mark crossfades in a box the row never learns about", () => {
    * lay out side by side and the button is 12px wider than it should be, for
    * good. Either failure is visible only when the tick is up.
    */
-  const box = /\.de-swap \{([^}]*)\}/.exec(editor.annotationsCss)
+  const box = /\.de-swap \{([^}]*)\}/.exec(editor.iconsCss)
   assert.ok(box, "the swap has no box")
   assert.match(box[1], /position: relative/)
   assert.match(box[1], /width: 12px; height: 12px/)
   assert.match(
-    editor.annotationsCss,
+    editor.iconsCss,
     /\[data-dezzi\] \.de-swap > svg\[data-de-glyph\] \{[^}]*position: absolute/
   )
   // Both properties transition, or the scale lands in one frame and the fade
   // it was supposed to ride arrives underneath it.
   assert.match(
-    editor.annotationsCss,
+    editor.iconsCss,
     /\[data-dezzi\] \.de-swap > svg\[data-de-glyph\] \{[^}]*transition: opacity [^;]*transform/
   )
   /*
@@ -2652,25 +2653,25 @@ check("the copy mark crossfades in a box the row never learns about", () => {
    * winning form here is what stops it being simplified back.
    */
   assert.ok(
-    !/(^|\n)\.de-swap > svg \{/.test(editor.annotationsCss),
+    !/(^|\n)\.de-swap > svg \{/.test(editor.iconsCss),
     "the swap rule went back to a specificity the icon stroke rule beats"
   )
   assert.match(editor.iconsCss, /\[data-dezzi\] svg\[data-de-glyph\] \{[^}]*stroke-width/)
   // The tick is the only thing in this chrome that is green, and that is the
   // channel saying the press LANDED rather than merely registered.
   assert.match(
-    editor.annotationsCss,
+    editor.iconsCss,
     /\.de-swap > \.de-swap-done \{[^}]*color: var\(--de-color-success/
   )
-  assert.match(editor.annotationsCss, /\.de-swap--done > \.de-swap-rest \{[^}]*scale\(0\.8\)/)
-  assert.match(editor.annotationsCss, /\.de-swap--done > \.de-swap-done \{[^}]*scale\(1\)/)
+  assert.match(editor.iconsCss, /\.de-swap--done > \.de-swap-rest \{[^}]*scale\(0\.8\)/)
+  assert.match(editor.iconsCss, /\.de-swap--done > \.de-swap-done \{[^}]*scale\(1\)/)
   /*
    * Reduced motion keeps the crossfade and drops the squeeze — the bargain the
    * rest of this file strikes. Cutting the fade too would leave a green tick
    * that was simply always there, which is a repaint rather than a change.
    */
   const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(
-    editor.annotationsCss
+    editor.iconsCss
   )
   assert.ok(reduced, "the reduced-motion block is gone")
   assert.match(
@@ -3056,6 +3057,86 @@ check("edit asks the canvas to reopen the note, and only a note offers it", () =
   // designer had explicitly discarded. The bin withdraws the work now, and the
   // label is the thing that has to say so.
   assert.match(editActions[0].getAttribute("aria-label"), /^Discard edit/)
+})
+
+check("clicking a note or edit row activates it, and keyboard Enter/Space work without firing from trailing buttons", () => {
+  seedTab()
+  const pinned = note(saveButton, "The book icon should open")
+  tick()
+  const made = editor.recordEdit({ property: "gap", from: "8px", to: "16px", element: lede })
+
+  const noteItem = noteRows()[0]
+  const editItem = editRows()[0]
+  assert.equal(noteItem.getAttribute("tabindex"), "0")
+  assert.equal(editItem.getAttribute("tabindex"), "0")
+  assert.match(editor.annotationsCss, /\.de-ann-item \{[^}]*cursor:\s*pointer;/)
+
+  // Clicking the note card body or header dispatches dezzi:annotation-edit once.
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => press(noteItem.querySelector(".de-ann-item-line"))),
+    [{ id: pinned.id }],
+    "clicking the note row body did not reopen the note"
+  )
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => press(noteItem.querySelector(".de-ann-item-head"))),
+    [{ id: pinned.id }],
+    "clicking the note row head did not reopen the note"
+  )
+
+  // Clicking Pencil still dispatches once (does not double-fire via row click).
+  const [editBtn, trashBtn] = rowActions(noteItem)
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => press(editBtn)),
+    [{ id: pinned.id }],
+    "clicking Pencil fired more or less than once"
+  )
+
+  // Keyboard Enter and Space on the note row activate it; a key on a trailing button does not.
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => {
+      noteItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+      noteItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }))
+      trashBtn.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+    }),
+    [{ id: pinned.id }, { id: pinned.id }]
+  )
+
+  // Clicking Trash deletes the note without reopening it.
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => press(trashBtn)),
+    [],
+    "deleting a note also asked the canvas to reopen it"
+  )
+  assert.equal(editor.annotations().length, 0)
+
+  // Clicking an edit row dispatches dezzi:annotation-focus once (never dezzi:annotation-edit).
+  assert.deepEqual(
+    heardOn("dezzi:annotation-focus", () => press(editItem.querySelector(".de-ann-item-line"))),
+    [{ id: made.id }],
+    "clicking the edit row did not focus its element"
+  )
+  assert.deepEqual(
+    heardOn("dezzi:annotation-edit", () => press(editItem.querySelector(".de-ann-item-line"))),
+    [],
+    "clicking an edit row asked to open a note composer"
+  )
+
+  // Keyboard Enter and Space on the edit row focus it.
+  assert.deepEqual(
+    heardOn("dezzi:annotation-focus", () => {
+      editItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+      editItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }))
+    }),
+    [{ id: made.id }, { id: made.id }]
+  )
+
+  // Clicking Discard on the edit row removes it without focusing it.
+  assert.deepEqual(
+    heardOn("dezzi:annotation-focus", () => press(deleteButton(editItem))),
+    [],
+    "discarding an edit also asked the canvas to focus it"
+  )
+  assert.equal(editor.edits().length, 0)
 })
 
 check("a pin hovered on the page lights its row, and no other", () => {
@@ -3897,6 +3978,165 @@ await checkAsync("with the pins hidden, the row and the brief still follow the p
     editor.updateSettings({ hideUntilRestart: false })
     probe.remove()
   }
+})
+
+await checkAsync("stretched pseudo-element links never hijack annotation hover or click outside their own box", async () => {
+  reset()
+  enterAnnotating(true)
+  await settle()
+
+  const card = window.document.createElement("figure")
+  card.className = "card"
+  const slot = window.document.createElement("div")
+  slot.className = "fx-slot"
+  const svg = window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  const stroke = window.document.createElementNS("http://www.w3.org/2000/svg", "path")
+  svg.append(stroke)
+  slot.append(svg)
+  const caption = window.document.createElement("figcaption")
+  const titleBtn = window.document.createElement("button")
+  titleBtn.className = "card-title-btn"
+  titleBtn.textContent = "Make the first mark"
+  const desc = window.document.createElement("p")
+  desc.className = "card-desc"
+  desc.textContent = "A short pencil makes the first stroke."
+  caption.append(titleBtn, desc)
+  card.append(slot, caption)
+  $("#app").append(card)
+
+  const rectOf = (left, top, width, height) => ({
+    x: left,
+    y: top,
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  })
+  card.getBoundingClientRect = () => rectOf(47, 485, 261, 328)
+  slot.getBoundingClientRect = () => rectOf(48, 486, 259, 204)
+  svg.getBoundingClientRect = () => rectOf(68, 506, 219, 164)
+  stroke.getBoundingClientRect = () => rectOf(145, 529, 102, 77)
+  caption.getBoundingClientRect = () => rectOf(48, 690, 259, 122)
+  titleBtn.getBoundingClientRect = () => rectOf(62, 690, 138, 23)
+  desc.getBoundingClientRect = () => rectOf(62, 717, 231, 41)
+
+  try {
+    // Browser hit-test on a stretched-link card puts `.card-title-btn` first
+    // because its `::after { inset: 0 }` covers the whole card, even when the
+    // pointer is 102px above the title button over the SVG illustration.
+    window.__stack = [titleBtn, stroke, svg, slot, card]
+    fire(titleBtn, "pointermove", { clientX: 178, clientY: 588 })
+    await settle()
+    const targetOutline = layer.querySelector(".de-ann-target")
+    assert.ok(targetOutline, "hover outline missing in Notes mode")
+    assert.equal(targetOutline.style.left, "68px", "stretched ::after hijacked hover outline left onto title button")
+    assert.equal(targetOutline.style.top, "506px", "stretched ::after hijacked hover outline top onto title button")
+
+    pin(titleBtn, 178, 588)
+    write("Refine the pencil stroke weight")
+    assert.equal(editor.annotations().at(-1).element, svg, "click over illustration pinned note to title button or inner path instead of <svg>")
+
+    // Clicking on the description below the title button selects `<p class="card-desc">`.
+    window.__stack = [titleBtn, desc, caption, card]
+    pin(titleBtn, 178, 735)
+    write("Tighten description copy")
+    assert.equal(editor.annotations().at(-1).element, desc, "click over description pinned note to title button instead of <p>")
+
+    // Clicking directly inside the title button's own box still selects the title button.
+    window.__stack = [titleBtn, caption, card]
+    pin(titleBtn, 130, 701)
+    write("Shorten card title")
+    assert.equal(editor.annotations().at(-1).element, titleBtn, "click inside title button failed to select title button")
+
+    // Hovering an element that the host swaps in place (e.g. an animated SVG
+    // player calling `slot.replaceChildren(stageSvg)` on pointerenter) keeps the
+    // hover outline visible by re-probing the pointer coordinates.
+    const liveSvg = window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    liveSvg.getBoundingClientRect = () => rectOf(68, 506, 219, 164)
+    window.__stack = [titleBtn, stroke, svg, slot, card]
+    fire(titleBtn, "pointermove", { clientX: 178, clientY: 588 })
+    await settle()
+    assert.equal(layer.querySelector(".de-ann-target").style.display, "block")
+    svg.replaceWith(liveSvg)
+    window.__stack = [titleBtn, liveSvg, slot, card]
+    await settle()
+    assert.equal(
+      layer.querySelector(".de-ann-target").style.display,
+      "block",
+      "hover outline disappeared when the host swapped the hovered SVG in place"
+    )
+    assert.equal(layer.querySelector(".de-ann-target").style.left, "68px")
+  } finally {
+    card.remove()
+  }
+})
+
+await checkAsync("annotation hit-testing normalizes SVG geometry primitives to <svg> while keeping foreignObject HTML directly targetable", async () => {
+  reset()
+  enterAnnotating(true)
+  await settle()
+
+  const btn = window.document.createElement("button")
+  const svg = window.document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  const circle = window.document.createElementNS("http://www.w3.org/2000/svg", "circle")
+  const fo = window.document.createElementNS("http://www.w3.org/2000/svg", "foreignObject")
+  const foDiv = window.document.createElement("div")
+  foDiv.textContent = "Embedded HTML"
+  fo.append(foDiv)
+  svg.append(circle, fo)
+  btn.append(svg)
+  $("#app").append(btn)
+
+  const rectOf = (left, top, width, height) => ({
+    x: left,
+    y: top,
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  })
+  btn.getBoundingClientRect = () => rectOf(798, 12, 160, 36)
+  svg.getBoundingClientRect = () => rectOf(811, 22, 16, 16)
+  circle.getBoundingClientRect = () => rectOf(816, 27, 5, 5)
+  fo.getBoundingClientRect = () => rectOf(812, 23, 14, 14)
+  foDiv.getBoundingClientRect = () => rectOf(812, 23, 14, 14)
+
+  try {
+    window.__stack = [circle, svg, btn]
+    fire(circle, "pointermove", { clientX: 819, clientY: 30 })
+    await settle()
+    const targetOutline = layer.querySelector(".de-ann-target")
+    assert.equal(targetOutline.style.width, "16px", "hover on <circle> outlined inner primitive instead of <svg>")
+    assert.equal(targetOutline.style.height, "16px", "hover on <circle> outlined inner primitive instead of <svg>")
+
+    pin(circle, 819, 30)
+    write("Swap sun glyph")
+    assert.equal(editor.annotations().at(-1).element, svg, "click on <circle> pinned note to primitive instead of <svg>")
+
+    window.__stack = [foDiv, fo, svg, btn]
+    pin(foDiv, 818, 28)
+    write("Adjust embedded label")
+    assert.equal(editor.annotations().at(-1).element, foDiv, "HTML inside <foreignObject> should stay directly selectable")
+  } finally {
+    btn.remove()
+  }
+})
+
+check("inspecting mode restores pointer-events: auto on disabled host controls without touching Dezzi chrome", () => {
+  assert.match(
+    editor.baseCss,
+    /html\.dezzi-inspecting button:disabled:not\(\[data-dezzi\]\)[\s\S]*pointer-events:\s*auto/,
+    "baseCss does not restore pointer-events: auto on disabled host controls while inspecting"
+  )
+  assert.match(
+    editor.baseCss,
+    /html\.dezzi-inspecting \[aria-disabled="true"\]:not\(\[data-dezzi\]\)[\s\S]*pointer-events:\s*auto/,
+    "baseCss does not restore pointer-events: auto on aria-disabled host controls while inspecting"
+  )
 })
 
 fs.rmSync(bundleDir, { recursive: true, force: true })

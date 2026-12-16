@@ -23,8 +23,20 @@ import { fileURLToPath } from "node:url"
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
 import { writeFileAtomic } from "../../runtime/state-dir.mjs"
 import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
-import { readAccent, readDeskTheme } from "../../runtime/appearance.mjs"
-import { DESK_LIGHT, offlinePage } from "./shell-page.mjs"
+import { readAppearance } from "../../runtime/appearance.mjs"
+
+// Loaded lazily only on the offline fallback path so normal Electron startup
+// avoids pulling dist/avatar.mjs, dist/tokens.mjs, and 7 SVG reads before ready.
+let cachedOfflinePage = null
+let loadingOfflinePage = null
+function loadOfflinePage() {
+  if (cachedOfflinePage) return Promise.resolve(cachedOfflinePage)
+  loadingOfflinePage ??= import("./shell-page.mjs").then((mod) => {
+    cachedOfflinePage = mod.offlinePage
+    return cachedOfflinePage
+  })
+  return loadingOfflinePage
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -37,6 +49,8 @@ const APP_VERSION = (() => {
   }
 })()
 const DARK_GROUND = "#1a1a1a"
+// Matches DESK_LIGHT.ground in shell-page.mjs without importing shell-page.mjs at boot.
+const LIGHT_GROUND = "#dce0e5"
 // The strip height the page falls back to (shell-page.mjs, --strip-h).
 const STRIP_HEIGHT = 38
 export const UA_TOKEN = "DezziMac"
@@ -258,18 +272,18 @@ export function startShell(electron, options = {}) {
     return entry && !open.includes(id) ? clampToDisplays(entry) : {}
   }
 
-  const storedTheme = () => {
+  const storedAppearance = () => {
     try {
-      return readDeskTheme()
+      return readAppearance()
     } catch {
-      return null
+      return { accent: null, deskTheme: null }
     }
   }
   const ground = () => {
-    const theme = storedTheme()
-    if (theme === "light") return DESK_LIGHT.ground
+    const theme = storedAppearance().deskTheme
+    if (theme === "light") return LIGHT_GROUND
     if (theme === "dark") return DARK_GROUND
-    return nativeTheme?.shouldUseDarkColors === false ? DESK_LIGHT.ground : DARK_GROUND
+    return nativeTheme?.shouldUseDarkColors === false ? LIGHT_GROUND : DARK_GROUND
   }
   const titleBar = () => ({
     titleBarStyle: "hidden",
@@ -280,8 +294,10 @@ export function startShell(electron, options = {}) {
   })
   // In the stored accent and theme, as the desk serves it: the page shows when
   // the desk does not answer, so it reads the store itself.
-  const offlineUrl = () =>
-    `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage({ repoRoot: REPO_ROOT, accent: readAccent(), theme: storedTheme() }))}`
+  const formatOfflineUrl = (renderOffline) => {
+    const { accent, deskTheme } = storedAppearance()
+    return `data:text/html;charset=utf-8,${encodeURIComponent(renderOffline({ repoRoot: REPO_ROOT, accent, theme: deskTheme }))}`
+  }
 
   let lastUsed = null
 
@@ -379,12 +395,19 @@ export function startShell(electron, options = {}) {
     forgetOffline(win)
     const state = { url, asking: false, timer: null }
     offline.set(win, state)
-    win.webContents.loadURL(offlineUrl()).catch(() => {})
     state.timer = setInterval(() => {
       if (win.isDestroyed?.()) return forgetOffline(win)
       askDesk(win)
     }, retryMs)
     state.timer.unref?.()
+    if (cachedOfflinePage) {
+      win.webContents.loadURL(formatOfflineUrl(cachedOfflinePage)).catch(() => {})
+      return Promise.resolve()
+    }
+    return loadOfflinePage().then((renderOffline) => {
+      if (win.isDestroyed?.() || offline.get(win) !== state) return
+      win.webContents.loadURL(formatOfflineUrl(renderOffline)).catch(() => {})
+    })
   }
 
   /** A window on `url`; with `load: false` it shows only the ground color until the caller loads it. */
@@ -602,7 +625,7 @@ export function startShell(electron, options = {}) {
     const up = await waitForDesk()
     if (first.isDestroyed?.()) return first
     if (up) first.loadURL(url).catch(() => {})
-    else showOffline(first, url)
+    else await showOffline(first, url)
     return first
   })
   return ready

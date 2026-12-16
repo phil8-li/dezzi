@@ -210,7 +210,8 @@ function lsof(args) {
   return new Promise((resolve) => {
     // stderr is discarded: a denied lookup is an expected answer here, not
     // something the user should see printed under the start screen banner.
-    const child = execFile(resolveSystemCommand("lsof"), ["-O", ...args], { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) =>
+    // `-l` skips UID->username directory lookups (~8-15ms faster per fork).
+    const child = execFile(resolveSystemCommand("lsof"), ["-O", "-l", ...args], { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) =>
       resolve(!error || (error.code === 1 && !error.killed) ? stdout : null)
     )
     child.stdin?.end()
@@ -254,8 +255,12 @@ async function listenerPids(port) {
  * releases) or withholds TCP sockets from unprivileged processes (macOS 27+),
  * `table` comes back empty and resolves null so `lsof` takes over.
  */
+// macOS 26/27 hides TCP socket tables from unprivileged `netstat -anv -p tcp`.
+// Once the real binary exits empty once, stop paying ~8ms per scan to re-learn it.
+let realNetstatUnavailable = false
+
 function runNetstat() {
-  if (process.platform !== "darwin") return Promise.resolve(null)
+  if (process.platform !== "darwin" || realNetstatUnavailable) return Promise.resolve(null)
   return new Promise((resolve) => {
     // The buffer is for the busiest machines: one line per socket, listening or not.
     const options = { timeout: LSOF_TIMEOUT_MS, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
@@ -280,9 +285,26 @@ async function listenerTable(netstat = runNetstat) {
     if (!pids.includes(pid)) pids.push(pid)
     table.set(port, pids)
   }
-  if (table.size === 0) return null
+  if (table.size === 0) {
+    if (netstat === runNetstat) realNetstatUnavailable = true
+    return null
+  }
   for (const pids of table.values()) pids.sort((a, b) => a - b)
   return table
+}
+
+/**
+ * Extracts which loopback family a listening `lsof` address (`127.0.0.1:P`,
+ * `[::1]:P`, `*:P`, `[::]:P`, `0.0.0.0:P`) accepts so probes skip dead families.
+ */
+function boundLoopbackFamilies(addressName) {
+  const cut = addressName.lastIndexOf(":")
+  if (cut <= 0) return null
+  const host = addressName.slice(0, cut)
+  if (host === "127.0.0.1" || host === "localhost") return ["127.0.0.1"]
+  if (host === "[::1]" || host === "::1") return ["::1"]
+  if (host === "*" || host === "0.0.0.0" || host === "[::]" || host === "::") return ["127.0.0.1", "::1"]
+  return null
 }
 
 /**
@@ -294,14 +316,25 @@ async function listenerTableFromLsof() {
   const output = await lsof(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"])
   if (output === null) return null
   const table = new Map()
+  const boundHosts = new Map()
   for (const { pid, name } of lsofNames(output)) {
     const port = Number(name.slice(name.lastIndexOf(":") + 1))
     if (!Number.isInteger(port)) continue
     const pids = table.get(port) ?? []
     if (!pids.includes(pid)) pids.push(pid)
     table.set(port, pids)
+    const families = boundLoopbackFamilies(name)
+    if (families) {
+      let set = boundHosts.get(port)
+      if (!set) {
+        set = new Set()
+        boundHosts.set(port, set)
+      }
+      for (const fam of families) set.add(fam)
+    }
   }
   for (const pids of table.values()) pids.sort((a, b) => a - b)
+  table.boundHosts = boundHosts
   return table
 }
 
@@ -518,42 +551,110 @@ export function projectRootFromCommand(args, cwd = null) {
   return null
 }
 
-/** Full command lines for `pids`, pid -> args, via one `ps` fork. */
-function commandsOf(pids) {
+// Cache pid -> { start, cwd } keyed on OS process start time (`lstart`) so warm
+// scans skip the 50-70ms `lsof -d cwd` fork for unchanged processes while never
+// returning stale data if a PID is recycled.
+const MAX_PID_CWD_CACHE = 512
+const pidCwdCache = new Map()
+
+/** Full command lines + start times for `pids`, via one `ps` fork. */
+function commandsAndStartsOf(pids) {
   if (pids.length === 0 || (process.platform !== "darwin" && process.platform !== "linux")) {
-    return Promise.resolve(new Map())
+    return Promise.resolve({ commands: new Map(), starts: new Map() })
   }
   return new Promise((resolve) => {
     const child = execFile(
       resolveSystemCommand("ps"),
-      ["-ww", "-o", "pid=,args=", "-p", pids.join(",")],
-      { timeout: LSOF_TIMEOUT_MS, encoding: "utf8" },
+      ["-ww", "-o", "pid=,lstart=,args=", "-p", pids.join(",")],
+      { timeout: LSOF_TIMEOUT_MS, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } },
       (error, stdout) => {
         const commands = new Map()
+        const starts = new Map()
         if (!error || (error.code === 1 && !error.killed)) {
           for (const line of String(stdout ?? "").split("\n")) {
-            const match = /^\s*(\d+)\s+([\s\S]+)$/.exec(line)
-            if (match) commands.set(match[1], match[2].trim())
+            const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+([\s\S]+)$/.exec(line)
+            if (match) {
+              starts.set(match[1], match[2])
+              commands.set(match[1], match[3].trim())
+            }
           }
         }
-        resolve(commands)
+        resolve({ commands, starts })
       }
     )
     child.stdin?.end()
   })
 }
 
+async function commandsOf(pids) {
+  return (await commandsAndStartsOf(pids)).commands
+}
+
 /**
- * Project roots and command lines for `pids`: `{ roots, commands }`. Runs
- * `lsof -d cwd` and `ps` together: an explicit static-server directory flag
- * (`--directory`, `-d`) wins over `cwd`, then a project `cwd`, then
- * `/node_modules/` in the command line, and finally a `cwd` holding prototype
- * subfolders with HTML pages.
+ * Project roots and command lines for `pids`: `{ roots, commands }`. Reuses
+ * `(pid, lstart) -> cwd` across scans so unchanged processes skip `lsof -d cwd`.
  */
 async function inspectPids(pids) {
   if (pids.length === 0) return { roots: new Map(), commands: new Map() }
-  const [cwds, commands] = await Promise.all([cwdsOf(pids), commandsOf(pids)])
+  const selfPid = String(process.pid)
+  const missingPids = pids.filter((pid) => pid !== selfPid && !pidCwdCache.has(pid))
+  const [psResult, fetchedMissing] = await Promise.all([
+    commandsAndStartsOf(pids),
+    missingPids.length > 0 ? cwdsOf(missingPids) : Promise.resolve(new Map()),
+  ])
+  const { commands, starts } = psResult
+  const cwds = new Map()
+  const reusedPids = []
+
+  for (const pid of pids) {
+    if (pid === selfPid) {
+      // Read our own cwd live so in-process chdir() is never served stale.
+      try {
+        cwds.set(pid, process.cwd())
+      } catch {
+        cwds.set(pid, null)
+      }
+      continue
+    }
+    const start = starts.get(pid) ?? null
+    if (fetchedMissing.has(pid)) {
+      const cwd = fetchedMissing.get(pid)
+      cwds.set(pid, cwd)
+      if (start) {
+        if (pidCwdCache.size >= MAX_PID_CWD_CACHE) pidCwdCache.delete(pidCwdCache.keys().next().value)
+        pidCwdCache.set(pid, { start, cwd })
+      }
+      continue
+    }
+    const cached = pidCwdCache.get(pid)
+    if (cached && start && cached.start === start) {
+      cwds.set(pid, cached.cwd)
+    } else {
+      reusedPids.push(pid)
+    }
+  }
+
+  if (reusedPids.length > 0) {
+    const refreshed = await cwdsOf(reusedPids)
+    for (const pid of reusedPids) {
+      const cwd = refreshed.get(pid) ?? null
+      cwds.set(pid, cwd)
+      const start = starts.get(pid) ?? null
+      if (start) pidCwdCache.set(pid, { start, cwd })
+      else pidCwdCache.delete(pid)
+    }
+  }
+
   const roots = new Map()
+  const described = new Map()
+  const getDesc = (folder) => {
+    let d = described.get(folder)
+    if (!d) {
+      d = describeProject(folder)
+      described.set(folder, d)
+    }
+    return d
+  }
   for (const pid of pids) {
     const cwd = cwds.get(pid) ?? null
     const cmd = commands.get(pid) ?? null
@@ -563,7 +664,7 @@ async function inspectPids(pids) {
       continue
     }
     const fromCwd = cwd ? projectRootOfCwd(cwd) : null
-    if (fromCwd && path.resolve(fromCwd) !== OWN_ROOT && describeProject(fromCwd).hostFramework) {
+    if (fromCwd && path.resolve(fromCwd) !== OWN_ROOT && getDesc(fromCwd).hostFramework) {
       roots.set(pid, fromCwd)
       continue
     }
@@ -1143,27 +1244,29 @@ export async function scanLocalApps({
     ports: new Set(discover.ports ?? []),
   }
   const known = lookAhead(ports, skip, netstat)
-  const probe = (list, { whole = false } = {}) => Promise.all(
+  const probe = (list, { whole = false, boundHosts = null } = {}) => Promise.all(
     list.map(async (port) => {
-      // First address that answers wins, and the row carries THAT address — it
-      // is what the editor will proxy, so a row naming the other one would send
-      // the launch somewhere nothing is listening.
-      for (const host of hosts) {
-        const url = `http://${urlHost(host)}:${port}`
-        const app = await probeApp(`${url}/`, timeoutMs, { whole })
-        if (app === null) continue
-        // An untitled page is still an app worth offering; the address is the
-        // only honest label left for it.
-        return {
-          port,
-          url,
-          title: app.title || `${urlHost(host)}:${port}`,
-          said: app.projectRoot,
-          page: app.page,
-          complete: app.complete,
-        }
-      }
-      return null
+      // Narrow to loopback families actually bound on this port when `lsof` told us,
+      // and probe all candidate families concurrently (preferring `hosts` order).
+      const bound = boundHosts?.get(port)
+      const candidates = bound && bound.size > 0 ? hosts.filter((h) => bound.has(h)) : hosts
+      const targetHosts = candidates.length > 0 ? candidates : hosts
+      const results = await Promise.all(
+        targetHosts.map(async (host) => {
+          const url = `http://${urlHost(host)}:${port}`
+          const app = await probeApp(`${url}/`, timeoutMs, { whole })
+          if (app === null) return null
+          return {
+            port,
+            url,
+            title: app.title || `${urlHost(host)}:${port}`,
+            said: app.projectRoot,
+            page: app.page,
+            complete: app.complete,
+          }
+        })
+      )
+      return results.find((hit) => hit !== null) ?? null
     })
   )
   // A folder of pages is the app on its port only when the port serves its
@@ -1175,11 +1278,12 @@ export async function scanLocalApps({
     return servesDirectoryListing(hit.page, root)
   }
   const probeUnlisted = async (look) => {
+    const boundHosts = look.table?.boundHosts ?? null
     const found = look.extra.map((port) => ({ port, project: editableProjectOn(port, look) })).filter((entry) => entry.project)
     const pages = found.filter((entry) => entry.project.hostFramework === "html" && entry.port < FIRST_OS_ASSIGNED_PORT)
     const [apps, sites] = await Promise.all([
-      probe(found.filter((entry) => entry.project.hostFramework !== "html").map((entry) => entry.port)),
-      probe(pages.map((entry) => entry.port), { whole: true }),
+      probe(found.filter((entry) => entry.project.hostFramework !== "html").map((entry) => entry.port), { boundHosts }),
+      probe(pages.map((entry) => entry.port), { whole: true, boundHosts }),
     ])
     return [...apps, ...sites.map((hit, index) => (hit && servesFolder(hit, pages[index].project.root) ? hit : null))]
   }

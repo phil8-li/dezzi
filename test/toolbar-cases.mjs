@@ -890,11 +890,16 @@ check("pressing it flips the theme on the document and on the editor root", () =
   root.remove()
 })
 
-check("the editor root shares the 250ms palette crossfade with :root and suppresses descendant hover lag mid-switch", () => {
+check("chrome roots carry the 250ms palette crossfade without transitioning :root onto the host, and suppress descendant hover lag mid-switch", () => {
   assert.match(
     editor.paletteCss,
+    /\[data-dezzi\]\[data-de-theme\]\s*\{\s*transition:/,
+    "[data-dezzi][data-de-theme] does not carry the palette crossfade transition"
+  )
+  assert.doesNotMatch(
+    editor.paletteCss,
     /:root,\s*\[data-dezzi\]\[data-de-theme\]\s*\{\s*transition:/,
-    ".de-root does not share the palette crossfade transition with :root"
+    ":root must not transition 51 custom properties across the host DOM"
   )
   assert.match(
     editor.paletteCss,
@@ -1971,9 +1976,12 @@ console.log("\nCopying the brief")
  */
 check("the copy is the panel's button and the bar's chord, not a square", () => {
   assert.equal(byLabel("Copy notes and edits"), null, "the bar's copy square is back")
+  const prevTab = context.getState().inspectorTab
+  context.setState({ inspectorTab: "annotations" })
   const inPanel = Array.from(context.slots.right.querySelectorAll("button")).some(
     (button) => button.textContent.trim() === "Copy"
   )
+  context.setState({ inspectorTab: prevTab })
   assert.ok(inPanel, "the panel footer lost the copy it is drawn under")
   assert.ok(editor.hasCommand("notes.copy"), "the chord went with the square")
   // The retired spelling must not creep back into either place. It shortened
