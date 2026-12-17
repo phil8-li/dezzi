@@ -17,7 +17,7 @@
  * (electron-app.mjs).
  */
 
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -43,6 +43,8 @@ import {
   fetchElectron,
   foreignAppAt,
   installedElectronVersion,
+  moveIntoPlace,
+  verifySignedApp,
   preferredElectronApp,
   quitElectronApp,
   registerApp,
@@ -220,8 +222,10 @@ async function install() {
   const targetApp = preferredElectronApp(HOME)
   const staging = electronStagingDir(HOME)
   const zip = ELECTRON.zips[process.arch]
-  // A re-run on the version already installed at the preferred path keeps it: no second download.
-  const kept = installedElectronVersion(HOME, { app: targetApp }) === ELECTRON.version && electronInstalled(HOME, { app: targetApp })
+  // A source install may edit a stock bundle in place, never a sealed one.
+  const signed = process.env.DEZZI_SIGNED_DIR
+  const sealed = fs.existsSync(path.join(targetApp, "Contents", "_CodeSignature"))
+  const kept = !signed && !sealed && installedElectronVersion(HOME, { app: targetApp }) === ELECTRON.version && electronInstalled(HOME, { app: targetApp })
   step(1, total, "Preflight")
   preflight()
   if (foreignAppAt(HOME, { app: targetApp })) {
@@ -232,7 +236,18 @@ async function install() {
 
   step(2, total, `Electron ${ELECTRON.version}`)
   let staged = null
-  if (kept) {
+  if (signed) {
+    if (PORT !== DEFAULT_DESK_PORT) throw new Error("The signed app requires the default desk port")
+    const archive = path.join(signed, `Dezzi-${process.arch}.zip`)
+    say(`  Developer ID app from ${archive}`)
+    if (!DRY) {
+      fs.rmSync(staging, { recursive: true, force: true })
+      fs.mkdirSync(staging, { recursive: true })
+      execFileSync("/usr/bin/ditto", ["-x", "-k", archive, staging])
+      staged = path.join(staging, "Dezzi.app")
+      verifySignedApp(staged, process.env.DEZZI_SIGN_TEAM)
+    }
+  } else if (kept) {
     say(`  already installed in ${targetApp}: kept`)
   } else if (DRY) {
     const from = process.env.DEZZI_ELECTRON_ZIP || electronDownloadUrl(zip.name)
@@ -271,12 +286,15 @@ async function install() {
   await agentStep(4, total, p)
 
   step(5, total, `Build ${targetApp}`)
-  if (DRY) {
+  if (DRY && signed) {
+    say(`  (dry run) would verify and install the signed app at ${targetApp}`)
+  } else if (DRY) {
     say(`  (dry run) would move Electron.app to ${targetApp}, name it Dezzi in its Info.plist,`)
     say(`  build its icon with sips and iconutil, and write Contents/Resources/app (main.mjs loads ${DESK_URL})`)
   } else {
     if (!(await quitElectronApp(HOME))) throw new Error("The Dezzi app did not quit within 10 s. Quit it (⌘Q) and run the installer again.")
-    const built = await buildApp({ home: HOME, target: targetApp, source: staged, deskUrl: DESK_ORIGIN })
+    if (signed) await moveIntoPlace(staged, targetApp)
+    const built = signed ? { app: targetApp, iconWritten: true } : await buildApp({ home: HOME, target: targetApp, source: staged, deskUrl: DESK_ORIGIN })
     const oldUserApp = userElectronApp(HOME)
     if (oldUserApp !== targetApp && electronInstalled(HOME, { app: oldUserApp })) {
       await registerApp(oldUserApp, { unregister: true })

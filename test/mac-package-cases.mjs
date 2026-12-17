@@ -5,6 +5,7 @@
  * Usage: node test/mac-package-cases.mjs
  */
 
+import { entryFiles, signApp, verifySignedApp } from "../desktop/mac/electron-app.mjs"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import crypto from "node:crypto"
@@ -51,6 +52,41 @@ const zipOnlyDir = path.join(TEMP, "zip-only")
 
 const pkgArgs = [PACKAGE_SCRIPT, "--out", releaseDir, IS_DARWIN ? "--dmg" : "--no-dmg", "--manifest"]
 const buildResult = run(process.execPath, pkgArgs, { cwd: ROOT })
+
+await check("Developer ID signing seals nested code before the app and verifies the release identity", () => {
+  const app = path.join(TEMP, "Dezzi.app")
+  const framework = path.join(app, "Contents", "Frameworks", "Electron Framework.framework")
+  const library = path.join(framework, "lib.dylib")
+  const helper = path.join(path.dirname(framework), "Electron Helper.app")
+  fs.mkdirSync(framework, { recursive: true })
+  fs.mkdirSync(helper)
+  fs.writeFileSync(library, "")
+  const calls = []
+  const record = (cmd, args) => calls.push(args)
+  signApp(app, "Developer ID Application", "jit.plist", record)
+  const order = calls.map(args => args.at(-1))
+  assert.equal(order.length, 4)
+  assert.ok(order.indexOf(library) < order.indexOf(framework))
+  assert.equal(order.at(-1), app)
+  for (const args of calls) {
+    assert.ok(args.includes("--timestamp") && args.includes("runtime"))
+    assert.equal(args.includes("jit.plist"), args.at(-1).endsWith(".app"))
+  }
+  assert.throws(() => verifySignedApp(app, "invalid", record), /team ID/)
+  verifySignedApp(app, "ABCDEFGHIJ", record)
+  const verify = calls.at(-1)
+  assert.deepEqual(verify.slice(0, 3), ["--verify", "--deep", "--strict"])
+  assert.match(verify[3], /^-R=.*dev\.dezzi\.app.*anchor apple generic.*ABCDEFGHIJ.*100\.6\.1\.13/)
+  assert.match(entryFiles({ shellPath: null })["main.mjs"], /from "\.\/desktop\/mac\/electron-shell.mjs"/)
+})
+
+await check("signed packages fail closed without signing credentials", () => {
+  const result = run(process.execPath, [PACKAGE_SCRIPT, "--sign", "--out", TEMP], {
+    cwd: ROOT, env: { ...process.env, DEZZI_SIGN_IDENTITY: "" },
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /--sign requires/)
+})
 
 await check("package.mjs builds release assets cleanly", () => {
   assert.equal(buildResult.status, 0, `package.mjs exited with ${buildResult.status}:\n${buildResult.stderr}\n${buildResult.stdout}`)

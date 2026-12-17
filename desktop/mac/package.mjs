@@ -6,6 +6,7 @@
  *
  *   node desktop/mac/package.mjs [--out <dir>] [--dmg | --no-dmg] [--manifest] [--all] [--fresh-deps] [--node-zip]
  *
+ *   --sign         embed Developer ID apps for Apple silicon and Intel
  *   --out <dir>    where outputs go (default: dist/)
  *   --dmg          also build Dezzi-for-Mac.dmg via /usr/bin/hdiutil (macOS) and latest-mac.json
  *   --no-dmg       skip Dezzi-for-Mac.dmg even when --dmg or --all is passed
@@ -48,7 +49,8 @@ import { fileURLToPath } from "node:url"
 import zlib from "node:zlib"
 
 import { SOURCE_STAMP, copyPayload } from "../../runtime/payload.mjs"
-import { crc32 } from "./electron-app.mjs"
+import { DEFAULT_DESK_PORT } from "../../runtime/mac-desk.mjs"
+import { ELECTRON, buildApp, crc32, fetchElectron, signApp, verifySignedApp } from "./electron-app.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -58,7 +60,6 @@ const DMG_NAME = "Dezzi-for-Mac.dmg"
 const MANIFEST_NAME = "latest-mac.json"
 const HDIUTIL = "/usr/bin/hdiutil"
 const SOURCE_URL = "https://github.com/phil8-li/dezzi"
-const WHY_UNSIGNED_URL = `${SOURCE_URL}/blob/main/desktop/mac/README.md#why-it-is-built-this-way`
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(name)
@@ -67,6 +68,10 @@ if (outIndex !== -1 && !argv[outIndex + 1]) fail("--out needs a directory")
 const OUT_DIR = outIndex === -1 ? path.join(REPO_ROOT, "dist") : path.resolve(argv[outIndex + 1])
 const WANT_DMG = (flag("--dmg") || flag("--all")) && !flag("--no-dmg")
 const WANT_MANIFEST = flag("--manifest") || flag("--dmg") || flag("--all")
+
+if (flag("--sign") && (!process.env.DEZZI_SIGN_IDENTITY || !/^[A-Z0-9]{10}$/.test(process.env.DEZZI_SIGN_TEAM ?? ""))) {
+  fail("--sign requires DEZZI_SIGN_IDENTITY and DEZZI_SIGN_TEAM")
+}
 
 const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
 
@@ -125,6 +130,35 @@ function buildDist() {
   // "not current" on the user's, so it is dead weight. The launcher re-proves dist/.
   fs.rmSync(path.join(PAYLOAD, "dist", ".build-stamp.json"), { force: true })
   if (!fs.existsSync(path.join(PAYLOAD, "dist", "dezzi.js"))) fail("build.mjs did not write dist/dezzi.js")
+}
+
+async function packageSignedApps() {
+  const identity = process.env.DEZZI_SIGN_IDENTITY
+  const team = process.env.DEZZI_SIGN_TEAM
+
+  const entitlements = path.join(TEMP, "jit.plist")
+  fs.writeFileSync(entitlements, '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>')
+  for (const arch of Object.keys(ELECTRON.zips)) {
+    const home = path.join(TEMP, arch)
+    const source = await fetchElectron({ home, arch })
+    const app = path.join(home, "Dezzi.app")
+    await buildApp({ home, source, target: app, deskUrl: `http://localhost:${DEFAULT_DESK_PORT}`, shellPath: null })
+    // Keep privileged Electron imports inside the signed resources. No paths
+    // from the build machine or imports from the mutable server checkout.
+    const root = path.join(app, "Contents", "Resources", "app")
+    const metadata = path.join(root, "package.json")
+    const entry = JSON.parse(fs.readFileSync(metadata, "utf8"))
+    fs.writeFileSync(metadata, JSON.stringify({ ...entry, version }))
+    for (const file of [
+      "desktop/mac/electron-shell.mjs", "desktop/mac/electron-app.mjs", "desktop/mac/launch-agent.mjs",
+      "desktop/mac/shell-page.mjs", "desktop/mac/symbols", "desktop/mac/icons/icon-512.png",
+      "runtime/mac-desk.mjs", "runtime/state-dir.mjs", "runtime/appearance.mjs", "runtime/app-storage.mjs",
+      "dist/tokens.mjs", "dist/avatar.mjs",
+    ]) fs.cpSync(path.join(PAYLOAD, file), path.join(root, file), { recursive: true })
+    signApp(app, identity, entitlements)
+    verifySignedApp(app, team)
+    run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, path.join(TOP, `Dezzi-${arch}.zip`)])
+  }
 }
 
 const INSTALL_SCRIPT = String.raw`#!/bin/bash
@@ -231,7 +265,7 @@ else
 fi
 
 run_install_mjs() {
-  node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
+  ${flag("--sign") ? `DEZZI_SIGNED_DIR="$HERE" DEZZI_SIGN_TEAM="${process.env.DEZZI_SIGN_TEAM}" ` : ""}node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
     printf '  | %s\n' "$line"
     printf '%s\n' "$line" >>"$LOG"
   done
@@ -339,8 +373,8 @@ https://nodejs.org).
 Install, with no security prompt: open Terminal, type "bash " (with the
 space), drag "Install ${PRODUCT}.command" into the window, and press Return.
 
-Double-clicking "Install ${PRODUCT}.command" also works, but nothing here is
-signed, by design (why: ${WHY_UNSIGNED_URL}),
+Double-clicking "Install ${PRODUCT}.command" also works, but the installer
+script itself is unsigned,
 so macOS first says "Apple could not verify" it "is free of malware". To
 allow it: click Done, open System Settings > Privacy & Security, scroll to
 Security, click Open Anyway, then Open.
@@ -535,6 +569,7 @@ try {
   }
   const source = stampSource()
   buildDist()
+  if (flag("--sign")) await packageSignedApps()
   writeScripts()
   fs.mkdirSync(OUT_DIR, { recursive: true })
 
