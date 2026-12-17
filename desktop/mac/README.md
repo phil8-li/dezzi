@@ -45,11 +45,31 @@ npm run package:mac
 node desktop/mac/package.mjs --out dist/release --dmg --manifest
 ```
 
+### Developer ID signing
+
+For a signed build on macOS, select a Developer ID Application identity from
+`security find-identity -v -p codesigning`. Set `DEZZI_SIGN_IDENTITY` to its
+SHA-1 fingerprint and `DEZZI_SIGN_TEAM` to its ten-character Apple team ID.
+Run `npm run package:mac -- --sign`. Keep the private key in Keychain.
+
+Release builds sign both architectures with hardened runtime and secure
+timestamps. The installer verifies the matching app against the team ID,
+Developer ID Application certificate and bundle ID before running it.
+The signed shell uses port 3454. The server updates from main independently.
+Reinstall a signed download to update the shell. The .command script is
+separate from the signature. Signing alone does not notarize the app.
+
+GitHub Actions requires the repository variable `MAC_TEAM_ID` and secrets
+`MAC_CERTIFICATE_P12_BASE64` (base64 of a password-protected Developer ID
+Application .p12 with private key) and `MAC_CERTIFICATE_PASSWORD`. The release
+job uses an ephemeral keychain and fails before publication if signing fails.
+Source installs and local packages built without `--sign` retain stock Electron.
+
 Tagging a release (`v*`) runs `.github/workflows/release-mac.yml` on `macos-latest`, checks `npm run verify`, builds `Dezzi-for-Mac.dmg`, `Dezzi-for-Mac.zip`, and `latest-mac.json`, and publishes them to the GitHub Release.
 
 Inside the download, `Install Dezzi.command` installs the Electron Mac app (`/Applications/Dezzi.app`) and its LaunchAgent. Double-clicking `Install Dezzi.command` from a browser download makes macOS 15+ show "Apple could not verify … is free of malware": the file is quarantined and unsigned, and right-click › Open no longer bypasses that. The user clicks Open Anyway in System Settings › Privacy & Security once, or runs it with `bash`; the package's `README.txt` says both. The uninstaller is written with `cat` (a new file has no quarantine flag) to `~/Library/Application Support/Dezzi/Uninstall Dezzi.command`, which opens on a double-click or with `bash`.
 
-## Electron app
+## Electron app from source
 
 `node desktop/mac/install.mjs` installs the Electron app bundle and LaunchAgent desk:
 

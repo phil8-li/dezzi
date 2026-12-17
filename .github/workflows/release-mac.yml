@@ -33,8 +33,34 @@ jobs:
       - name: Verify repository and bundle
         run: npm run verify
 
+      - name: Import Developer ID Application certificate
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE:?Missing MAC_CERTIFICATE_P12_BASE64}" "${PASSWORD:?Missing MAC_CERTIFICATE_PASSWORD}"
+          keychain="$RUNNER_TEMP/dezzi.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          trap 'rm -f "$RUNNER_TEMP/dezzi.p12"' EXIT
+          printf '%s' "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/dezzi.p12"
+          security import "$RUNNER_TEMP/dezzi.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+
       - name: Package Mac release assets
-        run: node desktop/mac/package.mjs --out dist/release --dmg --manifest
+        env:
+          DEZZI_SIGN_IDENTITY: "Developer ID Application"
+          DEZZI_SIGN_TEAM: ${{ vars.MAC_TEAM_ID }}
+        run: node desktop/mac/package.mjs --out dist/release --dmg --manifest --sign
+
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/dezzi.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
       - name: Verify built release assets
         run: |

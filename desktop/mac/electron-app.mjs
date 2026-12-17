@@ -3,7 +3,7 @@
  * (http://localhost:<port>/), while the desk's LaunchAgent keeps the start
  * screen and open editors alive.
  *
- * The app is stock Electron, downloaded at a pinned version and checked
+ * For source installs the app is stock Electron, downloaded at a pinned version and checked
  * against its release's SHA-256, then renamed to Dezzi: the plist and
  * the resources change, no Mach-O file does. The stock binaries are ad-hoc
  * linker-signed with `Info.plist=not bound` and `Sealed Resources=none`, so
@@ -197,7 +197,7 @@ export function entryFiles({ deskUrl, shellPath = path.join(HERE, "electron-shel
     "package.json": `${JSON.stringify({ name: "dezzi", productName: "Dezzi", main: "main.mjs", type: "module" })}\n`,
     "main.mjs": [
       `import * as electron from "electron"`,
-      `import { startShell } from ${JSON.stringify(pathToFileURL(shellPath).href)}`,
+      `import { startShell } from ${JSON.stringify(shellPath === null ? "./desktop/mac/electron-shell.mjs" : pathToFileURL(shellPath).href)}`,
       ``,
       `startShell(electron, { deskUrl: ${JSON.stringify(deskUrl)} })`,
       ``,
@@ -569,7 +569,7 @@ export async function registerApp(app, { unregister = false, run = runFile, exis
  * sibling name first (BSD cp -R keeps the frameworks' symlinks), so the last
  * step is always one rename on the same volume.
  */
-async function moveIntoPlace(source, app, run) {
+export async function moveIntoPlace(source, app, run = runFile) {
   fs.mkdirSync(path.dirname(app), { recursive: true })
   const temp = `${app}.new`
   fs.rmSync(temp, { recursive: true, force: true })
@@ -675,4 +675,35 @@ export function removeElectronFiles(home = os.homedir(), { profile = true } = {}
     removed.push(dir)
   }
   return { removed, left }
+}
+// Sign nested code first. Signing the outer bundle seals its resources, including
+// the shell, so the installer must move it into place without editing it.
+export function signApp(app, identity, entitlements, execute = execFileSync) {
+  const frameworks = path.join(app, "Contents", "Frameworks")
+  function sign(file, jit = false) {
+    execute("/usr/bin/codesign", [
+      "--force", "--timestamp", "--options", "runtime", "--sign", identity,
+      ...(jit ? ["--entitlements", entitlements] : []), file,
+    ])
+  }
+  function visit(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        visit(file)
+        if (file.endsWith(".framework")) sign(file)
+        if (file.endsWith(".app")) sign(file, true)
+      } else if (entry.isFile() && /\.dylib$|^(ShipIt|chrome_crashpad_handler)$/.test(entry.name)) {
+        sign(file)
+      }
+    }
+  }
+  visit(frameworks)
+  sign(app, true)
+}
+
+export function verifySignedApp(app, team, execute = execFileSync) {
+  if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error("Invalid Apple team ID")
+  const requirement = `identifier "dev.dezzi.app" and anchor apple generic and certificate leaf[subject.OU] = "${team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+  execute("/usr/bin/codesign", ["--verify", "--deep", "--strict", `-R=${requirement}`, app])
 }

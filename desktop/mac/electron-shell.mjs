@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url"
 
 import { DESK_LABEL, deskPlistPath } from "../../runtime/mac-desk.mjs"
 import { writeFileAtomic } from "../../runtime/state-dir.mjs"
-import { DOCK_ICON_FILE, electronProfileDir } from "./electron-app.mjs"
+import { DOCK_ICON_FILE, deskSupportDir, electronProfileDir } from "./electron-app.mjs"
 import { readAppearance } from "../../runtime/appearance.mjs"
 
 // Loaded lazily only on the offline fallback path so normal Electron startup
@@ -296,7 +296,11 @@ export function startShell(electron, options = {}) {
   // the desk does not answer, so it reads the store itself.
   const formatOfflineUrl = (renderOffline) => {
     const { accent, deskTheme } = storedAppearance()
-    return `data:text/html;charset=utf-8,${encodeURIComponent(renderOffline({ repoRoot: REPO_ROOT, accent, theme: deskTheme }))}`
+    // The sealed shell lives inside Dezzi.app. The service is installed separately.
+    const repoRoot = resourcesPath && REPO_ROOT === path.join(resourcesPath, "app")
+      ? JSON.stringify(path.join(deskSupportDir(home), "app"))
+      : REPO_ROOT
+    return `data:text/html;charset=utf-8,${encodeURIComponent(renderOffline({ repoRoot, accent, theme: deskTheme }))}`
   }
 
   let lastUsed = null
