@@ -81,11 +81,13 @@ await check("Developer ID signing seals nested code before the app and verifies 
 })
 
 await check("signed packages fail closed without signing credentials", () => {
-  const result = run(process.execPath, [PACKAGE_SCRIPT, "--sign", "--out", TEMP], {
-    cwd: ROOT, env: { ...process.env, DEZZI_SIGN_IDENTITY: "" },
-  })
-  assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /--sign requires/)
+  for (const flag of ["--sign", "--cloud-sign"]) {
+    const result = run(process.execPath, [PACKAGE_SCRIPT, flag, "--out", TEMP], {
+      cwd: ROOT, env: { ...process.env, DEZZI_SIGN_IDENTITY: "" },
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /requires DEZZI_SIGN_IDENTITY/)
+  }
 })
 
 await check("package.mjs builds release assets cleanly", () => {

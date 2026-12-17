@@ -52,6 +52,20 @@ For a signed build on macOS, select a Developer ID Application identity from
 SHA-1 fingerprint and `DEZZI_SIGN_TEAM` to its ten-character Apple team ID.
 Run `npm run package:mac -- --sign`. Keep the private key in Keychain.
 
+For cloud-managed Developer ID, sign in to Xcode with an account that has
+cloud signing access and an Apple Development certificate in Keychain.
+Use that certificate’s full name for the intermediate archive. For example:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEZZI_SIGN_TEAM="YOURTEAMID"
+export DEZZI_SIGN_IDENTITY="Apple Development: Your Name (YOURKEYID1)"
+npm run package:mac -- --cloud-sign
+```
+
+Xcode exports the archive using Apple’s managed distribution key. The same
+Developer ID checks apply to both signing methods.
+
 Release builds sign both architectures with hardened runtime and secure
 timestamps. The installer verifies the matching app against the team ID,
 Developer ID Application certificate and bundle ID before running it.

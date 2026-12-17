@@ -6,6 +6,7 @@
  *
  *   node desktop/mac/package.mjs [--out <dir>] [--dmg | --no-dmg] [--manifest] [--all] [--fresh-deps] [--node-zip]
  *
+ *   --cloud-sign   export with Xcode using cloud-managed Developer ID
  *   --sign         embed Developer ID apps for Apple silicon and Intel
  *   --out <dir>    where outputs go (default: dist/)
  *   --dmg          also build Dezzi-for-Mac.dmg via /usr/bin/hdiutil (macOS) and latest-mac.json
@@ -63,14 +64,15 @@ const SOURCE_URL = "https://github.com/phil8-li/dezzi"
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(name)
+const signed = flag("--sign") || flag("--cloud-sign")
 const outIndex = argv.indexOf("--out")
 if (outIndex !== -1 && !argv[outIndex + 1]) fail("--out needs a directory")
 const OUT_DIR = outIndex === -1 ? path.join(REPO_ROOT, "dist") : path.resolve(argv[outIndex + 1])
 const WANT_DMG = (flag("--dmg") || flag("--all")) && !flag("--no-dmg")
 const WANT_MANIFEST = flag("--manifest") || flag("--dmg") || flag("--all")
 
-if (flag("--sign") && (!process.env.DEZZI_SIGN_IDENTITY || !/^[A-Z0-9]{10}$/.test(process.env.DEZZI_SIGN_TEAM ?? ""))) {
-  fail("--sign requires DEZZI_SIGN_IDENTITY and DEZZI_SIGN_TEAM")
+if (signed && (!process.env.DEZZI_SIGN_IDENTITY || !/^[A-Z0-9]{10}$/.test(process.env.DEZZI_SIGN_TEAM ?? ""))) {
+  fail("--sign or --cloud-sign requires DEZZI_SIGN_IDENTITY and DEZZI_SIGN_TEAM")
 }
 
 const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
@@ -132,6 +134,39 @@ function buildDist() {
   if (!fs.existsSync(path.join(PAYLOAD, "dist", "dezzi.js"))) fail("build.mjs did not write dist/dezzi.js")
 }
 
+// Xcode exports a development archive with the team's cloud-managed Developer
+// ID. The distribution private key stays with Apple.
+function cloudExport(app, arch, identity, team) {
+  const dir = path.dirname(app)
+  const archive = path.join(dir, "Dezzi.xcarchive")
+  const products = path.join(archive, "Products", "Applications")
+  fs.mkdirSync(products, { recursive: true })
+  fs.renameSync(app, path.join(products, "Dezzi.app"))
+  const info = path.join(archive, "Info.plist")
+  const options = path.join(dir, "ExportOptions.plist")
+  function plist(file, values) {
+    fs.writeFileSync(file, JSON.stringify(values))
+    run("/usr/bin/plutil", ["-convert", "xml1", file])
+  }
+  plist(info, {
+    ArchiveVersion: 2, Name: PRODUCT, SchemeName: PRODUCT,
+    ApplicationProperties: {
+      ApplicationPath: "Applications/Dezzi.app",
+      Architectures: [arch === "x64" ? "x86_64" : arch],
+      CFBundleIdentifier: "dev.dezzi.app",
+      CFBundleShortVersionString: ELECTRON.version,
+      CFBundleVersion: ELECTRON.version,
+      SigningIdentity: identity, Team: team,
+    },
+  })
+  run("/usr/bin/plutil", ["-insert", "CreationDate", "-date", new Date().toISOString().split(".")[0] + "Z", info])
+  plist(options, { method: "developer-id", teamID: team, signingStyle: "automatic", destination: "export" })
+  const out = path.join(dir, "export")
+  run("/usr/bin/xcodebuild", ["-exportArchive", "-archivePath", archive, "-exportOptionsPlist", options,
+    "-exportPath", out, "-allowProvisioningUpdates"])
+  return path.join(out, "Dezzi.app")
+}
+
 async function packageSignedApps() {
   const identity = process.env.DEZZI_SIGN_IDENTITY
   const team = process.env.DEZZI_SIGN_TEAM
@@ -156,8 +191,9 @@ async function packageSignedApps() {
       "dist/tokens.mjs", "dist/avatar.mjs",
     ]) fs.cpSync(path.join(PAYLOAD, file), path.join(root, file), { recursive: true })
     signApp(app, identity, entitlements)
-    verifySignedApp(app, team)
-    run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, path.join(TOP, `Dezzi-${arch}.zip`)])
+    const release = flag("--cloud-sign") ? cloudExport(app, arch, identity, team) : app
+    verifySignedApp(release, team)
+    run("/usr/bin/ditto", ["-c", "-k", "--keepParent", release, path.join(TOP, `Dezzi-${arch}.zip`)])
   }
 }
 
@@ -265,7 +301,7 @@ else
 fi
 
 run_install_mjs() {
-  ${flag("--sign") ? `DEZZI_SIGNED_DIR="$HERE" DEZZI_SIGN_TEAM="${process.env.DEZZI_SIGN_TEAM}" ` : ""}node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
+  ${signed ? `DEZZI_SIGNED_DIR="$HERE" DEZZI_SIGN_TEAM="${process.env.DEZZI_SIGN_TEAM}" ` : ""}node desktop/mac/install.mjs "$@" 2>&1 | while IFS= read -r line; do
     printf '  | %s\n' "$line"
     printf '%s\n' "$line" >>"$LOG"
   done
@@ -569,7 +605,7 @@ try {
   }
   const source = stampSource()
   buildDist()
-  if (flag("--sign")) await packageSignedApps()
+  if (signed) await packageSignedApps()
   writeScripts()
   fs.mkdirSync(OUT_DIR, { recursive: true })
 
