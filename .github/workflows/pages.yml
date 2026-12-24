@@ -40,7 +40,7 @@ jobs:
       # links such as /dezzi/#start land on the same section.
       - name: Redirect pages
         run: |
-          page="<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dezzi</title><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"$SITE\"><script>location.replace(\"$SITE\" + location.hash)</script><meta http-equiv=\"refresh\" content=\"0; url=$SITE\"><p>Dezzi's page moved to <a href=\"$SITE\">$SITE</a>.</p></html>"
+          page="<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dezzi</title><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"$SITE\"><script>location.replace(\"$SITE\" + location.search + location.hash)</script><meta http-equiv=\"refresh\" content=\"0; url=$SITE\"><p>Dezzi's page moved to <a href=\"$SITE\">$SITE</a>.</p></html>"
           printf '%s\n' "$page" > _site/index.html
           printf '%s\n' "$page" > _site/404.html
 
