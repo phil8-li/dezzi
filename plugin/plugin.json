@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "dezzi",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Connects your coding agent to Dezzi, the open-source local visual editor and MCP App for running React, Angular, and HTML apps: visual edits and notes arrive as briefs to write in source.",
   "author": {
     "name": "Haoyang (Phil) Li"

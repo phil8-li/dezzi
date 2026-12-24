@@ -66,6 +66,26 @@ npm run package:mac -- --cloud-sign
 Xcode exports the archive using Apple’s managed distribution key. The same
 Developer ID checks apply to both signing methods.
 
+For a notarized release, set the signing variables above and store credentials
+once with `xcrun notarytool store-credentials dezzi-notary --apple-id "$APPLE_ID" --team-id "$DEZZI_SIGN_TEAM"`.
+Enter the app-specific password only at the local prompt. Xcode exports apps
+with its cloud key. Signing a disk image with codesign also requires a local
+Developer ID Application identity and private key for the same team.
+
+```sh
+export DEZZI_NOTARY_PROFILE=dezzi-notary
+export DEZZI_DMG_IDENTITY="<local Developer ID Application SHA-1>"
+npm run package:mac -- --cloud-sign --notarize
+```
+
+For local signing use that SHA-1 as `DEZZI_SIGN_IDENTITY` and run
+`npm run package:mac -- --sign --notarize`. Optionally set
+`DEZZI_ELECTRON_ZIP_DIR` to a directory containing arm64.zip and x64.zip.
+Both must match the pinned Electron hashes. The packager submits each app
+as a ZIP, staples and checks the app, then repacks it. It signs, notarizes
+and checks the DMG before writing the manifest. Discard outputs on any error.
+The installer script still requires the workaround below.
+
 Release builds sign both architectures with hardened runtime and secure
 timestamps. The installer verifies the matching app against the team ID,
 Developer ID Application certificate and bundle ID before running it.
