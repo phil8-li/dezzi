@@ -27,31 +27,40 @@
 
 ## Install
 
-The package is not on npm. On macOS, the fastest path is the downloadable Mac app
-([`Dezzi-for-Mac.dmg`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.dmg)
-or [`Dezzi-for-Mac.zip`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.zip)
-on [GitHub Releases](https://github.com/phil8-li/dezzi/releases), also linked from the
-[Dezzi landing page](https://phil8-li.github.io/dezzi-landing-page/)). You can also install
-from a git clone on any OS; its prepare script builds the browser bundle on install.
+The package is not on npm; run `npx dezzi` inside a git clone.
 
-1. Clone it beside your app, install the checkout's own dependencies (npm
-   does not install them for a folder dependency, and its prepare script
-   needs them), then add it to your app:
+1. **Recommended (keeps your host app's `package.json` untouched):** Clone Dezzi
+   outside your app, install its dependencies (its prepare script builds `dist/`),
+   and launch it from inside the checkout:
 
    ```sh
    git clone https://github.com/phil8-li/dezzi.git
-   cd dezzi && npm install && cd ..
-   cd your-app && npm i -D ../dezzi
+   cd dezzi && npm install
+   npx dezzi
    ```
 
-   To try it without touching your app, run `npx dezzi` inside the
-   checkout and pick your app on the start screen.
+   On macOS, you can also install the Dock app from the same clone (`node desktop/mac/install.mjs`)
+   without triggering macOS's unsigned-download prompt, or download
+   [`Dezzi-for-Mac.dmg`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.dmg)
+   / [`Dezzi-for-Mac.zip`](https://github.com/phil8-li/dezzi/releases/latest/download/Dezzi-for-Mac.zip)
+   on [GitHub Releases](https://github.com/phil8-li/dezzi/releases). Note: the `v0.1.1` Mac
+   download is not signed or notarized, needs Node.js 20.9+, and fetches Electron (~105 MB)
+   during setup; macOS asks you to confirm it once, or you can run the installer with `bash`.
+
+2. **Optional — add as a dev dependency (edits your host app's `package.json`):**
+   If you want `dezzi` scripts inside a project you open every day, install the
+   built checkout as a folder devDependency (run `npm install` in the Dezzi
+   checkout first, because npm does not install dependencies for a folder
+   dependency):
+
+   ```sh
+   cd your-app && npm i -D ../dezzi
+   ```
 
    To hand off one immutable artifact instead, run `npm pack` in this package
    and install the resulting `.tgz` file.
 
-2. Optionally add the scripts. The start screen needs neither — they are the
-   shortcut for a project you open every day:
+   Optional scripts for a project that added the dev dependency:
 
    ```json
    {

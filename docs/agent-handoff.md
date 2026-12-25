@@ -10,7 +10,7 @@ wait. See [The editor beside the chat](#the-editor-beside-the-chat).
 
 ## Setup in two minutes
 
-1. Start Dezzi (`npx dezzi`). It prints the endpoint:
+1. From your Dezzi checkout (Dezzi is not published on npm), start Dezzi (`npx dezzi`). It prints the endpoint:
    `[dezzi] MCP http://127.0.0.1:5747/mcp`
 2. Add that URL to your agent as a **remote (HTTP)** MCP server — see the
    snippets below.

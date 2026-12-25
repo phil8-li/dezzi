@@ -91,19 +91,20 @@ and drops it when the page closes.
 
 ### What leaves your machine
 
-Nothing from the editor itself, and there is no setting that changes it. The
-editor opens no connection to anything but the dev server you pointed it at and
-loopback. It holds no API key, sends no telemetry, and never calls a model:
+The editor holds no API key, sends no telemetry, and never calls a model:
 handing work over means writing a brief to `<stateDir>/requests/` and waking a
 coding agent you are already running, over MCP on `127.0.0.1`, or posting the
-brief in that agent's chat when the editor is in its panel.
+brief in that agent's chat when the editor is in its panel. Two external
+network paths exist:
 
-With **Send to** set to an agent (CloudCode, JetSki, and the others in
-`runtime/local-agents/catalog.mjs`), Dezzi starts that agent's own program in
-the project folder, over the Agent Client Protocol on stdio. That program
-talks to its own service with its own sign-in. Dezzi still holds no key
-and calls no model. It gives the agent the brief, and the loopback address of
-its own MCP endpoint when that endpoint is on.
+- **Update checks:** The start screen checks GitHub (`main`) for new commits on
+  launch, every hour, and on Mac wake (disable with `DEZZI_NO_UPDATE_CHECK=1`).
+- **Your coding agent:** With **Send to** set to an agent (CloudCode, JetSki, and the others in
+  `runtime/local-agents/catalog.mjs`), Dezzi starts that agent's own program in
+  the project folder, over the Agent Client Protocol on stdio. That program
+  talks to its own service with its own sign-in. Dezzi still holds no key
+  and calls no model. It gives the agent the brief, and the loopback address of
+  its own MCP endpoint when that endpoint is on.
 
 That agent is of course free to send your source anywhere it likes — but it is
 *your* agent, running under whatever rules you already gave it, and this tool
