@@ -1,9 +1,9 @@
 # Dezzi for Mac
 
-A standalone Electron Dock app for Dezzi on macOS, installed without compiling or re-signing any binary.
+An Electron Dock app for Dezzi on macOS (requires Node.js 20.9+; runs `npm ci` and downloads stock Electron ~105 MB during setup). The shipped `v0.1.1` download is not signed or notarized; see [Download package](#download-package).
 
 - **Desk server** (`desk-server.mjs`): listens on `127.0.0.1:3454`, loopback only, and the window loads it as `http://localhost:3454`. A user LaunchAgent (`dev.dezzi.desk`) starts it at login. It keeps the start screen (`cli.mjs --start --no-open`, port 3455) running and restarts it with backoff if it dies. If a start screen is already running on 3455, the desk uses that one and never kills it.
-- **Window**: an Electron app (`/Applications/Dezzi.app`, or `~/Applications/Dezzi.app` when `/Applications` is not writable) built from stock Electron 35.7.5 (see [Electron app](#electron-app)). It shows a tab strip in the title bar: New (the start screen), your open editors, `+`, and the Auto-Update Inspector. Drag a tab out of the strip to give it a window of its own, and onto another window's strip to put it back (see [Windows and tabs](#windows-and-tabs)).
+- **Window**: an Electron app (`/Applications/Dezzi.app`, or `~/Applications/Dezzi.app` when `/Applications` is not writable) built from stock Electron 35.7.5 (see [Electron app from source](#electron-app-from-source)). It shows a tab strip in the title bar: New (the start screen), your open editors, `+`, and the Auto-Update Inspector. Drag a tab out of the strip to give it a window of its own, and onto another window's strip to put it back (see [Windows and tabs](#windows-and-tabs)).
 
 ## Install, status, uninstall
 

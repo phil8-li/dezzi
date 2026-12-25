@@ -1,6 +1,6 @@
 # Dezzi
 
-> Dezzi is an open-source (MIT), local-first agentic design tool for running React (Next.js, Vite), Angular, and plain HTML apps. It attaches via a `127.0.0.1` loopback proxy with zero host-app dependencies or production bundle footprint, ships as an Electron Mac app (`.dmg` / `.zip`) and cross-platform CLI (`npx dezzi`, Node.js 20.9+), lets designers edit UI visually with project design tokens or pin comments/drawings, and hands every change to a coding agent via local ACP runs (Claude Code, Cursor, Codex, Gemini CLI, Antigravity), a remote Streamable HTTP MCP server (`http://127.0.0.1:5747/mcp`), installable Agent Plugins (`plugin/`), or an MCP App side panel (`ui://dezzi/editor.html`). Zero accounts, zero API keys, zero telemetry.
+> Dezzi is an open-source (MIT), local-first agentic design tool for running React (Next.js App & Pages Router, Vite with React), Angular, and plain HTML apps (Vue, Svelte, Solid, and Astro are not supported). It attaches via a `127.0.0.1` loopback proxy with zero host imports or production bundle footprint (local dev state goes in `.local/dezzi/`), ships as an unsigned Electron Mac app (`v0.1.1` `.dmg` / `.zip`, requires Node.js 20.9+ and fetches Electron) and cross-platform CLI (not published on npm; from a git clone, run `npx dezzi`, Node.js 20.9+). Every visual edit goes to your coding agent (Dezzi does not write Tailwind classes directly to source; on Tailwind projects the brief also names the class to change) via local ACP runs (Claude Code and Codex need their `@agentclientprotocol/*` adapter installed first), a remote Streamable HTTP MCP server (`http://127.0.0.1:5747/mcp`, one waiting agent at a time), optional untested Agent Plugins (`plugin/`), or an MCP App side panel (`ui://dezzi/editor.html`, verified in Antigravity 2.35.1). Zero accounts, zero API keys, zero telemetry (checks GitHub for updates unless `DEZZI_NO_UPDATE_CHECK=1`; your agent uses its own model service).
 
 ## Remote HTTP MCP endpoint & tools
 
@@ -34,7 +34,9 @@ Resources: `ui://dezzi/editor.html` (MCP App panel) and `dezzi://apps/<key>/desi
 ## Web & canonical agent surfaces
 
 - [Dezzi website](https://phil8-li.github.io/dezzi-landing-page/): interactive product tour and Mac app download
-- [Web setup guide (setup.md)](https://phil8-li.github.io/dezzi-landing-page/setup.md): Markdown quick-start and agent setup prompt
+- [Setup guide (HTML)](https://phil8-li.github.io/dezzi-landing-page/setup/) ([Markdown](https://phil8-li.github.io/dezzi-landing-page/setup.md)): clone, HTTP MCP setup, and Mac download notes
+- [Compatibility & known limits (HTML)](https://phil8-li.github.io/dezzi-landing-page/compatibility/) ([Markdown](https://phil8-li.github.io/dezzi-landing-page/compatibility/index.md)): dated framework, agent, platform, and known-limits tables
+- [Reproducible live edit demo (HTML)](https://phil8-li.github.io/dezzi-landing-page/demo/) ([Markdown](https://phil8-li.github.io/dezzi-landing-page/demo/index.md)): real React edit, MCP brief, and reviewed git diff
 - [Web overview (index.md)](https://phil8-li.github.io/dezzi-landing-page/index.md): Markdown mirror of the Dezzi homepage
 - [Web comparison (compare/index.md)](https://phil8-li.github.io/dezzi-landing-page/compare/index.md): Markdown comparison matrix
 - [Web llms.txt](https://phil8-li.github.io/dezzi-landing-page/llms.txt): website index for AI agents

@@ -1,8 +1,9 @@
 # Angular hosts
 
 An Angular app is a first-class host. Nothing has to be configured — not the
-framework, not the dev script, not the port. `npx dezzi` and pick it off
-the start screen, or `dezzi --dev` from the project folder.
+framework, not the dev script, not the port. From your Dezzi checkout (Dezzi is
+not published on npm), run `npx dezzi` and pick it off the start screen, or run
+`node cli.mjs --dev` pointing at the project folder.
 
 What the tool works out for itself, and where each answer comes from:
 

@@ -5,10 +5,11 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-`0.1.0` is the version in `package.json`. It has not been tagged or published.
-The entry below describes what `main` contains as of 2026-10-22, taken from the
-commit history since the repository was made public on 2026-10-06. It is not a
-release announcement.
+`0.1.0` is the version in `package.json` and the plugin manifests. GitHub
+releases `v0.1.0` and `v0.1.1` (published 2026-12-15) have been tagged and
+published (their internal files still read `0.1.0`; `0.1.2` is not shipped).
+The entry below describes the commit history since the repository was made
+public on 2026-10-06.
 
 ## [Unreleased]
 
@@ -94,7 +95,7 @@ release announcement.
   when `/Applications` is not writable), which loads the
   same desk page. On a Mac whose security tool blocks Electron, the installer
   says which files need an allow rule and changes nothing; `--chrome` goes
-  back. See [desktop/mac/README.md](desktop/mac/README.md#electron-window).
+  back. See [desktop/mac/README.md](desktop/mac/README.md#electron-app-from-source).
 - The loop closes. Each row in the Changes tab shows what became of its send:
   **Sent**, **Working**, **Done**, **Adapted: now 24px**, **Not applied: still
   12px**, or **Rejected:** with the agent's reason, and one toast quotes the
@@ -125,7 +126,7 @@ release announcement.
   states a row can show. The start screen's "Stay on between apps" endpoint
   carries the runs of every editor. Nothing new leaves the machine: it is your
   agent, under your sign-in. See
-  [docs/agent-handoff.md](docs/agent-handoff.md#designlayer-starts-the-agent).
+  [docs/agent-handoff.md](docs/agent-handoff.md#dezzi-starts-the-agent).
 - Your own agent gets more hands over MCP: `update_change` (say what you are
   doing; the row's Working sentence quotes it), `list_unsent` (read the notes
   the designer has not sent yet), `select_element` (point at an element, on
