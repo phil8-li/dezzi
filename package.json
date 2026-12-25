@@ -1,6 +1,6 @@
 {
   "name": "dezzi",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "description": "Open-source agentic design tool: edit your running React, Angular, or HTML app like Figma and let your coding agent write every change in source via MCP.",
   "license": "MIT",
