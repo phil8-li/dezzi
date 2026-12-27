@@ -161,3 +161,8 @@ node cli.mjs --dev --open 3000  # from a host app folder, attach to port 3000
 
 The editor is the chrome around the proxied app. MCP listens on
 `127.0.0.1:5747/mcp` by default.
+
+## Git identity
+
+- Never commit with an `@google.com` email. Use `phil8-li <phil8-li@users.noreply.github.com>` as the author and committer of every commit.
+- Before you commit, check `git config user.email`. If it ends in `@google.com`, run `git config user.email phil8-li@users.noreply.github.com` in this repository.
