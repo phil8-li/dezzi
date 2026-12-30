@@ -6,6 +6,7 @@
  *
  *   node desktop/mac/package.mjs [--out <dir>] [--dmg | --no-dmg] [--manifest] [--all] [--fresh-deps] [--node-zip]
  *
+ *   --notarize     notarize and staple both apps and the signed disk image
  *   --cloud-sign   export with Xcode using cloud-managed Developer ID
  *   --sign         embed Developer ID apps for Apple silicon and Intel
  *   --out <dir>    where outputs go (default: dist/)
@@ -73,6 +74,15 @@ const WANT_MANIFEST = flag("--manifest") || flag("--dmg") || flag("--all")
 
 if (signed && (!process.env.DEZZI_SIGN_IDENTITY || !/^[A-Z0-9]{10}$/.test(process.env.DEZZI_SIGN_TEAM ?? ""))) {
   fail("--sign or --cloud-sign requires DEZZI_SIGN_IDENTITY and DEZZI_SIGN_TEAM")
+}
+
+const notarize = flag("--notarize")
+const profile = process.env.DEZZI_NOTARY_PROFILE?.trim()
+const dmgIdentity = flag("--cloud-sign") ? process.env.DEZZI_DMG_IDENTITY : process.env.DEZZI_SIGN_IDENTITY
+if (notarize) {
+  if (!signed || (flag("--sign") && flag("--cloud-sign")) || !WANT_DMG) fail("--notarize requires --dmg and exactly one of --sign or --cloud-sign")
+  if (!profile) fail("--notarize requires DEZZI_NOTARY_PROFILE")
+  if (!/^[a-f0-9]{40}$/i.test(dmgIdentity ?? "")) fail("Set DEZZI_DMG_IDENTITY for cloud signing or DEZZI_SIGN_IDENTITY for local signing to the local Developer ID Application SHA-1")
 }
 
 const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version
@@ -167,6 +177,26 @@ function cloudExport(app, arch, identity, team) {
   return path.join(out, "Dezzi.app")
 }
 
+function notarizeAndCheck(upload, target, disk = false) {
+  const result = spawnSync("/usr/bin/xcrun", [
+    "notarytool", "submit", upload, "--keychain-profile", profile, "--wait", "--output-format", "json",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
+  if (result.error || result.status !== 0) fail("notarytool submission failed for " + upload + ": " + (result.error?.message ?? result.stdout))
+  const ticket = JSON.parse(result.stdout)
+  if (ticket.status !== "Accepted") fail("Apple returned " + ticket.status + " for " + upload + " (submission " + ticket.id + ")")
+  for (const action of ["staple", "validate"]) run("/usr/bin/xcrun", ["stapler", action, target])
+  const type = disk ? ["open", "--context", "context:primary-signature"] : ["execute"]
+  run("/usr/sbin/spctl", ["--assess", "--type", ...type, "--verbose=4", target])
+}
+
+function signAndNotarizeDmg(file) {
+  run("/usr/bin/codesign", ["--sign", dmgIdentity, "--timestamp", file])
+  const requirement = `anchor apple generic and certificate leaf[subject.OU] = "${process.env.DEZZI_SIGN_TEAM}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+  run("/usr/bin/codesign", ["--verify", "--strict", "-R=" + requirement, file])
+  notarizeAndCheck(file, file, true)
+  run(HDIUTIL, ["verify", file])
+}
+
 async function packageSignedApps() {
   const identity = process.env.DEZZI_SIGN_IDENTITY
   const team = process.env.DEZZI_SIGN_TEAM
@@ -175,7 +205,9 @@ async function packageSignedApps() {
   fs.writeFileSync(entitlements, '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>')
   for (const arch of Object.keys(ELECTRON.zips)) {
     const home = path.join(TEMP, arch)
-    const source = await fetchElectron({ home, arch })
+    const cache = process.env.DEZZI_ELECTRON_ZIP_DIR
+    const env = cache ? { ...process.env, DEZZI_ELECTRON_ZIP: path.join(cache, arch + ".zip") } : process.env
+    const source = await fetchElectron({ home, arch, env })
     const app = path.join(home, "Dezzi.app")
     await buildApp({ home, source, target: app, deskUrl: `http://localhost:${DEFAULT_DESK_PORT}`, shellPath: null })
     // Keep privileged Electron imports inside the signed resources. No paths
@@ -193,6 +225,13 @@ async function packageSignedApps() {
     signApp(app, identity, entitlements)
     const release = flag("--cloud-sign") ? cloudExport(app, arch, identity, team) : app
     verifySignedApp(release, team)
+    if (notarize) {
+      // Apple staples the app, so rebuild the shipping ZIP from the ticketed bundle.
+      const upload = path.join(home, "submission.zip")
+      run("/usr/bin/ditto", ["-c", "-k", "--keepParent", release, upload])
+      notarizeAndCheck(upload, release)
+      verifySignedApp(release, team)
+    }
     run("/usr/bin/ditto", ["-c", "-k", "--keepParent", release, path.join(TOP, `Dezzi-${arch}.zip`)])
   }
 }
@@ -595,6 +634,14 @@ const showPath = (file) => (path.relative(process.cwd(), file).startsWith("..") 
 
 try {
   if (WANT_DMG) assertHdiutil()
+  if (notarize) {
+    fs.rmSync(path.join(OUT_DIR, MANIFEST_NAME), { force: true })
+    const identities = spawnSync("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], { encoding: "utf8" })
+    if (!identities.stdout?.split("\n").some(line => line.toUpperCase().includes(dmgIdentity.toUpperCase()) && line.includes('"Developer ID Application:'))) {
+      fail("DMG signing requires a local Developer ID Application identity with its private key")
+    }
+    run("/usr/bin/xcrun", ["notarytool", "history", "--keychain-profile", profile], { stdio: ["ignore", "ignore", "inherit"] })
+  }
   fs.rmSync(TEMP, { recursive: true, force: true })
   fs.mkdirSync(PAYLOAD, { recursive: true })
   console.log(`Assembling ${PRODUCT} ${version} in ${TOP}`)
@@ -621,6 +668,7 @@ try {
   if (WANT_DMG) {
     dmgFile = path.join(OUT_DIR, DMG_NAME)
     writeDmg(dmgFile)
+    if (notarize) signAndNotarizeDmg(dmgFile)
     const dmgSize = fs.statSync(dmgFile).size
     console.log(`Wrote ${showPath(dmgFile)} (${(dmgSize / 1024 / 1024).toFixed(2)} MB, ${dmgSize} bytes, hdiutil UDZO)`)
   }

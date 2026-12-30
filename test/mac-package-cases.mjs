@@ -90,6 +90,25 @@ await check("signed packages fail closed without signing credentials", () => {
   }
 })
 
+await check("notarization rejects incomplete inputs before producing a manifest", () => {
+  const out = path.join(TEMP, "invalid")
+  for (const [flags, profile, expected] of [
+    [[], "", /exactly one/],
+    [["--sign"], "", /requires DEZZI_NOTARY_PROFILE/],
+    [["--cloud-sign"], "test", /DEZZI_DMG_IDENTITY/],
+    [["--sign", "--no-dmg"], "test", /requires --dmg/],
+    [["--sign", "--cloud-sign"], "test", /exactly one/],
+  ]) {
+    const result = run(process.execPath, [PACKAGE_SCRIPT, "--out", out, "--dmg", "--notarize", ...flags], {
+      cwd: ROOT, env: { ...process.env, DEZZI_SIGN_TEAM: "1234567890", DEZZI_SIGN_IDENTITY: "test",
+        DEZZI_NOTARY_PROFILE: profile, DEZZI_DMG_IDENTITY: "" },
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, expected)
+    assert.ok(!fs.existsSync(path.join(out, "latest-mac.json")))
+  }
+})
+
 await check("package.mjs builds release assets cleanly", () => {
   assert.equal(buildResult.status, 0, `package.mjs exited with ${buildResult.status}:\n${buildResult.stderr}\n${buildResult.stdout}`)
   assert.ok(fs.existsSync(path.join(releaseDir, "Dezzi-for-Mac.zip")), "Dezzi-for-Mac.zip was not created")
